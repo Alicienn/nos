@@ -22,7 +22,7 @@ Les fichiers de `src/` sont créés par WP004 (squelette minimal : une ligne `//
 - `netconf_serveur/operations.rs`
 - `jsonrpc.rs`
 - `cli_interactive.rs`
-- `cli_interactive/analyse.rs`
+- `cli_interactive/analysis.rs`
 - `cli_interactive/session.rs`
 - `nacm.rs`
 - `notifications.rs`

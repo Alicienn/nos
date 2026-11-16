@@ -8,7 +8,7 @@
 //! confirmation (2e `commit`), un premier déclencheur consomme le commit provisoire.
 
 use nos_txn::transaction::{
-    IssueReprise, ReglagesTransaction, reprendre_transactions, transactions_multiples_inachevees,
+    IssueResumption, TransactionSettings, resume_transactions, multiple_unfinished_transactions,
 };
 
 use std::collections::BTreeMap;
@@ -19,41 +19,41 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nos_connect::erreurs::ErreurConnexion;
+use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::{
-    Capacites, ClientNetconf, Connecteur, ConnecteurNetconf, ObservateurEchanges,
+    Capabilities, ClientNetconf, Connector, NetconfConnector, ExchangeObserver,
 };
-use nos_connect::netconf_transport::CibleSsh;
-use nos_connect::profil::{ProfilEquipement, ReglagesEffectifs};
-use nos_data::arbre::ArbreDonnees;
-use nos_data::codec_xml::{OptionsDecodage, decoder_xml};
-use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants};
-use nos_devices::synchro::synchroniser_depuis;
-use nos_store::historique::{FiltreJournal, ResumeCommit};
-use nos_store::moteur::{ConfigStockee, Horodatage, IdEquipement, Magasin, NumeroCommit};
-use nos_testkit::sim_comportements::{Declencheur, Effet, EtapeOperation, Panne, Repetition};
+use nos_connect::netconf_transport::SshTarget;
+use nos_connect::profile::{DeviceProfile, EffectiveSettings};
+use nos_data::tree::DataTree;
+use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_devices::sync::sync_from;
+use nos_store::history_log::{LogFilter, CommitSummary};
+use nos_store::engine::{ConfigStored, Timestamp, DeviceId, Store, CommitNumber};
+use nos_testkit::sim_behaviors::{Trigger, Effect, OperationStep, Failure, Repetition};
 use nos_testkit::sim_netconf::{
-    Authentification as AuthSim, ConfigSimulateur, ModuleYang, PoigneeSimulateur, Sens, Simulateur,
+    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
 };
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NoeudXml, SchemaLeger};
-use nos_txn::erreurs::ErreurTxn;
-use nos_txn::plan::CibleModification;
-use nos_txn::suivi::IdTransaction;
+use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema};
+use nos_txn::errors::TxnError;
+use nos_txn::plan::ModificationTarget;
+use nos_txn::tracked::IdTransaction;
 use nos_txn::transaction::{
-    ContexteTransaction, FournisseurEquipement, Horloge, OptionsTransaction, RapportTransaction,
-    ResultatTransaction, Transaction,
+    TransactionContext, DeviceProvider, Clock, OptionsTransaction, TransactionReport,
+    TransactionResult, Transaction,
 };
-use nos_txn::verrous::GestionnaireVerrous;
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_txn::locks::LockManager;
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
 const NS: &str = "urn:nos:wp325t";
-const NOM_MODULE: &str = "nos-wp325t";
-const VAR_UTILISATEUR: &str = "NOS_WP325T_UTILISATEUR";
-const VAR_MOT_DE_PASSE: &str = "NOS_WP325T_MOT_DE_PASSE";
-const VAR_ENFANT: &str = "NOS_WP325T_ENFANT";
-const SCHEMA_LEGER: &str =
-    "listes:\n  - chemin: /{urn:nos:wp325t}conf/{urn:nos:wp325t}interface\n    cles: [nom]\n";
-const DEPART_MS: u64 = 1_700_000_000_000;
+const MODULE_NAME: &str = "nos-wp325t";
+const VAR_USER: &str = "NOS_WP325T_UTILISATEUR";
+const VAR_PASSWORD: &str = "NOS_WP325T_MOT_DE_PASSE";
+const VAR_CHILD: &str = "NOS_WP325T_ENFANT";
+const LIGHT_SCHEMA: &str =
+    "lists:\n  - path: /{urn:nos:wp325t}conf/{urn:nos:wp325t}interface\n    keys: [nom]\n";
+const DEPARTURE_MS: u64 = 1_700_000_000_000;
 const MODULE_YANG: &str = r#"module nos-wp325t {
   yang-version 1.1;
   namespace "urn:nos:wp325t";
@@ -79,73 +79,73 @@ const MODULE_YANG: &str = r#"module nos-wp325t {
 // Aides générales (sans unwrap ni expect)
 // ---------------------------------------------------------------------------------------
 
-fn ok<T, E: std::fmt::Debug>(resultat: Result<T, E>, contexte: &str) -> T {
-    resultat.unwrap_or_else(|e| panic!("{contexte} : {e:?}"))
+fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
+    outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-fn present<T>(valeur: Option<T>, contexte: &str) -> T {
-    valeur.unwrap_or_else(|| panic!("{contexte} : absent"))
+fn present<T>(value: Option<T>, context: &str) -> T {
+    value.unwrap_or_else(|| panic!("{context} : absent"))
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `prefixe`.
-fn aleatoire(prefixe: &str) -> String {
-    static COMPTEUR: AtomicU64 = AtomicU64::new(0);
+/// Chaîne aléatoire (hexadécimale) précédée de `path_prefix`.
+fn random(path_prefix: &str) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let mut sortie = String::from(prefixe);
+    let mut output = String::from(path_prefix);
     for _ in 0..2 {
         let mut h = RandomState::new().build_hasher();
-        h.write_u64(COMPTEUR.fetch_add(1, Ordering::Relaxed));
+        h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
         h.write_u128(nanos);
-        sortie.push_str(&format!("{:016x}", h.finish()));
+        output.push_str(&format!("{:016x}", h.finish()));
     }
-    sortie
+    output
 }
 
 /// Garde la valeur pour toute la durée du processus (test seulement : les poignées sont partagées
 /// avec des tâches).
-fn fuite<T>(valeur: T) -> &'static T {
-    Box::leak(Box::new(valeur))
+fn leak<T>(value: T) -> &'static T {
+    Box::leak(Box::new(value))
 }
 
 /// Identifiants posés par le parent dans l'environnement de l'enfant.
 #[derive(Clone)]
-struct Identifiants {
-    utilisateur: String,
-    mot_de_passe: String,
+struct Credentials {
+    user: String,
+    password: String,
 }
 
 /// Les équipements lisent leurs identifiants dans l'environnement et l'édition 2024 interdit
 /// `set_var` sans `unsafe` : le test relance son propre binaire (`--exact`) avec des variables posées
 /// par `Command::env`. Dans l'enfant : rend les identifiants. Dans le parent : lance l'enfant, vérifie
 /// qu'il a réussi, rend `None`.
-fn parent_ou_enfant(test: &str) -> Option<Identifiants> {
-    if std::env::var(VAR_ENFANT).as_deref() == Ok(test) {
-        return Some(Identifiants {
-            utilisateur: ok(std::env::var(VAR_UTILISATEUR), "variable utilisateur"),
-            mot_de_passe: ok(std::env::var(VAR_MOT_DE_PASSE), "variable mot de passe"),
+fn parent_or_child(test: &str) -> Option<Credentials> {
+    if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
+        return Some(Credentials {
+            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
+            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
         });
     }
     let exe = ok(std::env::current_exe(), "binaire de test");
-    let sortie: Output = ok(
+    let output: Output = ok(
         Command::new(exe)
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
-            .env(VAR_ENFANT, test)
-            .env(VAR_UTILISATEUR, aleatoire("u"))
-            .env(VAR_MOT_DE_PASSE, aleatoire("mdp"))
+            .env(VAR_CHILD, test)
+            .env(VAR_USER, random("u"))
+            .env(VAR_PASSWORD, random("mdp"))
             .output(),
         "lancement du test enfant",
     );
-    let texte = format!(
+    let text = format!(
         "{}\n{}",
-        String::from_utf8_lossy(&sortie.stdout),
-        String::from_utf8_lossy(&sortie.stderr)
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        sortie.status.success() && String::from_utf8_lossy(&sortie.stdout).contains("1 passed"),
-        "le test enfant {test} a échoué :\n{texte}"
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "le test enfant {test} a échoué :\n{text}"
     );
     None
 }
@@ -154,35 +154,35 @@ fn parent_ou_enfant(test: &str) -> Option<Identifiants> {
 // Données de test
 // ---------------------------------------------------------------------------------------
 
-fn element(nom: &str) -> NoeudXml {
-    NoeudXml::element(Some(NS), nom)
+fn element(name: &str) -> NodeXml {
+    NodeXml::element(Some(NS), name)
 }
 
-fn interface(nom: &str, description: &str, mtu: u32) -> NoeudXml {
+fn interface(name: &str, description: &str, mtu: u32) -> NodeXml {
     element("interface")
-        .avec_enfant(element("nom").avec_texte(nom))
-        .avec_enfant(element("description").avec_texte(description))
-        .avec_enfant(element("mtu").avec_texte(&mtu.to_string()))
+        .with_child(element("nom").with_text(name))
+        .with_child(element("description").with_text(description))
+        .with_child(element("mtu").with_text(&mtu.to_string()))
 }
 
-fn conf(nom: &str, interfaces: &[(&str, &str, u32)]) -> NoeudXml {
-    let mut c = element("conf").avec_enfant(element("nom").avec_texte(nom));
+fn conf(name: &str, interfaces: &[(&str, &str, u32)]) -> NodeXml {
+    let mut c = element("conf").with_child(element("nom").with_text(name));
     for (n, d, m) in interfaces {
-        c = c.avec_enfant(interface(n, d, *m));
+        c = c.with_child(interface(n, d, *m));
     }
     c
 }
 
-fn data(enfants: Vec<NoeudXml>) -> NoeudXml {
-    let mut d = NoeudXml::element(Some(NS_NETCONF_BASE), "data");
-    for e in enfants {
-        d = d.avec_enfant(e);
+fn data(children: Vec<NodeXml>) -> NodeXml {
+    let mut d = NodeXml::element(Some(NS_NETCONF_BASE), "data");
+    for e in children {
+        d = d.with_child(e);
     }
     d
 }
 
 /// Config de départ de chaque équipement.
-fn config_depart() -> NoeudXml {
+fn config_departure() -> NodeXml {
     data(vec![conf(
         "routeur",
         &[("eth0", "ancienne", 1500), ("eth1", "fibre", 1500)],
@@ -190,34 +190,34 @@ fn config_depart() -> NoeudXml {
 }
 
 /// Config voulue : la description d'`eth0` change.
-fn config_de(description: &str) -> NoeudXml {
+fn config_of(description: &str) -> NodeXml {
     data(vec![conf(
         "routeur",
         &[("eth0", description, 1500), ("eth1", "fibre", 1500)],
     )])
 }
 
-fn schema() -> Arc<ContexteYang> {
-    let constructeur = ok(
-        ConstructeurContexte::nouveau().ajouter_module_texte(MODULE_YANG, FormatSource::Yang),
+fn schema() -> Arc<YangContext> {
+    let builder = ok(
+        ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(constructeur.compiler(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "compilation du module"))
 }
 
 /// Arbre de données des racines `conf` d'un `<data>`.
-fn arbre_de(schema: &Arc<ContexteYang>, racine: &NoeudXml) -> ArbreDonnees {
-    let xml: String = racine
-        .enfants
+fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
+    let xml: String = root
+        .children
         .iter()
-        .filter(|e| e.nom == "conf" && e.espace_noms.as_deref() == Some(NS))
-        .map(|e| e.serialiser())
+        .filter(|e| e.name == "conf" && e.namespace_names.as_deref() == Some(NS))
+        .map(|e| e.serialize())
         .collect();
     if xml.is_empty() {
-        return ArbreDonnees::nouveau(Arc::clone(schema));
+        return DataTree::new(Arc::clone(schema));
     }
     ok(
-        decoder_xml(schema, xml.as_bytes(), &OptionsDecodage::default()),
+        decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
         "décodage de la config",
     )
 }
@@ -227,41 +227,41 @@ fn arbre_de(schema: &Arc<ContexteYang>, racine: &NoeudXml) -> ArbreDonnees {
 // ---------------------------------------------------------------------------------------
 
 /// Horloge de test : chaque lecture avance d'une seconde (heures de commit strictement croissantes).
-struct HorlogeTest(AtomicU64);
+struct TestClock(AtomicU64);
 
-impl HorlogeTest {
-    fn nouvelle() -> HorlogeTest {
-        HorlogeTest(AtomicU64::new(DEPART_MS))
+impl TestClock {
+    fn new_value() -> TestClock {
+        TestClock(AtomicU64::new(DEPARTURE_MS))
     }
 }
 
-impl Horloge for HorlogeTest {
-    fn maintenant(&self) -> Horodatage {
-        Horodatage(self.0.fetch_add(1000, Ordering::SeqCst))
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        Timestamp(self.0.fetch_add(1000, Ordering::SeqCst))
     }
 }
 
 /// Un seul module de test ; les réglages viennent du profil de chaque équipement et de ses
 /// capacités mémorisées (pas de connexion).
-struct FournisseurBanc {
-    schema: Arc<ContexteYang>,
-    profil: ProfilEquipement,
+struct BenchProvider {
+    schema: Arc<YangContext>,
+    profile: DeviceProfile,
 }
 
-impl FournisseurEquipement for FournisseurBanc {
-    fn schema(&self, _equipement: &Equipement) -> Result<Arc<ContexteYang>, ErreurTxn> {
+impl DeviceProvider for BenchProvider {
+    fn schema(&self, _device: &Device) -> Result<Arc<YangContext>, TxnError> {
         Ok(Arc::clone(&self.schema))
     }
 
-    fn reglages(&self, equipement: &Equipement) -> Result<ReglagesEffectifs, ErreurTxn> {
-        match Capacites::depuis_uris(&equipement.capacites) {
-            Ok(c) => self.profil.reglages_effectifs(&c).map_err(|_| {
-                ErreurTxn::EquipementNonSynchronise {
-                    equipement: equipement.id.clone(),
+    fn settings(&self, device: &Device) -> Result<EffectiveSettings, TxnError> {
+        match Capabilities::from_uris(&device.capabilities) {
+            Ok(c) => self.profile.effective_settings(&c).map_err(|_| {
+                TxnError::DeviceNotSynchronized {
+                    device: device.id.clone(),
                 }
             }),
-            Err(_) => Err(ErreurTxn::EquipementNonSynchronise {
-                equipement: equipement.id.clone(),
+            Err(_) => Err(TxnError::DeviceNotSynchronized {
+                device: device.id.clone(),
             }),
         }
     }
@@ -271,7 +271,7 @@ type Condition = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Attend (au plus 10 s) qu'une condition devienne vraie ; sert à imposer un ordre aux équipements
 /// (par exemple « `r2` ne se connecte qu'une fois `r1` prêt »).
-async fn attendre(condition: &Condition) {
+async fn wait(condition: &Condition) {
     for _ in 0..5000 {
         if condition() {
             return;
@@ -282,33 +282,33 @@ async fn attendre(condition: &Condition) {
 
 /// Connecteur du banc : une session réelle (simulateur) par équipement, plus des commandes de test :
 /// compter les connexions, retenir une connexion jusqu'à une condition.
-struct ConnecteurBanc {
-    par_port: BTreeMap<u16, ConnecteurNetconf>,
-    ouvertures: AtomicUsize,
-    retenues: Mutex<BTreeMap<u16, Condition>>,
+struct BenchConnector {
+    by_port: BTreeMap<u16, NetconfConnector>,
+    openings: AtomicUsize,
+    retained_items: Mutex<BTreeMap<u16, Condition>>,
 }
 
-impl Connecteur for ConnecteurBanc {
+impl Connector for BenchConnector {
     type Session = ClientNetconf;
 
-    async fn ouvrir(
+    async fn open(
         &self,
-        cible: &CibleSsh,
-        observateur: Option<Arc<dyn ObservateurEchanges>>,
-    ) -> Result<ClientNetconf, ErreurConnexion> {
-        self.ouvertures.fetch_add(1, Ordering::SeqCst);
-        let retenue = self
-            .retenues
+        target: &SshTarget,
+        observer: Option<Arc<dyn ExchangeObserver>>,
+    ) -> Result<ClientNetconf, ConnectionError> {
+        self.openings.fetch_add(1, Ordering::SeqCst);
+        let kept = self
+            .retained_items
             .lock()
             .ok()
-            .and_then(|g| g.get(&cible.port).cloned());
-        if let Some(condition) = retenue {
-            attendre(&condition).await;
+            .and_then(|g| g.get(&target.port).cloned());
+        if let Some(condition) = kept {
+            wait(&condition).await;
         }
-        match self.par_port.get(&cible.port) {
-            Some(connecteur) => connecteur.ouvrir(cible, observateur).await,
-            None => Err(ErreurConnexion::Reseau {
-                hote: cible.hote.clone(),
+        match self.by_port.get(&target.port) {
+            Some(connector) => connector.open(target, observer).await,
+            None => Err(ConnectionError::Network {
+                host: target.host.clone(),
                 message: "port inconnu du banc".to_owned(),
             }),
         }
@@ -320,233 +320,233 @@ impl Connecteur for ConnecteurBanc {
 // `validate`)
 // ---------------------------------------------------------------------------------------
 
-const PROFIL: &str = "p-candidate-valide";
+const PROFILE: &str = "p-candidate-valide";
 
-fn profil_yaml() -> String {
+fn profile_yaml() -> String {
     format!(
-        "nom: {PROFIL}\nmarque: test\nmodele: simulateur\nfamille: test\nniveau_support: simulateur\n\
-         reconnaissance:\n  - \"urn:ietf:params:netconf:base:1.0\"\n\
-         modules:\n  source: get-schema\n  depart: [\"{NOM_MODULE}\"]\n\
-         datastore_cible: candidate\nverrouiller: true\nvalider_avant_commit: true\n\
-         filtres_lecture:\n  - '<conf xmlns=\"{NS}\"/>'\n\
-         delais:\n  connexion_s: 10\n  reponse_s: 30\n"
+        "name: {PROFILE}\nbrand: test\nmodel: simulateur\nfamily: test\nsupport_level: simulateur\n\
+         recognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\n\
+         modules:\n  source: get-schema\n  departure: [\"{MODULE_NAME}\"]\n\
+         target_datastore: candidate\nacquire_lock: true\nvalidate_before_commit: true\n\
+         read_filters:\n  - '<conf xmlns=\"{NS}\"/>'\n\
+         timeouts:\n  connection_s: 10\n  response_s: 30\n"
     )
 }
 
 /// Un équipement simulé à créer.
 struct Spec {
-    nom: String,
-    pannes: Vec<Panne>,
+    name: String,
+    outages: Vec<Failure>,
 }
 
 impl Spec {
-    fn nouveau(nom: &str) -> Spec {
+    fn new(name: &str) -> Spec {
         Spec {
-            nom: nom.to_owned(),
-            pannes: Vec::new(),
+            name: name.to_owned(),
+            outages: Vec::new(),
         }
     }
 
-    fn avec_pannes(mut self, pannes: Vec<Panne>) -> Spec {
-        self.pannes = pannes;
+    fn with_failures(mut self, outages: Vec<Failure>) -> Spec {
+        self.outages = outages;
         self
     }
 }
 
 /// `r1`, `r2`... sans panne.
 fn specs(n: usize) -> Vec<Spec> {
-    (1..=n).map(|i| Spec::nouveau(&format!("r{i}"))).collect()
+    (1..=n).map(|i| Spec::new(&format!("r{i}"))).collect()
 }
 
-async fn demarrer_sim(ids: &Identifiants, spec: &Spec) -> PoigneeSimulateur {
-    let mut cfg = ConfigSimulateur::nouvelle_j2(
-        &format!("sim-{}", spec.nom),
-        AuthSim::MotDePasse {
-            utilisateur: ids.utilisateur.clone(),
-            mot_de_passe: ids.mot_de_passe.clone(),
+async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
+    let mut cfg = ConfigSimulator::new_j2(
+        &format!("sim-{}", spec.name),
+        AuthSim::Password {
+            user: ids.user.clone(),
+            password: ids.password.clone(),
         },
     );
-    cfg.config_initiale = Some(Arc::new(config_depart()));
-    cfg.schema = ok(SchemaLeger::depuis_yaml(SCHEMA_LEGER), "schéma léger");
+    cfg.config_initial = Some(Arc::new(config_departure()));
+    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
     cfg.modules = vec![ModuleYang {
-        nom: NOM_MODULE.to_owned(),
+        name: MODULE_NAME.to_owned(),
         revision: "2024-01-10".to_owned(),
-        espace_noms: NS.to_owned(),
-        texte: MODULE_YANG.to_owned(),
+        namespace_names: NS.to_owned(),
+        text: MODULE_YANG.to_owned(),
     }];
-    cfg.horloge_manuelle = true;
-    cfg.comportements.pannes = spec.pannes.clone();
-    ok(Simulateur::demarrer(cfg).await, "démarrage du simulateur")
+    cfg.manual_clock = true;
+    cfg.behaviors.outages = spec.outages.clone();
+    ok(Simulator::start(cfg).await, "démarrage du simulateur")
 }
 
 /// Une panne à une étape précise, une seule fois. Le déclencheur ne regarde que **son** étape et se
 /// consomme au premier passage.
-fn etape_en_panne(operation: &str, etape: EtapeOperation, effet: Effet) -> Panne {
-    Panne {
-        declencheur: Declencheur::Etape {
+fn failing_step(operation: &str, step: OperationStep, effect: Effect) -> Failure {
+    Failure {
+        trigger: Trigger::Step {
             operation: operation.to_owned(),
-            etape,
+            step,
         },
-        effet,
-        repetition: Repetition::UneFois,
+        effect,
+        repetition: Repetition::Once,
     }
 }
 
 /// Le magasin vu du test : dernier numéro de commit et commits écrits depuis le début du banc.
-struct Banc {
-    sims: BTreeMap<String, PoigneeSimulateur>,
-    magasin: Magasin,
-    schema: Arc<ContexteYang>,
-    connecteur: ConnecteurBanc,
-    fournisseur: FournisseurBanc,
-    verrous: GestionnaireVerrous,
-    horloge: HorlogeTest,
-    base: NumeroCommit,
+struct Bench {
+    sims: BTreeMap<String, SimulatorHandle>,
+    store: Store,
+    schema: Arc<YangContext>,
+    connector: BenchConnector,
+    provider: BenchProvider,
+    locks: LockManager,
+    clock: TestClock,
+    base: CommitNumber,
 }
 
-impl Banc {
+impl Bench {
     /// Démarre les simulateurs, déclare les équipements et les synchronise.
-    async fn creer(ids: Identifiants, specs: Vec<Spec>) -> &'static Banc {
-        let magasin = ok(Magasin::en_memoire(), "magasin");
+    async fn create(ids: Credentials, specs: Vec<Spec>) -> &'static Bench {
+        let store = ok(Store::in_memory(), "magasin");
         let schema = schema();
-        let profil = ok(ProfilEquipement::depuis_yaml(&profil_yaml()), "profil");
-        let noms_profils = vec![PROFIL.to_owned()];
+        let profile = ok(DeviceProfile::from_yaml(&profile_yaml()), "profil");
+        let profile_names = vec![PROFILE.to_owned()];
         let mut sims = BTreeMap::new();
-        let mut par_port = BTreeMap::new();
+        let mut by_port = BTreeMap::new();
         for spec in &specs {
-            let sim = demarrer_sim(&ids, spec).await;
-            let port = sim.adresse().port();
-            par_port.insert(port, ConnecteurNetconf::pour_profil(profil.clone()));
+            let sim = start_sim(&ids, spec).await;
+            let port = sim.address().port();
+            by_port.insert(port, NetconfConnector::per_profile(profile.clone()));
             let eq = ok(
-                Equipement::nouveau(
-                    &spec.nom,
+                Device::new(
+                    &spec.name,
                     "127.0.0.1",
-                    PROFIL,
-                    SourceIdentifiants::Environnement {
-                        utilisateur: VAR_UTILISATEUR.to_owned(),
-                        mot_de_passe: VAR_MOT_DE_PASSE.to_owned(),
+                    PROFILE,
+                    CredentialsSource::Environment {
+                        user: VAR_USER.to_owned(),
+                        password: VAR_PASSWORD.to_owned(),
                     },
-                    &sim.empreinte_cle_hote(),
+                    &sim.fingerprint_host_key(),
                 ),
                 "équipement",
             )
-            .avec_port(port);
+            .with_port(port);
             ok(
-                Inventaire::sur(&magasin).ajouter(
+                Inventory::on(&store).add(
                     eq,
-                    &noms_profils,
+                    &profile_names,
                     "alice",
-                    Horodatage(DEPART_MS),
+                    Timestamp(DEPARTURE_MS),
                 ),
                 "déclaration de l'équipement",
             );
-            sims.insert(spec.nom.clone(), sim);
+            sims.insert(spec.name.clone(), sim);
         }
-        let connecteur = ConnecteurBanc {
-            par_port,
-            ouvertures: AtomicUsize::new(0),
-            retenues: Mutex::new(BTreeMap::new()),
+        let connector = BenchConnector {
+            by_port,
+            openings: AtomicUsize::new(0),
+            retained_items: Mutex::new(BTreeMap::new()),
         };
         for (i, spec) in specs.iter().enumerate() {
-            let id = ok(IdEquipement::nouveau(&spec.nom), "identifiant");
+            let id = ok(DeviceId::new(&spec.name), "identifiant");
             let eq = present(
                 ok(
-                    Inventaire::sur(&magasin).obtenir(&id),
+                    Inventory::on(&store).obtain(&id),
                     "obtenir l'équipement",
                 ),
                 "équipement déclaré",
             );
             ok(
-                synchroniser_depuis(
-                    &connecteur,
+                sync_from(
+                    &connector,
                     &eq,
                     None,
                     &schema,
-                    &magasin,
+                    &store,
                     "alice",
-                    Horodatage(DEPART_MS + 1 + i as u64),
+                    Timestamp(DEPARTURE_MS + 1 + i as u64),
                 )
                 .await,
                 "synchronisation initiale",
             );
         }
         for sim in sims.values() {
-            sim.vider_journal();
+            sim.clear_log();
         }
-        connecteur.ouvertures.store(0, Ordering::SeqCst);
+        connector.openings.store(0, Ordering::SeqCst);
         let base = present(
-            ok(magasin.dernier_commit(), "dernier commit"),
+            ok(store.last_commit(), "dernier commit"),
             "au moins un commit",
         );
-        fuite(Banc {
+        leak(Bench {
             sims,
-            magasin,
+            store,
             schema: Arc::clone(&schema),
-            connecteur,
-            fournisseur: FournisseurBanc { schema, profil },
-            verrous: GestionnaireVerrous::nouveau(),
-            horloge: HorlogeTest::nouvelle(),
+            connector,
+            provider: BenchProvider { schema, profile },
+            locks: LockManager::new(),
+            clock: TestClock::new_value(),
             base,
         })
     }
 
-    fn id(&self, nom: &str) -> IdEquipement {
-        ok(IdEquipement::nouveau(nom), "identifiant")
+    fn id(&self, name: &str) -> DeviceId {
+        ok(DeviceId::new(name), "identifiant")
     }
 
-    fn sim(&self, nom: &str) -> &PoigneeSimulateur {
-        match self.sims.get(nom) {
+    fn sim(&self, name: &str) -> &SimulatorHandle {
+        match self.sims.get(name) {
             Some(s) => s,
-            None => panic!("simulateur {nom} inconnu"),
+            None => panic!("simulateur {name} inconnu"),
         }
     }
 
     /// Contexte de transaction avec les réglages par défaut.
-    fn ctx(&self) -> ContexteTransaction<'_, ConnecteurBanc> {
-        ContexteTransaction::nouveau(
-            &self.magasin,
-            &self.connecteur,
-            &self.verrous,
-            &self.fournisseur,
-            &self.horloge,
+    fn ctx(&self) -> TransactionContext<'_, BenchConnector> {
+        TransactionContext::new(
+            &self.store,
+            &self.connector,
+            &self.locks,
+            &self.provider,
+            &self.clock,
         )
     }
 
-    fn arbre(&self, racine: &NoeudXml) -> ArbreDonnees {
-        arbre_de(&self.schema, racine)
+    fn tree(&self, root: &NodeXml) -> DataTree {
+        tree_of(&self.schema, root)
     }
 
     /// Transaction qui change une description par équipement (config voulue complète), avec des
     /// annexes (`Some` : écrite, `None` : retirée).
     fn transaction(
         &self,
-        voulues: &[(&str, NoeudXml)],
+        requested: &[(&str, NodeXml)],
         annexes: &[(&str, Option<&[u8]>)],
     ) -> Transaction {
-        let mut t = Transaction::nouvelle();
-        for (nom, voulue) in voulues {
+        let mut t = Transaction::new_value();
+        for (name, desired) in requested {
             ok(
-                t.modifier(self.id(nom), CibleModification::Voulue(self.arbre(voulue))),
+                t.modify(self.id(name), ModificationTarget::Wanted(self.tree(desired))),
                 "modifier",
             );
         }
-        for (cle, octets) in annexes {
-            match octets {
-                Some(o) => t.ecrire_annexe(cle, o.to_vec()),
-                None => t.retirer_annexe(cle),
+        for (key, bytes) in annexes {
+            match bytes {
+                Some(o) => t.write_annex(key, o.to_vec()),
+                None => t.remove_annex(key),
             }
         }
         t
     }
 
     fn options(&self) -> OptionsTransaction {
-        OptionsTransaction::nouvelles("alice", "deploy 1")
+        OptionsTransaction::new_items("alice", "deploy 1")
     }
 
-    fn copie(&self, nom: &str) -> ConfigStockee {
+    fn copy(&self, name: &str) -> ConfigStored {
         present(
             ok(
-                self.magasin.lire_config(&self.id(nom), &self.schema),
+                self.store.read_config(&self.id(name), &self.schema),
                 "lire la copie",
             ),
             "copie",
@@ -554,51 +554,51 @@ impl Banc {
     }
 
     /// Config actuelle (`running`) de l'équipement simulé, décodée.
-    fn running(&self, nom: &str) -> ArbreDonnees {
-        arbre_de(&self.schema, &self.sim(nom).config(Datastore::Running))
+    fn running(&self, name: &str) -> DataTree {
+        tree_of(&self.schema, &self.sim(name).config(Datastore::Running))
     }
 
-    fn depart(&self) -> ArbreDonnees {
-        self.arbre(&config_depart())
+    fn departure(&self) -> DataTree {
+        self.tree(&config_departure())
     }
 
     /// Commits écrits depuis le début du banc, du plus ancien au plus récent.
-    fn commits(&self) -> Vec<ResumeCommit> {
-        let mut commits: Vec<ResumeCommit> =
-            ok(self.magasin.journal(&FiltreJournal::default()), "journal")
+    fn commits(&self) -> Vec<CommitSummary> {
+        let mut commits: Vec<CommitSummary> =
+            ok(self.store.log(&LogFilter::default()), "journal")
                 .into_iter()
-                .filter(|c| c.numero > self.base)
+                .filter(|c| c.number_value > self.base)
                 .collect();
         commits.reverse();
         commits
     }
 
     /// Commits de **configuration** écrits depuis le début du banc (ceux qui touchent un équipement).
-    fn commits_config(&self) -> Vec<ResumeCommit> {
+    fn commits_config(&self) -> Vec<CommitSummary> {
         self.commits()
             .into_iter()
-            .filter(|c| !c.equipements.is_empty())
+            .filter(|c| !c.devices.is_empty())
             .collect()
     }
 
     /// Annexe lue dans le magasin.
-    fn annexe(&self, cle: &str) -> Option<Vec<u8>> {
-        ok(self.magasin.lire_annexe(cle), "lecture de l'annexe")
+    fn annex(&self, key: &str) -> Option<Vec<u8>> {
+        ok(self.store.read_annex(key), "lecture de l'annexe")
     }
 
-    fn retenir(&self, nom: &str, condition: Condition) {
-        let port = self.sim(nom).adresse().port();
-        if let Ok(mut g) = self.connecteur.retenues.lock() {
+    fn retain(&self, name: &str, condition: Condition) {
+        let port = self.sim(name).address().port();
+        if let Ok(mut g) = self.connector.retained_items.lock() {
             g.insert(port, condition);
         }
     }
 
     /// Condition « l'équipement a fini sa préparation » : deux `get-config` reçus (contrôle de
     /// synchro et relecture).
-    fn condition_prepare(&'static self, nom: &str) -> Condition {
-        let sim = self.sim(nom);
+    fn condition_prepare(&'static self, name: &str) -> Condition {
+        let sim = self.sim(name);
         Arc::new(move || {
-            ops_de(sim)
+            ops_of(sim)
                 .iter()
                 .filter(|o| o.as_str() == "get-config:running")
                 .count()
@@ -607,15 +607,15 @@ impl Banc {
     }
 
     /// Aucune annexe dans le magasin (toutes clés confondues).
-    fn aucune_annexe(&self) -> bool {
-        ok(self.magasin.cles_annexes(""), "clés des annexes").is_empty()
+    fn no_annex(&self) -> bool {
+        ok(self.store.annex_keys(""), "clés des annexes").is_empty()
     }
 
     /// Nombre de commits de config écrits (au plus un : le commit final) et leurs annexes.
-    fn annexes_du_commit(&self, numero: NumeroCommit) -> Vec<nos_store::format::AnnexeEnregistree> {
+    fn commit_annexes(&self, number_value: CommitNumber) -> Vec<nos_store::format::RecordedAnnex> {
         present(
             ok(
-                self.magasin.annexes_du_commit(numero, &self.schema),
+                self.store.commit_annexes(number_value, &self.schema),
                 "annexes du commit",
             ),
             "commit présent",
@@ -628,161 +628,161 @@ impl Banc {
 // ---------------------------------------------------------------------------------------
 
 /// Nom de l'opération d'un message reçu, avec son datastore : `hello`, `lock:candidate`,
-/// `get-config:running`, `edit-config:candidate`, `validate:candidate`, `commit-confirme`, etc.
-fn nom_operation(xml: &str) -> String {
-    let Ok(racine) = NoeudXml::analyser(xml) else {
+/// `get-config:running`, `edit-config:candidate`, `validate:candidate`, `commit-confirmed`, etc.
+fn operation_name(xml: &str) -> String {
+    let Ok(root) = NodeXml::parse(xml) else {
         return "illisible".to_owned();
     };
-    if racine.nom == "hello" {
+    if root.name == "hello" {
         return "hello".to_owned();
     }
-    let Some(op) = racine.enfants.first() else {
-        return racine.nom;
+    let Some(op) = root.children.first() else {
+        return root.name;
     };
-    let a_enfant = |nom: &str| op.enfants.iter().any(|e| e.nom == nom);
-    let datastore = |conteneur: &str| {
-        op.enfants
+    let has_child = |name: &str| op.children.iter().any(|e| e.name == name);
+    let datastore = |container: &str| {
+        op.children
             .iter()
-            .find(|e| e.nom == conteneur)
-            .and_then(|c| c.enfants.first())
-            .map(|d| d.nom.clone())
+            .find(|e| e.name == container)
+            .and_then(|c| c.children.first())
+            .map(|d| d.name.clone())
             .unwrap_or_default()
     };
-    match op.nom.as_str() {
-        "lock" | "unlock" | "edit-config" => format!("{}:{}", op.nom, datastore("target")),
-        "get-config" | "validate" => format!("{}:{}", op.nom, datastore("source")),
-        "commit" if a_enfant("persist-id") => "commit-confirmation".to_owned(),
-        "commit" if a_enfant("confirmed") => "commit-confirme".to_owned(),
-        "cancel-commit" if a_enfant("persist-id") => "cancel-commit:persist-id".to_owned(),
-        autre => autre.to_owned(),
+    match op.name.as_str() {
+        "lock" | "unlock" | "edit-config" => format!("{}:{}", op.name, datastore("target")),
+        "get-config" | "validate" => format!("{}:{}", op.name, datastore("source")),
+        "commit" if has_child("persist-id") => "commit-confirmation".to_owned(),
+        "commit" if has_child("confirmed") => "commit-confirme".to_owned(),
+        "cancel-commit" if has_child("persist-id") => "cancel-commit:persist-id".to_owned(),
+        other => other.to_owned(),
     }
 }
 
 /// Opérations reçues par le simulateur, dans l'ordre (le `<hello>` en premier).
-fn ops_de(sim: &PoigneeSimulateur) -> Vec<String> {
-    sim.journal()
+fn ops_of(sim: &SimulatorHandle) -> Vec<String> {
+    sim.log()
         .into_iter()
-        .filter(|m| m.sens == Sens::Recu)
-        .map(|m| nom_operation(&m.xml))
+        .filter(|m| m.direction == Direction::Received)
+        .map(|m| operation_name(&m.xml))
         .collect()
 }
 
 /// L'application doit échouer : rend l'erreur.
-fn echec(resultat: Result<RapportTransaction, ErreurTxn>) -> ErreurTxn {
-    match resultat {
+fn failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
+    match outcome {
         Err(e) => e,
-        Ok(rapport) => panic!("un échec était attendu, reçu {rapport:?}"),
+        Ok(report) => panic!("un échec était attendu, reçu {report:?}"),
     }
 }
 
 /// L'application doit réussir : rend le rapport.
-fn reussi(resultat: Result<RapportTransaction, ErreurTxn>) -> RapportTransaction {
-    match resultat {
-        Ok(rapport) => rapport,
+fn succeeded(outcome: Result<TransactionReport, TxnError>) -> TransactionReport {
+    match outcome {
+        Ok(report) => report,
         Err(e) => panic!("un succès était attendu, reçu {e:?}"),
     }
 }
 
-fn version_de(rapport: &RapportTransaction) -> NumeroCommit {
-    match &rapport.resultat {
-        ResultatTransaction::Appliquee { version } => *version,
-        autre => panic!("Appliquee attendue, obtenu {autre:?}"),
+fn version_of(report: &TransactionReport) -> CommitNumber {
+    match &report.outcome {
+        TransactionResult::WasApplied { version } => *version,
+        other => panic!("Appliquee attendue, obtenu {other:?}"),
     }
 }
 
 /// État final d'une transaction qui a échoué proprement : tous les équipements et toutes les copies
 /// sont à leur config de départ, le magasin n'a aucun commit de configuration de plus et **aucune
 /// annexe**.
-fn assert_tout_a_la_copie(banc: &Banc, noms: &[&str]) {
-    for nom in noms {
+fn assert_all_to_copy(bench: &Bench, names: &[&str]) {
+    for name in names {
         assert!(
-            banc.running(nom) == banc.depart(),
-            "{nom} : l'équipement n'est pas revenu à sa config de départ"
+            bench.running(name) == bench.departure(),
+            "{name} : l'équipement n'est pas revenu à sa config de départ"
         );
         assert!(
-            banc.copie(nom).arbre == banc.depart(),
-            "{nom} : la copie a changé"
+            bench.copy(name).tree == bench.departure(),
+            "{name} : la copie a changé"
         );
     }
     assert!(
-        banc.commits_config().is_empty(),
+        bench.commits_config().is_empty(),
         "aucun commit de configuration attendu : {:?}",
-        banc.commits_config()
+        bench.commits_config()
     );
-    assert!(banc.aucune_annexe(), "aucune annexe ne doit être écrite");
+    assert!(bench.no_annex(), "aucune annexe ne doit être écrite");
 }
 
 /// Annexe d'essai : jamais écrite si la transaction n'aboutit pas.
-const CLE: &str = "services.memoire";
-const OCTETS: &[u8] = b"memoire-de-service";
+const KEY: &str = "services.memoire";
+const BYTES: &[u8] = b"memoire-de-service";
 
 /// Aucun commit écrit depuis le début du banc (marqueurs de suivi compris) ne porte d'annexe.
-fn assert_aucune_annexe_dans_les_commits(banc: &Banc) {
-    assert!(banc.aucune_annexe(), "aucune annexe dans le magasin");
-    assert_eq!(banc.annexe(CLE), None);
-    for commit in banc.commits() {
+fn assert_none_annex_in_commits(bench: &Bench) {
+    assert!(bench.no_annex(), "aucune annexe dans le magasin");
+    assert_eq!(bench.annex(KEY), None);
+    for commit in bench.commits() {
         assert!(
-            banc.annexes_du_commit(commit.numero).is_empty(),
+            bench.commit_annexes(commit.number_value).is_empty(),
             "le commit {} (marqueur ou config) ne doit porter aucune annexe",
-            commit.numero
+            commit.number_value
         );
     }
 }
 
-fn voulues_de<'a>(noms: &[&'a str]) -> Vec<(&'a str, NoeudXml)> {
-    noms.iter()
-        .map(|n| (*n, config_de(&format!("nouvelle-{n}"))))
+fn requested_of<'a>(names: &[&'a str]) -> Vec<(&'a str, NodeXml)> {
+    names.iter()
+        .map(|n| (*n, config_of(&format!("nouvelle-{n}"))))
         .collect()
 }
 
 /// L'équipement a reçu une confirmation (`commit` avec `persist-id`).
-fn condition_confirmation_recue(banc: &'static Banc, noms: &[&str]) -> Condition {
-    let sims: Vec<&'static PoigneeSimulateur> = noms.iter().map(|n| banc.sim(n)).collect();
+fn condition_confirmation_received(bench: &'static Bench, names: &[&str]) -> Condition {
+    let sims: Vec<&'static SimulatorHandle> = names.iter().map(|n| bench.sim(n)).collect();
     Arc::new(move || {
         sims.iter()
-            .all(|s| ops_de(s).iter().any(|o| o == "commit-confirmation"))
+            .all(|s| ops_of(s).iter().any(|o| o == "commit-confirmation"))
     })
 }
 
 /// Lance la transaction (avec l'annexe d'essai) dans une tâche, attend la condition, puis l'abandonne
 /// brutalement (sans fin propre : le futur est détruit à son point d'attente, comme un processus qui
 /// meurt). Rend l'identifiant de la transaction.
-async fn arret_brutal(banc: &'static Banc, noms: &[&str], condition: Condition) -> IdTransaction {
-    let txn = banc.transaction(&voulues_de(noms), &[(CLE, Some(OCTETS))]);
+async fn abrupt_stop(bench: &'static Bench, names: &[&str], condition: Condition) -> IdTransaction {
+    let txn = bench.transaction(&requested_of(names), &[(KEY, Some(BYTES))]);
     let id = txn.id();
-    let options = banc.options();
-    let plan = ok(txn.planifier(&banc.ctx(), &options), "plan");
+    let options = bench.options();
+    let plan = ok(txn.schedule(&bench.ctx(), &options), "plan");
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async move {
-            let tache = tokio::task::spawn_local(async move {
-                let ctx = banc.ctx();
-                let _ = txn.appliquer(&ctx, &plan, &options).await;
+            let task = tokio::task::spawn_local(async move {
+                let ctx = bench.ctx();
+                let _ = txn.apply(&ctx, &plan, &options).await;
             });
-            attendre(&condition).await;
+            wait(&condition).await;
             assert!(
                 condition(),
                 "la condition de l'arrêt brutal n'est jamais venue"
             );
-            tache.abort();
-            let _ = tache.await;
+            task.abort();
+            let _ = task.await;
         })
         .await;
     id
 }
 
 /// Équipements encore « à résoudre » (marqueur de début sans fin), triés.
-fn noms_inacheves(banc: &Banc) -> Vec<String> {
-    let mut noms: Vec<String> = ok(
-        transactions_multiples_inachevees(&banc.magasin),
+fn unfinished_names(bench: &Bench) -> Vec<String> {
+    let mut names: Vec<String> = ok(
+        multiple_unfinished_transactions(&bench.store),
         "transactions inachevées",
     )
     .iter()
-    .map(|t| t.equipement.as_str().to_owned())
+    .map(|t| t.device.as_str().to_owned())
     .collect();
-    noms.sort();
-    noms.dedup();
-    noms
+    names.sort();
+    names.dedup();
+    names
 }
 
 // ---------------------------------------------------------------------------------------
@@ -791,82 +791,82 @@ fn noms_inacheves(banc: &Banc) -> Vec<String> {
 
 // exigence: BRIEF-TEST-6
 #[tokio::test]
-async fn panne_coupure_reseau_en_plein_commit_aucune_annexe() {
-    let Some(ids) = parent_ou_enfant("panne_coupure_reseau_en_plein_commit_aucune_annexe") else {
+async fn failure_outage_network_during_commit_no_annex() {
+    let Some(ids) = parent_or_child("failure_outage_network_during_commit_no_annex") else {
         return;
     };
-    let banc = Banc::creer(
+    let bench = Bench::create(
         ids,
         vec![
-            Spec::nouveau("r1"),
+            Spec::new("r1"),
             // le commit provisoire de r2 est appliqué, la réponse n'arrive jamais
-            Spec::nouveau("r2").avec_pannes(vec![etape_en_panne(
+            Spec::new("r2").with_failures(vec![failing_step(
                 "commit",
-                EtapeOperation::Applique,
-                Effet::CouperConnexion,
+                OperationStep::Applied,
+                Effect::CutConnection,
             )]),
         ],
     )
     .await;
-    banc.retenir("r2", banc.condition_prepare("r1"));
-    let txn = banc.transaction(&voulues_de(&["r1", "r2"]), &[(CLE, Some(OCTETS))]);
-    let ctx = banc.ctx();
-    let options = banc.options();
-    let plan = ok(txn.planifier(&ctx, &options), "plan");
-    assert_eq!(plan.annexes(), [(CLE.to_owned(), Some(OCTETS.len()))]);
-    let e = echec(txn.appliquer(&ctx, &plan, &options).await);
-    assert!(matches!(e, ErreurTxn::EchecEquipement { .. }), "{e:?}");
+    bench.retain("r2", bench.condition_prepare("r1"));
+    let txn = bench.transaction(&requested_of(&["r1", "r2"]), &[(KEY, Some(BYTES))]);
+    let ctx = bench.ctx();
+    let options = bench.options();
+    let plan = ok(txn.schedule(&ctx, &options), "plan");
+    assert_eq!(plan.annexes(), [(KEY.to_owned(), Some(BYTES.len()))]);
+    let e = failure(txn.apply(&ctx, &plan, &options).await);
+    assert!(matches!(e, TxnError::DeviceFailure { .. }), "{e:?}");
     // abandon : tout est revenu, la copie est celle d'avant, aucune annexe nulle part
-    assert_tout_a_la_copie(banc, &["r1", "r2"]);
-    assert!(banc.sim("r2").confirmation_en_attente().is_none());
-    assert_aucune_annexe_dans_les_commits(banc);
-    assert!(banc.verrous.etat().est_vide());
+    assert_all_to_copy(bench, &["r1", "r2"]);
+    assert!(bench.sim("r2").confirmation_pending().is_none());
+    assert_none_annex_in_commits(bench);
+    assert!(bench.locks.state().is_empty());
 }
 
 // exigence: NSO-TXN-ATOMIQUE-22
 #[tokio::test]
-async fn panne_equipement_muet_aucune_annexe() {
-    let Some(ids) = parent_ou_enfant("panne_equipement_muet_aucune_annexe") else {
+async fn failure_device_silent_no_annex() {
+    let Some(ids) = parent_or_child("failure_device_silent_no_annex") else {
         return;
     };
-    let banc = Banc::creer(
+    let bench = Bench::create(
         ids,
         vec![
-            Spec::nouveau("r1"),
-            Spec::nouveau("r2"),
-            Spec::nouveau("r3").avec_pannes(vec![etape_en_panne(
+            Spec::new("r1"),
+            Spec::new("r2"),
+            Spec::new("r3").with_failures(vec![failing_step(
                 "lock",
-                EtapeOperation::Applique,
-                Effet::Muet,
+                OperationStep::Applied,
+                Effect::Silent,
             )]),
         ],
     )
     .await;
-    let reglages = ReglagesTransaction {
-        delai_preparation: Duration::from_millis(500),
-        ..ReglagesTransaction::default()
+    let settings = TransactionSettings {
+        prepare_timeout: Duration::from_millis(500),
+        ..TransactionSettings::default()
     };
-    let txn = banc.transaction(&voulues_de(&["r1", "r2", "r3"]), &[(CLE, Some(OCTETS))]);
-    let ctx = banc.ctx().avec_reglages(reglages);
-    let options = banc.options();
-    let plan = ok(txn.planifier(&ctx, &options), "plan");
-    let e = echec(txn.appliquer(&ctx, &plan, &options).await);
+    let txn = bench.transaction(&requested_of(&["r1", "r2", "r3"]), &[(KEY, Some(BYTES))]);
+    let ctx = bench.ctx().with_settings(settings);
+    let options = bench.options();
+    let plan = ok(txn.schedule(&ctx, &options), "plan");
+    let e = failure(txn.apply(&ctx, &plan, &options).await);
     match &e {
-        ErreurTxn::EchecEquipement {
-            equipement, source, ..
+        TxnError::DeviceFailure {
+            device, source, ..
         } => {
-            assert_eq!(equipement.as_str(), "r3");
+            assert_eq!(device.as_str(), "r3");
             assert!(
-                matches!(source.cause(), ErreurConnexion::DelaiDepasse { duree, .. }
-                    if *duree == Duration::from_millis(500)),
+                matches!(source.cause(), ConnectionError::TimeoutExceeded { duration, .. }
+                    if *duration == Duration::from_millis(500)),
                 "{source:?}"
             );
         }
-        autre => panic!("EchecEquipement attendue, obtenu {autre:?}"),
+        other => panic!("EchecEquipement attendue, obtenu {other:?}"),
     }
-    assert_tout_a_la_copie(banc, &["r1", "r2", "r3"]);
-    assert_aucune_annexe_dans_les_commits(banc);
-    assert!(banc.verrous.etat().est_vide());
+    assert_all_to_copy(bench, &["r1", "r2", "r3"]);
+    assert_none_annex_in_commits(bench);
+    assert!(bench.locks.state().is_empty());
 }
 
 // ---------------------------------------------------------------------------------------
@@ -875,68 +875,68 @@ async fn panne_equipement_muet_aucune_annexe() {
 
 // exigence: BRIEF-TEST-6
 #[tokio::test]
-async fn panne_arret_brutal_avant_commit_final_aucune_annexe() {
-    let Some(ids) = parent_ou_enfant("panne_arret_brutal_avant_commit_final_aucune_annexe") else {
+async fn failure_abrupt_stop_before_final_commit_no_annex() {
+    let Some(ids) = parent_or_child("failure_abrupt_stop_before_final_commit_no_annex") else {
         return;
     };
     // les confirmations sont appliquées, mais leurs réponses n'arrivent jamais : le serveur meurt
     // avant d'avoir pu écrire le commit final (le premier déclencheur consomme le commit provisoire,
     // le second frappe la confirmation)
-    let tard = || {
+    let late = || {
         vec![
-            etape_en_panne(
+            failing_step(
                 "commit",
-                EtapeOperation::AvantReponse,
-                Effet::Delai(Duration::ZERO),
+                OperationStep::BeforeResponse,
+                Effect::Timeout(Duration::ZERO),
             ),
-            etape_en_panne("commit", EtapeOperation::AvantReponse, Effet::Muet),
+            failing_step("commit", OperationStep::BeforeResponse, Effect::Silent),
         ]
     };
-    let banc = Banc::creer(
+    let bench = Bench::create(
         ids,
         vec![
-            Spec::nouveau("r1").avec_pannes(tard()),
-            Spec::nouveau("r2").avec_pannes(tard()),
+            Spec::new("r1").with_failures(late()),
+            Spec::new("r2").with_failures(late()),
         ],
     )
     .await;
-    let recues = condition_confirmation_recue(banc, &["r1", "r2"]);
-    let appliquees: Condition = {
-        let (s1, s2) = (banc.sim("r1"), banc.sim("r2"));
+    let received_items = condition_confirmation_received(bench, &["r1", "r2"]);
+    let applied_all: Condition = {
+        let (s1, s2) = (bench.sim("r1"), bench.sim("r2"));
         Arc::new(move || {
-            recues()
-                && s1.confirmation_en_attente().is_none()
-                && s2.confirmation_en_attente().is_none()
+            received_items()
+                && s1.confirmation_pending().is_none()
+                && s2.confirmation_pending().is_none()
         })
     };
-    let id = arret_brutal(banc, &["r1", "r2"], appliquees).await;
+    let id = abrupt_stop(bench, &["r1", "r2"], applied_all).await;
     // les deux équipements ont la config voulue, la copie ne l'a pas : pas de commit final, donc
     // pas d'annexe
-    assert!(banc.commits_config().is_empty());
-    assert_aucune_annexe_dans_les_commits(banc);
-    for nom in ["r1", "r2"] {
-        assert!(banc.running(nom) == banc.arbre(&config_de(&format!("nouvelle-{nom}"))));
-        assert!(banc.copie(nom).arbre == banc.depart());
+    assert!(bench.commits_config().is_empty());
+    assert_none_annex_in_commits(bench);
+    for name in ["r1", "r2"] {
+        assert!(bench.running(name) == bench.tree(&config_of(&format!("nouvelle-{name}"))));
+        assert!(bench.copy(name).tree == bench.departure());
     }
-    assert_eq!(noms_inacheves(banc), ["r1", "r2"]);
+    assert_eq!(unfinished_names(bench), ["r1", "r2"]);
     // règle « revenir à la copie » : la reprise restaure, jamais ne finit la transaction
-    let ctx = ContexteTransaction::nouveau(
-        &banc.magasin,
-        &banc.connecteur,
-        fuite(GestionnaireVerrous::nouveau()),
-        &banc.fournisseur,
-        &banc.horloge,
+    let ctx = TransactionContext::new(
+        &bench.store,
+        &bench.connector,
+        leak(LockManager::new()),
+        &bench.provider,
+        &bench.clock,
     );
-    let rapport = ok(
-        reprendre_transactions(&ctx, "alice", false).await,
+    let report = ok(
+        resume_transactions(&ctx, "alice", false).await,
         "reprise",
     );
-    let issues: Vec<(String, IssueReprise)> = rapport
+    let issues: Vec<(String, IssueResumption)> = report
         .transactions
         .iter()
         .filter(|t| t.id == id)
         .flat_map(|t| {
-            t.equipements
+            t.devices
                 .iter()
                 .map(|(e, i)| (e.as_str().to_owned(), *i))
         })
@@ -944,57 +944,57 @@ async fn panne_arret_brutal_avant_commit_final_aucune_annexe() {
     assert_eq!(
         issues,
         [
-            ("r1".to_owned(), IssueReprise::Restauree),
-            ("r2".to_owned(), IssueReprise::Restauree)
+            ("r1".to_owned(), IssueResumption::Restored),
+            ("r2".to_owned(), IssueResumption::Restored)
         ]
     );
-    for nom in ["r1", "r2"] {
+    for name in ["r1", "r2"] {
         assert!(
-            banc.running(nom) == banc.depart(),
-            "{nom} : revenu à la copie"
+            bench.running(name) == bench.departure(),
+            "{name} : revenu à la copie"
         );
         assert!(
-            banc.copie(nom).arbre == banc.depart(),
-            "{nom} : copie inchangée"
+            bench.copy(name).tree == bench.departure(),
+            "{name} : copie inchangée"
         );
     }
-    assert!(noms_inacheves(banc).is_empty(), "marqueurs clos");
-    assert!(banc.commits_config().is_empty());
-    assert_aucune_annexe_dans_les_commits(banc);
+    assert!(unfinished_names(bench).is_empty(), "marqueurs clos");
+    assert!(bench.commits_config().is_empty());
+    assert_none_annex_in_commits(bench);
 }
 
 // exigence: BRIEF-TEST-6
 #[tokio::test]
-async fn panne_futur_abandonne_garde_drop_aucune_annexe() {
-    let Some(ids) = parent_ou_enfant("panne_futur_abandonne_garde_drop_aucune_annexe") else {
+async fn failure_future_abandoned_guard_drop_no_annex() {
+    let Some(ids) = parent_or_child("failure_future_abandoned_guard_drop_no_annex") else {
         return;
     };
-    let banc = Banc::creer(
+    let bench = Bench::create(
         ids,
         vec![
-            Spec::nouveau("r1"),
+            Spec::new("r1"),
             // le commit provisoire de r2 reste sans réponse : le futur est abandonné à cet instant
-            Spec::nouveau("r2").avec_pannes(vec![etape_en_panne(
+            Spec::new("r2").with_failures(vec![failing_step(
                 "commit",
-                EtapeOperation::Recu,
-                Effet::Muet,
+                OperationStep::Received,
+                Effect::Silent,
             )]),
         ],
     )
     .await;
-    let recu: Condition = {
-        let (s1, s2) = (banc.sim("r1"), banc.sim("r2"));
+    let received: Condition = {
+        let (s1, s2) = (bench.sim("r1"), bench.sim("r2"));
         Arc::new(move || {
-            ops_de(s1).iter().any(|o| o == "commit-confirme")
-                && ops_de(s2).iter().any(|o| o == "commit-confirme")
+            ops_of(s1).iter().any(|o| o == "commit-confirme")
+                && ops_of(s2).iter().any(|o| o == "commit-confirme")
         })
     };
-    arret_brutal(banc, &["r1", "r2"], recu).await;
+    abrupt_stop(bench, &["r1", "r2"], received).await;
     // verrous fins rendus, marqueurs encore ouverts, rien en config, aucune annexe
-    assert!(banc.verrous.etat().est_vide(), "verrous rendus au drop");
-    assert_eq!(noms_inacheves(banc), ["r1", "r2"]);
-    assert!(banc.commits_config().is_empty());
-    assert_aucune_annexe_dans_les_commits(banc);
+    assert!(bench.locks.state().is_empty(), "verrous rendus au drop");
+    assert_eq!(unfinished_names(bench), ["r1", "r2"]);
+    assert!(bench.commits_config().is_empty());
+    assert_none_annex_in_commits(bench);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1003,39 +1003,39 @@ async fn panne_futur_abandonne_garde_drop_aucune_annexe() {
 
 // exigence: BRIEF-TEST-6
 #[tokio::test]
-async fn panne_deux_transactions_concurrentes_meme_cle() {
-    let Some(ids) = parent_ou_enfant("panne_deux_transactions_concurrentes_meme_cle") else {
+async fn failure_two_concurrent_transactions_same_key() {
+    let Some(ids) = parent_or_child("failure_two_concurrent_transactions_same_key") else {
         return;
     };
-    let banc = Banc::creer(ids, specs(2)).await;
-    let valeur_1 = vec![0xAAu8; 4096];
-    let valeur_2 = vec![0xBBu8; 4096];
+    let bench = Bench::create(ids, specs(2)).await;
+    let value_1 = vec![0xAAu8; 4096];
+    let value_2 = vec![0xBBu8; 4096];
     // équipements disjoints, même clé d'annexe
-    let t1 = banc.transaction(&voulues_de(&["r1"]), &[(CLE, Some(&valeur_1))]);
-    let t2 = banc.transaction(&voulues_de(&["r2"]), &[(CLE, Some(&valeur_2))]);
-    let options = banc.options();
-    let p1 = ok(t1.planifier(&banc.ctx(), &options), "plan 1");
-    let p2 = ok(t2.planifier(&banc.ctx(), &options), "plan 2");
-    let ctx1 = banc.ctx();
-    let ctx2 = banc.ctx();
+    let t1 = bench.transaction(&requested_of(&["r1"]), &[(KEY, Some(&value_1))]);
+    let t2 = bench.transaction(&requested_of(&["r2"]), &[(KEY, Some(&value_2))]);
+    let options = bench.options();
+    let p1 = ok(t1.schedule(&bench.ctx(), &options), "plan 1");
+    let p2 = ok(t2.schedule(&bench.ctx(), &options), "plan 2");
+    let ctx1 = bench.ctx();
+    let ctx2 = bench.ctx();
     let (r1, r2) = tokio::join!(
-        t1.appliquer(&ctx1, &p1, &options),
-        t2.appliquer(&ctx2, &p2, &options)
+        t1.apply(&ctx1, &p1, &options),
+        t2.apply(&ctx2, &p2, &options)
     );
-    let v1 = version_de(&reussi(r1));
-    let v2 = version_de(&reussi(r2));
+    let v1 = version_of(&succeeded(r1));
+    let v2 = version_of(&succeeded(r2));
     assert_ne!(v1, v2, "deux commits finaux distincts");
     // la valeur finale est celle d'une des deux, entière, et vient du commit le plus récent
-    let finale = present(banc.annexe(CLE), "annexe finale");
-    assert!(finale == valeur_1 || finale == valeur_2, "valeur mélangée");
-    let dernier = v1.max(v2);
+    let ultimate = present(bench.annex(KEY), "annexe finale");
+    assert!(ultimate == value_1 || ultimate == value_2, "valeur mélangée");
+    let last = v1.max(v2);
     assert_eq!(
-        ok(banc.magasin.numero_commit_annexe(CLE), "numéro de l'annexe"),
-        Some(dernier)
+        ok(bench.store.commit_number_annex(KEY), "numéro de l'annexe"),
+        Some(last)
     );
-    let annexes = banc.annexes_du_commit(dernier);
+    let annexes = bench.commit_annexes(last);
     assert_eq!(annexes.len(), 1);
-    assert_eq!(annexes[0].octets.as_deref(), Some(finale.as_slice()));
-    assert_eq!(banc.commits_config().len(), 2);
-    assert!(banc.verrous.etat().est_vide());
+    assert_eq!(annexes[0].bytes.as_deref(), Some(ultimate.as_slice()));
+    assert_eq!(bench.commits_config().len(), 2);
+    assert!(bench.locks.state().is_empty());
 }

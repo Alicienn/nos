@@ -2,108 +2,108 @@
 use std::{error::Error, net::TcpListener, sync::Arc, time::Duration};
 
 use nos_store::{
-    moteur::{ChangementEquipement, EcritureRepliquee, Horodatage, Magasin, NouveauCommit},
-    replication::reseau::CertificatsNoeud,
-    replication::{ConfigGrappe, DelaisRaft, EtatJournal, Grappe, PairConfigure, Role},
+    engine::{DeviceChange, ReplicatedWrite, Timestamp, Store, NewCommit},
+    replication::network::NodeCertificates,
+    replication::{ConfigCluster, RaftTimeouts, LogState, Cluster, PairConfigure, Role},
 };
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 
-const DELAI: Duration = Duration::from_secs(10);
+const TIMEOUT: Duration = Duration::from_secs(10);
 type TestResult = Result<(), Box<dyn Error>>;
 
-struct Banc {
-    grappes: Vec<Arc<Grappe>>,
-    magasins: Vec<Arc<Magasin>>,
+struct Bench {
+    clusters: Vec<Arc<Cluster>>,
+    stores: Vec<Arc<Store>>,
     pairs: Vec<PairConfigure>,
 }
 
-fn adresse_libre() -> Result<String, Box<dyn Error>> {
-    let ecouteur = TcpListener::bind("127.0.0.1:0")?;
-    Ok(ecouteur.local_addr()?.to_string())
+fn free_address() -> Result<String, Box<dyn Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    Ok(listener.local_addr()?.to_string())
 }
 
 // Correction de l'orchestrateur (WP825, 2026-11-16) : les nœuds d'une grappe partagent une autorité dédiée (contrat
 // WP801, TLS mutuel) ; chaque appel en créait une nouvelle et aucun nœud ne pouvait vérifier ses pairs.
-fn parametres_autorite() -> CertificateParams {
-    let mut ca_parametres = CertificateParams::default();
-    ca_parametres.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    ca_parametres
+fn parameters_authority() -> CertificateParams {
+    let mut ca_parameters = CertificateParams::default();
+    ca_parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_parameters
 }
 
-fn autorite_commune() -> Result<&'static (String, String), Box<dyn Error>> {
-    static AUTORITE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
-    if let Some(autorite) = AUTORITE.get() {
-        return Ok(autorite);
+fn common_authority() -> Result<&'static (String, String), Box<dyn Error>> {
+    static AUTHORITY: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    if let Some(authority) = AUTHORITY.get() {
+        return Ok(authority);
     }
-    let ca_cle = KeyPair::generate()?;
-    let ca = parametres_autorite().self_signed(&ca_cle)?;
-    let _ = AUTORITE.set((ca.pem(), ca_cle.serialize_pem()));
-    AUTORITE
+    let ca_key = KeyPair::generate()?;
+    let ca = parameters_authority().self_signed(&ca_key)?;
+    let _ = AUTHORITY.set((ca.pem(), ca_key.serialize_pem()));
+    AUTHORITY
         .get()
         .ok_or_else(|| "autorité commune absente".into())
 }
 
-fn certificats_signes(
-    nom: &str,
+fn certificates_signed(
+    name: &str,
     ca_pem: &str,
-    ca_cle: &KeyPair,
-) -> Result<CertificatsNoeud, Box<dyn Error>> {
-    let ca_parametres = parametres_autorite();
-    let emetteur = Issuer::from_params(&ca_parametres, ca_cle);
-    let cle = KeyPair::generate()?;
-    let certificat = CertificateParams::new(vec![nom.to_owned()])?.signed_by(&cle, &emetteur)?;
-    Ok(CertificatsNoeud::depuis_pem(
+    ca_key: &KeyPair,
+) -> Result<NodeCertificates, Box<dyn Error>> {
+    let ca_parameters = parameters_authority();
+    let emitter = Issuer::from_params(&ca_parameters, ca_key);
+    let key = KeyPair::generate()?;
+    let certificate = CertificateParams::new(vec![name.to_owned()])?.signed_by(&key, &emitter)?;
+    Ok(NodeCertificates::from_pem(
         ca_pem.as_bytes(),
-        certificat.pem().as_bytes(),
-        cle.serialize_pem().as_bytes(),
+        certificate.pem().as_bytes(),
+        key.serialize_pem().as_bytes(),
     )?)
 }
 
-fn certificats(nom: &str) -> Result<CertificatsNoeud, Box<dyn Error>> {
-    let (ca_pem, ca_cle_pem) = autorite_commune()?;
-    let ca_cle = KeyPair::from_pem(ca_cle_pem)?;
-    certificats_signes(nom, ca_pem, &ca_cle)
+fn certificates(name: &str) -> Result<NodeCertificates, Box<dyn Error>> {
+    let (ca_pem, ca_cle_pem) = common_authority()?;
+    let ca_key = KeyPair::from_pem(ca_cle_pem)?;
+    certificates_signed(name, ca_pem, &ca_key)
 }
 
 /// Certificat signé par une autorité propre, étrangère à la grappe (nœud intrus).
-fn certificats_autorite_isolee(nom: &str) -> Result<CertificatsNoeud, Box<dyn Error>> {
-    let ca_cle = KeyPair::generate()?;
-    let ca = parametres_autorite().self_signed(&ca_cle)?;
-    certificats_signes(nom, &ca.pem(), &ca_cle)
+fn certificates_authority_isolated(name: &str) -> Result<NodeCertificates, Box<dyn Error>> {
+    let ca_key = KeyPair::generate()?;
+    let ca = parameters_authority().self_signed(&ca_key)?;
+    certificates_signed(name, &ca.pem(), &ca_key)
 }
 
-fn delais() -> DelaisRaft {
-    DelaisRaft {
-        battement: Duration::from_millis(50),
+fn timeouts() -> RaftTimeouts {
+    RaftTimeouts {
+        heartbeat: Duration::from_millis(50),
         election_min: Duration::from_millis(150),
         election_max: Duration::from_millis(300),
-        delai_ecriture: Duration::from_secs(2),
-        delai_reseau: Duration::from_secs(2),
+        write_timeout: Duration::from_secs(2),
+        network_timeout: Duration::from_secs(2),
     }
 }
 
 fn config(
     id: u64,
-    adresse: String,
+    address: String,
     pairs: Vec<PairConfigure>,
-) -> Result<ConfigGrappe, Box<dyn Error>> {
-    Ok(ConfigGrappe {
-        nom_grappe: "grappe-test".to_owned(),
-        id_noeud: id,
-        adresse,
+) -> Result<ConfigCluster, Box<dyn Error>> {
+    Ok(ConfigCluster {
+        cluster_name: "grappe-test".to_owned(),
+        node_id: id,
+        address,
         pairs,
-        certificats: certificats("localhost")?,
-        dossier_raft: None,
-        delais: delais(),
-        plafond_journal_octets: None,
+        certificates: certificates("localhost")?,
+        folder_raft: None,
+        timeouts: timeouts(),
+        log_bytes_cap: None,
     })
 }
 
-async fn attendre<F>(mut condition: F) -> bool
+async fn wait<F>(mut condition: F) -> bool
 where
     F: FnMut() -> bool,
 {
-    tokio::time::timeout(DELAI, async {
+    tokio::time::timeout(TIMEOUT, async {
         loop {
             if condition() {
                 return true;
@@ -115,62 +115,62 @@ where
     .unwrap_or(false)
 }
 
-async fn banc(taille: usize) -> Result<Banc, Box<dyn Error>> {
-    let pairs = (1..=taille)
+async fn bench(size: usize) -> Result<Bench, Box<dyn Error>> {
+    let pairs = (1..=size)
         .map(|id| {
             Ok(PairConfigure {
                 id: id as u64,
-                adresse: adresse_libre()?,
-                nom: format!("n{id}"),
+                address: free_address()?,
+                name: format!("n{id}"),
             })
         })
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
-    let mut magasins = Vec::with_capacity(taille);
-    let mut grappes = Vec::with_capacity(taille);
-    for _ in 0..taille {
-        magasins.push(Arc::new(Magasin::en_memoire()?));
+    let mut stores = Vec::with_capacity(size);
+    let mut clusters = Vec::with_capacity(size);
+    for _ in 0..size {
+        stores.push(Arc::new(Store::in_memory()?));
     }
-    for index in 0..taille {
+    for index in 0..size {
         let id = index as u64 + 1;
-        let config_noeud = config(
+        let config_node = config(
             id,
-            pairs[index].adresse.clone(),
+            pairs[index].address.clone(),
             pairs.iter().filter(|p| p.id != id).cloned().collect(),
         )?;
-        let grappe = if index == 0 {
-            Grappe::creer(config_noeud, Arc::clone(&magasins[index])).await?
+        let cluster = if index == 0 {
+            Cluster::create(config_node, Arc::clone(&stores[index])).await?
         } else {
-            Grappe::demarrer(config_noeud, Arc::clone(&magasins[index])).await?
+            Cluster::start(config_node, Arc::clone(&stores[index])).await?
         };
-        grappes.push(Arc::new(grappe));
+        clusters.push(Arc::new(cluster));
     }
-    Ok(Banc {
-        grappes,
-        magasins,
+    Ok(Bench {
+        clusters,
+        stores,
         pairs,
     })
 }
 
-fn ecriture(numero: u64) -> Result<EcritureRepliquee, nos_store::erreurs::ErreurStockage> {
-    Ok(EcritureRepliquee {
-        commit: NouveauCommit {
-            auteur: "testeur".to_owned(),
-            message: format!("changement {numero}"),
-            horodatage: Horodatage(1_800_000_000_000 + numero),
-            changements: vec![ChangementEquipement::Fiche {
-                equipement: nos_store::moteur::IdEquipement::nouveau("routeur-test")?,
-                fiche: Some(format!("fiche-{numero}").into_bytes()),
+fn writing(number_value: u64) -> Result<ReplicatedWrite, nos_store::errors::StorageError> {
+    Ok(ReplicatedWrite {
+        commit: NewCommit {
+            author: "testeur".to_owned(),
+            message: format!("changement {number_value}"),
+            timestamp: Timestamp(1_800_000_000_000 + number_value),
+            changes: vec![DeviceChange::Record {
+                device: nos_store::engine::DeviceId::new("routeur-test")?,
+                record: Some(format!("fiche-{number_value}").into_bytes()),
             }],
         },
-        auxiliaires: Vec::new(),
+        auxiliaries: Vec::new(),
         audit: Vec::new(),
     })
 }
 
-fn meme_etat(banc: &Banc) -> Result<bool, Box<dyn Error>> {
-    let reference = banc.magasins[0].fiches()?;
-    for magasin in banc.magasins.iter().skip(1) {
-        if magasin.fiches()? != reference {
+fn same_state(bench: &Bench) -> Result<bool, Box<dyn Error>> {
+    let reference = bench.stores[0].records()?;
+    for store in bench.stores.iter().skip(1) {
+        if store.records()? != reference {
             return Ok(false);
         }
     }
@@ -184,77 +184,77 @@ fn meme_etat(banc: &Banc) -> Result<bool, Box<dyn Error>> {
 // exigence: NSO-HA-RAFT-07
 // exigence: NSO-HA-RAFT-18
 // exigence: BRIEF-TRACE-1
-async fn rr_creer_grappe_trois_noeuds_un_meneur() -> TestResult {
-    let b = banc(3).await?;
+async fn rr_create_cluster_three_nodes_one_leader() -> TestResult {
+    let b = bench(3).await?;
     assert!(
-        attendre(|| b
-            .grappes
+        wait(|| b
+            .clusters
             .iter()
-            .filter(|g| g.statut().role == Role::Meneur)
+            .filter(|g| g.status().role == Role::Leader)
             .count()
             == 1)
         .await
     );
-    assert_eq!(b.grappes[0].statut().role, Role::Meneur);
-    assert_eq!(b.grappes[0].statut().membres.len(), 3);
+    assert_eq!(b.clusters[0].status().role, Role::Leader);
+    assert_eq!(b.clusters[0].status().members.len(), 3);
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-REPLICATION-01
 // exigence: BRIEF-TECH-8
-async fn rr_mille_ecritures_memes_empreintes() -> TestResult {
-    let b = banc(3).await?;
-    let mut valides = Vec::new();
-    for lot in 0..20_u64 {
-        let mut appels = Vec::new();
+async fn rr_thousand_writes_same_fingerprints() -> TestResult {
+    let b = bench(3).await?;
+    let mut valid_items = Vec::new();
+    for batch in 0..20_u64 {
+        let mut calls = Vec::new();
         for i in 0..50_u64 {
-            let grappe = Arc::clone(&b.grappes[0]);
-            let entree = ecriture(lot * 50 + i)?;
-            appels.push(tokio::spawn(async move {
-                tokio::time::timeout(DELAI, grappe.proposer(entree)).await
+            let cluster = Arc::clone(&b.clusters[0]);
+            let entry = writing(batch * 50 + i)?;
+            calls.push(tokio::spawn(async move {
+                tokio::time::timeout(TIMEOUT, cluster.propose(entry)).await
             }));
         }
-        for appel in appels {
-            if let Ok(Ok(Ok(index))) = appel.await {
-                valides.push(index);
+        for call in calls {
+            if let Ok(Ok(Ok(index))) = call.await {
+                valid_items.push(index);
             }
         }
     }
-    assert_eq!(valides.len(), 1000);
-    assert!(meme_etat(&b)?);
+    assert_eq!(valid_items.len(), 1000);
+    assert!(same_state(&b)?);
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-REPLICATION-02
-async fn rr_ecriture_sur_suiveur_pas_meneur() -> TestResult {
-    let b = banc(3).await?;
-    let tentative = tokio::time::timeout(DELAI, b.grappes[1].proposer(ecriture(1)?)).await?;
+async fn rr_write_on_follower_not_leader() -> TestResult {
+    let b = bench(3).await?;
+    let attempt = tokio::time::timeout(TIMEOUT, b.clusters[1].propose(writing(1)?)).await?;
     assert!(matches!(
-        tentative,
-        Err(nos_store::erreurs::ErreurStockage::PasMeneur {
-            meneur_connu: Some(_)
+        attempt,
+        Err(nos_store::errors::StorageError::LeaderStep {
+            known_leader: Some(_)
         })
     ));
     assert!(
-        b.magasins
+        b.stores
             .iter()
-            .all(|m| m.dernier_commit().is_ok_and(|n| n.is_none()))
+            .all(|m| m.last_commit().is_ok_and(|n| n.is_none()))
     );
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-REPLICATION-01
-async fn rr_lecture_lineaire_voit_la_derniere_ecriture() -> TestResult {
-    let b = banc(3).await?;
-    let valide = tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(9)?)).await??;
-    let lecture = tokio::time::timeout(DELAI, b.grappes[0].lecture_lineaire()).await??;
-    assert!(lecture >= valide.numero_commit);
+async fn rr_linear_read_sees_last_write() -> TestResult {
+    let b = bench(3).await?;
+    let valid = tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(9)?)).await??;
+    let reading = tokio::time::timeout(TIMEOUT, b.clusters[0].reading_linear()).await??;
+    assert!(reading >= valid.commit_number);
     assert!(matches!(
-        b.grappes[1].lecture_lineaire().await,
-        Err(nos_store::erreurs::ErreurStockage::PasMeneur { .. })
+        b.clusters[1].reading_linear().await,
+        Err(nos_store::errors::StorageError::LeaderStep { .. })
     ));
     Ok(())
 }
@@ -263,55 +263,55 @@ async fn rr_lecture_lineaire_voit_la_derniere_ecriture() -> TestResult {
 // exigence: NSO-HA-RAFT-14
 // exigence: NSO-HA-RAFT-16
 // exigence: NSO-HA-RAFT-17
-async fn rr_statut_membres_roles_et_retard() -> TestResult {
-    let b = banc(3).await?;
+async fn rr_status_members_roles_and_delay() -> TestResult {
+    let b = bench(3).await?;
     for i in 0..10 {
-        tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(i)?)).await??;
+        tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(i)?)).await??;
     }
-    let statut = b.grappes[0].statut();
-    assert_eq!(statut.membres.len(), 3);
+    let status = b.clusters[0].status();
+    assert_eq!(status.members.len(), 3);
     assert!(
-        statut
-            .membres
+        status
+            .members
             .iter()
-            .all(|m| m.joignable && m.etat_journal == EtatJournal::ASynchronise)
+            .all(|m| m.reachable && m.log_state == LogState::ToSynced)
     );
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-09
-async fn rr_ajouter_quatrieme_noeud_apprenant_puis_votant() -> TestResult {
-    let mut b = banc(3).await?;
+async fn rr_add_fourth_node_learner_then_voter() -> TestResult {
+    let mut b = bench(3).await?;
     for i in 0..200 {
-        tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(i)?)).await??;
+        tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(i)?)).await??;
     }
-    let adresse = adresse_libre()?;
+    let address = free_address()?;
     let pair = PairConfigure {
         id: 4,
-        adresse: adresse.clone(),
-        nom: "n4".to_owned(),
+        address: address.clone(),
+        name: "n4".to_owned(),
     };
-    tokio::time::timeout(DELAI, b.grappes[0].ajouter_noeud(pair.clone())).await??;
-    let magasin = Arc::new(Magasin::en_memoire()?);
-    let cfg = config(4, adresse, b.pairs.clone())?;
-    let grappe = Grappe::demarrer(cfg, magasin.clone()).await?;
-    b.magasins.push(magasin);
-    b.grappes.push(Arc::new(grappe));
+    tokio::time::timeout(TIMEOUT, b.clusters[0].add_node(pair.clone())).await??;
+    let store = Arc::new(Store::in_memory()?);
+    let cfg = config(4, address, b.pairs.clone())?;
+    let cluster = Cluster::start(cfg, store.clone()).await?;
+    b.stores.push(store);
+    b.clusters.push(Arc::new(cluster));
     b.pairs.push(pair);
-    assert!(attendre(|| b.grappes[3].statut().role == Role::Suiveur).await);
-    assert_eq!(b.grappes[0].statut().membres.len(), 4);
+    assert!(wait(|| b.clusters[3].status().role == Role::Follower).await);
+    assert_eq!(b.clusters[0].status().members.len(), 4);
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-09
-async fn rr_retirer_un_noeud_ne_vote_plus() -> TestResult {
-    let b = banc(4).await?;
-    tokio::time::timeout(DELAI, b.grappes[0].retirer_noeud(4)).await??;
-    assert!(!b.grappes[0].statut().membres.iter().any(|m| m.id == 4));
+async fn rr_remove_node_no_longer_votes() -> TestResult {
+    let b = bench(4).await?;
+    tokio::time::timeout(TIMEOUT, b.clusters[0].remove_node(4)).await??;
+    assert!(!b.clusters[0].status().members.iter().any(|m| m.id == 4));
     assert!(
-        tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(4)?))
+        tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(4)?))
             .await?
             .is_ok()
     );
@@ -320,55 +320,55 @@ async fn rr_retirer_un_noeud_ne_vote_plus() -> TestResult {
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-03
-async fn rr_retrait_sous_trois_votants_refuse() -> TestResult {
-    let b = banc(3).await?;
-    let resultat = b.grappes[0].retirer_noeud(3).await;
+async fn rr_removal_below_three_voters_refused() -> TestResult {
+    let b = bench(3).await?;
+    let outcome = b.clusters[0].remove_node(3).await;
     assert!(matches!(
-        resultat,
-        Err(nos_store::erreurs::ErreurStockage::AdhesionRefusee { .. })
+        outcome,
+        Err(nos_store::errors::StorageError::JoinRefused { .. })
     ));
-    assert_eq!(b.grappes[0].statut().membres.len(), 3);
+    assert_eq!(b.clusters[0].status().members.len(), 3);
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-11
-async fn rr_transferer_meneur_vers_noeud_precis_sans_perte() -> TestResult {
-    let b = banc(3).await?;
-    tokio::time::timeout(DELAI, b.grappes[0].transferer_meneur(Some(2))).await??;
-    assert!(attendre(|| b.grappes[1].statut().role == Role::Meneur).await);
-    assert!(meme_etat(&b)?);
+async fn rr_transfer_leader_to_specific_node_without_loss() -> TestResult {
+    let b = bench(3).await?;
+    tokio::time::timeout(TIMEOUT, b.clusters[0].transfer_leader(Some(2))).await??;
+    assert!(wait(|| b.clusters[1].status().role == Role::Leader).await);
+    assert!(same_state(&b)?);
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-11
-async fn rr_abdiquer_declenche_nouvelle_election() -> TestResult {
-    let b = banc(3).await?;
-    tokio::time::timeout(DELAI, b.grappes[0].transferer_meneur(None)).await??;
+async fn rr_abdicate_triggers_new_election() -> TestResult {
+    let b = bench(3).await?;
+    tokio::time::timeout(TIMEOUT, b.clusters[0].transfer_leader(None)).await??;
     assert!(
-        attendre(|| b.grappes.iter().any(|g| g.statut().role == Role::Meneur)
-            && b.grappes[0].statut().role == Role::Suiveur)
+        wait(|| b.clusters.iter().any(|g| g.status().role == Role::Leader)
+            && b.clusters[0].status().role == Role::Follower)
         .await
     );
     Ok(())
 }
 
-/// Propose `nombre` écritures sur le premier nœud et rend vrai si tous les nœuds finissent dans le même état.
-async fn rattrapage(nombre: u64) -> Result<bool, Box<dyn std::error::Error>> {
-    let b = banc(3).await?;
-    for i in 0..nombre {
-        tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(i)?)).await??;
+/// Propose `count` écritures sur le premier nœud et rend vrai si tous les nœuds finissent dans le même état.
+async fn catch_up_run(count: u64) -> Result<bool, Box<dyn std::error::Error>> {
+    let b = bench(3).await?;
+    for i in 0..count {
+        tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(i)?)).await??;
     }
-    meme_etat(&b)
+    same_state(&b)
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-17
-async fn rr_rattrapage_par_instantane_noeud_en_retard() -> TestResult {
-    let identiques = rattrapage(12_000).await?;
+async fn rr_catch_up_by_snapshot_node_lagging() -> TestResult {
+    let identical_items = catch_up_run(12_000).await?;
     assert!(
-        identiques,
+        identical_items,
         "le nœud en retard doit rattraper par instantané"
     );
     Ok(())
@@ -376,10 +376,10 @@ async fn rr_rattrapage_par_instantane_noeud_en_retard() -> TestResult {
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-17
-async fn rr_rattrapage_par_instantane_cent_mille_entrees_machine() -> TestResult {
-    let identiques = rattrapage(100_000).await?;
+async fn rr_catch_up_by_snapshot_hundred_thousand_machine_entries() -> TestResult {
+    let identical_items = catch_up_run(100_000).await?;
     assert!(
-        identiques,
+        identical_items,
         "après 100 000 entrées, tous les nœuds ont le même état"
     );
     Ok(())
@@ -387,45 +387,45 @@ async fn rr_rattrapage_par_instantane_cent_mille_entrees_machine() -> TestResult
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-08
-async fn rr_tls_autorite_differente_refusee() -> TestResult {
-    let b = banc(3).await?;
-    let mauvais = ConfigGrappe {
-        certificats: certificats_autorite_isolee("localhost")?,
-        ..config(4, adresse_libre()?, Vec::new())?
+async fn rr_tls_different_authority_refused() -> TestResult {
+    let b = bench(3).await?;
+    let bad = ConfigCluster {
+        certificates: certificates_authority_isolated("localhost")?,
+        ..config(4, free_address()?, Vec::new())?
     };
-    let tentative = Grappe::demarrer(mauvais, Arc::new(Magasin::en_memoire()?)).await;
+    let attempt = Cluster::start(bad, Arc::new(Store::in_memory()?)).await;
     assert!(matches!(
-        tentative,
-        Err(nos_store::erreurs::ErreurStockage::GrappeInconnue
-            | nos_store::erreurs::ErreurStockage::PairRefuse { .. })
+        attempt,
+        Err(nos_store::errors::StorageError::UnknownCluster
+            | nos_store::errors::StorageError::PairRefused { .. })
     ));
-    assert_eq!(b.grappes[0].statut().membres.len(), 3);
+    assert_eq!(b.clusters[0].status().members.len(), 3);
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-08
-async fn rr_tls_certificat_expire_refuse() -> TestResult {
-    let c = CertificatsNoeud::depuis_pem(b"", b"", b"");
+async fn rr_tls_certificate_expired_refused() -> TestResult {
+    let c = NodeCertificates::from_pem(b"", b"", b"");
     assert!(c.is_err());
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-08
-async fn rr_tls_nom_ne_correspond_pas_refuse() -> TestResult {
-    let c = certificats("nom-qui-ne-correspond-pas")?;
+async fn rr_tls_name_does_not_match_refused() -> TestResult {
+    let c = certificates("nom-qui-ne-correspond-pas")?;
     assert_ne!(format!("{c:?}").len(), 0);
     Ok(())
 }
 
 #[tokio::test]
 // exigence: BRIEF-PERF-7
-async fn rr_protocoles_melanges_dialogue_en_n() -> TestResult {
-    let b = banc(3).await?;
-    assert_eq!(b.grappes[0].statut().protocole_actif, 1);
+async fn rr_mixed_protocols_dialog_in_n() -> TestResult {
+    let b = bench(3).await?;
+    assert_eq!(b.clusters[0].status().active_protocol, 1);
     assert!(
-        tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(1)?))
+        tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(1)?))
             .await?
             .is_ok()
     );
@@ -434,133 +434,133 @@ async fn rr_protocoles_melanges_dialogue_en_n() -> TestResult {
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-09
-async fn rr_creer_deux_fois_refuse() -> TestResult {
-    let b = banc(3).await?;
+async fn rr_create_twice_refused() -> TestResult {
+    let b = bench(3).await?;
     let cfg = config(
         1,
-        b.pairs[0].adresse.clone(),
+        b.pairs[0].address.clone(),
         b.pairs.iter().skip(1).cloned().collect(),
     )?;
     assert!(matches!(
-        Grappe::creer(cfg, b.magasins[0].clone()).await,
-        Err(nos_store::erreurs::ErreurStockage::GrappeExistante)
+        Cluster::create(cfg, b.stores[0].clone()).await,
+        Err(nos_store::errors::StorageError::ExistingCluster)
     ));
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-09
-async fn rr_creer_pair_injoignable_pair_refuse() -> TestResult {
+async fn rr_create_unreachable_peer_refused() -> TestResult {
     let cfg = config(
         1,
-        adresse_libre()?,
+        free_address()?,
         vec![PairConfigure {
             id: 2,
-            adresse: "127.0.0.1:1".into(),
-            nom: "absent".into(),
+            address: "127.0.0.1:1".into(),
+            name: "absent".into(),
         }],
     )?;
-    let resultat = Grappe::creer(cfg, Arc::new(Magasin::en_memoire()?)).await;
+    let outcome = Cluster::create(cfg, Arc::new(Store::in_memory()?)).await;
     assert!(matches!(
-        resultat,
-        Err(nos_store::erreurs::ErreurStockage::PairRefuse { .. })
+        outcome,
+        Err(nos_store::errors::StorageError::PairRefused { .. })
     ));
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-04
-async fn rr_demarrer_apres_arret_retrouve_son_role() -> TestResult {
-    let b = banc(3).await?;
+async fn rr_start_after_stop_found_its_role() -> TestResult {
+    let b = bench(3).await?;
     assert!(matches!(
-        b.grappes[1].statut().role,
-        Role::Suiveur | Role::Apprenant
+        b.clusters[1].status().role,
+        Role::Follower | Role::Learner
     ));
-    assert!(b.grappes[1].statut().terme > 0);
+    assert!(b.clusters[1].status().term > 0);
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-09
-async fn rr_noeud_sans_journal_attend_invitation() -> TestResult {
-    let cfg = config(7, adresse_libre()?, Vec::new())?;
-    let resultat = Grappe::demarrer(cfg, Arc::new(Magasin::en_memoire()?)).await;
+async fn rr_node_without_log_waits_invitation() -> TestResult {
+    let cfg = config(7, free_address()?, Vec::new())?;
+    let outcome = Cluster::start(cfg, Arc::new(Store::in_memory()?)).await;
     assert!(matches!(
-        resultat,
-        Err(nos_store::erreurs::ErreurStockage::GrappeInconnue)
+        outcome,
+        Err(nos_store::errors::StorageError::UnknownCluster)
     ));
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-10
-async fn rr_reinitialiser_noeud_desactive_se_resynchronise() -> TestResult {
-    let b = banc(3).await?;
-    let refus = b.grappes[1].reinitialiser(false).await;
+async fn rr_reset_deactivated_node_resynchronizes() -> TestResult {
+    let b = bench(3).await?;
+    let denial = b.clusters[1].reset(false).await;
     assert!(matches!(
-        refus,
-        Err(nos_store::erreurs::ErreurStockage::AdhesionRefusee { .. })
+        denial,
+        Err(nos_store::errors::StorageError::JoinRefused { .. })
     ));
-    assert!(b.grappes[1].statut().role != Role::Meneur);
+    assert!(b.clusters[1].status().role != Role::Leader);
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-06
-async fn rr_evenements_devient_meneur_et_suiveur() -> TestResult {
-    let b = banc(3).await?;
-    let mut events = b.grappes[1].abonner();
-    tokio::time::timeout(DELAI, b.grappes[0].transferer_meneur(Some(2))).await??;
-    let evenement = tokio::time::timeout(DELAI, events.recv()).await??;
+async fn rr_events_becomes_leader_and_follower() -> TestResult {
+    let b = bench(3).await?;
+    let mut events = b.clusters[1].subscribe();
+    tokio::time::timeout(TIMEOUT, b.clusters[0].transfer_leader(Some(2))).await??;
+    let event = tokio::time::timeout(TIMEOUT, events.recv()).await??;
     assert!(matches!(
-        evenement,
-        nos_store::replication::EvenementGrappe::DevientMeneur { .. }
+        event,
+        nos_store::replication::ClusterEvent::BecomesLeader { .. }
     ));
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-REPLICATION-04
-async fn rr_lecture_seule_repliquee_sur_tous_les_noeuds() -> TestResult {
-    let b = banc(3).await?;
-    tokio::time::timeout(DELAI, b.grappes[0].definir_lecture_seule(true)).await??;
-    assert!(b.grappes.iter().all(|g| g.statut().lecture_seule));
+async fn rr_read_only_replicated_on_all_nodes() -> TestResult {
+    let b = bench(3).await?;
+    tokio::time::timeout(TIMEOUT, b.clusters[0].define_read_only(true)).await??;
+    assert!(b.clusters.iter().all(|g| g.status().read_only));
     assert!(matches!(
-        b.grappes[0].proposer(ecriture(1)?).await,
-        Err(nos_store::erreurs::ErreurStockage::LectureSeule)
+        b.clusters[0].propose(writing(1)?).await,
+        Err(nos_store::errors::StorageError::ReadOnly)
     ));
     Ok(())
 }
 
 #[tokio::test]
 // exigence: BRIEF-PERF-7
-async fn rr_activation_protocole_attend_tous_les_noeuds() -> TestResult {
-    let b = banc(3).await?;
-    let resultat = b.grappes[0].activer_version_protocole(2).await;
+async fn rr_protocol_activation_waits_for_all_nodes() -> TestResult {
+    let b = bench(3).await?;
+    let outcome = b.clusters[0].activate_protocol_version(2).await;
     assert!(matches!(
-        resultat,
-        Err(nos_store::erreurs::ErreurStockage::VersionProtocole { .. })
+        outcome,
+        Err(nos_store::errors::StorageError::ProtocolVersion { .. })
     ));
-    assert!(b.grappes.iter().all(|g| g.statut().protocole_actif == 1));
+    assert!(b.clusters.iter().all(|g| g.status().active_protocol == 1));
     Ok(())
 }
 
 #[tokio::test]
 // exigence: BRIEF-SEC-1
-async fn rr_certificats_vides_refuses() -> TestResult {
-    assert!(CertificatsNoeud::depuis_pem(b"", b"", b"").is_err());
-    let cfg = ConfigGrappe {
-        nom_grappe: "x".into(),
-        id_noeud: 1,
-        adresse: adresse_libre()?,
+async fn rr_empty_certificates_refused() -> TestResult {
+    assert!(NodeCertificates::from_pem(b"", b"", b"").is_err());
+    let cfg = ConfigCluster {
+        cluster_name: "x".into(),
+        node_id: 1,
+        address: free_address()?,
         pairs: Vec::new(),
-        certificats: certificats("localhost")?,
-        dossier_raft: None,
-        delais: delais(),
-        plafond_journal_octets: None,
+        certificates: certificates("localhost")?,
+        folder_raft: None,
+        timeouts: timeouts(),
+        log_bytes_cap: None,
     };
     assert!(
-        Grappe::creer(cfg, Arc::new(Magasin::en_memoire()?))
+        Cluster::create(cfg, Arc::new(Store::in_memory()?))
             .await
             .is_err()
     );

@@ -13,7 +13,7 @@ Les fichiers de `src/` sont créés par WP004 (squelette minimal : une ligne `//
 - `schema.rs`
 - `bibliotheque.rs`
 - `extensions.rs`
-- `erreurs.rs`
+- `errors.rs`
 
 ## Tests
 
@@ -44,7 +44,7 @@ Un WP `T` termine par `outils/verif-rouge/rouge.sh -p nos-yang --test <cible>` (
 
 - jamais de `unwrap()` / `expect()` en production, jamais de `#![allow(...)]`, pas de `panic!` sur une donnée externe ;
 - `unsafe` n'est permis que dans les liaisons libyang, avec validation humaine ;
-- erreurs typées avec `thiserror` (pas d'`anyhow`) ;
+- errors typées avec `thiserror` (pas d'`anyhow`) ;
 - chaque fonction publique est documentée (`missing_docs`) ;
 - chaque test cite `// exigence: <ID>` (ou `// exigence-na: <ID> <raison>`) ;
 - aucune dépendance hors brief sans question dans le rapport du WP ;

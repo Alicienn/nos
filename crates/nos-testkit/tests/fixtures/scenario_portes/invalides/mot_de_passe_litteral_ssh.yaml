@@ -1,5 +1,5 @@
 version: 1
-nom: mot_de_passe_litteral_ssh
+name: mot_de_passe_litteral_ssh
 description: Mot de passe littéral sur une cible ssh
 exigences: [BRIEF-SEC-5]
 cibles:
@@ -7,17 +7,17 @@ cibles:
     type: http
     hote: 127.0.0.1
     port: 8888
-    utilisateur: admin
+    user: admin
     mot_de_passe: "${NOS_MOT_DE_PASSE}"
-    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
   routeur_cli:
     type: ssh
     hote: 127.0.0.1
     port: 2024
-    utilisateur: admin
+    user: admin
     mot_de_passe: "motdepasse-litteral-ssh"
-    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-etapes:
-  - nom: configurer
-    cible: routeur_cli
-    cli_ssh: {lignes: [configure], delai_s: 10}
+    fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+steps:
+  - name: configurer
+    target: routeur_cli
+    cli_ssh: {lignes: [configure], timeout_s: 10}

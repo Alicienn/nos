@@ -1,255 +1,255 @@
 //! Rejoue les scénarios de bout en bout.
 //!
 //! ```text
-//! nos-scenario [--verifier] [--rapport <fichier.yaml>] [--captures <dossier>]
+//! nos-scenario [--verify] [--rapport <fichier.yaml>] [--captures <dossier>]
 //!              [--filtre banc|autonome] [--binaires <dossier>] <chemin>...
 //! ```
 //!
-//! `<chemin>` est un fichier de scénario ou un dossier (fichiers `*.yaml`, non récursif, par
-//! ordre alphabétique). Avec `--verifier`, les scénarios sont seulement lus et contrôlés :
-//! aucun accès au réseau ni à l'environnement. Sinon ils sont joués : une ligne par
-//! scénario sur la sortie standard, `OK <nom>` ou `ECHEC <nom> étape <étape> : <raison>`.
+//! `<path>` est one file de scénario or one folder (files `*.yaml`, non récursif, by
+//! order alphabétique). Avec `--verify`, les scénarios sont solely consumed_all and contrôlés :
+//! none accès at réseau nor à l'environment. Sinon ils sont joués : item line by
+//! scénario on current output standard, `OK <name>` or `ECHEC <name> étape <étape> : <reason>`.
 //!
-//! Les captures d'un scénario vont dans `<dossier>/<nom>/` (défaut :
-//! `target/nos-scenario/<nom>/`). `--rapport` écrit un fichier YAML : une liste de rapports,
-//! un par scénario joué. Les binaires `nos-*` de l'action `programme` sont cherchés dans
-//! `--binaires`, sinon dans le dossier de ce binaire.
+//! Les captures d'one scénario vont inside `<folder>/<name>/` (défaut :
+//! `target/nos-scenario/<name>/`). `--report` écrit one file YAML : item list de reports,
+//! one by scénario joué. Les binaries `nos-*` de l'action `program` sont cherchés inside
+//! `--binaries`, otherwise inside le folder de ce binary.
 //!
-//! Codes de sortie : 0 tout a réussi, 1 une attente n'est pas satisfaite, 2 un fichier est
-//! invalide (ou les arguments), 3 une erreur d'exécution. Le plus grand code l'emporte.
+//! Codes de output : 0 everything a réussi, 1 item waiting n'est step satisfaite, 2 one file est
+//! invalid (or les arguments), 3 item error d'exécution. Le more big code l'emporte.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use nos_testkit::scenario::{
-    ErreurScenario, OptionsExecution, Probleme, RapportScenario, Scenario, StatutEtape, code_sortie,
+    ScenarioError, OptionsExecution, Problem, ScenarioReport, Scenario, StepStatus, exit_code,
 };
 
-const USAGE: &str = "usage : nos-scenario [--verifier] [--rapport <fichier.yaml>] \
+const USAGE: &str = "usage : nos-scenario [--verify] [--rapport <fichier.yaml>] \
 [--captures <dossier>] [--filtre banc|autonome] [--binaires <dossier>] <chemin>...";
 
 /// Dossier des captures par défaut.
-const CAPTURES_DEFAUT: &str = "target/nos-scenario";
+const DEFAULT_CAPTURES: &str = "target/nos-scenario";
 
 /// Scénarios gardés.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Filtre {
-    /// Seulement ceux qui ont besoin du banc (`banc: true`).
-    Banc,
+enum Filter {
+    /// Seulement ceux qui ont besoin du banc (`bench: true`).
+    Bench,
     /// Seulement les autres.
-    Autonome,
+    Autonomous,
 }
 
 /// Arguments de la ligne de commande.
 #[derive(Debug, PartialEq, Eq)]
 struct Arguments {
-    verifier: bool,
-    rapport: Option<PathBuf>,
+    verify: bool,
+    report: Option<PathBuf>,
     captures: Option<PathBuf>,
-    filtre: Option<Filtre>,
-    binaires: Option<PathBuf>,
-    chemins: Vec<PathBuf>,
+    filter: Option<Filter>,
+    binaries: Option<PathBuf>,
+    paths: Vec<PathBuf>,
 }
 
-fn analyser_arguments(args: &[String]) -> Result<Arguments, String> {
+fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
     let mut a = Arguments {
-        verifier: false,
-        rapport: None,
+        verify: false,
+        report: None,
         captures: None,
-        filtre: None,
-        binaires: None,
-        chemins: Vec::new(),
+        filter: None,
+        binaries: None,
+        paths: Vec::new(),
     };
     let mut iter = args.iter();
     while let Some(option) = iter.next() {
-        let mut valeur = |nom: &str| {
+        let mut value = |name: &str| {
             iter.next()
                 .cloned()
-                .ok_or_else(|| format!("{nom} attend une valeur"))
+                .ok_or_else(|| format!("{name} attend une valeur"))
         };
         match option.as_str() {
-            "--verifier" => a.verifier = true,
-            "--rapport" => a.rapport = Some(valeur("--rapport")?.into()),
-            "--captures" => a.captures = Some(valeur("--captures")?.into()),
-            "--binaires" => a.binaires = Some(valeur("--binaires")?.into()),
+            "--verify" => a.verify = true,
+            "--rapport" => a.report = Some(value("--rapport")?.into()),
+            "--captures" => a.captures = Some(value("--captures")?.into()),
+            "--binaires" => a.binaries = Some(value("--binaires")?.into()),
             "--filtre" => {
-                a.filtre = Some(match valeur("--filtre")?.as_str() {
-                    "banc" => Filtre::Banc,
-                    "autonome" => Filtre::Autonome,
-                    autre => return Err(format!("filtre inconnu : {autre} (banc ou autonome)")),
+                a.filter = Some(match value("--filtre")?.as_str() {
+                    "banc" => Filter::Bench,
+                    "autonome" => Filter::Autonomous,
+                    other => return Err(format!("filtre inconnu : {other} (banc ou autonome)")),
                 });
             }
-            autre if autre.starts_with("--") => return Err(format!("option inconnue : {autre}")),
-            chemin => a.chemins.push(PathBuf::from(chemin)),
+            other if other.starts_with("--") => return Err(format!("option inconnue : {other}")),
+            path => a.paths.push(PathBuf::from(path)),
         }
     }
-    if a.chemins.is_empty() {
+    if a.paths.is_empty() {
         return Err("au moins un chemin de scénario est attendu".to_string());
     }
     Ok(a)
 }
 
-/// Les fichiers de scénario désignés par `chemin` : lui-même, ou les `*.yaml` du dossier.
-fn fichiers_de(chemin: &Path) -> Result<Vec<PathBuf>, ErreurScenario> {
-    if !chemin.is_dir() {
-        return Ok(vec![chemin.to_path_buf()]);
+/// Les fichiers de scénario désignés par `path` : lui-même, ou les `*.yaml` du dossier.
+fn files_of(path: &Path) -> Result<Vec<PathBuf>, ScenarioError> {
+    if !path.is_dir() {
+        return Ok(vec![path.to_path_buf()]);
     }
-    let lecture = |e: std::io::Error| ErreurScenario::Lecture {
-        chemin: chemin.to_path_buf(),
-        raison: e.to_string(),
+    let reading = |e: std::io::Error| ScenarioError::Read {
+        path: path.to_path_buf(),
+        reason: e.to_string(),
     };
-    let mut fichiers = Vec::new();
-    for entree in std::fs::read_dir(chemin).map_err(lecture)? {
-        let fichier = entree.map_err(lecture)?.path();
-        if fichier.is_file() && fichier.extension().is_some_and(|e| e == "yaml") {
-            fichiers.push(fichier);
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(path).map_err(reading)? {
+        let file = entry.map_err(reading)?.path();
+        if file.is_file() && file.extension().is_some_and(|e| e == "yaml") {
+            files.push(file);
         }
     }
-    fichiers.sort();
-    Ok(fichiers)
+    files.sort();
+    Ok(files)
 }
 
-fn garde(filtre: Option<Filtre>, scenario: &Scenario) -> bool {
-    match filtre {
+fn guard(filter: Option<Filter>, scenario: &Scenario) -> bool {
+    match filter {
         None => true,
-        Some(Filtre::Banc) => scenario.banc,
-        Some(Filtre::Autonome) => !scenario.banc,
+        Some(Filter::Bench) => scenario.bench,
+        Some(Filter::Autonomous) => !scenario.bench,
     }
 }
 
-fn afficher_problemes(fichier: &Path, problemes: &[Probleme]) {
-    for probleme in problemes {
-        match &probleme.etape {
-            Some(etape) => eprintln!(
-                "{} : étape {etape} : {}",
-                fichier.display(),
-                probleme.message
+fn display_problems(file: &Path, problems: &[Problem]) {
+    for problem in problems {
+        match &problem.step {
+            Some(step) => eprintln!(
+                "{} : étape {step} : {}",
+                file.display(),
+                problem.message
             ),
-            None => eprintln!("{} : {}", fichier.display(), probleme.message),
+            None => eprintln!("{} : {}", file.display(), problem.message),
         }
     }
 }
 
-fn afficher_erreur(fichier: &Path, erreur: &ErreurScenario) {
-    match erreur {
-        ErreurScenario::Invalide { problemes, .. } => afficher_problemes(fichier, problemes),
-        ErreurScenario::Yaml { message, .. } => {
-            eprintln!("{} : YAML invalide : {message}", fichier.display());
+fn display_error(file: &Path, error: &ScenarioError) {
+    match error {
+        ScenarioError::Invalid { problems, .. } => display_problems(file, problems),
+        ScenarioError::Yaml { message, .. } => {
+            eprintln!("{} : YAML invalide : {message}", file.display());
         }
-        autre => eprintln!("{} : {autre}", fichier.display()),
+        other => eprintln!("{} : {other}", file.display()),
     }
 }
 
 /// Une ligne par scénario joué.
-fn afficher_rapport(rapport: &RapportScenario) {
-    if rapport.reussi {
-        println!("OK {}", rapport.nom);
+fn display_report(report: &ScenarioReport) {
+    if report.succeeded {
+        println!("OK {}", report.name);
         return;
     }
-    let echec = rapport.etapes.iter().find_map(|e| match &e.statut {
-        StatutEtape::Echouee(raison) => Some((e.nom.as_str(), raison.as_str())),
+    let failure = report.steps.iter().find_map(|e| match &e.status {
+        StepStatus::Unsuccessful(reason) => Some((e.name.as_str(), reason.as_str())),
         _ => None,
     });
-    let (etape, raison) = echec.unwrap_or(("?", "échec sans détail"));
+    let (step, reason) = failure.unwrap_or(("?", "échec sans détail"));
     println!(
-        "ECHEC {} étape {etape} : {}",
-        rapport.nom,
-        raison.replace('\n', " ")
+        "ECHEC {} étape {step} : {}",
+        report.name,
+        reason.replace('\n', " ")
     );
 }
 
 /// Liste YAML des rapports : chaque rapport décalé de deux espaces sous un tiret.
-fn rapports_en_yaml(rapports: &[RapportScenario]) -> String {
-    if rapports.is_empty() {
+fn reports_in_yaml(reports: &[ScenarioReport]) -> String {
+    if reports.is_empty() {
         return "[]\n".to_string();
     }
-    let mut sortie = String::new();
-    for rapport in rapports {
-        for (i, ligne) in rapport.vers_yaml().lines().enumerate() {
-            sortie.push_str(if i == 0 { "- " } else { "  " });
-            sortie.push_str(ligne);
-            sortie.push('\n');
+    let mut output = String::new();
+    for report in reports {
+        for (i, line) in report.to_yaml().lines().enumerate() {
+            output.push_str(if i == 0 { "- " } else { "  " });
+            output.push_str(line);
+            output.push('\n');
         }
     }
-    sortie
+    output
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let arguments = match analyser_arguments(&args) {
+    let arguments = match parse_arguments(&args) {
         Ok(arguments) => arguments,
         Err(message) => {
             eprintln!("nos-scenario : {message}\n{USAGE}");
             return ExitCode::from(2);
         }
     };
-    let mut resultats: Vec<Result<RapportScenario, ErreurScenario>> = Vec::new();
-    let mut rapports: Vec<RapportScenario> = Vec::new();
-    for chemin in &arguments.chemins {
-        let fichiers = match fichiers_de(chemin) {
-            Ok(fichiers) => fichiers,
-            Err(erreur) => {
-                afficher_erreur(chemin, &erreur);
-                resultats.push(Err(erreur));
+    let mut results: Vec<Result<ScenarioReport, ScenarioError>> = Vec::new();
+    let mut reports: Vec<ScenarioReport> = Vec::new();
+    for path in &arguments.paths {
+        let files = match files_of(path) {
+            Ok(files) => files,
+            Err(error) => {
+                display_error(path, &error);
+                results.push(Err(error));
                 continue;
             }
         };
-        for fichier in fichiers {
-            let scenario = match Scenario::charger(&fichier) {
+        for file in files {
+            let scenario = match Scenario::do_load(&file) {
                 Ok(scenario) => scenario,
-                Err(erreur) => {
-                    afficher_erreur(&fichier, &erreur);
-                    resultats.push(Err(erreur));
+                Err(error) => {
+                    display_error(&file, &error);
+                    results.push(Err(error));
                     continue;
                 }
             };
-            if !garde(arguments.filtre, &scenario) {
+            if !guard(arguments.filter, &scenario) {
                 continue;
             }
-            let problemes = scenario.verifier();
-            if !problemes.is_empty() {
-                afficher_problemes(&fichier, &problemes);
-                resultats.push(Err(ErreurScenario::Invalide {
-                    chemin: Some(fichier.clone()),
-                    problemes,
+            let problems = scenario.verify();
+            if !problems.is_empty() {
+                display_problems(&file, &problems);
+                results.push(Err(ScenarioError::Invalid {
+                    path: Some(file.clone()),
+                    problems,
                 }));
                 continue;
             }
-            if arguments.verifier {
-                println!("VALIDE {}", scenario.nom);
-                resultats.push(Ok(RapportScenario {
-                    nom: scenario.nom.clone(),
-                    reussi: true,
-                    etapes: Vec::new(),
+            if arguments.verify {
+                println!("VALIDE {}", scenario.name);
+                results.push(Ok(ScenarioReport {
+                    name: scenario.name.clone(),
+                    succeeded: true,
+                    steps: Vec::new(),
                 }));
                 continue;
             }
-            let mut options = OptionsExecution::depuis_environnement();
-            options.dossier_captures = arguments
+            let mut options = OptionsExecution::from_environment();
+            options.folder_captures = arguments
                 .captures
                 .clone()
-                .unwrap_or_else(|| PathBuf::from(CAPTURES_DEFAUT))
-                .join(&scenario.nom);
-            options.dossier_binaires = arguments.binaires.clone();
-            match scenario.executer(&options).await {
-                Ok(rapport) => {
-                    afficher_rapport(&rapport);
-                    rapports.push(rapport.clone());
-                    resultats.push(Ok(rapport));
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_CAPTURES))
+                .join(&scenario.name);
+            options.folder_binaries = arguments.binaries.clone();
+            match scenario.execute(&options).await {
+                Ok(report) => {
+                    display_report(&report);
+                    reports.push(report.clone());
+                    results.push(Ok(report));
                 }
-                Err(erreur) => {
-                    eprintln!("ERREUR {} : {erreur}", scenario.nom);
-                    resultats.push(Err(erreur));
+                Err(error) => {
+                    eprintln!("ERREUR {} : {error}", scenario.name);
+                    results.push(Err(error));
                 }
             }
         }
     }
-    let mut code = code_sortie(&resultats);
-    if let (Some(fichier), false) = (&arguments.rapport, arguments.verifier)
-        && let Err(e) = std::fs::write(fichier, rapports_en_yaml(&rapports))
+    let mut code = exit_code(&results);
+    if let (Some(file), false) = (&arguments.report, arguments.verify)
+        && let Err(e) = std::fs::write(file, reports_in_yaml(&reports))
     {
-        eprintln!("écriture de {} impossible : {e}", fichier.display());
+        eprintln!("écriture de {} impossible : {e}", file.display());
         code = code.max(3);
     }
     ExitCode::from(u8::try_from(code).unwrap_or(3))

@@ -10,10 +10,10 @@
 //! est joué par un espion de session (le simulateur ne le connaît pas) ; les propriétés qui
 //! comparent le journal du simulateur au plan se placent dans un profil sans `validate`.
 
-use nos_txn::application::ResultatApplication;
-use nos_txn::erreurs::EffetSurEquipement;
-use nos_txn::plan::EmpreintePlan;
-use nos_txn::suivi::{GenreMarque, IdTransaction, message_debut};
+use nos_txn::application::ApplicationResult;
+use nos_txn::errors::EffectOnDevice;
+use nos_txn::plan::PlanFingerprint;
+use nos_txn::tracked::{BrandKind, IdTransaction, start_message};
 use proptest::prelude::{ProptestConfig, Strategy, prop_assert, prop_assert_eq, prop_assume};
 use proptest::test_runner::TestRunner;
 
@@ -25,41 +25,41 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nos_connect::erreurs::{ErreurConnexion, ErreurRpc, EtiquetteRpc, SeveriteRpc, TypeErreurRpc};
+use nos_connect::errors::{ConnectionError, RpcError, RpcLabel, RpcSeverity, RpcErrorType};
 use nos_connect::netconf_client::{
-    Capacites, ClientNetconf, Connecteur, ConnecteurNetconf, Filtre, ObservateurEchanges,
-    OptionsEdition, SessionEquipement,
+    Capabilities, ClientNetconf, Connector, NetconfConnector, Filter, ExchangeObserver,
+    OptionsEdition, DeviceSession,
 };
-use nos_connect::netconf_transport::{Authentification, CibleSsh, Secret, VerificationHote};
-use nos_connect::profil::{ProfilEquipement, ReglagesEffectifs};
-use nos_data::arbre::{ArbreDonnees, IdDatastore};
-use nos_data::codec_xml::{OptionsDecodage, decoder_xml};
-use nos_devices::ecarts::{comparer, verifier_ecarts_sur_session};
-use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants};
-use nos_devices::synchro::{lire_config_equipement, synchroniser_sur_session};
-use nos_store::historique::FiltreJournal;
-use nos_store::moteur::{
-    ConfigStockee, Horodatage, IdEquipement, Magasin, NouveauCommit, NumeroCommit,
+use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::profile::{DeviceProfile, EffectiveSettings};
+use nos_data::tree::{DataTree, IdDatastore};
+use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+use nos_devices::drifts::{compare, verify_drifts_on_session};
+use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_devices::sync::{read_device_config, sync_on_session};
+use nos_store::history_log::LogFilter;
+use nos_store::engine::{
+    ConfigStored, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
 };
-use nos_testkit::sim_comportements::{Declencheur, Effet, Panne, Repetition};
+use nos_testkit::sim_behaviors::{Trigger, Effect, Failure, Repetition};
 use nos_testkit::sim_netconf::{
-    Authentification as AuthSim, ConfigSimulateur, ModuleYang, PoigneeSimulateur, Sens, Simulateur,
+    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
 };
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NoeudXml, SchemaLeger, TagErreur};
-use nos_txn::application::{OptionsApplication, RapportApplication, appliquer_plan};
-use nos_txn::erreurs::ErreurTxn;
-use nos_txn::plan::{Plan, calculer_plan};
-use nos_txn::suivi::{MarqueTransaction, analyser_message};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema, TagError};
+use nos_txn::application::{OptionsApplication, ApplicationReport, apply_plan};
+use nos_txn::errors::TxnError;
+use nos_txn::plan::{Plan, compute_plan};
+use nos_txn::tracked::{TransactionMark, parse_message};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
 const NS: &str = "urn:nos:wp124t";
-const NOM_PROFIL: &str = "profil-wp124t";
-const VAR_UTILISATEUR: &str = "NOS_WP124T_UTILISATEUR";
-const VAR_MOT_DE_PASSE: &str = "NOS_WP124T_MOT_DE_PASSE";
-const VAR_ENFANT: &str = "NOS_WP124T_ENFANT";
+const PROFILE_NAME: &str = "profil-wp124t";
+const VAR_USER: &str = "NOS_WP124T_UTILISATEUR";
+const VAR_PASSWORD: &str = "NOS_WP124T_MOT_DE_PASSE";
+const VAR_CHILD: &str = "NOS_WP124T_ENFANT";
 const URI_VALIDATE: &str = "urn:ietf:params:netconf:capability:validate:1.0";
-const SCHEMA_LEGER: &str =
-    "listes:\n  - chemin: /{urn:nos:wp124t}conf/{urn:nos:wp124t}interface\n    cles: [nom]\n";
+const LIGHT_SCHEMA: &str =
+    "lists:\n  - path: /{urn:nos:wp124t}conf/{urn:nos:wp124t}interface\n    keys: [nom]\n";
 
 const MODULE_YANG: &str = r#"module nos-wp124t {
   yang-version 1.1;
@@ -82,73 +82,73 @@ const MODULE_YANG: &str = r#"module nos-wp124t {
 // Aides générales (sans unwrap ni expect)
 // ---------------------------------------------------------------------------------------
 
-fn ok<T, E: std::fmt::Debug>(resultat: Result<T, E>, contexte: &str) -> T {
-    resultat.unwrap_or_else(|e| panic!("{contexte} : {e:?}"))
+fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
+    outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-fn present<T>(valeur: Option<T>, contexte: &str) -> T {
-    valeur.unwrap_or_else(|| panic!("{contexte} : absent"))
+fn present<T>(value: Option<T>, context: &str) -> T {
+    value.unwrap_or_else(|| panic!("{context} : absent"))
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `prefixe`.
-fn aleatoire(prefixe: &str) -> String {
-    static COMPTEUR: AtomicU64 = AtomicU64::new(0);
+/// Chaîne aléatoire (hexadécimale) précédée de `path_prefix`.
+fn random(path_prefix: &str) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let mut sortie = String::from(prefixe);
+    let mut output = String::from(path_prefix);
     for _ in 0..2 {
         let mut h = RandomState::new().build_hasher();
-        h.write_u64(COMPTEUR.fetch_add(1, Ordering::Relaxed));
+        h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
         h.write_u128(nanos);
-        sortie.push_str(&format!("{:016x}", h.finish()));
+        output.push_str(&format!("{:016x}", h.finish()));
     }
-    sortie
+    output
 }
 
 /// Garde la valeur pour toute la durée du processus (test seulement : les poignées sont partagées
 /// avec les rappels de l'espion).
-fn fuite<T>(valeur: T) -> &'static T {
-    Box::leak(Box::new(valeur))
+fn leak<T>(value: T) -> &'static T {
+    Box::leak(Box::new(value))
 }
 
 /// Identifiants posés par le parent dans l'environnement de l'enfant.
 #[derive(Clone)]
-struct Identifiants {
-    utilisateur: String,
-    mot_de_passe: String,
+struct Credentials {
+    user: String,
+    password: String,
 }
 
 /// L'équipement lit ses identifiants dans l'environnement et l'édition 2024 interdit `set_var` sans
 /// `unsafe` : le test relance son propre binaire (`--exact`) avec des variables posées par
 /// `Command::env`. Dans l'enfant : rend les identifiants. Dans le parent : lance l'enfant, vérifie
 /// qu'il a réussi, rend `None`.
-fn parent_ou_enfant(test: &str) -> Option<Identifiants> {
-    if std::env::var(VAR_ENFANT).as_deref() == Ok(test) {
-        return Some(Identifiants {
-            utilisateur: ok(std::env::var(VAR_UTILISATEUR), "variable utilisateur"),
-            mot_de_passe: ok(std::env::var(VAR_MOT_DE_PASSE), "variable mot de passe"),
+fn parent_or_child(test: &str) -> Option<Credentials> {
+    if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
+        return Some(Credentials {
+            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
+            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
         });
     }
     let exe = ok(std::env::current_exe(), "binaire de test");
-    let sortie: Output = ok(
+    let output: Output = ok(
         Command::new(exe)
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
-            .env(VAR_ENFANT, test)
-            .env(VAR_UTILISATEUR, aleatoire("u"))
-            .env(VAR_MOT_DE_PASSE, aleatoire("mdp"))
+            .env(VAR_CHILD, test)
+            .env(VAR_USER, random("u"))
+            .env(VAR_PASSWORD, random("mdp"))
             .output(),
         "lancement du test enfant",
     );
-    let texte = format!(
+    let text = format!(
         "{}\n{}",
-        String::from_utf8_lossy(&sortie.stdout),
-        String::from_utf8_lossy(&sortie.stderr)
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        sortie.status.success() && String::from_utf8_lossy(&sortie.stdout).contains("1 passed"),
-        "le test enfant {test} a échoué :\n{texte}"
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "le test enfant {test} a échoué :\n{text}"
     );
     None
 }
@@ -157,80 +157,80 @@ fn parent_ou_enfant(test: &str) -> Option<Identifiants> {
 // Données de test
 // ---------------------------------------------------------------------------------------
 
-fn element(nom: &str) -> NoeudXml {
-    NoeudXml::element(Some(NS), nom)
+fn element(name: &str) -> NodeXml {
+    NodeXml::element(Some(NS), name)
 }
 
-fn interface(nom: &str, description: &str, mtu: u32) -> NoeudXml {
+fn interface(name: &str, description: &str, mtu: u32) -> NodeXml {
     element("interface")
-        .avec_enfant(element("nom").avec_texte(nom))
-        .avec_enfant(element("description").avec_texte(description))
-        .avec_enfant(element("mtu").avec_texte(&mtu.to_string()))
+        .with_child(element("nom").with_text(name))
+        .with_child(element("description").with_text(description))
+        .with_child(element("mtu").with_text(&mtu.to_string()))
 }
 
-fn data(enfants: Vec<NoeudXml>) -> NoeudXml {
-    let mut d = NoeudXml::element(Some(NS_NETCONF_BASE), "data");
-    for e in enfants {
-        d = d.avec_enfant(e);
+fn data(children: Vec<NodeXml>) -> NodeXml {
+    let mut d = NodeXml::element(Some(NS_NETCONF_BASE), "data");
+    for e in children {
+        d = d.with_child(e);
     }
     d
 }
 
-fn schema() -> Arc<ContexteYang> {
-    let constructeur = ok(
-        ConstructeurContexte::nouveau().ajouter_module_texte(MODULE_YANG, FormatSource::Yang),
+fn schema() -> Arc<YangContext> {
+    let builder = ok(
+        ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(constructeur.compiler(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "compilation du module"))
 }
 
 /// Arbre de données des racines `conf` d'un `<data>` (ce que la copie contient après `sync-from`).
-fn arbre_de(schema: &Arc<ContexteYang>, racine: &NoeudXml) -> ArbreDonnees {
-    let xml: String = racine
-        .enfants
+fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
+    let xml: String = root
+        .children
         .iter()
-        .filter(|e| e.nom == "conf" && e.espace_noms.as_deref() == Some(NS))
-        .map(|e| e.serialiser())
+        .filter(|e| e.name == "conf" && e.namespace_names.as_deref() == Some(NS))
+        .map(|e| e.serialize())
         .collect();
     if xml.is_empty() {
-        return ArbreDonnees::nouveau(Arc::clone(schema));
+        return DataTree::new(Arc::clone(schema));
     }
     ok(
-        decoder_xml(schema, xml.as_bytes(), &OptionsDecodage::default()),
+        decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
         "décodage de la config",
     )
 }
 
-fn nom_operation(xml: &str) -> String {
-    match NoeudXml::analyser(xml) {
-        Ok(r) if r.nom == "rpc" => r.enfants.first().map(|e| e.nom.clone()).unwrap_or_default(),
-        Ok(r) => r.nom,
+fn operation_name(xml: &str) -> String {
+    match NodeXml::parse(xml) {
+        Ok(r) if r.name == "rpc" => r.children.first().map(|e| e.name.clone()).unwrap_or_default(),
+        Ok(r) => r.name,
         Err(_) => "illisible".to_owned(),
     }
 }
 
-fn contient_octets(meule: &[u8], aiguille: &[u8]) -> bool {
-    !aiguille.is_empty() && meule.windows(aiguille.len()).any(|f| f == aiguille)
+fn contains_bytes(millstone: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && millstone.windows(needle.len()).any(|f| f == needle)
 }
 
-fn panne_erreur_rpc(operation: &str, repetition: Repetition) -> Panne {
-    Panne {
-        declencheur: Declencheur::Operation(operation.to_owned()),
-        effet: Effet::ErreurRpc {
-            tag: TagErreur::InvalidValue,
+fn failure_error_rpc(operation: &str, repetition: Repetition) -> Failure {
+    Failure {
+        trigger: Trigger::Operation(operation.to_owned()),
+        effect: Effect::RpcError {
+            tag: TagError::InvalidValue,
             message: "refusé pour le test".to_owned(),
         },
         repetition,
     }
 }
 
-fn erreur_rpc_invalid_value() -> ErreurRpc {
-    ErreurRpc {
-        type_erreur: TypeErreurRpc::Protocol,
-        etiquette: EtiquetteRpc::InvalidValue,
-        severite: SeveriteRpc::Error,
-        etiquette_app: None,
-        chemin: None,
+fn rpc_error_invalid_value() -> RpcError {
+    RpcError {
+        error_type: RpcErrorType::Protocol,
+        label: RpcLabel::InvalidValue,
+        severity: RpcSeverity::Error,
+        label_app: None,
+        path: None,
         message: Some("refusé pour le test".to_owned()),
         info: Vec::new(),
     }
@@ -240,154 +240,154 @@ fn erreur_rpc_invalid_value() -> ErreurRpc {
 // Espion : session et connecteur qui notent les opérations et portent des rappels de test
 // ---------------------------------------------------------------------------------------
 
-type Rappel = Arc<dyn Fn() + Send + Sync>;
+type Callback = Arc<dyn Fn() + Send + Sync>;
 
-/// État partagé entre le banc et les sessions ouvertes par `appliquer_plan`.
+/// État partagé entre le banc et les sessions ouvertes par `apply_plan`.
 #[derive(Default)]
 struct Ctx {
     ops: Mutex<Vec<String>>,
-    lectures: AtomicUsize,
-    valider_refuse: AtomicBool,
-    commit_envoye: AtomicBool,
-    figer_apres_commit: AtomicBool,
-    apres_commit: Mutex<Option<Rappel>>,
-    avant_relecture: Mutex<Option<Rappel>>,
+    reads: AtomicUsize,
+    validate_refused: AtomicBool,
+    commit_sent: AtomicBool,
+    freeze_after_commit: AtomicBool,
+    after_commit: Mutex<Option<Callback>>,
+    before_reread: Mutex<Option<Callback>>,
 }
 
 impl Ctx {
-    fn noter(&self, op: &str) {
+    fn note(&self, op: &str) {
         if let Ok(mut ops) = self.ops.lock() {
             ops.push(op.to_owned());
         }
     }
 
-    fn rappel(emplacement: &Mutex<Option<Rappel>>) -> Option<Rappel> {
-        emplacement.lock().ok().and_then(|g| g.clone())
+    fn callback(location: &Mutex<Option<Callback>>) -> Option<Callback> {
+        location.lock().ok().and_then(|g| g.clone())
     }
 }
 
 /// Session réelle (simulateur) enveloppée : le simulateur ne sait pas répondre à `validate`, donc
 /// l'espion le joue lui-même (sans rien envoyer) et peut le refuser.
-struct Espion {
+struct Spy {
     inner: ClientNetconf,
     ctx: Arc<Ctx>,
 }
 
-impl SessionEquipement for Espion {
-    fn capacites(&self) -> &Capacites {
-        SessionEquipement::capacites(&self.inner)
+impl DeviceSession for Spy {
+    fn capabilities(&self) -> &Capabilities {
+        DeviceSession::capabilities(&self.inner)
     }
 
-    fn est_utilisable(&self) -> bool {
-        SessionEquipement::est_utilisable(&self.inner)
+    fn is_usable(&self) -> bool {
+        DeviceSession::is_usable(&self.inner)
     }
 
-    fn reglages(&self) -> Option<&ReglagesEffectifs> {
-        SessionEquipement::reglages(&self.inner)
+    fn settings(&self) -> Option<&EffectiveSettings> {
+        DeviceSession::settings(&self.inner)
     }
 
-    async fn lire_config(
+    async fn read_config(
         &mut self,
         source: IdDatastore,
-        filtre: Option<&Filtre>,
-    ) -> Result<Vec<u8>, ErreurConnexion> {
-        self.ctx.noter("get-config");
-        if self.ctx.lectures.fetch_add(1, Ordering::SeqCst) == 1
-            && let Some(rappel) = Ctx::rappel(&self.ctx.avant_relecture)
+        filter: Option<&Filter>,
+    ) -> Result<Vec<u8>, ConnectionError> {
+        self.ctx.note("get-config");
+        if self.ctx.reads.fetch_add(1, Ordering::SeqCst) == 1
+            && let Some(callback) = Ctx::callback(&self.ctx.before_reread)
         {
-            rappel();
+            callback();
         }
-        self.inner.lire_config(source, filtre).await
+        self.inner.read_config(source, filter).await
     }
 
-    async fn lire_etat(&mut self, filtre: Option<&Filtre>) -> Result<Vec<u8>, ErreurConnexion> {
-        self.ctx.noter("get");
-        self.inner.lire_etat(filtre).await
+    async fn read_state(&mut self, filter: Option<&Filter>) -> Result<Vec<u8>, ConnectionError> {
+        self.ctx.note("get");
+        self.inner.read_state(filter).await
     }
 
-    async fn obtenir_schema(
+    async fn obtain_schema(
         &mut self,
-        identifiant: &str,
+        identifier: &str,
         version: Option<&str>,
         format: &str,
-    ) -> Result<String, ErreurConnexion> {
+    ) -> Result<String, ConnectionError> {
         self.inner
-            .obtenir_schema(identifiant, version, format)
+            .obtain_schema(identifier, version, format)
             .await
     }
 
-    async fn editer(
+    async fn edit(
         &mut self,
-        cible: IdDatastore,
+        target: IdDatastore,
         config: &[u8],
         options: &OptionsEdition,
-    ) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("edit-config");
-        self.inner.editer(cible, config, options).await
+    ) -> Result<(), ConnectionError> {
+        self.ctx.note("edit-config");
+        self.inner.edit(target, config, options).await
     }
 
-    async fn verrouiller(&mut self, cible: IdDatastore) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("lock");
-        self.inner.verrouiller(cible).await
+    async fn acquire_lock(&mut self, target: IdDatastore) -> Result<(), ConnectionError> {
+        self.ctx.note("lock");
+        self.inner.acquire_lock(target).await
     }
 
-    async fn deverrouiller(&mut self, cible: IdDatastore) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("unlock");
-        self.inner.deverrouiller(cible).await
+    async fn unlock(&mut self, target: IdDatastore) -> Result<(), ConnectionError> {
+        self.ctx.note("unlock");
+        self.inner.unlock(target).await
     }
 
-    async fn valider(&mut self, _source: IdDatastore) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("validate");
-        if self.ctx.valider_refuse.load(Ordering::SeqCst) {
-            return Err(ErreurConnexion::Rpc {
-                equipement: "r1".to_owned(),
-                erreurs: vec![erreur_rpc_invalid_value()],
+    async fn validate(&mut self, _source: IdDatastore) -> Result<(), ConnectionError> {
+        self.ctx.note("validate");
+        if self.ctx.validate_refused.load(Ordering::SeqCst) {
+            return Err(ConnectionError::Rpc {
+                device: "r1".to_owned(),
+                errors: vec![rpc_error_invalid_value()],
             });
         }
         Ok(())
     }
 
-    async fn valider_candidat(&mut self) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("commit");
-        let resultat = self.inner.valider_candidat().await;
-        if resultat.is_ok() {
-            self.ctx.commit_envoye.store(true, Ordering::SeqCst);
-            if let Some(rappel) = Ctx::rappel(&self.ctx.apres_commit) {
-                rappel();
+    async fn validate_candidate(&mut self) -> Result<(), ConnectionError> {
+        self.ctx.note("commit");
+        let outcome = self.inner.validate_candidate().await;
+        if outcome.is_ok() {
+            self.ctx.commit_sent.store(true, Ordering::SeqCst);
+            if let Some(callback) = Ctx::callback(&self.ctx.after_commit) {
+                callback();
             }
-            if self.ctx.figer_apres_commit.load(Ordering::SeqCst) {
+            if self.ctx.freeze_after_commit.load(Ordering::SeqCst) {
                 std::future::pending::<()>().await;
             }
         }
-        resultat
+        outcome
     }
 
-    async fn abandonner(&mut self) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("discard-changes");
-        self.inner.abandonner().await
+    async fn abandon(&mut self) -> Result<(), ConnectionError> {
+        self.ctx.note("discard-changes");
+        self.inner.abandon().await
     }
 
-    async fn fermer(self) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("close-session");
-        self.inner.fermer().await
+    async fn close(self) -> Result<(), ConnectionError> {
+        self.ctx.note("close-session");
+        self.inner.close().await
     }
 }
 
-struct Espionneur {
-    inner: ConnecteurNetconf,
+struct SpyWatcher {
+    inner: NetconfConnector,
     ctx: Arc<Ctx>,
 }
 
-impl Connecteur for Espionneur {
-    type Session = Espion;
+impl Connector for SpyWatcher {
+    type Session = Spy;
 
-    async fn ouvrir(
+    async fn open(
         &self,
-        cible: &CibleSsh,
-        observateur: Option<Arc<dyn ObservateurEchanges>>,
-    ) -> Result<Espion, ErreurConnexion> {
-        let inner = self.inner.ouvrir(cible, observateur).await?;
-        Ok(Espion {
+        target: &SshTarget,
+        observer: Option<Arc<dyn ExchangeObserver>>,
+    ) -> Result<Spy, ConnectionError> {
+        let inner = self.inner.open(target, observer).await?;
+        Ok(Spy {
             inner,
             ctx: Arc::clone(&self.ctx),
         })
@@ -400,292 +400,292 @@ impl Connecteur for Espionneur {
 
 /// Réglages d'un banc.
 struct Params {
-    depart: NoeudXml,
-    cible: &'static str,
-    verrou: bool,
-    valider: bool,
-    pannes: Vec<Panne>,
-    reponse_s: u64,
+    departure: NodeXml,
+    target: &'static str,
+    lock: bool,
+    validate: bool,
+    outages: Vec<Failure>,
+    response_s: u64,
 }
 
 impl Params {
     /// Profil `candidate` avec verrou et `validate`.
-    fn candidate(depart: NoeudXml) -> Params {
+    fn candidate(departure: NodeXml) -> Params {
         Params {
-            depart,
-            cible: "candidate",
-            verrou: true,
-            valider: true,
-            pannes: Vec::new(),
-            reponse_s: 30,
+            departure,
+            target: "candidate",
+            lock: true,
+            validate: true,
+            outages: Vec::new(),
+            response_s: 30,
         }
     }
 
-    fn sans_validate(mut self) -> Params {
-        self.valider = false;
+    fn without_validate(mut self) -> Params {
+        self.validate = false;
         self
     }
 
-    fn avec_pannes(mut self, pannes: Vec<Panne>) -> Params {
-        self.pannes = pannes;
+    fn with_failures(mut self, outages: Vec<Failure>) -> Params {
+        self.outages = outages;
         self
     }
 
-    fn profil_yaml(&self) -> String {
+    fn profile_yaml(&self) -> String {
         format!(
-            "nom: {NOM_PROFIL}\nmarque: test\nmodele: simulateur\nfamille: test\nniveau_support: simulateur\n\
-             reconnaissance:\n  - \"urn:ietf:params:netconf:base:1.0\"\n\
-             modules:\n  source: get-schema\n  depart: [\"nos-wp124t\"]\n\
-             datastore_cible: {}\nverrouiller: {}\nvalider_avant_commit: {}\n\
-             filtres_lecture:\n  - '<conf xmlns=\"{NS}\"/>'\n\
-             delais:\n  connexion_s: 10\n  reponse_s: {}\n",
-            self.cible, self.verrou, self.valider, self.reponse_s
+            "name: {PROFILE_NAME}\nbrand: test\nmodel: simulateur\nfamily: test\nsupport_level: simulateur\n\
+             recognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\n\
+             modules:\n  source: get-schema\n  departure: [\"nos-wp124t\"]\n\
+             target_datastore: {}\nacquire_lock: {}\nvalidate_before_commit: {}\n\
+             read_filters:\n  - '<conf xmlns=\"{NS}\"/>'\n\
+             timeouts:\n  connection_s: 10\n  response_s: {}\n",
+            self.target, self.lock, self.validate, self.response_s
         )
     }
 }
 
-async fn demarrer_sim(
-    ids: &Identifiants,
+async fn start_sim(
+    ids: &Credentials,
     params: &Params,
-    pannes: Vec<Panne>,
-) -> PoigneeSimulateur {
-    let mut cfg = ConfigSimulateur::nouvelle(
+    outages: Vec<Failure>,
+) -> SimulatorHandle {
+    let mut cfg = ConfigSimulator::new_value(
         "sim-wp124t",
-        AuthSim::MotDePasse {
-            utilisateur: ids.utilisateur.clone(),
-            mot_de_passe: ids.mot_de_passe.clone(),
+        AuthSim::Password {
+            user: ids.user.clone(),
+            password: ids.password.clone(),
         },
     );
-    cfg.config_initiale = Some(Arc::new(params.depart.clone()));
-    cfg.schema = ok(SchemaLeger::depuis_yaml(SCHEMA_LEGER), "schéma léger");
+    cfg.config_initial = Some(Arc::new(params.departure.clone()));
+    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
     cfg.modules = vec![ModuleYang {
-        nom: "nos-wp124t".to_owned(),
+        name: "nos-wp124t".to_owned(),
         revision: "2024-01-10".to_owned(),
-        espace_noms: NS.to_owned(),
-        texte: MODULE_YANG.to_owned(),
+        namespace_names: NS.to_owned(),
+        text: MODULE_YANG.to_owned(),
     }];
-    if params.valider {
-        cfg.capacites_supplementaires = vec![URI_VALIDATE.to_owned()];
+    if params.validate {
+        cfg.capabilities_additional = vec![URI_VALIDATE.to_owned()];
     }
-    cfg.comportements.pannes = pannes;
-    ok(Simulateur::demarrer(cfg).await, "démarrage du simulateur")
+    cfg.behaviors.outages = outages;
+    ok(Simulator::start(cfg).await, "démarrage du simulateur")
 }
 
 /// État observable du magasin pour `r1`.
 #[derive(Debug, PartialEq)]
-struct Etat {
-    version: Option<NumeroCommit>,
+struct State {
+    version: Option<CommitNumber>,
     commits: usize,
 }
 
-struct Banc {
-    sim: &'static PoigneeSimulateur,
-    magasin: &'static Magasin,
-    schema: Arc<ContexteYang>,
-    profil: ProfilEquipement,
-    ids: Identifiants,
+struct Bench {
+    sim: &'static SimulatorHandle,
+    store: &'static Store,
+    schema: Arc<YangContext>,
+    profile: DeviceProfile,
+    ids: Credentials,
     ctx: Arc<Ctx>,
-    horloge: AtomicU64,
+    clock: AtomicU64,
 }
 
-impl Banc {
+impl Bench {
     /// Banc avec une copie synchronisée : un premier simulateur (sans panne) sert à la
     /// synchronisation, puis le simulateur de test (avec les pannes demandées, compteurs à zéro)
     /// prend sa place pour l'application.
-    async fn creer(ids: Identifiants, params: Params) -> Banc {
-        let sim_sync = demarrer_sim(&ids, &params, Vec::new()).await;
-        let sim = fuite(demarrer_sim(&ids, &params, params.pannes.clone()).await);
-        let magasin = fuite(ok(Magasin::en_memoire(), "magasin"));
-        let profil = ok(
-            ProfilEquipement::depuis_yaml(&params.profil_yaml()),
+    async fn create(ids: Credentials, params: Params) -> Bench {
+        let sim_sync = start_sim(&ids, &params, Vec::new()).await;
+        let sim = leak(start_sim(&ids, &params, params.outages.clone()).await);
+        let store = leak(ok(Store::in_memory(), "magasin"));
+        let profile = ok(
+            DeviceProfile::from_yaml(&params.profile_yaml()),
             "profil",
         );
         let r1 = ok(
-            Equipement::nouveau(
+            Device::new(
                 "r1",
                 "127.0.0.1",
-                NOM_PROFIL,
-                SourceIdentifiants::Environnement {
-                    utilisateur: VAR_UTILISATEUR.to_owned(),
-                    mot_de_passe: VAR_MOT_DE_PASSE.to_owned(),
+                PROFILE_NAME,
+                CredentialsSource::Environment {
+                    user: VAR_USER.to_owned(),
+                    password: VAR_PASSWORD.to_owned(),
                 },
-                &sim.empreinte_cle_hote(),
+                &sim.fingerprint_host_key(),
             ),
             "équipement",
         )
-        .avec_port(sim.adresse().port());
+        .with_port(sim.address().port());
         ok(
-            Inventaire::sur(magasin).ajouter(
+            Inventory::on(store).add(
                 r1,
-                &[NOM_PROFIL.to_owned()],
+                &[PROFILE_NAME.to_owned()],
                 "alice",
-                Horodatage(1_700_000_000_000),
+                Timestamp(1_700_000_000_000),
             ),
             "déclaration de r1",
         );
-        let banc = Banc {
+        let bench = Bench {
             sim,
-            magasin,
+            store,
             schema: schema(),
-            profil,
+            profile,
             ids,
             ctx: Arc::new(Ctx::default()),
-            horloge: AtomicU64::new(1),
+            clock: AtomicU64::new(1),
         };
-        banc.synchroniser_sur(&sim_sync).await;
-        sim_sync.arreter().await;
-        banc
+        bench.sync_on(&sim_sync).await;
+        sim_sync.stop().await;
+        bench
     }
 
-    fn id(&self) -> IdEquipement {
-        ok(IdEquipement::nouveau("r1"), "identifiant")
+    fn id(&self) -> DeviceId {
+        ok(DeviceId::new("r1"), "identifiant")
     }
 
-    fn horodatage(&self) -> Horodatage {
-        Horodatage(1_700_000_000_000 + self.horloge.fetch_add(1, Ordering::Relaxed))
+    fn timestamp(&self) -> Timestamp {
+        Timestamp(1_700_000_000_000 + self.clock.fetch_add(1, Ordering::Relaxed))
     }
 
-    fn equipement(&self) -> Equipement {
+    fn device(&self) -> Device {
         present(
             ok(
-                Inventaire::sur(self.magasin).obtenir(&self.id()),
+                Inventory::on(self.store).obtain(&self.id()),
                 "obtenir r1",
             ),
             "r1",
         )
     }
 
-    fn cible_de(&self, sim: &PoigneeSimulateur) -> CibleSsh {
-        let mut cible = CibleSsh::nouvelle(
+    fn target_of(&self, sim: &SimulatorHandle) -> SshTarget {
+        let mut target = SshTarget::new_value(
             "127.0.0.1",
-            &self.ids.utilisateur,
-            Authentification::MotDePasse(Secret::nouveau(self.ids.mot_de_passe.clone())),
-            VerificationHote::Empreinte(sim.empreinte_cle_hote()),
+            &self.ids.user,
+            Authentication::Password(Secret::new(self.ids.password.clone())),
+            HostVerification::Fingerprint(sim.fingerprint_host_key()),
         );
-        cible.port = sim.adresse().port();
-        cible
+        target.port = sim.address().port();
+        target
     }
 
-    fn connecteur(&self) -> ConnecteurNetconf {
-        ConnecteurNetconf::pour_profil(self.profil.clone())
+    fn connector(&self) -> NetconfConnector {
+        NetconfConnector::per_profile(self.profile.clone())
     }
 
     /// Session ordinaire (non espionnée) sur le simulateur de test.
     async fn session(&self) -> ClientNetconf {
         ok(
-            self.connecteur()
-                .ouvrir(&self.cible_de(self.sim), None)
+            self.connector()
+                .open(&self.target_of(self.sim), None)
                 .await,
             "ouverture de la session",
         )
     }
 
-    fn reglages(&self) -> ReglagesEffectifs {
-        let capacites = ok(
-            Capacites::depuis_uris(&self.sim.capacites()),
+    fn settings(&self) -> EffectiveSettings {
+        let capabilities = ok(
+            Capabilities::from_uris(&self.sim.capabilities()),
             "capacités du simulateur",
         );
-        ok(self.profil.reglages_effectifs(&capacites), "réglages")
+        ok(self.profile.effective_settings(&capabilities), "réglages")
     }
 
     /// `sync-from` de `r1` depuis `sim` (la copie devient la config de ce simulateur).
-    async fn synchroniser_sur(&self, sim: &PoigneeSimulateur) {
+    async fn sync_on(&self, sim: &SimulatorHandle) {
         let mut session = ok(
-            self.connecteur().ouvrir(&self.cible_de(sim), None).await,
+            self.connector().open(&self.target_of(sim), None).await,
             "session de synchronisation",
         );
         ok(
-            synchroniser_sur_session(
+            sync_on_session(
                 &mut session,
-                &self.equipement(),
+                &self.device(),
                 None,
                 &self.schema,
-                self.magasin,
+                self.store,
                 "alice",
-                self.horodatage(),
+                self.timestamp(),
             )
             .await,
             "synchronisation",
         );
-        let _ = session.fermer().await;
+        let _ = session.close().await;
     }
 
-    fn copie(&self) -> ConfigStockee {
+    fn copy(&self) -> ConfigStored {
         present(
             ok(
-                self.magasin.lire_config(&self.id(), &self.schema),
+                self.store.read_config(&self.id(), &self.schema),
                 "lire la config",
             ),
             "copie de r1",
         )
     }
 
-    fn etat(&self) -> Etat {
-        Etat {
+    fn state(&self) -> State {
+        State {
             version: ok(
-                self.magasin.lire_config(&self.id(), &self.schema),
+                self.store.read_config(&self.id(), &self.schema),
                 "lire la config",
             )
             .map(|c| c.version),
-            commits: ok(self.magasin.journal(&FiltreJournal::default()), "journal").len(),
+            commits: ok(self.store.log(&LogFilter::default()), "journal").len(),
         }
     }
 
     /// Marques de transaction du journal, de la plus récente à la plus ancienne.
-    fn marques(&self) -> Vec<MarqueTransaction> {
-        ok(self.magasin.journal(&FiltreJournal::default()), "journal")
+    fn marks(&self) -> Vec<TransactionMark> {
+        ok(self.store.log(&LogFilter::default()), "journal")
             .iter()
-            .filter_map(|c| analyser_message(&c.message))
+            .filter_map(|c| parse_message(&c.message))
             .collect()
     }
 
     /// Config voulue (un `<data>`) décodée.
-    fn arbre(&self, racine: &NoeudXml) -> ArbreDonnees {
-        arbre_de(&self.schema, racine)
+    fn tree(&self, root: &NodeXml) -> DataTree {
+        tree_of(&self.schema, root)
     }
 
     /// Config courante du simulateur de test (racines `conf`).
-    fn arbre_sim(&self) -> ArbreDonnees {
-        arbre_de(&self.schema, &self.sim.config(Datastore::Running))
+    fn tree_sim(&self) -> DataTree {
+        tree_of(&self.schema, &self.sim.config(Datastore::Running))
     }
 
-    fn plan_vers(&self, voulue: &NoeudXml) -> Plan {
-        let copie = self.copie();
+    fn plan_to(&self, desired: &NodeXml) -> Plan {
+        let copy = self.copy();
         ok(
-            calculer_plan(&self.id(), &copie, &self.arbre(voulue), &self.reglages()),
+            compute_plan(&self.id(), &copy, &self.tree(desired), &self.settings()),
             "calcul du plan",
         )
     }
 
-    fn options(&self, auteur: &str, message: &str) -> OptionsApplication {
-        OptionsApplication::nouvelles(
-            auteur,
+    fn options(&self, author: &str, message: &str) -> OptionsApplication {
+        OptionsApplication::new_items(
+            author,
             message,
-            self.horodatage(),
+            self.timestamp(),
             Arc::clone(&self.schema),
-            self.reglages(),
+            self.settings(),
         )
     }
 
-    async fn appliquer(&self, plan: &Plan) -> Result<RapportApplication, ErreurTxn> {
-        self.appliquer_avec(plan, &self.options("alice", "j1"))
+    async fn apply(&self, plan: &Plan) -> Result<ApplicationReport, TxnError> {
+        self.apply_with(plan, &self.options("alice", "j1"))
             .await
     }
 
-    async fn appliquer_avec(
+    async fn apply_with(
         &self,
         plan: &Plan,
         options: &OptionsApplication,
-    ) -> Result<RapportApplication, ErreurTxn> {
+    ) -> Result<ApplicationReport, TxnError> {
         if let Ok(mut ops) = self.ctx.ops.lock() {
             ops.clear();
         }
-        self.ctx.lectures.store(0, Ordering::SeqCst);
-        let connecteur = Espionneur {
-            inner: self.connecteur(),
+        self.ctx.reads.store(0, Ordering::SeqCst);
+        let connector = SpyWatcher {
+            inner: self.connector(),
             ctx: Arc::clone(&self.ctx),
         };
-        appliquer_plan(plan, &connecteur, &self.equipement(), self.magasin, options).await
+        apply_plan(plan, &connector, &self.device(), self.store, options).await
     }
 
     /// Opérations envoyées par la dernière application, sans le `close-session` final.
@@ -701,21 +701,21 @@ impl Banc {
     /// simulateur ne l'a jamais reçu.
     fn ops_sim(&self) -> Vec<String> {
         self.sim
-            .journal()
+            .log()
             .into_iter()
-            .filter(|m| matches!(m.sens, Sens::Recu))
-            .map(|m| nom_operation(&m.xml))
+            .filter(|m| matches!(m.direction, Direction::Received))
+            .map(|m| operation_name(&m.xml))
             .collect()
     }
 
     /// Écrit un commit sans changement (marqueur fabriqué à la main).
-    fn marqueur(&self, message: &str) -> NumeroCommit {
+    fn marker(&self, message: &str) -> CommitNumber {
         ok(
-            self.magasin.valider_commit(NouveauCommit {
-                auteur: "alice".to_owned(),
+            self.store.validate_commit(NewCommit {
+                author: "alice".to_owned(),
                 message: message.to_owned(),
-                horodatage: self.horodatage(),
-                changements: Vec::new(),
+                timestamp: self.timestamp(),
+                changes: Vec::new(),
             }),
             "marqueur",
         )
@@ -724,17 +724,17 @@ impl Banc {
 
 /// Opérations attendues d'un plan : celles des étapes, avec la relecture (`get-config`) insérée
 /// juste après le point d'effet, avant les `unlock`.
-fn ops_du_plan(plan: &Plan) -> Vec<String> {
+fn plan_ops(plan: &Plan) -> Vec<String> {
     let mut ops: Vec<String> = plan
-        .etapes
+        .steps
         .iter()
         .map(|e| e.operation_netconf().to_owned())
         .collect();
-    let point = plan.etapes.iter().position(|e| {
+    let point = plan.steps.iter().position(|e| {
         matches!(
             e,
-            nos_txn::plan::EtapePlan::ValiderCandidat
-                | nos_txn::plan::EtapePlan::Editer(IdDatastore::Running)
+            nos_txn::plan::PlanStep::ValidateCandidate
+                | nos_txn::plan::PlanStep::Edit(IdDatastore::Running)
         )
     });
     if let Some(i) = point {
@@ -756,10 +756,10 @@ fn interfaces() -> impl Strategy<Value = Interfaces> {
     proptest::collection::btree_map(0u8..6, (0u8..4, 1200u32..9200), 0..5)
 }
 
-fn config_de(m: &Interfaces) -> NoeudXml {
-    let mut c = element("conf").avec_enfant(element("nom").avec_texte("routeur"));
+fn config_of(m: &Interfaces) -> NodeXml {
+    let mut c = element("conf").with_child(element("nom").with_text("routeur"));
     for (k, (d, mtu)) in m {
-        c = c.avec_enfant(interface(
+        c = c.with_child(interface(
             &format!("eth{k}"),
             DESCRIPTIONS[usize::from(*d) % DESCRIPTIONS.len()],
             *mtu,
@@ -768,7 +768,7 @@ fn config_de(m: &Interfaces) -> NoeudXml {
     data(vec![c])
 }
 
-fn reglage() -> ProptestConfig {
+fn setting() -> ProptestConfig {
     ProptestConfig {
         cases: 32,
         failure_persistence: None,
@@ -778,55 +778,55 @@ fn reglage() -> ProptestConfig {
 
 /// Un cas : un moteur `tokio` à un seul fil par cas (les simulateurs de ce cas disparaissent avec
 /// lui).
-fn bloquer<F: std::future::Future>(futur: F) -> F::Output {
+fn do_block<F: std::future::Future>(future: F) -> F::Output {
     ok(
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build(),
         "moteur tokio",
     )
-    .block_on(futur)
+    .block_on(future)
 }
 
 /// Ce qu'une application a laissé derrière elle.
 struct Execution {
-    banc: Banc,
+    bench: Bench,
     plan: Plan,
-    resultat: Result<RapportApplication, ErreurTxn>,
-    avant: Etat,
-    copie_avant: ConfigStockee,
-    running_avant: String,
+    outcome: Result<ApplicationReport, TxnError>,
+    prior: State,
+    copy_before: ConfigStored,
+    running_before: String,
 }
 
-/// Banc (profil `candidate`, verrou, sans `validate` côté simulateur), plan vers `voulue`, puis
+/// Banc (profil `candidate`, verrou, sans `validate` côté simulateur), plan vers `desired`, puis
 /// application.
-async fn executer(ids: Identifiants, params: Params, voulue: &Interfaces) -> Execution {
-    let banc = Banc::creer(ids, params).await;
-    let plan = banc.plan_vers(&config_de(voulue));
-    let avant = banc.etat();
-    let copie_avant = banc.copie();
-    let running_avant = banc.sim.config(Datastore::Running).serialiser();
-    let resultat = if plan.est_vide() {
-        Err(ErreurTxn::PlanPerime {
-            equipement: banc.id(),
+async fn execute(ids: Credentials, params: Params, desired: &Interfaces) -> Execution {
+    let bench = Bench::create(ids, params).await;
+    let plan = bench.plan_to(&config_of(desired));
+    let prior = bench.state();
+    let copy_before = bench.copy();
+    let running_before = bench.sim.config(Datastore::Running).serialize();
+    let outcome = if plan.is_empty() {
+        Err(TxnError::ExpiredPlan {
+            device: bench.id(),
             base: plan.version_base,
-            actuelle: None,
+            present: None,
         })
     } else {
-        banc.appliquer(&plan).await
+        bench.apply(&plan).await
     };
     Execution {
-        banc,
+        bench,
         plan,
-        resultat,
-        avant,
-        copie_avant,
-        running_avant,
+        outcome,
+        prior,
+        copy_before,
+        running_before,
     }
 }
 
-fn params_de(depart: &Interfaces) -> Params {
-    Params::candidate(config_de(depart)).sans_validate()
+fn params_of(departure: &Interfaces) -> Params {
+    Params::candidate(config_of(departure)).without_validate()
 }
 
 // ---------------------------------------------------------------------------------------
@@ -835,237 +835,237 @@ fn params_de(depart: &Interfaces) -> Params {
 
 // exigence: BRIEF-SIG-1, BRIEF-TEST-2
 #[test]
-fn prop_octets_envoyes_egaux_au_plan() {
-    let Some(ids) = parent_ou_enfant("prop_octets_envoyes_egaux_au_plan") else {
+fn prop_bytes_sent_equal_to_plan() {
+    let Some(ids) = parent_or_child("prop_bytes_sent_equal_to_plan") else {
         return;
     };
-    let mut runner = TestRunner::new(reglage());
-    let resultat = runner.run(&(interfaces(), interfaces()), |(depart, voulue)| {
-        let ex = bloquer(executer(ids.clone(), params_de(&depart), &voulue));
-        prop_assume!(!ex.plan.est_vide());
-        prop_assert!(ex.resultat.is_ok(), "application : {:?}", ex.resultat);
-        let mut attendu = vec!["hello".to_owned()];
-        attendu.extend(ops_du_plan(&ex.plan));
-        attendu.push("close-session".to_owned());
-        prop_assert_eq!(ex.banc.ops_sim(), attendu);
-        let editions: Vec<_> = ex
-            .banc
+    let mut runner = TestRunner::new(setting());
+    let outcome = runner.run(&(interfaces(), interfaces()), |(departure, desired)| {
+        let example = do_block(execute(ids.clone(), params_of(&departure), &desired));
+        prop_assume!(!example.plan.is_empty());
+        prop_assert!(example.outcome.is_ok(), "application : {:?}", example.outcome);
+        let mut expected = vec!["hello".to_owned()];
+        expected.extend(plan_ops(&example.plan));
+        expected.push("close-session".to_owned());
+        prop_assert_eq!(example.bench.ops_sim(), expected);
+        let editions: Vec<_> = example
+            .bench
             .sim
-            .journal()
+            .log()
             .into_iter()
-            .filter(|m| matches!(m.sens, Sens::Recu) && nom_operation(&m.xml) == "edit-config")
+            .filter(|m| matches!(m.direction, Direction::Received) && operation_name(&m.xml) == "edit-config")
             .collect();
         prop_assert_eq!(editions.len(), 1);
-        prop_assert!(contient_octets(&editions[0].octets, &ex.plan.charge));
+        prop_assert!(contains_bytes(&editions[0].bytes, &example.plan.load));
         Ok(())
     });
-    assert!(resultat.is_ok(), "{resultat:?}");
+    assert!(outcome.is_ok(), "{outcome:?}");
 }
 
 // exigence: BRIEF-SIG-1, BRIEF-TEST-2
 #[test]
-fn prop_equipement_et_copie_egaux_a_la_cible() {
-    let Some(ids) = parent_ou_enfant("prop_equipement_et_copie_egaux_a_la_cible") else {
+fn prop_device_and_copy_equal_to_target() {
+    let Some(ids) = parent_or_child("prop_device_and_copy_equal_to_target") else {
         return;
     };
-    let mut runner = TestRunner::new(reglage());
-    let resultat = runner.run(&(interfaces(), interfaces()), |(depart, voulue)| {
-        let ex = bloquer(executer(ids.clone(), params_de(&depart), &voulue));
-        prop_assume!(!ex.plan.est_vide());
-        prop_assert!(ex.resultat.is_ok(), "application : {:?}", ex.resultat);
-        let mode = ex.plan.mode_defauts;
-        let equipement = comparer(&ex.banc.arbre_sim(), &ex.plan.voulue, mode);
-        prop_assert!(equipement.is_ok_and(|d| d.est_vide()), "running = cible");
-        let copie = comparer(&ex.banc.copie().arbre, &ex.plan.voulue, mode);
-        prop_assert!(copie.is_ok_and(|d| d.est_vide()), "copie = cible");
+    let mut runner = TestRunner::new(setting());
+    let outcome = runner.run(&(interfaces(), interfaces()), |(departure, desired)| {
+        let example = do_block(execute(ids.clone(), params_of(&departure), &desired));
+        prop_assume!(!example.plan.is_empty());
+        prop_assert!(example.outcome.is_ok(), "application : {:?}", example.outcome);
+        let mode = example.plan.defaults_mode;
+        let device = compare(&example.bench.tree_sim(), &example.plan.desired, mode);
+        prop_assert!(device.is_ok_and(|d| d.is_empty()), "running = cible");
+        let copy = compare(&example.bench.copy().tree, &example.plan.desired, mode);
+        prop_assert!(copy.is_ok_and(|d| d.is_empty()), "copie = cible");
         Ok(())
     });
-    assert!(resultat.is_ok(), "{resultat:?}");
+    assert!(outcome.is_ok(), "{outcome:?}");
 }
 
 // exigence: RFC6241-8.3.4.1-MUST-1, BRIEF-TEST-2
 #[test]
-fn prop_echec_ne_change_rien() {
-    let Some(ids) = parent_ou_enfant("prop_echec_ne_change_rien") else {
+fn prop_failure_changes_nothing() {
+    let Some(ids) = parent_or_child("prop_failure_changes_nothing") else {
         return;
     };
-    let mut runner = TestRunner::new(reglage());
-    let resultat = runner.run(
+    let mut runner = TestRunner::new(setting());
+    let outcome = runner.run(
         &(interfaces(), interfaces(), 0usize..4),
-        |(depart, voulue, choix)| {
+        |(departure, desired, choice)| {
             // 0 : lock, 1 : edit-config, 2 : validate (joué par l'espion), 3 : commit
-            let mut params = Params::candidate(config_de(&depart)).sans_validate();
-            match choix {
+            let mut params = Params::candidate(config_of(&departure)).without_validate();
+            match choice {
                 0 => {
                     params =
-                        params.avec_pannes(vec![panne_erreur_rpc("lock", Repetition::Toujours)])
+                        params.with_failures(vec![failure_error_rpc("lock", Repetition::Always)])
                 }
                 1 => {
                     params = params
-                        .avec_pannes(vec![panne_erreur_rpc("edit-config", Repetition::Toujours)]);
+                        .with_failures(vec![failure_error_rpc("edit-config", Repetition::Always)]);
                 }
                 3 => {
                     params =
-                        params.avec_pannes(vec![panne_erreur_rpc("commit", Repetition::Toujours)])
+                        params.with_failures(vec![failure_error_rpc("commit", Repetition::Always)])
                 }
-                _ => params.valider = true,
+                _ => params.validate = true,
             }
-            let valider = choix == 2;
-            let ex = bloquer(async {
-                let banc = Banc::creer(ids.clone(), params).await;
-                banc.ctx.valider_refuse.store(valider, Ordering::SeqCst);
-                let plan = banc.plan_vers(&config_de(&voulue));
-                let avant = banc.etat();
-                let copie_avant = banc.copie();
-                let running_avant = banc.sim.config(Datastore::Running).serialiser();
-                let resultat = if plan.est_vide() {
-                    Err(ErreurTxn::PlanPerime {
-                        equipement: banc.id(),
+            let validate = choice == 2;
+            let example = do_block(async {
+                let bench = Bench::create(ids.clone(), params).await;
+                bench.ctx.validate_refused.store(validate, Ordering::SeqCst);
+                let plan = bench.plan_to(&config_of(&desired));
+                let prior = bench.state();
+                let copy_before = bench.copy();
+                let running_before = bench.sim.config(Datastore::Running).serialize();
+                let outcome = if plan.is_empty() {
+                    Err(TxnError::ExpiredPlan {
+                        device: bench.id(),
                         base: plan.version_base,
-                        actuelle: None,
+                        present: None,
                     })
                 } else {
-                    banc.appliquer(&plan).await
+                    bench.apply(&plan).await
                 };
                 Execution {
-                    banc,
+                    bench,
                     plan,
-                    resultat,
-                    avant,
-                    copie_avant,
-                    running_avant,
+                    outcome,
+                    prior,
+                    copy_before,
+                    running_before,
                 }
             });
-            prop_assume!(!ex.plan.est_vide());
-            prop_assert!(ex.resultat.is_err(), "l'étape refusée fait échouer");
-            let apres = ex.banc.copie();
-            prop_assert!(apres.arbre == ex.copie_avant.arbre, "copie inchangée");
-            prop_assert_eq!(apres.version, ex.copie_avant.version);
+            prop_assume!(!example.plan.is_empty());
+            prop_assert!(example.outcome.is_err(), "l'étape refusée fait échouer");
+            let after = example.bench.copy();
+            prop_assert!(after.tree == example.copy_before.tree, "copie inchangée");
+            prop_assert_eq!(after.version, example.copy_before.version);
             prop_assert_eq!(
-                ex.banc.sim.config(Datastore::Running).serialiser(),
-                ex.running_avant.clone(),
+                example.bench.sim.config(Datastore::Running).serialize(),
+                example.running_before.clone(),
                 "running inchangé"
             );
             prop_assert_eq!(
-                ex.banc.ops().contains(&"unlock".to_owned()),
-                choix != 0,
+                example.bench.ops().contains(&"unlock".to_owned()),
+                choice != 0,
                 "le verrou pris est rendu, sauf si le lock lui-même est refusé"
             );
-            let etat = ex.banc.etat();
-            prop_assert_eq!(etat.version, ex.avant.version, "aucun commit de config");
+            let state = example.bench.state();
+            prop_assert_eq!(state.version, example.prior.version, "aucun commit de config");
             prop_assert_eq!(
-                etat.commits,
-                ex.avant.commits + 2,
+                state.commits,
+                example.prior.commits + 2,
                 "marqueur de début et clôture"
             );
-            let marques = ex.banc.marques();
+            let marks = example.bench.marks();
             prop_assert!(
-                matches!(marques[0].genre, GenreMarque::Echec { .. }),
+                matches!(marks[0].kind, BrandKind::Failure { .. }),
                 "clôture écrite"
             );
             prop_assert!(
-                matches!(marques[1].genre, GenreMarque::Debut { .. }),
+                matches!(marks[1].kind, BrandKind::Begin { .. }),
                 "début écrit"
             );
             Ok(())
         },
     );
-    assert!(resultat.is_ok(), "{resultat:?}");
+    assert!(outcome.is_ok(), "{outcome:?}");
 }
 
 // exigence: BRIEF-SIG-1, BRIEF-TEST-2
 #[test]
-fn prop_copie_egale_a_la_relecture() {
-    let Some(ids) = parent_ou_enfant("prop_copie_egale_a_la_relecture") else {
+fn prop_copy_equal_to_reread() {
+    let Some(ids) = parent_or_child("prop_copy_equal_to_reread") else {
         return;
     };
-    let mut runner = TestRunner::new(reglage());
-    let resultat = runner.run(&(interfaces(), interfaces()), |(depart, voulue)| {
-        // Un seul runtime pour les deux étapes : le simulateur lancé par `executer` meurt avec
+    let mut runner = TestRunner::new(setting());
+    let outcome = runner.run(&(interfaces(), interfaces()), |(departure, desired)| {
+        // Un seul runtime pour les deux étapes : le simulateur lancé par `execute` meurt avec
         // son runtime.
-        let (ex, relue, en_phase) = bloquer(async {
-            let ex = executer(ids.clone(), params_de(&depart), &voulue).await;
-            if ex.plan.est_vide() || ex.resultat.is_err() {
-                return (ex, None, false);
+        let (example, reread_entry, in_phase) = do_block(async {
+            let example = execute(ids.clone(), params_of(&departure), &desired).await;
+            if example.plan.is_empty() || example.outcome.is_err() {
+                return (example, None, false);
             }
-            let banc = &ex.banc;
-            let mut session = banc.session().await;
-            let relue = ok(
-                lire_config_equipement(&banc.id(), &mut session, &banc.reglages(), &banc.schema)
+            let bench = &example.bench;
+            let mut session = bench.session().await;
+            let reread_entry = ok(
+                read_device_config(&bench.id(), &mut session, &bench.settings(), &bench.schema)
                     .await,
                 "relecture",
             );
-            let rapport = ok(
-                verifier_ecarts_sur_session(
+            let report = ok(
+                verify_drifts_on_session(
                     &mut session,
-                    &banc.equipement(),
-                    Some(&banc.reglages()),
-                    &banc.schema,
-                    banc.magasin,
+                    &bench.device(),
+                    Some(&bench.settings()),
+                    &bench.schema,
+                    bench.store,
                 )
                 .await,
                 "détection d'écart",
             );
-            let _ = session.fermer().await;
-            let en_phase = rapport.en_phase();
-            (ex, Some(relue), en_phase)
+            let _ = session.close().await;
+            let in_phase = report.in_phase();
+            (example, Some(reread_entry), in_phase)
         });
-        prop_assume!(!ex.plan.est_vide());
-        prop_assert!(ex.resultat.is_ok(), "application : {:?}", ex.resultat);
-        let banc = &ex.banc;
-        let Some(relue) = relue else {
+        prop_assume!(!example.plan.is_empty());
+        prop_assert!(example.outcome.is_ok(), "application : {:?}", example.outcome);
+        let bench = &example.bench;
+        let Some(reread_entry) = reread_entry else {
             return Err(proptest::test_runner::TestCaseError::fail(
                 "relecture absente",
             ));
         };
-        prop_assert!(banc.copie().arbre == relue, "copie = relecture");
-        prop_assert!(en_phase, "check-sync : en phase");
+        prop_assert!(bench.copy().tree == reread_entry, "copie = relecture");
+        prop_assert!(in_phase, "check-sync : en phase");
         Ok(())
     });
-    assert!(resultat.is_ok(), "{resultat:?}");
+    assert!(outcome.is_ok(), "{outcome:?}");
 }
 
 // exigence: BRIEF-SIG-1, BRIEF-TEST-2
 #[test]
-fn prop_effet_coherent_avec_le_simulateur() {
-    let Some(ids) = parent_ou_enfant("prop_effet_coherent_avec_le_simulateur") else {
+fn prop_effect_coherent_with_simulator() {
+    let Some(ids) = parent_or_child("prop_effect_coherent_with_simulator") else {
         return;
     };
-    let mut runner = TestRunner::new(reglage());
-    let resultat = runner.run(
+    let mut runner = TestRunner::new(setting());
+    let outcome = runner.run(
         &(interfaces(), interfaces(), 0usize..10),
-        |(depart, voulue, choix)| {
+        |(departure, desired, choice)| {
             // 0 à 6 : coupure au (choix + 1)-ième RPC (lock, get-config, edit-config, commit,
             // relecture, unlock, close-session) ; 7 à 9 : <rpc-error> à lock, edit-config ou commit
-            let panne = match choix {
-                0..=6 => Panne {
-                    declencheur: Declencheur::ApresMessages(choix as u64),
-                    effet: Effet::CouperConnexion,
-                    repetition: Repetition::UneFois,
+            let failure = match choice {
+                0..=6 => Failure {
+                    trigger: Trigger::AfterMessages(choice as u64),
+                    effect: Effect::CutConnection,
+                    repetition: Repetition::Once,
                 },
-                7 => panne_erreur_rpc("lock", Repetition::Toujours),
-                8 => panne_erreur_rpc("edit-config", Repetition::Toujours),
-                _ => panne_erreur_rpc("commit", Repetition::Toujours),
+                7 => failure_error_rpc("lock", Repetition::Always),
+                8 => failure_error_rpc("edit-config", Repetition::Always),
+                _ => failure_error_rpc("commit", Repetition::Always),
             };
-            let params = params_de(&depart).avec_pannes(vec![panne]);
-            let ex = bloquer(executer(ids.clone(), params, &voulue));
-            prop_assume!(!ex.plan.est_vide());
-            let changed = ex.banc.sim.config(Datastore::Running).serialiser() != ex.running_avant;
-            match &ex.resultat {
+            let params = params_of(&departure).with_failures(vec![failure]);
+            let example = do_block(execute(ids.clone(), params, &desired));
+            prop_assume!(!example.plan.is_empty());
+            let changed = example.bench.sim.config(Datastore::Running).serialize() != example.running_before;
+            match &example.outcome {
                 Ok(_) => {
                     prop_assert!(
-                        ex.banc.copie().arbre == ex.banc.arbre_sim(),
+                        example.bench.copy().tree == example.bench.tree_sim(),
                         "une transaction sans erreur laisse copie et équipement d'accord"
                     );
                 }
                 Err(e) => {
-                    let effet = e.effet_sur_equipement();
+                    let effect = e.effect_on_device();
                     prop_assert!(
-                        effet != EffetSurEquipement::Inchange || !changed,
+                        effect != EffectOnDevice::Unchanged || !changed,
                         "effet inchangé alors que running a changé : {e:?}"
                     );
                     prop_assert!(
-                        effet != EffetSurEquipement::Modifie || changed,
+                        effect != EffectOnDevice::Modified || changed,
                         "effet modifié alors que running n'a pas changé : {e:?}"
                     );
                 }
@@ -1073,135 +1073,135 @@ fn prop_effet_coherent_avec_le_simulateur() {
             Ok(())
         },
     );
-    assert!(resultat.is_ok(), "{resultat:?}");
+    assert!(outcome.is_ok(), "{outcome:?}");
 }
 
 // exigence: BRIEF-SIG-1, BRIEF-TEST-2
 #[test]
-fn prop_erreur_avant_connexion_n_envoie_rien() {
-    let Some(ids) = parent_ou_enfant("prop_erreur_avant_connexion_n_envoie_rien") else {
+fn prop_error_before_connection_sends_nothing() {
+    let Some(ids) = parent_or_child("prop_error_before_connection_sends_nothing") else {
         return;
     };
-    let mut runner = TestRunner::new(reglage());
-    let resultat = runner.run(
+    let mut runner = TestRunner::new(setting());
+    let outcome = runner.run(
         &(interfaces(), interfaces(), 0usize..7),
-        |(depart, voulue, choix)| {
-            let verdict = bloquer(async {
-                let banc = Banc::creer(ids.clone(), params_de(&depart)).await;
-                let vers = if choix == 3 { &depart } else { &voulue };
-                let mut plan = banc.plan_vers(&config_de(vers));
-                let mut options = banc.options("alice", "j1");
-                let mut eq = banc.equipement();
-                let mut _bloc = None;
-                match choix {
+        |(departure, desired, choice)| {
+            let verdict = do_block(async {
+                let bench = Bench::create(ids.clone(), params_of(&departure)).await;
+                let to = if choice == 3 { &departure } else { &desired };
+                let mut plan = bench.plan_to(&config_of(to));
+                let mut options = bench.options("alice", "j1");
+                let mut eq = bench.device();
+                let mut _block = None;
+                match choice {
                     // équipement différent
-                    0 => plan.equipement = ok(IdEquipement::nouveau("r2"), "identifiant"),
+                    0 => plan.device = ok(DeviceId::new("r2"), "identifiant"),
                     // empreinte différente
                     1 => {
-                        options.empreinte_attendue = Some(EmpreintePlan::depuis_octets([0xAA; 32]))
+                        options.fingerprint_expected = Some(PlanFingerprint::from_bytes([0xAA; 32]))
                     }
                     // plan périmé
-                    2 => plan.version_base = NumeroCommit(banc.copie().version.0 + 1000),
-                    // plan vide : `vers` est le départ
+                    2 => plan.version_base = CommitNumber(bench.copy().version.0 + 1000),
+                    // plan vide : `to` est le départ
                     3 => {}
                     // transaction inachevée
                     4 => {
-                        banc.marqueur(&message_debut(
-                            IdTransaction::nouveau(),
-                            &banc.id(),
-                            &plan.empreinte,
+                        bench.marker(&start_message(
+                            IdTransaction::new(),
+                            &bench.id(),
+                            &plan.fingerprint,
                         ));
                     }
                     // identifiants absents de l'environnement
                     5 => {
                         eq = ok(
-                            Equipement::nouveau(
+                            Device::new(
                                 "r1",
                                 "127.0.0.1",
-                                NOM_PROFIL,
-                                SourceIdentifiants::Environnement {
-                                    utilisateur: "NOS_WP124T_ABSENTE_U".to_owned(),
-                                    mot_de_passe: "NOS_WP124T_ABSENTE_M".to_owned(),
+                                PROFILE_NAME,
+                                CredentialsSource::Environment {
+                                    user: "NOS_WP124T_ABSENTE_U".to_owned(),
+                                    password: "NOS_WP124T_ABSENTE_M".to_owned(),
                                 },
-                                &banc.sim.empreinte_cle_hote(),
+                                &bench.sim.fingerprint_host_key(),
                             ),
                             "équipement sans identifiants",
                         )
-                        .avec_port(banc.sim.adresse().port());
+                        .with_port(bench.sim.address().port());
                     }
                     // marqueur de début refusé par le magasin
-                    _ => _bloc = Some(ok(banc.magasin.ecriture(), "écriture bloquée")),
+                    _ => _block = Some(ok(bench.store.writing(), "écriture bloquée")),
                 }
-                if choix != 3 && plan.est_vide() {
+                if choice != 3 && plan.is_empty() {
                     return None;
                 }
-                let connecteur = Espionneur {
-                    inner: banc.connecteur(),
-                    ctx: Arc::clone(&banc.ctx),
+                let connector = SpyWatcher {
+                    inner: bench.connector(),
+                    ctx: Arc::clone(&bench.ctx),
                 };
-                banc.sim.vider_journal();
-                let res = appliquer_plan(&plan, &connecteur, &eq, banc.magasin, &options).await;
-                let rien_a_faire =
-                    matches!(&res, Ok(r) if r.resultat == ResultatApplication::RienAFaire);
-                Some((res.is_err() || rien_a_faire, banc.sim.journal().is_empty()))
+                bench.sim.clear_log();
+                let res = apply_plan(&plan, &connector, &eq, bench.store, &options).await;
+                let nothing_to_do =
+                    matches!(&res, Ok(r) if r.outcome == ApplicationResult::NothingToDo);
+                Some((res.is_err() || nothing_to_do, bench.sim.log().is_empty()))
             });
             prop_assume!(verdict.is_some());
-            let (refus, silence) = verdict.unwrap_or((false, false));
+            let (denial, silence) = verdict.unwrap_or((false, false));
             prop_assert!(
-                refus,
+                denial,
                 "un contrôle d'avant la connexion refuse (ou rien à faire)"
             );
             prop_assert!(silence, "le simulateur ne reçoit aucun message");
             Ok(())
         },
     );
-    assert!(resultat.is_ok(), "{resultat:?}");
+    assert!(outcome.is_ok(), "{outcome:?}");
 }
 
 // exigence: NSO-TXN-HORSBANDE-01, BRIEF-TEST-2
 #[test]
-fn prop_hors_synchro_n_ecrit_rien() {
-    let Some(ids) = parent_ou_enfant("prop_hors_synchro_n_ecrit_rien") else {
+fn prop_out_of_sync_writes_nothing() {
+    let Some(ids) = parent_or_child("prop_out_of_sync_writes_nothing") else {
         return;
     };
-    let mut runner = TestRunner::new(reglage());
-    let resultat = runner.run(
+    let mut runner = TestRunner::new(setting());
+    let outcome = runner.run(
         &(interfaces(), interfaces(), 0usize..3),
-        |(depart, voulue, choix)| {
+        |(departure, desired, choice)| {
             // modification faite hors de l'outil, dans la racine du profil
-            let mut hors = depart.clone();
-            match (choix, hors.keys().next().copied()) {
+            let mut out = departure.clone();
+            match (choice, out.keys().next().copied()) {
                 (0, Some(k)) => {
-                    hors.insert(k, (9, 1));
+                    out.insert(k, (9, 1));
                 }
                 (1, _) => {
-                    hors.insert(9, (0, 1));
+                    out.insert(9, (0, 1));
                 }
                 (_, Some(k)) => {
-                    hors.remove(&k);
+                    out.remove(&k);
                 }
                 (_, None) => {
-                    hors.insert(9, (0, 1));
+                    out.insert(9, (0, 1));
                 }
             }
-            let verdict = bloquer(async {
-                let banc = Banc::creer(ids.clone(), params_de(&depart)).await;
-                let plan = banc.plan_vers(&config_de(&voulue));
-                if plan.est_vide() {
+            let verdict = do_block(async {
+                let bench = Bench::create(ids.clone(), params_of(&departure)).await;
+                let plan = bench.plan_to(&config_of(&desired));
+                if plan.is_empty() {
                     return None;
                 }
                 // Écriture hors outil réaliste (commit d'une autre session) : `running` ET
                 // `candidate` changent, sinon `lock` sur `candidate` est refusé (RFC 6241 §7.5).
                 for ds in [Datastore::Running, Datastore::Candidate] {
-                    banc.sim.remplacer_config(ds, config_de(&hors));
+                    bench.sim.replace_config(ds, config_of(&out));
                 }
-                let avant = banc.etat();
-                let res = banc.appliquer(&plan).await;
-                let ops = banc.ops();
+                let prior = bench.state();
+                let res = bench.apply(&plan).await;
+                let ops = bench.ops();
                 Some((
-                    matches!(res, Err(ErreurTxn::HorsSynchro { .. })),
+                    matches!(res, Err(TxnError::OutOfSync { .. })),
                     ops,
-                    banc.etat().version == avant.version,
+                    bench.state().version == prior.version,
                 ))
             });
             prop_assume!(verdict.is_some());
@@ -1218,5 +1218,5 @@ fn prop_hors_synchro_n_ecrit_rien() {
             Ok(())
         },
     );
-    assert!(resultat.is_ok(), "{resultat:?}");
+    assert!(outcome.is_ok(), "{outcome:?}");
 }

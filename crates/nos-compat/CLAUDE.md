@@ -10,7 +10,7 @@ Les fichiers de `src/` sont créés par WP004 (squelette minimal : une ligne `//
 
 - `lib.rs`
 - `meta_paquet.rs`
-- `chargeur.rs`
+- `loader.rs`
 - `modeles_ncs.rs`
 - `python_pont.rs`
 - `erreurs.rs`

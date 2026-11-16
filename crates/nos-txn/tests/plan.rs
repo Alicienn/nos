@@ -2,46 +2,46 @@
 //! (`nos-txn::plan`, contrat WP106).
 //!
 //! Aucun réseau, aucun banc : le plan ne se connecte pas. Le module de test `t-plan` (avec son
-//! augmentation `t-plan-aug`) et le module `ex-conf` de l'exemple d'affichage sont inventés et écrits
+//! augmentation `t-plan-aug`) et le module `example-conf` de l'exemple d'affichage sont inventés et écrits
 //! ci-dessous. Les réglages effectifs sont construits par l'API de `nos-connect` (profil YAML et
 //! capacités du `<hello>` écrits dans ce fichier). Les octets attendus suivent la sortie canonique
 //! du codec XML de `nos-data` (contrat WP102) : compact, sans enveloppe, `xmlns` sur les éléments de
 //! premier niveau, `nc` et `yang` déclarés là où un descendant en a besoin.
 //!
 //! Choix de ce fichier là où la spec du paquet et le contrat divergent : le contrat l'emporte
-//! (`ControlerSynchro`, cible `candidate` sans verrou refusée, empreinte `v2`, `Plan::afficher`).
+//! (`CheckSync`, cible `candidate` sans verrou refusée, empreinte `v2`, `Plan::display`).
 //! Une valeur hors plage (`mtu` = 10) ou une entrée sans clé ne peut pas être construite dans un
-//! `ArbreDonnees` (invariants I1 et I2 de `nos-data`) : le refus a lieu à la construction de B, avant
-//! tout plan ; seule une feuille `mandatory` absente atteint `calculer_plan` (voir `plan_cible_invalide_refusee`).
+//! `DataTree` (invariants I1 et I2 de `nos-data`) : le refus a lieu à la construction de B, avant
+//! tout plan ; seule une feuille `mandatory` absente atteint `compute_plan` (voir `plan_target_invalid_denied`).
 
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 
-use nos_connect::erreurs::ErreurConnexion;
-use nos_connect::netconf_client::Capacites;
-use nos_connect::profil::{ProfilEquipement, ReglagesEffectifs};
-use nos_data::arbre::{ArbreDonnees, IdDatastore};
-use nos_data::chemin::CheminDonnees;
+use nos_connect::errors::ConnectionError;
+use nos_connect::netconf_client::Capabilities;
+use nos_connect::profile::{DeviceProfile, EffectiveSettings};
+use nos_data::tree::{DataTree, IdDatastore};
+use nos_data::path::DataPath;
 use nos_data::codec_xml::{
-    OptionsDecodage, OptionsEncodage, decoder_edition_xml, encoder_edition_xml,
+    DecodingOptions, EncodingOptions, decoder_edition_xml, encoder_edition_xml,
 };
-use nos_data::defauts::ModeDefauts;
+use nos_data::defaults::DefaultMode;
 use nos_data::diff::diff;
-use nos_data::erreurs::{ErreurDonnees, GenreValidation};
-use nos_data::fusion::{Edition, OperationParDefaut};
-use nos_data::valeur::Valeur;
-use nos_devices::ecarts::comparer;
-use nos_devices::erreurs::ErreurEquipement;
-use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants};
-use nos_store::moteur::{
-    ChangementEquipement, ConfigStockee, Horodatage, IdEquipement, Magasin, NouveauCommit,
-    NumeroCommit,
+use nos_data::errors::{DataError, ValidationKind};
+use nos_data::merge::{Edition, DefaultOperation};
+use nos_data::value::DataValue;
+use nos_devices::drifts::compare;
+use nos_devices::errors::DeviceError;
+use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_store::engine::{
+    DeviceChange, ConfigStored, Timestamp, DeviceId, Store, NewCommit,
+    CommitNumber,
 };
-use nos_txn::erreurs::ErreurTxn;
+use nos_txn::errors::TxnError;
 use nos_txn::plan::{
-    CibleModification, EmpreintePlan, EtapePlan, Plan, calculer_plan, preparer_plan,
+    ModificationTarget, PlanFingerprint, PlanStep, Plan, compute_plan, prepare_plan,
 };
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 use sha2::{Digest, Sha256};
 
 // ---------------------------------------------------------------------------------------
@@ -77,7 +77,7 @@ module t-plan-aug {
 }
 "#;
 
-const EX_CONF: &str = r#"
+const EXAMPLE_CONFIG: &str = r#"
 module ex-conf {
   yang-version 1.1; namespace "urn:example:conf"; prefix ec;
   container conf {
@@ -100,12 +100,12 @@ const YNS: &str = "urn:ietf:params:xml:ns:yang:1";
 // Aides (sans unwrap ni expect : le lint du workspace vise aussi les fichiers de tests)
 // ---------------------------------------------------------------------------------------
 
-trait Attendu<T> {
-    fn attendu(self) -> T;
+trait Expected<T> {
+    fn expected(self) -> T;
 }
 
-impl<T, E: Debug> Attendu<T> for Result<T, E> {
-    fn attendu(self) -> T {
+impl<T, E: Debug> Expected<T> for Result<T, E> {
+    fn expected(self) -> T {
         match self {
             Ok(v) => v,
             Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
@@ -113,8 +113,8 @@ impl<T, E: Debug> Attendu<T> for Result<T, E> {
     }
 }
 
-impl<T> Attendu<T> for Option<T> {
-    fn attendu(self) -> T {
+impl<T> Expected<T> for Option<T> {
+    fn expected(self) -> T {
         match self {
             Some(v) => v,
             None => panic!("valeur attendue, obtenu None"),
@@ -122,33 +122,33 @@ impl<T> Attendu<T> for Option<T> {
     }
 }
 
-fn compiler(modules: &[&str]) -> Arc<ContexteYang> {
-    let mut c = ConstructeurContexte::nouveau();
+fn compile(modules: &[&str]) -> Arc<YangContext> {
+    let mut c = ContextBuilder::new();
     for m in modules {
-        c = c.ajouter_module_texte(m, FormatSource::Yang).attendu();
+        c = c.add_module_text(m, FormatSource::Yang).expected();
     }
-    Arc::new(c.compiler().attendu())
+    Arc::new(c.compile().expected())
 }
 
 /// Contexte `t-plan` + `t-plan-aug`.
-fn ctx() -> Arc<ContexteYang> {
-    static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
-    CTX.get_or_init(|| compiler(&[T_PLAN, T_PLAN_AUG])).clone()
+fn ctx() -> Arc<YangContext> {
+    static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
+    CTX.get_or_init(|| compile(&[T_PLAN, T_PLAN_AUG])).clone()
 }
 
 /// Contexte `t-plan` seul (empreinte de schéma différente de `ctx()`).
-fn ctx_base() -> Arc<ContexteYang> {
-    static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
-    CTX.get_or_init(|| compiler(&[T_PLAN])).clone()
+fn ctx_base() -> Arc<YangContext> {
+    static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
+    CTX.get_or_init(|| compile(&[T_PLAN])).clone()
 }
 
-fn ctx_ex() -> Arc<ContexteYang> {
-    static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
-    CTX.get_or_init(|| compiler(&[EX_CONF])).clone()
+fn ctx_example() -> Arc<YangContext> {
+    static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
+    CTX.get_or_init(|| compile(&[EXAMPLE_CONFIG])).clone()
 }
 
-fn p(texte: &str) -> CheminDonnees {
-    CheminDonnees::analyser(texte).attendu()
+fn p(text: &str) -> DataPath {
+    DataPath::parse(text).expected()
 }
 
 /// Chemin de l'interface `n`.
@@ -167,83 +167,83 @@ fn r(k: u32) -> String {
 }
 
 /// Constructeur d'arbre chaîné.
-struct Ar(ArbreDonnees);
+struct Ar(DataTree);
 
 impl Ar {
-    fn nouveau(ctx: &Arc<ContexteYang>) -> Ar {
-        Ar(ArbreDonnees::nouveau(Arc::clone(ctx)))
+    fn new(ctx: &Arc<YangContext>) -> Ar {
+        Ar(DataTree::new(Arc::clone(ctx)))
     }
 
     /// Feuille (ou entrée de liste de feuilles) avec son texte.
-    fn f(mut self, chemin: &str, texte: &str) -> Ar {
-        self.0.definir_texte(&p(chemin), texte).attendu();
+    fn f(mut self, path: &str, text: &str) -> Ar {
+        self.0.define_text(&p(path), text).expected();
         self
     }
 
     /// Entrée de liste ou conteneur à présence, sans contenu.
-    fn e(mut self, chemin: &str) -> Ar {
-        self.0.creer(&p(chemin)).attendu();
+    fn e(mut self, path: &str) -> Ar {
+        self.0.create(&p(path)).expected();
         self
     }
 
-    fn fin(self) -> ArbreDonnees {
+    fn end(self) -> DataTree {
         self.0
     }
 }
 
 /// La config enregistrée de départ : `eth0` (description, mtu, actif) et `eth1` (description).
-fn base_a(ctx: &Arc<ContexteYang>) -> Ar {
-    Ar::nouveau(ctx)
+fn base_a(ctx: &Arc<YangContext>) -> Ar {
+    Ar::new(ctx)
         .f(&l("eth0", "description"), "ancienne")
         .f(&l("eth0", "mtu"), "1400")
         .f(&l("eth0", "actif"), "true")
         .f(&l("eth1", "description"), "lien")
 }
 
-fn id() -> IdEquipement {
-    IdEquipement::nouveau("r1").attendu()
+fn id() -> DeviceId {
+    DeviceId::new("r1").expected()
 }
 
-fn stockee(a: &ArbreDonnees, version: u64) -> ConfigStockee {
-    ConfigStockee {
-        arbre: a.clone(),
-        version: NumeroCommit(version),
-        empreinte_schema: a.empreinte_schema(),
+fn stored(a: &DataTree, version: u64) -> ConfigStored {
+    ConfigStored {
+        tree: a.clone(),
+        version: CommitNumber(version),
+        fingerprint_schema: a.fingerprint_schema(),
     }
 }
 
-fn profil_yaml(
-    cible: &str,
-    verrou: bool,
-    valider: bool,
-    suppression: &str,
+fn profile_yaml(
+    target: &str,
+    lock: bool,
+    validate: bool,
+    deletion: &str,
     mode: &str,
     op: &str,
 ) -> String {
     format!(
-        r#"nom: t-profil
-marque: exemple
-modele: banc
-famille: test
-niveau_support: communautaire
-reconnaissance:
+        r#"name: t-profil
+brand: exemple
+model: banc
+family: test
+support_level: communautaire
+recognition:
   - "urn:ietf:params:netconf:base:*"
 modules:
-  depart: ["t-plan"]
-datastore_cible: {cible}
-verrouiller: {verrou}
-valider_avant_commit: {valider}
-suppression: {suppression}
-operation_par_defaut: {op}
-mode_defauts: {mode}
-filtres_lecture:
+  departure: ["t-plan"]
+target_datastore: {target}
+acquire_lock: {lock}
+validate_before_commit: {validate}
+deletion: {deletion}
+default_operation: {op}
+defaults_mode: {mode}
+read_filters:
   - '<systeme xmlns="urn:nos:test:plan"/>'
 "#
     )
 }
 
 /// Capacités du `<hello>` de test.
-fn capacites(candidate: bool, validate: bool, writable_running: bool) -> Capacites {
+fn capabilities(candidate: bool, validate: bool, writable_running: bool) -> Capabilities {
     let mut uris = vec![
         "urn:ietf:params:netconf:base:1.0".to_owned(),
         "urn:ietf:params:netconf:base:1.1".to_owned(),
@@ -257,62 +257,62 @@ fn capacites(candidate: bool, validate: bool, writable_running: bool) -> Capacit
     if writable_running {
         uris.push("urn:ietf:params:netconf:capability:writable-running:1.0".to_owned());
     }
-    Capacites::depuis_uris(&uris).attendu()
+    Capabilities::from_uris(&uris).expected()
 }
 
-fn reglages(
-    cible: &str,
-    verrou: bool,
-    valider: bool,
-    suppression: &str,
+fn settings(
+    target: &str,
+    lock: bool,
+    validate: bool,
+    deletion: &str,
     mode: &str,
-    caps: &Capacites,
-) -> ReglagesEffectifs {
-    let profil = ProfilEquipement::depuis_yaml(&profil_yaml(
-        cible,
-        verrou,
-        valider,
-        suppression,
+    caps: &Capabilities,
+) -> EffectiveSettings {
+    let profile = DeviceProfile::from_yaml(&profile_yaml(
+        target,
+        lock,
+        validate,
+        deletion,
         mode,
         "merge",
     ))
-    .attendu();
-    profil.reglages_effectifs(caps).attendu()
+    .expected();
+    profile.effective_settings(caps).expected()
 }
 
 /// `candidate`, verrou, `validate` annoncé, suppression `delete`, mode `trim`.
-fn reg_candidate() -> ReglagesEffectifs {
-    reglages(
+fn reg_candidate() -> EffectiveSettings {
+    settings(
         "candidate",
         true,
         true,
         "delete",
         "trim",
-        &capacites(true, true, false),
+        &capabilities(true, true, false),
     )
 }
 
 /// `running` (le profil demande aussi `validate`, annoncé : il doit rester ignoré).
-fn reg_running(verrou: bool) -> ReglagesEffectifs {
-    reglages(
+fn reg_running(lock: bool) -> EffectiveSettings {
+    settings(
         "running",
-        verrou,
+        lock,
         true,
         "delete",
         "trim",
-        &capacites(false, true, true),
+        &capabilities(false, true, true),
     )
 }
 
-fn calc(a: &ArbreDonnees, b: &ArbreDonnees, r: &ReglagesEffectifs) -> Result<Plan, ErreurTxn> {
-    calculer_plan(&id(), &stockee(a, 12), b, r)
+fn calc(a: &DataTree, b: &DataTree, r: &EffectiveSettings) -> Result<Plan, TxnError> {
+    compute_plan(&id(), &stored(a, 12), b, r)
 }
 
-fn plan(a: &ArbreDonnees, b: &ArbreDonnees, r: &ReglagesEffectifs) -> Plan {
-    calc(a, b, r).attendu()
+fn plan(a: &DataTree, b: &DataTree, r: &EffectiveSettings) -> Plan {
+    calc(a, b, r).expected()
 }
 
-fn erreur(r: Result<Plan, ErreurTxn>) -> ErreurTxn {
+fn error(r: Result<Plan, TxnError>) -> TxnError {
     match r {
         Ok(p) => panic!("plan inattendu : {p:?}"),
         Err(e) => e,
@@ -320,110 +320,110 @@ fn erreur(r: Result<Plan, ErreurTxn>) -> ErreurTxn {
 }
 
 fn xml(p: &Plan) -> String {
-    match String::from_utf8(p.charge.clone()) {
+    match String::from_utf8(p.load.clone()) {
         Ok(s) => s,
         Err(e) => panic!("charge non UTF-8 : {e}"),
     }
 }
 
-fn pos(texte: &str, motif: &str) -> usize {
-    match texte.find(motif) {
+fn pos(text: &str, pattern: &str) -> usize {
+    match text.find(pattern) {
         Some(n) => n,
-        None => panic!("« {motif} » absent de {texte}"),
+        None => panic!("« {pattern} » absent de {text}"),
     }
 }
 
-fn equipement_r1() -> Equipement {
-    Equipement::nouveau(
+fn device_r1() -> Device {
+    Device::new(
         "r1",
         "192.0.2.10",
         "t-profil",
-        SourceIdentifiants::Environnement {
-            utilisateur: "NOS_TEST_U".to_owned(),
-            mot_de_passe: "NOS_TEST_P".to_owned(),
+        CredentialsSource::Environment {
+            user: "NOS_TEST_U".to_owned(),
+            password: "NOS_TEST_P".to_owned(),
         },
         "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
     )
-    .attendu()
+    .expected()
 }
 
-fn ajouter_r1(magasin: &Magasin) {
-    Inventaire::sur(magasin)
-        .ajouter(
-            equipement_r1(),
+fn add_r1(store: &Store) {
+    Inventory::on(store)
+        .add(
+            device_r1(),
             &["t-profil".to_owned()],
             "testeur",
-            Horodatage(1),
+            Timestamp(1),
         )
-        .attendu();
+        .expected();
 }
 
-fn lp(octets: &[u8]) -> Vec<u8> {
-    let mut v = (octets.len() as u32).to_le_bytes().to_vec();
-    v.extend_from_slice(octets);
+fn lp(bytes: &[u8]) -> Vec<u8> {
+    let mut v = (bytes.len() as u32).to_le_bytes().to_vec();
+    v.extend_from_slice(bytes);
     v
 }
 
 /// Implémentation de référence du format `v2` du §2.5 du contrat (suite d'octets puis SHA-256).
-struct EntreeV2<'a> {
-    equipement: &'a str,
+struct EntryV2<'a> {
+    device: &'a str,
     version_base: u64,
-    cible: IdDatastore,
-    operation_defaut: OperationParDefaut,
+    target: IdDatastore,
+    default_operation: DefaultOperation,
     schema: [u8; 32],
-    mode: ModeDefauts,
-    etapes: &'a [EtapePlan],
-    charge: &'a [u8],
+    mode: DefaultMode,
+    steps: &'a [PlanStep],
+    load: &'a [u8],
 }
 
-fn empreinte_v2(e: &EntreeV2<'_>) -> String {
-    let EntreeV2 {
-        equipement,
+fn fingerprint_v2(e: &EntryV2<'_>) -> String {
+    let EntryV2 {
+        device,
         version_base,
-        cible,
-        operation_defaut,
+        target,
+        default_operation,
         schema,
         mode,
-        etapes,
-        charge,
+        steps,
+        load,
     } = *e;
     let mut s: Vec<u8> = b"nos-txn-plan-v2".to_vec();
-    s.extend(lp(equipement.as_bytes()));
+    s.extend(lp(device.as_bytes()));
     s.extend(version_base.to_le_bytes());
-    s.extend(lp(cible.nom().as_bytes()));
-    s.extend(lp(operation_defaut.nom_xml().as_bytes()));
+    s.extend(lp(target.name().as_bytes()));
+    s.extend(lp(default_operation.xml_name().as_bytes()));
     s.extend(lp(&schema));
-    s.extend(lp(mode.parametre().as_bytes()));
-    s.extend((etapes.len() as u32).to_le_bytes());
-    for e in etapes {
-        let (genre, datastore) = match e {
-            EtapePlan::Verrouiller(d) => (1u8, Some(*d)),
-            EtapePlan::Editer(d) => (2, Some(*d)),
-            EtapePlan::Valider(d) => (3, Some(*d)),
-            EtapePlan::ValiderCandidat => (4, None),
-            EtapePlan::Deverrouiller(d) => (5, Some(*d)),
-            EtapePlan::ControlerSynchro => (6, None),
+    s.extend(lp(mode.parameter().as_bytes()));
+    s.extend((steps.len() as u32).to_le_bytes());
+    for e in steps {
+        let (kind, datastore) = match e {
+            PlanStep::LockAction(d) => (1u8, Some(*d)),
+            PlanStep::Edit(d) => (2, Some(*d)),
+            PlanStep::Validate(d) => (3, Some(*d)),
+            PlanStep::ValidateCandidate => (4, None),
+            PlanStep::Unlock(d) => (5, Some(*d)),
+            PlanStep::CheckSync => (6, None),
         };
-        s.push(genre);
+        s.push(kind);
         if let Some(d) = datastore {
-            s.extend(lp(d.nom().as_bytes()));
+            s.extend(lp(d.name().as_bytes()));
         }
     }
-    s.extend(lp(charge));
-    let somme = Sha256::digest(&s);
-    somme.iter().map(|o| format!("{o:02x}")).collect()
+    s.extend(lp(load));
+    let checksum = Sha256::digest(&s);
+    checksum.iter().map(|o| format!("{o:02x}")).collect()
 }
 
-fn empreinte_du_plan(p: &Plan) -> String {
-    empreinte_v2(&EntreeV2 {
-        equipement: p.equipement.as_str(),
+fn fingerprint_of_plan(p: &Plan) -> String {
+    fingerprint_v2(&EntryV2 {
+        device: p.device.as_str(),
         version_base: p.version_base.0,
-        cible: p.cible,
-        operation_defaut: p.operation_defaut,
-        schema: p.empreinte_schema.octets(),
-        mode: p.mode_defauts,
-        etapes: &p.etapes,
-        charge: &p.charge,
+        target: p.target,
+        default_operation: p.default_operation,
+        schema: p.fingerprint_schema.bytes(),
+        mode: p.defaults_mode,
+        steps: &p.steps,
+        load: &p.load,
     })
 }
 
@@ -433,48 +433,48 @@ fn empreinte_du_plan(p: &Plan) -> String {
 
 // exigence: NSO-TXN-DRYRUN-01, BRIEF-SIG-1
 #[test]
-fn plan_vide_si_aucun_changement() {
+fn plan_empty_if_no_change() {
     let c = ctx();
-    let a = base_a(&c).fin();
+    let a = base_a(&c).end();
     let r = reg_candidate();
 
     // B = A : aucune étape, natif vide, résumé « aucun changement ».
-    let vide = plan(&a, &a.clone(), &r);
-    assert!(vide.etapes.is_empty());
-    assert!(vide.charge.is_empty());
-    assert!(vide.natif().is_empty());
-    assert!(vide.est_vide());
-    assert_eq!(vide.resume(), "aucun changement\n");
+    let empty = plan(&a, &a.clone(), &r);
+    assert!(empty.steps.is_empty());
+    assert!(empty.load.is_empty());
+    assert!(empty.native().is_empty());
+    assert!(empty.is_empty());
+    assert_eq!(empty.summary(), "aucun changement\n");
 
     // B ne diffère de A que par une valeur par défaut posée explicitement (mtu = 1500).
-    let b = base_a(&c).f(&l("eth1", "mtu"), "1500").fin();
+    let b = base_a(&c).f(&l("eth1", "mtu"), "1500").end();
 
-    // Mode `Reduire` : la forme réduite retire le défaut des deux côtés, le plan est vide.
-    let reduit = plan(&a, &b, &r);
-    assert!(reduit.etapes.is_empty());
-    assert!(reduit.charge.is_empty());
-    let ecart = comparer(&a, &b, ModeDefauts::Reduire).attendu();
-    assert_eq!(reduit.etapes.is_empty(), ecart.est_vide());
+    // Mode `Reduce` : la forme réduite retire le défaut des deux côtés, le plan est vide.
+    let reduced = plan(&a, &b, &r);
+    assert!(reduced.steps.is_empty());
+    assert!(reduced.load.is_empty());
+    let drift = compare(&a, &b, DefaultMode::Reduce).expected();
+    assert_eq!(reduced.steps.is_empty(), drift.is_empty());
 
-    // Mode `Explicite` : une feuille posée explicitement à son défaut est une vraie différence.
-    let mut r_explicite = reg_candidate();
-    r_explicite.mode_defauts = ModeDefauts::Explicite;
-    let explicite = plan(&a, &b, &r_explicite);
-    assert!(!explicite.etapes.is_empty());
-    assert!(xml(&explicite).contains("<mtu>1500</mtu>"));
-    let ecart = comparer(&a, &b, ModeDefauts::Explicite).attendu();
-    assert_eq!(explicite.etapes.is_empty(), ecart.est_vide());
+    // Mode `Explicit` : une feuille posée explicitement à son défaut est une vraie différence.
+    let mut r_explicit = reg_candidate();
+    r_explicit.defaults_mode = DefaultMode::Explicit;
+    let explicit = plan(&a, &b, &r_explicit);
+    assert!(!explicit.steps.is_empty());
+    assert!(xml(&explicit).contains("<mtu>1500</mtu>"));
+    let drift = compare(&a, &b, DefaultMode::Explicit).expected();
+    assert_eq!(explicit.steps.is_empty(), drift.is_empty());
 
-    // Mode `Explicite` : un défaut marqué (posé par le serveur) côté A n'est pas une différence.
-    let mut a_marque = a.clone();
-    a_marque
-        .definir_defaut(&p(&l("eth1", "mtu")), Valeur::Uint16(1500))
-        .attendu();
-    let marque = plan(&a_marque, &a, &r_explicite);
-    assert!(marque.etapes.is_empty());
-    assert!(marque.charge.is_empty());
-    let identique = plan(&a, &a.clone(), &r_explicite);
-    assert!(identique.etapes.is_empty());
+    // Mode `Explicit` : un défaut marqué (posé par le serveur) côté A n'est pas une différence.
+    let mut has_brand = a.clone();
+    has_brand
+        .define_default(&p(&l("eth1", "mtu")), DataValue::Uint16(1500))
+        .expected();
+    let brand = plan(&has_brand, &a, &r_explicit);
+    assert!(brand.steps.is_empty());
+    assert!(brand.load.is_empty());
+    let identical = plan(&a, &a.clone(), &r_explicit);
+    assert!(identical.steps.is_empty());
 }
 
 // ---------------------------------------------------------------------------------------
@@ -483,121 +483,121 @@ fn plan_vide_si_aucun_changement() {
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_feuille_modifiee() {
+fn plan_leaf_modified() {
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").fin();
+    let a = base_a(&c).end();
+    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
     let p = plan(&a, &b, &reg_candidate());
-    let attendu = format!(
+    let expected = format!(
         r#"<interface xmlns="{NS}"><nom>eth0</nom><description>nouvelle</description></interface>"#
     );
-    assert_eq!(xml(&p), attendu);
-    let texte = xml(&p);
-    assert!(!texte.contains("eth1"));
-    assert!(!texte.contains("<mtu>"));
-    assert!(!texte.contains("<actif>"));
+    assert_eq!(xml(&p), expected);
+    let text = xml(&p);
+    assert!(!text.contains("eth1"));
+    assert!(!text.contains("<mtu>"));
+    assert!(!text.contains("<actif>"));
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_feuille_ajoutee() {
+fn plan_leaf_added() {
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = base_a(&c).f(&l("eth1", "mtu"), "1400").fin();
+    let a = base_a(&c).end();
+    let b = base_a(&c).f(&l("eth1", "mtu"), "1400").end();
     let p = plan(&a, &b, &reg_candidate());
-    let attendu = format!(r#"<interface xmlns="{NS}"><nom>eth1</nom><mtu>1400</mtu></interface>"#);
-    assert_eq!(xml(&p), attendu);
+    let expected = format!(r#"<interface xmlns="{NS}"><nom>eth1</nom><mtu>1400</mtu></interface>"#);
+    assert_eq!(xml(&p), expected);
     assert!(!xml(&p).contains("operation"));
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_feuille_supprimee() {
+fn plan_leaf_deleted() {
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = Ar::nouveau(&c)
+    let a = base_a(&c).end();
+    let b = Ar::new(&c)
         .f(&l("eth0", "mtu"), "1400")
         .f(&l("eth0", "actif"), "true")
         .f(&l("eth1", "description"), "lien")
-        .fin();
+        .end();
     let p = plan(&a, &b, &reg_candidate());
-    let attendu = format!(
+    let expected = format!(
         r#"<interface xmlns="{NS}" xmlns:nc="{NC}"><nom>eth0</nom><description nc:operation="delete"/></interface>"#
     );
-    assert_eq!(xml(&p), attendu);
+    assert_eq!(xml(&p), expected);
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_entree_de_liste_creee() {
+fn plan_list_entry_created() {
     let c = ctx();
-    let a = base_a(&c).fin();
+    let a = base_a(&c).end();
     let b = base_a(&c)
         .f(&l("lo1", "description"), "boucle")
         .f(&l("lo1", "mtu"), "1400")
         .f(&l("lo1", "actif"), "true")
-        .fin();
+        .end();
     let p = plan(&a, &b, &reg_candidate());
-    let attendu = format!(
+    let expected = format!(
         r#"<interface xmlns="{NS}"><nom>lo1</nom><description>boucle</description><mtu>1400</mtu><actif>true</actif></interface>"#
     );
-    assert_eq!(xml(&p), attendu);
+    assert_eq!(xml(&p), expected);
     assert!(!xml(&p).contains("operation"));
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_entree_de_liste_supprimee() {
+fn plan_list_entry_deleted() {
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = Ar::nouveau(&c)
+    let a = base_a(&c).end();
+    let b = Ar::new(&c)
         .f(&l("eth0", "description"), "ancienne")
         .f(&l("eth0", "mtu"), "1400")
         .f(&l("eth0", "actif"), "true")
-        .fin();
+        .end();
     let p = plan(&a, &b, &reg_candidate());
-    let attendu = format!(
+    let expected = format!(
         r#"<interface xmlns="{NS}" xmlns:nc="{NC}" nc:operation="delete"><nom>eth1</nom></interface>"#
     );
-    assert_eq!(xml(&p), attendu);
+    assert_eq!(xml(&p), expected);
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
 fn plan_leaf_list() {
     let c = ctx();
-    let a = Ar::nouveau(&c)
+    let a = Ar::new(&c)
         .f(&format!("{}/etiquette[.='x']", i("eth0")), "x")
         .f(&format!("{}/etiquette[.='y']", i("eth0")), "y")
-        .fin();
-    let b = Ar::nouveau(&c)
+        .end();
+    let b = Ar::new(&c)
         .f(&format!("{}/etiquette[.='y']", i("eth0")), "y")
         .f(&format!("{}/etiquette[.='z']", i("eth0")), "z")
-        .fin();
+        .end();
     let p = plan(&a, &b, &reg_candidate());
-    let attendu = format!(
+    let expected = format!(
         r#"<interface xmlns="{NS}" xmlns:nc="{NC}"><nom>eth0</nom><etiquette nc:operation="delete">x</etiquette><etiquette>z</etiquette></interface>"#
     );
-    assert_eq!(xml(&p), attendu);
+    assert_eq!(xml(&p), expected);
     assert!(!xml(&p).contains(">y<"));
 }
 
 // exigence: RFC7950-7.8.6-MUST-1
 #[test]
-fn plan_ordre_utilisateur_insert() {
+fn plan_user_order_insert() {
     let c = ctx();
-    let a = Ar::nouveau(&c).e(&r(1)).e(&r(2)).e(&r(3)).fin();
+    let a = Ar::new(&c).e(&r(1)).e(&r(2)).e(&r(3)).end();
 
     // L'entrée 3 passe avant l'entrée 1 : `before` et la clé de l'entrée 1, en forme XPath.
-    let b = Ar::nouveau(&c).e(&r(3)).e(&r(1)).e(&r(2)).fin();
+    let b = Ar::new(&c).e(&r(3)).e(&r(1)).e(&r(2)).end();
     let p = plan(&a, &b, &reg_candidate());
-    let attendu = format!(
+    let expected = format!(
         r#"<regle xmlns="{NS}" xmlns:yang="{YNS}" yang:insert="before" yang:key="[id='1']"><id>3</id></regle>"#
     );
-    assert_eq!(xml(&p), attendu);
+    assert_eq!(xml(&p), expected);
 
     // L'entrée 1 passe en dernier : `last`, sans clé.
-    let b2 = Ar::nouveau(&c).e(&r(2)).e(&r(3)).e(&r(1)).fin();
+    let b2 = Ar::new(&c).e(&r(2)).e(&r(3)).e(&r(1)).end();
     let p2 = plan(&a, &b2, &reg_candidate());
     let attendu2 =
         format!(r#"<regle xmlns="{NS}" xmlns:yang="{YNS}" yang:insert="last"><id>1</id></regle>"#);
@@ -606,109 +606,109 @@ fn plan_ordre_utilisateur_insert() {
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_cles_en_premier() {
+fn plan_keys_first() {
     let c = ctx();
-    // `description` est déclarée avant la clé `nom` dans le module.
-    let a = Ar::nouveau(&c)
+    // `description` est déclarée avant la clé `name` dans le module.
+    let a = Ar::new(&c)
         .f(&l("eth2", "description"), "a")
         .f(&l("eth2", "mtu"), "1400")
         .f(&l("eth2", "actif"), "false")
-        .fin();
-    let b = Ar::nouveau(&c)
+        .end();
+    let b = Ar::new(&c)
         .f(&l("eth2", "description"), "b")
         .f(&l("eth2", "mtu"), "1300")
         .f(&l("eth2", "actif"), "true")
-        .fin();
+        .end();
     let p = plan(&a, &b, &reg_candidate());
-    let texte = xml(&p);
-    let cle = pos(&texte, "<nom>eth2</nom>");
-    assert!(cle < pos(&texte, "<description>b</description>"));
-    assert!(cle < pos(&texte, "<mtu>1300</mtu>"));
-    assert!(cle < pos(&texte, "<actif>true</actif>"));
+    let text = xml(&p);
+    let key = pos(&text, "<nom>eth2</nom>");
+    assert!(key < pos(&text, "<description>b</description>"));
+    assert!(key < pos(&text, "<mtu>1300</mtu>"));
+    assert!(key < pos(&text, "<actif>true</actif>"));
     // Les autres enfants suivent dans l'ordre du schéma.
-    assert!(pos(&texte, "<description>") < pos(&texte, "<mtu>"));
-    assert!(pos(&texte, "<mtu>") < pos(&texte, "<actif>"));
+    assert!(pos(&text, "<description>") < pos(&text, "<mtu>"));
+    assert!(pos(&text, "<mtu>") < pos(&text, "<actif>"));
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_ancetres_seulement() {
+fn plan_ancestors_only() {
     let c = ctx();
-    let mut a = Ar::nouveau(&c);
+    let mut a = Ar::new(&c);
     for k in 0..100 {
         a = a.f(&l(&format!("if{k:03}"), "description"), "d");
     }
-    let a = a.fin();
+    let a = a.end();
     let mut b = a.clone();
-    b.definir_texte(&p(&l("if042", "description")), "autre")
-        .attendu();
+    b.define_text(&p(&l("if042", "description")), "autre")
+        .expected();
     let p = plan(&a, &b, &reg_candidate());
-    let texte = xml(&p);
-    assert_eq!(texte.matches("<interface").count(), 1);
-    assert!(texte.contains("<nom>if042</nom>"));
-    assert!(!texte.contains("if041"));
-    assert!(!texte.contains("if043"));
-    assert!(texte.len() < 300);
+    let text = xml(&p);
+    assert_eq!(text.matches("<interface").count(), 1);
+    assert!(text.contains("<nom>if042</nom>"));
+    assert!(!text.contains("if041"));
+    assert!(!text.contains("if043"));
+    assert!(text.len() < 300);
 }
 
 // exigence: RFC6241-7.2-MUST-1
 #[test]
-fn plan_espaces_de_noms() {
+fn plan_namespaces() {
     let c = ctx();
-    let couleur = |n: &str| format!("{}/t-plan-aug:couleur", i(n));
-    let a = Ar::nouveau(&c)
+    let color = |n: &str| format!("{}/t-plan-aug:couleur", i(n));
+    let a = Ar::new(&c)
         .f(&l("eth0", "description"), "d")
-        .f(&couleur("eth0"), "rouge")
-        .fin();
-    let b = Ar::nouveau(&c).f(&couleur("eth0"), "bleu").fin();
+        .f(&color("eth0"), "rouge")
+        .end();
+    let b = Ar::new(&c).f(&color("eth0"), "bleu").end();
     let p = plan(&a, &b, &reg_candidate());
-    let texte = xml(&p);
+    let text = xml(&p);
     // L'élément du module d'augmentation porte son espace de noms, pas celui du parent.
-    assert!(texte.contains(&format!(r#"<couleur xmlns="{NS_AUG}">bleu</couleur>"#)));
-    assert!(!texte.contains("<couleur>"));
+    assert!(text.contains(&format!(r#"<couleur xmlns="{NS_AUG}">bleu</couleur>"#)));
+    assert!(!text.contains("<couleur>"));
     // Le premier niveau porte l'espace de noms du module de l'interface.
-    assert!(texte.starts_with(&format!(r#"<interface xmlns="{NS}""#)));
+    assert!(text.starts_with(&format!(r#"<interface xmlns="{NS}""#)));
     // `nc` est lié à l'espace de noms de base de NETCONF, une seule fois, pour `operation`.
-    assert_eq!(texte.matches(&format!(r#"xmlns:nc="{NC}""#)).count(), 1);
-    assert!(texte.contains(r#"<description nc:operation="delete"/>"#));
+    assert_eq!(text.matches(&format!(r#"xmlns:nc="{NC}""#)).count(), 1);
+    assert!(text.contains(r#"<description nc:operation="delete"/>"#));
     // Le document se relit avec le schéma et donne l'édition du plan.
-    let relue = decoder_edition_xml(&c, &p.charge, &OptionsDecodage::default()).attendu();
-    assert_eq!(relue, p.edition_envoyee);
+    let reread_entry = decoder_edition_xml(&c, &p.load, &DecodingOptions::default()).expected();
+    assert_eq!(reread_entry, p.revision_sent);
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_suppression_selon_profil() {
+fn plan_deletion_per_profile() {
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = Ar::nouveau(&c)
+    let a = base_a(&c).end();
+    let b = Ar::new(&c)
         .f(&l("eth0", "mtu"), "1400")
         .f(&l("eth0", "actif"), "true")
         .f(&l("eth1", "description"), "lien")
-        .fin();
-    let caps = capacites(true, true, false);
+        .end();
+    let caps = capabilities(true, true, false);
 
-    let efface = plan(
+    let erase = plan(
         &a,
         &b,
-        &reglages("candidate", true, true, "delete", "trim", &caps),
+        &settings("candidate", true, true, "delete", "trim", &caps),
     );
-    let attendu_delete = format!(
+    let expected_delete = format!(
         r#"<interface xmlns="{NS}" xmlns:nc="{NC}"><nom>eth0</nom><description nc:operation="delete"/></interface>"#
     );
-    assert_eq!(xml(&efface), attendu_delete);
+    assert_eq!(xml(&erase), expected_delete);
 
-    let retire = plan(
+    let removes = plan(
         &a,
         &b,
-        &reglages("candidate", true, true, "remove", "trim", &caps),
+        &settings("candidate", true, true, "remove", "trim", &caps),
     );
-    let attendu_remove = format!(
+    let expected_remove = format!(
         r#"<interface xmlns="{NS}" xmlns:nc="{NC}"><nom>eth0</nom><description nc:operation="remove"/></interface>"#
     );
-    assert_eq!(xml(&retire), attendu_remove);
-    assert!(!xml(&retire).contains("delete"));
-    assert!(!xml(&efface).contains("remove"));
+    assert_eq!(xml(&removes), expected_remove);
+    assert!(!xml(&removes).contains("delete"));
+    assert!(!xml(&erase).contains("remove"));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -717,150 +717,150 @@ fn plan_suppression_selon_profil() {
 
 // exigence: RFC6241-8.3.4.1-MUST-2, NSO-TXN-HORSBANDE-01
 #[test]
-fn plan_etapes_candidate() {
+fn plan_candidate_steps() {
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").fin();
+    let a = base_a(&c).end();
+    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
     let p = plan(&a, &b, &reg_candidate());
-    use EtapePlan::*;
+    use PlanStep::*;
     use IdDatastore::Candidate;
     assert_eq!(
-        p.etapes,
+        p.steps,
         vec![
-            Verrouiller(Candidate),
-            ControlerSynchro,
-            Editer(Candidate),
-            Valider(Candidate),
-            ValiderCandidat,
-            Deverrouiller(Candidate),
+            LockAction(Candidate),
+            CheckSync,
+            Edit(Candidate),
+            Validate(Candidate),
+            ValidateCandidate,
+            Unlock(Candidate),
         ]
     );
-    assert_eq!(p.cible, Candidate);
-    let texte: Vec<String> = p.etapes.iter().map(|e| e.to_string()).collect();
+    assert_eq!(p.target, Candidate);
+    let text: Vec<String> = p.steps.iter().map(|e| e.to_string()).collect();
     assert_eq!(
-        texte.join(", "),
+        text.join(", "),
         "lock candidate, get-config running, edit-config candidate, validate candidate, commit, unlock candidate"
     );
 }
 
 // exigence: BRIEF-SIG-1, NSO-TXN-HORSBANDE-01
 #[test]
-fn plan_etapes_running() {
+fn plan_running_steps() {
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").fin();
-    use EtapePlan::*;
+    let a = base_a(&c).end();
+    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
+    use PlanStep::*;
     use IdDatastore::Running;
 
     // Sans verrou : le contrôle de synchro est en tête ; ni `commit` ni `validate`.
-    let sans = plan(&a, &b, &reg_running(false));
-    assert_eq!(sans.etapes, vec![ControlerSynchro, Editer(Running)]);
-    assert_eq!(sans.cible, Running);
+    let without = plan(&a, &b, &reg_running(false));
+    assert_eq!(without.steps, vec![CheckSync, Edit(Running)]);
+    assert_eq!(without.target, Running);
 
     // Avec verrou : `lock`, contrôle de synchro, `edit-config`, `unlock`.
-    let avec = plan(&a, &b, &reg_running(true));
+    let with = plan(&a, &b, &reg_running(true));
     assert_eq!(
-        avec.etapes,
+        with.steps,
         vec![
-            Verrouiller(Running),
-            ControlerSynchro,
-            Editer(Running),
-            Deverrouiller(Running)
+            LockAction(Running),
+            CheckSync,
+            Edit(Running),
+            Unlock(Running)
         ]
     );
-    assert!(!avec.etapes.contains(&ValiderCandidat));
-    assert!(!avec.etapes.iter().any(|e| matches!(e, Valider(_))));
+    assert!(!with.steps.contains(&ValidateCandidate));
+    assert!(!with.steps.iter().any(|e| matches!(e, Validate(_))));
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_sans_validate_si_absent() {
+fn plan_without_validate_if_absent() {
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").fin();
+    let a = base_a(&c).end();
+    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
     // Le profil demande `validate`, la capacité n'est pas annoncée.
-    let r = reglages(
+    let r = settings(
         "candidate",
         true,
         true,
         "delete",
         "trim",
-        &capacites(true, false, false),
+        &capabilities(true, false, false),
     );
     let p = plan(&a, &b, &r);
-    use EtapePlan::*;
+    use PlanStep::*;
     use IdDatastore::Candidate;
     assert_eq!(
-        p.etapes,
+        p.steps,
         vec![
-            Verrouiller(Candidate),
-            ControlerSynchro,
-            Editer(Candidate),
-            ValiderCandidat,
-            Deverrouiller(Candidate),
+            LockAction(Candidate),
+            CheckSync,
+            Edit(Candidate),
+            ValidateCandidate,
+            Unlock(Candidate),
         ]
     );
-    assert!(!p.etapes.iter().any(|e| matches!(e, Valider(_))));
+    assert!(!p.steps.iter().any(|e| matches!(e, Validate(_))));
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_sans_verrou_si_profil() {
+fn plan_without_lock_if_profile() {
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").fin();
+    let a = base_a(&c).end();
+    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
     let p = plan(&a, &b, &reg_running(false));
-    use EtapePlan::*;
+    use PlanStep::*;
     assert!(
-        !p.etapes
+        !p.steps
             .iter()
-            .any(|e| matches!(e, Verrouiller(_) | Deverrouiller(_)))
+            .any(|e| matches!(e, LockAction(_) | Unlock(_)))
     );
     assert_eq!(
-        p.etapes,
-        vec![ControlerSynchro, Editer(IdDatastore::Running)]
+        p.steps,
+        vec![CheckSync, Edit(IdDatastore::Running)]
     );
 }
 
 // exigence: RFC6241-7.5-MUST-4
 #[test]
-fn plan_candidate_sans_verrou_refusee() {
+fn plan_candidate_without_lock_denied() {
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").fin();
+    let a = base_a(&c).end();
+    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
     // `:candidate` annoncée, profil `candidate` sans verrou : refusé, avec ou sans `validate`.
-    for valider in [true, false] {
-        let r = reglages(
+    for validate in [true, false] {
+        let r = settings(
             "candidate",
             false,
-            valider,
+            validate,
             "delete",
             "trim",
-            &capacites(true, true, false),
+            &capabilities(true, true, false),
         );
-        let e = erreur(calc(&a, &b, &r));
+        let e = error(calc(&a, &b, &r));
         match e {
-            ErreurTxn::Equipement(inner) => {
+            TxnError::Device(inner) => {
                 assert!(matches!(
                     *inner,
-                    ErreurEquipement::ProfilIncompatible { .. }
+                    DeviceError::IncompatibleProfile { .. }
                 ));
             }
-            autre => panic!("Equipement(ProfilIncompatible) attendu, obtenu {autre:?}"),
+            other => panic!("Equipement(ProfilIncompatible) attendu, obtenu {other:?}"),
         }
     }
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_cible_impossible() {
+fn plan_target_impossible() {
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").fin();
+    let a = base_a(&c).end();
+    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
 
     // Profil `candidate`, `<hello>` sans `:candidate` : les réglages eux-mêmes sont refusés (WP104),
     // il n'y a donc aucun plan.
-    let profil = ProfilEquipement::depuis_yaml(&profil_yaml(
+    let profile = DeviceProfile::from_yaml(&profile_yaml(
         "candidate",
         true,
         true,
@@ -868,28 +868,28 @@ fn plan_cible_impossible() {
         "trim",
         "merge",
     ))
-    .attendu();
-    let refus = profil.reglages_effectifs(&capacites(false, true, true));
-    match refus {
+    .expected();
+    let denial = profile.effective_settings(&capabilities(false, true, true));
+    match denial {
         Ok(r) => panic!("réglages inattendus : {r:?}"),
         Err(e) => assert!(matches!(
             e.cause(),
-            ErreurConnexion::ProfilIncompatible { .. }
+            ConnectionError::IncompatibleProfile { .. }
         )),
     }
 
     // Une cible autre que `running` ou `candidate` est refusée par le plan lui-même.
     let mut r = reg_running(true);
-    r.cible = IdDatastore::Startup;
-    let e = erreur(calc(&a, &b, &r));
+    r.target = IdDatastore::Startup;
+    let e = error(calc(&a, &b, &r));
     match e {
-        ErreurTxn::Equipement(inner) => {
+        TxnError::Device(inner) => {
             assert!(matches!(
                 *inner,
-                ErreurEquipement::ProfilIncompatible { .. }
+                DeviceError::IncompatibleProfile { .. }
             ));
         }
-        autre => panic!("Equipement(ProfilIncompatible) attendu, obtenu {autre:?}"),
+        other => panic!("Equipement(ProfilIncompatible) attendu, obtenu {other:?}"),
     }
 }
 
@@ -899,157 +899,157 @@ fn plan_cible_impossible() {
 
 // exigence: RFC7950-8.1-MUST-6, RFC7950-8.1-MUST-7, RFC7950-7.6.5-MUST-3
 #[test]
-fn plan_cible_invalide_refusee() {
+fn plan_target_invalid_denied() {
     let c = ctx();
-    let a = base_a(&c).fin();
+    let a = base_a(&c).end();
 
     // Valeur hors plage (mtu = 10, plage 68..9000) : B ne peut pas être construite, l'erreur donne
     // le chemin ; aucun plan n'existe.
     let mut b = a.clone();
-    match b.definir_texte(&p(&l("eth0", "mtu")), "10") {
-        Err(ErreurDonnees::ValeurInvalide { chemin, .. }) => {
-            assert!(chemin.to_string().ends_with("/mtu"));
+    match b.define_text(&p(&l("eth0", "mtu")), "10") {
+        Err(DataError::InvalidValue { path, .. }) => {
+            assert!(path.to_string().ends_with("/mtu"));
         }
-        autre => panic!("ValeurInvalide attendue, obtenu {autre:?}"),
+        other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
     }
 
     // Entrée de liste sans sa clé : refusée à la construction, avec le chemin.
-    match b.definir_texte(&p("/t-plan:interface/description"), "sans clé") {
-        Err(ErreurDonnees::ClesManquantes { chemin, .. })
-        | Err(ErreurDonnees::PredicatInvalide { chemin, .. }) => {
-            assert!(chemin.to_string().contains("interface"));
+    match b.define_text(&p("/t-plan:interface/description"), "sans clé") {
+        Err(DataError::MissingKeys { path, .. })
+        | Err(DataError::InvalidPredicate { path, .. }) => {
+            assert!(path.to_string().contains("interface"));
         }
-        autre => panic!("clé manquante attendue, obtenu {autre:?}"),
+        other => panic!("clé manquante attendue, obtenu {other:?}"),
     }
 
-    // Feuille `mandatory` absente : B se construit, `calculer_plan` la refuse et donne le chemin.
-    let invalide = base_a(&c).e("/t-plan:sonde").fin();
-    let e = erreur(calc(&a, &invalide, &reg_candidate()));
+    // Feuille `mandatory` absente : B se construit, `compute_plan` la refuse et donne le chemin.
+    let invalid = base_a(&c).e("/t-plan:sonde").end();
+    let e = error(calc(&a, &invalid, &reg_candidate()));
     match e {
-        ErreurTxn::ValidationRefusee(rapport) => {
-            assert!(rapport.erreurs.iter().any(|x| {
-                x.chemin.to_string().contains("sonde")
-                    && matches!(&x.genre, GenreValidation::ObligatoireManquant { nom } if nom == "seuil")
+        TxnError::ValidationDenied(report) => {
+            assert!(report.errors.iter().any(|x| {
+                x.path.to_string().contains("sonde")
+                    && matches!(&x.kind, ValidationKind::MissingMandatory { name } if name == "seuil")
             }));
         }
-        autre => panic!("ValidationRefusee attendue, obtenu {autre:?}"),
+        other => panic!("ValidationRefusee attendue, obtenu {other:?}"),
     }
 
     // Même quand A et B sont égales : B invalide reste refusée (contrat, §2.4).
-    let e = erreur(calc(&invalide, &invalide.clone(), &reg_candidate()));
-    assert!(matches!(e, ErreurTxn::ValidationRefusee(_)));
+    let e = error(calc(&invalid, &invalid.clone(), &reg_candidate()));
+    assert!(matches!(e, TxnError::ValidationDenied(_)));
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_equipement_inconnu() {
+fn plan_unknown_device() {
     let c = ctx();
-    let magasin = Magasin::en_memoire().attendu();
-    let inventaire = Inventaire::sur(&magasin);
-    let b = base_a(&c).fin();
-    let e = erreur(preparer_plan(
+    let store = Store::in_memory().expected();
+    let inventory = Inventory::on(&store);
+    let b = base_a(&c).end();
+    let e = error(prepare_plan(
         &id(),
-        CibleModification::Voulue(b),
-        &inventaire,
-        &magasin,
+        ModificationTarget::Wanted(b),
+        &inventory,
+        &store,
         &c,
         &reg_candidate(),
     ));
     match e {
-        ErreurTxn::EquipementInconnu { equipement } => assert_eq!(equipement, id()),
-        autre => panic!("EquipementInconnu attendu, obtenu {autre:?}"),
+        TxnError::UnknownDevice { device } => assert_eq!(device, id()),
+        other => panic!("EquipementInconnu attendu, obtenu {other:?}"),
     }
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_jamais_synchronise() {
+fn plan_never_synced() {
     let c = ctx();
-    let magasin = Magasin::en_memoire().attendu();
-    ajouter_r1(&magasin);
-    let inventaire = Inventaire::sur(&magasin);
-    let b = base_a(&c).fin();
-    let e = erreur(preparer_plan(
+    let store = Store::in_memory().expected();
+    add_r1(&store);
+    let inventory = Inventory::on(&store);
+    let b = base_a(&c).end();
+    let e = error(prepare_plan(
         &id(),
-        CibleModification::Voulue(b),
-        &inventaire,
-        &magasin,
+        ModificationTarget::Wanted(b),
+        &inventory,
+        &store,
         &c,
         &reg_candidate(),
     ));
     match e {
-        ErreurTxn::EquipementNonSynchronise { equipement } => assert_eq!(equipement, id()),
-        autre => panic!("EquipementNonSynchronise attendu, obtenu {autre:?}"),
+        TxnError::DeviceNotSynchronized { device } => assert_eq!(device, id()),
+        other => panic!("EquipementNonSynchronise attendu, obtenu {other:?}"),
     }
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_version_de_base() {
+fn plan_base_version() {
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").fin();
+    let a = base_a(&c).end();
+    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
     let r = reg_candidate();
 
-    // `calculer_plan` : la version de la copie fournie.
-    let p7 = calculer_plan(&id(), &stockee(&a, 7), &b, &r).attendu();
-    let p12 = calculer_plan(&id(), &stockee(&a, 12), &b, &r).attendu();
-    assert_eq!(p7.version_base, NumeroCommit(7));
-    assert_eq!(p12.version_base, NumeroCommit(12));
-    assert_eq!(p7.equipement, id());
-    assert_ne!(p7.empreinte, p12.empreinte);
+    // `compute_plan` : la version de la copie fournie.
+    let p7 = compute_plan(&id(), &stored(&a, 7), &b, &r).expected();
+    let p12 = compute_plan(&id(), &stored(&a, 12), &b, &r).expected();
+    assert_eq!(p7.version_base, CommitNumber(7));
+    assert_eq!(p12.version_base, CommitNumber(12));
+    assert_eq!(p7.device, id());
+    assert_ne!(p7.fingerprint, p12.fingerprint);
 
-    // `preparer_plan` : la version de la copie lue dans le magasin, pour une config voulue ou une
+    // `prepare_plan` : la version de la copie lue dans le magasin, pour une config voulue ou une
     // édition (même charge).
-    let magasin = Magasin::en_memoire().attendu();
-    ajouter_r1(&magasin);
-    let depuis_vide = diff(&ArbreDonnees::nouveau(Arc::clone(&c)), &a).attendu();
-    magasin
-        .valider_commit(NouveauCommit {
-            auteur: "testeur".to_owned(),
+    let store = Store::in_memory().expected();
+    add_r1(&store);
+    let from_empty = diff(&DataTree::new(Arc::clone(&c)), &a).expected();
+    store
+        .validate_commit(NewCommit {
+            author: "testeur".to_owned(),
             message: "copie".to_owned(),
-            horodatage: Horodatage(2),
-            changements: vec![ChangementEquipement::Config {
-                equipement: id(),
+            timestamp: Timestamp(2),
+            changes: vec![DeviceChange::Config {
+                device: id(),
                 base: None,
-                difference: depuis_vide,
+                difference: from_empty,
             }],
         })
-        .attendu();
-    let copie = magasin.lire_config(&id(), &c).attendu().attendu();
-    let inventaire = Inventaire::sur(&magasin);
+        .expected();
+    let copy = store.read_config(&id(), &c).expected().expected();
+    let inventory = Inventory::on(&store);
 
-    let par_arbre = preparer_plan(
+    let by_tree = prepare_plan(
         &id(),
-        CibleModification::Voulue(b.clone()),
-        &inventaire,
-        &magasin,
+        ModificationTarget::Wanted(b.clone()),
+        &inventory,
+        &store,
         &c,
         &r,
     )
-    .attendu();
-    assert_eq!(par_arbre.version_base, copie.version);
+    .expected();
+    assert_eq!(by_tree.version_base, copy.version);
 
-    let mut e = Edition::nouvelle(Arc::clone(&c));
-    e.ajouter(
+    let mut e = Edition::new_value(Arc::clone(&c));
+    e.add(
         &p(&l("eth0", "description")),
         None,
-        Some(Valeur::Chaine("nouvelle".to_owned())),
+        Some(DataValue::Chain("nouvelle".to_owned())),
         None,
     )
-    .attendu();
-    let par_edition = preparer_plan(
+    .expected();
+    let by_edition = prepare_plan(
         &id(),
-        CibleModification::Edition(e),
-        &inventaire,
-        &magasin,
+        ModificationTarget::Edition(e),
+        &inventory,
+        &store,
         &c,
         &r,
     )
-    .attendu();
-    assert_eq!(par_edition.version_base, copie.version);
-    assert_eq!(par_edition.charge, par_arbre.charge);
-    assert_eq!(par_edition.empreinte, par_arbre.empreinte);
+    .expected();
+    assert_eq!(by_edition.version_base, copy.version);
+    assert_eq!(by_edition.load, by_tree.load);
+    assert_eq!(by_edition.fingerprint, by_tree.fingerprint);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1058,142 +1058,142 @@ fn plan_version_de_base() {
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_empreinte() {
+fn plan_fingerprint() {
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = base_a(&c).f(&l("eth0", "description"), "aaa").fin();
+    let a = base_a(&c).end();
+    let b = base_a(&c).f(&l("eth0", "description"), "aaa").end();
     let r = reg_candidate();
 
     // Deux plans identiques : même empreinte, identifiants différents (l'`id` n'entre pas).
     let p1 = plan(&a, &b, &r);
     let p2 = plan(&a, &b, &r);
-    assert_eq!(p1.empreinte, p2.empreinte);
+    assert_eq!(p1.fingerprint, p2.fingerprint);
     assert_ne!(p1.id, p2.id);
 
     // Un octet de différence dans la charge.
-    let b_autre = base_a(&c).f(&l("eth0", "description"), "aab").fin();
-    let p3 = plan(&a, &b_autre, &r);
-    assert_eq!(p3.charge.len(), p1.charge.len());
-    assert_eq!(p3.etapes, p1.etapes);
-    assert_ne!(p3.charge, p1.charge);
-    assert_ne!(p3.empreinte, p1.empreinte);
+    let b_other = base_a(&c).f(&l("eth0", "description"), "aab").end();
+    let p3 = plan(&a, &b_other, &r);
+    assert_eq!(p3.load.len(), p1.load.len());
+    assert_eq!(p3.steps, p1.steps);
+    assert_ne!(p3.load, p1.load);
+    assert_ne!(p3.fingerprint, p1.fingerprint);
 
     // Seul le schéma diffère (mêmes octets) : A et B sont construites sur un autre contexte.
     let cb = ctx_base();
-    let a_base = base_a(&cb).fin();
-    let b_base = base_a(&cb).f(&l("eth0", "description"), "aaa").fin();
+    let a_base = base_a(&cb).end();
+    let b_base = base_a(&cb).f(&l("eth0", "description"), "aaa").end();
     let p_schema = plan(&a_base, &b_base, &r);
-    assert_eq!(p_schema.charge, p1.charge);
-    assert_eq!(p_schema.etapes, p1.etapes);
-    assert_ne!(p_schema.empreinte_schema, p1.empreinte_schema);
-    assert_ne!(p_schema.empreinte, p1.empreinte);
+    assert_eq!(p_schema.load, p1.load);
+    assert_eq!(p_schema.steps, p1.steps);
+    assert_ne!(p_schema.fingerprint_schema, p1.fingerprint_schema);
+    assert_ne!(p_schema.fingerprint, p1.fingerprint);
 
-    // Seul `mode_defauts` diffère (même normalisation, mêmes octets).
+    // Seul `defaults_mode` diffère (même normalisation, mêmes octets).
     let mut r_mode = reg_candidate();
-    r_mode.mode_defauts = ModeDefauts::RapporterTout;
+    r_mode.defaults_mode = DefaultMode::ReportAll;
     let p_mode = plan(&a, &b, &r_mode);
-    assert_eq!(p_mode.charge, p1.charge);
-    assert_eq!(p_mode.etapes, p1.etapes);
-    assert_eq!(p_mode.mode_defauts, ModeDefauts::RapporterTout);
-    assert_ne!(p_mode.empreinte, p1.empreinte);
+    assert_eq!(p_mode.load, p1.load);
+    assert_eq!(p_mode.steps, p1.steps);
+    assert_eq!(p_mode.defaults_mode, DefaultMode::ReportAll);
+    assert_ne!(p_mode.fingerprint, p1.fingerprint);
 
     // Seul `default-operation` diffère.
     let mut r_op = reg_candidate();
-    r_op.operation_par_defaut = OperationParDefaut::Remplacement;
+    r_op.default_operation = DefaultOperation::Replacement;
     let p_op = plan(&a, &b, &r_op);
-    assert_eq!(p_op.charge, p1.charge);
-    assert_eq!(p_op.etapes, p1.etapes);
-    assert_eq!(p_op.operation_defaut, OperationParDefaut::Remplacement);
-    assert_ne!(p_op.empreinte, p1.empreinte);
+    assert_eq!(p_op.load, p1.load);
+    assert_eq!(p_op.steps, p1.steps);
+    assert_eq!(p_op.default_operation, DefaultOperation::Replacement);
+    assert_ne!(p_op.fingerprint, p1.fingerprint);
 
     // La version de base et l'équipement comptent aussi.
-    let p_version = calculer_plan(&id(), &stockee(&a, 13), &b, &r).attendu();
-    assert_ne!(p_version.empreinte, p1.empreinte);
-    let autre_id = IdEquipement::nouveau("r2").attendu();
-    let p_equipement = calculer_plan(&autre_id, &stockee(&a, 12), &b, &r).attendu();
-    assert_ne!(p_equipement.empreinte, p1.empreinte);
+    let p_version = compute_plan(&id(), &stored(&a, 13), &b, &r).expected();
+    assert_ne!(p_version.fingerprint, p1.fingerprint);
+    let other_id = DeviceId::new("r2").expected();
+    let p_device = compute_plan(&other_id, &stored(&a, 12), &b, &r).expected();
+    assert_ne!(p_device.fingerprint, p1.fingerprint);
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_empreinte_vecteur_v2() {
-    use EtapePlan::*;
+fn plan_fingerprint_vector_v2() {
+    use PlanStep::*;
     use IdDatastore::{Candidate, Running};
 
     // Vecteur fixe : le format `v2` du §2.5 du contrat, calculé hors du code (SHA-256 de la suite
     // d'octets). Si le format change, ces constantes cessent d'être égales.
-    let charge = br#"<conf xmlns="urn:example:conf"><interface><nom>eth0</nom><description>nouvelle</description></interface></conf>"#;
-    let complet = empreinte_v2(&EntreeV2 {
-        equipement: "r1",
+    let load = br#"<conf xmlns="urn:example:conf"><interface><nom>eth0</nom><description>nouvelle</description></interface></conf>"#;
+    let complete = fingerprint_v2(&EntryV2 {
+        device: "r1",
         version_base: 12,
-        cible: Candidate,
-        operation_defaut: OperationParDefaut::Fusion,
+        target: Candidate,
+        default_operation: DefaultOperation::Merge,
         schema: [0xAB; 32],
-        mode: ModeDefauts::Reduire,
-        etapes: &[
-            Verrouiller(Candidate),
-            ControlerSynchro,
-            Editer(Candidate),
-            Valider(Candidate),
-            ValiderCandidat,
-            Deverrouiller(Candidate),
+        mode: DefaultMode::Reduce,
+        steps: &[
+            LockAction(Candidate),
+            CheckSync,
+            Edit(Candidate),
+            Validate(Candidate),
+            ValidateCandidate,
+            Unlock(Candidate),
         ],
-        charge,
+        load,
     });
     assert_eq!(
-        complet,
+        complete,
         "ccdb4b9b67ce6441282d540f6f8060330a4fed823d8bad038a36779971d4a497"
     );
-    let vide = empreinte_v2(&EntreeV2 {
-        equipement: "r1",
+    let empty = fingerprint_v2(&EntryV2 {
+        device: "r1",
         version_base: 12,
-        cible: Running,
-        operation_defaut: OperationParDefaut::Fusion,
+        target: Running,
+        default_operation: DefaultOperation::Merge,
         schema: [0xCD; 32],
-        mode: ModeDefauts::Explicite,
-        etapes: &[ControlerSynchro, Editer(Running)],
-        charge: b"",
+        mode: DefaultMode::Explicit,
+        steps: &[CheckSync, Edit(Running)],
+        load: b"",
     });
     assert_eq!(
-        vide,
+        empty,
         "bd044db46899190d2b0fb08c146b0e58777c4193b1b92e528ea83d2631892de4"
     );
 
     // Le plan calculé a exactement l'empreinte du format `v2` appliqué à ses propres champs.
     let c = ctx();
-    let a = base_a(&c).fin();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").fin();
+    let a = base_a(&c).end();
+    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
     for r in [reg_candidate(), reg_running(false), reg_running(true)] {
         let p = plan(&a, &b, &r);
-        let hex = p.empreinte.to_string();
-        assert_eq!(hex, empreinte_du_plan(&p));
-        assert_eq!(p.empreinte_schema, a.empreinte_schema());
+        let hex = p.fingerprint.to_string();
+        assert_eq!(hex, fingerprint_of_plan(&p));
+        assert_eq!(p.fingerprint_schema, a.fingerprint_schema());
         assert_eq!(hex.len(), 64);
         assert!(
             hex.chars()
-                .all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch))
+                .all(|cur_path| cur_path.is_ascii_digit() || ('a'..='f').contains(&cur_path))
         );
         // `Display` puis `FromStr` redonnent la même empreinte (majuscules acceptées).
-        assert_eq!(hex.parse::<EmpreintePlan>().attendu(), p.empreinte);
+        assert_eq!(hex.parse::<PlanFingerprint>().expected(), p.fingerprint);
         assert_eq!(
-            hex.to_uppercase().parse::<EmpreintePlan>().attendu(),
-            p.empreinte
+            hex.to_uppercase().parse::<PlanFingerprint>().expected(),
+            p.fingerprint
         );
     }
     // Un plan vide a aussi une empreinte, calculée sur des étapes et une charge vides.
-    let p_vide = plan(&a, &a.clone(), &reg_candidate());
-    assert_eq!(p_vide.empreinte.to_string(), empreinte_du_plan(&p_vide));
+    let p_empty = plan(&a, &a.clone(), &reg_candidate());
+    assert_eq!(p_empty.fingerprint.to_string(), fingerprint_of_plan(&p_empty));
     // Texte mal formé : erreur typée.
-    let refuses = [
+    let refused_items = [
         "ab".repeat(31),
         "zz".repeat(32),
         "ab".repeat(33),
         String::new(),
     ];
-    for texte in &refuses {
+    for text in &refused_items {
         assert!(matches!(
-            texte.parse::<EmpreintePlan>(),
-            Err(ErreurTxn::EmpreinteInvalide { .. })
+            text.parse::<PlanFingerprint>(),
+            Err(TxnError::InvalidFingerprint { .. })
         ));
     }
 }
@@ -1204,169 +1204,169 @@ fn plan_empreinte_vecteur_v2() {
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_debug_sans_configuration() {
+fn plan_debug_without_configuration() {
     let c = ctx();
-    let a = Ar::nouveau(&c)
+    let a = Ar::new(&c)
         .f(&l("eth0", "description"), "SECRET-ancien-7QX")
-        .fin();
-    let b = Ar::nouveau(&c)
+        .end();
+    let b = Ar::new(&c)
         .f(&l("eth0", "description"), "SECRET-nouveau-9ZK")
         .f(&l("lo-SECRET-42", "description"), "SECRET-boucle")
-        .fin();
+        .end();
     let p = plan(&a, &b, &reg_candidate());
-    for texte in [format!("{p:?}"), format!("{p:#?}")] {
-        assert!(!texte.contains("SECRET"));
-        assert!(!texte.contains("<description>"));
-        assert!(!texte.contains("<interface"));
-        assert!(!texte.contains("xmlns"));
+    for text in [format!("{p:?}"), format!("{p:#?}")] {
+        assert!(!text.contains("SECRET"));
+        assert!(!text.contains("<description>"));
+        assert!(!text.contains("<interface"));
+        assert!(!text.contains("xmlns"));
         // Les octets de la charge ne sont pas listés (« <i » = 60, 105).
-        assert!(!texte.contains("60, 105"));
+        assert!(!text.contains("60, 105"));
         // Seule la taille de la charge est montrée.
-        assert!(texte.contains(&format!("octets_charge: {}", p.charge.len())));
+        assert!(text.contains(&format!("octets_charge: {}", p.load.len())));
     }
 }
 
 // exigence: NSO-TXN-DRYRUN-02, NSO-TXN-DRYRUN-03
 #[test]
-fn plan_afficher_texte() {
-    let c = ctx_ex();
-    let ch = |s: &str| format!("/ex-conf:conf/interface[nom='{s}']");
-    let a = Ar::nouveau(&c)
-        .f(&format!("{}/description", ch("eth0")), "ancienne")
-        .fin();
-    let b = Ar::nouveau(&c)
-        .f(&format!("{}/description", ch("eth0")), "nouvelle")
-        .f(&format!("{}/mtu", ch("lo1")), "1400")
-        .fin();
+fn plan_display_text() {
+    let c = ctx_example();
+    let cur_path = |s: &str| format!("/ex-conf:conf/interface[nom='{s}']");
+    let a = Ar::new(&c)
+        .f(&format!("{}/description", cur_path("eth0")), "ancienne")
+        .end();
+    let b = Ar::new(&c)
+        .f(&format!("{}/description", cur_path("eth0")), "nouvelle")
+        .f(&format!("{}/mtu", cur_path("lo1")), "1400")
+        .end();
     let r = reg_candidate();
     let p = plan(&a, &b, &r);
 
     // Le natif de l'exemple du §2.6.
-    let natif = r#"<conf xmlns="urn:example:conf"><interface><nom>eth0</nom><description>nouvelle</description></interface><interface><nom>lo1</nom><mtu>1400</mtu></interface></conf>"#;
-    assert_eq!(xml(&p), natif);
+    let native = r#"<conf xmlns="urn:example:conf"><interface><nom>eth0</nom><description>nouvelle</description></interface><interface><nom>lo1</nom><mtu>1400</mtu></interface></conf>"#;
+    assert_eq!(xml(&p), native);
 
-    let resume = p.resume();
-    let lignes: Vec<&str> = resume.lines().collect();
-    assert!(lignes.contains(&format!("- {}/description = ancienne", ch("eth0")).as_str()));
-    assert!(lignes.contains(&format!("+ {}/description = nouvelle", ch("eth0")).as_str()));
-    assert!(lignes.contains(&format!("+ {}/mtu = 1400", ch("lo1")).as_str()));
+    let summary = p.summary();
+    let lines: Vec<&str> = summary.lines().collect();
+    assert!(lines.contains(&format!("- {}/description = ancienne", cur_path("eth0")).as_str()));
+    assert!(lines.contains(&format!("+ {}/description = nouvelle", cur_path("eth0")).as_str()));
+    assert!(lines.contains(&format!("+ {}/mtu = 1400", cur_path("lo1")).as_str()));
 
-    let attendu = format!(
+    let expected = format!(
         "équipement : r1\nversion de base : 12\nempreinte : {}\nétapes : lock candidate, get-config running, edit-config candidate, validate candidate, commit, unlock candidate\n\nchangements :\n{}\nnatif :\n{}\n",
-        p.empreinte, resume, natif
+        p.fingerprint, summary, native
     );
-    assert_eq!(p.afficher(), attendu);
+    assert_eq!(p.display(), expected);
 
-    // Plan vide : `étapes : aucune`, `aucun changement`, pas de section `natif`.
-    let vide = plan(&a, &a.clone(), &r);
-    let texte = vide.afficher();
-    let attendu_vide = format!(
+    // Plan vide : `étapes : none_one`, `none change`, pas de section `native`.
+    let empty = plan(&a, &a.clone(), &r);
+    let text = empty.display();
+    let expected_empty = format!(
         "équipement : r1\nversion de base : 12\nempreinte : {}\nétapes : aucune\n\nchangements :\naucun changement\n",
-        vide.empreinte
+        empty.fingerprint
     );
-    assert_eq!(texte.trim_end(), attendu_vide.trim_end());
-    assert!(!texte.contains("natif"));
+    assert_eq!(text.trim_end(), expected_empty.trim_end());
+    assert!(!text.contains("natif"));
 }
 
 // exigence: NSO-TXN-DRYRUN-02
 #[test]
-fn plan_resume_lisible() {
+fn plan_readable_summary() {
     let c = ctx();
-    let a = base_a(&c).fin();
+    let a = base_a(&c).end();
     let b = base_a(&c)
         .f(&l("eth0", "description"), "nouvelle")
         .f(&l("lo1", "description"), "boucle")
         .f(&l("lo1", "mtu"), "1400")
-        .fin();
+        .end();
     let p = plan(&a, &b, &reg_candidate());
-    let resume = p.resume();
-    assert!(resume.ends_with('\n'));
-    let lignes: Vec<&str> = resume.lines().collect();
-    assert!(lignes.contains(&format!("- {} = ancienne", l("eth0", "description")).as_str()));
-    assert!(lignes.contains(&format!("+ {} = nouvelle", l("eth0", "description")).as_str()));
-    assert!(lignes.contains(&format!("+ {} = boucle", l("lo1", "description")).as_str()));
-    assert!(lignes.contains(&format!("+ {} = 1400", l("lo1", "mtu")).as_str()));
+    let summary = p.summary();
+    assert!(summary.ends_with('\n'));
+    let lines: Vec<&str> = summary.lines().collect();
+    assert!(lines.contains(&format!("- {} = ancienne", l("eth0", "description")).as_str()));
+    assert!(lines.contains(&format!("+ {} = nouvelle", l("eth0", "description")).as_str()));
+    assert!(lines.contains(&format!("+ {} = boucle", l("lo1", "description")).as_str()));
+    assert!(lines.contains(&format!("+ {} = 1400", l("lo1", "mtu")).as_str()));
     // Chaque ligne est un `+`, un `-` ou un `>` ; rien sur ce qui ne change pas.
     assert!(
-        lignes
+        lines
             .iter()
             .all(|x| x.starts_with("+ ") || x.starts_with("- ") || x.starts_with("> "))
     );
-    assert!(!resume.contains("eth1"));
-    assert!(!resume.contains(&l("eth0", "mtu")));
+    assert!(!summary.contains("eth1"));
+    assert!(!summary.contains(&l("eth0", "mtu")));
 }
 
 // exigence: NSO-TXN-DRYRUN-03, NSO-TXN-DRYRUN-04, BRIEF-SIG-1
 #[test]
-fn plan_natif_identique_aux_octets() {
+fn plan_native_identical_to_bytes() {
     let c = ctx();
-    let a = base_a(&c).fin();
+    let a = base_a(&c).end();
     let b = base_a(&c)
         .f(&l("eth0", "description"), "nouvelle")
         .f(&l("lo1", "mtu"), "1400")
-        .fin();
+        .end();
     let p = plan(&a, &b, &reg_candidate());
-    assert!(!p.charge.is_empty());
-    assert_eq!(p.natif(), p.charge.as_slice());
+    assert!(!p.load.is_empty());
+    assert_eq!(p.native(), p.load.as_slice());
 
     // Le texte « natif » de l'affichage est la charge, octet pour octet, plus un `\n`.
-    let texte = p.afficher();
-    let (_, natif) = match texte.split_once("\nnatif :\n") {
+    let text = p.display();
+    let (_, native) = match text.split_once("\nnatif :\n") {
         Some(x) => x,
-        None => panic!("section natif absente de {texte}"),
+        None => panic!("section natif absente de {text}"),
     };
-    let mut attendu = p.charge.clone();
-    attendu.push(b'\n');
-    assert_eq!(natif.as_bytes(), attendu.as_slice());
+    let mut expected = p.load.clone();
+    expected.push(b'\n');
+    assert_eq!(native.as_bytes(), expected.as_slice());
 
     // La charge est l'encodage compact, sans enveloppe, de l'édition du plan.
-    let encodee = encoder_edition_xml(&p.edition_envoyee, &OptionsEncodage::default()).attendu();
-    assert_eq!(encodee.as_bytes(), p.charge.as_slice());
-    assert!(!p.charge.starts_with(b"<?xml"));
+    let encoded = encoder_edition_xml(&p.revision_sent, &EncodingOptions::default()).expected();
+    assert_eq!(encoded.as_bytes(), p.load.as_slice());
+    assert!(!p.load.starts_with(b"<?xml"));
     assert!(!xml(&p).contains("<config"));
     assert!(!xml(&p).contains('\n'));
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn plan_deterministe() {
+fn plan_deterministic() {
     let c = ctx();
-    let a = base_a(&c).fin();
+    let a = base_a(&c).end();
     let b = base_a(&c)
         .f(&l("eth0", "description"), "nouvelle")
         .f(&l("lo1", "mtu"), "1400")
-        .fin();
+        .end();
     let r = reg_candidate();
-    let premier = plan(&a, &b, &r);
+    let first = plan(&a, &b, &r);
     for _ in 0..10 {
-        let autre = plan(&a, &b, &r);
-        assert_eq!(autre.charge, premier.charge);
-        assert_eq!(autre.etapes, premier.etapes);
-        assert_eq!(autre.empreinte, premier.empreinte);
-        assert_eq!(autre.edition_envoyee, premier.edition_envoyee);
-        assert_eq!(autre.difference, premier.difference);
+        let other = plan(&a, &b, &r);
+        assert_eq!(other.load, first.load);
+        assert_eq!(other.steps, first.steps);
+        assert_eq!(other.fingerprint, first.fingerprint);
+        assert_eq!(other.revision_sent, first.revision_sent);
+        assert_eq!(other.difference, first.difference);
     }
 
     // B construite dans deux ordres d'insertion : mêmes octets, même empreinte.
-    let b1 = Ar::nouveau(&c)
+    let b1 = Ar::new(&c)
         .f(&l("eth0", "description"), "nouvelle")
         .f(&l("eth0", "mtu"), "1400")
         .f(&l("eth0", "actif"), "true")
         .f(&l("eth1", "description"), "lien")
         .f(&l("lo1", "mtu"), "1400")
         .f(&l("lo1", "description"), "boucle")
-        .fin();
-    let b2 = Ar::nouveau(&c)
+        .end();
+    let b2 = Ar::new(&c)
         .f(&l("lo1", "description"), "boucle")
         .f(&l("lo1", "mtu"), "1400")
         .f(&l("eth1", "description"), "lien")
         .f(&l("eth0", "actif"), "true")
         .f(&l("eth0", "mtu"), "1400")
         .f(&l("eth0", "description"), "nouvelle")
-        .fin();
+        .end();
     let p1 = plan(&a, &b1, &r);
     let p2 = plan(&a, &b2, &r);
-    assert_eq!(p1.charge, p2.charge);
-    assert_eq!(p1.empreinte, p2.empreinte);
-    assert_eq!(p1.etapes, p2.etapes);
+    assert_eq!(p1.load, p2.load);
+    assert_eq!(p1.fingerprint, p2.fingerprint);
+    assert_eq!(p1.steps, p2.steps);
 }

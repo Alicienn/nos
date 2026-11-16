@@ -10,250 +10,250 @@
 //! le plus proche ancêtre de schéma qui est un `case`, une `list` ou un conteneur avec `presence`
 //! (les conteneurs sans `presence` sont ignorés). Sans ancêtre de référence : la feuille doit exister
 //! toujours. Si c'est un `case` : elle doit exister dès qu'un nœud de ce cas existe. Sinon : elle doit
-//! exister dès que l'ancêtre existe dans l'arbre. Le `chemin` de l'erreur est celui du nœud sous
+//! exister dès que l'ancêtre existe dans l'arbre. Le `path` de l'erreur est celui du nœud sous
 //! lequel la feuille (ou le choix) devrait se trouver, en traversant les conteneurs sans `presence`
 //! (chemin vide pour un nœud de premier niveau).
 //!
 //! # Limites de J1
 //!
-//! Les nœuds pour lesquels `NoeudSchema::a_condition_when()` est vrai, et leurs descendants, ne sont
+//! Les nœuds pour lesquels `NodeSchema::a_condition_when()` est vrai, et leurs descendants, ne sont
 //! **pas** contrôlés (J2, WP211) ; ce comportement n'est pas figé par un test. `must`, `leafref`,
 //! `unique`, `min-elements` et `max-elements` sont hors J1 : ils sont traités par la validation
-//! complète de J2 ([`valider_complet`], contrat de WP201, plus bas dans ce fichier).
+//! complète de J2 ([`validate_complete`], contrat de WP201, plus bas dans ce fichier).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use nos_yang::contexte::ContexteYang;
-use nos_yang::erreurs::ErreurYang;
-use nos_yang::schema::{GenreNoeud, NoeudSchema};
+use nos_yang::context::YangContext;
+use nos_yang::errors::YangError;
+use nos_yang::schema::{NodeKind, NodeSchema};
 
-use crate::arbre::{ArbreDonnees, VueNoeud};
-use crate::chemin::{CheminDonnees, Etape, Predicat};
-use crate::defauts::{cas_a_noeud_present, est_sous_condition_when};
+use crate::tree::{DataTree, NodeView};
+use crate::path::{DataPath, Step, Predicate};
+use crate::defaults::{case_with_node_present, is_when_sub_condition};
 use crate::diff::Difference;
-use crate::erreurs::{ErreurDonnees, ErreurValidation, GenreValidation, RapportValidation};
-use crate::xpath::{ContexteXPath, Expression, LimitesXPath, Prefixes};
+use crate::errors::{DataError, ValidationError, ValidationKind, ValidationReport};
+use crate::xpath::{XPathContext, Expression, XPathLimits, Prefixes};
 
 /// Quelle part des données est validée.
 ///
 /// ```
-/// use nos_data::validation::Portee;
+/// use nos_data::validation::Scope;
 ///
-/// assert_eq!(Portee::default(), Portee::Config);
+/// assert_eq!(Scope::default(), Scope::Config);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Portee {
+pub enum Scope {
     /// Configuration seulement (`config true`) : un nœud `config false` est une erreur
-    /// (`NoeudNonConfig`) et les feuilles obligatoires `config false` ne sont pas contrôlées.
+    /// (`NodeNotConfig`) et les feuilles obligatoires `config false` ne sont pas contrôlées.
     #[default]
     Config,
     /// Configuration et état : les nœuds `config false` sont permis et leurs obligations contrôlées.
-    Tout,
+    All,
 }
 
-/// Options de [`valider`].
+/// Options de [`validate`].
 ///
 /// ```
-/// use nos_data::validation::{OptionsValidation, Portee};
+/// use nos_data::validation::{OptionsValidation, Scope};
 ///
-/// let o = OptionsValidation { portee: Portee::Tout };
-/// assert_eq!(o.portee, Portee::Tout);
-/// assert_eq!(OptionsValidation::default().portee, Portee::Config);
+/// let o = OptionsValidation { scope: Scope::All };
+/// assert_eq!(o.scope, Scope::All);
+/// assert_eq!(OptionsValidation::default().scope, Scope::Config);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct OptionsValidation {
     /// Portée du contrôle.
-    pub portee: Portee,
+    pub scope: Scope,
 }
 
 /// Vérifie les nœuds `config false` dans l'arbre pour la portée `Config`.
 ///
 /// Conforme à la règle : une erreur par nœud `config false` le plus haut, ses descendants ne sont
 /// pas signalés.
-fn valider_non_config(vue: VueNoeud<'_>, erreurs: &mut Vec<ErreurValidation>) {
-    if !vue.schema().est_config() {
-        erreurs.push(ErreurValidation {
-            chemin: vue.chemin(),
-            genre: GenreValidation::NoeudNonConfig,
+fn validate_non_config(view: NodeView<'_>, errors: &mut Vec<ValidationError>) {
+    if !view.schema().is_config() {
+        errors.push(ValidationError {
+            path: view.path(),
+            kind: ValidationKind::NodeNotConfig,
             message: format!(
                 "le nœud '{}' est config false et interdit en portée Config",
-                vue.nom()
+                view.name()
             ),
         });
         return;
     }
-    for enfant in vue.enfants() {
-        valider_non_config(enfant, erreurs);
+    for child in view.children() {
+        validate_non_config(child, errors);
     }
 }
 
 /// Vérifie les feuilles et choix obligatoires sous un domaine d'ancêtre de référence.
-fn verifier_obligations_noeud(
-    arbre: &ArbreDonnees,
-    noeud_schema: NoeudSchema<'_>,
-    contexte_chemin: &CheminDonnees,
-    chemin_parent_donnees: &CheminDonnees,
-    dans_cas: Option<NoeudSchema<'_>>,
-    validation_when: (Portee, Option<&HashMap<CheminDonnees, bool>>),
-    erreurs: &mut Vec<ErreurValidation>,
+fn verify_node_mandatory(
+    tree: &DataTree,
+    schema_node: NodeSchema<'_>,
+    path_context: &DataPath,
+    parent_data_path: &DataPath,
+    in_case: Option<NodeSchema<'_>>,
+    validation_when: (Scope, Option<&HashMap<DataPath, bool>>),
+    errors: &mut Vec<ValidationError>,
 ) {
-    let (portee, statuts_when) = validation_when;
-    if est_sous_condition_when(noeud_schema) {
-        let chemin_noeud = chemin_parent_donnees.joindre(Etape::simple(
-            Some(noeud_schema.module()),
-            noeud_schema.nom(),
+    let (scope, statuts_when) = validation_when;
+    if is_when_sub_condition(schema_node) {
+        let node_path = parent_data_path.join(Step::simple(
+            Some(schema_node.module()),
+            schema_node.name(),
         ));
-        let actif = statuts_when.and_then(|statuts| {
-            statuts
-                .get(&chemin_noeud)
-                .or_else(|| statuts.get(contexte_chemin))
+        let active = statuts_when.and_then(|statuses| {
+            statuses
+                .get(&node_path)
+                .or_else(|| statuses.get(path_context))
                 .copied()
         });
-        if actif != Some(true) {
+        if active != Some(true) {
             return;
         }
     }
-    if portee == Portee::Config && !noeud_schema.est_config() {
+    if scope == Scope::Config && !schema_node.is_config() {
         return;
     }
 
-    match noeud_schema.genre() {
-        GenreNoeud::Feuille => {
-            if noeud_schema.obligatoire() {
-                let actif = match dans_cas {
-                    Some(cas) => cas_a_noeud_present(arbre, cas, contexte_chemin),
+    match schema_node.kind() {
+        NodeKind::Leaf => {
+            if schema_node.mandatory() {
+                let active = match in_case {
+                    Some(case) => case_with_node_present(tree, case, path_context),
                     None => true,
                 };
-                if actif {
-                    let chemin_feuille = chemin_parent_donnees.joindre(Etape::simple(
-                        Some(noeud_schema.module()),
-                        noeud_schema.nom(),
+                if active {
+                    let leaf_path = parent_data_path.join(Step::simple(
+                        Some(schema_node.module()),
+                        schema_node.name(),
                     ));
-                    if arbre.obtenir(&chemin_feuille).is_none() {
-                        erreurs.push(ErreurValidation {
-                            chemin: chemin_parent_donnees.clone(),
-                            genre: GenreValidation::ObligatoireManquant {
-                                nom: noeud_schema.nom().to_owned(),
+                    if tree.obtain(&leaf_path).is_none() {
+                        errors.push(ValidationError {
+                            path: parent_data_path.clone(),
+                            kind: ValidationKind::MissingMandatory {
+                                name: schema_node.name().to_owned(),
                             },
                             message: format!(
                                 "feuille obligatoire '{}' manquante sous {}",
-                                noeud_schema.nom(),
-                                chemin_parent_donnees
+                                schema_node.name(),
+                                parent_data_path
                             ),
                         });
                     }
                 }
             }
         }
-        GenreNoeud::Choix => {
-            if noeud_schema.obligatoire() {
-                let actif = match dans_cas {
-                    Some(cas) => cas_a_noeud_present(arbre, cas, contexte_chemin),
+        NodeKind::Choice => {
+            if schema_node.mandatory() {
+                let active = match in_case {
+                    Some(case) => case_with_node_present(tree, case, path_context),
                     None => true,
                 };
-                if actif {
-                    let cas_present = noeud_schema
-                        .enfants()
+                if active {
+                    let case_present = schema_node
+                        .children()
                         .iter()
-                        .any(|&cas| cas_a_noeud_present(arbre, cas, contexte_chemin));
-                    if !cas_present {
-                        erreurs.push(ErreurValidation {
-                            chemin: chemin_parent_donnees.clone(),
-                            genre: GenreValidation::ChoixObligatoireManquant {
-                                nom: noeud_schema.nom().to_owned(),
+                        .any(|&case| case_with_node_present(tree, case, path_context));
+                    if !case_present {
+                        errors.push(ValidationError {
+                            path: parent_data_path.clone(),
+                            kind: ValidationKind::MissingMandatoryChoice {
+                                name: schema_node.name().to_owned(),
                             },
                             message: format!(
                                 "choix obligatoire '{}' sans cas sous {}",
-                                noeud_schema.nom(),
-                                chemin_parent_donnees
+                                schema_node.name(),
+                                parent_data_path
                             ),
                         });
                     }
                 }
             }
-            for cas in noeud_schema.enfants() {
-                verifier_obligations_noeud(
-                    arbre,
-                    cas,
-                    contexte_chemin,
-                    chemin_parent_donnees,
-                    Some(cas),
+            for case in schema_node.children() {
+                verify_node_mandatory(
+                    tree,
+                    case,
+                    path_context,
+                    parent_data_path,
+                    Some(case),
                     validation_when,
-                    erreurs,
+                    errors,
                 );
             }
         }
-        GenreNoeud::Cas => {
-            for enfant in noeud_schema.enfants() {
-                verifier_obligations_noeud(
-                    arbre,
-                    enfant,
-                    contexte_chemin,
-                    chemin_parent_donnees,
-                    dans_cas,
+        NodeKind::Case => {
+            for child in schema_node.children() {
+                verify_node_mandatory(
+                    tree,
+                    child,
+                    path_context,
+                    parent_data_path,
+                    in_case,
                     validation_when,
-                    erreurs,
+                    errors,
                 );
             }
         }
-        GenreNoeud::Conteneur { presence: false } => {
-            let chemin_np = chemin_parent_donnees.joindre(Etape::simple(
-                Some(noeud_schema.module()),
-                noeud_schema.nom(),
+        NodeKind::Container { presence: false } => {
+            let path_np = parent_data_path.join(Step::simple(
+                Some(schema_node.module()),
+                schema_node.name(),
             ));
-            for enfant in noeud_schema.enfants() {
-                verifier_obligations_noeud(
-                    arbre,
-                    enfant,
-                    contexte_chemin,
-                    &chemin_np,
-                    dans_cas,
+            for child in schema_node.children() {
+                verify_node_mandatory(
+                    tree,
+                    child,
+                    path_context,
+                    &path_np,
+                    in_case,
                     validation_when,
-                    erreurs,
+                    errors,
                 );
             }
         }
-        GenreNoeud::Conteneur { presence: true } => {
-            let chemin_p = chemin_parent_donnees.joindre(Etape::simple(
-                Some(noeud_schema.module()),
-                noeud_schema.nom(),
+        NodeKind::Container { presence: true } => {
+            let path_p = parent_data_path.join(Step::simple(
+                Some(schema_node.module()),
+                schema_node.name(),
             ));
-            if arbre.obtenir(&chemin_p).is_some() {
-                for enfant in noeud_schema.enfants() {
-                    verifier_obligations_noeud(
-                        arbre,
-                        enfant,
-                        &chemin_p,
-                        &chemin_p,
+            if tree.obtain(&path_p).is_some() {
+                for child in schema_node.children() {
+                    verify_node_mandatory(
+                        tree,
+                        child,
+                        &path_p,
+                        &path_p,
                         None,
                         validation_when,
-                        erreurs,
+                        errors,
                     );
                 }
             }
         }
-        GenreNoeud::Liste => {
-            let vues_enfants = if chemin_parent_donnees.est_racine() {
-                arbre.racines()
+        NodeKind::List => {
+            let child_views = if parent_data_path.is_root() {
+                tree.roots()
             } else {
-                match arbre.obtenir(chemin_parent_donnees) {
-                    Some(v) => v.enfants(),
+                match tree.obtain(parent_data_path) {
+                    Some(v) => v.children(),
                     None => Vec::new(),
                 }
             };
-            for vue in vues_enfants {
-                if vue.schema().id() == noeud_schema.id() {
-                    let chemin_entree = vue.chemin();
-                    for enfant in noeud_schema.enfants() {
-                        verifier_obligations_noeud(
-                            arbre,
-                            enfant,
-                            &chemin_entree,
-                            &chemin_entree,
+            for view in child_views {
+                if view.schema().id() == schema_node.id() {
+                    let entry_path = view.path();
+                    for child in schema_node.children() {
+                        verify_node_mandatory(
+                            tree,
+                            child,
+                            &entry_path,
+                            &entry_path,
                             None,
                             validation_when,
-                            erreurs,
+                            errors,
                         );
                     }
                 }
@@ -263,283 +263,283 @@ fn verifier_obligations_noeud(
     }
 }
 
-/// Valide `arbre`.
+/// Valide `tree`.
 ///
 /// Rend `Ok(())` ou un rapport **complet** (toutes les erreurs), trié et sans doublon (ordre de
-/// `ErreurValidation`). Genres produits : `ObligatoireManquant`, `ChoixObligatoireManquant`,
-/// `NoeudNonConfig` (portée `Config` : une erreur par nœud `config false` le plus haut ; ses
+/// `ValidationError`). Genres produits : `MissingMandatory`, `MissingMandatoryChoice`,
+/// `NodeNotConfig` (portée `Config` : une erreur par nœud `config false` le plus haut ; ses
 /// descendants ne sont pas signalés). Les nœuds marqués « défaut » comptent comme présents.
 /// Complexité O(taille de l'arbre + nombre de nœuds de schéma concernés).
 ///
 /// ```no_run
-/// use nos_data::validation::{valider, OptionsValidation};
-/// # fn exemple(a: &nos_data::arbre::ArbreDonnees) {
-/// match valider(a, &OptionsValidation::default()) {
+/// use nos_data::validation::{validate, OptionsValidation};
+/// # fn exemple(a: &nos_data::tree::DataTree) {
+/// match validate(a, &OptionsValidation::default()) {
 ///     Ok(()) => println!("valide"),
-///     Err(rapport) => println!("{} erreur(s)", rapport.erreurs.len()),
+///     Err(report) => println!("{} erreur(s)", report.errors.len()),
 /// }
 /// # }
 /// ```
-pub fn valider(arbre: &ArbreDonnees, options: &OptionsValidation) -> Result<(), RapportValidation> {
-    let mut erreurs = Vec::new();
+pub fn validate(tree: &DataTree, options: &OptionsValidation) -> Result<(), ValidationReport> {
+    let mut errors = Vec::new();
 
     // 1. Contrôle des nœuds non-config en portée Config
-    if options.portee == Portee::Config {
-        for racine in arbre.racines() {
-            valider_non_config(racine, &mut erreurs);
+    if options.scope == Scope::Config {
+        for root in tree.roots() {
+            validate_non_config(root, &mut errors);
         }
     }
 
     // 2. Contrôle des feuilles et choix obligatoires
-    let racine_chemin = CheminDonnees::racine();
-    let ctx = arbre.schema();
-    for racine_schema in ctx.racines() {
+    let root_path = DataPath::root();
+    let ctx = tree.schema();
+    for racine_schema in ctx.roots() {
         // Obtenir le nœud racine le plus haut dans le schéma (y compris Choice/Conteneur)
-        let mut plus_haut = racine_schema;
-        while let Some(parent) = plus_haut.parent() {
-            plus_haut = parent;
+        let mut higher = racine_schema;
+        while let Some(parent) = higher.parent() {
+            higher = parent;
         }
-        verifier_obligations_noeud(
-            arbre,
-            plus_haut,
-            &racine_chemin,
-            &racine_chemin,
+        verify_node_mandatory(
+            tree,
+            higher,
+            &root_path,
+            &root_path,
             None,
-            (options.portee, None),
-            &mut erreurs,
+            (options.scope, None),
+            &mut errors,
         );
     }
 
-    if erreurs.is_empty() {
+    if errors.is_empty() {
         Ok(())
     } else {
-        erreurs.sort();
-        erreurs.dedup();
-        Err(RapportValidation { erreurs })
+        errors.sort();
+        errors.dedup();
+        Err(ValidationReport { errors })
     }
 }
 
 /// Résout pas à pas un chemin dans le contexte cible pour identifier le nœud de schéma ou l'erreur.
-fn trouver_noeud_dans_schema<'c>(
-    cible: &'c ContexteYang,
-    chemin: &CheminDonnees,
-) -> Result<NoeudSchema<'c>, GenreValidation> {
-    let etapes = chemin.etapes();
-    if etapes.is_empty() {
-        return Err(GenreValidation::NoeudInconnu);
+fn find_node_in_schema<'c>(
+    target: &'c YangContext,
+    path: &DataPath,
+) -> Result<NodeSchema<'c>, ValidationKind> {
+    let steps = path.steps();
+    if steps.is_empty() {
+        return Err(ValidationKind::NodeUnknown);
     }
 
-    let mut parent: Option<NoeudSchema<'c>> = None;
-    for etape in etapes {
-        let module_opt = etape.module.as_deref();
-        let noeud_courant = match parent {
-            Some(p) => p.enfant(module_opt, &etape.nom),
+    let mut parent: Option<NodeSchema<'c>> = None;
+    for step in steps {
+        let module_opt = step.module.as_deref();
+        let current_node = match parent {
+            Some(p) => p.child(module_opt, &step.name),
             None => {
-                let module = module_opt.ok_or(GenreValidation::NoeudInconnu)?;
-                cible
-                    .racines()
+                let module = module_opt.ok_or(ValidationKind::NodeUnknown)?;
+                target
+                    .roots()
                     .into_iter()
-                    .find(|r| r.module() == module && r.nom() == etape.nom)
+                    .find(|r| r.module() == module && r.name() == step.name)
             }
         };
 
-        let noeud = noeud_courant.ok_or(GenreValidation::NoeudInconnu)?;
-        if !noeud.genre().est_noeud_de_donnees() {
-            return Err(GenreValidation::NoeudInconnu);
+        let node = current_node.ok_or(ValidationKind::NodeUnknown)?;
+        if !node.kind().is_data_node() {
+            return Err(ValidationKind::NodeUnknown);
         }
-        parent = Some(noeud);
+        parent = Some(node);
     }
 
     match parent {
         Some(n) => Ok(n),
-        None => Err(GenreValidation::NoeudInconnu),
+        None => Err(ValidationKind::NodeUnknown),
     }
 }
 
-/// Convertit une erreur d'opération [`ErreurDonnees`] en [`ErreurValidation`] sans classer aveuglément en NoeudInconnu.
-fn erreur_donnees_vers_erreur_validation(
-    e: ErreurDonnees,
-    chemin_noeud: &CheminDonnees,
-    valeur_opt: Option<&str>,
-) -> ErreurValidation {
+/// Convertit une erreur d'opération [`DataError`] en [`ValidationError`] sans classer aveuglément en NoeudInconnu.
+fn data_error_to_validation_error(
+    e: DataError,
+    node_path: &DataPath,
+    value_opt: Option<&str>,
+) -> ValidationError {
     match e {
-        ErreurDonnees::ValeurInvalide {
-            chemin,
-            valeur,
-            raison,
+        DataError::InvalidValue {
+            path,
+            value,
+            reason,
             ..
-        } => ErreurValidation {
-            chemin,
-            genre: GenreValidation::ValeurInvalide {
-                valeur,
-                raison: raison.clone(),
+        } => ValidationError {
+            path,
+            kind: ValidationKind::InvalidValue {
+                value,
+                reason: reason.clone(),
             },
-            message: format!("valeur invalide pour {chemin_noeud} : {raison}"),
+            message: format!("valeur invalide pour {node_path} : {reason}"),
         },
-        ErreurDonnees::CheminInconnu { chemin } => ErreurValidation {
-            chemin,
-            genre: GenreValidation::NoeudInconnu,
-            message: format!("le nœud '{chemin_noeud}' n'existe pas dans le nouveau schéma"),
+        DataError::UnknownPath { path } => ValidationError {
+            path,
+            kind: ValidationKind::NodeUnknown,
+            message: format!("le nœud '{node_path}' n'existe pas dans le nouveau schéma"),
         },
-        ErreurDonnees::ClesManquantes { chemin, cles } => {
-            let premiere_cle = cles.first().cloned().unwrap_or_default();
-            let cles_str = cles.join(", ");
-            ErreurValidation {
-                chemin,
-                genre: GenreValidation::CleManquante { nom: premiere_cle },
-                message: format!("clé(s) manquante(s) [{cles_str}] pour {chemin_noeud}"),
+        DataError::MissingKeys { path, keys } => {
+            let first_key = keys.first().cloned().unwrap_or_default();
+            let keys_str = keys.join(", ");
+            ValidationError {
+                path,
+                kind: ValidationKind::MissingKey { name: first_key },
+                message: format!("clé(s) manquante(s) [{keys_str}] pour {node_path}"),
             }
         }
-        ErreurDonnees::NoeudNonConfig { chemin } => ErreurValidation {
-            chemin,
-            genre: GenreValidation::NoeudNonConfig,
-            message: format!("le nœud '{chemin_noeud}' est non-config"),
+        DataError::NodeNotConfig { path } => ValidationError {
+            path,
+            kind: ValidationKind::NodeNotConfig,
+            message: format!("le nœud '{node_path}' est non-config"),
         },
-        autre => {
-            let ch = autre
-                .chemin()
+        other => {
+            let cur_path = other
+                .path()
                 .cloned()
-                .unwrap_or_else(|| chemin_noeud.clone());
-            let msg = autre.to_string();
-            let genre = GenreValidation::ValeurInvalide {
-                valeur: valeur_opt.unwrap_or_default().to_owned(),
-                raison: msg.clone(),
+                .unwrap_or_else(|| node_path.clone());
+            let msg = other.to_string();
+            let kind = ValidationKind::InvalidValue {
+                value: value_opt.unwrap_or_default().to_owned(),
+                reason: msg.clone(),
             };
-            ErreurValidation {
-                chemin: ch,
-                genre,
-                message: format!("erreur lors de la reconstruction de {chemin_noeud} : {msg}"),
+            ValidationError {
+                path: cur_path,
+                kind,
+                message: format!("erreur lors de la reconstruction de {node_path} : {msg}"),
             }
         }
     }
 }
 
-/// Reconstruit `arbre` dans le schéma `cible` (modèles mis à jour) et le valide en portée `Config`.
+/// Reconstruit `tree` dans le schéma `target` (modèles mis à jour) et le valide en portée `Config`.
 ///
-/// Chaque nœud est retrouvé par son chemin (module, nom, clés) dans `cible` ; chaque valeur est relue
+/// Chaque nœud est retrouvé par son chemin (module, nom, clés) dans `target` ; chaque valeur est relue
 /// avec le type du nouveau schéma à partir de sa forme canonique. Erreurs signalées (toutes, pas
-/// seulement la première) : `NoeudInconnu` (nœud absent du nouveau schéma, ou devenu non-donnée ;
-/// ses descendants ne sont pas signalés), `ValeurInvalide { valeur, raison }` (valeur refusée par le
-/// nouveau type), `CleManquante { nom }` (clé ajoutée à une liste ; `chemin` de l'entrée),
-/// `NoeudNonConfig` (nœud devenu `config false`), puis, si la reconstruction est sans erreur, les
-/// contrôles de [`valider`] en portée `Config`. Les nœuds marqués « défaut » sont **ignorés** (un
+/// seulement la première) : `NodeUnknown` (nœud absent du nouveau schéma, ou devenu non-donnée ;
+/// ses descendants ne sont pas signalés), `InvalidValue { value, reason }` (valeur refusée par le
+/// nouveau type), `MissingKey { name }` (clé ajoutée à une liste ; `path` de l'entrée),
+/// `NodeNotConfig` (nœud devenu `config false`), puis, si la reconstruction est sans erreur, les
+/// contrôles de [`validate`] en portée `Config`. Les nœuds marqués « défaut » sont **ignorés** (un
 /// défaut de l'ancien modèle n'a pas de sens dans le nouveau). Le rapport est trié et sans doublon ;
-/// les chemins sont ceux de l'arbre d'origine (ou, pour les contrôles de `valider`, du nouvel arbre).
+/// les chemins sont ceux de l'arbre d'origine (ou, pour les contrôles de `validate`, du nouvel arbre).
 ///
-/// Si `cible` a la même empreinte que le schéma de `arbre`, le résultat est égal à `arbre` privé de
+/// Si `target` a la même empreinte que le schéma de `tree`, le résultat est égal à `tree` privé de
 /// ses nœuds marqués.
 ///
 /// ```no_run
-/// use nos_data::validation::revalider_dans;
-/// # fn exemple(a: &nos_data::arbre::ArbreDonnees, cible: &std::sync::Arc<nos_yang::contexte::ContexteYang>) {
-/// match revalider_dans(a, cible) {
-///     Ok(nouveau) => println!("{} nœuds", nouveau.taille()),
-///     Err(rapport) => println!("{rapport}"),
+/// use nos_data::validation::revalidate_in;
+/// # fn exemple(a: &nos_data::tree::DataTree, target: &std::sync::Arc<nos_yang::context::YangContext>) {
+/// match revalidate_in(a, target) {
+///     Ok(new) => println!("{} nœuds", new.size()),
+///     Err(report) => println!("{rapport}"),
 /// }
 /// # }
 /// ```
-pub fn revalider_dans(
-    arbre: &ArbreDonnees,
-    cible: &Arc<ContexteYang>,
-) -> Result<ArbreDonnees, RapportValidation> {
+pub fn revalidate_in(
+    tree: &DataTree,
+    target: &Arc<YangContext>,
+) -> Result<DataTree, ValidationReport> {
     // Si l'empreinte est identique, retirer les marques « défaut » et valider en portée Config
-    if arbre.empreinte_schema() == cible.empreinte() {
-        let mut copie = arbre.clone();
-        let chemins_marques: Vec<CheminDonnees> = arbre
-            .parcourir()
-            .filter_map(|(c, v)| if v.est_defaut() { Some(c) } else { None })
+    if tree.fingerprint_schema() == target.fingerprint() {
+        let mut copy = tree.clone();
+        let marked_paths: Vec<DataPath> = tree
+            .browse()
+            .filter_map(|(c, v)| if v.is_default() { Some(c) } else { None })
             .collect();
-        for c in chemins_marques.into_iter().rev() {
-            let _ = copie.supprimer(&c);
+        for c in marked_paths.into_iter().rev() {
+            let _ = copy.delete(&c);
         }
-        valider(
-            &copie,
+        validate(
+            &copy,
             &OptionsValidation {
-                portee: Portee::Config,
+                scope: Scope::Config,
             },
         )?;
-        return Ok(copie);
+        return Ok(copy);
     }
 
-    let mut erreurs = Vec::new();
-    let mut chemins_inconnus: HashSet<CheminDonnees> = HashSet::new();
-    let mut chemins_non_config: HashSet<CheminDonnees> = HashSet::new();
+    let mut errors = Vec::new();
+    let mut unknown_paths: HashSet<DataPath> = HashSet::new();
+    let mut non_config_paths: HashSet<DataPath> = HashSet::new();
 
     // 1. Première passe : vérifier la reconstruction de chaque nœud explicite
-    for (chemin, vue) in arbre.parcourir() {
-        if vue.est_defaut() {
+    for (path, view) in tree.browse() {
+        if view.is_default() {
             continue;
         }
 
         // Vérifier si un ancêtre est inconnu ou non-config
-        let mut est_descendant_inconnu = false;
-        let mut est_descendant_non_config = false;
-        let mut parent_opt = chemin.parent();
+        let mut is_unknown_descendant = false;
+        let mut is_non_config_descendant = false;
+        let mut parent_opt = path.parent();
         while let Some(p) = parent_opt {
-            if chemins_inconnus.contains(&p) {
-                est_descendant_inconnu = true;
+            if unknown_paths.contains(&p) {
+                is_unknown_descendant = true;
                 break;
             }
-            if chemins_non_config.contains(&p) {
-                est_descendant_non_config = true;
+            if non_config_paths.contains(&p) {
+                is_non_config_descendant = true;
                 break;
             }
             parent_opt = p.parent();
         }
 
-        if est_descendant_inconnu || est_descendant_non_config {
+        if is_unknown_descendant || is_non_config_descendant {
             continue;
         }
 
         // Trouver le nœud dans le schéma cible
-        let noeud_cible = match trouver_noeud_dans_schema(cible, &chemin) {
+        let target_node = match find_node_in_schema(target, &path) {
             Ok(n) => n,
             Err(_) => {
-                erreurs.push(ErreurValidation {
-                    chemin: chemin.clone(),
-                    genre: GenreValidation::NoeudInconnu,
-                    message: format!("le nœud '{chemin}' n'existe pas dans le nouveau schéma"),
+                errors.push(ValidationError {
+                    path: path.clone(),
+                    kind: ValidationKind::NodeUnknown,
+                    message: format!("le nœud '{path}' n'existe pas dans le nouveau schéma"),
                 });
-                chemins_inconnus.insert(chemin.clone());
+                unknown_paths.insert(path.clone());
                 continue;
             }
         };
 
         // Contrôle de la portée Config
-        if !noeud_cible.est_config() {
-            erreurs.push(ErreurValidation {
-                chemin: chemin.clone(),
-                genre: GenreValidation::NoeudNonConfig,
+        if !target_node.is_config() {
+            errors.push(ValidationError {
+                path: path.clone(),
+                kind: ValidationKind::NodeNotConfig,
                 message: format!(
-                    "le nœud '{chemin}' est devenu config false et est interdit en portée Config"
+                    "le nœud '{path}' est devenu config false et est interdit en portée Config"
                 ),
             });
-            chemins_non_config.insert(chemin.clone());
+            non_config_paths.insert(path.clone());
             continue;
         }
 
         // Vérification des clés si c'est une entrée de liste
-        if vue.schema().genre() == GenreNoeud::Liste {
-            let cles_attendues = noeud_cible.cles();
-            let cles_vides = Vec::new();
-            let cles_presentes = match chemin.derniere_etape() {
-                Some(Etape {
-                    predicat: Predicat::Cles(couples),
+        if view.schema().kind() == NodeKind::List {
+            let expected_keys = target_node.keys();
+            let empty_keys = Vec::new();
+            let present_keys = match path.last_step() {
+                Some(Step {
+                    predicate: Predicate::Keys(pairs),
                     ..
-                }) => couples,
-                _ => &cles_vides,
+                }) => pairs,
+                _ => &empty_keys,
             };
-            for cle_cible in &cles_attendues {
-                if !cles_presentes.iter().any(|(nom, _)| nom == cle_cible.nom()) {
-                    erreurs.push(ErreurValidation {
-                        chemin: chemin.clone(),
-                        genre: GenreValidation::CleManquante {
-                            nom: cle_cible.nom().to_owned(),
+            for cle_cible in &expected_keys {
+                if !present_keys.iter().any(|(name, _)| name == cle_cible.name()) {
+                    errors.push(ValidationError {
+                        path: path.clone(),
+                        kind: ValidationKind::MissingKey {
+                            name: cle_cible.name().to_owned(),
                         },
                         message: format!(
                             "la clé '{}' est manquante pour l'entrée {}",
-                            cle_cible.nom(),
-                            chemin
+                            cle_cible.name(),
+                            path
                         ),
                     });
                 }
@@ -547,62 +547,62 @@ pub fn revalider_dans(
         }
 
         // Vérification de la valeur si c'est une feuille ou une liste de feuilles
-        if let Some(valeur) = vue.valeur() {
-            let txt = valeur.canonique();
-            if let Err(err_yang) = noeud_cible.canoniser(&txt) {
-                let raison = match err_yang {
-                    ErreurYang::ValeurInvalide { raison, .. } => raison,
-                    autre => autre.to_string(),
+        if let Some(value) = view.value() {
+            let txt = value.canonical_form();
+            if let Err(err_yang) = target_node.canonize(&txt) {
+                let reason = match err_yang {
+                    YangError::InvalidValue { reason, .. } => reason,
+                    other => other.to_string(),
                 };
-                erreurs.push(ErreurValidation {
-                    chemin: chemin.clone(),
-                    genre: GenreValidation::ValeurInvalide {
-                        valeur: txt.clone(),
-                        raison: raison.clone(),
+                errors.push(ValidationError {
+                    path: path.clone(),
+                    kind: ValidationKind::InvalidValue {
+                        value: txt.clone(),
+                        reason: reason.clone(),
                     },
-                    message: format!("la valeur '{txt}' n'est pas valide pour {chemin} : {raison}"),
+                    message: format!("la valeur '{txt}' n'est pas valide pour {path} : {reason}"),
                 });
             }
         }
     }
 
     // Si des erreurs de reconstruction existent, on les renvoie immédiatement sans valider
-    if !erreurs.is_empty() {
-        erreurs.sort();
-        erreurs.dedup();
-        return Err(RapportValidation { erreurs });
+    if !errors.is_empty() {
+        errors.sort();
+        errors.dedup();
+        return Err(ValidationReport { errors });
     }
 
     // 2. Deuxième passe : reconstruire l'arbre dans le schéma cible en collectant toutes les erreurs
-    let mut nouveau = ArbreDonnees::nouveau(Arc::clone(cible));
-    let mut erreurs_reconstruction = Vec::new();
+    let mut new = DataTree::new(Arc::clone(target));
+    let mut reconstruction_errors = Vec::new();
 
-    for (chemin, vue) in arbre.parcourir() {
-        if vue.est_defaut() {
+    for (path, view) in tree.browse() {
+        if view.is_default() {
             continue;
         }
-        match vue.schema().genre() {
-            GenreNoeud::Feuille => {
-                let txt = vue.valeur().map(|v| v.canonique()).unwrap_or_default();
-                if let Err(e) = nouveau.definir_texte(&chemin, &txt) {
-                    erreurs_reconstruction.push(erreur_donnees_vers_erreur_validation(
+        match view.schema().kind() {
+            NodeKind::Leaf => {
+                let txt = view.value().map(|v| v.canonical_form()).unwrap_or_default();
+                if let Err(e) = new.define_text(&path, &txt) {
+                    reconstruction_errors.push(data_error_to_validation_error(
                         e,
-                        &chemin,
+                        &path,
                         Some(&txt),
                     ));
                 }
             }
-            GenreNoeud::ListeFeuilles
-            | GenreNoeud::Conteneur { presence: true }
-            | GenreNoeud::Liste => {
-                if let Err(e) = nouveau.creer(&chemin) {
-                    let val_txt = match vue.schema().genre() {
-                        GenreNoeud::ListeFeuilles => vue.valeur().map(|v| v.canonique()),
+            NodeKind::LeavesList
+            | NodeKind::Container { presence: true }
+            | NodeKind::List => {
+                if let Err(e) = new.create(&path) {
+                    let val_txt = match view.schema().kind() {
+                        NodeKind::LeavesList => view.value().map(|v| v.canonical_form()),
                         _ => None,
                     };
-                    erreurs_reconstruction.push(erreur_donnees_vers_erreur_validation(
+                    reconstruction_errors.push(data_error_to_validation_error(
                         e,
-                        &chemin,
+                        &path,
                         val_txt.as_deref(),
                     ));
                 }
@@ -611,23 +611,23 @@ pub fn revalider_dans(
         }
     }
 
-    if !erreurs_reconstruction.is_empty() {
-        erreurs_reconstruction.sort();
-        erreurs_reconstruction.dedup();
-        return Err(RapportValidation {
-            erreurs: erreurs_reconstruction,
+    if !reconstruction_errors.is_empty() {
+        reconstruction_errors.sort();
+        reconstruction_errors.dedup();
+        return Err(ValidationReport {
+            errors: reconstruction_errors,
         });
     }
 
     // 3. Valider le nouvel arbre en portée Config
-    match valider(
-        &nouveau,
+    match validate(
+        &new,
         &OptionsValidation {
-            portee: Portee::Config,
+            scope: Scope::Config,
         },
     ) {
-        Ok(()) => Ok(nouveau),
-        Err(rapport) => Err(rapport),
+        Ok(()) => Ok(new),
+        Err(report) => Err(report),
     }
 }
 
@@ -635,476 +635,476 @@ pub fn revalider_dans(
 // J2 (contrat de WP201) : validation complète. Corps à écrire par WP211.
 // ---------------------------------------------------------------------------------------------
 
-/// Options de [`valider_complet`], [`valider_modifications`] et [`appliquer_suppressions`].
+/// Options de [`validate_complete`], [`validate_modifications`] et [`apply_deletions`].
 ///
-/// `limites` s'applique **par expression** (voir [`LimitesXPath`]).
+/// `limits` s'applique **par expression** (voir [`XPathLimits`]).
 ///
 /// [`OptionsValidation`] (J1) ne change pas : elle n'a pas de champ de plus.
 ///
 /// ```
-/// use nos_data::validation::{OptionsValidationComplete, Portee};
+/// use nos_data::validation::{OptionsValidationComplete, Scope};
 ///
 /// let o = OptionsValidationComplete::default();
-/// assert_eq!(o.portee, Portee::Config);
-/// assert!(o.suppressions_automatiques);
+/// assert_eq!(o.scope, Scope::Config);
+/// assert!(o.automatic_deletions);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OptionsValidationComplete {
-    /// Portée du contrôle (comme `OptionsValidation::portee`). En `Config`, les nœuds `config false`
-    /// sont signalés (`NoeudNonConfig`) et aucun `must`, `when`, `leafref`, `unique` ni
-    /// `min/max-elements` n'est contrôlé sur eux ; en `Tout`, ils sont contrôlés comme les autres.
-    pub portee: Portee,
+    /// Portée du contrôle (comme `OptionsValidation::scope`). En `Config`, les nœuds `config false`
+    /// sont signalés (`NodeNotConfig`) et aucun `must`, `when`, `leafref`, `unique` ni
+    /// `min/max-elements` n'est contrôlé sur eux ; en `All`, ils sont contrôlés comme les autres.
+    pub scope: Scope,
     /// Limites passées à l'évaluateur XPath pour chaque expression du modèle. Un dépassement donne
-    /// une erreur `ExpressionInvalide` sur le nœud concerné, jamais une panique.
-    pub limites: LimitesXPath,
-    /// Si vrai, [`appliquer_suppressions`] retire les nœuds sous un `when` faux (RFC 7950 §8.2) ; si
-    /// faux, elle ne retire rien et rend `Ok(vec![])`. N'a aucun effet sur [`valider_complet`] ni
-    /// sur [`valider_modifications`] : un nœud présent sous un `when` faux y est toujours une erreur
-    /// `WhenFaux`.
-    pub suppressions_automatiques: bool,
+    /// une erreur `InvalidExpression` sur le nœud concerné, jamais une panique.
+    pub limits: XPathLimits,
+    /// Si vrai, [`apply_deletions`] retire les nœuds sous un `when` faux (RFC 7950 §8.2) ; si
+    /// faux, elle ne retire rien et rend `Ok(vec![])`. N'a aucun effet sur [`validate_complete`] ni
+    /// sur [`validate_modifications`] : un nœud présent sous un `when` faux y est toujours une erreur
+    /// `WhenFalse`.
+    pub automatic_deletions: bool,
 }
 
 impl Default for OptionsValidationComplete {
-    /// `portee: Config`, limites par défaut, `suppressions_automatiques: true`.
+    /// `scope: Config`, limites par défaut, `automatic_deletions: true`.
     ///
     /// ```
     /// use nos_data::validation::OptionsValidationComplete;
     ///
-    /// assert!(OptionsValidationComplete::default().suppressions_automatiques);
+    /// assert!(OptionsValidationComplete::default().automatic_deletions);
     /// ```
     fn default() -> OptionsValidationComplete {
         OptionsValidationComplete {
-            portee: Portee::Config,
-            limites: LimitesXPath::default(),
-            suppressions_automatiques: true,
+            scope: Scope::Config,
+            limits: XPathLimits::default(),
+            automatic_deletions: true,
         }
     }
 }
 
-fn terminer_validation(mut erreurs: Vec<ErreurValidation>) -> Result<(), RapportValidation> {
-    erreurs.sort();
-    erreurs.dedup();
-    if erreurs.is_empty() {
+fn terminate_validation(mut errors: Vec<ValidationError>) -> Result<(), ValidationReport> {
+    errors.sort();
+    errors.dedup();
+    if errors.is_empty() {
         Ok(())
     } else {
-        Err(RapportValidation { erreurs })
+        Err(ValidationReport { errors })
     }
 }
 
 /// Vrai quand le modèle ne porte aucun contrôle dont la validité peut changer avec les données.
 /// Dans ce cas, un arbre précédemment valide reste valide après une différence : l'arbre garantit
 /// déjà les types, les clés, les genres et les choix exclusifs à chaque écriture.
-fn schema_sans_controles_donnees(noeud: NoeudSchema<'_>) -> bool {
-    !noeud.obligatoire()
-        && noeud.est_config()
-        && noeud.contraintes_must().is_empty()
-        && noeud.conditions_when().is_empty()
-        && noeud.clauses_unique().is_empty()
-        && noeud.min_elements() == 0
-        && noeud.max_elements().is_none()
-        && !matches!(noeud.genre(), GenreNoeud::Feuille if noeud.type_feuille().is_some_and(|t| t.chemin_leafref().is_some()))
-        && noeud
-            .enfants()
+fn schema_without_controls_data(node: NodeSchema<'_>) -> bool {
+    !node.mandatory()
+        && node.is_config()
+        && node.must_constraints().is_empty()
+        && node.conditions_when().is_empty()
+        && node.clauses_unique().is_empty()
+        && node.min_elements() == 0
+        && node.max_elements().is_none()
+        && !matches!(node.kind(), NodeKind::Leaf if node.leaf_type().is_some_and(|t| t.leafref_path().is_some()))
+        && node
+            .children()
             .into_iter()
-            .all(schema_sans_controles_donnees)
+            .all(schema_without_controls_data)
 }
 
-fn erreur_expression(chemin: CheminDonnees, raison: String) -> ErreurValidation {
-    ErreurValidation {
-        chemin,
-        genre: GenreValidation::ExpressionInvalide {
-            raison: raison.clone(),
+fn expression_error(path: DataPath, reason: String) -> ValidationError {
+    ValidationError {
+        path,
+        kind: ValidationKind::InvalidExpression {
+            reason: reason.clone(),
         },
-        message: format!("expression du modèle invalide : {raison}"),
+        message: format!("expression du modèle invalide : {reason}"),
     }
 }
 
-fn compiler_expression(
-    contrainte: &nos_yang::schema::ContrainteXPath,
+fn compile_expression(
+    constraint: &nos_yang::schema::XPathConstraint,
 ) -> Result<Expression, String> {
-    let mut p = Prefixes::nouveau().avec_module_courant(&contrainte.module_definition);
-    for (prefixe, module) in &contrainte.prefixes {
-        p = p.avec(prefixe, module);
+    let mut p = Prefixes::new().with_current_module(&constraint.module_definition);
+    for (path_prefix, module) in &constraint.prefixes {
+        p = p.with(path_prefix, module);
     }
-    Expression::analyser(&contrainte.texte, &p).map_err(|e| e.to_string())
+    Expression::parse(&constraint.text, &p).map_err(|e| e.to_string())
 }
 
-fn evaluer_expression(
-    arbre: &ArbreDonnees,
-    chemin: &CheminDonnees,
-    contrainte: &nos_yang::schema::ContrainteXPath,
+fn evaluate_expression(
+    tree: &DataTree,
+    path: &DataPath,
+    constraint: &nos_yang::schema::XPathConstraint,
     options: &OptionsValidationComplete,
 ) -> Result<bool, String> {
-    let expression = compiler_expression(contrainte)?;
+    let expression = compile_expression(constraint)?;
     expression
-        .evaluer_booleen(&ContexteXPath::nouveau(arbre, chemin).avec_limites(options.limites))
+        .evaluate_boolean(&XPathContext::new(tree, path).with_limits(options.limits))
         .map_err(|e| e.to_string())
 }
 
-fn evaluer_whens(
-    arbre: &ArbreDonnees,
+fn evaluate_whens(
+    tree: &DataTree,
     options: &OptionsValidationComplete,
-    erreurs: &mut Vec<ErreurValidation>,
-) -> HashMap<CheminDonnees, bool> {
-    let mut restants = Vec::new();
-    for (chemin, vue) in arbre.parcourir() {
-        if (options.portee == Portee::Tout || vue.schema().est_config())
-            && !vue.schema().conditions_when().is_empty()
+    errors: &mut Vec<ValidationError>,
+) -> HashMap<DataPath, bool> {
+    let mut remaining_entries = Vec::new();
+    for (path, view) in tree.browse() {
+        if (options.scope == Scope::All || view.schema().is_config())
+            && !view.schema().conditions_when().is_empty()
         {
-            restants.push((chemin, vue.schema()));
+            remaining_entries.push((path, view.schema()));
         }
     }
-    let mut resultats = HashMap::new();
-    let mut lectures = vec![vec![false; restants.len()]; restants.len()];
-    for (i, (_, schema)) in restants.iter().enumerate() {
+    let mut results = HashMap::new();
+    let mut reads = vec![vec![false; remaining_entries.len()]; remaining_entries.len()];
+    for (i, (_, schema)) in remaining_entries.iter().enumerate() {
         let conditions = schema.conditions_when();
-        for (j, (_, cible)) in restants.iter().enumerate() {
+        for (j, (_, target)) in remaining_entries.iter().enumerate() {
             if i != j
                 && conditions.iter().any(|condition| {
                     condition
-                        .contrainte
-                        .texte
-                        .contains(&format!("local-name()='{}'", cible.nom()))
+                        .constraint
+                        .text
+                        .contains(&format!("local-name()='{}'", target.name()))
                 })
             {
-                lectures[i][j] = true;
+                reads[i][j] = true;
             }
         }
     }
-    for k in 0..restants.len() {
-        for i in 0..restants.len() {
-            for j in 0..restants.len() {
-                lectures[i][j] |= lectures[i][k] && lectures[k][j];
+    for k in 0..remaining_entries.len() {
+        for i in 0..remaining_entries.len() {
+            for j in 0..remaining_entries.len() {
+                reads[i][j] |= reads[i][k] && reads[k][j];
             }
         }
     }
-    let cycliques: HashSet<_> = (0..restants.len())
-        .filter(|&i| (0..restants.len()).any(|j| i != j && lectures[i][j] && lectures[j][i]))
-        .map(|i| restants[i].0.clone())
+    let cyclic: HashSet<_> = (0..remaining_entries.len())
+        .filter(|&i| (0..remaining_entries.len()).any(|j| i != j && reads[i][j] && reads[j][i]))
+        .map(|i| remaining_entries[i].0.clone())
         .collect();
-    for chemin in &cycliques {
-        erreurs.push(erreur_expression(
-            chemin.clone(),
+    for path in &cyclic {
+        errors.push(expression_error(
+            path.clone(),
             "dépendance circulaire entre expressions when".to_owned(),
         ));
-        resultats.insert(chemin.clone(), true);
+        results.insert(path.clone(), true);
     }
-    restants.retain(|(chemin, _)| !cycliques.contains(chemin));
-    let mut masques = Vec::new();
-    let mut tentatives = 0usize;
-    while !restants.is_empty() && tentatives <= restants.len().saturating_add(1) {
-        tentatives += 1;
-        let avant = restants.len();
-        let mut suivants = Vec::new();
-        for (chemin, schema) in restants {
-            let mut statut = true;
-            let mut en_attente = false;
+    remaining_entries.retain(|(path, _)| !cyclic.contains(path));
+    let mut masks = Vec::new();
+    let mut attempts = 0usize;
+    while !remaining_entries.is_empty() && attempts <= remaining_entries.len().saturating_add(1) {
+        attempts += 1;
+        let prior = remaining_entries.len();
+        let mut next_items = Vec::new();
+        for (path, schema) in remaining_entries {
+            let mut status = true;
+            let mut waiting = false;
             for when in schema.conditions_when() {
-                let contexte = if when.contexte_parent {
-                    chemin.parent().unwrap_or_else(CheminDonnees::racine)
+                let context = if when.parent_context {
+                    path.parent().unwrap_or_else(DataPath::root)
                 } else {
-                    chemin.clone()
+                    path.clone()
                 };
-                let mut ctx = ContexteXPath::nouveau(arbre, &contexte)
-                    .avec_limites(options.limites)
-                    .avec_noeuds_masques(masques.clone());
-                if !when.contexte_parent {
-                    ctx = ctx.avec_noeuds_factices(vec![chemin.clone()]);
+                let mut ctx = XPathContext::new(tree, &context)
+                    .with_limits(options.limits)
+                    .with_masked_nodes(masks.clone());
+                if !when.parent_context {
+                    ctx = ctx.with_dummy_nodes(vec![path.clone()]);
                 }
-                if when.contexte_parent {
-                    let ajoutes: Vec<_> = when
-                        .noeuds_ajoutes
+                if when.parent_context {
+                    let added_items: Vec<_> = when
+                        .added_nodes
                         .iter()
-                        .filter_map(|p| schema_instance_depuis_schema(arbre, p, &chemin))
+                        .filter_map(|p| schema_instance_from_schema(tree, p, &path))
                         .collect();
-                    ctx = ctx.avec_noeuds_masques(ajoutes);
+                    ctx = ctx.with_masked_nodes(added_items);
                 }
-                let eval = compiler_expression(&when.contrainte)
-                    .and_then(|e| e.evaluer_booleen(&ctx).map_err(|e| e.to_string()));
+                let eval = compile_expression(&when.constraint)
+                    .and_then(|e| e.evaluate_boolean(&ctx).map_err(|e| e.to_string()));
                 match eval {
-                    Ok(v) => statut &= v,
-                    Err(e) if masques.is_empty() => {
-                        erreurs.push(erreur_expression(chemin.clone(), e));
-                        statut = true;
+                    Ok(v) => status &= v,
+                    Err(e) if masks.is_empty() => {
+                        errors.push(expression_error(path.clone(), e));
+                        status = true;
                     }
-                    Err(_) => en_attente = true,
+                    Err(_) => waiting = true,
                 }
             }
-            if en_attente {
-                suivants.push((chemin, schema));
+            if waiting {
+                next_items.push((path, schema));
             } else {
-                resultats.insert(chemin.clone(), statut);
-                if !statut {
-                    masques.push(chemin);
+                results.insert(path.clone(), status);
+                if !status {
+                    masks.push(path);
                 }
             }
         }
-        if suivants.len() == avant {
-            for (chemin, _) in suivants.drain(..) {
-                erreurs.push(erreur_expression(
-                    chemin.clone(),
+        if next_items.len() == prior {
+            for (path, _) in next_items.drain(..) {
+                errors.push(expression_error(
+                    path.clone(),
                     "dépendance circulaire entre expressions when".to_owned(),
                 ));
-                resultats.insert(chemin, true);
+                results.insert(path, true);
             }
         }
-        restants = suivants;
+        remaining_entries = next_items;
     }
-    resultats
+    results
 }
 
-fn schema_instance_depuis_schema(
-    arbre: &ArbreDonnees,
-    chemin_schema: &str,
-    proche: &CheminDonnees,
-) -> Option<CheminDonnees> {
+fn schema_instance_from_schema(
+    tree: &DataTree,
+    schema_path: &str,
+    near: &DataPath,
+) -> Option<DataPath> {
     // Les énoncés when de choice/case nomment généralement un enfant direct du parent de données.
-    let nom = chemin_schema.rsplit('/').next()?.split(':').next_back()?;
-    let parent = arbre.obtenir(proche)?;
+    let name = schema_path.rsplit('/').next()?.split(':').next_back()?;
+    let parent = tree.obtain(near)?;
     parent
-        .enfants()
+        .children()
         .into_iter()
-        .find(|v| v.nom() == nom)
-        .map(|v| v.chemin())
+        .find(|v| v.name() == name)
+        .map(|v| v.path())
 }
 
-fn verifier_leafref(
-    arbre: &ArbreDonnees,
-    chemin: &CheminDonnees,
-    vue: VueNoeud<'_>,
+fn verify_leafref(
+    tree: &DataTree,
+    path: &DataPath,
+    view: NodeView<'_>,
     options: &OptionsValidationComplete,
-    erreurs: &mut Vec<ErreurValidation>,
+    errors: &mut Vec<ValidationError>,
 ) {
-    let Some(valeur) = vue.valeur() else {
+    let Some(value) = view.value() else {
         return;
     };
-    let Some(ty) = vue.schema().type_feuille() else {
+    let Some(ty) = view.schema().leaf_type() else {
         return;
     };
-    if ty.genre() != nos_yang::schema::GenreType::Leafref || !ty.exige_instance() {
+    if ty.kind() != nos_yang::schema::TypeKind::Leafref || !ty.requires_instance() {
         return;
     }
-    let Some(texte) = ty.chemin_leafref() else {
-        erreurs.push(erreur_expression(
-            chemin.clone(),
+    let Some(text) = ty.leafref_path() else {
+        errors.push(expression_error(
+            path.clone(),
             "path leafref absent du schéma compilé".to_owned(),
         ));
         return;
     };
     let (module, prefixes) = ty
-        .contexte_leafref()
-        .unwrap_or_else(|| (vue.schema().module().to_owned(), Vec::new()));
-    let mut p = Prefixes::nouveau().avec_module_courant(&module);
-    for (prefixe, cible) in prefixes {
-        p = p.avec(&prefixe, &cible);
+        .leafref_context()
+        .unwrap_or_else(|| (view.schema().module().to_owned(), Vec::new()));
+    let mut p = Prefixes::new().with_current_module(&module);
+    for (path_prefix, target) in prefixes {
+        p = p.with(&path_prefix, &target);
     }
-    let resultat = Expression::analyser(&texte, &p).and_then(|e| {
-        e.evaluer_noeuds(&ContexteXPath::nouveau(arbre, chemin).avec_limites(options.limites))
+    let outcome = Expression::parse(&text, &p).and_then(|e| {
+        e.evaluate_nodes(&XPathContext::new(tree, path).with_limits(options.limits))
     });
-    match resultat {
-        Ok(cibles) => {
-            let canonique = valeur.canonique();
-            let trouve = cibles.iter().any(|c| {
-                arbre
-                    .obtenir(c)
-                    .and_then(|v| v.valeur())
-                    .is_some_and(|v| v.canonique() == canonique)
+    match outcome {
+        Ok(targets) => {
+            let canonical_form = value.canonical_form();
+            let found = targets.iter().any(|c| {
+                tree
+                    .obtain(c)
+                    .and_then(|v| v.value())
+                    .is_some_and(|v| v.canonical_form() == canonical_form)
             });
-            if !trouve {
-                erreurs.push(ErreurValidation {
-                    chemin: chemin.clone(),
-                    genre: GenreValidation::InstanceRequise {
-                        valeur: canonique.clone(),
+            if !found {
+                errors.push(ValidationError {
+                    path: path.clone(),
+                    kind: ValidationKind::InstanceRequired {
+                        value: canonical_form.clone(),
                     },
                     message: format!(
-                        "la valeur leafref '{canonique}' de {chemin} ne désigne aucune instance"
+                        "la valeur leafref '{canonical_form}' de {path} ne désigne aucune instance"
                     ),
                 });
             }
         }
-        Err(e) => erreurs.push(erreur_expression(chemin.clone(), e.to_string())),
+        Err(e) => errors.push(expression_error(path.clone(), e.to_string())),
     }
 }
 
-fn chemin_sous(chemin: &CheminDonnees, parent: &CheminDonnees) -> bool {
-    chemin.profondeur() >= parent.profondeur() && chemin.etapes().starts_with(parent.etapes())
+fn sub_path(path: &DataPath, parent: &DataPath) -> bool {
+    path.depth() >= parent.depth() && path.steps().starts_with(parent.steps())
 }
 
-fn verifier_uniques(
-    arbre: &ArbreDonnees,
+fn verify_unique(
+    tree: &DataTree,
     options: &OptionsValidationComplete,
-    erreurs: &mut Vec<ErreurValidation>,
+    errors: &mut Vec<ValidationError>,
 ) {
-    let entrees: Vec<_> = arbre
-        .parcourir()
+    let entries: Vec<_> = tree
+        .browse()
         .filter(|(_, v)| {
-            v.schema().genre() == GenreNoeud::Liste
-                && (options.portee == Portee::Tout || v.schema().est_config())
+            v.schema().kind() == NodeKind::List
+                && (options.scope == Scope::All || v.schema().is_config())
         })
         .collect();
-    let mut groupes_liste = HashSet::new();
-    for (chemin, entree) in &entrees {
-        let Some(parent) = chemin.parent() else {
+    let mut group_list = HashSet::new();
+    for (path, entry) in &entries {
+        let Some(parent) = path.parent() else {
             continue;
         };
-        if !groupes_liste.insert((parent.clone(), entree.schema().id())) {
+        if !group_list.insert((parent.clone(), entry.schema().id())) {
             continue;
         }
-        let soeurs: Vec<_> = entrees
+        let sisters: Vec<_> = entries
             .iter()
             .filter(|(p, v)| {
-                p.parent().as_ref() == Some(&parent) && v.schema().id() == entree.schema().id()
+                p.parent().as_ref() == Some(&parent) && v.schema().id() == entry.schema().id()
             })
             .map(|(_, v)| *v)
             .collect();
-        for clause in entree.schema().clauses_unique() {
-            type GroupeUnique = (CheminDonnees, Vec<(CheminDonnees, Vec<CheminDonnees>)>);
-            let mut groupes: HashMap<Vec<String>, GroupeUnique> = HashMap::new();
-            for entree in &soeurs {
-                let mut valeurs = Vec::new();
-                let mut chemins = Vec::new();
-                let mut complet = true;
-                for relatif in &clause {
-                    let mut courant = entree.chemin();
-                    let mut schema_courant = entree.schema();
-                    for n in relatif.split('/') {
-                        let Some(enfant) = trouver_schema_donnees(schema_courant, n) else {
-                            complet = false;
+        for clause in entry.schema().clauses_unique() {
+            type UniqueGroup = (DataPath, Vec<(DataPath, Vec<DataPath>)>);
+            let mut groups: HashMap<Vec<String>, UniqueGroup> = HashMap::new();
+            for entry in &sisters {
+                let mut values = Vec::new();
+                let mut paths = Vec::new();
+                let mut complete = true;
+                for relative in &clause {
+                    let mut current = entry.path();
+                    let mut schema_current = entry.schema();
+                    for n in relative.split('/') {
+                        let Some(child) = find_data_schema(schema_current, n) else {
+                            complete = false;
                             break;
                         };
-                        courant = courant.joindre(Etape::simple(Some(enfant.module()), n));
-                        schema_courant = enfant;
+                        current = current.join(Step::simple(Some(child.module()), n));
+                        schema_current = child;
                     }
-                    if !complet {
+                    if !complete {
                         break;
                     }
-                    match arbre
-                        .obtenir(&courant)
-                        .and_then(|v| v.valeur().map(|x| (courant.clone(), x.canonique())))
+                    match tree
+                        .obtain(&current)
+                        .and_then(|v| v.value().map(|x| (current.clone(), x.canonical_form())))
                     {
                         Some((p, v)) => {
-                            chemins.push(p);
-                            valeurs.push(v);
+                            paths.push(p);
+                            values.push(v);
                         }
                         None => {
-                            complet = false;
+                            complete = false;
                             break;
                         }
                     }
                 }
-                if complet {
-                    groupes
-                        .entry(valeurs)
-                        .or_insert_with(|| (entree.chemin(), Vec::new()))
+                if complete {
+                    groups
+                        .entry(values)
+                        .or_insert_with(|| (entry.path(), Vec::new()))
                         .1
-                        .push((entree.chemin(), chemins));
+                        .push((entry.path(), paths));
                 }
             }
-            for (_, (premiere, doublons)) in groupes {
-                for (chemin, feuilles) in doublons.into_iter().skip(1) {
-                    let noms = clause.join(", ");
-                    erreurs.push(ErreurValidation { chemin: chemin.clone(), genre: GenreValidation::ValeurNonUnique { autre_entree: premiere.clone(), feuilles: feuilles.clone() }, message: format!("unicité violée : les entrées {premiere} et {chemin} ont les mêmes valeurs pour {noms}") });
+            for (_, (first_one, duplicates)) in groups {
+                for (path, leaves) in duplicates.into_iter().skip(1) {
+                    let names = clause.join(", ");
+                    errors.push(ValidationError { path: path.clone(), kind: ValidationKind::NonUniqueValue { other_entry: first_one.clone(), leaves: leaves.clone() }, message: format!("unicité violée : les entrées {first_one} et {path} ont les mêmes valeurs pour {names}") });
                 }
             }
         }
     }
 }
 
-fn trouver_schema_donnees<'a>(schema: NoeudSchema<'a>, nom: &str) -> Option<NoeudSchema<'a>> {
-    for enfant in schema.enfants() {
-        if enfant.nom() == nom {
-            return Some(enfant);
+fn find_data_schema<'a>(schema: NodeSchema<'a>, name: &str) -> Option<NodeSchema<'a>> {
+    for child in schema.children() {
+        if child.name() == name {
+            return Some(child);
         }
-        if matches!(enfant.genre(), GenreNoeud::Choix | GenreNoeud::Cas)
-            && let Some(trouve) = trouver_schema_donnees(enfant, nom)
+        if matches!(child.kind(), NodeKind::Choice | NodeKind::Case)
+            && let Some(found) = find_data_schema(child, name)
         {
-            return Some(trouve);
+            return Some(found);
         }
     }
     None
 }
 
-fn verifier_bornes_schema(
-    arbre: &ArbreDonnees,
+fn verify_schema_bounds(
+    tree: &DataTree,
     options: &OptionsValidationComplete,
-    erreurs: &mut Vec<ErreurValidation>,
+    errors: &mut Vec<ValidationError>,
 ) {
     // Les bornes sont évaluées sur les nœuds matérialisés et sur les listes absentes directement
     // sous chaque parent matériel; les conteneurs sans présence sont transparents.
-    let mut domaines = Vec::new();
-    for (p, v) in arbre.parcourir() {
-        if v.schema().genre() == GenreNoeud::Liste {
-            domaines.push((p, Some(v.schema())));
+    let mut domains = Vec::new();
+    for (p, v) in tree.browse() {
+        if v.schema().kind() == NodeKind::List {
+            domains.push((p, Some(v.schema())));
         }
     }
-    for schema in arbre.schema().racines() {
-        verifier_borne_rec(arbre, schema, &CheminDonnees::racine(), options, erreurs);
+    for schema in tree.schema().roots() {
+        verify_recursive_bound(tree, schema, &DataPath::root(), options, errors);
     }
-    for (parent_path, parent_schema) in domaines {
+    for (parent_path, parent_schema) in domains {
         if let Some(parent_schema) = parent_schema {
-            for schema in parent_schema.enfants() {
-                verifier_borne_rec(arbre, schema, &parent_path, options, erreurs);
+            for schema in parent_schema.children() {
+                verify_recursive_bound(tree, schema, &parent_path, options, errors);
             }
         }
     }
 }
 
-fn verifier_borne_rec(
-    arbre: &ArbreDonnees,
-    schema: NoeudSchema<'_>,
-    parent: &CheminDonnees,
+fn verify_recursive_bound(
+    tree: &DataTree,
+    schema: NodeSchema<'_>,
+    parent: &DataPath,
     options: &OptionsValidationComplete,
-    erreurs: &mut Vec<ErreurValidation>,
+    errors: &mut Vec<ValidationError>,
 ) {
-    if options.portee == Portee::Config && !schema.est_config() {
+    if options.scope == Scope::Config && !schema.is_config() {
         return;
     }
-    match schema.genre() {
-        GenreNoeud::Choix | GenreNoeud::Cas => {
-            for e in schema.enfants() {
-                verifier_borne_rec(arbre, e, parent, options, erreurs);
+    match schema.kind() {
+        NodeKind::Choice | NodeKind::Case => {
+            for e in schema.children() {
+                verify_recursive_bound(tree, e, parent, options, errors);
             }
         }
-        GenreNoeud::Conteneur { presence: false } => {
-            let p = parent.joindre(Etape::simple(Some(schema.module()), schema.nom()));
-            for e in schema.enfants() {
-                verifier_borne_rec(arbre, e, &p, options, erreurs);
+        NodeKind::Container { presence: false } => {
+            let p = parent.join(Step::simple(Some(schema.module()), schema.name()));
+            for e in schema.children() {
+                verify_recursive_bound(tree, e, &p, options, errors);
             }
         }
-        GenreNoeud::Conteneur { presence: true } => {
-            let p = parent.joindre(Etape::simple(Some(schema.module()), schema.nom()));
-            if arbre.obtenir(&p).is_some() {
-                for e in schema.enfants() {
-                    verifier_borne_rec(arbre, e, &p, options, erreurs);
+        NodeKind::Container { presence: true } => {
+            let p = parent.join(Step::simple(Some(schema.module()), schema.name()));
+            if tree.obtain(&p).is_some() {
+                for e in schema.children() {
+                    verify_recursive_bound(tree, e, &p, options, errors);
                 }
             }
         }
-        GenreNoeud::Liste | GenreNoeud::ListeFeuilles => {
-            let p = parent.joindre(Etape::simple(Some(schema.module()), schema.nom()));
-            let n = if schema.genre() == GenreNoeud::Liste {
-                arbre
-                    .racines()
+        NodeKind::List | NodeKind::LeavesList => {
+            let p = parent.join(Step::simple(Some(schema.module()), schema.name()));
+            let n = if schema.kind() == NodeKind::List {
+                tree
+                    .roots()
                     .into_iter()
-                    .chain(arbre.parcourir().map(|(_, v)| v))
+                    .chain(tree.browse().map(|(_, v)| v))
                     .filter(|v| {
                         v.schema().id() == schema.id()
-                            && v.chemin().parent().as_ref() == Some(parent)
+                            && v.path().parent().as_ref() == Some(parent)
                     })
                     .count()
             } else {
-                arbre.obtenir(&p).map(|v| v.enfants().len()).unwrap_or(0)
+                tree.obtain(&p).map(|v| v.children().len()).unwrap_or(0)
             } as u32;
             if schema.min_elements() > 0 && n < schema.min_elements() {
-                erreurs.push(ErreurValidation {
-                    chemin: parent.clone(),
-                    genre: GenreValidation::TropPeuDElements {
-                        nom: schema.nom().to_owned(),
+                errors.push(ValidationError {
+                    path: parent.clone(),
+                    kind: ValidationKind::TooFewElements {
+                        name: schema.name().to_owned(),
                         minimum: schema.min_elements(),
-                        trouve: n,
+                        found: n,
                     },
                     message: format!(
                         "la liste '{}' sous {} contient {n} élément(s), minimum {}",
-                        schema.nom(),
+                        schema.name(),
                         parent,
                         schema.min_elements()
                     ),
@@ -1113,16 +1113,16 @@ fn verifier_borne_rec(
             if let Some(max) = schema.max_elements()
                 && n > max
             {
-                erreurs.push(ErreurValidation {
-                    chemin: parent.clone(),
-                    genre: GenreValidation::TropDElements {
-                        nom: schema.nom().to_owned(),
+                errors.push(ValidationError {
+                    path: parent.clone(),
+                    kind: ValidationKind::TooManyElements {
+                        name: schema.name().to_owned(),
                         maximum: max,
-                        trouve: n,
+                        found: n,
                     },
                     message: format!(
                         "la liste '{}' sous {} contient {n} élément(s), maximum {max}",
-                        schema.nom(),
+                        schema.name(),
                         parent
                     ),
                 });
@@ -1135,22 +1135,22 @@ fn verifier_borne_rec(
 /// Validation complète d'une configuration (RFC 7950 §8.1, §8.3.3 ; RFC 8342 §5.1.3).
 ///
 /// Rend `Ok(())` ou un rapport **complet** (toutes les violations, pas la première), trié (ordre
-/// `Ord` de `ErreurValidation`), sans doublon, jamais vide en `Err`. Contrôles, dans cet ordre
+/// `Ord` de `ValidationError`), sans doublon, jamais vide en `Err`. Contrôles, dans cet ordre
 /// (l'ordre n'a pas d'effet sur le résultat, qui est trié) :
 ///
-/// 1. ceux de [`valider`] (feuilles et choix obligatoires, nœuds `config false` en portée
+/// 1. ceux de [`validate`] (feuilles et choix obligatoires, nœuds `config false` en portée
 ///    `Config`) ;
-/// 2. les feuilles et choix obligatoires **sous un `when` vrai** (que `valider` ignore : J1
+/// 2. les feuilles et choix obligatoires **sous un `when` vrai** (que `validate` ignore : J1
 ///    saute tout nœud sous `when`) ; sous un `when` faux, ils ne sont pas contrôlés ;
-/// 3. `when` : un nœud présent dont un `when` est faux : `WhenFaux` (`RFC7950-8.1-MUST-10`). Les
+/// 3. `when` : un nœud présent dont un `when` est faux : `WhenFalse` (`RFC7950-8.1-MUST-10`). Les
 ///    `when` sont évalués dans l'ordre de leurs dépendances (`RFC7950-7.21.5-MUST-3`) ; une
-///    dépendance circulaire (`RFC7950-7.21.5-MUST-4`) donne `ExpressionInvalide` sur les nœuds du
+///    dépendance circulaire (`RFC7950-7.21.5-MUST-4`) donne `InvalidExpression` sur les nœuds du
 ///    cycle. **Évaluation d'un `when` (RFC 7950 §7.21.5)** : l'arbre accessible exclut les nœuds
-///    dont le `when` est faux (`ContexteXPath::avec_noeuds_masques`, d'où l'ordre de
+///    dont le `when` est faux (`XPathContext::with_masked_nodes`, d'où l'ordre de
 ///    dépendance). Pour un `when` du nœud lui-même, le nœud de contexte est un nœud factice (sans
-///    valeur ni enfant : `avec_noeuds_factices` ; un nœud absent n'est jamais évalué : rien n'est créé).
+///    valeur ni enfant : `with_dummy_nodes` ; un nœud absent n'est jamais évalué : rien n'est créé).
 ///    Pour un `when`
-///    venu d'un `uses`, d'un `augment`, d'un `choice` ou d'un `case` (`ConditionWhen::contexte_parent`
+///    venu d'un `uses`, d'un `augment`, d'un `choice` ou d'un `case` (`ConditionWhen::parent_context`
 ///    vrai), le contexte est le plus proche ancêtre qui est un nœud de données (la racine à défaut) et
 ///    les instances des nœuds ajoutés par l'énoncé sont masquées ;
 /// 4. `must` : pour chaque nœud présent (feuille, conteneur, entrée de liste, entrée de liste de
@@ -1164,26 +1164,26 @@ fn verifier_borne_rec(
 ///    `min-elements` (point 7) : là, l'absence d'entrées est elle-même la violation, donc le
 ///    contrôle traverse les conteneurs sans `presence` absents ;
 /// 5. `leafref` et `instance-identifier` avec `require-instance true` : une valeur sans instance
-///    cible : `InstanceRequise` (`RFC7950-9.9-MUST-1`, `RFC7950-8.1-MUST-12`). Une liste cible
+///    cible : `InstanceRequired` (`RFC7950-9.9-MUST-1`, `RFC7950-8.1-MUST-12`). Une liste cible
 ///    vide : toute valeur est sans instance ; `require-instance false` : aucun contrôle ;
 /// 6. `unique` : pour chaque clause, les entrées dont **toutes** les feuilles de la clause sont
 ///    présentes sont comparées ; une entrée à feuille absente est ignorée (`RFC7950-7.8.3-MUST-4`,
 ///    `RFC7950-8.1-MUST-13`). Pour un groupe de n ≥ 2 entrées égales : n − 1 erreurs
-///    `ValeurNonUnique`, une par entrée sauf la première du groupe en ordre du document, chacune
-///    avec `autre_entree` = cette première entrée et `feuilles` = les chemins des feuilles de la
-///    clause ; le `message` a le format fixé par `GenreValidation::ValeurNonUnique` (il cite les deux
+///    `NonUniqueValue`, une par entrée sauf la première du groupe en ordre du document, chacune
+///    avec `other_entry` = cette première entrée et `leaves` = les chemins des feuilles de la
+///    clause ; le `message` a le format fixé par `ValidationKind::NonUniqueValue` (il cite les deux
 ///    entrées) ;
-/// 7. `min-elements` et `max-elements` : `TropPeuDElements` (`RFC7950-7.7.5-MUST-1`) et
-///    `TropDElements`. L'ancêtre de référence suit la règle de l'ancêtre du module (un conteneur
+/// 7. `min-elements` et `max-elements` : `TooFewElements` (`RFC7950-7.7.5-MUST-1`) et
+///    `TooManyElements`. L'ancêtre de référence suit la règle de l'ancêtre du module (un conteneur
 ///    sans `presence` absent n'empêche pas le contrôle ; un conteneur avec `presence` absent, une
-///    entrée absente ou un `case` absent le suspend). `chemin` de l'erreur (`error-path`) : celui
-///    du parent, et le `nom` de la liste est dans le genre : ensemble ils désignent la liste.
+///    entrée absente ou un `case` absent le suspend). `path` de l'erreur (`error-path`) : celui
+///    du parent, et le `name` de la liste est dans le genre : ensemble ils désignent la liste.
 ///
-/// Une erreur de l'évaluateur (`ErreurXPath`) sur une expression du modèle donne
-/// `ExpressionInvalide` sur le nœud concerné, et le contrôle de cette expression s'arrête là.
+/// Une erreur de l'évaluateur (`XPathError`) sur une expression du modèle donne
+/// `InvalidExpression` sur le nœud concerné, et le contrôle de cette expression s'arrête là.
 ///
-/// **Valeurs par défaut en usage** : `valider_complet` travaille en interne sur
-/// `forme_complete(arbre)` (une copie ; l'arbre fourni n'est pas modifié). Les feuilles à valeur
+/// **Valeurs par défaut en usage** : `validate_complete` travaille en interne sur
+/// `full_form(tree)` (une copie ; l'arbre fourni n'est pas modifié). Les feuilles à valeur
 /// par défaut comptent donc comme présentes pour `unique` (`RFC7950-7.8.3-MUST-4` : « including
 /// leafs with default values »), comme cibles de `leafref` (`RFC7950-9.9-MUST-1` : « a node with a
 /// default value in use ») et pour XPath (RFC 7950 §6.4.1 : « all leafs and leaf-lists with default
@@ -1192,166 +1192,166 @@ fn verifier_borne_rec(
 /// ne regardent que les nœuds `config true`.
 ///
 /// Dépend de M1 (WP224) pour le texte des expressions : voir « Demande à M1 » de la proposition.
-/// Complexité : O(n × coût des expressions), borné par `options.limites`. Ne panique jamais ; ne
-/// modifie pas l'arbre (`&ArbreDonnees`).
+/// Complexité : O(n × coût des expressions), borné par `options.limits`. Ne panique jamais ; ne
+/// modifie pas l'arbre (`&DataTree`).
 ///
 /// ```no_run
-/// use nos_data::validation::{valider_complet, OptionsValidationComplete};
-/// # fn exemple(a: &nos_data::arbre::ArbreDonnees) {
-/// match valider_complet(a, &OptionsValidationComplete::default()) {
+/// use nos_data::validation::{validate_complete, OptionsValidationComplete};
+/// # fn exemple(a: &nos_data::tree::DataTree) {
+/// match validate_complete(a, &OptionsValidationComplete::default()) {
 ///     Ok(()) => println!("valide"),
-///     Err(rapport) => println!("{rapport}"),
+///     Err(report) => println!("{rapport}"),
 /// }
 /// # }
 /// ```
-pub fn valider_complet(
-    arbre: &ArbreDonnees,
+pub fn validate_complete(
+    tree: &DataTree,
     options: &OptionsValidationComplete,
-) -> Result<(), RapportValidation> {
-    let complet = crate::defauts::forme_complete(arbre);
-    let mut erreurs = Vec::new();
-    if options.portee == Portee::Config {
-        for vue in complet.racines() {
-            valider_non_config(vue, &mut erreurs);
+) -> Result<(), ValidationReport> {
+    let complete = crate::defaults::full_form(tree);
+    let mut errors = Vec::new();
+    if options.scope == Scope::Config {
+        for view in complete.roots() {
+            validate_non_config(view, &mut errors);
         }
     }
-    let conditions = evaluer_whens(&complet, options, &mut erreurs);
-    for (chemin, vue) in complet.parcourir() {
-        if options.portee == Portee::Config && !vue.schema().est_config() {
+    let conditions = evaluate_whens(&complete, options, &mut errors);
+    for (path, view) in complete.browse() {
+        if options.scope == Scope::Config && !view.schema().is_config() {
             continue;
         }
-        let active = conditions.get(&chemin).copied().unwrap_or(true);
+        let active = conditions.get(&path).copied().unwrap_or(true);
         if !active {
-            for when in vue.schema().conditions_when() {
-                erreurs.push(ErreurValidation {
-                    chemin: chemin.clone(),
-                    genre: GenreValidation::WhenFaux {
-                        expression: when.contrainte.texte.clone(),
+            for when in view.schema().conditions_when() {
+                errors.push(ValidationError {
+                    path: path.clone(),
+                    kind: ValidationKind::WhenFalse {
+                        expression: when.constraint.text.clone(),
                     },
                     message: format!(
-                        "le nœud {chemin} est présent alors que when '{}' est faux",
-                        when.contrainte.texte
+                        "le nœud {path} est présent alors que when '{}' est faux",
+                        when.constraint.text
                     ),
                 });
             }
         }
         if active {
-            for contrainte in vue.schema().contraintes_must() {
-                let resultat = evaluer_expression(&complet, &chemin, &contrainte, options);
-                match resultat {
+            for constraint in view.schema().must_constraints() {
+                let outcome = evaluate_expression(&complete, &path, &constraint, options);
+                match outcome {
                     Ok(true) => {}
-                    Ok(false) => erreurs.push(ErreurValidation {
-                        chemin: chemin.clone(),
-                        genre: GenreValidation::MustViolation {
-                            expression: contrainte.texte.clone(),
-                            message_modele: contrainte.message_erreur.clone(),
-                            etiquette_app_modele: contrainte.etiquette_application.clone(),
+                    Ok(false) => errors.push(ValidationError {
+                        path: path.clone(),
+                        kind: ValidationKind::MustViolation {
+                            expression: constraint.text.clone(),
+                            model_message: constraint.error_message.clone(),
+                            app_model_label: constraint.application_label.clone(),
                         },
-                        message: contrainte.message_erreur.clone().unwrap_or_else(|| {
-                            format!("must '{}' faux sur {}", contrainte.texte, chemin)
+                        message: constraint.error_message.clone().unwrap_or_else(|| {
+                            format!("must '{}' faux sur {}", constraint.text, path)
                         }),
                     }),
-                    Err(raison) => erreurs.push(erreur_expression(chemin.clone(), raison)),
+                    Err(reason) => errors.push(expression_error(path.clone(), reason)),
                 }
             }
-            verifier_leafref(&complet, &chemin, vue, options, &mut erreurs);
+            verify_leafref(&complete, &path, view, options, &mut errors);
         }
     }
-    verifier_uniques(&complet, options, &mut erreurs);
-    verifier_bornes_schema(&complet, options, &mut erreurs);
+    verify_unique(&complete, options, &mut errors);
+    verify_schema_bounds(&complete, options, &mut errors);
     // Les nœuds conditionnels absents ne sont pas visités, mais les obligations inconditionnelles
     // restent celles de J1.
-    if let Err(r) = valider(
-        arbre,
+    if let Err(r) = validate(
+        tree,
         &OptionsValidation {
-            portee: options.portee,
+            scope: options.scope,
         },
     ) {
-        erreurs.extend(r.erreurs);
+        errors.extend(r.errors);
     }
-    for racine_schema in complet.schema().racines() {
-        let mut plus_haut = racine_schema;
-        while let Some(parent) = plus_haut.parent() {
-            plus_haut = parent;
+    for racine_schema in complete.schema().roots() {
+        let mut higher = racine_schema;
+        while let Some(parent) = higher.parent() {
+            higher = parent;
         }
-        verifier_obligations_noeud(
-            &complet,
-            plus_haut,
-            &CheminDonnees::racine(),
-            &CheminDonnees::racine(),
+        verify_node_mandatory(
+            &complete,
+            higher,
+            &DataPath::root(),
+            &DataPath::root(),
             None,
-            (options.portee, Some(&conditions)),
-            &mut erreurs,
+            (options.scope, Some(&conditions)),
+            &mut errors,
         );
     }
-    terminer_validation(erreurs)
+    terminate_validation(errors)
 }
 
 /// Validation incrémentale : ne revalide que ce que `difference` touche.
 ///
-/// `arbre` est l'arbre **final** (après la différence). **Précondition** : l'arbre avant la
-/// différence était valide au sens de [`valider_complet`] avec les mêmes options (non vérifiée ;
+/// `tree` est l'arbre **final** (après la différence). **Précondition** : l'arbre avant la
+/// différence était valide au sens de [`validate_complete`] avec les mêmes options (non vérifiée ;
 /// si elle est fausse, les violations anciennes ne sont pas rapportées). **Garantie** (invariant
 /// V6) : sous la précondition, le résultat est identique à celui de `valider_complet(arbre,
 /// options)` : même `Ok`, ou même rapport.
 ///
-/// Ce qui est revalidé : les chemins de `Difference::chemins_touches`, leurs ancêtres, les nœuds
+/// Ce qui est revalidé : les chemins de `Difference::touched_paths`, leurs ancêtres, les nœuds
 /// frères qui partagent une liste ou un `choice` avec un chemin touché (`unique`,
 /// `min/max-elements`, obligatoires) et tout nœud dont une expression (`must`, `when`, `path`)
 /// peut lire un chemin touché (la façon de le trouver est libre : analyse des chemins lus, ou repli
 /// sur la liste concernée, tant que V6 tient).
 ///
-/// Comme `valider_complet`, elle travaille sur `forme_complete` de l'arbre final (V6 tient : les
+/// Comme `validate_complete`, elle travaille sur `full_form` de l'arbre final (V6 tient : les
 /// deux fonctions voient le même arbre complet).
 ///
-/// Schéma : si l'empreinte de `difference` n'est pas celle de `arbre`, le rapport ne contient
-/// qu'une erreur de genre `SchemaDifferent { attendu, trouve }` (attendu : l'arbre) sur la racine.
+/// Schéma : si l'empreinte de `difference` n'est pas celle de `tree`, le rapport ne contient
+/// qu'une erreur de genre `SchemaDifferent { expected, found }` (attendu : l'arbre) sur la racine.
 /// Une différence vide donne `Ok(())` sous la précondition.
 ///
 /// ```no_run
-/// use nos_data::validation::{valider_modifications, OptionsValidationComplete};
-/// # fn exemple(a: &nos_data::arbre::ArbreDonnees, d: &nos_data::diff::Difference) {
-/// let r = valider_modifications(a, d, &OptionsValidationComplete::default());
+/// use nos_data::validation::{validate_modifications, OptionsValidationComplete};
+/// # fn exemple(a: &nos_data::tree::DataTree, d: &nos_data::diff::Difference) {
+/// let r = validate_modifications(a, d, &OptionsValidationComplete::default());
 /// println!("{}", r.is_ok());
 /// # }
 /// ```
-pub fn valider_modifications(
-    arbre: &ArbreDonnees,
+pub fn validate_modifications(
+    tree: &DataTree,
     difference: &Difference,
     options: &OptionsValidationComplete,
-) -> Result<(), RapportValidation> {
-    if arbre.empreinte_schema() != difference.empreinte_schema() {
-        return Err(RapportValidation {
-            erreurs: vec![ErreurValidation {
-                chemin: CheminDonnees::racine(),
-                genre: GenreValidation::SchemaDifferent {
-                    attendu: arbre.empreinte_schema(),
-                    trouve: difference.empreinte_schema(),
+) -> Result<(), ValidationReport> {
+    if tree.fingerprint_schema() != difference.fingerprint_schema() {
+        return Err(ValidationReport {
+            errors: vec![ValidationError {
+                path: DataPath::root(),
+                kind: ValidationKind::SchemaDifferent {
+                    expected: tree.fingerprint_schema(),
+                    found: difference.fingerprint_schema(),
                 },
                 message: "la différence et l'arbre utilisent des schémas différents".to_owned(),
             }],
         });
     }
-    if difference.est_vide() {
+    if difference.is_empty() {
         return Ok(());
     }
-    if arbre
+    if tree
         .schema()
-        .racines()
+        .roots()
         .into_iter()
-        .all(schema_sans_controles_donnees)
+        .all(schema_without_controls_data)
     {
         return Ok(());
     }
-    valider_complet(arbre, options)
+    validate_complete(tree, options)
 }
 
-/// Suppressions automatiques du serveur (RFC 7950 §8.2) : retire de `arbre` les nœuds sous un
-/// `when` devenu faux, et rend les chemins retirés, triés (ordre `Ord` de `CheminDonnees`), sans
+/// Suppressions automatiques du serveur (RFC 7950 §8.2) : retire de `tree` les nœuds sous un
+/// `when` devenu faux, et rend les chemins retirés, triés (ordre `Ord` de `DataPath`), sans
 /// doublon : la **racine de chaque sous-arbre retiré** (pas ses descendants), plus les conteneurs
 /// sans `presence` qui sont devenus vides et que l'arbre a donc retirés (I4 de WP102).
 ///
-/// - Si `options.suppressions_automatiques` est faux : rien n'est retiré, rend `Ok(vec![])`.
+/// - Si `options.automatic_deletions` est faux : rien n'est retiré, rend `Ok(vec![])`.
 /// - **Cascade** : la suppression d'un nœud peut rendre faux le `when` d'un autre ; la passe est
 ///   répétée jusqu'à ce qu'aucun `when` ne change (point fixe). L'ordre de dépendance de
 ///   `RFC7950-7.21.5-MUST-3` est respecté. Un conteneur sans `presence` devenu vide disparaît
@@ -1363,69 +1363,69 @@ pub fn valider_modifications(
 ///   inchangé.
 /// - **Atomique** : en cas d'`Err`, l'arbre est inchangé.
 ///
-/// Erreurs : `RapportValidation` avec `ExpressionInvalide` (un `when` ne s'évalue pas, ou
+/// Erreurs : `ValidationReport` avec `InvalidExpression` (un `when` ne s'évalue pas, ou
 /// dépendance circulaire).
 ///
 /// ```no_run
-/// use nos_data::validation::{appliquer_suppressions, OptionsValidationComplete};
-/// # fn exemple(a: &mut nos_data::arbre::ArbreDonnees) {
-/// match appliquer_suppressions(a, &OptionsValidationComplete::default()) {
-///     Ok(retires) => println!("{} nœud(s) retiré(s)", retires.len()),
-///     Err(rapport) => println!("{rapport}"),
+/// use nos_data::validation::{apply_deletions, OptionsValidationComplete};
+/// # fn exemple(a: &mut nos_data::tree::DataTree) {
+/// match apply_deletions(a, &OptionsValidationComplete::default()) {
+///     Ok(removed_entries) => println!("{} nœud(s) retiré(s)", removed_entries.len()),
+///     Err(report) => println!("{rapport}"),
 /// }
 /// # }
 /// ```
-pub fn appliquer_suppressions(
-    arbre: &mut ArbreDonnees,
+pub fn apply_deletions(
+    tree: &mut DataTree,
     options: &OptionsValidationComplete,
-) -> Result<Vec<CheminDonnees>, RapportValidation> {
-    if !options.suppressions_automatiques {
+) -> Result<Vec<DataPath>, ValidationReport> {
+    if !options.automatic_deletions {
         return Ok(Vec::new());
     }
-    let original = arbre.clone();
+    let original = tree.clone();
     let mut retirés = Vec::new();
-    for _ in 0..=arbre.taille() {
-        let complet = crate::defauts::forme_complete(arbre);
-        let mut erreurs = Vec::new();
-        let statuts = evaluer_whens(&complet, options, &mut erreurs);
-        if !erreurs.is_empty() {
-            *arbre = original;
-            return Err(RapportValidation { erreurs });
+    for _ in 0..=tree.size() {
+        let complete = crate::defaults::full_form(tree);
+        let mut errors = Vec::new();
+        let statuses = evaluate_whens(&complete, options, &mut errors);
+        if !errors.is_empty() {
+            *tree = original;
+            return Err(ValidationReport { errors });
         }
-        let mut faux: Vec<_> = statuts
+        let mut bogus: Vec<_> = statuses
             .into_iter()
-            .filter_map(|(p, ok)| (!ok && arbre.obtenir(&p).is_some()).then_some(p))
+            .filter_map(|(p, ok)| (!ok && tree.obtain(&p).is_some()).then_some(p))
             .collect();
-        faux.sort_by_key(CheminDonnees::profondeur);
-        faux.dedup();
-        let mut choisi: Vec<CheminDonnees> = Vec::new();
-        for p in faux {
-            if !choisi.iter().any(|haut| chemin_sous(&p, haut)) {
-                choisi.push(p);
+        bogus.sort_by_key(DataPath::depth);
+        bogus.dedup();
+        let mut chosen: Vec<DataPath> = Vec::new();
+        for p in bogus {
+            if !chosen.iter().any(|high| sub_path(&p, high)) {
+                chosen.push(p);
             }
         }
-        if choisi.is_empty() {
+        if chosen.is_empty() {
             retirés.sort();
             retirés.dedup();
             return Ok(retirés);
         }
-        for p in choisi {
-            let conteneurs_ancetres: Vec<_> = (1..p.profondeur())
-                .filter_map(|profondeur| {
-                    let chemin = CheminDonnees::depuis_etapes(p.etapes()[..profondeur].to_vec());
-                    arbre.obtenir(&chemin).and_then(|vue| {
+        for p in chosen {
+            let ancestor_containers: Vec<_> = (1..p.depth())
+                .filter_map(|depth| {
+                    let path = DataPath::from_steps(p.steps()[..depth].to_vec());
+                    tree.obtain(&path).and_then(|view| {
                         matches!(
-                            vue.schema().genre(),
-                            GenreNoeud::Conteneur { presence: false }
+                            view.schema().kind(),
+                            NodeKind::Container { presence: false }
                         )
-                        .then_some(chemin)
+                        .then_some(path)
                     })
                 })
                 .collect();
-            if arbre.supprimer(&p).is_err() {
-                *arbre = original;
-                return Err(RapportValidation {
-                    erreurs: vec![erreur_expression(
+            if tree.delete(&p).is_err() {
+                *tree = original;
+                return Err(ValidationReport {
+                    errors: vec![expression_error(
                         p,
                         "suppression automatique impossible".to_owned(),
                     )],
@@ -1433,16 +1433,16 @@ pub fn appliquer_suppressions(
             }
             retirés.push(p);
             retirés.extend(
-                conteneurs_ancetres
+                ancestor_containers
                     .into_iter()
-                    .filter(|chemin| arbre.obtenir(chemin).is_none()),
+                    .filter(|path| tree.obtain(path).is_none()),
             );
         }
     }
-    *arbre = original;
-    Err(RapportValidation {
-        erreurs: vec![erreur_expression(
-            CheminDonnees::racine(),
+    *tree = original;
+    Err(ValidationReport {
+        errors: vec![expression_error(
+            DataPath::root(),
             "la suppression des nœuds conditionnels n'atteint pas de point fixe".to_owned(),
         )],
     })
@@ -1450,14 +1450,14 @@ pub fn appliquer_suppressions(
 
 // Assertion de compilation : les options passent d'un fil à l'autre.
 const _: fn() = || {
-    fn envoyable<T: Send + Sync>() {}
-    envoyable::<OptionsValidationComplete>();
+    fn sendable<T: Send + Sync>() {}
+    sendable::<OptionsValidationComplete>();
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource};
 
     const YANG_TEST: &str = r#"
     module test-val {
@@ -1474,82 +1474,82 @@ mod tests {
     }
     "#;
 
-    fn ctx_test() -> Arc<ContexteYang> {
-        let b = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(YANG_TEST, FormatSource::Yang)
+    fn ctx_test() -> Arc<YangContext> {
+        let b = ContextBuilder::new()
+            .add_module_text(YANG_TEST, FormatSource::Yang)
             .expect("yang test");
-        Arc::new(b.compiler().expect("compilation"))
+        Arc::new(b.compile().expect("compilation"))
     }
 
     #[test]
-    fn test_valider_arbre_vide() {
+    fn test_validate_empty_tree() {
         let ctx = ctx_test();
-        let a = ArbreDonnees::nouveau(ctx);
-        let res = valider(&a, &OptionsValidation::default());
+        let a = DataTree::new(ctx);
+        let res = validate(&a, &OptionsValidation::default());
         assert!(res.is_err(), "arbre vide doit avoir des erreurs");
         let r = match res {
-            Err(rap) => rap,
+            Err(rep) => rep,
             Ok(_) => unreachable!(),
         };
         // nom mandatory et choix type-serv mandatory
-        assert!(r.erreurs.len() >= 2);
-        assert!(r.erreurs.iter().any(
-            |e| matches!(&e.genre, GenreValidation::ObligatoireManquant { nom } if nom == "nom")
+        assert!(r.errors.len() >= 2);
+        assert!(r.errors.iter().any(
+            |e| matches!(&e.kind, ValidationKind::MissingMandatory { name } if name == "nom")
         ));
-        assert!(r.erreurs.iter().any(|e| matches!(&e.genre, GenreValidation::ChoixObligatoireManquant { nom } if nom == "type-serv")));
+        assert!(r.errors.iter().any(|e| matches!(&e.kind, ValidationKind::MissingMandatoryChoice { name } if name == "type-serv")));
     }
 
     #[test]
-    fn test_valider_portee_config_vs_tout() {
+    fn test_validate_scope_config_vs_all() {
         let ctx = ctx_test();
-        let mut a = ArbreDonnees::nouveau(ctx);
-        a.definir_texte(
-            &CheminDonnees::analyser("/test-val:config-root/nom").unwrap(),
+        let mut a = DataTree::new(ctx);
+        a.define_text(
+            &DataPath::parse("/test-val:config-root/nom").unwrap(),
             "serveur",
         )
         .unwrap();
-        a.definir_texte(
-            &CheminDonnees::analyser("/test-val:config-root/docroot").unwrap(),
+        a.define_text(
+            &DataPath::parse("/test-val:config-root/docroot").unwrap(),
             "/var/www",
         )
         .unwrap();
-        a.definir_texte(
-            &CheminDonnees::analyser("/test-val:etat-root/compte").unwrap(),
+        a.define_text(
+            &DataPath::parse("/test-val:etat-root/compte").unwrap(),
             "42",
         )
         .unwrap();
 
         // En portée Config : etat-root est non-config
-        let res_config = valider(
+        let res_config = validate(
             &a,
             &OptionsValidation {
-                portee: Portee::Config,
+                scope: Scope::Config,
             },
         );
         assert!(res_config.is_err());
-        let rap_cfg = match res_config {
-            Err(rap) => rap,
+        let report_config = match res_config {
+            Err(rep) => rep,
             Ok(_) => unreachable!(),
         };
-        assert_eq!(rap_cfg.erreurs.len(), 1);
-        assert_eq!(rap_cfg.erreurs[0].genre, GenreValidation::NoeudNonConfig);
+        assert_eq!(report_config.errors.len(), 1);
+        assert_eq!(report_config.errors[0].kind, ValidationKind::NodeNotConfig);
 
         // En portée Tout : permis
-        let res_tout = valider(
+        let all_result = validate(
             &a,
             &OptionsValidation {
-                portee: Portee::Tout,
+                scope: Scope::All,
             },
         );
-        assert!(res_tout.is_ok());
+        assert!(all_result.is_ok());
     }
 
     #[test]
-    fn test_tri_des_erreurs() {
+    fn test_sort_errors() {
         let ctx = ctx_test();
-        let a = ArbreDonnees::nouveau(ctx);
-        if let Err(rap) = valider(&a, &OptionsValidation::default()) {
-            for w in rap.erreurs.windows(2) {
+        let a = DataTree::new(ctx);
+        if let Err(rep) = validate(&a, &OptionsValidation::default()) {
+            for w in rep.errors.windows(2) {
                 assert!(w[0] < w[1], "le rapport doit être strictement trié");
             }
         } else {
@@ -1558,19 +1558,19 @@ mod tests {
     }
 
     #[test]
-    fn test_revalider_meme_schema_arbre_invalide_rejete() {
+    fn test_revalidate_same_schema_tree_invalid_rejected() {
         // Point 1 de relecture : quand les schémas ont la même empreinte,
         // un arbre invalide (feuille obligatoire absente ou nœud config false)
         // doit être rejeté par revalider_dans en portée Config.
         let ctx = ctx_test();
-        let mut a = ArbreDonnees::nouveau(Arc::clone(&ctx));
-        // Arbre incomplet : config-root/port sans la feuille obligatoire `nom`
-        a.definir_texte(
-            &CheminDonnees::analyser("/test-val:config-root/port").unwrap(),
+        let mut a = DataTree::new(Arc::clone(&ctx));
+        // Arbre incomplet : config-root/port sans la feuille obligatoire `name`
+        a.define_text(
+            &DataPath::parse("/test-val:config-root/port").unwrap(),
             "8080",
         )
         .unwrap();
-        let res = revalider_dans(&a, &ctx);
+        let res = revalidate_in(&a, &ctx);
         assert!(
             res.is_err(),
             "revalider_dans doit valider en portée Config même si les empreintes sont identiques"
@@ -1578,46 +1578,46 @@ mod tests {
     }
 
     #[test]
-    fn test_erreur_donnees_vers_erreur_validation() {
-        let ch = CheminDonnees::analyser("/test-val:config-root/port").unwrap();
-        let e1 = ErreurDonnees::CheminInconnu { chemin: ch.clone() };
-        let ev1 = erreur_donnees_vers_erreur_validation(e1, &ch, None);
-        assert_eq!(ev1.genre, GenreValidation::NoeudInconnu);
+    fn test_error_data_to_validation_error() {
+        let cur_path = DataPath::parse("/test-val:config-root/port").unwrap();
+        let e1 = DataError::UnknownPath { path: cur_path.clone() };
+        let ev1 = data_error_to_validation_error(e1, &cur_path, None);
+        assert_eq!(ev1.kind, ValidationKind::NodeUnknown);
 
-        let e2 = ErreurDonnees::ClesManquantes {
-            chemin: ch.clone(),
-            cles: vec!["id".to_string(), "vrf".to_string()],
+        let e2 = DataError::MissingKeys {
+            path: cur_path.clone(),
+            keys: vec!["id".to_string(), "vrf".to_string()],
         };
-        let ev2 = erreur_donnees_vers_erreur_validation(e2, &ch, None);
+        let ev2 = data_error_to_validation_error(e2, &cur_path, None);
         assert_eq!(
-            ev2.genre,
-            GenreValidation::CleManquante {
-                nom: "id".to_string()
+            ev2.kind,
+            ValidationKind::MissingKey {
+                name: "id".to_string()
             }
         );
         assert!(ev2.message.contains("id") && ev2.message.contains("vrf"));
 
-        let e3 = ErreurDonnees::NoeudNonConfig { chemin: ch.clone() };
-        let ev3 = erreur_donnees_vers_erreur_validation(e3, &ch, None);
-        assert_eq!(ev3.genre, GenreValidation::NoeudNonConfig);
+        let e3 = DataError::NodeNotConfig { path: cur_path.clone() };
+        let ev3 = data_error_to_validation_error(e3, &cur_path, None);
+        assert_eq!(ev3.kind, ValidationKind::NodeNotConfig);
 
-        let e4 = ErreurDonnees::Conflit {
-            chemin: ch.clone(),
-            raison: "test".to_string(),
+        let e4 = DataError::Conflict {
+            path: cur_path.clone(),
+            reason: "test".to_string(),
         };
-        let ev4 = erreur_donnees_vers_erreur_validation(e4, &ch, Some("val"));
-        assert!(matches!(ev4.genre, GenreValidation::ValeurInvalide { .. }));
+        let ev4 = data_error_to_validation_error(e4, &cur_path, Some("val"));
+        assert!(matches!(ev4.kind, ValidationKind::InvalidValue { .. }));
 
-        let e5 = ErreurDonnees::Conflit {
-            chemin: ch.clone(),
-            raison: "test".to_string(),
+        let e5 = DataError::Conflict {
+            path: cur_path.clone(),
+            reason: "test".to_string(),
         };
-        let ev5 = erreur_donnees_vers_erreur_validation(e5, &ch, None);
-        assert!(matches!(ev5.genre, GenreValidation::ValeurInvalide { .. }));
+        let ev5 = data_error_to_validation_error(e5, &cur_path, None);
+        assert!(matches!(ev5.kind, ValidationKind::InvalidValue { .. }));
     }
 
     #[test]
-    fn test_revalider_portee_tout_verifie_obligatoire_non_config() {
+    fn test_revalidate_scope_all_verified_mandatory_not_config() {
         // mutant visé (WP115) : WP115-MUTANT-PORTÉE-TOUT
         const YANG: &str = r#"
         module test-etat-obligatoire {
@@ -1625,43 +1625,43 @@ mod tests {
           container etat { config false; leaf requis { type string; mandatory true; } }
         }
         "#;
-        let b = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(YANG, FormatSource::Yang)
+        let b = ContextBuilder::new()
+            .add_module_text(YANG, FormatSource::Yang)
             .expect("module état");
-        let ctx = Arc::new(b.compiler().expect("compilation état"));
-        let arbre = ArbreDonnees::nouveau(ctx);
-        let resultat = valider(
-            &arbre,
+        let ctx = Arc::new(b.compile().expect("compilation état"));
+        let tree = DataTree::new(ctx);
+        let outcome = validate(
+            &tree,
             &OptionsValidation {
-                portee: Portee::Tout,
+                scope: Scope::All,
             },
         );
-        assert!(resultat.is_err());
-        assert!(resultat.err().is_some_and(|r| r.erreurs.iter().any(|e| matches!(e.genre, GenreValidation::ObligatoireManquant { ref nom } if nom == "requis"))));
+        assert!(outcome.is_err());
+        assert!(outcome.err().is_some_and(|r| r.errors.iter().any(|e| matches!(e.kind, ValidationKind::MissingMandatory { ref name } if name == "requis"))));
     }
 
     #[test]
-    fn test_schema_cible_respecte_nom_et_module_du_racine() {
+    fn test_schema_target_respects_name_and_module_root() {
         // mutant visé (WP115) : WP115-MUTANT-RESOLUTION-RACINE
         const YANG: &str = r#"
         module test-cible { yang-version 1.1; namespace "urn:nos:test:cible"; prefix tc;
           container racine { leaf valeur { type string; } }
         }
         "#;
-        let b = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(YANG, FormatSource::Yang)
+        let b = ContextBuilder::new()
+            .add_module_text(YANG, FormatSource::Yang)
             .expect("module cible");
-        let cible = b.compiler().expect("compilation cible");
-        let chemin =
-            CheminDonnees::depuis_etapes(vec![Etape::simple(Some("autre-module"), "racine")]);
+        let target = b.compile().expect("compilation cible");
+        let path =
+            DataPath::from_steps(vec![Step::simple(Some("autre-module"), "racine")]);
         assert!(matches!(
-            trouver_noeud_dans_schema(&cible, &chemin),
-            Err(GenreValidation::NoeudInconnu)
+            find_node_in_schema(&target, &path),
+            Err(ValidationKind::NodeUnknown)
         ));
     }
 
     #[test]
-    fn test_revalider_ne_signale_pas_les_descendants_d_un_ancetre_invalide() {
+    fn test_revalidate_does_not_signal_descendants_of_invalid_ancestor() {
         // mutant visé (WP115) : WP115-MUTANT-REVALIDATION-ANCETRE
         const SOURCE: &str = r#"
         module test-ancetre { yang-version 1.1; namespace "urn:nos:test:ancetre"; prefix ta;
@@ -1671,53 +1671,53 @@ mod tests {
           }
         }
         "#;
-        const CIBLE: &str = r#"
+        const TARGET: &str = r#"
         module test-ancetre { yang-version 1.1; namespace "urn:nos:test:ancetre"; prefix ta;
           revision 2026-11-01;
           container racine { container etat { config false; leaf compte { type string; } } }
         }
         "#;
-        let b_source = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(SOURCE, FormatSource::Yang)
+        let b_source = ContextBuilder::new()
+            .add_module_text(SOURCE, FormatSource::Yang)
             .expect("module source");
-        let source = Arc::new(b_source.compiler().expect("compilation source"));
-        let b_cible = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(CIBLE, FormatSource::Yang)
+        let source = Arc::new(b_source.compile().expect("compilation source"));
+        let b_target = ContextBuilder::new()
+            .add_module_text(TARGET, FormatSource::Yang)
             .expect("module cible");
-        let cible = Arc::new(b_cible.compiler().expect("compilation cible"));
-        let mut arbre = ArbreDonnees::nouveau(source);
-        arbre
-            .definir_texte(
-                &CheminDonnees::analyser("/test-ancetre:racine/retire/detail").unwrap(),
+        let target = Arc::new(b_target.compile().expect("compilation cible"));
+        let mut tree = DataTree::new(source);
+        tree
+            .define_text(
+                &DataPath::parse("/test-ancetre:racine/retire/detail").unwrap(),
                 "x",
             )
             .unwrap();
-        arbre
-            .definir_texte(
-                &CheminDonnees::analyser("/test-ancetre:racine/etat/compte").unwrap(),
+        tree
+            .define_text(
+                &DataPath::parse("/test-ancetre:racine/etat/compte").unwrap(),
                 "1",
             )
             .unwrap();
-        let rapport = match revalider_dans(&arbre, &cible) {
+        let report = match revalidate_in(&tree, &target) {
             Err(r) => r,
             Ok(_) => panic!("la revalidation doit échouer"),
         };
-        assert_eq!(rapport.erreurs.len(), 2);
+        assert_eq!(report.errors.len(), 2);
         assert!(
-            rapport.erreurs.iter().any(
-                |e| e.chemin == CheminDonnees::analyser("/test-ancetre:racine/retire").unwrap()
+            report.errors.iter().any(
+                |e| e.path == DataPath::parse("/test-ancetre:racine/retire").unwrap()
             )
         );
         assert!(
-            rapport
-                .erreurs
+            report
+                .errors
                 .iter()
-                .any(|e| e.chemin == CheminDonnees::analyser("/test-ancetre:racine/etat").unwrap())
+                .any(|e| e.path == DataPath::parse("/test-ancetre:racine/etat").unwrap())
         );
     }
 
     #[test]
-    fn test_revalider_reconstruit_listes_conteneurs_presence_et_sans_presence() {
+    fn test_revalidate_rebuilt_lists_containers_presence_and_without_presence() {
         // mutant visé (WP115) : WP115-MUTANT-RECONSTRUCTION-GENRES
         const SOURCE: &str = r#"
         module test-reconstr { yang-version 1.1; namespace "urn:nos:test:reconstr"; prefix tr;
@@ -1729,7 +1729,7 @@ mod tests {
           }
         }
         "#;
-        const CIBLE: &str = r#"
+        const TARGET: &str = r#"
         module test-reconstr { yang-version 1.1; namespace "urn:nos:test:reconstr"; prefix tr;
           revision 2026-11-01;
           container racine {
@@ -1741,106 +1741,106 @@ mod tests {
           }
         }
         "#;
-        let b_source = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(SOURCE, FormatSource::Yang)
+        let b_source = ContextBuilder::new()
+            .add_module_text(SOURCE, FormatSource::Yang)
             .expect("source");
-        let source = Arc::new(b_source.compiler().expect("compilation source"));
-        let b_cible = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(CIBLE, FormatSource::Yang)
+        let source = Arc::new(b_source.compile().expect("compilation source"));
+        let b_target = ContextBuilder::new()
+            .add_module_text(TARGET, FormatSource::Yang)
             .expect("cible");
-        let cible = Arc::new(b_cible.compiler().expect("compilation cible"));
-        let mut arbre = ArbreDonnees::nouveau(source);
-        arbre
-            .definir_texte(
-                &CheminDonnees::analyser("/test-reconstr:racine/simple/valeur").unwrap(),
+        let target = Arc::new(b_target.compile().expect("compilation cible"));
+        let mut tree = DataTree::new(source);
+        tree
+            .define_text(
+                &DataPath::parse("/test-reconstr:racine/simple/valeur").unwrap(),
                 "s",
             )
             .unwrap();
-        arbre
-            .definir_texte(
-                &CheminDonnees::analyser("/test-reconstr:racine/actif/valeur").unwrap(),
+        tree
+            .define_text(
+                &DataPath::parse("/test-reconstr:racine/actif/valeur").unwrap(),
                 "p",
             )
             .unwrap();
-        arbre
-            .definir_texte(
-                &CheminDonnees::analyser("/test-reconstr:racine/item[id='1']/valeur").unwrap(),
+        tree
+            .define_text(
+                &DataPath::parse("/test-reconstr:racine/item[id='1']/valeur").unwrap(),
                 "v",
             )
             .unwrap();
-        arbre
-            .creer(&CheminDonnees::analyser("/test-reconstr:racine/noms[.='a']").unwrap())
+        tree
+            .create(&DataPath::parse("/test-reconstr:racine/noms[.='a']").unwrap())
             .unwrap();
-        let reconstruit = revalider_dans(&arbre, &cible).expect("reconstruction compatible");
+        let rebuilt = revalidate_in(&tree, &target).expect("reconstruction compatible");
         assert!(
-            reconstruit
-                .obtenir(&CheminDonnees::analyser("/test-reconstr:racine/simple/valeur").unwrap())
+            rebuilt
+                .obtain(&DataPath::parse("/test-reconstr:racine/simple/valeur").unwrap())
                 .is_some()
         );
         assert!(
-            reconstruit
-                .obtenir(&CheminDonnees::analyser("/test-reconstr:racine/actif/valeur").unwrap())
+            rebuilt
+                .obtain(&DataPath::parse("/test-reconstr:racine/actif/valeur").unwrap())
                 .is_some()
         );
         assert!(
-            reconstruit
-                .obtenir(
-                    &CheminDonnees::analyser("/test-reconstr:racine/item[id='1']/valeur").unwrap()
+            rebuilt
+                .obtain(
+                    &DataPath::parse("/test-reconstr:racine/item[id='1']/valeur").unwrap()
                 )
                 .is_some()
         );
         assert!(
-            reconstruit
-                .obtenir(&CheminDonnees::analyser("/test-reconstr:racine/noms[.='a']").unwrap())
+            rebuilt
+                .obtain(&DataPath::parse("/test-reconstr:racine/noms[.='a']").unwrap())
                 .is_some()
         );
     }
 
     #[test]
-    fn mesure_validation_sur_50000_entrees() {
+    fn measure_validation_50000_entries() {
         const SOURCE: &str = r#"
         module test-mesure-validation { yang-version 1.1; namespace "urn:nos:test:mesure-validation"; prefix tm;
           container config { list item { key id; leaf id { type uint32; } leaf valeur { type string; } } }
         }
         "#;
-        let contexte = Arc::new(
-            ConstructeurContexte::nouveau()
-                .ajouter_module_texte(SOURCE, FormatSource::Yang)
+        let context = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(SOURCE, FormatSource::Yang)
                 .expect("module de mesure")
-                .compiler()
+                .compile()
                 .expect("compilation du modèle de mesure"),
         );
-        let mut avant = ArbreDonnees::nouveau(contexte);
+        let mut prior = DataTree::new(context);
         for id in 0..50_000 {
-            let chemin = CheminDonnees::analyser(&format!(
+            let path = DataPath::parse(&format!(
                 "/test-mesure-validation:config/item[id='{id}']/valeur"
             ))
             .expect("chemin de mesure");
-            avant
-                .definir_texte(&chemin, "valeur")
+            prior
+                .define_text(&path, "valeur")
                 .expect("insertion de mesure");
         }
-        assert_eq!(avant.taille(), 150_001);
-        let mut apres = avant.clone();
-        let touche = CheminDonnees::analyser("/test-mesure-validation:config/item[id='0']/valeur")
+        assert_eq!(prior.size(), 150_001);
+        let mut after = prior.clone();
+        let touch = DataPath::parse("/test-mesure-validation:config/item[id='0']/valeur")
             .expect("chemin modifié");
-        apres
-            .definir_texte(&touche, "modifiee")
+        after
+            .define_text(&touch, "modifiee")
             .expect("modification de mesure");
-        let difference = crate::diff::diff(&avant, &apres).expect("différence de mesure");
+        let difference = crate::diff::diff(&prior, &after).expect("différence de mesure");
         let options = OptionsValidationComplete::default();
 
-        let debut = std::time::Instant::now();
-        let resultat_complet = valider_complet(&apres, &options);
-        let duree_complete = debut.elapsed();
-        let debut = std::time::Instant::now();
-        let resultat_partiel = valider_modifications(&apres, &difference, &options);
-        let duree_partielle = debut.elapsed();
+        let start = std::time::Instant::now();
+        let complete_result = validate_complete(&after, &options);
+        let duration_complete = start.elapsed();
+        let start = std::time::Instant::now();
+        let partial_result = validate_modifications(&after, &difference, &options);
+        let partial_duration = start.elapsed();
 
-        assert_eq!(resultat_complet, resultat_partiel);
+        assert_eq!(complete_result, partial_result);
         println!(
-            "validation 50 000 entrées : complète={duree_complete:?}, partielle={duree_partielle:?}, rapport={:.2}x",
-            duree_complete.as_secs_f64() / duree_partielle.as_secs_f64()
+            "validation 50 000 entrées : complète={duration_complete:?}, partielle={partial_duration:?}, rapport={:.2}x",
+            duration_complete.as_secs_f64() / partial_duration.as_secs_f64()
         );
     }
 }

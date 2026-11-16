@@ -14,19 +14,19 @@ use std::fmt::Debug;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, OnceLock};
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
-use nos_data::valeur::Valeur;
-use nos_services::erreurs::{ErreurService, ErreurTemplate};
-use nos_services::servicepoint::{Implementation, RappelService, RegistreServicePoint};
+use nos_data::tree::DataTree;
+use nos_data::path::DataPath;
+use nos_data::value::DataValue;
+use nos_services::errors::{ServiceError, TemplateError};
+use nos_services::servicepoint::{Implementation, ServiceCallback, ServicePointRegistry};
 use nos_services::template::evaluation::{
-    ContexteTemplate, EffetEquipement, Effets, FournisseurSchemas,
+    TemplateContext, DeviceEffect, Effects, SchemasProvider,
 };
 use nos_services::template::{OperationTemplate, Template};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
 /// Petit modèle de données pour fabriquer un contexte de rappel (inventé).
-const T_VIDE: &str = r#"
+const T_EMPTY: &str = r#"
 module t-vide {
   yang-version 1.1; namespace "urn:nos:test:vide"; prefix tv;
   container racine { leaf x { type string; } }
@@ -35,12 +35,12 @@ module t-vide {
 
 // --- Aides (aucune assertion ici : elles sont toutes dans les tests) ---
 
-trait Attendu<T> {
-    fn attendu(self) -> T;
+trait Expected<T> {
+    fn expected(self) -> T;
 }
 
-impl<T, E: Debug> Attendu<T> for Result<T, E> {
-    fn attendu(self) -> T {
+impl<T, E: Debug> Expected<T> for Result<T, E> {
+    fn expected(self) -> T {
         match self {
             Ok(v) => v,
             Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
@@ -48,79 +48,79 @@ impl<T, E: Debug> Attendu<T> for Result<T, E> {
     }
 }
 
-fn ctx() -> Arc<ContexteYang> {
-    static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn ctx() -> Arc<YangContext> {
+    static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
     CTX.get_or_init(|| {
-        let c = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(T_VIDE, FormatSource::Yang)
-            .attendu()
-            .compiler()
-            .attendu();
+        let c = ContextBuilder::new()
+            .add_module_text(T_EMPTY, FormatSource::Yang)
+            .expected()
+            .compile()
+            .expected();
         Arc::new(c)
     })
     .clone()
 }
 
-fn p(texte: &str) -> CheminDonnees {
-    CheminDonnees::analyser(texte).attendu()
+fn p(text: &str) -> DataPath {
+    DataPath::parse(text).expected()
 }
 
 /// Fournisseur sans aucun équipement : les rappels de ces tests ne s'en servent pas.
-struct SansEquipement;
+struct WithoutDevice;
 
-impl FournisseurSchemas for SansEquipement {
-    fn schema(&self, _equipement: &str) -> Option<Arc<ContexteYang>> {
+impl SchemasProvider for WithoutDevice {
+    fn schema(&self, _device: &str) -> Option<Arc<YangContext>> {
         None
     }
 
-    fn profil(&self, _equipement: &str) -> Option<String> {
+    fn profile(&self, _device: &str) -> Option<String> {
         None
     }
 
-    fn equipements(&self) -> Vec<String> {
+    fn devices(&self) -> Vec<String> {
         Vec::new()
     }
 }
 
-/// Rappel de test : compte ses appels et rend toujours le même effet, marqué par `marque`.
-struct RappelTest {
-    appels: Arc<AtomicUsize>,
-    marque: &'static str,
+/// Rappel de test : compte ses appels et rend toujours le même effet, marqué par `brand`.
+struct TestCallback {
+    calls: Arc<AtomicUsize>,
+    brand: &'static str,
 }
 
-impl RappelTest {
+impl TestCallback {
     /// Rappel prêt à enregistrer, avec son compteur d'appels.
-    fn nouveau(marque: &'static str) -> (Arc<dyn RappelService>, Arc<AtomicUsize>) {
-        let appels = Arc::new(AtomicUsize::new(0));
-        let rappel: Arc<dyn RappelService> = Arc::new(RappelTest {
-            appels: appels.clone(),
-            marque,
+    fn new(brand: &'static str) -> (Arc<dyn ServiceCallback>, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let callback: Arc<dyn ServiceCallback> = Arc::new(TestCallback {
+            calls: calls.clone(),
+            brand,
         });
-        (rappel, appels)
+        (callback, calls)
     }
 }
 
-impl RappelService for RappelTest {
-    fn creer(&self, _contexte: &ContexteTemplate<'_>) -> Result<Effets, ErreurService> {
-        self.appels.fetch_add(1, Ordering::SeqCst);
-        Ok(Effets::nouveau(vec![effet(self.marque)]))
+impl ServiceCallback for TestCallback {
+    fn create(&self, _context: &TemplateContext<'_>) -> Result<Effects, ServiceError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(Effects::new(vec![effect(self.brand)]))
     }
 }
 
-fn effet(marque: &str) -> EffetEquipement {
-    EffetEquipement {
-        equipement: "r1".to_owned(),
-        chemin: p("/t-equip:systeme/nom-hote"),
-        operation: OperationTemplate::Fusion,
-        valeur: Some(Valeur::Chaine(marque.to_owned())),
+fn effect(brand: &str) -> DeviceEffect {
+    DeviceEffect {
+        device: "r1".to_owned(),
+        path: p("/t-equip:systeme/nom-hote"),
+        operation: OperationTemplate::Merge,
+        value: Some(DataValue::Chain(brand.to_owned())),
         insertion: None,
     }
 }
 
-/// Source d'un template minimal ; `attributs` s'ajoute à la racine (` servicepoint="vpn-p1"`...).
-fn source(attributs: &str) -> String {
+/// Source d'un template minimal ; `attributes` s'ajoute à la racine (` servicepoint="vpn-p1"`...).
+fn source(attributes: &str) -> String {
     format!(
-        r#"<config-template xmlns="http://tail-f.com/ns/config/1.0"{attributs}>
+        r#"<config-template xmlns="http://tail-f.com/ns/config/1.0"{attributes}>
   <devices xmlns="urn:nos-test:tailf-ncs-minimal">
     <device>
       <name>r1</name>
@@ -134,236 +134,236 @@ fn source(attributs: &str) -> String {
     )
 }
 
-fn template(nom: &str, attributs: &str) -> Template {
-    Template::analyser(nom, &source(attributs)).attendu()
+fn template(name: &str, attributes: &str) -> Template {
+    Template::parse(name, &source(attributes)).expected()
 }
 
-fn template_point(nom: &str, point: &str) -> Template {
-    template(nom, &format!(r#" servicepoint="{point}""#))
+fn template_point(name: &str, point: &str) -> Template {
+    template(name, &format!(r#" servicepoint="{point}""#))
 }
 
 /// Le rappel d'une implémentation, ou `None` pour un template seul.
-fn rappel_de(i: Implementation) -> Option<Arc<dyn RappelService>> {
+fn callback_of(i: Implementation) -> Option<Arc<dyn ServiceCallback>> {
     match i {
-        Implementation::Rappel(r) => Some(r),
-        Implementation::TemplateSeul(_) => None,
+        Implementation::Callback(r) => Some(r),
+        Implementation::OnlyTemplate(_) => None,
     }
 }
 
 /// Le nom du template d'une implémentation, ou `None` pour un rappel.
-fn nom_template_de(i: &Implementation) -> Option<String> {
+fn template_name(i: &Implementation) -> Option<String> {
     match i {
-        Implementation::TemplateSeul(t) => Some(t.nom().to_owned()),
-        Implementation::Rappel(_) => None,
+        Implementation::OnlyTemplate(t) => Some(t.name().to_owned()),
+        Implementation::Callback(_) => None,
     }
 }
 
-fn point_deja(e: &ErreurService, attendu: &str) -> bool {
-    matches!(e, ErreurService::PointServiceDejaEnregistre { point } if point == attendu)
+fn point_already(e: &ServiceError, expected: &str) -> bool {
+    matches!(e, ServiceError::ServicePointAlreadyRecorded { point } if point == expected)
 }
 
-fn racine_invalide(e: &ErreurService) -> bool {
-    matches!(e, ErreurService::Template(t) if matches!(**t, ErreurTemplate::RacineInvalide { .. }))
+fn root_invalid(e: &ServiceError) -> bool {
+    matches!(e, ServiceError::Template(t) if matches!(**t, TemplateError::InvalidRoot { .. }))
 }
 
-fn cbtype_non_supporte(e: &ErreurService) -> bool {
-    matches!(e, ErreurService::Template(t)
-        if matches!(&**t, ErreurTemplate::InstructionNonSupportee { nom, .. } if nom == "cbtype"))
+fn cbtype_unsupported(e: &ServiceError) -> bool {
+    matches!(e, ServiceError::Template(t)
+        if matches!(&**t, TemplateError::InstructionNotSupported { name, .. } if name == "cbtype"))
 }
 
 // --- Tests ---
 
 // exigence: NSO-SERVICE-MODELE-08, NSO-SERVICE-MAPPING-03, NSO-TEMPLATE-STRUCTURE-07, NSO-TEMPLATE-STRUCTURE-06
 #[test]
-fn servicepoint_enregistrement_template_seul() {
-    let registre = RegistreServicePoint::nouveau();
-    assert!(registre.points().is_empty());
+fn servicepoint_recording_template_only() {
+    let registry = ServicePointRegistry::new();
+    assert!(registry.points().is_empty());
 
-    let point = registre
-        .enregistrer_template(template_point("gabarits/vpn", "vpn-p1"))
-        .attendu();
+    let point = registry
+        .record_template(template_point("gabarits/vpn", "vpn-p1"))
+        .expected();
     assert_eq!(point, "vpn-p1");
 
-    let implementation = registre.obtenir("vpn-p1").attendu();
+    let implementation = registry.obtain("vpn-p1").expected();
     assert_eq!(
-        nom_template_de(&implementation),
+        template_name(&implementation),
         Some("gabarits/vpn".to_owned())
     );
-    assert!(matches!(implementation, Implementation::TemplateSeul(_)));
-    assert_eq!(registre.points(), vec!["vpn-p1".to_owned()]);
+    assert!(matches!(implementation, Implementation::OnlyTemplate(_)));
+    assert_eq!(registry.points(), vec!["vpn-p1".to_owned()]);
 }
 
 // exigence: NSO-SERVICE-MAPPING-06, NSO-SERVICE-MAPPING-07
 #[test]
-fn servicepoint_rappel_rust() {
-    let registre = RegistreServicePoint::nouveau();
-    let (rappel, appels) = RappelTest::nouveau("fait");
-    registre
-        .enregistrer("p", Implementation::Rappel(rappel))
-        .attendu();
+fn servicepoint_callback_rust() {
+    let registry = ServicePointRegistry::new();
+    let (callback, calls) = TestCallback::new("fait");
+    registry
+        .record("p", Implementation::Callback(callback))
+        .expected();
     // Enregistrer ne l'appelle pas.
-    assert_eq!(appels.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-    let obtenu = rappel_de(registre.obtenir("p").attendu());
-    assert!(obtenu.is_some(), "un rappel enregistré revient en rappel");
-    let Some(obtenu) = obtenu else { return };
+    let obtained = callback_of(registry.obtain("p").expected());
+    assert!(obtained.is_some(), "un rappel enregistré revient en rappel");
+    let Some(obtained) = obtained else { return };
 
-    let donnees = ArbreDonnees::nouveau(ctx());
-    let contexte =
-        ContexteTemplate::nouveau(&donnees, p("/t-vide:racine"), Arc::new(SansEquipement));
-    let effets = obtenu.creer(&contexte).attendu();
+    let data = DataTree::new(ctx());
+    let context =
+        TemplateContext::new(&data, p("/t-vide:racine"), Arc::new(WithoutDevice));
+    let effects = obtained.create(&context).expected();
 
-    assert_eq!(appels.load(Ordering::SeqCst), 1, "invoqué une seule fois");
-    assert_eq!(effets, Effets::nouveau(vec![effet("fait")]));
-    assert_eq!(effets.effets().len(), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "invoqué une seule fois");
+    assert_eq!(effects, Effects::new(vec![effect("fait")]));
+    assert_eq!(effects.effects().len(), 1);
     // Par défaut un rappel dépend de « tout ».
-    assert_eq!(obtenu.dependances(), vec!["/".to_owned()]);
-    assert_eq!(registre.points(), vec!["p".to_owned()]);
+    assert_eq!(obtained.dependencies(), vec!["/".to_owned()]);
+    assert_eq!(registry.points(), vec!["p".to_owned()]);
 }
 
 // exigence: NSO-TEMPLATE-STRUCTURE-14
 #[test]
-fn servicepoint_conflit_enregistrement() {
-    let registre = RegistreServicePoint::nouveau();
-    let (premier, appels_premier) = RappelTest::nouveau("premier");
-    let (second, appels_second) = RappelTest::nouveau("second");
+fn servicepoint_conflict_recording() {
+    let registry = ServicePointRegistry::new();
+    let (first, appels_premier) = TestCallback::new("premier");
+    let (second, appels_second) = TestCallback::new("second");
 
-    registre
-        .enregistrer("p", Implementation::Rappel(premier))
-        .attendu();
-    let refus = registre.enregistrer("p", Implementation::Rappel(second));
+    registry
+        .record("p", Implementation::Callback(first))
+        .expected();
+    let denial = registry.record("p", Implementation::Callback(second));
     assert!(
-        matches!(&refus, Err(e) if point_deja(e, "p")),
-        "PointServiceDejaEnregistre attendu, obtenu {refus:?}"
+        matches!(&denial, Err(e) if point_already(e, "p")),
+        "PointServiceDejaEnregistre attendu, obtenu {denial:?}"
     );
 
     // Le premier reste en place : c'est lui qui répond.
-    let obtenu = rappel_de(registre.obtenir("p").attendu());
-    assert!(obtenu.is_some());
-    let Some(obtenu) = obtenu else { return };
-    let donnees = ArbreDonnees::nouveau(ctx());
-    let contexte =
-        ContexteTemplate::nouveau(&donnees, p("/t-vide:racine"), Arc::new(SansEquipement));
-    let effets = obtenu.creer(&contexte).attendu();
-    assert_eq!(effets, Effets::nouveau(vec![effet("premier")]));
+    let obtained = callback_of(registry.obtain("p").expected());
+    assert!(obtained.is_some());
+    let Some(obtained) = obtained else { return };
+    let data = DataTree::new(ctx());
+    let context =
+        TemplateContext::new(&data, p("/t-vide:racine"), Arc::new(WithoutDevice));
+    let effects = obtained.create(&context).expected();
+    assert_eq!(effects, Effects::new(vec![effect("premier")]));
     assert_eq!(appels_premier.load(Ordering::SeqCst), 1);
     assert_eq!(appels_second.load(Ordering::SeqCst), 0);
-    assert_eq!(registre.points(), vec!["p".to_owned()]);
+    assert_eq!(registry.points(), vec!["p".to_owned()]);
 }
 
 // exigence: NSO-TEMPLATE-STRUCTURE-14
 #[test]
-fn servicepoint_conflit_entre_template_et_rappel() {
+fn servicepoint_conflict_between_template_and_callback() {
     // Un template seul d'abord, puis un rappel sur le même point.
-    let a = RegistreServicePoint::nouveau();
-    a.enregistrer_template(template_point("gabarits/vpn", "vpn-p1"))
-        .attendu();
-    let (rappel, _) = RappelTest::nouveau("rappel");
-    let refus = a.enregistrer("vpn-p1", Implementation::Rappel(rappel));
+    let a = ServicePointRegistry::new();
+    a.record_template(template_point("gabarits/vpn", "vpn-p1"))
+        .expected();
+    let (callback, _) = TestCallback::new("rappel");
+    let denial = a.record("vpn-p1", Implementation::Callback(callback));
     assert!(
-        matches!(&refus, Err(e) if point_deja(e, "vpn-p1")),
-        "template puis rappel : {refus:?}"
+        matches!(&denial, Err(e) if point_already(e, "vpn-p1")),
+        "template puis rappel : {denial:?}"
     );
-    let reste = a.obtenir("vpn-p1").attendu();
-    assert_eq!(nom_template_de(&reste), Some("gabarits/vpn".to_owned()));
+    let remains = a.obtain("vpn-p1").expected();
+    assert_eq!(template_name(&remains), Some("gabarits/vpn".to_owned()));
 
-    // Un rappel d'abord, puis un template (par `enregistrer_template`).
-    let b = RegistreServicePoint::nouveau();
-    let (rappel, _) = RappelTest::nouveau("rappel");
-    b.enregistrer("vpn-p1", Implementation::Rappel(rappel))
-        .attendu();
-    let refus = b.enregistrer_template(template_point("gabarits/vpn", "vpn-p1"));
+    // Un rappel d'abord, puis un template (par `record_template`).
+    let b = ServicePointRegistry::new();
+    let (callback, _) = TestCallback::new("rappel");
+    b.record("vpn-p1", Implementation::Callback(callback))
+        .expected();
+    let denial = b.record_template(template_point("gabarits/vpn", "vpn-p1"));
     assert!(
-        matches!(&refus, Err(e) if point_deja(e, "vpn-p1")),
-        "rappel puis template : {refus:?}"
+        matches!(&denial, Err(e) if point_already(e, "vpn-p1")),
+        "rappel puis template : {denial:?}"
     );
     assert!(matches!(
-        b.obtenir("vpn-p1").attendu(),
-        Implementation::Rappel(_)
+        b.obtain("vpn-p1").expected(),
+        Implementation::Callback(_)
     ));
 
-    // Un rappel d'abord, puis un template seul donné directement à `enregistrer`.
-    let c = RegistreServicePoint::nouveau();
-    let (rappel, _) = RappelTest::nouveau("rappel");
-    c.enregistrer("vpn-p1", Implementation::Rappel(rappel))
-        .attendu();
+    // Un rappel d'abord, puis un template seul donné directement à `record`.
+    let c = ServicePointRegistry::new();
+    let (callback, _) = TestCallback::new("rappel");
+    c.record("vpn-p1", Implementation::Callback(callback))
+        .expected();
     let t = Arc::new(template_point("gabarits/vpn", "vpn-p1"));
-    let refus = c.enregistrer("vpn-p1", Implementation::TemplateSeul(t));
+    let denial = c.record("vpn-p1", Implementation::OnlyTemplate(t));
     assert!(
-        matches!(&refus, Err(e) if point_deja(e, "vpn-p1")),
-        "rappel puis template seul : {refus:?}"
+        matches!(&denial, Err(e) if point_already(e, "vpn-p1")),
+        "rappel puis template seul : {denial:?}"
     );
     assert!(matches!(
-        c.obtenir("vpn-p1").attendu(),
-        Implementation::Rappel(_)
+        c.obtain("vpn-p1").expected(),
+        Implementation::Callback(_)
     ));
 
     // Deux templates sur le même point : même règle.
-    let d = RegistreServicePoint::nouveau();
-    d.enregistrer_template(template_point("gabarits/premier", "vpn-p1"))
-        .attendu();
-    let refus = d.enregistrer_template(template_point("gabarits/second", "vpn-p1"));
+    let d = ServicePointRegistry::new();
+    d.record_template(template_point("gabarits/premier", "vpn-p1"))
+        .expected();
+    let denial = d.record_template(template_point("gabarits/second", "vpn-p1"));
     assert!(
-        matches!(&refus, Err(e) if point_deja(e, "vpn-p1")),
-        "deux templates : {refus:?}"
+        matches!(&denial, Err(e) if point_already(e, "vpn-p1")),
+        "deux templates : {denial:?}"
     );
-    let reste = d.obtenir("vpn-p1").attendu();
-    assert_eq!(nom_template_de(&reste), Some("gabarits/premier".to_owned()));
+    let remains = d.obtain("vpn-p1").expected();
+    assert_eq!(template_name(&remains), Some("gabarits/premier".to_owned()));
 }
 
 // exigence: NSO-SERVICE-MAPPING-03
 #[test]
-fn servicepoint_point_inconnu() {
-    let registre = RegistreServicePoint::nouveau();
-    let vide = registre.obtenir("absent");
+fn servicepoint_point_unknown() {
+    let registry = ServicePointRegistry::new();
+    let empty = registry.obtain("absent");
     assert!(
-        matches!(&vide, Err(ErreurService::PointServiceInconnu { point }) if point == "absent"),
-        "registre vide : {vide:?}"
+        matches!(&empty, Err(ServiceError::UnknownServicePoint { point }) if point == "absent"),
+        "registre vide : {empty:?}"
     );
 
     // Même réponse quand le registre contient d'autres points.
-    let (rappel, _) = RappelTest::nouveau("autre");
-    registre
-        .enregistrer("present", Implementation::Rappel(rappel))
-        .attendu();
-    let autre = registre.obtenir("absent");
+    let (callback, _) = TestCallback::new("autre");
+    registry
+        .record("present", Implementation::Callback(callback))
+        .expected();
+    let other = registry.obtain("absent");
     assert!(
-        matches!(&autre, Err(ErreurService::PointServiceInconnu { point }) if point == "absent"),
-        "registre non vide : {autre:?}"
+        matches!(&other, Err(ServiceError::UnknownServicePoint { point }) if point == "absent"),
+        "registre non vide : {other:?}"
     );
-    assert!(registre.obtenir("present").is_ok());
+    assert!(registry.obtain("present").is_ok());
 
     // Un nom vide n'est jamais enregistré : il est rendu comme un point inconnu.
-    let (rappel, _) = RappelTest::nouveau("vide");
-    let refus = registre.enregistrer("", Implementation::Rappel(rappel));
+    let (callback, _) = TestCallback::new("vide");
+    let denial = registry.record("", Implementation::Callback(callback));
     assert!(
-        matches!(&refus, Err(ErreurService::PointServiceInconnu { point }) if point.is_empty()),
-        "nom vide : {refus:?}"
+        matches!(&denial, Err(ServiceError::UnknownServicePoint { point }) if point.is_empty()),
+        "nom vide : {denial:?}"
     );
-    assert_eq!(registre.points(), vec!["present".to_owned()]);
+    assert_eq!(registry.points(), vec!["present".to_owned()]);
 }
 
 // exigence: BRIEF-TEST-1
 #[test]
-fn servicepoint_points_tries() {
-    let registre = RegistreServicePoint::nouveau();
-    for nom in ["z", "a", "m"] {
-        let (rappel, _) = RappelTest::nouveau("x");
-        registre
-            .enregistrer(nom, Implementation::Rappel(rappel))
-            .attendu();
+fn servicepoint_points_sorted() {
+    let registry = ServicePointRegistry::new();
+    for name in ["z", "a", "m"] {
+        let (callback, _) = TestCallback::new("x");
+        registry
+            .record(name, Implementation::Callback(callback))
+            .expected();
     }
     assert_eq!(
-        registre.points(),
+        registry.points(),
         vec!["a".to_owned(), "m".to_owned(), "z".to_owned()]
     );
 
     // Les templates se rangent dans le même ordre.
-    registre
-        .enregistrer_template(template_point("gabarits/b", "b"))
-        .attendu();
+    registry
+        .record_template(template_point("gabarits/b", "b"))
+        .expected();
     assert_eq!(
-        registre.points(),
+        registry.points(),
         vec![
             "a".to_owned(),
             "b".to_owned(),
@@ -375,122 +375,122 @@ fn servicepoint_points_tries() {
 
 // exigence: NSO-TEMPLATE-STRUCTURE-07
 #[test]
-fn servicepoint_template_sans_attribut_refuse() {
-    let registre = RegistreServicePoint::nouveau();
-    let refus = registre.enregistrer_template(template("gabarits/sans-point", ""));
+fn servicepoint_template_without_attribute_rejected() {
+    let registry = ServicePointRegistry::new();
+    let denial = registry.record_template(template("gabarits/sans-point", ""));
     assert!(
-        matches!(&refus, Err(e) if racine_invalide(e)),
-        "Template(RacineInvalide) attendu, obtenu {refus:?}"
+        matches!(&denial, Err(e) if root_invalid(e)),
+        "Template(RacineInvalide) attendu, obtenu {denial:?}"
     );
-    assert!(registre.points().is_empty(), "rien n'est enregistré");
+    assert!(registry.points().is_empty(), "rien n'est enregistré");
 }
 
 // exigence: NSO-TEMPLATE-STRUCTURE-07
 #[test]
-fn servicepoint_template_type_de_rappel_refuse() {
-    let registre = RegistreServicePoint::nouveau();
-    let refus = registre.enregistrer_template(template(
+fn servicepoint_template_callback_type_rejected() {
+    let registry = ServicePointRegistry::new();
+    let denial = registry.record_template(template(
         "gabarits/pre",
         r#" servicepoint="vpn-p9" cbtype="pre-modification""#,
     ));
     assert!(
-        matches!(&refus, Err(e) if cbtype_non_supporte(e)),
-        "InstructionNonSupportee(cbtype) attendu, obtenu {refus:?}"
+        matches!(&denial, Err(e) if cbtype_unsupported(e)),
+        "InstructionNonSupportee(cbtype) attendu, obtenu {denial:?}"
     );
-    assert!(registre.points().is_empty(), "rien n'est enregistré");
+    assert!(registry.points().is_empty(), "rien n'est enregistré");
 
     // L'erreur de type de rappel passe avant celle du conflit : le point est déjà pris.
-    registre
-        .enregistrer_template(template_point("gabarits/vpn", "vpn-p9"))
-        .attendu();
-    let refus = registre.enregistrer_template(template(
+    registry
+        .record_template(template_point("gabarits/vpn", "vpn-p9"))
+        .expected();
+    let denial = registry.record_template(template(
         "gabarits/post",
         r#" servicepoint="vpn-p9" cbtype="post-modification""#,
     ));
     assert!(
-        matches!(&refus, Err(e) if cbtype_non_supporte(e)),
-        "le type de rappel est vérifié avant le conflit : {refus:?}"
+        matches!(&denial, Err(e) if cbtype_unsupported(e)),
+        "le type de rappel est vérifié avant le conflit : {denial:?}"
     );
-    let reste = registre.obtenir("vpn-p9").attendu();
-    assert_eq!(nom_template_de(&reste), Some("gabarits/vpn".to_owned()));
+    let remains = registry.obtain("vpn-p9").expected();
+    assert_eq!(template_name(&remains), Some("gabarits/vpn".to_owned()));
 }
 
 // exigence: NSO-TEMPLATE-STRUCTURE-14
 #[test]
-fn servicepoint_enregistrements_concurrents() {
-    const TOURS: usize = 50;
-    for tour in 0..TOURS {
-        let registre = Arc::new(RegistreServicePoint::nouveau());
-        let barriere = Arc::new(Barrier::new(10));
-        let (rappel_a, appels_a) = RappelTest::nouveau("a");
-        let (rappel_b, appels_b) = RappelTest::nouveau("b");
+fn servicepoint_recordings_concurrent() {
+    const TURNS: usize = 50;
+    for turn in 0..TURNS {
+        let registry = Arc::new(ServicePointRegistry::new());
+        let barrier = Arc::new(Barrier::new(10));
+        let (rappel_a, appels_a) = TestCallback::new("a");
+        let (rappel_b, appels_b) = TestCallback::new("b");
 
         // Huit fils enregistrent chacun un point distinct ; deux fils se disputent « dispute ».
         // Chaque fil rend 1 (enregistré), 2 (PointServiceDejaEnregistre) ou 0 (autre résultat).
-        let (distincts, disputes) = std::thread::scope(|s| {
-            let mut fils_distincts = Vec::new();
+        let (distinct_items, disputed) = std::thread::scope(|s| {
+            let mut distinct_children = Vec::new();
             for i in 0..8 {
-                let registre = registre.clone();
-                let barriere = barriere.clone();
-                fils_distincts.push(s.spawn(move || {
-                    let (rappel, _) = RappelTest::nouveau("distinct");
-                    barriere.wait();
-                    registre
-                        .enregistrer(&format!("p{i}"), Implementation::Rappel(rappel))
+                let registry = registry.clone();
+                let barrier = barrier.clone();
+                distinct_children.push(s.spawn(move || {
+                    let (callback, _) = TestCallback::new("distinct");
+                    barrier.wait();
+                    registry
+                        .record(&format!("p{i}"), Implementation::Callback(callback))
                         .is_ok()
                 }));
             }
-            let mut fils_disputes = Vec::new();
-            for rappel in [rappel_a.clone(), rappel_b.clone()] {
-                let registre = registre.clone();
-                let barriere = barriere.clone();
-                fils_disputes.push(s.spawn(move || {
-                    barriere.wait();
-                    match registre.enregistrer("dispute", Implementation::Rappel(rappel)) {
+            let mut disputed_children = Vec::new();
+            for callback in [rappel_a.clone(), rappel_b.clone()] {
+                let registry = registry.clone();
+                let barrier = barrier.clone();
+                disputed_children.push(s.spawn(move || {
+                    barrier.wait();
+                    match registry.record("dispute", Implementation::Callback(callback)) {
                         Ok(()) => 1u8,
-                        Err(e) if point_deja(&e, "dispute") => 2u8,
+                        Err(e) if point_already(&e, "dispute") => 2u8,
                         Err(_) => 0u8,
                     }
                 }));
             }
-            let distincts: Vec<bool> = fils_distincts
+            let distinct_items: Vec<bool> = distinct_children
                 .into_iter()
                 .map(|h| h.join().unwrap_or(false))
                 .collect();
-            let disputes: Vec<u8> = fils_disputes
+            let disputed: Vec<u8> = disputed_children
                 .into_iter()
                 .map(|h| h.join().unwrap_or(0))
                 .collect();
-            (distincts, disputes)
+            (distinct_items, disputed)
         });
 
-        assert_eq!(distincts, vec![true; 8], "tour {tour} : points distincts");
-        let mut tries = disputes.clone();
-        tries.sort_unstable();
+        assert_eq!(distinct_items, vec![true; 8], "tour {turn} : points distincts");
+        let mut sorted_entries = disputed.clone();
+        sorted_entries.sort_unstable();
         assert_eq!(
-            tries,
+            sorted_entries,
             vec![1, 2],
-            "tour {tour} : exactement un fil réussit, l'autre reçoit PointServiceDejaEnregistre"
+            "tour {turn} : exactement un fil réussit, l'autre reçoit PointServiceDejaEnregistre"
         );
 
         // Les huit points distincts et le point disputé sont là, triés.
-        let mut attendus: Vec<String> = (0..8).map(|i| format!("p{i}")).collect();
-        attendus.push("dispute".to_owned());
-        attendus.sort();
-        assert_eq!(registre.points(), attendus, "tour {tour}");
+        let mut expected_all: Vec<String> = (0..8).map(|i| format!("p{i}")).collect();
+        expected_all.push("dispute".to_owned());
+        expected_all.sort();
+        assert_eq!(registry.points(), expected_all, "tour {turn}");
 
         // L'implémentation gardée est celle du fil gagnant.
-        let gardee = rappel_de(registre.obtenir("dispute").attendu());
-        assert!(gardee.is_some());
-        let Some(gardee) = gardee else { return };
-        let donnees = ArbreDonnees::nouveau(ctx());
-        let contexte =
-            ContexteTemplate::nouveau(&donnees, p("/t-vide:racine"), Arc::new(SansEquipement));
-        let effets = gardee.creer(&contexte).attendu();
-        let a_gagne = disputes.first() == Some(&1);
-        let marque_attendue = if a_gagne { "a" } else { "b" };
-        assert_eq!(effets, Effets::nouveau(vec![effet(marque_attendue)]));
-        assert_eq!(appels_a.load(Ordering::SeqCst), usize::from(a_gagne));
-        assert_eq!(appels_b.load(Ordering::SeqCst), usize::from(!a_gagne));
+        let kept = callback_of(registry.obtain("dispute").expected());
+        assert!(kept.is_some());
+        let Some(kept) = kept else { return };
+        let data = DataTree::new(ctx());
+        let context =
+            TemplateContext::new(&data, p("/t-vide:racine"), Arc::new(WithoutDevice));
+        let effects = kept.create(&context).expected();
+        let has_won = disputed.first() == Some(&1);
+        let expected_mark = if has_won { "a" } else { "b" };
+        assert_eq!(effects, Effects::new(vec![effect(expected_mark)]));
+        assert_eq!(appels_a.load(Ordering::SeqCst), usize::from(has_won));
+        assert_eq!(appels_b.load(Ordering::SeqCst), usize::from(!has_won));
     }
 }

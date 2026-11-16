@@ -1,18 +1,18 @@
 # Profil de test inventé (aucune marque réelle) : gNMI, OpenConfig, sans secret.
-nom: nominal
-marque: demo
-modele: simulateur
-famille: demo
-niveau_support: communautaire
+name: nominal
+brand: demo
+model: simulateur
+family: demo
+support_level: communautaire
 transport:
   type: gnmi
   port: 9339
-  encodage: json_ietf
-  origine: openconfig
-  chemins_lecture: ["/interfaces"]
-  modeles_requis: ["openconfig-interfaces"]
+  encoding: json_ietf
+  origin: openconfig
+  read_paths: ["/interfaces"]
+  required_models: ["openconfig-interfaces"]
 modules:
   source: capacites-gnmi
-  depart: ["openconfig-interfaces"]
-strategie_ecriture:
+  departure: ["openconfig-interfaces"]
+write_strategy:
   type: set-gnmi

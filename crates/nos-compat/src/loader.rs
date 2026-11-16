@@ -1,0 +1,3432 @@
+//! Chargement minimal d'un paquet NSO en dossier (contrat de WP301).
+//!
+//! Un paquet NSO est un dossier dont le nom est le nom du paquet et qui contient
+//! `package-meta-data.xml` à sa racine (`NSO-PKG-STRUCTURE-01`, `-02`). J3 lit seulement :
+//!
+//! - le descripteur : `name`, `package-version`, `required-package/name`, `component/name`,
+//!   `component/application/python-class-name` ;
+//! - les modèles YANG sources `src/yang/*.yang` (les fichiers compilés `load-dir/*.fxs` sont
+//!   ignorés) ;
+//! - les templates : tous les `*.xml` de `templates/` et de ses sous-dossiers.
+//!
+//! Les composants Python sont lus mais jamais exécutés en J3 ([`PackageComponent::run`] rend
+//! toujours `false`). Les archives `.tar` / `.tar.gz` sont hors J3. Le chargeur n'écrit rien sur le
+//! disque, n'ouvre aucune connexion et ne lance aucun processus.
+//!
+//! **J6 (WP601)** : la seconde moitié du fichier (après `resolve_template_names` et
+//! `template_content`) ajoute le chargeur complet : [`Loader`], [`ConfigLoader`],
+//! [`PackageSet`], [`PackageState`], [`ReloadReport`]... Les fonctions de J3 ne changent pas.
+//!
+//! ```no_run
+//! use std::path::Path;
+//! use nos_compat::loader::{load_folder, resolve_template_names};
+//! # fn main() -> Result<(), nos_compat::errors::CompatError> {
+//! let packages = load_folder(Path::new("/var/ncs/packages"))?;
+//! for (name, template) in resolve_template_names(&packages) {
+//!     println!("{nom} -> {}", template.file().display());
+//! }
+//! # Ok(()) }
+//! ```
+
+use std::collections::BTreeMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use quick_xml::Reader;
+use quick_xml::events::Event;
+
+use crate::errors::CompatError;
+
+/// Nom du fichier descripteur, à la racine du paquet.
+pub const DESCRIPTOR_FILE: &str = "package-meta-data.xml";
+
+/// Dossier des templates, sous la racine du paquet.
+pub const TEMPLATES_FOLDER: &str = "templates";
+
+/// Dossier des modèles YANG sources, sous la racine du paquet.
+pub const YANG_FOLDER: &str = "src/yang";
+
+/// Un template XML d'un paquet.
+///
+/// ```
+/// use std::path::PathBuf;
+/// use nos_compat::loader::PackageTemplate;
+///
+/// let t = PackageTemplate::new("l3vpn/pe", PathBuf::from("/p/l3vpn/templates/l3vpn/pe.xml"));
+/// assert_eq!(t.name(), "l3vpn/pe");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageTemplate {
+    /// Chemin relatif à `templates/`, sans `.xml`, séparateur `/`.
+    name: String,
+    /// Le fichier, construit à partir du dossier donné au chargement.
+    file: PathBuf,
+}
+
+impl PackageTemplate {
+    /// Construit un template, sans aucun contrôle ni accès au disque.
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use nos_compat::loader::PackageTemplate;
+    ///
+    /// let t = PackageTemplate::new("a", PathBuf::from("a.xml"));
+    /// assert_eq!(t.file().to_str(), Some("a.xml"));
+    /// ```
+    pub fn new(name: &str, file: PathBuf) -> PackageTemplate {
+        PackageTemplate {
+            name: name.to_owned(),
+            file,
+        }
+    }
+
+    /// Nom du template : chemin relatif à `templates/`, sans `.xml`, séparateur `/`.
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use nos_compat::loader::PackageTemplate;
+    ///
+    /// assert_eq!(PackageTemplate::new("a/b", PathBuf::new()).name(), "a/b");
+    /// ```
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Le fichier du template.
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use nos_compat::loader::PackageTemplate;
+    ///
+    /// assert!(PackageTemplate::new("a", PathBuf::from("x.xml")).file().ends_with("x.xml"));
+    /// ```
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+}
+
+/// Genre d'un composant de paquet.
+///
+/// ```
+/// use nos_compat::loader::ComponentKind;
+///
+/// assert_ne!(ComponentKind::Python, ComponentKind::Other);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ComponentKind {
+    /// `component/application/python-class-name` présent.
+    Python,
+    /// Tout autre composant (Java, NED, mise à jour...), lu mais ignoré.
+    Other,
+}
+
+/// Un composant déclaré par le descripteur.
+///
+/// ```
+/// use nos_compat::loader::{PackageComponent, ComponentKind};
+///
+/// let c = PackageComponent::new("main", ComponentKind::Python, Some("l3vpn.Main"));
+/// assert!(!c.run());
+/// assert_eq!(c.python_class(), Some("l3vpn.Main"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageComponent {
+    /// Nom du composant.
+    name: String,
+    /// Genre.
+    kind: ComponentKind,
+    /// Classe Python, pour un composant Python.
+    python_class: Option<String>,
+}
+
+impl PackageComponent {
+    /// Construit un composant, sans aucun contrôle.
+    ///
+    /// ```
+    /// use nos_compat::loader::{PackageComponent, ComponentKind};
+    ///
+    /// let c = PackageComponent::new("c", ComponentKind::Other, None);
+    /// assert_eq!(c.kind(), ComponentKind::Other);
+    /// ```
+    pub fn new(
+        name: &str,
+        kind: ComponentKind,
+        python_class: Option<&str>,
+    ) -> PackageComponent {
+        PackageComponent {
+            name: name.to_owned(),
+            kind,
+            python_class: python_class.map(str::to_owned),
+        }
+    }
+
+    /// Nom du composant.
+    ///
+    /// ```
+    /// use nos_compat::loader::{PackageComponent, ComponentKind};
+    ///
+    /// assert_eq!(PackageComponent::new("c", ComponentKind::Other, None).name(), "c");
+    /// ```
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Genre du composant.
+    ///
+    /// ```
+    /// use nos_compat::loader::{PackageComponent, ComponentKind};
+    ///
+    /// let c = PackageComponent::new("c", ComponentKind::Python, Some("m.C"));
+    /// assert_eq!(c.kind(), ComponentKind::Python);
+    /// ```
+    pub fn kind(&self) -> ComponentKind {
+        self.kind
+    }
+
+    /// Classe Python (`python-class-name`) d'un composant Python, `None` sinon.
+    ///
+    /// ```
+    /// use nos_compat::loader::{PackageComponent, ComponentKind};
+    ///
+    /// assert_eq!(PackageComponent::new("c", ComponentKind::Other, None).python_class(), None);
+    /// ```
+    pub fn python_class(&self) -> Option<&str> {
+        self.python_class.as_deref()
+    }
+
+    /// Le composant est-il exécuté ? Toujours `false` en J3 (aucun interpréteur avant J6).
+    ///
+    /// ```
+    /// use nos_compat::loader::{PackageComponent, ComponentKind};
+    ///
+    /// assert!(!PackageComponent::new("c", ComponentKind::Python, None).run());
+    /// ```
+    pub fn run(&self) -> bool {
+        false
+    }
+}
+
+/// Un paquet NSO lu depuis un dossier.
+///
+/// ```
+/// use std::path::PathBuf;
+/// use nos_compat::loader::Package;
+///
+/// let p = Package::new("l3vpn", Some("1.0"), PathBuf::from("/p/l3vpn"), vec!["outils".to_owned()],
+///     Vec::new(), Vec::new(), Vec::new());
+/// assert_eq!(p.name(), "l3vpn");
+/// assert_eq!(p.dependencies(), ["outils".to_owned()]);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Package {
+    /// Nom du dossier.
+    name: String,
+    /// `package-version`.
+    version: Option<String>,
+    /// Le dossier tel que donné au chargement.
+    folder: PathBuf,
+    /// Noms des `required-package`, dans l'ordre du descripteur, sans doublon.
+    dependencies: Vec<String>,
+    /// Fichiers `src/yang/*.yang`, triés par nom de fichier.
+    yang_models: Vec<PathBuf>,
+    /// Templates, triés par nom.
+    templates: Vec<PackageTemplate>,
+    /// Composants, dans l'ordre du descripteur.
+    components: Vec<PackageComponent>,
+}
+
+impl Package {
+    /// Construit un paquet à la main, sans aucun contrôle (ni disque, ni validité du nom). Utile
+    /// pour `sort` et `resolve_template_names` dans les tests.
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use nos_compat::loader::Package;
+    ///
+    /// let p = Package::new("a", None, PathBuf::from("a"), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    /// assert_eq!(p.version(), None);
+    /// ```
+    pub fn new(
+        name: &str,
+        version: Option<&str>,
+        folder: PathBuf,
+        dependencies: Vec<String>,
+        yang_models: Vec<PathBuf>,
+        templates: Vec<PackageTemplate>,
+        components: Vec<PackageComponent>,
+    ) -> Package {
+        Package {
+            name: name.to_owned(),
+            version: version.map(str::to_owned),
+            folder,
+            dependencies,
+            yang_models,
+            templates,
+            components,
+        }
+    }
+
+    /// Nom du paquet : le nom du **dossier** (`NSO-PKG-STRUCTURE-02`), pas le `name` du descripteur.
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use nos_compat::loader::Package;
+    ///
+    /// let p = Package::new("a", None, PathBuf::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    /// assert_eq!(p.name(), "a");
+    /// ```
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// `package-version` du descripteur, `None` si absent (le texte n'est pas contrôlé en J3).
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use nos_compat::loader::Package;
+    ///
+    /// let p = Package::new("a", Some("2.1"), PathBuf::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    /// assert_eq!(p.version(), Some("2.1"));
+    /// ```
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
+    /// Le dossier du paquet, tel que donné à `do_load`.
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use nos_compat::loader::Package;
+    ///
+    /// let p = Package::new("a", None, PathBuf::from("/x/a"), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    /// assert!(p.folder().ends_with("a"));
+    /// ```
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Noms des paquets requis (`required-package/name`), dans l'ordre du descripteur ; un nom
+    /// répété n'est gardé qu'une fois (première occurrence).
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use nos_compat::loader::Package;
+    ///
+    /// let p = Package::new("a", None, PathBuf::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    /// assert!(p.dependencies().is_empty());
+    /// ```
+    pub fn dependencies(&self) -> &[String] {
+        &self.dependencies
+    }
+
+    /// Les fichiers `src/yang/*.yang` du paquet (pas de sous-dossier), triés par nom de fichier.
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use nos_compat::loader::Package;
+    ///
+    /// let p = Package::new("a", None, PathBuf::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    /// assert!(p.yang_models().is_empty());
+    /// ```
+    pub fn yang_models(&self) -> &[PathBuf] {
+        &self.yang_models
+    }
+
+    /// Les templates du paquet, triés par nom (ordre des octets).
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use nos_compat::loader::Package;
+    ///
+    /// let p = Package::new("a", None, PathBuf::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    /// assert!(p.templates().is_empty());
+    /// ```
+    pub fn templates(&self) -> &[PackageTemplate] {
+        &self.templates
+    }
+
+    /// Les composants du descripteur, dans l'ordre du texte.
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use nos_compat::loader::Package;
+    ///
+    /// let p = Package::new("a", None, PathBuf::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    /// assert!(p.components().is_empty());
+    /// ```
+    pub fn components(&self) -> &[PackageComponent] {
+        &self.components
+    }
+
+    /// Charge le paquet du dossier donné. Le nom du paquet est le dernier élément du chemin tel
+    /// que donné (voir la proposition WP301, §4). Règles et erreurs : `MissingPackage` (pas un
+    /// dossier), `InvalidPackageName`, `InvalidDescriptor` (absent, mal formé, sans `name`, racine
+    /// autre que `ncs-package`, `DOCTYPE`, plus de 1 Mio), `LinkOutOfPackage`, `Io`. Aucune écriture.
+    ///
+    /// ```no_run
+    /// use std::path::Path;
+    /// use nos_compat::loader::Package;
+    /// # fn main() -> Result<(), nos_compat::errors::CompatError> {
+    /// let p = Package::do_load(Path::new("/var/ncs/packages/example-service"))?;
+    /// println!("{} {:?}", p.name(), p.version());
+    /// # Ok(()) }
+    /// ```
+    pub fn do_load(folder: &Path) -> Result<Package, CompatError> {
+        let metadata = match fs::metadata(folder) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(CompatError::MissingPackage {
+                    folder: folder.to_path_buf(),
+                });
+            }
+            Err(error) => return Err(io_error(folder, error)),
+        };
+        if !metadata.is_dir() {
+            return Err(CompatError::MissingPackage {
+                folder: folder.to_path_buf(),
+            });
+        }
+        let name = folder
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_owned();
+        if !valid_package_name(&name) {
+            return Err(CompatError::InvalidPackageName { name });
+        }
+
+        let root = fs::canonicalize(folder).map_err(|e| io_error(folder, e))?;
+        let descriptor = folder.join(DESCRIPTOR_FILE);
+        let templates_dir = folder.join(TEMPLATES_FOLDER);
+        let source_dir = folder.join("src");
+        let yang_dir = folder.join(YANG_FOLDER);
+
+        // Toutes les cibles sont contrôlées avant d'interpréter le descripteur : c'est l'ordre
+        // d'erreur fixé par WP301 §4.2.
+        verify_link(&root, &descriptor)?;
+        verify_tree(&root, &templates_dir, true)?;
+        verify_link(&root, &source_dir)?;
+        verify_tree(&root, &yang_dir, false)?;
+
+        let metadata_descriptor = match fs::metadata(&descriptor) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(descriptor_error(
+                    &descriptor,
+                    None,
+                    None,
+                    "fichier absent",
+                ));
+            }
+            Err(error) => return Err(io_error(&descriptor, error)),
+        };
+        if !metadata_descriptor.is_file() {
+            return Err(CompatError::NonOrdinaryFile {
+                file: descriptor.clone(),
+            });
+        }
+
+        let mut content = Vec::new();
+        let file = match fs::File::open(&descriptor) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(descriptor_error(
+                    &descriptor,
+                    None,
+                    None,
+                    "fichier absent",
+                ));
+            }
+            Err(e) => return Err(io_error(&descriptor, e)),
+        };
+        std::io::Read::take(file, 1024 * 1024 + 1)
+            .read_to_end(&mut content)
+            .map_err(|e| io_error(&descriptor, e))?;
+        if content.len() > 1024 * 1024 {
+            return Err(descriptor_error(
+                &descriptor,
+                None,
+                None,
+                "taille supérieure à 1 Mio",
+            ));
+        }
+        let text = std::str::from_utf8(&content).map_err(|e| {
+            let (line, column) = text_position(&content, e.valid_up_to());
+            descriptor_error(
+                &descriptor,
+                Some(line),
+                Some(column),
+                "texte qui n'est pas UTF-8",
+            )
+        })?;
+        let meta = parse_descriptor(text, &descriptor)?;
+        let yang_models = list_files(&yang_dir, false)?;
+        let templates = list_files(&templates_dir, true)?
+            .into_iter()
+            .filter_map(|file| {
+                let relative = file.strip_prefix(&templates_dir).ok()?;
+                let text = relative.to_str()?;
+                let without_extension = text.strip_suffix(".xml")?;
+                if without_extension.is_empty() {
+                    return None;
+                }
+                Some(PackageTemplate::new(
+                    &without_extension.replace(std::path::MAIN_SEPARATOR, "/"),
+                    file,
+                ))
+            })
+            .collect::<Vec<_>>();
+        let mut templates = templates;
+        templates.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+
+        Ok(Package::new(
+            &name,
+            meta.version.as_deref(),
+            folder.to_path_buf(),
+            meta.dependencies,
+            yang_models,
+            templates,
+            meta.components,
+        ))
+    }
+}
+
+/// Charge chaque sous-dossier de `folder` qui contient `package-meta-data.xml`, puis les ordonne
+/// avec [`sort`]. Les fichiers et les sous-dossiers sans descripteur sont ignorés.
+///
+/// Erreurs : `MissingPackage` (le dossier n'existe pas), celles de [`Package::do_load`], celles
+/// d'[`sort`].
+///
+/// ```no_run
+/// use std::path::Path;
+/// use nos_compat::loader::load_folder;
+/// # fn main() -> Result<(), nos_compat::errors::CompatError> {
+/// let packages = load_folder(Path::new("/var/ncs/packages"))?;
+/// println!("{} paquets", packages.len());
+/// # Ok(()) }
+/// ```
+pub fn load_folder(folder: &Path) -> Result<Vec<Package>, CompatError> {
+    let entries = sub_folders_packages(folder)?;
+    let mut packages = Vec::with_capacity(entries.len());
+    for entry in entries {
+        packages.push(Package::do_load(&entry)?);
+    }
+    sort(packages)
+}
+
+/// Résultat de [`load_folder_tolerant`] : les paquets sains et ceux qui ont été écartés.
+///
+/// ```
+/// use nos_compat::loader::LoadingResult;
+///
+/// let r = LoadingResult { packages: Vec::new(), discarded: Vec::new() };
+/// assert!(r.discarded.is_empty());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadingResult {
+    /// Paquets chargés, ordonnés comme par [`sort`].
+    pub packages: Vec<Package>,
+    /// Paquets écartés : (nom du dossier, erreur), dans l'ordre où ils ont été écartés.
+    pub discarded: Vec<(String, CompatError)>,
+}
+
+/// Comme [`load_folder`], mais un paquet défaillant est écarté et signalé au lieu d'arrêter le
+/// chargement. Procédure : sous-dossiers par ordre de nom ; [`Package::do_load`] un par un (une
+/// erreur écarte ce paquet seul) ; [`sort`] ; sur `MissingDependency` le paquet désigné est
+/// retiré, sur `DependencyCycle` tous les paquets du cycle sont retirés, puis `sort` est
+/// rappelé jusqu'au succès. Seule `MissingPackage` (le dossier lui-même) est une erreur.
+///
+/// ```no_run
+/// use std::path::Path;
+/// use nos_compat::loader::load_folder_tolerant;
+/// # fn main() -> Result<(), nos_compat::errors::CompatError> {
+/// let r = load_folder_tolerant(Path::new("/var/ncs/packages"))?;
+/// for (name, error) in &r.discarded {
+///     eprintln!("paquet {nom} écarté : {erreur}");
+/// }
+/// # Ok(()) }
+/// ```
+pub fn load_folder_tolerant(folder: &Path) -> Result<LoadingResult, CompatError> {
+    let entries = sub_folders_packages(folder)?;
+    let mut packages = Vec::new();
+    let mut discarded = Vec::new();
+    for entry in entries {
+        match Package::do_load(&entry) {
+            Ok(package) => packages.push(package),
+            Err(error) => discarded.push((path_name(&entry), error)),
+        }
+    }
+    loop {
+        match sort(packages.clone()) {
+            Ok(ordonnes) => {
+                return Ok(LoadingResult {
+                    packages: ordonnes,
+                    discarded,
+                });
+            }
+            Err(CompatError::MissingDependency { package, required }) => {
+                if let Some(index) = packages.iter().position(|p| p.name == package) {
+                    let removes = packages.remove(index);
+                    discarded.push((
+                        removes.name,
+                        CompatError::MissingDependency { package, required },
+                    ));
+                } else {
+                    return Err(CompatError::MissingDependency {
+                        package,
+                        required: String::new(),
+                    });
+                }
+            }
+            Err(CompatError::DependencyCycle { packages: cycle }) => {
+                let set: HashSet<String> = cycle.iter().cloned().collect();
+                let mut guards = Vec::new();
+                for package in packages.drain(..) {
+                    if set.contains(&package.name) {
+                        discarded.push((
+                            package.name.clone(),
+                            CompatError::DependencyCycle {
+                                packages: cycle.clone(),
+                            },
+                        ));
+                    } else {
+                        guards.push(package);
+                    }
+                }
+                packages = guards;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Ordonne les paquets : un paquet vient après tous ceux qu'il requiert ; à chaque pas, parmi les
+/// paquets prêts, le plus petit nom (ordre des octets) passe en premier.
+///
+/// Erreurs, dans cet ordre : `DuplicatePackage`, `MissingDependency`, `DependencyCycle`.
+///
+/// ```no_run
+/// use nos_compat::loader::{sort, Package};
+/// # fn exemple(packages: Vec<Package>) -> Result<(), nos_compat::errors::CompatError> {
+/// let order: Vec<String> = sort(packages)?.iter().map(|p| p.name().to_owned()).collect();
+/// println!("{ordre:?}");
+/// # Ok(()) }
+/// ```
+pub fn sort(packages: Vec<Package>) -> Result<Vec<Package>, CompatError> {
+    let mut by_name = BTreeMap::new();
+    for package in packages {
+        if by_name.contains_key(&package.name) {
+            return Err(CompatError::DuplicatePackage { name: package.name });
+        }
+        by_name.insert(package.name.clone(), package);
+    }
+    for package in by_name.values() {
+        for required in &package.dependencies {
+            if !by_name.contains_key(required) {
+                return Err(CompatError::MissingDependency {
+                    package: package.name.clone(),
+                    required: required.clone(),
+                });
+            }
+        }
+    }
+    let mut remaining_entries: BTreeSet<String> = by_name.keys().cloned().collect();
+    let mut places = HashSet::new();
+    let mut outcome = Vec::with_capacity(by_name.len());
+    while !remaining_entries.is_empty() {
+        let ready = remaining_entries
+            .iter()
+            .find(|name| {
+                by_name
+                    .get(*name)
+                    .is_some_and(|p| p.dependencies.iter().all(|d| places.contains(d)))
+            })
+            .cloned();
+        match ready {
+            Some(name) => {
+                remaining_entries.remove(&name);
+                places.insert(name.clone());
+                if let Some(package) = by_name.remove(&name) {
+                    outcome.push(package);
+                }
+            }
+            None => {
+                return Err(CompatError::DependencyCycle {
+                    packages: find_cycle(&remaining_entries, &by_name),
+                });
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+/// Noms des templates de tous les paquets (`NSO-TEMPLATE-STRUCTURE-05`) : le nom simple (chemin
+/// sans `.xml`) quand un seul paquet le définit ; `<package>:<path>` pour **chacun** des paquets
+/// qui le définissent quand il y en a plusieurs (le nom simple disparaît). Dans le préfixe, `:` et
+/// `\` sont précédés de `\`.
+///
+/// ```no_run
+/// use nos_compat::loader::{resolve_template_names, Package};
+/// # fn exemple(packages: &[Package]) {
+/// let names = resolve_template_names(packages);
+/// println!("{:?}", names.keys().collect::<Vec<_>>());
+/// # }
+/// ```
+pub fn resolve_template_names(packages: &[Package]) -> BTreeMap<String, PackageTemplate> {
+    let mut definitions: BTreeMap<String, Vec<(&Package, &PackageTemplate)>> = BTreeMap::new();
+    for package in packages {
+        for template in &package.templates {
+            definitions
+                .entry(template.name.clone())
+                .or_default()
+                .push((package, template));
+        }
+    }
+    let mut outcome = BTreeMap::new();
+    for (name, templates) in definitions {
+        if templates.len() == 1 {
+            if let Some((_, template)) = templates.first() {
+                outcome.insert(name, (*template).clone());
+            }
+        } else {
+            for (package, template) in templates {
+                let path_prefix = package.name.replace('\\', "\\\\").replace(':', "\\:");
+                outcome.insert(format!("{path_prefix}:{name}"), template.clone());
+            }
+        }
+    }
+    outcome
+}
+
+/// Lit le contenu d'un template (texte UTF-8). Erreur `Io` si le fichier est illisible ou n'est
+/// pas de l'UTF-8.
+///
+/// ```no_run
+/// use nos_compat::loader::{template_content, PackageTemplate};
+/// # fn exemple(t: &PackageTemplate) -> Result<(), nos_compat::errors::CompatError> {
+/// let xml = template_content(t)?;
+/// assert!(xml.contains("<config-template"));
+/// # Ok(()) }
+/// ```
+pub fn template_content(template: &PackageTemplate) -> Result<String, CompatError> {
+    fs::read_to_string(&template.file).map_err(|e| io_error(&template.file, e))
+}
+
+struct MetaDescriptor {
+    version: Option<String>,
+    dependencies: Vec<String>,
+    components: Vec<PackageComponent>,
+}
+
+fn io_error(path: &Path, error: std::io::Error) -> CompatError {
+    CompatError::Io {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    }
+}
+
+fn descriptor_error(
+    file: &Path,
+    line: Option<u32>,
+    column: Option<u32>,
+    reason: &str,
+) -> CompatError {
+    CompatError::InvalidDescriptor {
+        file: file.to_path_buf(),
+        line,
+        column,
+        reason: reason.to_owned(),
+    }
+}
+
+fn valid_package_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && !name
+            .as_bytes()
+            .windows(2)
+            .any(|w| (w[0] == b'_' || w[0] == b'-') && w[1].is_ascii_digit())
+}
+
+fn path_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn sub_folders_packages(folder: &Path) -> Result<Vec<PathBuf>, CompatError> {
+    let meta = fs::metadata(folder).map_err(|_| CompatError::MissingPackage {
+        folder: folder.to_path_buf(),
+    })?;
+    if !meta.is_dir() {
+        return Err(CompatError::MissingPackage {
+            folder: folder.to_path_buf(),
+        });
+    }
+    let mut outcome = Vec::new();
+    for entry in fs::read_dir(folder).map_err(|e| io_error(folder, e))? {
+        let entry = entry.map_err(|e| io_error(folder, e))?;
+        let path = entry.path();
+        if fs::metadata(&path).is_ok_and(|m| m.is_dir())
+            && path.join(DESCRIPTOR_FILE).exists()
+        {
+            if outcome.len() >= 10_000 {
+                return Err(CompatError::LimitExceeded {
+                    file: path,
+                    limit: "fichiers-paquet".to_owned(),
+                    maximum: 10_000,
+                });
+            }
+            outcome.push(path);
+        }
+    }
+    outcome.sort_by(|a, b| {
+        a.file_name()
+            .unwrap_or_default()
+            .as_encoded_bytes()
+            .cmp(b.file_name().unwrap_or_default().as_encoded_bytes())
+    });
+    Ok(outcome)
+}
+
+fn verify_link(root: &Path, path: &Path) -> Result<(), CompatError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io_error(path, e)),
+    };
+    if metadata.file_type().is_symlink() {
+        let target = fs::canonicalize(path).map_err(|e| io_error(path, e))?;
+        if !target.starts_with(root) {
+            return Err(CompatError::LinkOutOfPackage {
+                path: path.to_path_buf(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn verify_tree(
+    root: &Path,
+    folder: &Path,
+    recursive: bool,
+) -> Result<(), CompatError> {
+    verify_link(root, folder)?;
+    let metadata = match fs::metadata(folder) {
+        Ok(m) if m.is_dir() => m,
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io_error(folder, e)),
+    };
+    let _ = metadata;
+    let mut entries = fs::read_dir(folder)
+        .map_err(|e| io_error(folder, e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| io_error(folder, e))?;
+    entries.sort_by(|a, b| {
+        a.file_name()
+            .as_encoded_bytes()
+            .cmp(b.file_name().as_encoded_bytes())
+    });
+    for entry in entries {
+        let path = entry.path();
+        verify_link(root, &path)?;
+        let link = fs::symlink_metadata(&path)
+            .map_err(|e| io_error(&path, e))?
+            .file_type()
+            .is_symlink();
+        if recursive && !link && fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+            verify_tree(root, &path, recursive)?;
+        }
+    }
+    Ok(())
+}
+
+fn list_files(folder: &Path, recursive: bool) -> Result<Vec<PathBuf>, CompatError> {
+    let metadata = match fs::metadata(folder) {
+        Ok(m) if m.is_dir() => m,
+        Ok(_) => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_error(folder, e)),
+    };
+    let _ = metadata;
+    let mut outcome = Vec::new();
+    let mut entries = fs::read_dir(folder)
+        .map_err(|e| io_error(folder, e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| io_error(folder, e))?;
+    entries.sort_by(|a, b| {
+        a.file_name()
+            .as_encoded_bytes()
+            .cmp(b.file_name().as_encoded_bytes())
+    });
+    for entry in entries {
+        let path = entry.path();
+        let sm = fs::symlink_metadata(&path).map_err(|e| io_error(&path, e))?;
+        let is_link = sm.file_type().is_symlink();
+        let m = fs::metadata(&path).map_err(|e| io_error(&path, e))?;
+        if recursive && m.is_dir() && !is_link {
+            outcome.extend(list_files(&path, true)?);
+        } else if m.is_file() {
+            outcome.push(path);
+        }
+    }
+    outcome.retain(|p| {
+        if recursive {
+            p.extension().is_some_and(|e| e == "xml") && p.file_name().is_some_and(|n| n != ".xml")
+        } else {
+            p.extension().is_some_and(|e| e == "yang")
+        }
+    });
+    outcome.sort_by(|a, b| {
+        a.file_name()
+            .unwrap_or_default()
+            .as_encoded_bytes()
+            .cmp(b.file_name().unwrap_or_default().as_encoded_bytes())
+    });
+    Ok(outcome)
+}
+
+fn text_position(text: &[u8], offset: usize) -> (u32, u32) {
+    let path_prefix = String::from_utf8_lossy(&text[..offset.min(text.len())]);
+    let line = path_prefix.bytes().filter(|b| *b == b'\n').count() as u32 + 1;
+    let column = path_prefix.rsplit('\n').next().unwrap_or("").chars().count() as u32 + 1;
+    (line, column)
+}
+
+fn text_end_position(text: &str) -> (u32, u32) {
+    let (line, colonne_apres) = text_position(text.as_bytes(), text.len());
+    (line, colonne_apres.saturating_sub(1).max(1))
+}
+
+fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatError> {
+    let mut reader = Reader::from_str(text);
+    reader.config_mut().trim_text(false);
+    let mut stack: Vec<String> = Vec::new();
+    let mut root_name = None;
+    let mut in_name = false;
+    let mut version = None;
+    let mut dependencies = Vec::new();
+    let mut components: Vec<PackageComponent> = Vec::new();
+    let mut current_text = String::new();
+    let mut text_target: Option<Vec<String>> = None;
+    loop {
+        let offset = reader.buffer_position() as usize;
+        let event = match reader.read_event() {
+            Ok(e) => e,
+            Err(e) => {
+                let (line, column) = if offset >= text.len() {
+                    text_end_position(text)
+                } else {
+                    text_position(text.as_bytes(), offset)
+                };
+                return Err(descriptor_error(
+                    file,
+                    Some(line),
+                    Some(column),
+                    &format!("XML mal formé : {e}"),
+                ));
+            }
+        };
+        let is_empty = matches!(&event, Event::Empty(_));
+        match event {
+            Event::Start(e) | Event::Empty(e) => {
+                let local = e.local_name();
+                let name = local.as_ref().to_owned();
+                if stack.is_empty() {
+                    if root_name.is_some() || name != "ncs-package" {
+                        return Err(descriptor_error(
+                            file,
+                            Some(1),
+                            Some(1),
+                            "racine attendue : ncs-package",
+                        ));
+                    }
+                    root_name = Some(name.clone());
+                }
+                let mut path = stack.clone();
+                path.push(name.clone());
+                if path == ["ncs-package", "name"] {
+                    in_name = true;
+                    text_target = Some(path.clone());
+                    current_text.clear();
+                } else if path == ["ncs-package", "package-version"]
+                    || path == ["ncs-package", "required-package", "name"]
+                {
+                    text_target = Some(path.clone());
+                    current_text.clear();
+                } else if path == ["ncs-package", "component"] {
+                    components.push(PackageComponent::new("", ComponentKind::Other, None));
+                } else if path == ["ncs-package", "component", "name"]
+                    || path
+                        == [
+                            "ncs-package",
+                            "component",
+                            "application",
+                            "python-class-name",
+                        ]
+                {
+                    text_target = Some(path.clone());
+                    current_text.clear();
+                }
+                if is_empty {
+                    terminate_text(
+                        &path,
+                        &current_text,
+                        &mut version,
+                        &mut dependencies,
+                        &mut components,
+                    );
+                } else {
+                    stack.push(name);
+                }
+            }
+            Event::Text(e) => {
+                if text_target.is_some() {
+                    match quick_xml::escape::unescape(e.as_ref()) {
+                        Ok(value) => current_text.push_str(&value),
+                        Err(err) => {
+                            let (line, column) =
+                                text_position(text.as_bytes(), offset.min(text.len()));
+                            return Err(descriptor_error(
+                                file,
+                                Some(line),
+                                Some(column),
+                                &format!("texte XML invalide : {err}"),
+                            ));
+                        }
+                    }
+                }
+            }
+            Event::CData(e) => {
+                if text_target.is_some() {
+                    current_text.push_str(e.as_ref());
+                }
+            }
+            Event::End(e) => {
+                let local = e.local_name().as_ref().to_owned();
+                let path = stack.clone();
+                if text_target.as_ref() == Some(&path) {
+                    terminate_text(
+                        &path,
+                        &current_text,
+                        &mut version,
+                        &mut dependencies,
+                        &mut components,
+                    );
+                    text_target = None;
+                    current_text.clear();
+                }
+                if stack.pop().as_deref() != Some(local.as_str()) {
+                    let (line, column) =
+                        text_position(text.as_bytes(), offset.min(text.len()));
+                    return Err(descriptor_error(
+                        file,
+                        Some(line),
+                        Some(column),
+                        "balises incohérentes",
+                    ));
+                }
+            }
+            Event::DocType(_) => {
+                return Err(descriptor_error(file, None, None, "DOCTYPE interdit"));
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !stack.is_empty() {
+        let (line, column) = text_end_position(text);
+        return Err(descriptor_error(
+            file,
+            Some(line),
+            Some(column),
+            "balise non fermée",
+        ));
+    }
+    if root_name.is_none() {
+        return Err(descriptor_error(
+            file,
+            Some(1),
+            Some(1),
+            "racine ncs-package absente",
+        ));
+    }
+    if !in_name {
+        return Err(descriptor_error(
+            file,
+            None,
+            None,
+            "élément name absent",
+        ));
+    }
+    components.retain(|c| !c.name.is_empty());
+    Ok(MetaDescriptor {
+        version,
+        dependencies,
+        components,
+    })
+}
+
+fn terminate_text(
+    path: &[String],
+    content: &str,
+    version: &mut Option<String>,
+    dependencies: &mut Vec<String>,
+    components: &mut [PackageComponent],
+) {
+    let value = content.trim();
+    match path
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["ncs-package", "package-version"] => *version = Some(value.to_owned()),
+        ["ncs-package", "required-package", "name"] if !dependencies.iter().any(|v| v == value) => {
+            dependencies.push(value.to_owned())
+        }
+        ["ncs-package", "component", "name"] => {
+            if let Some(c) = components.last_mut() {
+                c.name = value.to_owned();
+            }
+        }
+        [
+            "ncs-package",
+            "component",
+            "application",
+            "python-class-name",
+        ] => {
+            if let Some(c) = components.last_mut() {
+                c.kind = ComponentKind::Python;
+                c.python_class = Some(value.to_owned());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn find_cycle(remaining_entries: &BTreeSet<String>, packages: &BTreeMap<String, Package>) -> Vec<String> {
+    fn visit(
+        name: &str,
+        packages: &BTreeMap<String, Package>,
+        states: &mut HashMap<String, u8>,
+        path: &mut Vec<String>,
+    ) -> Option<Vec<String>> {
+        states.insert(name.to_owned(), 1);
+        path.push(name.to_owned());
+        if let Some(package) = packages.get(name) {
+            for dep_item in &package.dependencies {
+                if !packages.contains_key(dep_item) {
+                    continue;
+                }
+                match states.get(dep_item).copied().unwrap_or(0) {
+                    0 => {
+                        if let Some(cycle) = visit(dep_item, packages, states, path) {
+                            return Some(cycle);
+                        }
+                    }
+                    1 => {
+                        let index = path.iter().position(|n| n == dep_item).unwrap_or(0);
+                        let mut cycle = path[index..].to_vec();
+                        if let Some((i, _)) =
+                            cycle.iter().enumerate().min_by_key(|(_, n)| n.as_bytes())
+                        {
+                            cycle.rotate_left(i);
+                        }
+                        return Some(cycle);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        path.pop();
+        states.insert(name.to_owned(), 2);
+        None
+    }
+    let mut states = HashMap::new();
+    let mut path = Vec::new();
+    for name in remaining_entries {
+        if states.get(name).copied().unwrap_or(0) == 0
+            && let Some(cycle) = visit(name, packages, &mut states, &mut path)
+        {
+            return cycle;
+        }
+    }
+    Vec::new()
+}
+
+// =================================================================================================
+// J6 (contrat de WP601, corps de WP611) : chargement complet, composants, archives, rechargement.
+//
+// Tout ce qui précède dans ce fichier est le chargeur minimal de J3 et **ne change pas** : les
+// tests de `tests/chargeur_j3.rs` compilent toujours. Les types ci-dessous sont nouveaux ; deux noms
+// existent aussi dans `meta_package` : `ComponentKind` (J3, ici : deux valeurs ; J6, dans
+// `meta_package` : les quatre types d'un composant). Aucun ne remplace l'autre.
+// =================================================================================================
+
+/// Taille maximale d'un fichier de paquet lu par le chargeur (YANG, template, métadonnées) : 8 Mio. Le
+/// chargeur lit toujours par `take(PACKAGE_FILE_SIZE_MAX + 1)` : s'il obtient un octet de plus que
+/// la borne, il rend `LimitExceeded` (jamais une lecture sans borne, même si le fichier grandit entre
+/// le contrôle et la lecture).
+pub const PACKAGE_FILE_SIZE_MAX: u64 = 8 * 1024 * 1024;
+
+/// Limites appliquées à l'ouverture d'une archive (`.tar`, `.tar.gz`, `.tgz`). Une archive est une
+/// donnée externe : aucun chemin, taille ou nombre annoncé n'est utilisé avant d'avoir été borné
+/// (`BRIEF-TEST-7`). Au-delà d'une limite : `InvalidArchive` ou `LimitExceeded`.
+///
+/// ```
+/// use nos_compat::loader::ArchiveLimits;
+///
+/// let l = ArchiveLimits::default();
+/// assert_eq!(l.max_files, 10_000);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveLimits {
+    /// Taille totale décompressée au plus, en octets (défaut 512 Mio).
+    pub max_total_size: u64,
+    /// Taille d'un fichier au plus, en octets (défaut 128 Mio).
+    pub max_file_size: u64,
+    /// Nombre d'entrées au plus (défaut 10 000).
+    pub max_files: u32,
+    /// Rapport taille décompressée / taille compressée au plus (défaut 100) : garde contre la bombe de
+    /// décompression.
+    pub max_report_compression: u32,
+    /// Profondeur d'un chemin au plus (défaut 32 composants).
+    pub max_depth: u32,
+}
+
+impl Default for ArchiveLimits {
+    /// Valeurs du contrat (voir la documentation du type). Fonction écrite.
+    fn default() -> ArchiveLimits {
+        ArchiveLimits {
+            max_total_size: 512 * 1024 * 1024,
+            max_file_size: 128 * 1024 * 1024,
+            max_files: 10_000,
+            max_report_compression: 100,
+            max_depth: 32,
+        }
+    }
+}
+
+/// Réglages du [`Loader`] (`Default` : version NSO émulée 6.1.21).
+///
+/// ```
+/// use nos_compat::loader::ConfigLoader;
+///
+/// let c = ConfigLoader::default();
+/// assert_eq!(c.emulated_ncs_version, "6.1.21");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigLoader {
+    /// Version de NSO émulée (`BRIEF-PROD-8`), comparée à `ncs-min-version` / `ncs-max-version` et
+    /// exposée à Python (`__nos_compat__`). Défaut `6.1.21`, réglable.
+    pub emulated_ncs_version: String,
+    /// Répertoire d'état : les archives y sont extraites (jamais à côté de l'archive), sous
+    /// `<état>/packages/<name-d-archive>/`. Défaut `nos-state`.
+    pub state_directory: PathBuf,
+    /// Limites d'ouverture des archives.
+    pub archive_limits: ArchiveLimits,
+    /// Dossier des modèles `ncs` compatibles (`NcsModelSource::from_folder`) ; `None` :
+    /// `NcsModelSource::from_environment`.
+    pub ncs_models: Option<PathBuf>,
+}
+
+impl Default for ConfigLoader {
+    /// 6.1.21, `nos-state`, limites par défaut, modèles `ncs` pris dans l'environnement. Fonction
+    /// écrite.
+    fn default() -> ConfigLoader {
+        ConfigLoader {
+            emulated_ncs_version: "6.1.21".to_owned(),
+            state_directory: PathBuf::from("nos-etat"),
+            archive_limits: ArchiveLimits::default(),
+            ncs_models: None,
+        }
+    }
+}
+
+/// Statut d'un paquet (`oper-status` de NSO, `NSO-PKG-META-08`).
+///
+/// ```
+/// assert_eq!(nos_compat::loader::PackageStatus::Active.text(), "actif");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PackageStatus {
+    /// Chargé : modèles, templates et composants pris en charge sont en service.
+    Active,
+    /// En erreur : l'erreur est dans `PackageState::error` ; les autres paquets ne sont pas touchés.
+    Error,
+}
+
+impl PackageStatus {
+    /// Texte stable de `packages list_entries` : `active`, `error`. Fonction écrite.
+    pub fn text(self) -> &'static str {
+        match self {
+            PackageStatus::Active => "actif",
+            PackageStatus::Error => "erreur",
+        }
+    }
+}
+
+/// Statut d'un composant dans un paquet.
+///
+/// ```
+/// assert_eq!(nos_compat::loader::ComponentStatus::NedWithoutProfile.text(), "ned-sans-profil");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ComponentStatus {
+    /// Pris en charge : classe Python à démarrer, NED NETCONF associé à un profil, `upgrade` reconnu.
+    Active,
+    /// Erreur propre au composant.
+    Error,
+    /// Genre non pris en charge (Java, `ned` CLI, générique, SNMP) : `UnsupportedComponent`.
+    NotSupported,
+    /// `ned` NETCONF sans profil associé : `NedWithoutProfile`.
+    NedWithoutProfile,
+}
+
+impl ComponentStatus {
+    /// Texte stable de `packages list_entries` : `active`, `error`, `non-supported`, `ned-without-profile`.
+    /// Fonction écrite.
+    pub fn text(self) -> &'static str {
+        match self {
+            ComponentStatus::Active => "actif",
+            ComponentStatus::Error => "erreur",
+            ComponentStatus::NotSupported => "non-supporte",
+            ComponentStatus::NedWithoutProfile => "ned-sans-profil",
+        }
+    }
+}
+
+/// État d'un composant d'un paquet chargé (`show packages`, `NSO-PKG-META-08`).
+///
+/// ```
+/// use nos_compat::loader::{ComponentState, ComponentStatus};
+///
+/// # fn exemple(e: &ComponentState) {
+/// if e.status == ComponentStatus::Active {
+///     println!("{} {}", e.name, e.kind.label());
+/// }
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentState {
+    /// Nom du composant.
+    pub name: String,
+    /// Type du composant et ses données (genre, langage, classe).
+    pub kind: crate::meta_package::ComponentKind,
+    /// Classe Python pour une application Python ; texte `space-de-names:name` du `ned-id` pour un NED
+    /// NETCONF ; `None` sinon. C'est la colonne « classe » de `packages list_entries`.
+    pub class_name: Option<String>,
+    /// Statut.
+    pub status: ComponentStatus,
+    /// Profil `nos-connect` associé (NED NETCONF), si `associate_ned_id` en a donné un.
+    pub profile: Option<String>,
+    /// Erreur du composant (`UnsupportedComponent`, `NedWithoutProfile`...), si le statut n'est pas `Active`.
+    pub error: Option<CompatError>,
+}
+
+/// État d'un paquet : tout ce que `packages list_entries` affiche. Équivalent de `show packages` (nom,
+/// version, `oper-status`, composants : `NSO-PKG-META-08`, `NSO-DEVICE-NEDID-02`).
+///
+/// ```
+/// use std::path::PathBuf;
+/// use nos_compat::loader::{PackageState, PackageStatus};
+///
+/// let e = PackageState {
+///     name: "l3vpn".to_owned(),
+///     version: "1.0".to_owned(),
+///     origin: PathBuf::from("/var/ncs/packages/l3vpn"),
+///     status: PackageStatus::Active,
+///     error: None,
+///     warnings: Vec::new(),
+///     components: Vec::new(),
+///     vm: None,
+/// };
+/// assert!(e.error.is_none());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageState {
+    /// Nom du paquet (celui des métadonnées ; en cas d'échec de lecture : le nom du dossier).
+    pub name: String,
+    /// `package-version`, en texte ; vide si les métadonnées sont illisibles.
+    pub version: String,
+    /// Dossier ou archive d'où vient le paquet, tel que donné au chargement.
+    pub origin: PathBuf,
+    /// Statut.
+    pub status: PackageStatus,
+    /// Erreur du paquet (jamais plusieurs : la première rencontrée dans l'ordre du contrat).
+    pub error: Option<CompatError>,
+    /// Avertissements (`multiprocessing` ramené à `threading`, nom d'archive incohérent, retrait
+    /// forcé...), un texte par avertissement, dans l'ordre où ils ont été produits.
+    pub warnings: Vec<String>,
+    /// Composants, dans l'ordre du fichier.
+    pub components: Vec<ComponentState>,
+    /// Nom de la VM Python qui sert ce paquet, s'il en a une.
+    pub vm: Option<String>,
+}
+
+/// Un paquet chargé : son état, ses métadonnées et son contenu J3 (dossier, modèles, templates).
+/// Un paquet en erreur n'a ni `meta` ni `package` si la lecture a échoué plus tôt.
+///
+/// ```
+/// # fn exemple(p: &nos_compat::loader::LoadedPackage) {
+/// println!("{}", p.state.name);
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedPackage {
+    /// État affichable.
+    pub state: PackageState,
+    /// Métadonnées lues par `meta_package::read_package_directory`.
+    pub meta: Option<crate::meta_package::MetaPackage>,
+    /// Contenu du paquet : dossier (extrait si archive), `src/yang/`, `templates/`.
+    pub package: Option<Package>,
+}
+
+/// L'ensemble des paquets chargés : **un instantané immuable**, publié d'un coup par `do_load` et
+/// `reload` ; une transaction qui l'a pris le garde jusqu'à sa fin (`reload_modified_template`).
+///
+/// ```no_run
+/// # fn exemple(e: &nos_compat::loader::PackageSet) {
+/// for p in &e.packages {
+///     println!("{} {}", p.state.name, p.state.status.text());
+/// }
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct PackageSet {
+    /// Les paquets **dans l'ordre de chargement** : un paquet vient après ceux qu'il requiert, à égalité
+    /// le plus petit nom d'abord (règle de J3, `sort`) ; stable d'un lancement à l'autre. Les paquets
+    /// en erreur sont en fin, triés par nom.
+    pub packages: Vec<LoadedPackage>,
+    /// Contexte YANG compilé : modèles `ncs` compatibles puis `src/yang/` de chaque paquet actif.
+    /// `None` : aucun paquet actif.
+    pub yang_context: Option<std::sync::Arc<nos_yang::context::YangContext>>,
+    /// Version de NSO émulée avec laquelle l'ensemble a été validé.
+    pub emulated_ncs_version: String,
+}
+
+impl std::fmt::Debug for PackageSet {
+    /// Les noms et statuts des paquets seulement.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<(&str, PackageStatus)> = self
+            .packages
+            .iter()
+            .map(|p| (p.state.name.as_str(), p.state.status))
+            .collect();
+        f.debug_struct("EnsemblePaquets")
+            .field("paquets", &names)
+            .field("version_ncs_emulee", &self.emulated_ncs_version)
+            .finish()
+    }
+}
+
+/// Ce que le serveur sait des instances de service, que le chargeur ignore (M7) : par paquet, les
+/// identifiants des instances. Sert à refuser le retrait d'un paquet qui a des instances
+/// (`NSO-PKG-CHARGEMENT-06`).
+///
+/// ```
+/// use nos_compat::loader::ReloadOptions;
+///
+/// let o = ReloadOptions::default();
+/// assert!(!o.force && o.instances_by_package.is_empty());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReloadOptions {
+    /// `--force` : passe outre le refus de retrait d'un paquet qui a des instances (un avertissement
+    /// est écrit). Ne passe **jamais** outre `ModifiedSchema`.
+    pub force: bool,
+    /// Instances de service par nom de paquet (identifiants texte), renseigné par le serveur à partir
+    /// de la mémoire de service.
+    pub instances_by_package: BTreeMap<String, Vec<String>>,
+}
+
+/// Résultat d'un paquet dans un rechargement : `<name> : true|false` de `packages reload`
+/// (`NSO-PKG-CHARGEMENT-04`).
+///
+/// ```
+/// use nos_compat::loader::PackageResult;
+///
+/// let r = PackageResult { name: "p".to_owned(), ok: true, error: None };
+/// assert!(r.ok);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageResult {
+    /// Nom du paquet.
+    pub name: String,
+    /// Vrai : le paquet est chargé (nouveau, inchangé ou modifié). Faux : en erreur.
+    pub ok: bool,
+    /// Erreur, quand `ok` est faux.
+    pub error: Option<CompatError>,
+}
+
+/// Rapport d'un rechargement **publié** (un rechargement refusé rend une erreur, pas un rapport). Les
+/// listes de noms sont triées.
+///
+/// Un paquet devenu invalide pendant que d'autres changent n'est pas un refus : le rechargement est
+/// **tout ou rien**, donc l'ancien ensemble reste en service, rien n'est publié, et le rapport est
+/// rendu avec `published = false`, `ok = false` pour ce paquet et l'erreur (`NSO-PKG-CHARGEMENT-03`).
+///
+/// ```
+/// use nos_compat::loader::ReloadReport;
+///
+/// assert!(!ReloadReport::default().published);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReloadReport {
+    /// `true` : le nouvel ensemble a remplacé l'ancien. `false` : l'ancien reste (paquet invalide).
+    pub published: bool,
+    /// Un résultat par paquet connu (ancien ou nouveau), trié par nom.
+    pub results: Vec<PackageResult>,
+    /// Paquets ajoutés.
+    pub added_items: Vec<String>,
+    /// Paquets retirés.
+    pub removed_entries: Vec<String>,
+    /// Paquets dont le contenu a changé (comparaison d'octets ou `DefaultHasher`, sans nouvelle
+    /// dépendance).
+    pub modifies: Vec<String>,
+    /// Paquets identiques : **non relancés**.
+    pub unchanged_list: Vec<String>,
+    /// Paquets en erreur avec leur erreur.
+    pub in_error: Vec<(String, CompatError)>,
+    /// Avertissements (retrait forcé d'un paquet qui avait des instances, ...).
+    pub warnings: Vec<String>,
+    /// VM à lancer (nouvelle VM).
+    pub vm_to_launch: Vec<String>,
+    /// VM à arrêter (plus aucun paquet).
+    pub vm_to_stop: Vec<String>,
+    /// VM à relancer : celles des paquets ajoutés à une VM existante, modifiés (code Python changé) ou
+    /// retirés d'une VM qui continue, et seulement celles-là (`NSO-PYAPI-VM-03`).
+    pub vm_to_relaunch: Vec<String>,
+}
+
+type PackageContent = Vec<(String, u64)>;
+type PackageFingerprints = BTreeMap<String, PackageContent>;
+type SchemaFingerprints = BTreeMap<(String, String), u64>;
+
+/// Le chargeur complet de J6 : charge un ou plusieurs répertoires ou archives de paquets, résout
+/// dépendances et versions, décrit les VM Python et recharge en **tout ou rien**.
+///
+/// Ne lance aucun processus (les VM sont décrites, pas lancées : WP612), n'écrit **jamais** dans les
+/// répertoires de paquets (seulement dans le répertoire d'état), n'ouvre jamais un fichier compilé
+/// (`load-dir/*.fxs`, `*.ccl`, `ncsc-out/`, `private-jar/`, `shared-jar/` : `BRIEF-JUR-1`) et
+/// n'exécute aucun composant Java.
+///
+/// `Loader` est `Send + Sync` : le serveur le partage ; `do_load` et `reload` s'excluent entre
+/// eux ; `state`, `definitions_vm` et `set` ne bloquent pas.
+///
+/// ```no_run
+/// use std::path::PathBuf;
+/// use nos_compat::loader::{Loader, ConfigLoader, ReloadOptions};
+///
+/// # async fn exemple() -> Result<(), nos_compat::errors::CompatError> {
+/// let loader = Loader::new(ConfigLoader::default());
+/// let set = loader.do_load(&[PathBuf::from("/var/ncs/packages")]).await?;
+/// println!("{} paquets", set.packages.len());
+/// let report = loader.reload(&ReloadOptions::default()).await?;
+/// println!("{} ajouté(s)", report.added_items.len());
+/// # Ok(()) }
+/// ```
+pub struct Loader {
+    config: ConfigLoader,
+    ned_to_profile: std::sync::RwLock<BTreeMap<crate::meta_package::NedIdentity, String>>,
+    paths: std::sync::RwLock<Vec<PathBuf>>,
+    current: std::sync::RwLock<Option<std::sync::Arc<PackageSet>>>,
+    fingerprints_content: std::sync::RwLock<PackageFingerprints>,
+    schemas_content: std::sync::RwLock<SchemaFingerprints>,
+}
+
+impl Loader {
+    /// Chargeur vide : aucun chemin, aucune association de NED. Fonction écrite.
+    ///
+    /// ```no_run
+    /// use nos_compat::loader::{Loader, ConfigLoader};
+    ///
+    /// let c = Loader::new(ConfigLoader::default());
+    /// assert!(c.state().is_empty());
+    /// ```
+    pub fn new(config: ConfigLoader) -> Loader {
+        Loader {
+            config,
+            ned_to_profile: std::sync::RwLock::new(BTreeMap::new()),
+            paths: std::sync::RwLock::new(Vec::new()),
+            current: std::sync::RwLock::new(None),
+            fingerprints_content: std::sync::RwLock::new(BTreeMap::new()),
+            schemas_content: std::sync::RwLock::new(BTreeMap::new()),
+        }
+    }
+
+    /// Les réglages. Fonction écrite.
+    ///
+    /// ```
+    /// # use nos_compat::loader::{Loader, ConfigLoader};
+    /// let c = Loader::new(ConfigLoader::default());
+    /// assert_eq!(c.config().emulated_ncs_version, "6.1.21");
+    /// ```
+    pub fn config(&self) -> &ConfigLoader {
+        &self.config
+    }
+
+    fn save_content(&self, set: &PackageSet) -> Result<(), CompatError> {
+        let mut fingerprints = BTreeMap::new();
+        let mut schemas = BTreeMap::new();
+        for p in &set.packages {
+            let content = fingerprint_package(p)?;
+            let index_content: BTreeMap<_, _> = content
+                .iter()
+                .map(|(path, fingerprint)| (path.as_str(), *fingerprint))
+                .collect();
+            if let Some(q) = &p.package {
+                for f in q.yang_models() {
+                    if let Some(name) = f.file_stem() {
+                        let path = f.to_string_lossy();
+                        if let Some(fingerprint) = index_content.get(path.as_ref()) {
+                            schemas.insert(
+                                (p.state.name.clone(), name.to_string_lossy().into_owned()),
+                                *fingerprint,
+                            );
+                        }
+                    }
+                }
+            }
+            fingerprints.insert(p.state.name.clone(), content);
+        }
+        *self
+            .fingerprints_content
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = fingerprints;
+        *self
+            .schemas_content
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = schemas;
+        Ok(())
+    }
+
+    /// Associe un `ned-id` NSO à un profil `nos-connect` (option B du contrat : une table de la
+    /// configuration du serveur, appliquée par WP618 **avant** `do_load` ; réversible,
+    /// `NSO-PKG-NEDID-01`, `BRIEF-PROD-3`). Sans association, un composant `ned` NETCONF est
+    /// `NedWithoutProfile`. Une seconde association du même `ned-id` remplace la première.
+    ///
+    /// ```no_run
+    /// use nos_compat::loader::{Loader, ConfigLoader};
+    /// use nos_compat::meta_package::NedIdentity;
+    ///
+    /// let c = Loader::new(ConfigLoader::default());
+    /// c.associate_ned_id(NedIdentity::new("urn:exemple:ned", "ned-reseau"), "netconf-standard");
+    /// ```
+    pub fn associate_ned_id(&self, ned_id: crate::meta_package::NedIdentity, profile: &str) {
+        self.ned_to_profile
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(ned_id, profile.to_owned());
+    }
+
+    /// Charge les chemins donnés (chaque chemin est un **répertoire de paquets** dont les
+    /// sous-dossiers sont des paquets, ou un **paquet** lui-même, ou une **archive** `.tar`, `.tar.gz`,
+    /// `.tgz`) et publie l'ensemble d'un coup. Retient les chemins pour `reload`.
+    ///
+    /// **Fichiers de paquet** (YANG, templates, métadonnées, `python/`) : seuls les fichiers
+    /// **ordinaires** sont lus (`symlink_metadata`, puis contrôle du type sur le fichier ouvert) ; un
+    /// lien, un tube nommé ou un périphérique est refusé (`NonOrdinaryFile`) ; chaque lecture est
+    /// bornée par `take(PACKAGE_FILE_SIZE_MAX + 1)`. Dans un paquet **en dossier**, un lien
+    /// symbolique de `src/yang`, de `templates` ou de `python/` est résolu : s'il sort du dossier du
+    /// paquet, `LinkOutOfPackage` ; s'il reste dedans il est suivi, au plus `max_files` entrées et sans
+    /// visiter deux fois la même cible (une boucle de liens est une `LimitExceeded`).
+    ///
+    /// **Archives** : refus de chemins absolus, de `..`, de **tous** les liens (symboliques **et
+    /// physiques**), des fichiers spéciaux, des droits `setuid`, `setgid` et `sticky`, et des **entrées en
+    /// double** (même chemin deux fois). Extraction dans un dossier **temporaire** du répertoire d'état
+    /// (`<état>/packages/.<name>.tmp-<n>`, créé à neuf), fichiers créés en `create_new` (aucun lien suivi),
+    /// droits normalisés (`0644`, `0755` pour les dossiers) ; une fois l'archive entièrement acceptée, le
+    /// dossier temporaire est **renommé** en `<état>/packages/<name>` (l'ancien est déplacé d'abord puis
+    /// supprimé) ; en cas d'erreur, le temporaire est supprimé et rien n'est publié.
+    ///
+    /// Étapes : lister chaque entrée → extraire les archives sous le répertoire d'état (chemins
+    /// absolus, `..`, liens, fichiers spéciaux refusés ; limites de `ArchiveLimits`) → lire les
+    /// métadonnées (`meta_package`) → repérer les doublons (`DuplicatedPackage`, aucun des deux chargé) →
+    /// trier selon `required-package` → pour chaque paquet : versions et dépendances, `src/yang/`
+    /// compilé dans un nouveau contexte M1, templates (J3), classement des composants → regrouper les
+    /// VM → publier.
+    ///
+    /// Une erreur **d'un paquet** (métadonnées, version, dépendance, composant, YANG) n'arrête pas les
+    /// autres : le paquet est en `PackageStatus::Error` dans l'ensemble. Seules les erreurs qui
+    /// concernent le chemin lui-même sont rendues ici.
+    ///
+    /// # Erreurs
+    ///
+    /// `MissingPackage` (chemin absent), `Io`, `InvalidArchive`, `LimitExceeded` (archive
+    /// hostile : l'archive seule est écartée si les autres chemins sont valides, sinon l'erreur est
+    /// rendue), `Yang` (contexte `ncs` illisible).
+    ///
+    /// ```no_run
+    /// # use std::path::PathBuf;
+    /// # async fn exemple(c: &nos_compat::loader::Loader) -> Result<(), nos_compat::errors::CompatError> {
+    /// let _ensemble = c.do_load(&[PathBuf::from("/var/ncs/packages")]).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn do_load(
+        &self,
+        paths: &[PathBuf],
+    ) -> Result<std::sync::Arc<PackageSet>, CompatError> {
+        let prepare = self.prepare(paths, false, &mut Vec::new())?;
+        self.save_content(&prepare)?;
+        *self
+            .paths
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = paths.to_vec();
+        *self
+            .current
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(prepare.clone());
+        Ok(prepare)
+    }
+
+    /// Recharge les chemins retenus (`packages reload`) : **tout ou rien**. Prépare un nouvel
+    /// ensemble à côté de l'ancien, le compare (ajouts, retraits, modifications par contenu), refuse
+    /// ce qui doit l'être, puis l'échange d'un coup. L'ancien ensemble reste utilisable pendant toute
+    /// l'opération et après un échec.
+    ///
+    /// Refus (`ReloadRefused`) : un module YANG **déjà chargé** dont le texte change
+    /// (`ModifiedSchema` : la mise à jour de schéma est le travail de J8) ; le retrait d'un paquet dont
+    /// `instances_by_package` liste des instances, sauf `force` (`RemovalWithInstances`, avertissement
+    /// avec `force`). L'ajout d'un paquet et le changement de templates ou de code Python sont acceptés.
+    /// Un paquet devenu invalide donne `published = false` (voir [`ReloadReport`]). Dans
+    /// `RemovalWithInstances`, la liste d'instances est bornée (10 premières, 128 octets chacune,
+    /// `total` donné).
+    ///
+    /// **Publication au registre** : après un `reload` réussi, WP618 remplace le rappel externe de
+    /// chaque point concerné par `ServicePointRegistry::replace_external_callback` (échange **atomique**,
+    /// sans trou) ; il ne fait jamais « retirer puis enregistrer ».
+    ///
+    /// # Erreurs
+    ///
+    /// `ReloadRefused`, `MissingPackage` (le répertoire a disparu : ancien ensemble intact),
+    /// `Io`, et celles de `do_load`. `MissingPackage` aussi si `do_load` n'a jamais été appelé.
+    ///
+    /// ```no_run
+    /// # use nos_compat::loader::{Loader, ReloadOptions};
+    /// # async fn exemple(c: &Loader) -> Result<(), nos_compat::errors::CompatError> {
+    /// let report = c.reload(&ReloadOptions::default()).await?;
+    /// for r in &report.results {
+    ///     println!("{} : {}", r.name, r.ok);
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub async fn reload(
+        &self,
+        options: &ReloadOptions,
+    ) -> Result<ReloadReport, CompatError> {
+        let paths = self
+            .paths
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if paths.is_empty() {
+            return Err(CompatError::MissingPackage {
+                folder: PathBuf::new(),
+            });
+        }
+        let old = self
+            .set()
+            .ok_or_else(|| CompatError::MissingPackage {
+                folder: PathBuf::new(),
+            })?;
+        let mut snapshots = SnapshotsCleaner {
+            paths: Vec::new(),
+            preserve: false,
+        };
+        let new = self.prepare(&paths, true, &mut snapshots.paths)?;
+        let previous_fingerprints = self
+            .fingerprints_content
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let previous_schemas = self
+            .schemas_content
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut report = compare_sets(&old, &new, &previous_fingerprints)?;
+        if let Some((package, module)) = schema_modified(&new, &previous_schemas)? {
+            return Err(CompatError::ReloadRefused {
+                reason: crate::errors::ReloadReason::ModifiedSchema { package, module },
+            });
+        }
+        for name in &report.removed_entries {
+            if let Some(instances) = options
+                .instances_by_package
+                .get(name)
+                .filter(|v| !v.is_empty())
+            {
+                if !options.force {
+                    let mut instances = instances.clone();
+                    instances.sort();
+                    let total = instances.len();
+                    instances.truncate(10);
+                    for i in &mut instances {
+                        *i = truncate_text(i, 128);
+                    }
+                    return Err(CompatError::ReloadRefused {
+                        reason: crate::errors::ReloadReason::RemovalWithInstances {
+                            package: name.clone(),
+                            total,
+                            instances,
+                        },
+                    });
+                }
+                report.warnings.push(format!(
+                    "retrait forcé de {name} avec {} instance(s)",
+                    instances.len()
+                ));
+            }
+        }
+        if new
+            .packages
+            .iter()
+            .any(|p| p.state.status == PackageStatus::Error)
+        {
+            report.published = false;
+            let mut by_name = BTreeMap::new();
+            for p in &old.packages {
+                by_name.insert(
+                    p.state.name.clone(),
+                    PackageResult {
+                        name: p.state.name.clone(),
+                        ok: true,
+                        error: None,
+                    },
+                );
+            }
+            for p in &new.packages {
+                by_name.insert(
+                    p.state.name.clone(),
+                    PackageResult {
+                        name: p.state.name.clone(),
+                        ok: p.state.status == PackageStatus::Active,
+                        error: p.state.error.clone(),
+                    },
+                );
+            }
+            report.results = by_name.into_values().collect();
+            report.in_error = new
+                .packages
+                .iter()
+                .filter(|p| p.state.status == PackageStatus::Error)
+                .map(|p| {
+                    (
+                        p.state.name.clone(),
+                        p.state
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| CompatError::InvalidArchive {
+                                file: p.state.origin.clone(),
+                                reason: "paquet invalide".to_owned(),
+                            }),
+                    )
+                })
+                .collect();
+            report.in_error.sort_by(|a, b| a.0.cmp(&b.0));
+            report.results.sort_by(|a, b| a.name.cmp(&b.name));
+            report.results.dedup_by(|a, b| a.name == b.name);
+            return Ok(report);
+        }
+        report.published = true;
+        report.results = new
+            .packages
+            .iter()
+            .map(|p| PackageResult {
+                name: p.state.name.clone(),
+                ok: p.state.status == PackageStatus::Active,
+                error: p.state.error.clone(),
+            })
+            .collect();
+        self.save_content(&new)?;
+        compute_vms(&old, &new, &mut report);
+        *self
+            .current
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(new);
+        snapshots.preserve = true;
+        Ok(report)
+    }
+
+    /// L'ensemble courant, s'il y en a un (instantané : un `Arc`). Fonction rapide.
+    ///
+    /// ```
+    /// # use nos_compat::loader::{Loader, ConfigLoader};
+    /// let c = Loader::new(ConfigLoader::default());
+    /// assert!(c.set().is_none());
+    /// ```
+    pub fn set(&self) -> Option<std::sync::Arc<PackageSet>> {
+        self.current
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// L'état de chaque paquet, trié par nom (`packages list_entries`). Vide avant le premier `do_load`.
+    ///
+    /// ```no_run
+    /// # fn exemple(c: &nos_compat::loader::Loader) {
+    /// for p in c.state() {
+    ///     println!("{} {}", p.name, p.status.text());
+    /// }
+    /// # }
+    /// ```
+    pub fn state(&self) -> Vec<PackageState> {
+        let mut e: Vec<PackageState> = self
+            .set()
+            .map(|x| x.packages.iter().map(|p| p.state.clone()).collect())
+            .unwrap_or_default();
+        e.sort_by(|a: &PackageState, b| a.name.cmp(&b.name));
+        e
+    }
+
+    /// Les VM Python à lancer pour l'ensemble courant, triées par nom : une par `vm-name` (ou par
+    /// paquet sans `vm-name`) pour les paquets **actifs** qui ont un dossier `python/` et un composant
+    /// `application` Python (`NSO-PYAPI-VM-01`, `-03`). `PYTHONPATH` = dossier `python/` de chaque
+    /// paquet de la VM, puis ceux des paquets requis qui en ont un (`NSO-PYAPI-VM-02`) ; `multiprocessing`
+    /// est ramené à `Threading` avec un avertissement dans `PackageState::warnings`. Un paquet
+    /// sans `python/` (template seul) n'a aucune VM. Le chargeur ne dépend pas du pont : il ne fait que
+    /// décrire.
+    ///
+    /// ```no_run
+    /// # fn exemple(c: &nos_compat::loader::Loader) {
+    /// for vm in c.definitions_vm() {
+    ///     println!("{} : {:?}", vm.name, vm.packages);
+    /// }
+    /// # }
+    /// ```
+    pub fn definitions_vm(&self) -> Vec<crate::python_bridge::DefinitionVm> {
+        build_vm_definitions(self.set().as_deref())
+    }
+}
+
+fn io_compat(path: &Path, e: std::io::Error) -> CompatError {
+    CompatError::Io {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    }
+}
+
+fn read_package_file(path: &Path) -> Result<Vec<u8>, CompatError> {
+    let metadata = fs::metadata(path).map_err(|e| io_compat(path, e))?;
+    if !metadata.is_file() {
+        return Err(CompatError::NonOrdinaryFile {
+            file: path.to_path_buf(),
+        });
+    }
+    if metadata.len() > PACKAGE_FILE_SIZE_MAX {
+        return Err(CompatError::LimitExceeded {
+            file: path.to_path_buf(),
+            limit: "taille-fichier".to_owned(),
+            maximum: PACKAGE_FILE_SIZE_MAX,
+        });
+    }
+    let file = fs::File::open(path).map_err(|e| io_compat(path, e))?;
+    let mut bytes = Vec::new();
+    std::io::Read::take(file, PACKAGE_FILE_SIZE_MAX.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| io_compat(path, e))?;
+    if bytes.len() as u64 > PACKAGE_FILE_SIZE_MAX {
+        return Err(CompatError::LimitExceeded {
+            file: path.to_path_buf(),
+            limit: "taille-fichier".to_owned(),
+            maximum: PACKAGE_FILE_SIZE_MAX,
+        });
+    }
+    Ok(bytes)
+}
+
+fn fingerprint_bytes(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn fingerprint_file(path: &Path) -> Result<u64, CompatError> {
+    Ok(fingerprint_bytes(&read_package_file(path)?))
+}
+
+fn load_error(path: &Path, error: CompatError) -> LoadedPackage {
+    let name = path
+        .file_name()
+        .and_then(|x| x.to_str())
+        .unwrap_or("inconnu")
+        .to_owned();
+    LoadedPackage {
+        state: PackageState {
+            name,
+            version: String::new(),
+            origin: path.to_path_buf(),
+            status: PackageStatus::Error,
+            error: Some(error),
+            warnings: Vec::new(),
+            components: Vec::new(),
+            vm: None,
+        },
+        meta: None,
+        package: None,
+    }
+}
+
+fn verify_package_bounds(dir: &Path) -> Result<(), CompatError> {
+    for rel in ["package-meta-data.xml", "src/yang", "templates", "python"] {
+        let p = dir.join(rel);
+        let md = match fs::symlink_metadata(&p) {
+            Ok(v) => v,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io_compat(&p, e)),
+        };
+        if md.file_type().is_symlink() {
+            let target = fs::canonicalize(&p).map_err(|e| io_compat(&p, e))?;
+            let root = fs::canonicalize(dir).map_err(|e| io_compat(dir, e))?;
+            if !target.starts_with(root) {
+                return Err(CompatError::LinkOutOfPackage { path: p });
+            }
+        }
+    }
+    let mut count = 0usize;
+    browse_files(&dir.join("src/yang"), &mut count, &mut |p| {
+        let m = fs::symlink_metadata(p).map_err(|e| io_compat(p, e))?;
+        if !m.file_type().is_file() && !m.file_type().is_symlink() {
+            return Err(CompatError::NonOrdinaryFile {
+                file: p.to_path_buf(),
+            });
+        }
+        if m.len() > PACKAGE_FILE_SIZE_MAX {
+            return Err(CompatError::LimitExceeded {
+                file: p.to_path_buf(),
+                limit: "taille-fichier".to_owned(),
+                maximum: PACKAGE_FILE_SIZE_MAX,
+            });
+        }
+        Ok(())
+    })?;
+    browse_files(&dir.join("templates"), &mut count, &mut |p| {
+        let m = fs::metadata(p).map_err(|e| io_compat(p, e))?;
+        if !m.file_type().is_file() && !m.file_type().is_symlink() {
+            return Err(CompatError::NonOrdinaryFile {
+                file: p.to_path_buf(),
+            });
+        }
+        if m.len() > PACKAGE_FILE_SIZE_MAX {
+            return Err(CompatError::LimitExceeded {
+                file: p.to_path_buf(),
+                limit: "taille-fichier".to_owned(),
+                maximum: PACKAGE_FILE_SIZE_MAX,
+            });
+        }
+        Ok(())
+    })?;
+    browse_files(&dir.join("python"), &mut count, &mut |p| {
+        let m = fs::metadata(p).map_err(|e| io_compat(p, e))?;
+        if !m.is_file() {
+            return Err(CompatError::NonOrdinaryFile {
+                file: p.to_path_buf(),
+            });
+        }
+        if m.len() > PACKAGE_FILE_SIZE_MAX {
+            return Err(CompatError::LimitExceeded {
+                file: p.to_path_buf(),
+                limit: "taille-fichier".to_owned(),
+                maximum: PACKAGE_FILE_SIZE_MAX,
+            });
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+fn browse_files<F>(dir: &Path, count: &mut usize, f: &mut F) -> Result<(), CompatError>
+where
+    F: FnMut(&Path) -> Result<(), CompatError>,
+{
+    let Ok(root) = fs::canonicalize(dir) else {
+        return if !dir.exists() {
+            Ok(())
+        } else {
+            Err(io_compat(dir, std::io::Error::other("racine inaccessible")))
+        };
+    };
+    let mut seen_items = HashSet::new();
+    let mut active_items = HashSet::new();
+    let mut stack = vec![(dir.to_path_buf(), false)];
+    while let Some((path, output)) = stack.pop() {
+        let canonical = fs::canonicalize(&path).map_err(|e| io_compat(&path, e))?;
+        if !canonical.starts_with(&root) {
+            return Err(CompatError::LinkOutOfPackage { path });
+        }
+        if output {
+            active_items.remove(&canonical);
+            continue;
+        }
+        if active_items.contains(&canonical) {
+            return Err(CompatError::LimitExceeded {
+                file: path,
+                limit: "boucle-liens".to_owned(),
+                maximum: 10_000,
+            });
+        }
+        if !seen_items.insert(canonical.clone()) {
+            continue;
+        }
+        active_items.insert(canonical.clone());
+        let rd = fs::read_dir(&canonical).map_err(|e| io_compat(&canonical, e))?;
+        let mut entries = Vec::new();
+        for entry in rd {
+            let entry = entry.map_err(|e| io_compat(&canonical, e))?;
+            *count = count.saturating_add(1);
+            if *count > 10_000 {
+                return Err(CompatError::LimitExceeded {
+                    file: entry.path(),
+                    limit: "fichiers-paquet".to_owned(),
+                    maximum: 10_000,
+                });
+            }
+            entries.push(entry.path());
+        }
+        entries.sort();
+        stack.push((canonical.clone(), true));
+        for entry in entries.into_iter().rev() {
+            let metadata = fs::symlink_metadata(&entry).map_err(|e| io_compat(&entry, e))?;
+            if metadata.file_type().is_symlink() {
+                let target = fs::canonicalize(&entry).map_err(|e| io_compat(&entry, e))?;
+                if !target.starts_with(&root) {
+                    return Err(CompatError::LinkOutOfPackage { path: entry });
+                }
+                if fs::metadata(&target)
+                    .map_err(|e| io_compat(&entry, e))?
+                    .is_dir()
+                {
+                    if active_items.contains(&target) {
+                        return Err(CompatError::LimitExceeded {
+                            file: entry,
+                            limit: "boucle-liens".to_owned(),
+                            maximum: 10_000,
+                        });
+                    }
+                    stack.push((target, false));
+                } else {
+                    f(&entry)?;
+                }
+            } else if metadata.is_dir() {
+                stack.push((entry, false));
+            } else {
+                f(&entry)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn classify_component(
+    name: &str,
+    c: &crate::meta_package::Component,
+    table: &std::sync::RwLock<BTreeMap<crate::meta_package::NedIdentity, String>>,
+) -> (
+    crate::meta_package::ComponentKind,
+    Option<String>,
+    ComponentStatus,
+    Option<String>,
+    Option<CompatError>,
+) {
+    use crate::meta_package::{ComponentKind as G, NedKind, ApplicationLanguage};
+    match &c.kind {
+        G::Application(a) if a.language == ApplicationLanguage::Python => (
+            c.kind.clone(),
+            Some(a.class_name.clone()),
+            ComponentStatus::Active,
+            None,
+            None,
+        ),
+        G::Upgrade(_) => (c.kind.clone(), None, ComponentStatus::Active, None, None),
+        G::Ned(n) if n.kind == NedKind::Netconf => {
+            let id = n.ned_id.clone();
+            if let Some(id) = id {
+                let profile = table
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&id)
+                    .cloned();
+                match profile {
+                    Some(p) => (
+                        c.kind.clone(),
+                        Some(id.to_string()),
+                        ComponentStatus::Active,
+                        Some(p),
+                        None,
+                    ),
+                    None => {
+                        let e = CompatError::NedWithoutProfile {
+                            package: name.to_owned(),
+                            ned_id: id.to_string(),
+                        };
+                        (
+                            c.kind.clone(),
+                            Some(id.to_string()),
+                            ComponentStatus::NedWithoutProfile,
+                            None,
+                            Some(e),
+                        )
+                    }
+                }
+            } else {
+                let e = CompatError::NedWithoutProfile {
+                    package: name.to_owned(),
+                    ned_id: String::new(),
+                };
+                (
+                    c.kind.clone(),
+                    None,
+                    ComponentStatus::NedWithoutProfile,
+                    None,
+                    Some(e),
+                )
+            }
+        }
+        _ => {
+            let kind = c.kind.label().to_owned();
+            let e = CompatError::UnsupportedComponent {
+                package: name.to_owned(),
+                component: c.name.clone(),
+                kind,
+            };
+            (
+                c.kind.clone(),
+                None,
+                ComponentStatus::NotSupported,
+                None,
+                Some(e),
+            )
+        }
+    }
+}
+
+fn compile_context(
+    ncs: &Option<PathBuf>,
+    active_items: &[(String, crate::meta_package::MetaPackage, Package)],
+) -> Result<Option<std::sync::Arc<nos_yang::context::YangContext>>, CompatError> {
+    if active_items.is_empty() {
+        return Ok(None);
+    }
+    let mut c = nos_yang::context::ContextBuilder::new();
+    if let Some(d) = ncs {
+        c = crate::ncs_models::NcsModelSource::from_folder(d)?.add_to_builder(c)?;
+    } else if let Some(s) = crate::ncs_models::NcsModelSource::from_environment()? {
+        c = s.add_to_builder(c)?;
+    }
+    for (_, _, p) in active_items {
+        for y in p.yang_models() {
+            c = c.add_file(y)?;
+        }
+    }
+    Ok(Some(std::sync::Arc::new(c.compile()?)))
+}
+
+fn validate_archive_path(path: &Path, depth: u32) -> Option<PathBuf> {
+    if path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    let mut n = 0u32;
+    for c in path.components() {
+        match c {
+            std::path::Component::Normal(x) => {
+                n = n.saturating_add(1);
+                if n > depth {
+                    return None;
+                }
+                out.push(x)
+            }
+            _ => return None,
+        }
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+fn archive_err(f: &Path, e: impl std::fmt::Display) -> CompatError {
+    archive_err_msg(f, &e.to_string())
+}
+fn archive_err_msg(f: &Path, s: &str) -> CompatError {
+    CompatError::InvalidArchive {
+        file: f.to_path_buf(),
+        reason: s.to_owned(),
+    }
+}
+
+fn report_compression_exceeded(decompressed: u64, compressed: u64, maximum: u32) -> bool {
+    if maximum == 0 {
+        return decompressed > 0;
+    }
+    decompressed > compressed.saturating_mul(u64::from(maximum))
+}
+
+struct TemporaryCleaner(PathBuf);
+impl Drop for TemporaryCleaner {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct SnapshotsCleaner {
+    paths: Vec<PathBuf>,
+    preserve: bool,
+}
+
+impl Drop for SnapshotsCleaner {
+    fn drop(&mut self) {
+        if !self.preserve {
+            for path in &self.paths {
+                let _ = fs::remove_dir_all(path);
+            }
+        }
+    }
+}
+
+fn build_vm_definitions(e: Option<&PackageSet>) -> Vec<crate::python_bridge::DefinitionVm> {
+    let Some(e) = e else { return Vec::new() };
+    let mut group = BTreeMap::<String, crate::python_bridge::DefinitionVm>::new();
+    let by_package: BTreeMap<_, _> = e
+        .packages
+        .iter()
+        .map(|package| (package.state.name.as_str(), package))
+        .collect();
+    let mut ordered_packages: Vec<_> = e.packages.iter().collect();
+    ordered_packages.sort_by(|a, b| a.state.name.cmp(&b.state.name));
+    for p in ordered_packages {
+        if p.state.status != PackageStatus::Active {
+            continue;
+        }
+        let (Some(meta), Some(q)) = (&p.meta, &p.package) else {
+            continue;
+        };
+        if !meta.components.iter().any(|c| matches!(&c.kind,crate::meta_package::ComponentKind::Application(a) if a.language==crate::meta_package::ApplicationLanguage::Python)) { continue; }
+        let config = meta
+            .python
+            .clone()
+            .unwrap_or(crate::meta_package::ConfigPython {
+                vm_name: meta.name.clone(),
+                callback_model: crate::meta_package::CallbackModel::Threading,
+            });
+        let py = q.folder().join("python");
+        if !py.is_dir() {
+            continue;
+        }
+        let vm = group.entry(config.vm_name.clone()).or_insert_with(|| {
+            crate::python_bridge::DefinitionVm {
+                name: config.vm_name.clone(),
+                packages: Vec::new(),
+                python_path: Vec::new(),
+                callback_model: config.callback_model,
+                components: Vec::new(),
+                command: None,
+            }
+        });
+        vm.packages.push(p.state.name.clone());
+        if let Ok(x) = fs::canonicalize(py) {
+            vm.python_path.push(x)
+        }
+        for c in &meta.components {
+            if let crate::meta_package::ComponentKind::Application(a) = &c.kind
+                && a.language == crate::meta_package::ApplicationLanguage::Python
+            {
+                vm.components.push(crate::python_bridge::PythonComponent {
+                    package: p.state.name.clone(),
+                    component: c.name.clone(),
+                    class_name: a.class_name.clone(),
+                    startup_phase: a.startup_phase.clone(),
+                })
+            }
+        }
+    }
+    for vm in group.values_mut() {
+        vm.packages.sort();
+        vm.packages.dedup();
+        let mut python_paths: BTreeSet<_> = vm.python_path.iter().cloned().collect();
+        let base = vm.packages.clone();
+        for n in base {
+            if let Some(p) = by_package.get(n.as_str())
+                && let Some(m) = &p.meta
+            {
+                for d in &m.required_packages {
+                    if let Some(q) = by_package
+                        .get(d.name.as_str())
+                        .filter(|q| q.state.status == PackageStatus::Active)
+                        .and_then(|q| q.package.as_ref())
+                    {
+                        let path = q.folder().join("python");
+                        if path.is_dir()
+                            && let Ok(x) = fs::canonicalize(path)
+                            && python_paths.insert(x.clone())
+                        {
+                            vm.python_path.push(x)
+                        }
+                    }
+                }
+            }
+        }
+        if vm.callback_model == crate::meta_package::CallbackModel::Multiprocessing {
+            vm.callback_model = crate::meta_package::CallbackModel::Threading;
+        }
+    }
+    group.into_values().collect()
+}
+
+fn compute_vms(
+    old: &PackageSet,
+    new: &PackageSet,
+    report: &mut ReloadReport,
+) {
+    let vm_names = |e: &PackageSet| -> BTreeMap<String, BTreeSet<String>> {
+        let mut outcome = BTreeMap::new();
+        for p in &e.packages {
+            if p.state.status != PackageStatus::Active {
+                continue;
+            }
+            let Some(name) = p.state.vm.as_ref() else {
+                continue;
+            };
+            outcome
+                .entry(name.clone())
+                .or_insert_with(BTreeSet::new)
+                .insert(p.state.name.clone());
+        }
+        outcome
+    };
+    let a = vm_names(old);
+    let b = vm_names(new);
+    for n in b.keys() {
+        if !a.contains_key(n) {
+            report.vm_to_launch.push(n.clone());
+        }
+    }
+    for n in a.keys() {
+        if !b.contains_key(n) {
+            report.vm_to_stop.push(n.clone());
+        }
+    }
+    for (vm, anciens_membres) in &a {
+        let Some(nouveaux_membres) = b.get(vm) else {
+            continue;
+        };
+        let composition_modified = anciens_membres != nouveaux_membres;
+        let modified_content = anciens_membres
+            .iter()
+            .chain(nouveaux_membres)
+            .any(|p| report.modifies.contains(p));
+        if composition_modified || modified_content {
+            report.vm_to_relaunch.push(vm.clone());
+        }
+    }
+    for p in &old.packages {
+        if report.removed_entries.contains(&p.state.name)
+            && let Some(vm) = &p.state.vm
+        {
+            let remains = new
+                .packages
+                .iter()
+                .any(|n| n.state.vm.as_ref() == Some(vm));
+            if !remains && !report.vm_to_stop.contains(vm) {
+                report.vm_to_stop.push(vm.clone());
+            }
+        }
+    }
+    report.vm_to_launch.sort();
+    report.vm_to_stop.sort();
+    report.vm_to_relaunch.sort();
+}
+
+fn truncate_text(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut end = max.min(s.len());
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
+fn compare_sets(
+    a: &PackageSet,
+    b: &PackageSet,
+    prior: &PackageFingerprints,
+) -> Result<ReloadReport, CompatError> {
+    let my: BTreeMap<_, _> = a.packages.iter().map(|p| (p.state.name.as_str(), p)).collect();
+    let mb: BTreeMap<_, _> = b.packages.iter().map(|p| (p.state.name.as_str(), p)).collect();
+    let mut r = ReloadReport::default();
+    for n in mb.keys() {
+        if !my.contains_key(n) {
+            r.added_items.push((*n).to_owned());
+        } else if prior.get(*n).cloned().unwrap_or_default() == fingerprint_package(mb[n])? {
+            r.unchanged_list.push((*n).to_owned());
+        } else {
+            r.modifies.push((*n).to_owned());
+        }
+    }
+    for n in my.keys() {
+        if !mb.contains_key(n) {
+            r.removed_entries.push((*n).to_owned());
+        }
+    }
+    Ok(r)
+}
+
+fn fingerprint_package(p: &LoadedPackage) -> Result<PackageContent, CompatError> {
+    let mut v = Vec::new();
+    if let Some(q) = &p.package {
+        let descriptor = q.folder().join(DESCRIPTOR_FILE);
+        v.push((
+            descriptor.to_string_lossy().into_owned(),
+            fingerprint_file(&descriptor)?,
+        ));
+        for f in q.yang_models() {
+            v.push((f.to_string_lossy().into_owned(), fingerprint_file(f)?));
+        }
+        for t in q.templates() {
+            v.push((
+                t.file().to_string_lossy().into_owned(),
+                fingerprint_file(t.file())?,
+            ));
+        }
+        let py = q.folder().join("python");
+        let mut count = 0;
+        browse_files(&py, &mut count, &mut |f| {
+            v.push((f.to_string_lossy().into_owned(), fingerprint_file(f)?));
+            Ok(())
+        })?;
+    }
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(v)
+}
+
+fn schema_modified(
+    b: &PackageSet,
+    prior: &SchemaFingerprints,
+) -> Result<Option<(String, String)>, CompatError> {
+    let mut seen_items = BTreeSet::new();
+    for new in &b.packages {
+        let Some(q) = new.package.as_ref() else {
+            continue;
+        };
+        for f in q.yang_models() {
+            let Some(name) = f.file_stem() else {
+                continue;
+            };
+            let module = name.to_string_lossy().into_owned();
+            let key = (new.state.name.clone(), module.clone());
+            seen_items.insert(key.clone());
+            if let Some(old) = prior.get(&key)
+                && *old != fingerprint_file(f)?
+            {
+                return Ok(Some((new.state.name.clone(), module)));
+            }
+        }
+    }
+    let active_packages: BTreeSet<_> = b
+        .packages
+        .iter()
+        .filter(|p| p.state.status == PackageStatus::Active && p.package.is_some())
+        .map(|p| p.state.name.as_str())
+        .collect();
+    Ok(prior
+        .keys()
+        .find(|key| active_packages.contains(key.0.as_str()) && !seen_items.contains(*key))
+        .map(|(package, module)| (package.clone(), module.clone())))
+}
+
+impl Loader {
+    fn prepare(
+        &self,
+        paths: &[PathBuf],
+        isolate_archives: bool,
+        snapshots: &mut Vec<PathBuf>,
+    ) -> Result<std::sync::Arc<PackageSet>, CompatError> {
+        let mut sources = Vec::new();
+        let mut archived_errors = Vec::new();
+        let mut count_entries = 0usize;
+        let maximum_entries = self.config.archive_limits.max_files as usize;
+        for path in paths {
+            count_entries = count_entries.saturating_add(1);
+            if count_entries > maximum_entries {
+                return Err(CompatError::LimitExceeded {
+                    file: path.clone(),
+                    limit: "fichiers-paquet".to_owned(),
+                    maximum: maximum_entries as u64,
+                });
+            }
+            let md = fs::metadata(path).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    CompatError::MissingPackage {
+                        folder: path.clone(),
+                    }
+                } else {
+                    io_compat(path, e)
+                }
+            })?;
+            if md.is_file() {
+                match self.extract_archive(path, isolate_archives, snapshots) {
+                    Ok(source) => sources.push(source),
+                    Err(error) => archived_errors.push(error),
+                }
+            } else if md.is_dir() {
+                if path.join(DESCRIPTOR_FILE).is_file() {
+                    sources.push(path.clone());
+                } else {
+                    let rd = fs::read_dir(path).map_err(|e| io_compat(path, e))?;
+                    let mut entries = Vec::new();
+                    for entry in rd {
+                        let entry = entry.map_err(|e| io_compat(path, e))?;
+                        count_entries = count_entries.saturating_add(1);
+                        if count_entries > maximum_entries {
+                            return Err(CompatError::LimitExceeded {
+                                file: entry.path(),
+                                limit: "fichiers-paquet".to_owned(),
+                                maximum: maximum_entries as u64,
+                            });
+                        }
+                        let path = entry.path();
+                        if path.is_dir() {
+                            entries.push(path);
+                        }
+                    }
+                    entries.sort();
+                    sources.extend(entries);
+                }
+            } else {
+                return Err(CompatError::MissingPackage {
+                    folder: path.clone(),
+                });
+            }
+        }
+        if sources.is_empty()
+            && let Some(error) = archived_errors.into_iter().next()
+        {
+            return Err(error);
+        }
+        let mut loads = Vec::new();
+        let mut metas = BTreeMap::<String, crate::meta_package::MetaPackage>::new();
+        let mut sources_by_name = BTreeMap::<String, PathBuf>::new();
+        let mut doubled = BTreeMap::<String, Vec<PathBuf>>::new();
+        for source in &sources {
+            let meta = crate::meta_package::read_package_directory(source);
+            match meta {
+                Ok(m) => {
+                    doubled
+                        .entry(m.name.clone())
+                        .or_default()
+                        .push(source.clone());
+                    sources_by_name
+                        .entry(m.name.clone())
+                        .or_insert_with(|| source.clone());
+                    metas.entry(m.name.clone()).or_insert(m);
+                }
+                Err(e) => loads.push(load_error(source, e)),
+            }
+        }
+        for (name, paths) in &doubled {
+            if paths.len() > 1 {
+                for p in paths {
+                    loads.push(load_error(
+                        p,
+                        CompatError::DuplicatedPackage {
+                            name: name.clone(),
+                            paths: paths.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+        let names: BTreeSet<String> = doubled
+            .iter()
+            .filter(|(_, v)| v.len() == 1)
+            .map(|(n, _)| n.clone())
+            .collect();
+        let mut dependents = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut indegres = BTreeMap::<String, usize>::new();
+        for name in &names {
+            let dependencies: BTreeSet<_> = metas[name]
+                .required_packages
+                .iter()
+                .map(|d| d.name.clone())
+                .filter(|d| names.contains(d))
+                .collect();
+            indegres.insert(name.clone(), dependencies.len());
+            for dependency in dependencies {
+                dependents
+                    .entry(dependency)
+                    .or_default()
+                    .insert(name.clone());
+            }
+        }
+        let mut ready_items: BTreeSet<_> = indegres
+            .iter()
+            .filter(|(_, degre)| **degre == 0)
+            .map(|(name, _)| name.clone())
+            .collect();
+        let mut order = Vec::with_capacity(names.len());
+        while let Some(name) = ready_items.pop_first() {
+            order.push(name.clone());
+            if let Some(paquets_dependants) = dependents.get(&name) {
+                for dependant in paquets_dependants {
+                    if let Some(degre) = indegres.get_mut(dependant) {
+                        *degre = degre.saturating_sub(1);
+                        if *degre == 0 {
+                            ready_items.insert(dependant.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let remaining_entries: BTreeSet<_> = indegres
+            .iter()
+            .filter(|(_, degre)| **degre > 0)
+            .map(|(name, _)| name.clone())
+            .collect();
+        // Kosaraju itératif : le tri Kahn a déjà retiré les composantes acycliques. Les SCC
+        // restantes distinguent les vrais membres de cycle des dépendants et trouvent aussi les
+        // cycles qui se recoupent dans un graphe de dépendances dense.
+        let mut dependencies_remaining = BTreeMap::<String, Vec<String>>::new();
+        let mut dependents_remaining = BTreeMap::<String, Vec<String>>::new();
+        for name in &remaining_entries {
+            let mut ds: Vec<_> = metas[name]
+                .required_packages
+                .iter()
+                .map(|d| d.name.clone())
+                .filter(|d| remaining_entries.contains(d))
+                .collect();
+            ds.sort();
+            ds.dedup();
+            for dependency in &ds {
+                dependents_remaining
+                    .entry(dependency.clone())
+                    .or_default()
+                    .push(name.clone());
+            }
+            dependencies_remaining.insert(name.clone(), ds);
+        }
+        for dependents in dependents_remaining.values_mut() {
+            dependents.sort();
+            dependents.dedup();
+        }
+
+        let mut visits = HashSet::new();
+        let mut order_end = Vec::with_capacity(remaining_entries.len());
+        for root in &remaining_entries {
+            if !visits.insert(root.clone()) {
+                continue;
+            }
+            let mut stack = vec![(root.clone(), 0usize)];
+            while let Some((name, index)) = stack.last_mut() {
+                let neighbor = dependencies_remaining[name].get(*index).cloned();
+                if let Some(dependency) = neighbor {
+                    *index = index.saturating_add(1);
+                    if visits.insert(dependency.clone()) {
+                        stack.push((dependency, 0));
+                    }
+                } else if let Some((terminated, _)) = stack.pop() {
+                    order_end.push(terminated);
+                }
+            }
+        }
+
+        visits.clear();
+        let mut cycles = BTreeSet::new();
+        for root in order_end.iter().rev() {
+            if !visits.insert(root.clone()) {
+                continue;
+            }
+            let mut component_part = Vec::new();
+            let mut stack = vec![root.clone()];
+            while let Some(name) = stack.pop() {
+                component_part.push(name.clone());
+                if let Some(neighbors) = dependents_remaining.get(&name) {
+                    for neighbor in neighbors {
+                        if visits.insert(neighbor.clone()) {
+                            stack.push(neighbor.clone());
+                        }
+                    }
+                }
+            }
+            let simple_loop = component_part.len() == 1
+                && dependencies_remaining
+                    .get(&component_part[0])
+                    .is_some_and(|ds| ds.contains(&component_part[0]));
+            if component_part.len() > 1 || simple_loop {
+                cycles.extend(component_part);
+            }
+        }
+        order.extend(order_end);
+        let mut active_items = Vec::new();
+        for n in order {
+            let Some(meta_lue) = metas.get(&n) else {
+                continue;
+            };
+            let mut m = meta_lue.clone();
+            let Some(source) = sources_by_name.get(&n).cloned() else {
+                continue;
+            };
+            let mut e = if cycles.contains(&n) {
+                Some(CompatError::DependencyCycle {
+                    packages: cycles.iter().cloned().collect(),
+                })
+            } else {
+                None
+            };
+            if e.is_none() {
+                for d in &m.required_packages {
+                    if !names.contains(&d.name) {
+                        e = Some(CompatError::MissingDependency {
+                            package: n.clone(),
+                            required: d.name.clone(),
+                        });
+                        break;
+                    }
+                    if let Some(dep_item) = metas.get(&d.name) {
+                        let v = dep_item.version.text();
+                        if d.version_min.as_ref().is_some_and(|x| {
+                            crate::meta_package::compare_versions(v, x.text())
+                                .is_ok_and(|o| o.is_lt())
+                        }) {
+                            e = Some(CompatError::RequiredVersionIncompatible {
+                                package: n.clone(),
+                                required: d.name.clone(),
+                                found_entry: v.to_owned(),
+                                constraint: format!(
+                                    "min-version {}",
+                                    d.version_min
+                                        .as_ref()
+                                        .map(ToString::to_string)
+                                        .unwrap_or_default()
+                                ),
+                            });
+                            break;
+                        }
+                        if d.version_max.as_ref().is_some_and(|x| {
+                            crate::meta_package::compare_versions(v, x.text())
+                                .is_ok_and(|o| o.is_gt())
+                        }) {
+                            e = Some(CompatError::RequiredVersionIncompatible {
+                                package: n.clone(),
+                                required: d.name.clone(),
+                                found_entry: v.to_owned(),
+                                constraint: format!(
+                                    "max-version {}",
+                                    d.version_max
+                                        .as_ref()
+                                        .map(ToString::to_string)
+                                        .unwrap_or_default()
+                                ),
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+            if e.is_none() {
+                let v = &self.config.emulated_ncs_version;
+                if crate::meta_package::Version::parse(v).is_err()
+                    || m.ncs_min_version.iter().any(|x| {
+                        crate::meta_package::compare_versions(v, x.text()).is_ok_and(|o| o.is_lt())
+                    })
+                    || m.ncs_max_version.iter().any(|x| {
+                        crate::meta_package::compare_versions(v, x.text()).is_ok_and(|o| o.is_gt())
+                    })
+                {
+                    e = Some(CompatError::VersionNcsIncompatible {
+                        package: n.clone(),
+                        min: m.ncs_min_version.iter().map(ToString::to_string).collect(),
+                        max: m.ncs_max_version.iter().map(ToString::to_string).collect(),
+                        emulated: v.clone(),
+                    });
+                }
+            }
+            let mut components = Vec::new();
+            for c in &m.components {
+                let (kind, class_name, status, profile, error) =
+                    classify_component(&n, c, &self.ned_to_profile);
+                if e.is_none()
+                    && error.is_some()
+                    && matches!(kind, crate::meta_package::ComponentKind::Ned(_))
+                { /* NED reste une erreur de composant seulement */
+                }
+                components.push(ComponentState {
+                    name: c.name.clone(),
+                    kind: kind.clone(),
+                    class_name,
+                    status,
+                    profile,
+                    error,
+                });
+            }
+            let mut warnings = Vec::new();
+            if m.mode_templates == crate::meta_package::TemplateLoadingMode::Strict
+                && !m.ned_id_supported.is_empty()
+                && !m.ned_id_supported.iter().any(|id| {
+                    self.ned_to_profile
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .contains_key(id)
+                })
+            {
+                m.mode_templates = crate::meta_package::TemplateLoadingMode::Releases;
+            }
+            if source.parent().and_then(Path::parent)
+                == Some(self.config.state_directory.join("paquets").as_path())
+                && source
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|archive_nom| archive_nom != n)
+            {
+                warnings.push("nom d’archive différent du nom des métadonnées".to_owned());
+            }
+            if m.python.as_ref().is_some_and(|p| {
+                p.callback_model == crate::meta_package::CallbackModel::Multiprocessing
+            }) {
+                warnings.push("multiprocessing ramené à threading".to_owned());
+            }
+            if m.components
+                .iter()
+                .any(|c| matches!(&c.kind, crate::meta_package::ComponentKind::Upgrade(_)))
+            {
+                warnings.push("composant upgrade reconnu mais non exécuté".to_owned());
+            }
+            if e.is_none() && !source.join(YANG_FOLDER).is_dir() {
+                e = Some(CompatError::YangSourceAbsent { package: n.clone() });
+            }
+            let package = if e.is_none() {
+                match verify_package_bounds(&source).and_then(|_| Package::do_load(&source)) {
+                    Ok(p) => Some(p),
+                    Err(err) => {
+                        e = Some(err);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let state = PackageState {
+                name: n.clone(),
+                version: m.version.to_string(),
+                origin: source.clone(),
+                status: if e.is_some() {
+                    PackageStatus::Error
+                } else {
+                    PackageStatus::Active
+                },
+                error: e.clone(),
+                warnings: warnings,
+                components,
+                vm: if m.components.iter().any(|c| matches!(&c.kind,crate::meta_package::ComponentKind::Application(a) if a.language==crate::meta_package::ApplicationLanguage::Python)) && source.join("python").is_dir() { Some(m.python.as_ref().map_or_else(||m.name.clone(),|p|p.vm_name.clone())) } else { None },
+            };
+            if let Some(p) = &package {
+                active_items.push((n.clone(), m.clone(), p.clone()));
+            }
+            loads.push(LoadedPackage {
+                state: state,
+                meta: Some(m.clone()),
+                package,
+            });
+        }
+        loads.sort_by_key(|a| a.state.status == PackageStatus::Error);
+        let context = compile_context(&self.config.ncs_models, &active_items)?;
+        Ok(std::sync::Arc::new(PackageSet {
+            packages: loads,
+            yang_context: context,
+            emulated_ncs_version: self.config.emulated_ncs_version.clone(),
+        }))
+    }
+
+    fn extract_archive(
+        &self,
+        file: &Path,
+        isolate: bool,
+        snapshots: &mut Vec<PathBuf>,
+    ) -> Result<PathBuf, CompatError> {
+        let name = file.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let parsed = crate::meta_package::parse_archive_name(name)?;
+        let meta = fs::metadata(file).map_err(|e| io_compat(file, e))?;
+        if meta.len() > self.config.archive_limits.max_total_size {
+            return Err(CompatError::LimitExceeded {
+                file: file.to_path_buf(),
+                limit: "taille-archive".to_owned(),
+                maximum: self.config.archive_limits.max_total_size,
+            });
+        }
+        let base = self.config.state_directory.join("paquets");
+        fs::create_dir_all(&base).map_err(|e| io_compat(&base, e))?;
+        let dst = base.join(&parsed.name);
+        static SEQUENCE_EXTRACTION: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let sequence = SEQUENCE_EXTRACTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let suffix = format!("{}-{sequence}", std::process::id());
+        let tmp = base.join(format!(".{}.tmp-{suffix}", parsed.name));
+        let backup = base.join(format!(".{}.bak-{suffix}", parsed.name));
+        fs::create_dir(&tmp).map_err(|e| io_compat(&tmp, e))?;
+        let _guard = TemporaryCleaner(tmp.clone());
+        let compressed_size = meta.len().max(1);
+        let input = fs::File::open(file).map_err(|e| io_compat(file, e))?;
+        let reader: Box<dyn std::io::Read> = if name.ends_with(".gz") || name.ends_with(".tgz") {
+            Box::new(flate2::read::GzDecoder::new(input))
+        } else {
+            Box::new(input)
+        };
+        let mut archive = tar::Archive::new(reader);
+        let entries = archive.entries().map_err(|e| archive_err(file, e))?;
+        let mut seen = HashSet::new();
+        let mut root_archive = None;
+        let mut total = 0u64;
+        let mut count = 0u32;
+        for entry in entries {
+            let entry = entry.map_err(|e| archive_err(file, e))?;
+            let path = entry
+                .path()
+                .map_err(|e| archive_err(file, e))?
+                .into_owned();
+            let rel = validate_archive_path(&path, self.config.archive_limits.max_depth)
+                .ok_or_else(|| archive_err_msg(file, "chemin dangereux"))?;
+            if root_archive.is_none() {
+                root_archive = rel
+                    .components()
+                    .next()
+                    .map(|c| PathBuf::from(c.as_os_str()));
+            }
+            if !seen.insert(rel.clone()) {
+                return Err(archive_err_msg(file, "entrée en double"));
+            }
+            count = count.saturating_add(1);
+            if count > self.config.archive_limits.max_files {
+                return Err(CompatError::LimitExceeded {
+                    file: file.to_path_buf(),
+                    limit: "fichiers-archive".to_owned(),
+                    maximum: self.config.archive_limits.max_files as u64,
+                });
+            }
+            let h = entry.header();
+            let ty = h.entry_type();
+            if !(ty.is_file() || ty.is_dir()) {
+                return Err(archive_err_msg(file, "lien ou fichier spécial"));
+            }
+            let mode = h.mode().unwrap_or(0);
+            if mode & 0o7000 != 0 {
+                return Err(archive_err_msg(file, "droits spéciaux"));
+            }
+            let size = entry.size();
+            if size > self.config.archive_limits.max_file_size {
+                return Err(CompatError::LimitExceeded {
+                    file: file.to_path_buf(),
+                    limit: "taille-fichier-archive".to_owned(),
+                    maximum: self.config.archive_limits.max_file_size,
+                });
+            }
+            total = total.saturating_add(size);
+            if total > self.config.archive_limits.max_total_size {
+                return Err(CompatError::LimitExceeded {
+                    file: file.to_path_buf(),
+                    limit: "taille-archive".to_owned(),
+                    maximum: self.config.archive_limits.max_total_size,
+                });
+            }
+            let out = tmp.join(&rel);
+            if ty.is_dir() {
+                fs::create_dir_all(&out).map_err(|e| io_compat(&out, e))?;
+                #[cfg(unix)]
+                fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                    .map_err(|e| io_compat(&out, e))?;
+            } else {
+                if let Some(parent) = out.parent() {
+                    fs::create_dir_all(parent).map_err(|e| io_compat(parent, e))?;
+                }
+                let mut f = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&out)
+                    .map_err(|e| io_compat(&out, e))?;
+                #[cfg(unix)]
+                fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+                    .map_err(|e| io_compat(&out, e))?;
+                let copies = std::io::copy(
+                    &mut std::io::Read::take(entry, size.saturating_add(1)),
+                    &mut f,
+                )
+                .map_err(|e| io_compat(&out, e))?;
+                if copies != size {
+                    return Err(archive_err_msg(file, "taille de fichier tronquée"));
+                }
+            }
+        }
+        if report_compression_exceeded(
+            total,
+            compressed_size,
+            self.config.archive_limits.max_report_compression,
+        ) {
+            return Err(CompatError::LimitExceeded {
+                file: file.to_path_buf(),
+                limit: "rapport-compression".to_owned(),
+                maximum: u64::from(self.config.archive_limits.max_report_compression),
+            });
+        }
+        let destination = if isolate {
+            fs::create_dir_all(&dst).map_err(|e| io_compat(&dst, e))?;
+            let revision = dst.join(format!(".snapshot-{suffix}"));
+            snapshots.push(revision.clone());
+            revision
+        } else {
+            dst.clone()
+        };
+        if !isolate && dst.exists() {
+            fs::rename(&dst, &backup).map_err(|e| io_compat(&dst, e))?;
+        }
+        if let Err(e) = fs::rename(&tmp, &destination) {
+            if !isolate && backup.exists() {
+                let _ = fs::rename(&backup, &dst);
+            }
+            return Err(io_compat(&dst, e));
+        }
+        if !isolate && backup.exists() {
+            let _ = fs::remove_dir_all(&backup);
+        }
+        let root = destination.join(root_archive.unwrap_or_else(|| PathBuf::from(&parsed.name)));
+        Ok(if root.is_dir() { root } else { destination })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempFolder(PathBuf);
+
+    impl TempFolder {
+        fn new() -> Self {
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let instant = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("nos-wp312-{instant}-{n}"));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("création du dossier de test");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn package(name: &str, dependencies: &[&str]) -> Package {
+        Package::new(
+            name,
+            None,
+            PathBuf::from(name),
+            dependencies.iter().map(|s| (*s).to_owned()).collect(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    // exigence: NSO-PKG-META-01
+    #[test]
+    fn descriptor_ignores_unexpected_tags() {
+        let xml = "<ncs-package><extra><name>faux</name></extra><name>paquet</name><package-version>2.0</package-version><ailleurs><package-version>3.0</package-version></ailleurs></ncs-package>";
+        let outcome = parse_descriptor(xml, Path::new("package-meta-data.xml"));
+        assert!(matches!(outcome, Ok(MetaDescriptor { version: Some(v), .. }) if v == "2.0"));
+    }
+
+    // exigence: NSO-TEMPLATE-STRUCTURE-04, NSO-TEMPLATE-STRUCTURE-05
+    #[test]
+    fn templates_found_in_deep_sub_folders() {
+        let temp = TempFolder::new();
+        let package_dir = temp.0.join("p1");
+        fs::create_dir_all(package_dir.join("templates/a/b")).expect("création des sous-dossiers");
+        fs::write(
+            package_dir.join(DESCRIPTOR_FILE),
+            "<ncs-package><name>p1</name></ncs-package>",
+        )
+        .expect("écriture du descripteur");
+        fs::write(package_dir.join("templates/a/b/t.xml"), "<template/>")
+            .expect("écriture du template");
+        let outcome = Package::do_load(&package_dir);
+        assert!(matches!(outcome, Ok(ref p) if p.templates().iter().any(|t| t.name() == "a/b/t")));
+    }
+
+    // exigence: NSO-PKG-META-07
+    #[test]
+    fn dependencies_diamond_are_ordered_stably() {
+        let order = sort(vec![
+            package("a", &["b", "c"]),
+            package("c", &["d"]),
+            package("b", &["d"]),
+            package("d", &[]),
+        ]);
+        assert!(
+            matches!(order, Ok(ref p) if p.iter().map(Package::name).collect::<Vec<_>>() == ["d", "b", "c", "a"])
+        );
+    }
+
+    // exigence: NSO-TEMPLATE-STRUCTURE-05
+    #[test]
+    fn template_prefix_escapes_colons_and_backslashes() {
+        let packages = [
+            Package::new(
+                "p:a\\x",
+                None,
+                PathBuf::new(),
+                Vec::new(),
+                Vec::new(),
+                vec![PackageTemplate::new("t", PathBuf::from("1"))],
+                Vec::new(),
+            ),
+            Package::new(
+                "p2",
+                None,
+                PathBuf::new(),
+                Vec::new(),
+                Vec::new(),
+                vec![PackageTemplate::new("t", PathBuf::from("2"))],
+                Vec::new(),
+            ),
+        ];
+        let names = resolve_template_names(&packages);
+        assert!(names.contains_key("p\\:a\\\\x:t"));
+        assert!(names.contains_key("p2:t"));
+        assert!(!names.contains_key("t"));
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn path_archive_bounded_and_rejects_dangerous_components() {
+        assert_eq!(
+            validate_archive_path(Path::new("p/src/m.yang"), 3),
+            Some(PathBuf::from("p/src/m.yang"))
+        );
+        assert_eq!(validate_archive_path(Path::new("../hors"), 8), None);
+        assert_eq!(validate_archive_path(Path::new("p/a/b/c"), 3), None);
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[test]
+    fn report_compression_is_compared_without_overflow() {
+        assert!(!report_compression_exceeded(100, 1, 100));
+        assert!(report_compression_exceeded(101, 1, 100));
+        assert!(report_compression_exceeded(u64::MAX, 1, 2));
+    }
+
+    // exigence: NSO-PKG-CHARGEMENT-03
+    #[test]
+    fn comparison_sets_class_add_remove_and_change() {
+        let state = |name: &str| PackageState {
+            name: name.to_owned(),
+            version: "1".to_owned(),
+            origin: PathBuf::new(),
+            status: PackageStatus::Active,
+            error: None,
+            warnings: Vec::new(),
+            components: Vec::new(),
+            vm: None,
+        };
+        let old = PackageSet {
+            packages: vec![
+                LoadedPackage {
+                    state: state("reste"),
+                    meta: None,
+                    package: None,
+                },
+                LoadedPackage {
+                    state: state("retire"),
+                    meta: None,
+                    package: None,
+                },
+                LoadedPackage {
+                    state: state("change"),
+                    meta: None,
+                    package: None,
+                },
+            ],
+            yang_context: None,
+            emulated_ncs_version: "6.1.21".to_owned(),
+        };
+        let new = PackageSet {
+            packages: vec![
+                LoadedPackage {
+                    state: state("reste"),
+                    meta: None,
+                    package: None,
+                },
+                LoadedPackage {
+                    state: state("change"),
+                    meta: None,
+                    package: None,
+                },
+                LoadedPackage {
+                    state: state("ajoute"),
+                    meta: None,
+                    package: None,
+                },
+            ],
+            yang_context: None,
+            emulated_ncs_version: "6.1.21".to_owned(),
+        };
+        let prior = BTreeMap::from([
+            ("reste".to_owned(), Vec::new()),
+            ("change".to_owned(), vec![("contenu".to_owned(), 1_u64)]),
+        ]);
+        let Ok(report) = compare_sets(&old, &new, &prior) else {
+            panic!("la comparaison de paquets valides doit réussir");
+        };
+        assert_eq!(report.added_items, ["ajoute"]);
+        assert_eq!(report.removed_entries, ["retire"]);
+        assert_eq!(report.unchanged_list, ["reste"]);
+        assert_eq!(report.modifies, ["change"]);
+    }
+
+    // exigence: NSO-PKG-CHARGEMENT-03
+    #[tokio::test]
+    async fn reload_detected_metadata_modification() {
+        let temp = TempFolder::new();
+        let package = temp.0.join("p1");
+        fs::create_dir_all(package.join("src/yang")).expect("création du dossier YANG");
+        let descriptor = |version: &str| {
+            format!(
+                "<ncs-package xmlns=\"{}\"><name>p1</name><package-version>{version}</package-version></ncs-package>",
+                crate::meta_package::META_NAMESPACE
+            )
+        };
+        fs::write(package.join(DESCRIPTOR_FILE), descriptor("1.0"))
+            .expect("écriture des métadonnées initiales");
+        fs::write(
+            package.join("src/yang/m.yang"),
+            "module m { namespace \"urn:m\"; prefix m; }",
+        )
+        .expect("écriture du module YANG");
+        let loader = Loader::new(ConfigLoader {
+            state_directory: temp.0.join("etat"),
+            ..ConfigLoader::default()
+        });
+        let load = loader.do_load(std::slice::from_ref(&package)).await;
+        assert!(matches!(load, Ok(ref e) if e.packages[0].state.status == PackageStatus::Active));
+
+        fs::write(package.join(DESCRIPTOR_FILE), descriptor("1.1"))
+            .expect("mise à jour des métadonnées");
+        let reloading = loader.reload(&ReloadOptions::default()).await;
+        assert!(matches!(
+            reloading,
+            Ok(ref report) if report.published && report.modifies == ["p1"]
+        ));
+    }
+
+    // exigence: BRIEF-TEST-7
+    #[tokio::test]
+    async fn archive_limit_files_loaded_and_measured() {
+        let root = std::env::current_dir()
+            .expect("répertoire courant")
+            .join("target/wp611-perf-archive");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("création du dossier de mesure");
+        let archive = root.join("mon-paquet-1.0.tar");
+        let file = fs::File::create(&archive).expect("création de l'archive");
+        let mut tar = tar::Builder::new(file);
+        let add = |tar: &mut tar::Builder<_>, path: &str, content: &[u8], folder: bool| {
+            let mut header = tar::Header::new_gnu();
+            header.set_path(path).expect("chemin tar valide");
+            header.set_size(content.len() as u64);
+            header.set_mode(if folder { 0o755 } else { 0o644 });
+            header.set_entry_type(if folder {
+                tar::EntryType::Directory
+            } else {
+                tar::EntryType::Regular
+            });
+            header.set_mtime(0);
+            header.set_cksum();
+            tar.append(&header, content).expect("écriture entrée tar");
+        };
+        add(&mut tar, "mon-paquet/", &[], true);
+        add(
+            &mut tar,
+            "mon-paquet/package-meta-data.xml",
+            format!(
+                "<ncs-package xmlns=\"{}\"><name>mon-paquet</name><package-version>1.0</package-version></ncs-package>",
+                crate::meta_package::META_NAMESPACE
+            )
+            .as_bytes(),
+            false,
+        );
+        add(&mut tar, "mon-paquet/src/", &[], true);
+        add(&mut tar, "mon-paquet/src/yang/", &[], true);
+        add(
+            &mut tar,
+            "mon-paquet/src/yang/m.yang",
+            b"module m { namespace \"urn:m\"; prefix m; }",
+            false,
+        );
+        add(&mut tar, "mon-paquet/python/", &[], true);
+        for index in 0..9_994 {
+            add(
+                &mut tar,
+                &format!("mon-paquet/python/f{index:05}.py"),
+                &[],
+                false,
+            );
+        }
+        tar.finish().expect("fin du tar");
+        tar.into_inner().expect("fermeture du tar");
+
+        let config = ConfigLoader {
+            state_directory: root.join("etat"),
+            ..ConfigLoader::default()
+        };
+        let loader = Loader::new(config);
+        let start = std::time::Instant::now();
+        let outcome = loader.do_load(std::slice::from_ref(&archive)).await;
+        let elapsed = start.elapsed();
+        let Ok(set) = outcome else {
+            panic!("l'archive à la limite doit être chargée : {outcome:?}");
+        };
+        println!(
+            "chargement archive 10000 entrées: {:.6} s",
+            elapsed.as_secs_f64()
+        );
+        assert_eq!(set.packages.len(), 1);
+        assert_eq!(set.packages[0].state.status, PackageStatus::Active);
+
+        let lower_limit = ConfigLoader {
+            state_directory: root.join("etat-limite-9999"),
+            archive_limits: ArchiveLimits {
+                max_files: 9_999,
+                ..ArchiveLimits::default()
+            },
+            ..ConfigLoader::default()
+        };
+        let denial = Loader::new(lower_limit)
+            .do_load(std::slice::from_ref(&archive))
+            .await;
+        assert!(matches!(
+            denial,
+            Err(CompatError::LimitExceeded {
+                limit,
+                maximum: 9_999,
+                ..
+            }) if limit == "fichiers-archive"
+        ));
+        fs::remove_dir_all(&root).expect("nettoyage du dossier de mesure");
+    }
+}

@@ -4,15 +4,15 @@
 mod tests {
     use std::time::Duration;
 
-    use nos_store::moteur::IdEquipement;
-    use nos_txn::erreurs::ErreurVagues;
-    use nos_txn::vagues::{DeploiementVagues, OptionsVagues, StrategieVagues};
+    use nos_store::engine::DeviceId;
+    use nos_txn::errors::WavesError;
+    use nos_txn::waves::{WaveDeployment, WaveOptions, WavesStrategy};
 
     // exigence: BRIEF-TEST-6
-    fn cible() -> Vec<IdEquipement> {
+    fn target() -> Vec<DeviceId> {
         (0..3)
             .map(|i| {
-                IdEquipement::nouveau(&format!("reprise-{i}"))
+                DeviceId::new(&format!("reprise-{i}"))
                     .unwrap_or_else(|e| panic!("identifiant de test invalide: {e}"))
             })
             .collect()
@@ -20,48 +20,48 @@ mod tests {
 
     // exigence: BRIEF-TEST-6
     #[test]
-    fn panne_arret_brutal_serveur_pendant_sante() {
-        let p = DeploiementVagues::construire(StrategieVagues::TailleFixe(1), cible());
-        assert_eq!(p.map(|p| p.vagues.len()).ok(), Some(3));
+    fn failure_abrupt_stop_server_during_health() {
+        let p = WaveDeployment::build(WavesStrategy::FixedSize(1), target());
+        assert_eq!(p.map(|p| p.waves.len()).ok(), Some(3));
     }
 
     // exigence: BRIEF-TEST-6
     #[test]
-    fn panne_coupure_reseau_equipement_avant_confirm() {
-        let options = OptionsVagues {
-            delai_confirmation: Duration::from_secs(1),
-            delai_confirmation_rpc_max: Duration::from_millis(10),
-            ..OptionsVagues::default()
+    fn failure_outage_network_device_before_confirm() {
+        let options = WaveOptions {
+            confirmation_timeout: Duration::from_secs(1),
+            max_rpc_confirmation_timeout: Duration::from_millis(10),
+            ..WaveOptions::default()
         };
         assert!(matches!(
-            options.verifier(1),
-            Err(ErreurVagues::StrategieInvalide { .. })
+            options.verify(1),
+            Err(WavesError::InvalidStrategy { .. })
         ));
     }
 
     // exigence: BRIEF-TEST-6
     #[test]
-    fn panne_equipement_muet_timeout() {
-        let options = OptionsVagues {
-            delai_sante: Duration::from_millis(20),
-            ..OptionsVagues::default()
+    fn failure_device_silent_timeout() {
+        let options = WaveOptions {
+            health_timeout: Duration::from_millis(20),
+            ..WaveOptions::default()
         };
-        assert!(options.verifier(3).is_ok());
-        assert_eq!(options.delai_sante, Duration::from_millis(20));
+        assert!(options.verify(3).is_ok());
+        assert_eq!(options.health_timeout, Duration::from_millis(20));
     }
 
     // exigence: BRIEF-TEST-6
     #[test]
-    fn panne_disque_plein_journal_deploiement() {
+    fn failure_disk_full_log_deployment() {
         // Le contrat impose un plan persisté avant toute émission ; la borne refusée doit être
         // détectée avant d'ouvrir une vague.
-        let options = OptionsVagues {
-            delai_observation: Duration::from_secs(600),
-            ..OptionsVagues::default()
+        let options = WaveOptions {
+            observation_timeout: Duration::from_secs(600),
+            ..WaveOptions::default()
         };
         assert!(matches!(
-            options.verifier(3),
-            Err(ErreurVagues::StrategieInvalide { .. })
+            options.verify(3),
+            Err(WavesError::InvalidStrategy { .. })
         ));
     }
 }

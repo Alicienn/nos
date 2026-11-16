@@ -1,15 +1,15 @@
-//! Conformité J2 : nœud de contexte de départ d'une évaluation XPath (`NSO-TEMPLATE-CONTEXTE-01`).
+//! Conformité J2 : nœud de contexte de départ d'une évaluation XPath (`NSO-TEMPLATE-CONTEXT-01`).
 //!
-//! Le nœud de contexte de départ est celui qu'on donne à `ContexteXPath::nouveau` (l'instance, ou le
+//! Le nœud de contexte de départ est celui qu'on donne à `XPathContext::new` (l'instance, ou le
 //! nœud donné à l'appel d'API) : `.`, `current()` et les chemins relatifs partent de lui. La racine
 //! distincte du contexte (`set-root-node`) relève du moteur de templates (J3), pas de cette crate.
 
 use std::sync::Arc;
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
-use nos_data::xpath::{ContexteXPath, Expression, Prefixes, ValeurXPath};
-use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+use nos_data::tree::DataTree;
+use nos_data::path::DataPath;
+use nos_data::xpath::{XPathContext, Expression, Prefixes, XPathValue};
+use nos_yang::context::{ContextBuilder, FormatSource};
 
 const MODULE: &str = r#"
 module ex-ctx {
@@ -24,77 +24,77 @@ module ex-ctx {
 }
 "#;
 
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>, quoi: &str) -> T {
-    r.unwrap_or_else(|e| panic!("{quoi} : {e:?}"))
+fn ok<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
+    r.unwrap_or_else(|e| panic!("{what} : {e:?}"))
 }
 
-fn arbre() -> ArbreDonnees {
+fn tree() -> DataTree {
     let b = ok(
-        ConstructeurContexte::nouveau().ajouter_module_texte(MODULE, FormatSource::Yang),
+        ContextBuilder::new().add_module_text(MODULE, FormatSource::Yang),
         "module",
     );
-    let mut a = ArbreDonnees::nouveau(Arc::new(ok(b.compiler(), "schéma")));
-    for (nom, vlan) in [("s1", "100"), ("s2", "200")] {
-        let base = format!("/ex-ctx:services/service[nom='{nom}']");
-        let chemin = ok(CheminDonnees::analyser(&format!("{base}/vlan")), "chemin");
-        let chemin = ok(chemin.resoudre(a.schema()), "résolution").0;
-        ok(a.definir_texte(&chemin, vlan), "valeur");
+    let mut a = DataTree::new(Arc::new(ok(b.compile(), "schéma")));
+    for (name, vlan) in [("s1", "100"), ("s2", "200")] {
+        let base = format!("/ex-ctx:services/service[nom='{name}']");
+        let path = ok(DataPath::parse(&format!("{base}/vlan")), "chemin");
+        let path = ok(path.resolve(a.schema()), "résolution").0;
+        ok(a.define_text(&path, vlan), "valeur");
     }
     a
 }
 
-fn instance(a: &ArbreDonnees, nom: &str) -> CheminDonnees {
-    let brut = ok(
-        CheminDonnees::analyser(&format!("/ex-ctx:services/service[nom='{nom}']")),
+fn instance(a: &DataTree, name: &str) -> DataPath {
+    let raw = ok(
+        DataPath::parse(&format!("/ex-ctx:services/service[nom='{name}']")),
         "chemin de l'instance",
     );
-    ok(brut.resoudre(a.schema()), "résolution").0
+    ok(raw.resolve(a.schema()), "résolution").0
 }
 
-fn evaluer(a: &ArbreDonnees, depart: &CheminDonnees, texte: &str) -> ValeurXPath {
-    let p = Prefixes::nouveau()
-        .avec("cx", "ex-ctx")
-        .avec_module_courant("ex-ctx");
-    let c = ContexteXPath::nouveau(a, depart);
+fn evaluate(a: &DataTree, departure: &DataPath, text: &str) -> XPathValue {
+    let p = Prefixes::new()
+        .with("cx", "ex-ctx")
+        .with_current_module("ex-ctx");
+    let c = XPathContext::new(a, departure);
     ok(
-        ok(Expression::analyser(texte, &p), texte).evaluer(&c),
-        texte,
+        ok(Expression::parse(text, &p), text).evaluate(&c),
+        text,
     )
 }
 
-fn chaine(a: &ArbreDonnees, depart: &CheminDonnees, texte: &str) -> String {
-    match evaluer(a, depart, texte) {
-        ValeurXPath::Chaine(s) => s,
-        autre => panic!("{texte} : chaîne attendue, reçu {autre:?}"),
+fn chain(a: &DataTree, departure: &DataPath, text: &str) -> String {
+    match evaluate(a, departure, text) {
+        XPathValue::Chain(s) => s,
+        other => panic!("{text} : chaîne attendue, reçu {other:?}"),
     }
 }
 
-fn noeuds(a: &ArbreDonnees, depart: &CheminDonnees, texte: &str) -> Vec<String> {
-    match evaluer(a, depart, texte) {
-        ValeurXPath::Noeuds(n) => n.iter().map(ToString::to_string).collect(),
-        autre => panic!("{texte} : ensemble de nœuds attendu, reçu {autre:?}"),
+fn nodes(a: &DataTree, departure: &DataPath, text: &str) -> Vec<String> {
+    match evaluate(a, departure, text) {
+        XPathValue::Nodes(n) => n.iter().map(ToString::to_string).collect(),
+        other => panic!("{text} : ensemble de nœuds attendu, reçu {other:?}"),
     }
 }
 
 // exigence: NSO-TEMPLATE-CONTEXTE-01
 #[test]
-fn contexte_de_depart_est_le_noeud_donne() {
-    let a = arbre();
-    for (nom, vlan) in [("s1", "100"), ("s2", "200")] {
-        let depart = instance(&a, nom);
+fn start_context_is_given_node() {
+    let a = tree();
+    for (name, vlan) in [("s1", "100"), ("s2", "200")] {
+        let departure = instance(&a, name);
         // Le nœud de contexte de départ est l'instance donnée à l'appel.
         assert_eq!(
-            noeuds(&a, &depart, "."),
-            vec![depart.to_string()],
-            "« . » désigne le nœud donné ({nom})"
+            nodes(&a, &departure, "."),
+            vec![departure.to_string()],
+            "« . » désigne le nœud donné ({name})"
         );
         assert_eq!(
-            noeuds(&a, &depart, "current()"),
-            vec![depart.to_string()],
-            "current() désigne le nœud donné ({nom})"
+            nodes(&a, &departure, "current()"),
+            vec![departure.to_string()],
+            "current() désigne le nœud donné ({name})"
         );
         // Un chemin relatif part de ce nœud : il lit les feuilles de cette instance, pas d'une autre.
-        assert_eq!(chaine(&a, &depart, "string(nom)"), nom);
-        assert_eq!(chaine(&a, &depart, "string(vlan)"), vlan);
+        assert_eq!(chain(&a, &departure, "string(nom)"), name);
+        assert_eq!(chain(&a, &departure, "string(vlan)"), vlan);
     }
 }

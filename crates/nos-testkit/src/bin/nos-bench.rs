@@ -5,25 +5,25 @@
 //!           [--reference <fichier>] [--machine <nom>] [--commit <sha>]
 //! ```
 //!
-//! Codes de sortie : 0 aucun recul (ou aucune référence), 1 recul de plus de 5 %, 2 usage ou
-//! erreur d'exécution, 3 référence incompatible (autre machine, autre profil ou unités différentes).
+//! Codes de output : 0 none recul (or none_one référence), 1 recul de more de 5 %, 2 usage or
+//! error d'exécution, 3 référence incompatible (other machine, other profile or unités différentes).
 
 use std::process::ExitCode;
 
-use nos_testkit::bench::lancer_commande;
+use nos_testkit::bench::launch_command;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let racine = match std::env::current_dir() {
-        Ok(dossier) => dossier,
+    let root = match std::env::current_dir() {
+        Ok(folder) => folder,
         Err(e) => {
             eprintln!("nos-bench : dossier courant illisible : {e}");
             return ExitCode::from(2);
         }
     };
-    let sortie = lancer_commande(&args, &racine, std::env::var("NOS_BENCH_MACHINE").ok()).await;
-    print!("{}", sortie.standard);
-    eprint!("{}", sortie.erreur);
-    ExitCode::from(sortie.code)
+    let output = launch_command(&args, &root, std::env::var("NOS_BENCH_MACHINE").ok()).await;
+    print!("{}", output.standard);
+    eprint!("{}", output.error);
+    ExitCode::from(output.code)
 }

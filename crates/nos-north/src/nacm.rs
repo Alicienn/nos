@@ -6,12 +6,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use crate::erreurs::ErreurNacm;
-use nos_data::arbre::ArbreDonnees;
+pub use crate::errors::NacmError;
+use nos_data::tree::DataTree;
 
 /// Type d'opération contrôlée par NACM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TypeAcces {
+pub enum AccessType {
     /// Lecture de données ou d'un événement.
     Read,
     /// Création d'un nœud.
@@ -28,25 +28,25 @@ pub enum TypeAcces {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionNacm {
     /// L'opération est autorisée par les règles en vigueur.
-    Permis,
+    Permitted,
     /// L'opération est refusée, sans divulguer le motif ni l'existence du nœud.
-    Refuse,
+    Refused,
 }
 
 /// Session locale de récupération, créée uniquement par l'option de démarrage locale.
 #[derive(Clone, PartialEq, Eq)]
-pub struct SessionRecuperation {
-    _scelle: (),
+pub struct RecoverySession {
+    _sealed: (),
 }
 
-impl SessionRecuperation {
+impl RecoverySession {
     /// Crée le sceau après lecture de l'option locale de démarrage, jamais depuis un paquet réseau.
-    pub(crate) fn depuis_demarrage_local() -> Self {
-        Self { _scelle: () }
+    pub(crate) fn from_local_startup() -> Self {
+        Self { _sealed: () }
     }
 }
 
-impl std::fmt::Debug for SessionRecuperation {
+impl std::fmt::Debug for RecoverySession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SessionRecuperation([expurgée])")
     }
@@ -56,13 +56,13 @@ impl std::fmt::Debug for SessionRecuperation {
 #[derive(Clone, PartialEq, Eq)]
 pub struct SessionNacm {
     /// Nom de l'utilisateur authentifié.
-    pub utilisateur: String,
+    pub user: String,
     /// Groupes connus au début de la requête.
-    pub groupes: Vec<String>,
+    pub groups: Vec<String>,
     /// Groupes du transport, ignorés si `enable-external-groups` est désactivé.
-    groupes_transport: Vec<String>,
+    transport_groups: Vec<String>,
     /// Indique une session de récupération locale; une valeur réseau est toujours ignorée.
-    recuperation_locale: bool,
+    local_recovery: bool,
 }
 
 impl std::fmt::Debug for SessionNacm {
@@ -70,145 +70,145 @@ impl std::fmt::Debug for SessionNacm {
         f.debug_struct("SessionNacm")
             .field("utilisateur", &"[expurgé]")
             .field("groupes", &"[expurgés]")
-            .field("recuperation_locale", &self.recuperation_locale)
+            .field("recuperation_locale", &self.local_recovery)
             .finish()
     }
 }
 
 impl SessionNacm {
     /// Construit une session authentifiée sans privilège de récupération.
-    pub fn authentifiee(utilisateur: String, groupes: Vec<String>) -> Self {
+    pub fn authenticated(user: String, groups: Vec<String>) -> Self {
         Self {
-            utilisateur,
-            groupes,
-            groupes_transport: Vec::new(),
-            recuperation_locale: false,
+            user,
+            groups,
+            transport_groups: Vec::new(),
+            local_recovery: false,
         }
     }
 
     /// Construit une identité avec les groupes fournis par l'authentificateur de transport.
-    pub fn authentifiee_avec_groupes_transport(
-        utilisateur: String,
-        groupes: Vec<String>,
-        groupes_transport: Vec<String>,
+    pub fn authenticated_with_transport_groups(
+        user: String,
+        groups: Vec<String>,
+        transport_groups: Vec<String>,
     ) -> Self {
         Self {
-            utilisateur,
-            groupes,
-            groupes_transport,
-            recuperation_locale: false,
+            user,
+            groups,
+            transport_groups,
+            local_recovery: false,
         }
     }
 
     /// Marque la session avec un sceau de récupération réservé au démarrage local.
-    pub fn en_recuperation(mut self, sceau: &SessionRecuperation) -> Self {
-        let _ = sceau;
-        self.recuperation_locale = true;
+    pub fn recovery(mut self, seal: &RecoverySession) -> Self {
+        let _ = seal;
+        self.local_recovery = true;
         self
     }
 }
 
 /// Règle ordonnée d'autorisation sur une opération et un chemin YANG.
 #[derive(Clone, PartialEq, Eq)]
-pub struct RegleNacm {
+pub struct NacmRule {
     /// Nom de la règle, unique dans sa liste.
-    pub nom: String,
+    pub name: String,
     /// Motif de module ou `*`.
     pub module: String,
     /// Motif de chemin; `None` vise une opération RPC.
-    pub chemin: Option<String>,
+    pub path: Option<String>,
     /// Nom RPC ou `*` pour une opération protocole.
     pub rpc: Option<String>,
     /// Opérations couvertes par la règle.
-    pub acces: Vec<TypeAcces>,
+    pub access: Vec<AccessType>,
     /// Valeur NACM spéciale `*`, distincte d'une liste de bits vide.
-    pub tous_acces: bool,
+    pub all_access: bool,
     /// Groupes auxquels la règle s'applique.
-    pub groupes: Vec<String>,
+    pub groups: Vec<String>,
     /// Motif de commande déjà tokenisée; `*` correspond à un token complet seulement.
-    pub commande: Option<Vec<String>>,
+    pub command: Option<Vec<String>>,
     /// Décision de la première règle correspondante.
     pub decision: DecisionNacm,
     /// Type de cible; `None` applique la règle aux opérations RPC et aux nœuds de données.
-    pub type_regle: Option<TypeRegleNacm>,
+    pub rule_type: Option<NacmRuleType>,
 }
 
-impl std::fmt::Debug for RegleNacm {
+impl std::fmt::Debug for NacmRule {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RegleNacm")
             .field("nom", &"[expurgé]")
             .field("module", &"[expurgé]")
-            .field("chemin", &self.chemin.as_ref().map(|_| "[expurgé]"))
+            .field("chemin", &self.path.as_ref().map(|_| "[expurgé]"))
             .field("rpc", &self.rpc.as_ref().map(|_| "[expurgé]"))
             .field("acces", &"[bits expurgés]")
             .field("groupes", &"[expurgés]")
-            .field("commande", &self.commande.as_ref().map(|_| "[expurgée]"))
+            .field("commande", &self.command.as_ref().map(|_| "[expurgée]"))
             .field("decision", &self.decision)
-            .field("type_regle", &self.type_regle)
+            .field("type_regle", &self.rule_type)
             .finish()
     }
 }
 
 /// Portée d'une règle NACM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TypeRegleNacm {
+pub enum NacmRuleType {
     /// RPC ou commande protégée par `exec`.
-    OperationProtocole,
+    ProtocolOperation,
     /// Nœud de données, action ou notification.
-    NoeudDonnees,
+    NodeData,
 }
 
 /// Liste ordonnée de règles NACM.
 #[derive(Clone, PartialEq, Eq)]
-pub struct ListeReglesNacm {
+pub struct NacmRuleList {
     /// Groupes couverts; vide signifie tous les groupes.
-    pub groupes: Vec<String>,
+    pub groups: Vec<String>,
     /// Règles évaluées dans l'ordre du vecteur.
-    pub regles: Vec<RegleNacm>,
+    pub rules: Vec<NacmRule>,
     /// Groupes locaux liés explicitement à des utilisateurs.
-    pub utilisateurs: Vec<String>,
+    pub users: Vec<String>,
     /// Groupes issus de l'identité transport, utilisables seulement si activés.
-    pub groupes_externes: Vec<String>,
+    pub external_groups: Vec<String>,
 }
 
-impl std::fmt::Debug for ListeReglesNacm {
+impl std::fmt::Debug for NacmRuleList {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ListeReglesNacm")
             .field("groupes", &"[expurgés]")
             .field("utilisateurs", &"[expurgés]")
             .field("groupes_externes", &"[expurgés]")
-            .field("nombre_regles", &self.regles.len())
+            .field("nombre_regles", &self.rules.len())
             .finish()
     }
 }
 
 /// Instantané immuable de la configuration NACM au début d'une requête.
 #[derive(Clone, PartialEq, Eq)]
-pub struct ReglesEnVigueur {
+pub struct RulesInForce {
     /// Numéro de génération monotone du chargement.
     pub generation: u64,
     /// Active ou désactive NACM selon `enable-nacm`.
-    pub actif: bool,
+    pub active: bool,
     /// Distingue `enable-nacm=false` d'une configuration non encore opérationnelle.
-    pub configuration_operationnelle: bool,
+    pub operational_configuration: bool,
     /// Autorise l'ajout des groupes fournis par le transport à l'identité locale.
-    pub groupes_externes_actifs: bool,
+    pub active_external_groups: bool,
     /// Valeurs de repli pour les opérations sans règle correspondante.
-    pub exec_defaut: DecisionNacm,
+    pub exec_default: DecisionNacm,
     /// Valeur de repli pour les lectures sans règle correspondante.
-    pub lecture_defaut: DecisionNacm,
+    pub reading_default: DecisionNacm,
     /// Valeur de repli pour les écritures sans règle correspondante.
-    pub ecriture_defaut: DecisionNacm,
+    pub default_write: DecisionNacm,
     /// Listes évaluées strictement dans leur ordre de configuration.
-    pub listes: Vec<ListeReglesNacm>,
+    pub lists: Vec<NacmRuleList>,
 }
 
-impl std::fmt::Debug for ReglesEnVigueur {
+impl std::fmt::Debug for RulesInForce {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReglesEnVigueur")
             .field("generation", &self.generation)
-            .field("actif", &self.actif)
-            .field("groupes_externes_actifs", &self.groupes_externes_actifs)
+            .field("actif", &self.active)
+            .field("groupes_externes_actifs", &self.active_external_groups)
             .field("regles", &"[expurgées]")
             .finish()
     }
@@ -216,37 +216,37 @@ impl std::fmt::Debug for ReglesEnVigueur {
 
 /// Opération nord à autoriser avant tout effet observable.
 #[derive(Clone, PartialEq, Eq)]
-pub struct DemandeNacm {
+pub struct NacmRequest {
     /// Nom du module YANG, ou chaîne vide pour une commande globale.
     pub module: String,
     /// Chemin YANG ou nom RPC/commande déjà tokenisée.
-    pub chemin_ou_operation: String,
+    pub path_or_operation: String,
     /// Type de contrôle demandé.
-    pub acces: TypeAcces,
+    pub access: AccessType,
     /// Extension NACM `default-deny-all` applicable à la cible.
     pub default_deny_all: bool,
     /// Indique une commande CLI dont les tokens sont séparés et sûrs.
-    pub commande_tokenisee: Option<Vec<String>>,
-    /// Type exact de règle recherché; `None` utilise la portée de `acces`.
-    pub type_regle: Option<TypeRegleNacm>,
+    pub command_tokenized: Option<Vec<String>>,
+    /// Type exact de règle recherché; `None` utilise la portée de `access`.
+    pub rule_type: Option<NacmRuleType>,
     /// Marqueur YANG `default-deny-write` sur la cible.
     pub default_deny_write: bool,
     /// Opération NETCONF fermée : exception normative, toujours permise après recovery.
     pub close_session: bool,
     /// Opération NETCONF qui est refusée par défaut (`kill-session`/`delete-config`).
-    pub operation_protegee: bool,
+    pub protected_operation: bool,
     /// Le RPC est défini dans un module annoncé par les capacités serveur.
-    pub module_annonce: bool,
+    pub module_announcement: bool,
 }
 
-impl std::fmt::Debug for DemandeNacm {
+impl std::fmt::Debug for NacmRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DemandeNacm")
             .field("cible", &"[expurgée]")
-            .field("acces", &self.acces)
+            .field("acces", &self.access)
             .field(
                 "commande_tokenisee",
-                &self.commande_tokenisee.as_ref().map(|_| "[expurgée]"),
+                &self.command_tokenized.as_ref().map(|_| "[expurgée]"),
             )
             .finish()
     }
@@ -254,380 +254,380 @@ impl std::fmt::Debug for DemandeNacm {
 
 /// Nombre de refus observés par catégorie.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct CompteursNacm {
+pub struct NacmCounters {
     /// Opérations RPC ou commandes refusées.
-    pub operations_refusees: u64,
+    pub refused_operations: u64,
     /// Écritures de données refusées.
-    pub ecritures_refusees: u64,
+    pub writes_refused: u64,
     /// Notifications masquées ou refusées.
-    pub notifications_refusees: u64,
+    pub refused_notifications: u64,
 }
 
 /// Moteur NACM lié à un instantané immuable.
 #[derive(Debug, Clone)]
-pub struct MoteurNacm {
-    regles: Arc<ReglesEnVigueur>,
-    recuperation: Option<SessionRecuperation>,
-    operations_refusees: Arc<AtomicU64>,
-    ecritures_refusees: Arc<AtomicU64>,
-    notifications_refusees: Arc<AtomicU64>,
+pub struct NacmEngine {
+    rules: Arc<RulesInForce>,
+    recovery: Option<RecoverySession>,
+    refused_operations: Arc<AtomicU64>,
+    writes_refused: Arc<AtomicU64>,
+    refused_notifications: Arc<AtomicU64>,
 }
 
-impl MoteurNacm {
+impl NacmEngine {
     /// Crée un moteur à partir des règles publiées et d'une éventuelle récupération locale.
-    pub fn charger(
-        regles: ReglesEnVigueur,
-        recuperation: Option<SessionRecuperation>,
-    ) -> Result<Self, ErreurNacm> {
+    pub fn do_load(
+        rules: RulesInForce,
+        recovery: Option<RecoverySession>,
+    ) -> Result<Self, NacmError> {
         // Référence interne au constructeur local; aucune interface réseau ne peut l'appeler.
-        let _constructeur_local: fn() -> SessionRecuperation =
-            SessionRecuperation::depuis_demarrage_local;
-        if regles.generation == 0 {
-            return Err(ErreurNacm::ConfigurationInvalide);
+        let _local_builder: fn() -> RecoverySession =
+            RecoverySession::from_local_startup;
+        if rules.generation == 0 {
+            return Err(NacmError::InvalidConfiguration);
         }
         Ok(Self {
-            regles: Arc::new(regles),
-            recuperation,
-            operations_refusees: Arc::new(AtomicU64::new(0)),
-            ecritures_refusees: Arc::new(AtomicU64::new(0)),
-            notifications_refusees: Arc::new(AtomicU64::new(0)),
+            rules: Arc::new(rules),
+            recovery,
+            refused_operations: Arc::new(AtomicU64::new(0)),
+            writes_refused: Arc::new(AtomicU64::new(0)),
+            refused_notifications: Arc::new(AtomicU64::new(0)),
         })
     }
 
     /// Retourne l'instantané conservé pour toute la requête courante.
-    pub fn regles(&self) -> &ReglesEnVigueur {
-        &self.regles
+    pub fn rules(&self) -> &RulesInForce {
+        &self.rules
     }
 
     /// Renvoie un instantané des compteurs monotones de refus observés par ce moteur.
-    pub fn compteurs(&self) -> CompteursNacm {
-        CompteursNacm {
-            operations_refusees: self.operations_refusees.load(Ordering::Relaxed),
-            ecritures_refusees: self.ecritures_refusees.load(Ordering::Relaxed),
-            notifications_refusees: self.notifications_refusees.load(Ordering::Relaxed),
+    pub fn counters(&self) -> NacmCounters {
+        NacmCounters {
+            refused_operations: self.refused_operations.load(Ordering::Relaxed),
+            writes_refused: self.writes_refused.load(Ordering::Relaxed),
+            refused_notifications: self.refused_notifications.load(Ordering::Relaxed),
         }
     }
 
     /// Évalue une opération en mode refus par défaut; l'ordre des règles est conservé.
-    pub fn autoriser_operation(
+    pub fn authorize_operation(
         &self,
         session: &SessionNacm,
-        demande: &DemandeNacm,
-    ) -> Result<DecisionNacm, ErreurNacm> {
-        let resultat = self.evaluer_operation(session, demande);
-        if resultat == Ok(DecisionNacm::Refuse) {
-            match demande.acces {
-                TypeAcces::Create | TypeAcces::Update | TypeAcces::Delete => {
-                    Self::incrementer(&self.ecritures_refusees);
+        request: &NacmRequest,
+    ) -> Result<DecisionNacm, NacmError> {
+        let outcome = self.evaluate_operation(session, request);
+        if outcome == Ok(DecisionNacm::Refused) {
+            match request.access {
+                AccessType::Create | AccessType::Update | AccessType::Delete => {
+                    Self::increment(&self.writes_refused);
                 }
-                TypeAcces::Exec => Self::incrementer(&self.operations_refusees),
-                TypeAcces::Read => {}
+                AccessType::Exec => Self::increment(&self.refused_operations),
+                AccessType::Read => {}
             }
         }
-        resultat
+        outcome
     }
 
-    fn evaluer_operation(
+    fn evaluate_operation(
         &self,
         session: &SessionNacm,
-        demande: &DemandeNacm,
-    ) -> Result<DecisionNacm, ErreurNacm> {
-        if session.recuperation_locale && self.recuperation.is_some() {
-            return Ok(DecisionNacm::Permis);
+        request: &NacmRequest,
+    ) -> Result<DecisionNacm, NacmError> {
+        if session.local_recovery && self.recovery.is_some() {
+            return Ok(DecisionNacm::Permitted);
         }
-        if !self.regles.actif {
-            return Ok(DecisionNacm::Permis);
+        if !self.rules.active {
+            return Ok(DecisionNacm::Permitted);
         }
-        if demande.close_session {
-            return Ok(DecisionNacm::Permis);
+        if request.close_session {
+            return Ok(DecisionNacm::Permitted);
         }
-        if !self.regles.configuration_operationnelle
+        if !self.rules.operational_configuration
             && matches!(
-                demande.acces,
-                TypeAcces::Create | TypeAcces::Update | TypeAcces::Delete
+                request.access,
+                AccessType::Create | AccessType::Update | AccessType::Delete
             )
-            && !(session.recuperation_locale && self.recuperation.is_some())
+            && !(session.local_recovery && self.recovery.is_some())
         {
-            return Ok(DecisionNacm::Refuse);
+            return Ok(DecisionNacm::Refused);
         }
-        if demande.chemin_ou_operation.trim().is_empty() {
-            return Err(ErreurNacm::RegleInvalide);
+        if request.path_or_operation.trim().is_empty() {
+            return Err(NacmError::InvalidRule);
         }
-        if demande.chemin_ou_operation.starts_with('/')
-            && demande.type_regle != Some(TypeRegleNacm::OperationProtocole)
+        if request.path_or_operation.starts_with('/')
+            && request.rule_type != Some(NacmRuleType::ProtocolOperation)
         {
-            let chemin = nos_data::chemin::CheminDonnees::analyser(&demande.chemin_ou_operation)
-                .map_err(|_| ErreurNacm::RegleInvalide)?;
-            if chemin.est_racine() {
-                return Err(ErreurNacm::RegleInvalide);
+            let path = nos_data::path::DataPath::parse(&request.path_or_operation)
+                .map_err(|_| NacmError::InvalidRule)?;
+            if path.is_root() {
+                return Err(NacmError::InvalidRule);
             }
         }
-        let acces = demande.acces;
-        let groupe_present = |groupe: &str| {
-            session.groupes.iter().any(|g| g == groupe)
-                || self.regles.groupes_externes_actifs
-                    && session.groupes_transport.iter().any(|g| g == groupe)
+        let access = request.access;
+        let group_present = |group: &str| {
+            session.groups.iter().any(|g| g == group)
+                || self.rules.active_external_groups
+                    && session.transport_groups.iter().any(|g| g == group)
         };
-        let a_groupes = self.regles.listes.iter().any(|liste| {
-            liste.utilisateurs.iter().any(|u| u == &session.utilisateur)
-                || liste.groupes.iter().any(|g| groupe_present(g))
-                || (self.regles.groupes_externes_actifs
-                    && liste.groupes_externes.iter().any(|g| groupe_present(g)))
+        let has_groups = self.rules.lists.iter().any(|list| {
+            list.users.iter().any(|u| u == &session.user)
+                || list.groups.iter().any(|g| group_present(g))
+                || (self.rules.active_external_groups
+                    && list.external_groups.iter().any(|g| group_present(g)))
         });
-        if !a_groupes {
-            return Ok(self.defaut_operation(acces, demande));
+        if !has_groups {
+            return Ok(self.default_operation(access, request));
         }
-        for liste in &self.regles.listes {
-            if !liste.utilisateurs.iter().any(|u| u == &session.utilisateur)
-                && !liste.groupes.iter().any(|g| groupe_present(g))
-                && !(self.regles.groupes_externes_actifs
-                    && liste.groupes_externes.iter().any(|g| groupe_present(g)))
+        for list in &self.rules.lists {
+            if !list.users.iter().any(|u| u == &session.user)
+                && !list.groups.iter().any(|g| group_present(g))
+                && !(self.rules.active_external_groups
+                    && list.external_groups.iter().any(|g| group_present(g)))
             {
                 continue;
             }
-            for regle in &liste.regles {
-                let module = regle.module == "*" || regle.module == demande.module;
-                let operation = regle.chemin.as_deref().is_none_or(|p| {
-                    p == demande.chemin_ou_operation
-                        || demande
-                            .chemin_ou_operation
+            for rule in &list.rules {
+                let module = rule.module == "*" || rule.module == request.module;
+                let operation = rule.path.as_deref().is_none_or(|p| {
+                    p == request.path_or_operation
+                        || request
+                            .path_or_operation
                             .strip_prefix(p)
-                            .is_some_and(|reste| reste.starts_with('/') || reste.starts_with('['))
+                            .is_some_and(|remains| remains.starts_with('/') || remains.starts_with('['))
                 });
-                let rpc = regle
+                let rpc = rule
                     .rpc
                     .as_deref()
-                    .is_none_or(|nom| nom == "*" || nom == demande.chemin_ou_operation);
-                let groupe =
-                    regle.groupes.is_empty() || regle.groupes.iter().any(|g| groupe_present(g));
-                let type_regle = demande.type_regle.is_none_or(|type_demande| {
-                    regle
-                        .type_regle
-                        .is_none_or(|type_regle| type_regle == type_demande)
+                    .is_none_or(|name| name == "*" || name == request.path_or_operation);
+                let group =
+                    rule.groups.is_empty() || rule.groups.iter().any(|g| group_present(g));
+                let rule_type = request.rule_type.is_none_or(|type_demande| {
+                    rule
+                        .rule_type
+                        .is_none_or(|rule_type| rule_type == type_demande)
                 });
-                let commande = regle.commande.as_ref().is_none_or(|motif| {
-                    demande.commande_tokenisee.as_ref().is_some_and(|tokens| {
-                        motif.len() == tokens.len()
-                            && motif.iter().zip(tokens).all(|(m, t)| m == "*" || m == t)
+                let command = rule.command.as_ref().is_none_or(|pattern| {
+                    request.command_tokenized.as_ref().is_some_and(|tokens| {
+                        pattern.len() == tokens.len()
+                            && pattern.iter().zip(tokens).all(|(m, t)| m == "*" || m == t)
                     })
                 });
                 if module
                     && operation
                     && rpc
-                    && groupe
-                    && commande
-                    && type_regle
-                    && (regle.tous_acces || regle.acces.contains(&acces))
+                    && group
+                    && command
+                    && rule_type
+                    && (rule.all_access || rule.access.contains(&access))
                 {
-                    return Ok(regle.decision);
+                    return Ok(rule.decision);
                 }
             }
         }
-        Ok(self.defaut_operation(acces, demande))
+        Ok(self.default_operation(access, request))
     }
 
-    fn incrementer(compteur: &AtomicU64) {
-        let _ = compteur.try_update(Ordering::Relaxed, Ordering::Relaxed, |valeur| {
-            Some(valeur.saturating_add(1))
+    fn increment(counter: &AtomicU64) {
+        let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            Some(value.saturating_add(1))
         });
     }
 
-    fn defaut_operation(&self, acces: TypeAcces, demande: &DemandeNacm) -> DecisionNacm {
-        if demande.operation_protegee
-            || (demande.default_deny_all && (acces != TypeAcces::Exec || demande.module_annonce))
+    fn default_operation(&self, access: AccessType, request: &NacmRequest) -> DecisionNacm {
+        if request.protected_operation
+            || (request.default_deny_all && (access != AccessType::Exec || request.module_announcement))
         {
-            return DecisionNacm::Refuse;
+            return DecisionNacm::Refused;
         }
-        let ecriture = matches!(
-            acces,
-            TypeAcces::Create | TypeAcces::Update | TypeAcces::Delete
+        let writing = matches!(
+            access,
+            AccessType::Create | AccessType::Update | AccessType::Delete
         );
-        if ecriture && demande.default_deny_write {
-            return DecisionNacm::Refuse;
+        if writing && request.default_deny_write {
+            return DecisionNacm::Refused;
         }
-        match acces {
-            TypeAcces::Read => self.regles.lecture_defaut,
-            TypeAcces::Exec => self.regles.exec_defaut,
-            TypeAcces::Create | TypeAcces::Update | TypeAcces::Delete => {
-                self.regles.ecriture_defaut
+        match access {
+            AccessType::Read => self.rules.reading_default,
+            AccessType::Exec => self.rules.exec_default,
+            AccessType::Create | AccessType::Update | AccessType::Delete => {
+                self.rules.default_write
             }
         }
     }
 
     /// Élague les nœuds non lisibles et conserve les ancêtres nécessaires aux nœuds autorisés.
-    pub fn filtrer_lecture(
+    pub fn filter_read(
         &self,
         session: &SessionNacm,
-        arbre: &ArbreDonnees,
-    ) -> Result<ArbreDonnees, ErreurNacm> {
-        if !self.regles.actif || (session.recuperation_locale && self.recuperation.is_some()) {
-            return Ok(arbre.clone());
+        tree: &DataTree,
+    ) -> Result<DataTree, NacmError> {
+        if !self.rules.active || (session.local_recovery && self.recovery.is_some()) {
+            return Ok(tree.clone());
         }
-        let mut autorises = Vec::new();
-        for (chemin, vue) in arbre.parcourir() {
-            let demande = DemandeNacm {
-                module: vue.module().to_owned(),
-                chemin_ou_operation: chemin.to_string(),
-                acces: TypeAcces::Read,
+        let mut authorized_list = Vec::new();
+        for (path, view) in tree.browse() {
+            let request = NacmRequest {
+                module: view.module().to_owned(),
+                path_or_operation: path.to_string(),
+                access: AccessType::Read,
                 default_deny_all: false,
-                commande_tokenisee: None,
-                type_regle: Some(TypeRegleNacm::NoeudDonnees),
+                command_tokenized: None,
+                rule_type: Some(NacmRuleType::NodeData),
                 default_deny_write: false,
                 close_session: false,
-                operation_protegee: false,
-                module_annonce: true,
+                protected_operation: false,
+                module_announcement: true,
             };
-            // `extraire` conserve tout le sous-arbre d'un chemin choisi. Ne choisir que les
+            // `extract` conserve tout le sous-arbre d'un chemin choisi. Ne choisir que les
             // feuilles autorisées (et les nœuds vides) empêche qu'un conteneur lisible ne
             // réintroduise ses descendants refusés.
-            if self.evaluer_operation(session, &demande)? == DecisionNacm::Permis
-                && vue.enfants().is_empty()
+            if self.evaluate_operation(session, &request)? == DecisionNacm::Permitted
+                && view.children().is_empty()
             {
-                autorises.push(chemin);
+                authorized_list.push(path);
             }
         }
-        Ok(arbre.extraire(&autorises))
+        Ok(tree.extract(&authorized_list))
     }
 
     /// Vérifie les droits de lecture portant sur une notification.
-    pub fn autoriser_notification(
+    pub fn authorize_notification(
         &self,
         session: &SessionNacm,
-        notification: &crate::notifications::NotificationNord,
-    ) -> Result<DecisionNacm, ErreurNacm> {
-        let resultat = self.evaluer_operation(
+        notification: &crate::notifications::NorthboundNotification,
+    ) -> Result<DecisionNacm, NacmError> {
+        let outcome = self.evaluate_operation(
             session,
-            &DemandeNacm {
+            &NacmRequest {
                 module: notification.module.clone(),
-                chemin_ou_operation: format!("/{}:{}", notification.module, notification.nom),
-                acces: TypeAcces::Read,
+                path_or_operation: format!("/{}:{}", notification.module, notification.name),
+                access: AccessType::Read,
                 default_deny_all: false,
-                commande_tokenisee: None,
-                type_regle: Some(TypeRegleNacm::NoeudDonnees),
+                command_tokenized: None,
+                rule_type: Some(NacmRuleType::NodeData),
                 default_deny_write: false,
                 close_session: false,
-                operation_protegee: false,
-                module_annonce: true,
+                protected_operation: false,
+                module_announcement: true,
             },
         );
-        if resultat == Ok(DecisionNacm::Refuse) {
-            Self::incrementer(&self.notifications_refusees);
+        if outcome == Ok(DecisionNacm::Refused) {
+            Self::increment(&self.refused_notifications);
         }
-        resultat
+        outcome
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        DecisionNacm, DemandeNacm, ErreurNacm, ListeReglesNacm, MoteurNacm, RegleNacm,
-        ReglesEnVigueur, SessionNacm, TypeAcces, TypeRegleNacm,
+        DecisionNacm, NacmRequest, NacmError, NacmRuleList, NacmEngine, NacmRule,
+        RulesInForce, SessionNacm, AccessType, NacmRuleType,
     };
     use std::sync::Arc;
 
-    use nos_data::arbre::ArbreDonnees;
-    use nos_data::chemin::CheminDonnees;
-    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+    use nos_data::tree::DataTree;
+    use nos_data::path::DataPath;
+    use nos_yang::context::{ContextBuilder, FormatSource};
 
-    fn configuration() -> ReglesEnVigueur {
-        ReglesEnVigueur {
+    fn configuration() -> RulesInForce {
+        RulesInForce {
             generation: 1,
-            actif: true,
-            configuration_operationnelle: true,
-            groupes_externes_actifs: false,
-            exec_defaut: DecisionNacm::Refuse,
-            lecture_defaut: DecisionNacm::Refuse,
-            ecriture_defaut: DecisionNacm::Refuse,
-            listes: Vec::new(),
+            active: true,
+            operational_configuration: true,
+            active_external_groups: false,
+            exec_default: DecisionNacm::Refused,
+            reading_default: DecisionNacm::Refused,
+            default_write: DecisionNacm::Refused,
+            lists: Vec::new(),
         }
     }
 
-    fn demande(acces: TypeAcces, cible: &str) -> DemandeNacm {
-        DemandeNacm {
+    fn request(access: AccessType, target: &str) -> NacmRequest {
+        NacmRequest {
             module: "exemple".to_owned(),
-            chemin_ou_operation: cible.to_owned(),
-            acces,
+            path_or_operation: target.to_owned(),
+            access,
             default_deny_all: false,
-            commande_tokenisee: None,
-            type_regle: None,
+            command_tokenized: None,
+            rule_type: None,
             default_deny_write: false,
             close_session: false,
-            operation_protegee: false,
-            module_annonce: true,
+            protected_operation: false,
+            module_announcement: true,
         }
     }
 
     #[test]
-    fn la_generation_zero_est_refusee() {
-        let regles = ReglesEnVigueur {
+    fn generation_zero_is_refused() {
+        let rules = RulesInForce {
             generation: 0,
-            actif: true,
-            configuration_operationnelle: true,
-            groupes_externes_actifs: false,
-            exec_defaut: DecisionNacm::Refuse,
-            lecture_defaut: DecisionNacm::Refuse,
-            ecriture_defaut: DecisionNacm::Refuse,
-            listes: Vec::new(),
+            active: true,
+            operational_configuration: true,
+            active_external_groups: false,
+            exec_default: DecisionNacm::Refused,
+            reading_default: DecisionNacm::Refused,
+            default_write: DecisionNacm::Refused,
+            lists: Vec::new(),
         };
         assert!(matches!(
-            MoteurNacm::charger(regles, None),
-            Err(ErreurNacm::ConfigurationInvalide)
+            NacmEngine::do_load(rules, None),
+            Err(NacmError::InvalidConfiguration)
         ));
     }
 
     #[test]
-    fn une_session_authentifiee_ne_peut_pas_activer_la_recuperation() {
-        let session = SessionNacm::authentifiee("operateur".to_owned(), Vec::new());
-        assert!(!session.recuperation_locale);
+    fn authenticated_session_cannot_activate_recovery() {
+        let session = SessionNacm::authenticated("operateur".to_owned(), Vec::new());
+        assert!(!session.local_recovery);
     }
 
     #[test]
-    fn les_chemins_vides_ou_mal_formes_sont_refuses() {
-        let moteur = MoteurNacm::charger(configuration(), None).expect("configuration valide");
-        let session = SessionNacm::authentifiee("utilisateur".to_owned(), Vec::new());
+    fn empty_or_malformed_paths_refused() {
+        let engine = NacmEngine::do_load(configuration(), None).expect("configuration valide");
+        let session = SessionNacm::authenticated("utilisateur".to_owned(), Vec::new());
         assert_eq!(
-            moteur.autoriser_operation(&session, &demande(TypeAcces::Read, "")),
-            Err(ErreurNacm::RegleInvalide)
+            engine.authorize_operation(&session, &request(AccessType::Read, "")),
+            Err(NacmError::InvalidRule)
         );
         assert_eq!(
-            moteur.autoriser_operation(&session, &demande(TypeAcces::Read, "/module:chemin[")),
-            Err(ErreurNacm::RegleInvalide)
+            engine.authorize_operation(&session, &request(AccessType::Read, "/module:chemin[")),
+            Err(NacmError::InvalidRule)
         );
     }
 
     #[test]
-    fn les_compteurs_saturent_par_categorie_de_refus() {
-        let moteur = MoteurNacm::charger(configuration(), None).expect("configuration valide");
-        let session = SessionNacm::authentifiee("utilisateur".to_owned(), Vec::new());
+    fn counters_saturate_per_denial_category() {
+        let engine = NacmEngine::do_load(configuration(), None).expect("configuration valide");
+        let session = SessionNacm::authenticated("utilisateur".to_owned(), Vec::new());
         assert_eq!(
-            moteur.autoriser_operation(&session, &demande(TypeAcces::Exec, "redemarrer")),
-            Ok(DecisionNacm::Refuse)
+            engine.authorize_operation(&session, &request(AccessType::Exec, "redemarrer")),
+            Ok(DecisionNacm::Refused)
         );
         assert_eq!(
-            moteur.autoriser_operation(
+            engine.authorize_operation(
                 &session,
-                &demande(TypeAcces::Update, "/exemple:systeme/secret"),
+                &request(AccessType::Update, "/exemple:systeme/secret"),
             ),
-            Ok(DecisionNacm::Refuse)
+            Ok(DecisionNacm::Refused)
         );
-        let compteurs = moteur.compteurs();
-        assert_eq!(compteurs.operations_refusees, 1);
-        assert_eq!(compteurs.ecritures_refusees, 1);
-        assert_eq!(compteurs.notifications_refusees, 0);
+        let counters = engine.counters();
+        assert_eq!(counters.refused_operations, 1);
+        assert_eq!(counters.writes_refused, 1);
+        assert_eq!(counters.refused_notifications, 0);
     }
 
     #[test]
-    fn les_noms_injectes_ne_sont_pas_affiches() {
+    fn injected_names_not_displayed() {
         let secret = "admin\\n\"cache";
-        let session = SessionNacm::authentifiee(secret.to_owned(), vec![secret.to_owned()]);
-        let demande = demande(TypeAcces::Exec, secret);
-        assert!(!format!("{session:?} {demande:?}").contains(secret));
+        let session = SessionNacm::authenticated(secret.to_owned(), vec![secret.to_owned()]);
+        let request = request(AccessType::Exec, secret);
+        assert!(!format!("{session:?} {request:?}").contains(secret));
     }
 
     #[test]
-    fn un_conteneur_lisible_ne_revele_pas_une_feuille_refusee() {
-        let schema = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(
+    fn container_readable_does_not_reveal_refused_leaf() {
+        let schema = ContextBuilder::new()
+            .add_module_text(
                 r#"
 module nacm-interne {
   yang-version 1.1;
@@ -642,66 +642,66 @@ module nacm-interne {
                 FormatSource::Yang,
             )
             .expect("module valide")
-            .compiler()
+            .compile()
             .expect("modèle compilé");
-        let mut arbre = ArbreDonnees::nouveau(Arc::new(schema));
-        let visible = CheminDonnees::analyser("/nacm-interne:top/visible").expect("chemin valide");
-        let secret = CheminDonnees::analyser("/nacm-interne:top/secret").expect("chemin valide");
-        arbre
-            .definir_texte(&visible, "public")
+        let mut tree = DataTree::new(Arc::new(schema));
+        let visible = DataPath::parse("/nacm-interne:top/visible").expect("chemin valide");
+        let secret = DataPath::parse("/nacm-interne:top/secret").expect("chemin valide");
+        tree
+            .define_text(&visible, "public")
             .expect("feuille créée");
-        arbre
-            .definir_texte(&secret, "privé")
+        tree
+            .define_text(&secret, "privé")
             .expect("feuille créée");
 
-        let mut regles = configuration();
-        regles.listes.push(ListeReglesNacm {
-            groupes: vec!["lecture".to_owned()],
-            regles: vec![
-                RegleNacm {
-                    nom: "refuser-feuille".to_owned(),
+        let mut rules = configuration();
+        rules.lists.push(NacmRuleList {
+            groups: vec!["lecture".to_owned()],
+            rules: vec![
+                NacmRule {
+                    name: "refuser-feuille".to_owned(),
                     module: "*".to_owned(),
-                    chemin: Some("/nacm-interne:top/secret".to_owned()),
+                    path: Some("/nacm-interne:top/secret".to_owned()),
                     rpc: None,
-                    acces: vec![TypeAcces::Read],
-                    tous_acces: false,
-                    groupes: Vec::new(),
-                    commande: None,
-                    decision: DecisionNacm::Refuse,
-                    type_regle: Some(TypeRegleNacm::NoeudDonnees),
+                    access: vec![AccessType::Read],
+                    all_access: false,
+                    groups: Vec::new(),
+                    command: None,
+                    decision: DecisionNacm::Refused,
+                    rule_type: Some(NacmRuleType::NodeData),
                 },
-                RegleNacm {
-                    nom: "autoriser-conteneur".to_owned(),
+                NacmRule {
+                    name: "autoriser-conteneur".to_owned(),
                     module: "*".to_owned(),
-                    chemin: Some("/nacm-interne:top".to_owned()),
+                    path: Some("/nacm-interne:top".to_owned()),
                     rpc: None,
-                    acces: vec![TypeAcces::Read],
-                    tous_acces: false,
-                    groupes: Vec::new(),
-                    commande: None,
-                    decision: DecisionNacm::Permis,
-                    type_regle: Some(TypeRegleNacm::NoeudDonnees),
+                    access: vec![AccessType::Read],
+                    all_access: false,
+                    groups: Vec::new(),
+                    command: None,
+                    decision: DecisionNacm::Permitted,
+                    rule_type: Some(NacmRuleType::NodeData),
                 },
             ],
-            utilisateurs: Vec::new(),
-            groupes_externes: Vec::new(),
+            users: Vec::new(),
+            external_groups: Vec::new(),
         });
-        let moteur = MoteurNacm::charger(regles, None).expect("configuration valide");
-        let session = SessionNacm::authentifiee("lecteur".to_owned(), vec!["lecture".to_owned()]);
+        let engine = NacmEngine::do_load(rules, None).expect("configuration valide");
+        let session = SessionNacm::authenticated("lecteur".to_owned(), vec!["lecture".to_owned()]);
 
-        let filtre = moteur
-            .filtrer_lecture(&session, &arbre)
+        let filter = engine
+            .filter_read(&session, &tree)
             .expect("filtrage réussi");
-        assert!(filtre.obtenir(&visible).is_some());
-        assert!(filtre.obtenir(&secret).is_none());
+        assert!(filter.obtain(&visible).is_some());
+        assert!(filter.obtain(&secret).is_none());
     }
 
     #[test]
-    fn filtrage_grand_arbre_ne_revele_pas_la_cible_refusee() {
+    fn filtering_big_tree_does_not_reveal_refused_target() {
         use std::time::Instant;
 
-        let schema = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(
+        let schema = ContextBuilder::new()
+            .add_module_text(
                 r#"
 module nacm-bench {
   yang-version 1.1;
@@ -720,51 +720,51 @@ module nacm-bench {
                 FormatSource::Yang,
             )
             .expect("module valide")
-            .compiler()
+            .compile()
             .expect("modèle compilé");
-        let mut arbre = ArbreDonnees::nouveau(Arc::new(schema));
+        let mut tree = DataTree::new(Arc::new(schema));
         for index in 0..2_000 {
-            let identifiant = format!("device-{index:05}");
-            for (nom, valeur) in [("visible", "état-public"), ("secret", "état-privé")] {
-                let chemin = format!("/nacm-bench:records/item[id='{identifiant}']/{nom}");
-                let chemin = CheminDonnees::analyser(&chemin).expect("chemin valide");
-                arbre.definir_texte(&chemin, valeur).expect("feuille créée");
+            let identifier = format!("device-{index:05}");
+            for (name, value) in [("visible", "état-public"), ("secret", "état-privé")] {
+                let path = format!("/nacm-bench:records/item[id='{identifier}']/{name}");
+                let path = DataPath::parse(&path).expect("chemin valide");
+                tree.define_text(&path, value).expect("feuille créée");
             }
         }
 
-        let secret_refuse =
-            CheminDonnees::analyser("/nacm-bench:records/item[id='device-00000']/secret")
+        let secret_rejected =
+            DataPath::parse("/nacm-bench:records/item[id='device-00000']/secret")
                 .expect("chemin valide");
-        let mut regles = configuration();
-        regles.lecture_defaut = DecisionNacm::Permis;
-        regles.listes.push(ListeReglesNacm {
-            groupes: vec!["lecture".to_owned()],
-            regles: vec![RegleNacm {
-                nom: "refuser-une-feuille".to_owned(),
+        let mut rules = configuration();
+        rules.reading_default = DecisionNacm::Permitted;
+        rules.lists.push(NacmRuleList {
+            groups: vec!["lecture".to_owned()],
+            rules: vec![NacmRule {
+                name: "refuser-une-feuille".to_owned(),
                 module: "*".to_owned(),
-                chemin: Some(secret_refuse.to_string()),
+                path: Some(secret_rejected.to_string()),
                 rpc: None,
-                acces: vec![TypeAcces::Read],
-                tous_acces: false,
-                groupes: Vec::new(),
-                commande: None,
-                decision: DecisionNacm::Refuse,
-                type_regle: Some(TypeRegleNacm::NoeudDonnees),
+                access: vec![AccessType::Read],
+                all_access: false,
+                groups: Vec::new(),
+                command: None,
+                decision: DecisionNacm::Refused,
+                rule_type: Some(NacmRuleType::NodeData),
             }],
-            utilisateurs: Vec::new(),
-            groupes_externes: Vec::new(),
+            users: Vec::new(),
+            external_groups: Vec::new(),
         });
-        let moteur = MoteurNacm::charger(regles, None).expect("configuration valide");
-        let session = SessionNacm::authentifiee("lecteur".to_owned(), vec!["lecture".to_owned()]);
+        let engine = NacmEngine::do_load(rules, None).expect("configuration valide");
+        let session = SessionNacm::authenticated("lecteur".to_owned(), vec!["lecture".to_owned()]);
 
-        let debut = Instant::now();
-        let filtre = moteur
-            .filtrer_lecture(&session, &arbre)
+        let start = Instant::now();
+        let filter = engine
+            .filter_read(&session, &tree)
             .expect("filtrage réussi");
-        let duree = debut.elapsed();
+        let duration = start.elapsed();
 
-        assert!(filtre.obtenir(&secret_refuse).is_none());
-        assert!(filtre.taille() < arbre.taille());
-        eprintln!("filtrage de 2 000 entrées: {duree:?}");
+        assert!(filter.obtain(&secret_rejected).is_none());
+        assert!(filter.size() < tree.size());
+        eprintln!("filtrage de 2 000 entrées: {duration:?}");
     }
 }

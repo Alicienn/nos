@@ -23,8 +23,8 @@ __all__ = [
 ]
 
 
-def _non_pris_en_charge(nom):
-    return NotImplementedError("%s : non pris en charge par NOS" % nom)
+def _unsupported(name):
+    return NotImplementedError("%s : non pris en charge par NOS" % name)
 
 
 class ValidationError(Exception):
@@ -50,7 +50,7 @@ class Action(object):
     """
 
     def __init__(self, daemon=None, actionpoint=None, log=None, init_args=None):
-        raise _non_pris_en_charge("ncs.dp.Action")
+        raise _unsupported("ncs.dp.Action")
 
     @staticmethod
     def action(fn):
@@ -73,28 +73,28 @@ class Action(object):
 
         Statut : squelette. Exigence : NSO-PYAPI-ACTION-04. Voir fiche `ncs.dp`, methode `Action.cb_init`.
         """
-        raise _non_pris_en_charge("ncs.dp.Action.cb_init")
+        raise _unsupported("ncs.dp.Action.cb_init")
 
     def init(self, init_args):
         """Recevoir les arguments d'enregistrement.
 
         Statut : squelette. Exigence : NSO-PYAPI-ACTION-04. Voir fiche `ncs.dp`, methode `Action.init`.
         """
-        raise _non_pris_en_charge("ncs.dp.Action.init")
+        raise _unsupported("ncs.dp.Action.init")
 
     def start(self):
         """Demarrage de l'action.
 
         Statut : squelette. Exigence : NSO-PYAPI-ACTION-04. Voir fiche `ncs.dp`, methode `Action.start`.
         """
-        raise _non_pris_en_charge("ncs.dp.Action.start")
+        raise _unsupported("ncs.dp.Action.start")
 
     def stop(self):
         """Arret de l'action.
 
         Statut : squelette. Exigence : NSO-PYAPI-ACTION-04. Voir fiche `ncs.dp`, methode `Action.stop`.
         """
-        raise _non_pris_en_charge("ncs.dp.Action.stop")
+        raise _unsupported("ncs.dp.Action.stop")
 
 
 class ValidationPoint(object):
@@ -104,7 +104,7 @@ class ValidationPoint(object):
     """
 
     def __init__(self, daemon=None, validationpoint=None, log=None, init_args=None):
-        raise _non_pris_en_charge("ncs.dp.ValidationPoint")
+        raise _unsupported("ncs.dp.ValidationPoint")
 
     @staticmethod
     def validate(fn):
@@ -127,21 +127,21 @@ class ValidationPoint(object):
 
         Statut : squelette. Exigence : NSO-PYAPI-DP-04. Voir fiche `ncs.dp`, methode `ValidationPoint.init`.
         """
-        raise _non_pris_en_charge("ncs.dp.ValidationPoint.init")
+        raise _unsupported("ncs.dp.ValidationPoint.init")
 
     def start(self):
         """Demarrage du point de validation.
 
         Statut : squelette. Exigence : NSO-PYAPI-DP-04. Voir fiche `ncs.dp`, methode `ValidationPoint.start`.
         """
-        raise _non_pris_en_charge("ncs.dp.ValidationPoint.start")
+        raise _unsupported("ncs.dp.ValidationPoint.start")
 
     def stop(self):
         """Arret du point de validation.
 
         Statut : squelette. Exigence : NSO-PYAPI-DP-04. Voir fiche `ncs.dp`, methode `ValidationPoint.stop`.
         """
-        raise _non_pris_en_charge("ncs.dp.ValidationPoint.stop")
+        raise _unsupported("ncs.dp.ValidationPoint.stop")
 
 
 class TransactionCallback(object):
@@ -151,21 +151,21 @@ class TransactionCallback(object):
     """
 
     def __init__(self, state=None):
-        raise _non_pris_en_charge("ncs.dp.TransactionCallback")
+        raise _unsupported("ncs.dp.TransactionCallback")
 
     def cb_init(self, tctx):
         """Associer un socket de travail a la transaction.
 
         Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, methode `TransactionCallback.cb_init`.
         """
-        raise _non_pris_en_charge("ncs.dp.TransactionCallback.cb_init")
+        raise _unsupported("ncs.dp.TransactionCallback.cb_init")
 
     def cb_finish(self, tctx):
         """Rendre le socket de travail.
 
         Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, methode `TransactionCallback.cb_finish`.
         """
-        raise _non_pris_en_charge("ncs.dp.TransactionCallback.cb_finish")
+        raise _unsupported("ncs.dp.TransactionCallback.cb_finish")
 
 
 class TransValidateCallback(object):
@@ -175,21 +175,21 @@ class TransValidateCallback(object):
     """
 
     def __init__(self, state=None):
-        raise _non_pris_en_charge("ncs.dp.TransValidateCallback")
+        raise _unsupported("ncs.dp.TransValidateCallback")
 
     def cb_init(self, tctx):
         """Allouer un fil de travail et des sockets.
 
         Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, methode `TransValidateCallback.cb_init`.
         """
-        raise _non_pris_en_charge("ncs.dp.TransValidateCallback.cb_init")
+        raise _unsupported("ncs.dp.TransValidateCallback.cb_init")
 
     def cb_stop(self, tctx):
         """Rendre les ressources au groupe.
 
         Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, methode `TransValidateCallback.cb_stop`.
         """
-        raise _non_pris_en_charge("ncs.dp.TransValidateCallback.cb_stop")
+        raise _unsupported("ncs.dp.TransValidateCallback.cb_stop")
 
 
 class Daemon(_threading.Thread):
@@ -199,49 +199,49 @@ class Daemon(_threading.Thread):
     """
 
     def __init__(self, name=None, log=None, ip="127.0.0.1", port=None, path="/tmp/nso/nso-ipc", state_mgr=None):
-        raise _non_pris_en_charge("ncs.dp.Daemon")
+        raise _unsupported("ncs.dp.Daemon")
 
     def start(self):
         """Demarrer le demon.
 
         Statut : squelette. Exigence : NSO-PYAPI-DP-01. Voir fiche `ncs.dp`, methode `Daemon.start`.
         """
-        raise _non_pris_en_charge("ncs.dp.Daemon.start")
+        raise _unsupported("ncs.dp.Daemon.start")
 
     def run(self):
         """Corps du fil du demon.
 
         Statut : squelette. Exigence : NSO-PYAPI-DP-01. Voir fiche `ncs.dp`, methode `Daemon.run`.
         """
-        raise _non_pris_en_charge("ncs.dp.Daemon.run")
+        raise _unsupported("ncs.dp.Daemon.run")
 
     def finish(self):
         """Arreter le fil du demon.
 
         Statut : squelette. Exigence : NSO-PYAPI-DP-01. Voir fiche `ncs.dp`, methode `Daemon.finish`.
         """
-        raise _non_pris_en_charge("ncs.dp.Daemon.finish")
+        raise _unsupported("ncs.dp.Daemon.finish")
 
     def register_trans_cb(self, trans_cb_cls=TransactionCallback):
         """Enregistrer une classe de rappels de transaction.
 
         Statut : squelette. Exigence : NSO-PYAPI-DP-02. Voir fiche `ncs.dp`, methode `Daemon.register_trans_cb`.
         """
-        raise _non_pris_en_charge("ncs.dp.Daemon.register_trans_cb")
+        raise _unsupported("ncs.dp.Daemon.register_trans_cb")
 
     def register_trans_validate_cb(self, trans_validate_cb_cls=TransValidateCallback):
         """Enregistrer une classe de rappels de validation de transaction.
 
         Statut : squelette. Exigence : NSO-PYAPI-DP-02. Voir fiche `ncs.dp`, methode `Daemon.register_trans_validate_cb`.
         """
-        raise _non_pris_en_charge("ncs.dp.Daemon.register_trans_validate_cb")
+        raise _unsupported("ncs.dp.Daemon.register_trans_validate_cb")
 
     def load_schemas(self):
         """Charger les schemas.
 
         Statut : squelette. Exigence : NSO-PYAPI-DP-01. Voir fiche `ncs.dp`, methode `Daemon.load_schemas`.
         """
-        raise _non_pris_en_charge("ncs.dp.Daemon.load_schemas")
+        raise _unsupported("ncs.dp.Daemon.load_schemas")
 
 
 class StateManager(object):
@@ -251,7 +251,7 @@ class StateManager(object):
     """
 
     def __init__(self, log=None):
-        raise _non_pris_en_charge("ncs.dp.StateManager")
+        raise _unsupported("ncs.dp.StateManager")
 
 
 def take_worker_socket(state, name, key=None):
@@ -259,7 +259,7 @@ def take_worker_socket(state, name, key=None):
 
     Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, fonction `take_worker_socket`.
     """
-    raise _non_pris_en_charge("ncs.dp.take_worker_socket")
+    raise _unsupported("ncs.dp.take_worker_socket")
 
 
 def return_worker_socket(state, key):
@@ -267,4 +267,4 @@ def return_worker_socket(state, key):
 
     Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, fonction `return_worker_socket`.
     """
-    raise _non_pris_en_charge("ncs.dp.return_worker_socket")
+    raise _unsupported("ncs.dp.return_worker_socket")

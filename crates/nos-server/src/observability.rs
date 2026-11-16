@@ -1,0 +1,1487 @@
+//! Abonné `tracing` en texte lisible, réservé à la sortie d'erreur.
+
+use std::io::IsTerminal;
+
+use anyhow::{Context, Result};
+use opentelemetry::trace::TracerProvider as _;
+use opentelemetry_otlp::WithExportConfig as _;
+use prometheus::{
+    Encoder, Gauge, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounterVec, Opts,
+    Registry, TextEncoder,
+};
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::fmt::format::FmtSpan;
+
+static METRICS_STOP: OnceLock<tokio::sync::watch::Sender<bool>> = OnceLock::new();
+static OTLP_PROVIDER: OnceLock<opentelemetry_sdk::trace::SdkTracerProvider> = OnceLock::new();
+
+#[derive(Default)]
+struct MeasuresDay8 {
+    role: String,
+    node: String,
+    delay: std::collections::BTreeMap<String, u64>,
+    elections: u64,
+    elements: std::collections::BTreeMap<String, i64>,
+    fleet_memory: u64,
+    fleet_connections: i64,
+    startup_seconds: f64,
+}
+
+fn measures_j8() -> &'static Mutex<MeasuresDay8> {
+    static MEASURES: OnceLock<Mutex<MeasuresDay8>> = OnceLock::new();
+    MEASURES.get_or_init(|| Mutex::new(MeasuresDay8::default()))
+}
+
+/// Met à jour le rôle courant de ce nœud de grappe.
+pub fn observe_cluster_role(node: &str, role: &str) {
+    let role = match role {
+        "meneur" | "suiveur" | "candidat" | "apprenant" | "desactive" => role,
+        _ => "inconnu",
+    };
+    let mut measures = measures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    measures.node = node
+        .chars()
+        .take(64)
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    measures.role = role.to_owned();
+}
+
+/// Enregistre le retard observé pour un pair, sans conserver son adresse.
+pub fn observe_cluster_delay(pair: &str, entries: u64) {
+    let mut measures = measures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let label = pair
+        .chars()
+        .take(64)
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if measures.delay.len() < 5 || measures.delay.contains_key(&label) {
+        measures.delay.insert(label, entries);
+    }
+}
+
+/// Compte une nouvelle élection Raft.
+pub fn observe_cluster_election() {
+    let mut measures = measures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    measures.elections = measures.elections.saturating_add(1);
+}
+
+/// Met à jour le nombre d'éléments de file pour un état stable.
+pub fn observe_queue_items(state: &str, count: i64) {
+    let state = match state {
+        "en_attente" | "en_cours" | "termine" | "echec" | "verrouille" => state,
+        _ => "autre",
+    };
+    measures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .elements
+        .insert(state.to_owned(), count.max(0));
+}
+
+/// Met à jour les ressources actuellement comptées de la flotte.
+pub fn observe_fleet(memory_bytes: u64, connections: i64) {
+    let mut measures = measures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    measures.fleet_memory = memory_bytes;
+    measures.fleet_connections = connections.max(0);
+}
+
+/// Enregistre la durée du démarrage du serveur.
+pub fn observe_startup(duration: std::time::Duration) {
+    measures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .startup_seconds = duration.as_secs_f64();
+}
+
+/// Lit la mémoire résidente depuis `/proc/self/status`; les plateformes sans procfs rendent `None`.
+pub fn resident_memory_bytes() -> Option<u64> {
+    let content = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = content.lines().find(|line| line.starts_with("VmRSS:"))?;
+    let kilo_bytes = line.split_ascii_whitespace().nth(1)?.parse::<u64>().ok()?;
+    kilo_bytes.checked_mul(1024)
+}
+
+/// Crée un span de proposition Raft sans donnée métier ni configuration.
+pub fn span_cluster_propose(transaction_id: &str) -> tracing::Span {
+    tracing::info_span!("grappe.proposer", transaction_id = %transaction_id.chars().take(128).collect::<String>())
+}
+
+/// Crée un span de traitement d'un élément de file.
+pub fn span_queue_element(id: u64) -> tracing::Span {
+    tracing::info_span!("file.element", id)
+}
+
+/// Crée un span de tâche de flotte avec une catégorie stable.
+pub fn span_fleet_task(category: &str) -> tracing::Span {
+    let category = match category {
+        "verifier_ecarts" | "synchroniser" | "personnalisee" => category,
+        _ => "autre",
+    };
+    tracing::info_span!("flotte.tache", category)
+}
+
+/// Installe le tracing et active l'export OTLP si un endpoint est fourni.
+pub fn install_with_otlp(endpoint: Option<&str>) -> Result<()> {
+    let level = std::env::var("NOS_LOG").unwrap_or_else(|_| "info".to_owned());
+    install_otlp_level(&level, endpoint)
+}
+
+fn install_otlp_level(level: &str, endpoint: Option<&str>) -> Result<()> {
+    let filter =
+        level_filter(level).with_context(|| format!("valeur NOS_LOG invalide : {level}"))?;
+    let Some(endpoint) = endpoint else {
+        tracing_subscriber::fmt()
+            .with_max_level(filter)
+            .with_ansi(std::io::stderr().is_terminal())
+            .with_writer(std::io::stderr)
+            .with_span_events(events_span(filter))
+            .try_init()
+            .map_err(|e| anyhow::anyhow!("impossible d'installer l'abonné tracing : {e}"))?;
+        return Ok(());
+    };
+    let authority = endpoint
+        .strip_prefix("https://")
+        .or_else(|| endpoint.strip_prefix("http://"))
+        .and_then(|remains| remains.split('/').next())
+        .unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') || endpoint.chars().any(char::is_control) {
+        anyhow::bail!("endpoint OTLP invalide ou contenant des informations sensibles");
+    }
+    let export = opentelemetry_otlp::SpanExporter::builder()
+        .with_http()
+        .with_endpoint(endpoint)
+        .build()
+        .map_err(|_| anyhow::anyhow!("initialisation de l'exporteur OTLP HTTP impossible"))?;
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_batch_exporter(export)
+        .build();
+    let tracer = provider.tracer("nos-server");
+    opentelemetry::global::set_tracer_provider(provider.clone());
+    let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
+    use tracing_subscriber::prelude::*;
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_ansi(std::io::stderr().is_terminal())
+                .with_span_events(events_span(filter))
+                .with_filter(filter),
+        )
+        .with(otel_layer)
+        .try_init()
+        .map_err(|e| anyhow::anyhow!("impossible d'installer l'abonné tracing OTLP : {e}"))?;
+    let _ = OTLP_PROVIDER.set(provider);
+    Ok(())
+}
+
+/// Vide les lots OTLP avant l'arrêt normal du binaire.
+pub fn otlp_flush_before_output() -> Result<()> {
+    if let Some(provider) = OTLP_PROVIDER.get() {
+        provider
+            .force_flush()
+            .context("vidage de l'exporteur OTLP avant arrêt")?;
+        provider
+            .shutdown()
+            .context("arrêt de l'exporteur OTLP")?;
+    }
+    Ok(())
+}
+
+/// Demande à l'exporteur local de cesser d'accepter des connexions et de vider sa tâche.
+pub fn stop_metrics() {
+    if let Some(stopping) = METRICS_STOP.get() {
+        stopping.send_replace(true);
+    }
+}
+
+#[derive(Default)]
+struct MeasuresDay2 {
+    transactions_success: u64,
+    transactions_failure: u64,
+    transaction_durations: std::collections::VecDeque<f64>,
+    waits_lock: std::collections::VecDeque<f64>,
+    step_durations: std::collections::VecDeque<f64>,
+}
+
+#[derive(Default)]
+struct MeasuresDay4 {
+    requests: std::collections::BTreeMap<(String, String), u64>,
+    errors: std::collections::BTreeMap<(String, String), u64>,
+    sessions: std::collections::BTreeMap<String, i64>,
+    durations: std::collections::BTreeMap<String, std::collections::VecDeque<f64>>,
+}
+
+#[derive(Default)]
+struct MeasuresDay5 {
+    transactions: std::collections::BTreeMap<(String, String, String), u64>,
+    errors: std::collections::BTreeMap<(String, String), u64>,
+    durations: std::collections::BTreeMap<(String, String), std::collections::VecDeque<f64>>,
+}
+
+#[derive(Default)]
+struct MeasuresDay6 {
+    relaunches: std::collections::BTreeMap<String, u64>,
+    callbacks: std::collections::BTreeMap<String, std::collections::VecDeque<f64>>,
+    packages: std::collections::BTreeMap<(String, String), i64>,
+}
+
+#[derive(Default)]
+struct MeasuresDay7 {
+    nacm_denial: std::collections::BTreeMap<String, u64>,
+    active_alarms: std::collections::BTreeMap<String, i64>,
+    audit_delay_seconds: f64,
+    git_commits_delay: i64,
+    subscriptions: std::collections::BTreeMap<String, i64>,
+    drifts_detected: u64,
+    waves_in_progress: i64,
+}
+
+fn measures_j7() -> &'static Mutex<MeasuresDay7> {
+    static MEASURES: OnceLock<Mutex<MeasuresDay7>> = OnceLock::new();
+    MEASURES.get_or_init(|| Mutex::new(MeasuresDay7::default()))
+}
+
+/// Compte un refus NACM sur une porte connue, sans conserver d'identité.
+pub fn observe_nacm_denial(listener: &str) {
+    let listener = listener_authorized(listener).to_owned();
+    let mut m = measures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let counter = m.nacm_denial.entry(listener).or_default();
+    *counter = counter.saturating_add(1);
+}
+
+/// Met à jour le nombre d'alarmes actives par sévérité.
+pub fn observe_active_alarms(severity: &str, count: i64) {
+    let severity = match severity {
+        "indeterminate" | "warning" | "minor" | "major" | "critical" => severity,
+        _ => "other",
+    };
+    measures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .active_alarms
+        .insert(severity.to_owned(), count.max(0));
+}
+
+/// Met à jour les retards du journal et de l'export Git.
+pub fn observe_delays_j7(audit_seconds: f64, git_commits: i64) {
+    let mut m = measures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    m.audit_delay_seconds = if audit_seconds.is_finite() {
+        audit_seconds.max(0.0)
+    } else {
+        0.0
+    };
+    m.git_commits_delay = git_commits.max(0);
+}
+
+/// Met à jour le nombre d'abonnements actifs pour un protocole.
+pub fn observe_active_subscriptions(protocole: &str, count: i64) {
+    let protocole = match protocole {
+        "netconf5277" | "netconf8639" | "restconf-sse" => protocole,
+        _ => "autre",
+    };
+    measures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .subscriptions
+        .insert(protocole.to_owned(), count.max(0));
+}
+
+/// Compte un écart détecté ou met à jour le nombre de vagues en cours.
+pub fn observe_drift_j7() {
+    let mut m = measures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    m.drifts_detected = m.drifts_detected.saturating_add(1);
+}
+
+/// Met à jour le nombre de vagues de déploiement en cours.
+pub fn observe_waves_in_progress(count: i64) {
+    measures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .waves_in_progress = count.max(0);
+}
+
+fn measures_j6() -> &'static Mutex<MeasuresDay6> {
+    static MEASURES: OnceLock<Mutex<MeasuresDay6>> = OnceLock::new();
+    MEASURES.get_or_init(|| Mutex::new(MeasuresDay6::default()))
+}
+
+/// Ajoute une relance de VM Python sans enregistrer de jeton ni de chemin.
+pub fn observe_python_relaunch(vm: &str) {
+    let vm = profile_label(vm);
+    let mut measures = measures_j6()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let counter = measures.relaunches.entry(vm).or_default();
+    *counter = counter.saturating_add(1);
+}
+
+/// Synchronise le compteur de relances Python avec la valeur du superviseur.
+pub fn observe_python_relaunches(vm: &str, count: u64) {
+    let vm = profile_label(vm);
+    let mut measures = measures_j6()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    measures.relaunches.insert(vm, count);
+}
+
+/// Enregistre la durée d'un rappel Python par point de service.
+pub fn observe_python_callback(point: &str, duration: std::time::Duration) {
+    let point = profile_label(point);
+    let mut measures = measures_j6()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    add_sample(
+        measures.callbacks.entry(point).or_default(),
+        duration.as_secs_f64(),
+    );
+}
+
+/// Met à jour l'état d'un paquet avec une étiquette d'état contrôlée.
+pub fn observe_package_state(package: &str, state: &str) {
+    let package = profile_label(package);
+    let state = match state {
+        "actif" => "actif",
+        "erreur" => "erreur",
+        _ => "autre",
+    }
+    .to_owned();
+    let mut measures = measures_j6()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *measures.packages.entry((package, state)).or_default() = 1;
+}
+
+const SAMPLE_WINDOW: usize = 4096;
+
+fn add_sample(samples: &mut std::collections::VecDeque<f64>, value: f64) {
+    if samples.len() == SAMPLE_WINDOW {
+        samples.pop_front();
+    }
+    samples.push_back(value);
+}
+
+fn measures_j2() -> &'static Mutex<MeasuresDay2> {
+    static MEASURES: OnceLock<Mutex<MeasuresDay2>> = OnceLock::new();
+    MEASURES.get_or_init(|| Mutex::new(MeasuresDay2::default()))
+}
+
+fn measures_j4() -> &'static Mutex<MeasuresDay4> {
+    static MEASURES: OnceLock<Mutex<MeasuresDay4>> = OnceLock::new();
+    MEASURES.get_or_init(|| Mutex::new(MeasuresDay4::default()))
+}
+
+fn measures_j5() -> &'static Mutex<MeasuresDay5> {
+    static MEASURES: OnceLock<Mutex<MeasuresDay5>> = OnceLock::new();
+    MEASURES.get_or_init(|| Mutex::new(MeasuresDay5::default()))
+}
+
+fn transport_label(transport: &str) -> &'static str {
+    match transport {
+        "netconf" => "netconf",
+        "gnmi" => "gnmi",
+        "cli" => "cli",
+        _ => "autre",
+    }
+}
+
+fn profile_label(profile: &str) -> String {
+    if profile.len() <= 128
+        && profile
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    {
+        profile.to_owned()
+    } else {
+        "autre".to_owned()
+    }
+}
+
+/// Enregistre le résultat et la durée d'une transaction d'équipement par profil et transport.
+pub fn observer_transaction_j5(
+    profile: &str,
+    transport: &str,
+    success: bool,
+    network_error: bool,
+    duration: std::time::Duration,
+) {
+    let profile = profile_label(profile);
+    let transport = transport_label(transport).to_owned();
+    let outcome = if success { "succes" } else { "erreur" }.to_owned();
+    let mut measures = measures_j5()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let count = measures
+        .transactions
+        .entry((transport.clone(), profile.clone(), outcome))
+        .or_default();
+    *count = count.saturating_add(1);
+    if network_error {
+        let count = measures
+            .errors
+            .entry((transport.clone(), profile.clone()))
+            .or_default();
+        *count = count.saturating_add(1);
+    }
+    add_sample(
+        measures.durations.entry((transport, profile)).or_default(),
+        duration.as_secs_f64(),
+    );
+}
+
+/// Crée un span de transaction J5 sans exposer le contenu de configuration ni d'identifiants.
+pub fn span_transaction_j5(transaction_id: &str, profile: &str, transport: &str) -> tracing::Span {
+    tracing::info_span!(
+        "transaction_equipement",
+        transaction_id = %transaction_id.chars().take(128).collect::<String>(),
+        profile = %profile_label(profile),
+        transport = transport_label(transport)
+    )
+}
+
+/// Crée un span par requête sans y placer de corps ni d'identifiant d'authentification.
+pub fn span_request_j4(
+    listener: &str,
+    user: &str,
+    address: &str,
+    traceparent: Option<&str>,
+) -> tracing::Span {
+    let listener = listener_authorized(listener);
+    let traceparent = traceparent.filter(|v| v.len() <= 256).unwrap_or("");
+    tracing::info_span!(
+        "requete_nord",
+        listener,
+        user,
+        address,
+        traceparent,
+        transaction_id = tracing::field::Empty
+    )
+}
+
+/// Enregistre une requête par porte et résultat, avec un `error-tag` borné aux valeurs connues.
+pub fn observe_request_j4(
+    listener: &str,
+    success: bool,
+    error_tag: Option<&str>,
+    duration: std::time::Duration,
+) {
+    let listener = listener_authorized(listener).to_owned();
+    let outcome = if success { "succes" } else { "erreur" }.to_owned();
+    let mut measures = measures_j4()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let count = measures
+        .requests
+        .entry((listener.clone(), outcome))
+        .or_default();
+    *count = count.saturating_add(1);
+    if let Some(tag) = error_tag.filter(|tag| {
+        [
+            "access-denied",
+            "bad-element",
+            "data-exists",
+            "data-missing",
+            "in-use",
+            "invalid-value",
+            "lock-denied",
+            "malformed-message",
+            "operation-failed",
+            "operation-not-supported",
+            "resource-denied",
+            "rpc-error",
+            "too-big",
+            "unknown-element",
+            "unknown-namespace",
+        ]
+        .contains(tag)
+    }) {
+        let count = measures
+            .errors
+            .entry((listener.clone(), tag.to_owned()))
+            .or_default();
+        *count = count.saturating_add(1);
+    }
+    measures
+        .durations
+        .entry(listener)
+        .or_default()
+        .push_back(duration.as_secs_f64());
+}
+
+/// Modifie le nombre de sessions ouvertes pour l'une des quatre portes.
+pub fn observer_session_j4(listener: &str, delta: i64) {
+    let listener = listener_authorized(listener).to_owned();
+    let mut measures = measures_j4()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let count = measures.sessions.entry(listener).or_default();
+    *count = count.saturating_add(delta).max(0);
+}
+
+fn listener_authorized(listener: &str) -> &'static str {
+    match listener {
+        "restconf" => "restconf",
+        "jsonrpc" => "jsonrpc",
+        "netconf" => "netconf",
+        "cli" => "cli",
+        _ => "autre",
+    }
+}
+
+/// Enregistre une transaction J2 exécutée et sa durée de bout en bout.
+pub fn observer_transaction_j2(success: bool, duration: std::time::Duration) {
+    let mut measures = measures_j2()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if success {
+        measures.transactions_success = measures.transactions_success.saturating_add(1);
+    } else {
+        measures.transactions_failure = measures.transactions_failure.saturating_add(1);
+    }
+    add_sample(&mut measures.transaction_durations, duration.as_secs_f64());
+}
+
+/// Enregistre le temps effectivement passé à attendre un verrou.
+pub fn observe_lock_wait(duration: std::time::Duration) {
+    add_sample(
+        &mut measures_j2()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .waits_lock,
+        duration.as_secs_f64(),
+    );
+}
+
+/// Enregistre la durée d'une étape réelle de planification ou d'application J2.
+pub fn observe_step_j2(duration: std::time::Duration) {
+    add_sample(
+        &mut measures_j2()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .step_durations,
+        duration.as_secs_f64(),
+    );
+}
+
+/// Émet un span pour une opération de service, sans enregistrer de données de configuration.
+pub fn span_service(operation: &str, point: &str) -> tracing::Span {
+    tracing::info_span!(
+        "service",
+        operation,
+        transaction_id = tracing::field::Empty,
+        point
+    )
+}
+
+/// Installe l'abonné global en utilisant `NOS_LOG` (défaut `info`).
+///
+/// Entrée : aucune (lit `NOS_LOG` dans l'environnement).
+/// Sortie : `Ok(())` si l'abonné est installé.
+/// Erreurs : valeur de `NOS_LOG` invalide ou abonné déjà installé.
+///
+/// ```no_run
+/// use nos_server::observability::install;
+///
+/// let _ = install();
+/// ```
+pub fn install() -> Result<()> {
+    let level = std::env::var("NOS_LOG").unwrap_or_else(|_| "info".to_owned());
+    install_with_level(&level)
+}
+
+fn install_with_level(level: &str) -> Result<()> {
+    let filter =
+        level_filter(level).with_context(|| format!("valeur NOS_LOG invalide « {level} »"))?;
+    tracing_subscriber::fmt()
+        .with_max_level(filter)
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_writer(std::io::stderr)
+        .with_span_events(events_span(filter))
+        .try_init()
+        .map_err(|e| anyhow::anyhow!("impossible d'installer l'abonné tracing : {e}"))?;
+    Ok(())
+}
+
+/// Vérifie une valeur de filtre sans installer l'abonné global.
+///
+/// Entrée : `level`, la chaîne issue de `NOS_LOG`.
+/// Sortie : `Ok(())` si le niveau est reconnu.
+/// Erreurs : niveau inconnu (cite la valeur fautive).
+///
+/// ```
+/// use nos_server::observability::validate_level;
+///
+/// assert!(validate_level("debug").is_ok());
+/// assert!(validate_level("[").is_err());
+/// ```
+pub fn validate_level(level: &str) -> Result<()> {
+    level_filter(level).map(|_| ())
+}
+
+fn events_span(filter: LevelFilter) -> FmtSpan {
+    if filter >= LevelFilter::DEBUG {
+        FmtSpan::CLOSE
+    } else {
+        FmtSpan::NONE
+    }
+}
+
+fn level_filter(level: &str) -> Result<LevelFilter> {
+    match level {
+        "trace" => Ok(LevelFilter::TRACE),
+        "debug" => Ok(LevelFilter::DEBUG),
+        "info" => Ok(LevelFilter::INFO),
+        "warn" => Ok(LevelFilter::WARN),
+        "error" => Ok(LevelFilter::ERROR),
+        "off" => Ok(LevelFilter::OFF),
+        _ => anyhow::bail!(
+            "valeur NOS_LOG invalide « {level} » : niveaux acceptés : trace, debug, info, warn, error, off"
+        ),
+    }
+}
+
+/// Écrit un instantané Prometheus textfile sans étiquette contenant un secret ou un équipement.
+pub fn write_metrics(path: &Path) -> Result<()> {
+    write_service_metrics(path, &std::collections::BTreeMap::new())
+}
+
+/// Écrit les métriques J2 et le nombre réel d'instances service résolues par point.
+pub fn write_service_metrics(
+    path: &Path,
+    instances_by_point: &std::collections::BTreeMap<String, f64>,
+) -> Result<()> {
+    let registry = metrics_registry(instances_by_point)?;
+    let mut output = Vec::new();
+    TextEncoder::new()
+        .encode(&registry.gather(), &mut output)
+        .context("encodage des métriques Prometheus")?;
+    std::fs::write(path, output)
+        .with_context(|| format!("écriture des métriques dans {}", path.display()))
+}
+
+fn metrics_registry(
+    instances_by_point: &std::collections::BTreeMap<String, f64>,
+) -> Result<Registry> {
+    let registry = Registry::new();
+    let measures_j5 = measures_j5()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let transactions_j5 = IntCounterVec::new(
+        Opts::new(
+            "nos_equipement_transactions_total",
+            "Transactions par équipement J5, profil et transport",
+        ),
+        &["transport", "profil", "resultat"],
+    )?;
+    let errors_j5 = IntCounterVec::new(
+        Opts::new(
+            "nos_equipement_erreurs_reseau_total",
+            "Erreurs réseau par profil et transport J5",
+        ),
+        &["transport", "profil"],
+    )?;
+    let durations_j5 = HistogramVec::new(
+        HistogramOpts::new(
+            "nos_equipement_reponse_duree_secondes",
+            "Durée des transactions par profil et transport J5",
+        ),
+        &["transport", "profil"],
+    )?;
+    for ((transport, profile, outcome), count) in &measures_j5.transactions {
+        transactions_j5
+            .with_label_values(&[transport, profile, outcome])
+            .inc_by(*count);
+    }
+    for ((transport, profile), count) in &measures_j5.errors {
+        errors_j5
+            .with_label_values(&[transport, profile])
+            .inc_by(*count);
+    }
+    for ((transport, profile), samples) in &measures_j5.durations {
+        for duration in samples {
+            durations_j5
+                .with_label_values(&[transport, profile])
+                .observe(*duration);
+        }
+    }
+    registry.register(Box::new(transactions_j5))?;
+    registry.register(Box::new(errors_j5))?;
+    registry.register(Box::new(durations_j5))?;
+    drop(measures_j5);
+    let measures_j6 = measures_j6()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let python_relaunches = IntCounterVec::new(
+        Opts::new("nos_python_vm_relances_total", "Relances des VM Python"),
+        &["vm"],
+    )?;
+    python_relaunches.with_label_values(&["aucune"]);
+    for (vm, count) in &measures_j6.relaunches {
+        python_relaunches.with_label_values(&[vm]).inc_by(*count);
+    }
+    let callback_durations = HistogramVec::new(
+        HistogramOpts::new(
+            "nos_python_rappel_duree_secondes",
+            "Durée des rappels Python par point de service",
+        ),
+        &["point"],
+    )?;
+    callback_durations.with_label_values(&["aucun"]);
+    for (point, durations) in &measures_j6.callbacks {
+        for duration in durations {
+            callback_durations.with_label_values(&[point]).observe(*duration);
+        }
+    }
+    let packages_state = GaugeVec::new(
+        Opts::new("nos_paquets_etat", "État des paquets chargés"),
+        &["paquet", "etat"],
+    )?;
+    packages_state
+        .with_label_values(&["aucun", "inconnu"])
+        .set(0.0);
+    for ((package, state), value) in &measures_j6.packages {
+        packages_state
+            .with_label_values(&[package, state])
+            .set(*value as f64);
+    }
+    registry.register(Box::new(python_relaunches))?;
+    registry.register(Box::new(callback_durations))?;
+    registry.register(Box::new(packages_state))?;
+    drop(measures_j6);
+    let measures_j4 = measures_j4()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let requests_j4 = IntCounterVec::new(
+        Opts::new(
+            "nos_requetes_total",
+            "Requêtes traitées par porte et résultat",
+        ),
+        &["porte", "resultat"],
+    )?;
+    let errors_j4 = IntCounterVec::new(
+        Opts::new("nos_erreurs_total", "Erreurs des portes par error-tag"),
+        &["porte", "error_tag"],
+    )?;
+    let sessions_j4 = GaugeVec::new(
+        Opts::new(
+            "nos_sessions_ouvertes",
+            "Sessions actuellement ouvertes par porte",
+        ),
+        &["porte"],
+    )?;
+    let durations_j4 = HistogramVec::new(
+        HistogramOpts::new("nos_requete_duree_secondes", "Durée des requêtes par porte"),
+        &["porte"],
+    )?;
+    for listener in ["restconf", "jsonrpc", "netconf", "cli", "autre"] {
+        for outcome in ["succes", "erreur"] {
+            requests_j4.with_label_values(&[listener, outcome]).inc_by(
+                measures_j4
+                    .requests
+                    .get(&(listener.to_owned(), outcome.to_owned()))
+                    .copied()
+                    .unwrap_or(0),
+            );
+        }
+        sessions_j4
+            .with_label_values(&[listener])
+            .set(measures_j4.sessions.get(listener).copied().unwrap_or(0) as f64);
+        for tag in [
+            "access-denied",
+            "bad-element",
+            "data-exists",
+            "data-missing",
+            "in-use",
+            "invalid-value",
+            "lock-denied",
+            "malformed-message",
+            "operation-failed",
+            "operation-not-supported",
+            "resource-denied",
+            "rpc-error",
+            "too-big",
+            "unknown-element",
+            "unknown-namespace",
+        ] {
+            errors_j4.with_label_values(&[listener, tag]);
+        }
+        if let Some(samples) = measures_j4.durations.get(listener) {
+            for duration in samples {
+                durations_j4.with_label_values(&[listener]).observe(*duration);
+            }
+        }
+    }
+    for ((listener, tag), count) in &measures_j4.errors {
+        errors_j4.with_label_values(&[listener, tag]).inc_by(*count);
+    }
+    registry.register(Box::new(requests_j4))?;
+    registry.register(Box::new(errors_j4))?;
+    registry.register(Box::new(sessions_j4))?;
+    registry.register(Box::new(durations_j4))?;
+    drop(measures_j4);
+    let measures = measures_j2()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let transactions = IntCounterVec::new(
+        Opts::new("nos_transactions_total", "Transactions J2 exécutées"),
+        &["resultat"],
+    )?;
+    transactions.with_label_values(&["succes"]);
+    transactions.with_label_values(&["echec"]);
+    let transaction_duration = Histogram::with_opts(HistogramOpts::new(
+        "nos_transaction_duree_secondes",
+        "Durée de bout en bout des commandes de transaction J2",
+    ))?;
+    let waiting_lock = Histogram::with_opts(HistogramOpts::new(
+        "nos_attente_verrou_secondes",
+        "Durée réellement passée à wait un verrou",
+    ))?;
+    let step_duration = Histogram::with_opts(HistogramOpts::new(
+        "nos_etape_duree_secondes",
+        "Durée observée des étapes de transaction J2",
+    ))?;
+    transactions
+        .with_label_values(&["succes"])
+        .inc_by(measures.transactions_success);
+    transactions
+        .with_label_values(&["echec"])
+        .inc_by(measures.transactions_failure);
+    for duration in &measures.transaction_durations {
+        transaction_duration.observe(*duration);
+    }
+    for duration in &measures.waits_lock {
+        waiting_lock.observe(*duration);
+    }
+    for duration in &measures.step_durations {
+        step_duration.observe(*duration);
+    }
+    registry.register(Box::new(transactions))?;
+    registry.register(Box::new(transaction_duration))?;
+    registry.register(Box::new(step_duration))?;
+    registry.register(Box::new(waiting_lock))?;
+    drop(measures);
+    if !instances_by_point.is_empty() {
+        let active_items = GaugeVec::new(
+            prometheus::Opts::new(
+                "nos_services_instances_actives",
+                "Nombre d'instances de service présentes dans le magasin, par point de service",
+            ),
+            &["point"],
+        )?;
+        for (point, count) in instances_by_point {
+            active_items.with_label_values(&[point]).set(*count);
+        }
+        registry.register(Box::new(active_items))?;
+    }
+    let measures_j7 = measures_j7()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let denial = IntCounterVec::new(
+        Opts::new("nos_nacm_refus_total", "Refus NACM par porte"),
+        &["porte"],
+    )?;
+    for listener in ["netconf", "restconf", "jsonrpc", "cli", "autre"] {
+        denial.with_label_values(&[listener]).inc_by(
+            measures_j7
+                .nacm_denial
+                .get(listener)
+                .copied()
+                .unwrap_or_default(),
+        );
+    }
+    let alarms = GaugeVec::new(
+        Opts::new("nos_alarmes_actives", "Alarmes actives par gravité"),
+        &["severite"],
+    )?;
+    for severity in [
+        "indeterminate",
+        "warning",
+        "minor",
+        "major",
+        "critical",
+        "other",
+    ] {
+        alarms.with_label_values(&[severity]).set(
+            measures_j7
+                .active_alarms
+                .get(severity)
+                .copied()
+                .unwrap_or_default() as f64,
+        );
+    }
+    let audit_delay = prometheus::Gauge::with_opts(Opts::new(
+        "nos_audit_retard_secondes",
+        "Retard avant écriture du journal d'audit",
+    ))?;
+    audit_delay.set(measures_j7.audit_delay_seconds);
+    let git_delay = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_git_retard_commits",
+        "Nombre de commits en attente d'export Git",
+    ))?;
+    git_delay.set(measures_j7.git_commits_delay);
+    let subscriptions = GaugeVec::new(
+        Opts::new("nos_abonnements_actifs", "Abonnements actifs par protocole"),
+        &["protocole"],
+    )?;
+    for protocole in ["netconf5277", "netconf8639", "restconf-sse", "autre"] {
+        subscriptions.with_label_values(&[protocole]).set(
+            measures_j7
+                .subscriptions
+                .get(protocole)
+                .copied()
+                .unwrap_or_default() as f64,
+        );
+    }
+    let drifts = prometheus::IntCounter::with_opts(Opts::new(
+        "nos_ecarts_detectes_total",
+        "Écarts de configuration détectés en direct",
+    ))?;
+    drifts.inc_by(measures_j7.drifts_detected);
+    let waves = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_vagues_en_cours",
+        "Déploiements par vagues en cours",
+    ))?;
+    waves.set(measures_j7.waves_in_progress);
+    registry.register(Box::new(denial))?;
+    registry.register(Box::new(alarms))?;
+    registry.register(Box::new(audit_delay))?;
+    registry.register(Box::new(git_delay))?;
+    registry.register(Box::new(subscriptions))?;
+    registry.register(Box::new(drifts))?;
+    registry.register(Box::new(waves))?;
+    let measures = measures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let role = GaugeVec::new(
+        Opts::new("nos_grappe_role", "Rôle Raft du nœud local"),
+        &["noeud", "role"],
+    )?;
+    if !measures.node.is_empty() && !measures.role.is_empty() {
+        role.with_label_values(&[&measures.node, &measures.role])
+            .set(1.0);
+    }
+    let delay = GaugeVec::new(
+        Opts::new(
+            "nos_grappe_retard_entrees",
+            "Retard du journal Raft par pair",
+        ),
+        &["pair"],
+    )?;
+    for (pair, count) in &measures.delay {
+        delay.with_label_values(&[pair]).set(*count as f64);
+    }
+    let elections = prometheus::IntCounter::with_opts(Opts::new(
+        "nos_grappe_elections_total",
+        "Élections Raft observées",
+    ))?;
+    elections.inc_by(measures.elections);
+    let elements = prometheus::IntGaugeVec::new(
+        Opts::new("nos_file_commits_elements", "Éléments de file par état"),
+        &["etat"],
+    )?;
+    for state in [
+        "en_attente",
+        "en_cours",
+        "termine",
+        "echec",
+        "verrouille",
+        "autre",
+    ] {
+        elements
+            .with_label_values(&[state])
+            .set(measures.elements.get(state).copied().unwrap_or_default());
+    }
+    let memory_fleet = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_flotte_memoire_octets",
+        "Mémoire réservée à la flotte en octets",
+    ))?;
+    memory_fleet.set(i64::try_from(measures.fleet_memory).unwrap_or(i64::MAX));
+    let connections = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_flotte_connexions",
+        "Connexions de flotte actuellement ouvertes",
+    ))?;
+    connections.set(measures.fleet_connections);
+    let startup = Gauge::with_opts(Opts::new(
+        "nos_demarrage_secondes",
+        "Durée du démarrage du serveur en secondes",
+    ))?;
+    startup.set(measures.startup_seconds);
+    let rss = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_memoire_residente_octets",
+        "Mémoire résidente du processus en octets",
+    ))?;
+    rss.set(i64::try_from(resident_memory_bytes().unwrap_or_default()).unwrap_or(i64::MAX));
+    registry.register(Box::new(role))?;
+    registry.register(Box::new(delay))?;
+    registry.register(Box::new(elections))?;
+    registry.register(Box::new(elements))?;
+    registry.register(Box::new(memory_fleet))?;
+    registry.register(Box::new(connections))?;
+    registry.register(Box::new(startup))?;
+    registry.register(Box::new(rss))?;
+    Ok(registry)
+}
+
+/// Démarre un endpoint Prometheus HTTP sur l'adresse déjà validée comme locale.
+pub async fn serve_metrics(address: SocketAddr) -> Result<tokio::task::JoinHandle<()>> {
+    let listener = tokio::net::TcpListener::bind(address)
+        .await
+        .with_context(|| format!("écoute des métriques sur {address}"))?;
+    let connections = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
+    let (stopping, mut rx_arret) = tokio::sync::watch::channel(false);
+    if let Some(previous) = METRICS_STOP.get() {
+        previous.send_replace(false);
+    } else {
+        let _ = METRICS_STOP.set(stopping);
+    }
+    Ok(tokio::spawn(async move {
+        loop {
+            let accepted = tokio::select! {
+                _ = rx_arret.changed() => break,
+                accepted = listener.accept() => accepted,
+            };
+            let accepted = match accepted {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    tracing::warn!(%error, "erreur accept exporteur métriques");
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
+            let Ok(permit) = connections.clone().try_acquire_owned() else {
+                continue;
+            };
+            let (mut flow, _) = accepted;
+            let registry = metrics_registry(&std::collections::BTreeMap::new());
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut request = [0_u8; 1024];
+                let _permit = permit;
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    flow.read(&mut request),
+                )
+                .await;
+                let body = registry
+                    .ok()
+                    .and_then(|r| {
+                        let mut b = Vec::new();
+                        TextEncoder::new()
+                            .encode(&r.gather(), &mut b)
+                            .ok()
+                            .map(|_| b)
+                    })
+                    .unwrap_or_default();
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = flow.write_all(header.as_bytes()).await;
+                let _ = flow.write_all(&body).await;
+            });
+        }
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // exigence: BRIEF-SIG-4
+    #[test]
+    fn metrics_j6_exist_and_sanitize_labels() {
+        observe_python_relaunch("vm\nsecret");
+        observe_python_callback("point-1", std::time::Duration::from_millis(5));
+        observe_package_state("paquet-1", "actif");
+        let registry = metrics_registry(&std::collections::BTreeMap::new())
+            .expect("registre Prometheus construit");
+        let mut content = Vec::new();
+        TextEncoder::new()
+            .encode(&registry.gather(), &mut content)
+            .expect("métriques encodées");
+        let text = String::from_utf8(content).expect("métriques UTF-8");
+        assert!(text.contains("nos_python_vm_relances_total"));
+        assert!(text.contains("nos_python_rappel_duree_secondes"));
+        assert!(text.contains("nos_paquets_etat"));
+        assert!(!text.contains("vm\nsecret"));
+    }
+
+    #[test]
+    fn metrics_j8_names_and_labels() {
+        observe_cluster_role("noeud-1", "meneur");
+        observe_cluster_delay("pair-2", 3);
+        observe_queue_items("en_attente", 2);
+        observe_fleet(4096, 2);
+        let registry = metrics_registry(&std::collections::BTreeMap::new()).expect("registre");
+        let names = registry
+            .gather()
+            .into_iter()
+            .map(|family| family.name().to_owned())
+            .collect::<Vec<_>>();
+        for name in [
+            "nos_grappe_role",
+            "nos_grappe_retard_entrees",
+            "nos_grappe_elections_total",
+            "nos_file_commits_elements",
+            "nos_flotte_memoire_octets",
+            "nos_flotte_connexions",
+            "nos_demarrage_secondes",
+            "nos_memoire_residente_octets",
+        ] {
+            assert!(names.iter().any(|nom_mesure| nom_mesure == name));
+        }
+    }
+
+    #[test]
+    fn resident_memory_read_in_proc() {
+        let memory = resident_memory_bytes();
+        assert!(memory.is_some_and(|bytes| bytes > 0));
+    }
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+
+    struct BufferWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for BufferWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedBuffer {
+        type Writer = BufferWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            BufferWriter(Arc::clone(&self.0))
+        }
+    }
+
+    // exigence: BRIEF-SIG-4
+    #[test]
+    fn invalid_level_indicates_value() {
+        let error = validate_level("[").expect_err("filtre invalide attendu");
+        assert!(error.to_string().contains("["));
+        let error = install_with_level("[").expect_err("installation invalide refusée");
+        assert!(error.to_string().contains("NOS_LOG"));
+    }
+
+    #[test]
+    fn samples_j2_keep_bounded_window() {
+        let mut samples = std::collections::VecDeque::new();
+        for value in 0..SAMPLE_WINDOW {
+            add_sample(&mut samples, value as f64);
+        }
+        add_sample(&mut samples, SAMPLE_WINDOW as f64);
+        assert_eq!(samples.len(), SAMPLE_WINDOW);
+        assert_eq!(samples.front(), Some(&1.0));
+        assert_eq!(samples.back(), Some(&(SAMPLE_WINDOW as f64)));
+    }
+
+    #[test]
+    fn transaction_failure_increments_dedicated_counter() {
+        let prior = measures_j2()
+            .lock()
+            .expect("mesures accessibles")
+            .transactions_failure;
+        observer_transaction_j2(false, std::time::Duration::from_millis(2));
+        let after = measures_j2()
+            .lock()
+            .expect("mesures accessibles")
+            .transactions_failure;
+        assert_eq!(after, prior.saturating_add(1));
+    }
+
+    #[test]
+    fn valid_levels_and_write_failure_are_covered() {
+        for level in ["trace", "debug", "info", "warn", "error", "off"] {
+            assert!(validate_level(level).is_ok());
+        }
+        assert_eq!(events_span(LevelFilter::DEBUG), FmtSpan::CLOSE);
+        assert_eq!(events_span(LevelFilter::INFO), FmtSpan::NONE);
+        let path =
+            std::env::temp_dir().join(format!("nos-wp323-missing-{}/metrics", std::process::id()));
+        assert!(write_metrics(&path).is_err());
+    }
+
+    // exigence: BRIEF-SIG-4
+    #[test]
+    fn spans_transaction_and_steps_visible_in_debug() {
+        let filter = level_filter("debug").expect("niveau debug valide");
+        let buffer = SharedBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(filter)
+            .with_ansi(false)
+            .with_writer(buffer.clone())
+            .with_span_events(events_span(filter))
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            let span_tx = tracing::info_span!(
+                "transaction",
+                transaction_id = "0000000000000001",
+                device = "r1"
+            );
+            let _tx_guard = span_tx.enter();
+            let span_step = tracing::info_span!("controle_plan");
+            let _step_guard = span_step.enter();
+        });
+
+        let text = String::from_utf8(buffer.0.lock().unwrap().clone()).expect("sortie UTF-8");
+        assert!(text.contains("transaction"));
+        assert!(text.contains("transaction_id"));
+        assert!(text.contains("0000000000000001"));
+        assert!(text.contains("controle_plan"));
+    }
+
+    // exigence: BRIEF-SIG-4
+    #[test]
+    fn exposure_prometheus_declares_j2_measures_without_device() {
+        let registry =
+            metrics_registry(&std::collections::BTreeMap::new()).expect("registre créé");
+        let mut bytes = Vec::new();
+        TextEncoder::new()
+            .encode(&registry.gather(), &mut bytes)
+            .expect("encodage réussi");
+        let text = String::from_utf8(bytes).expect("sortie UTF-8");
+        assert!(text.contains("nos_transactions_total"));
+        assert!(text.contains("nos_transaction_duree_secondes"));
+        assert!(text.contains("nos_attente_verrou_secondes"));
+        assert!(text.contains("nos_etape_duree_secondes"));
+        assert!(!text.contains("nos_services_instances_actives"));
+        assert!(!text.contains("nos_services_evaluation_template_secondes"));
+        assert!(!text.contains("nos_services_equipements_touches_total"));
+        assert!(text.contains("nos_requetes_total"));
+        assert!(text.contains("nos_erreurs_total"));
+        assert!(text.contains("nos_sessions_ouvertes"));
+        assert!(!text.contains("point=\"\""));
+        assert!(!text.contains("equipement="));
+    }
+
+    #[test]
+    fn transactions_and_steps_recorded_produce_samples() {
+        *measures_j2().lock().expect("mesures J2 accessibles") = MeasuresDay2::default();
+        observer_transaction_j2(true, std::time::Duration::from_millis(7));
+        observe_step_j2(std::time::Duration::from_millis(3));
+        observe_lock_wait(std::time::Duration::from_millis(1));
+        let registry =
+            metrics_registry(&std::collections::BTreeMap::new()).expect("registre créé");
+        let mut bytes = Vec::new();
+        TextEncoder::new()
+            .encode(&registry.gather(), &mut bytes)
+            .expect("encodage réussi");
+        let text = String::from_utf8(bytes).expect("sortie UTF-8");
+        for name in [
+            "nos_transactions_total{resultat=\"succes\"}",
+            "nos_transaction_duree_secondes_count",
+            "nos_etape_duree_secondes_count",
+            "nos_attente_verrou_secondes_count",
+        ] {
+            let value = text
+                .lines()
+                .find_map(|line| {
+                    line
+                        .strip_prefix(name)
+                        .and_then(|sequence| sequence.trim().parse::<u64>().ok())
+                })
+                .expect("la métrique déclarée doit être présente");
+            assert_eq!(value, 1, "{name} doit exposer exactement un échantillon");
+        }
+    }
+
+    #[test]
+    fn gauge_service_is_computed_with_real_point() {
+        let path = std::env::temp_dir().join(format!("nos-metrics-point-{}", std::process::id()));
+        let services = std::collections::BTreeMap::from([(String::from("pointB"), 2.0)]);
+        write_service_metrics(&path, &services).expect("métriques écrites");
+        let text = std::fs::read_to_string(&path).expect("métriques lisibles");
+        assert!(text.contains("nos_services_instances_actives{point=\"pointB\"} 2"));
+        assert!(!text.contains("point=\"\""));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn file_and_endpoint_not_invent_service_measures() {
+        let path = std::env::temp_dir().join(format!("nos-metrics-wp323-{}", std::process::id()));
+        write_metrics(&path).expect("fichier de métriques écrit");
+        let text = std::fs::read_to_string(&path).expect("fichier lisible");
+        assert!(!text.contains("nos_services_instances_actives"));
+        let _ = std::fs::remove_file(&path);
+
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").expect("port local disponible");
+        let address = socket.local_addr().expect("adresse lue");
+        drop(socket);
+        let server = serve_metrics(address).await.expect("endpoint démarré");
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut flow = tokio::net::TcpStream::connect(address).await?;
+            flow.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await?;
+            let mut response = Vec::new();
+            flow.read_to_end(&mut response).await?;
+            std::io::Result::Ok(response)
+        })
+        .await
+        .expect("requête réseau bornée")
+        .expect("réponse reçue");
+        server.abort();
+        let text = String::from_utf8(outcome).expect("réponse UTF-8");
+        assert!(text.contains("200 OK"));
+        assert!(!text.contains("nos_services_equipements_touches_total"));
+    }
+
+    #[tokio::test]
+    async fn endpoint_rejects_already_occupied_address() {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port local réservé");
+        let address = socket.local_addr().expect("adresse lue");
+        let error = serve_metrics(address)
+            .await
+            .expect_err("un port occupé ne peut pas héberger les métriques");
+        assert!(error.to_string().contains("écoute des métriques"));
+    }
+
+    // exigence: BRIEF-SIG-4
+    #[test]
+    fn span_service_takes_only_operation_transaction_and_point() {
+        let span = span_service("creer", "vpn");
+        assert_eq!(
+            span.metadata().map(|metadata| metadata.name()),
+            Some("service")
+        );
+    }
+
+    #[test]
+    fn span_service_accepts_planned_identifier() {
+        let buffer = SharedBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(buffer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let span = span_service("modifier", "pointB");
+            span.record("transaction_id", "plan-reel-42");
+            let _guard = span.enter();
+            tracing::info!("application du plan");
+        });
+        let text = String::from_utf8(buffer.0.lock().unwrap().clone()).expect("sortie UTF-8");
+        assert!(text.contains("plan-reel-42"));
+        assert!(text.contains("pointB"));
+    }
+
+    #[test]
+    fn tracked_j4_bound_labels_and_expose_durations() {
+        *measures_j4().lock().expect("mesures J4 accessibles") = MeasuresDay4::default();
+        observe_request_j4(
+            "porte-inconnue",
+            false,
+            Some("in-use"),
+            std::time::Duration::from_millis(9),
+        );
+        observer_session_j4("netconf", 1);
+        observer_session_j4("netconf", -1);
+        let registry =
+            metrics_registry(&std::collections::BTreeMap::new()).expect("registre créé");
+        let mut output = Vec::new();
+        TextEncoder::new()
+            .encode(&registry.gather(), &mut output)
+            .expect("métriques encodées");
+        let text = String::from_utf8(output).expect("sortie UTF-8");
+        assert!(text.contains("nos_requetes_total{porte=\"autre\",resultat=\"erreur\"} 1"));
+        assert!(text.contains("nos_erreurs_total{error_tag=\"in-use\",porte=\"autre\"} 1"));
+        assert!(text.contains("nos_requete_duree_secondes_count{porte=\"autre\"} 1"));
+        assert!(text.contains("nos_sessions_ouvertes{porte=\"netconf\"} 0"));
+        let span = span_request_j4("restconf", "alice", "127.0.0.1:1000", Some("00-abc"));
+        assert_eq!(
+            span.metadata().map(|meta| meta.name()),
+            Some("requete_nord")
+        );
+    }
+
+    #[test]
+    fn measures_j5_expose_transactions_per_transport_and_profile() {
+        let profile = format!("profil-j5-{}", std::process::id());
+        observer_transaction_j5(
+            &profile,
+            "gnmi",
+            false,
+            true,
+            std::time::Duration::from_millis(7),
+        );
+        let registry = metrics_registry(&std::collections::BTreeMap::new())
+            .expect("registre de métriques créé");
+        let mut output = Vec::new();
+        TextEncoder::new()
+            .encode(&registry.gather(), &mut output)
+            .expect("métriques encodées");
+        let text = String::from_utf8(output).expect("sortie UTF-8");
+
+        assert!(text.contains(&format!(
+            "nos_equipement_transactions_total{{profil=\"{profile}\",resultat=\"erreur\",transport=\"gnmi\"}} 1"
+        )));
+        assert!(text.contains(&format!(
+            "nos_equipement_erreurs_reseau_total{{profil=\"{profile}\",transport=\"gnmi\"}} 1"
+        )));
+        assert!(text.contains(&format!(
+            "nos_equipement_reponse_duree_secondes_count{{profil=\"{profile}\",transport=\"gnmi\"}} 1"
+        )));
+    }
+
+    #[test]
+    fn labels_j5_bound_transport_and_profiles() {
+        assert_eq!(transport_label("gnmi"), "gnmi");
+        assert_eq!(transport_label("autre-secret"), "autre");
+        assert_eq!(profile_label("juniper-junos"), "juniper-junos");
+        assert_eq!(profile_label("profil avec espaces"), "autre");
+        assert_eq!(profile_label(&"x".repeat(129)), "autre");
+    }
+
+    #[test]
+    fn metrics_j7_expose_denials_and_gauges_without_identity() {
+        observe_nacm_denial("netconf");
+        observe_active_alarms("critical", 3);
+        observe_delays_j7(0.25, 4);
+        observe_active_subscriptions("restconf-sse", 2);
+        observe_drift_j7();
+        observe_waves_in_progress(1);
+        let registry =
+            metrics_registry(&std::collections::BTreeMap::new()).expect("registre J7 créé");
+        let mut output = Vec::new();
+        TextEncoder::new()
+            .encode(&registry.gather(), &mut output)
+            .expect("métriques encodées");
+        let text = String::from_utf8(output).expect("métriques UTF-8");
+        assert!(text.contains("nos_nacm_refus_total{porte=\"netconf\"} 1"));
+        assert!(text.contains("nos_alarmes_actives{severite=\"critical\"} 3"));
+        assert!(text.contains("nos_audit_retard_secondes 0.25"));
+        assert!(text.contains("nos_git_retard_commits 4"));
+        assert!(text.contains("nos_abonnements_actifs{protocole=\"restconf-sse\"} 2"));
+        assert!(text.contains("nos_ecarts_detectes_total 1"));
+        assert!(text.contains("nos_vagues_en_cours 1"));
+    }
+}

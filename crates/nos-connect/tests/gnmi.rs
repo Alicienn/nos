@@ -1,7 +1,7 @@
 //! Tests d'acceptation verrouillés (WP510T) : client gNMI de `nos-connect` (session TLS, `Capabilities`,
 //! `Get`, `Set` transactionnel, conversions M2 <-> gNMI, erreurs).
 //!
-//! Écrits contre les signatures du contrat WP501 (`gnmi.rs`, `erreurs.rs`) et le simulateur gNMI du
+//! Écrits contre les signatures du contrat WP501 (`gnmi.rs`, `errors.rs`) et le simulateur gNMI du
 //! testkit (contrat WP502, réalisation WP511), sans lire le code du client. Le simulateur écoute en TLS
 //! sur `127.0.0.1` ; son **journal** (octets protobuf exacts) et ses **données** servent d'oracle
 //! indépendant : ce que le client dit avoir envoyé est comparé à ce que le simulateur a reçu.
@@ -10,16 +10,16 @@
 //! simulateur (WP511) sont encore des squelettes (`unimplemented!`). Le codec JSON de `nos-data`
 //! (WP410) l'est aussi : les tests qui passent par lui ne seront verts qu'après lui.
 //!
-//! Le module YANG d'exemple (`t-reseau`, avec `t-types` pour les identités) est inventé pour ces
+//! Le module YANG d'exemple (`t-network`, avec `t-types` pour les identités) est inventé pour ces
 //! tests. Les identifiants et certificats sont des valeurs de test générées en mémoire.
 //!
 //! Choix de lecture du contrat (les plus prudents) :
 //! - une erreur d'une méthode de `ClientGnmi` est `Operation { .. }` ; on teste sa nature par `cause()` ;
 //! - le client écrit toujours l'origine dans chaque chemin (pas de préfixe, sauf `target`) ;
 //! - les valeurs JSON se comparent après décodage (ordre des membres d'objet sans effet), jamais en
-//!   texte ; le JSON de test est lu par `ValeurControle::vers_json` du testkit (le fichier ne nomme pas
+//!   texte ; le JSON de test est lu par `ControlValue::to_json` du testkit (le fichier ne nomme pas
 //!   `serde_json`, qui n'est pas une dépendance de test de `nos-connect`) ;
-//! - un refus **définitif** (code gRPC de la table 3.1 de WP501 : `Inchange`) ne rend pas la session
+//! - un refus **définitif** (code gRPC de la table 3.1 de WP501 : `Unchanged`) ne rend pas la session
 //!   inutilisable ; seul un résultat incertain ou la fermeture le fait.
 
 #[cfg(test)]
@@ -29,28 +29,28 @@ mod tests {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
 
-    use nos_connect::erreurs::{EffetEcriture, ErreurConnexion};
+    use nos_connect::errors::{WriteEffect, ConnectionError};
     use nos_connect::gnmi::{
-        CapacitesGnmi, CheminGnmi, ClientGnmi, ElementCheminGnmi, EncodageGnmi, GenreMessageGnmi,
-        GenreOperationSet, IdentiteClientTls, MasqueValeurs, MessageGnmi, MiseAJourGnmi,
-        ModeleGnmi, NotificationGnmi, ObservateurGnmi, OperationGnmi, OptionsProjection,
-        OrigineGnmi, ParametresGnmi, PlanSet, PrefixeGnmi, ScalaireGnmi, TypeDonneesGnmi,
-        ValeurGnmi, VerificationTls, decoder_message_gnmi, decoder_valeur_gnmi,
-        encoder_message_gnmi, encoder_valeur_gnmi, notifications_vers_arbre,
+        GnmiCapabilities, GnmiPath, ClientGnmi, GnmiPathItem, GnmiEncoding, GnmiMessageKind,
+        OperationSetKind, ClientTlsIdentity, MaskedValues, MessageGnmi, GnmiUpdate,
+        GnmiModel, NotificationGnmi, GnmiObserver, OperationGnmi, OptionsProjection,
+        GnmiOrigin, GnmiParameters, PlanSet, GnmiPrefix, GnmiScalar, GnmiDataType,
+        GnmiValue, VerificationTls, decoder_message_gnmi, decode_gnmi_value,
+        encoder_message_gnmi, encode_gnmi_value, notifications_to_tree,
     };
-    use nos_connect::netconf_transport::{DelaisTransport, Secret};
-    use nos_data::arbre::ArbreDonnees;
-    use nos_data::chemin::{CheminDonnees, Etape, Predicat};
-    use nos_data::fusion::{Edition, GenreOperation, Insertion};
-    use nos_data::valeur::Valeur;
-    use nos_testkit::sim_comportements::Repetition;
+    use nos_connect::netconf_transport::{TransportTimeouts, Secret};
+    use nos_data::tree::DataTree;
+    use nos_data::path::{DataPath, Step, Predicate};
+    use nos_data::merge::{Edition, OperationKind, Insertion};
+    use nos_data::value::DataValue;
+    use nos_testkit::sim_behaviors::Repetition;
     use nos_testkit::sim_gnmi::{
-        AuthentificationGnmi, ConfigSimulateurGnmi, DeclencheurGnmi, EffetGnmi, FeuilleSimulee,
-        FixtureTls, IdentifiantGnmi, ListeSimulee, ModeleControle, OptionsFixtureTls, PanneGnmi,
-        PoigneeSimulateurGnmi, RequeteCaptureeGnmi, RpcGnmi, SchemaGnmiLeger, SecretGnmi,
-        SimulateurGnmi, TypeDonneesControle, TypeFeuille, ValeurControle, decoder_demande_set,
+        GnmiAuthentication, ConfigGnmiSimulator, GnmiTrigger, GnmiEffect, SimulatedLeaf,
+        FixtureTls, GnmiIdentifier, SimulatedList, ModelControl, OptionsFixtureTls, GnmiFailure,
+        GnmiSimulatorHandle, CapturedGnmiRequest, RpcGnmi, LightGnmiSchema, SecretGnmi,
+        GnmiSimulator, ControlDataType, LeafType, ControlValue, decode_set_request,
     };
-    use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource, Identite};
+    use nos_yang::context::{ContextBuilder, YangContext, FormatSource, Identity};
     use tokio::io::AsyncReadExt;
 
     // ------------------------------------------------------------------ schéma de test
@@ -64,7 +64,7 @@ module t-types {
 }
 "#;
 
-    const YANG_RESEAU: &str = r#"
+    const YANG_NETWORK: &str = r#"
 module t-reseau {
   yang-version 1.1; namespace "urn:nos:test:reseau"; prefix tr;
   import t-types { prefix tt; }
@@ -99,161 +99,161 @@ module t-reseau {
 }
 "#;
 
-    const MDP: &str = "mdp-de-test-7f3a91";
+    const PWD: &str = "mdp-de-test-7f3a91";
     const NS: i64 = 1_700_000_000_000_000_000;
 
     // ------------------------------------------------------------------ aides : JSON
 
     /// JSON de test : lu par le testkit (le type de retour n'est pas nommé).
     macro_rules! jv {
-        ($texte:expr) => {
-            ValeurControle::JsonIetf($texte.as_bytes().to_vec())
-                .vers_json()
+        ($text:expr) => {
+            ControlValue::JsonIetf($text.as_bytes().to_vec())
+                .to_json()
                 .expect("JSON de test valide")
         };
     }
 
     /// JSON d'une valeur gNMI `JSON_IETF` ou `JSON`.
-    macro_rules! json_de {
-        ($valeur:expr) => {
-            match $valeur {
-                ValeurGnmi::JsonIetf(octets) | ValeurGnmi::Json(octets) => {
-                    ValeurControle::JsonIetf(octets.clone())
-                        .vers_json()
+    macro_rules! json_of {
+        ($value:expr) => {
+            match $value {
+                GnmiValue::JsonIetf(bytes) | GnmiValue::Json(bytes) => {
+                    ControlValue::JsonIetf(bytes.clone())
+                        .to_json()
                         .expect("JSON valide dans la valeur gNMI")
                 }
-                autre => panic!("valeur JSON attendue, obtenu {autre:?}"),
+                other => panic!("valeur JSON attendue, obtenu {other:?}"),
             }
         };
     }
 
     // ------------------------------------------------------------------ aides : M2
 
-    fn ctx() -> Arc<ContexteYang> {
-        static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+    fn ctx() -> Arc<YangContext> {
+        static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
         CTX.get_or_init(|| {
-            let c = ConstructeurContexte::nouveau()
-                .ajouter_module_texte(YANG_TYPES, FormatSource::Yang)
+            let c = ContextBuilder::new()
+                .add_module_text(YANG_TYPES, FormatSource::Yang)
                 .expect("module t-types")
-                .ajouter_module_texte(YANG_RESEAU, FormatSource::Yang)
+                .add_module_text(YANG_NETWORK, FormatSource::Yang)
                 .expect("module t-reseau")
-                .compiler()
+                .compile()
                 .expect("compilation du schéma de test");
             Arc::new(c)
         })
         .clone()
     }
 
-    fn p(texte: &str) -> CheminDonnees {
-        CheminDonnees::analyser(texte).expect("chemin M2 de test")
+    fn p(text: &str) -> DataPath {
+        DataPath::parse(text).expect("chemin M2 de test")
     }
 
-    fn arbre() -> ArbreDonnees {
-        ArbreDonnees::nouveau(ctx())
+    fn tree() -> DataTree {
+        DataTree::new(ctx())
     }
 
-    fn txt(a: &mut ArbreDonnees, chemin: &str, texte: &str) {
-        a.definir_texte(&p(chemin), texte).expect("valeur de test");
+    fn txt(a: &mut DataTree, path: &str, text: &str) {
+        a.define_text(&p(path), text).expect("valeur de test");
     }
 
-    fn valeur_de(a: &ArbreDonnees, chemin: &str) -> Option<Valeur> {
-        a.obtenir(&p(chemin)).and_then(|v| v.valeur().cloned())
+    fn value_of(a: &DataTree, path: &str) -> Option<DataValue> {
+        a.obtain(&p(path)).and_then(|v| v.value().cloned())
     }
 
     fn edition() -> Edition {
-        Edition::nouvelle(ctx())
+        Edition::new_value(ctx())
     }
 
-    fn ajoute(
+    fn added(
         e: &mut Edition,
-        chemin: &str,
-        operation: Option<GenreOperation>,
-        valeur: Option<Valeur>,
+        path: &str,
+        operation: Option<OperationKind>,
+        value: Option<DataValue>,
     ) {
-        e.ajouter(&p(chemin), operation, valeur, None)
+        e.add(&p(path), operation, value, None)
             .expect("édition de test");
     }
 
     // ------------------------------------------------------------------ aides : chemins gNMI
 
-    fn el(nom: &str) -> ElementCheminGnmi {
-        ElementCheminGnmi::nouveau(nom)
+    fn el(name: &str) -> GnmiPathItem {
+        GnmiPathItem::new(name)
     }
 
-    fn ek(nom: &str, cle: &str, valeur: &str) -> ElementCheminGnmi {
-        ElementCheminGnmi::nouveau(nom).avec_cle(cle, valeur)
+    fn ek(name: &str, key: &str, value: &str) -> GnmiPathItem {
+        GnmiPathItem::new(name).with_key(key, value)
     }
 
-    fn oc(elements: Vec<ElementCheminGnmi>) -> CheminGnmi {
-        CheminGnmi {
-            origine: OrigineGnmi::Openconfig,
+    fn oc(elements: Vec<GnmiPathItem>) -> GnmiPath {
+        GnmiPath {
+            origin: GnmiOrigin::Openconfig,
             elements,
         }
     }
 
-    fn chemin_iface(nom: &str, feuille: Option<&str>) -> CheminGnmi {
-        let mut e = vec![el("interfaces"), ek("interface", "name", nom)];
-        if let Some(f) = feuille {
+    fn iface_path(name: &str, leaf: Option<&str>) -> GnmiPath {
+        let mut e = vec![el("interfaces"), ek("interface", "name", name)];
+        if let Some(f) = leaf {
             e.push(el(f));
         }
         oc(e)
     }
 
-    fn maj(chemin: CheminGnmi, json: &str) -> MiseAJourGnmi {
-        MiseAJourGnmi {
-            chemin,
-            valeur: ValeurGnmi::JsonIetf(json.as_bytes().to_vec()),
+    fn update(path: GnmiPath, json: &str) -> GnmiUpdate {
+        GnmiUpdate {
+            path,
+            value: GnmiValue::JsonIetf(json.as_bytes().to_vec()),
         }
     }
 
     // ------------------------------------------------------------------ aides : erreurs
 
-    fn erreur<T: std::fmt::Debug>(resultat: Result<T, ErreurConnexion>) -> ErreurConnexion {
-        match resultat {
+    fn error<T: std::fmt::Debug>(outcome: Result<T, ConnectionError>) -> ConnectionError {
+        match outcome {
             Err(e) => e,
             Ok(v) => panic!("une erreur était attendue, obtenu {v:?}"),
         }
     }
 
-    fn operation(e: &ErreurConnexion) -> &str {
+    fn operation(e: &ConnectionError) -> &str {
         match e {
-            ErreurConnexion::Operation { operation, .. } => operation,
+            ConnectionError::Operation { operation, .. } => operation,
             _ => "",
         }
     }
 
-    fn est_certificat_invalide(e: &ErreurConnexion) -> bool {
+    fn is_certificate_invalid(e: &ConnectionError) -> bool {
         operation(e) == "connexion"
-            && matches!(e.cause(), ErreurConnexion::CertificatInvalide { .. })
+            && matches!(e.cause(), ConnectionError::InvalidCertificate { .. })
     }
 
     // ------------------------------------------------------------------ aides : simulateur
 
-    struct Banc {
-        sim: PoigneeSimulateurGnmi,
+    struct Bench {
+        sim: GnmiSimulatorHandle,
         tls: FixtureTls,
     }
 
-    fn modele(nom: &str, organisation: &str, version: &str) -> ModeleControle {
-        ModeleControle {
-            nom: nom.to_owned(),
-            organisation: organisation.to_owned(),
+    fn model(name: &str, organization: &str, version: &str) -> ModelControl {
+        ModelControl {
+            name: name.to_owned(),
+            organization: organization.to_owned(),
             version: version.to_owned(),
         }
     }
 
-    fn config(tls: &FixtureTls) -> ConfigSimulateurGnmi {
-        let mut c = ConfigSimulateurGnmi::nouvelle("sim-test", tls.identite_serveur());
-        c.authentification = AuthentificationGnmi::Identifiants(vec![IdentifiantGnmi {
-            utilisateur: "admin".to_owned(),
-            mot_de_passe: SecretGnmi::nouveau(MDP),
+    fn config(tls: &FixtureTls) -> ConfigGnmiSimulator {
+        let mut c = ConfigGnmiSimulator::new_value("sim-test", tls.identity_server());
+        c.authentication = GnmiAuthentication::Credentials(vec![GnmiIdentifier {
+            user: "admin".to_owned(),
+            password: SecretGnmi::new(PWD),
         }]);
-        c.modeles = vec![
-            modele("t-reseau", "exemple", "1.0"),
-            modele("openconfig-interfaces", "OpenConfig working group", "2.4.3"),
+        c.models = vec![
+            model("t-reseau", "exemple", "1.0"),
+            model("openconfig-interfaces", "OpenConfig working group", "2.4.3"),
         ];
-        c.horodatage_fixe_ns = Some(NS);
-        c.donnees_initiales.insert(
+        c.timestamp_fixed_ns = Some(NS);
+        c.data_initial.insert(
             "openconfig".to_owned(),
             jv!(
                 r#"{
@@ -269,122 +269,122 @@ module t-reseau {
     }
 
     /// Schéma léger du simulateur : valeurs typées pour les refus.
-    fn schema_leger() -> SchemaGnmiLeger {
-        let feuille = |chemin: &str, type_feuille: TypeFeuille| FeuilleSimulee {
-            chemin: chemin.to_owned(),
-            type_feuille,
+    fn schema_light() -> LightGnmiSchema {
+        let leaf = |path: &str, leaf_type: LeafType| SimulatedLeaf {
+            path: path.to_owned(),
+            leaf_type,
             config: true,
         };
-        SchemaGnmiLeger {
-            listes: vec![ListeSimulee {
-                chemin: "/interfaces/interface".to_owned(),
-                cles: vec!["name".to_owned()],
+        LightGnmiSchema {
+            lists: vec![SimulatedList {
+                path: "/interfaces/interface".to_owned(),
+                keys: vec!["name".to_owned()],
             }],
-            feuilles: vec![
-                feuille(
+            leaves: vec![
+                leaf(
                     "/interfaces/interface/name",
-                    TypeFeuille::Chaine { longueur_max: None },
+                    LeafType::Chain { max_length: None },
                 ),
-                feuille(
+                leaf(
                     "/interfaces/interface/description",
-                    TypeFeuille::Chaine { longueur_max: None },
+                    LeafType::Chain { max_length: None },
                 ),
-                feuille(
+                leaf(
                     "/interfaces/interface/mtu",
-                    TypeFeuille::Entier { min: 68, max: 9216 },
+                    LeafType::Integer { min: 68, max: 9216 },
                 ),
             ],
         }
     }
 
-    async fn banc_avec(adapter: impl FnOnce(&mut ConfigSimulateurGnmi)) -> Banc {
-        let tls = FixtureTls::generer(&OptionsFixtureTls::par_defaut()).expect("fixture TLS");
+    async fn bench_with(adapt: impl FnOnce(&mut ConfigGnmiSimulator)) -> Bench {
+        let tls = FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS");
         let mut c = config(&tls);
-        adapter(&mut c);
-        let sim = SimulateurGnmi::demarrer(c)
+        adapt(&mut c);
+        let sim = GnmiSimulator::start(c)
             .await
             .expect("démarrage du simulateur");
-        Banc { sim, tls }
+        Bench { sim, tls }
     }
 
-    async fn banc() -> Banc {
-        banc_avec(|_| {}).await
+    async fn bench() -> Bench {
+        bench_with(|_| {}).await
     }
 
-    fn params_vers(b: &Banc, verification: VerificationTls) -> ParametresGnmi {
-        ParametresGnmi::nouveau(
+    fn params_to(b: &Bench, verification: VerificationTls) -> GnmiParameters {
+        GnmiParameters::new(
             "eos-test",
             "127.0.0.1",
             "localhost",
             verification,
             "admin",
-            Secret::nouveau(MDP.to_owned()),
+            Secret::new(PWD.to_owned()),
         )
-        .avec_port(b.sim.adresse().port())
-        .avec_delais(DelaisTransport {
-            connexion: Duration::from_secs(10),
-            reponse: Duration::from_secs(20),
+        .with_port(b.sim.address().port())
+        .with_timeouts(TransportTimeouts {
+            connection: Duration::from_secs(10),
+            response: Duration::from_secs(20),
         })
     }
 
-    fn params(b: &Banc) -> ParametresGnmi {
-        params_vers(b, VerificationTls::Autorite(b.tls.autorite_pem.clone()))
+    fn params(b: &Bench) -> GnmiParameters {
+        params_to(b, VerificationTls::Authority(b.tls.pem_authority.clone()))
     }
 
-    async fn connecter(b: &Banc) -> ClientGnmi {
-        ClientGnmi::connecter(params(b))
+    async fn connect(b: &Bench) -> ClientGnmi {
+        ClientGnmi::connect(params(b))
             .await
             .expect("connexion au simulateur")
     }
 
-    fn requetes(b: &Banc, rpc: RpcGnmi) -> Vec<RequeteCaptureeGnmi> {
+    fn requests(b: &Bench, rpc: RpcGnmi) -> Vec<CapturedGnmiRequest> {
         b.sim
-            .journal_requetes()
+            .log_requests()
             .into_iter()
             .filter(|r| r.rpc == rpc)
             .collect()
     }
 
     /// Panne gNMI sur le `Set`, à chaque fois.
-    fn panne_set(effet: EffetGnmi) -> PanneGnmi {
-        PanneGnmi {
-            declencheur: DeclencheurGnmi::Rpc(RpcGnmi::Set),
-            effet,
-            repetition: Repetition::Toujours,
+    fn failure_set(effect: GnmiEffect) -> GnmiFailure {
+        GnmiFailure {
+            trigger: GnmiTrigger::Rpc(RpcGnmi::Set),
+            effect,
+            repetition: Repetition::Always,
         }
     }
 
     fn plan_simple() -> PlanSet {
         PlanSet {
-            mises_a_jour: vec![maj(chemin_iface("eth1", Some("description")), "\"x\"")],
+            updates: vec![update(iface_path("eth1", Some("description")), "\"x\"")],
             ..PlanSet::default()
         }
     }
 
     /// Observateur : garde les messages protobuf envoyés et reçus.
     #[derive(Default)]
-    struct Capteur {
-        envoyes: Mutex<Vec<(OperationGnmi, Vec<u8>)>>,
-        recus: Mutex<Vec<(OperationGnmi, Vec<u8>)>>,
+    struct Sensor {
+        sent_all: Mutex<Vec<(OperationGnmi, Vec<u8>)>>,
+        received_list: Mutex<Vec<(OperationGnmi, Vec<u8>)>>,
     }
 
-    impl ObservateurGnmi for Capteur {
-        fn envoye(&self, operation: OperationGnmi, message: &[u8]) {
-            if let Ok(mut v) = self.envoyes.lock() {
+    impl GnmiObserver for Sensor {
+        fn sent(&self, operation: OperationGnmi, message: &[u8]) {
+            if let Ok(mut v) = self.sent_all.lock() {
                 v.push((operation, message.to_vec()));
             }
         }
 
-        fn recu(&self, operation: OperationGnmi, message: &[u8]) {
-            if let Ok(mut v) = self.recus.lock() {
+        fn received(&self, operation: OperationGnmi, message: &[u8]) {
+            if let Ok(mut v) = self.received_list.lock() {
                 v.push((operation, message.to_vec()));
             }
         }
     }
 
-    impl Capteur {
-        fn envoyes_de(&self, operation: OperationGnmi) -> Vec<Vec<u8>> {
-            self.envoyes
+    impl Sensor {
+        fn sent_from(&self, operation: OperationGnmi) -> Vec<Vec<u8>> {
+            self.sent_all
                 .lock()
                 .map(|v| {
                     v.iter()
@@ -402,11 +402,11 @@ module t-reseau {
     struct Capture(Arc<Mutex<Vec<u8>>>);
 
     impl Write for Capture {
-        fn write(&mut self, tampon: &[u8]) -> std::io::Result<usize> {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
             if let Ok(mut v) = self.0.lock() {
-                v.extend_from_slice(tampon);
+                v.extend_from_slice(buffer);
             }
-            Ok(tampon.len())
+            Ok(buffer.len())
         }
 
         fn flush(&mut self) -> std::io::Result<()> {
@@ -428,256 +428,256 @@ module t-reseau {
         static C: OnceLock<Capture> = OnceLock::new();
         C.get_or_init(|| {
             let c = Capture::default();
-            let abonne = tracing_subscriber::fmt()
+            let subscriber = tracing_subscriber::fmt()
                 .with_writer(c.clone())
                 .with_max_level(tracing::Level::TRACE)
                 .with_ansi(false)
                 .finish();
-            let _ = tracing::subscriber::set_global_default(abonne);
+            let _ = tracing::subscriber::set_global_default(subscriber);
             c
         })
     }
 
     fn traces() -> String {
-        let octets = capture().0.lock().map(|t| t.clone()).unwrap_or_default();
-        String::from_utf8_lossy(&octets).into_owned()
+        let bytes = capture().0.lock().map(|t| t.clone()).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     // ================================================================== session et TLS
 
     // exigence: gNMI-spec-3.1-MUST-1, BRIEF-SEC-1, gNMI-spec-3.1-MUST-3, gNMI-spec-3.2-MUST-1
     #[tokio::test]
-    async fn n01_connexion_tls_reussie() {
-        let b = banc().await;
-        let client = connecter(&b).await;
-        assert!(client.est_utilisable());
-        assert_eq!(client.nom(), "eos-test");
-        assert_eq!(client.capacites_negociees().version_gnmi, "0.10.0");
+    async fn n01_tls_connection_succeeded() {
+        let b = bench().await;
+        let client = connect(&b).await;
+        assert!(client.is_usable());
+        assert_eq!(client.name(), "eos-test");
+        assert_eq!(client.capabilities_negotiated().version_gnmi, "0.10.0");
         assert!(
             client
-                .capacites_negociees()
-                .prend_en_charge(EncodageGnmi::JsonIetf)
+                .capabilities_negotiated()
+                .takes_charge(GnmiEncoding::JsonIetf)
         );
         // La connexion a fait exactement une demande `Capabilities`, authentifiée.
-        let journal = b.sim.journal_requetes();
-        assert_eq!(journal.len(), 1);
-        assert_eq!(journal[0].rpc, RpcGnmi::Capabilities);
-        assert!(journal[0].authentifiee);
-        assert_eq!(journal[0].utilisateur.as_deref(), Some("admin"));
-        assert!(client.fermer().await.is_ok());
+        let log = b.sim.log_requests();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].rpc, RpcGnmi::Capabilities);
+        assert!(log[0].authenticated);
+        assert_eq!(log[0].user.as_deref(), Some("admin"));
+        assert!(client.close().await.is_ok());
     }
 
     // exigence: BRIEF-SEC-1, gNMI-spec-3.1-MUST-1
     #[tokio::test]
-    async fn n01b_empreinte_acceptee_nom_non_controle() {
-        let b = banc().await;
+    async fn n01b_fingerprint_accepted_name_unchecked() {
+        let b = bench().await;
         // Casse libre et séparateurs `:` permis ; le nom du certificat n'est pas contrôlé.
-        let majuscules = b.tls.empreinte_sha256.to_uppercase();
-        let avec_deux_points: Vec<String> = majuscules
+        let uppercase_chars = b.tls.fingerprint_sha256.to_uppercase();
+        let with_colon: Vec<String> = uppercase_chars
             .as_bytes()
             .chunks(2)
             .map(|c| String::from_utf8_lossy(c).into_owned())
             .collect();
-        for texte in [
-            b.tls.empreinte_sha256.clone(),
-            majuscules,
-            avec_deux_points.join(":"),
+        for text in [
+            b.tls.fingerprint_sha256.clone(),
+            uppercase_chars,
+            with_colon.join(":"),
         ] {
-            let mut p = params_vers(&b, VerificationTls::Empreinte(texte.clone()));
-            p.nom_tls = "autre-nom.exemple.test".to_owned();
-            let client = ClientGnmi::connecter(p).await;
-            assert!(client.is_ok(), "empreinte {texte} : {client:?}");
+            let mut p = params_to(&b, VerificationTls::Fingerprint(text.clone()));
+            p.tls_name = "autre-nom.exemple.test".to_owned();
+            let client = ClientGnmi::connect(p).await;
+            assert!(client.is_ok(), "empreinte {text} : {client:?}");
         }
     }
 
     // exigence: BRIEF-SEC-1, gNMI-spec-3.1-MUST-1
     #[tokio::test]
-    async fn n02_certificat_inconnu_refuse() {
-        let b = banc().await;
+    async fn n02_unknown_certificate_refused() {
+        let b = bench().await;
         // Une autre autorité de test : le certificat du serveur ne s'y chaîne pas.
-        let autre = FixtureTls::generer(&OptionsFixtureTls::par_defaut()).expect("autre fixture");
-        let p = params_vers(&b, VerificationTls::Autorite(autre.autorite_pem.clone()));
-        let e = erreur(ClientGnmi::connecter(p).await);
-        assert!(est_certificat_invalide(&e), "{e:?}");
-        assert_eq!(e.effet_ecriture(), EffetEcriture::Inchange);
+        let other = FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("autre fixture");
+        let p = params_to(&b, VerificationTls::Authority(other.pem_authority.clone()));
+        let e = error(ClientGnmi::connect(p).await);
+        assert!(is_certificate_invalid(&e), "{e:?}");
+        assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
         // Refus avant toute authentification : le simulateur n'a reçu aucun appel (pas d'identifiants).
-        assert!(b.sim.journal_requetes().is_empty());
-        assert_eq!(b.sim.compteur_requetes(RpcGnmi::Capabilities), 0);
+        assert!(b.sim.log_requests().is_empty());
+        assert_eq!(b.sim.counter_requests(RpcGnmi::Capabilities), 0);
         // Aucun secret dans l'erreur.
-        assert!(!e.to_string().contains(MDP));
-        assert!(!format!("{e:?}").contains(MDP));
+        assert!(!e.to_string().contains(PWD));
+        assert!(!format!("{e:?}").contains(PWD));
     }
 
     // exigence: BRIEF-SEC-1, gNMI-spec-3.1-MUST-1
     #[tokio::test]
-    async fn n02b_nom_du_certificat_faux_refuse() {
-        let b = banc().await;
+    async fn n02b_certificate_name_wrong_refused() {
+        let b = bench().await;
         let mut p = params(&b);
-        p.nom_tls = "autre-nom.exemple.test".to_owned();
-        let e = erreur(ClientGnmi::connecter(p).await);
-        assert!(est_certificat_invalide(&e), "{e:?}");
-        assert!(b.sim.journal_requetes().is_empty());
+        p.tls_name = "autre-nom.exemple.test".to_owned();
+        let e = error(ClientGnmi::connect(p).await);
+        assert!(is_certificate_invalid(&e), "{e:?}");
+        assert!(b.sim.log_requests().is_empty());
     }
 
     // exigence: BRIEF-SEC-1, gNMI-spec-3.1-MUST-1
     #[tokio::test]
-    async fn n02c_autorite_lue_dans_un_fichier() {
-        let b = banc().await;
-        let mut chemin: PathBuf = std::env::temp_dir();
-        chemin.push(format!("nos-gnmi-ca-{}-{NS}.pem", std::process::id()));
-        std::fs::write(&chemin, &b.tls.autorite_pem).expect("écriture du PEM de test");
-        let bon = ClientGnmi::connecter(params_vers(
+    async fn n02c_authority_read_in_file() {
+        let b = bench().await;
+        let mut path: PathBuf = std::env::temp_dir();
+        path.push(format!("nos-gnmi-ca-{}-{NS}.pem", std::process::id()));
+        std::fs::write(&path, &b.tls.pem_authority).expect("écriture du PEM de test");
+        let good = ClientGnmi::connect(params_to(
             &b,
-            VerificationTls::FichierAutorite(chemin.clone()),
+            VerificationTls::AuthorityFile(path.clone()),
         ))
         .await;
-        let _ = std::fs::remove_file(&chemin);
-        assert!(bon.is_ok(), "{bon:?}");
+        let _ = std::fs::remove_file(&path);
+        assert!(good.is_ok(), "{good:?}");
         // Fichier absent : erreur d'entrée-sortie, jamais une connexion sans vérification.
         let mut absent = std::env::temp_dir();
         absent.push("nos-gnmi-ca-qui-n-existe-pas.pem");
-        let e = erreur(
-            ClientGnmi::connecter(params_vers(&b, VerificationTls::FichierAutorite(absent))).await,
+        let e = error(
+            ClientGnmi::connect(params_to(&b, VerificationTls::AuthorityFile(absent))).await,
         );
-        assert!(matches!(e.cause(), ErreurConnexion::Io { .. }), "{e:?}");
+        assert!(matches!(e.cause(), ConnectionError::Io { .. }), "{e:?}");
     }
 
     // exigence: BRIEF-SEC-1
     #[tokio::test]
-    async fn n03_empreinte_sha256_invalide() {
-        let b = banc().await;
+    async fn n03_fingerprint_sha256_invalid() {
+        let b = bench().await;
         // 64 chiffres hexadécimaux bien formés, mais pas ceux du certificat.
-        let fausse = "ab".repeat(32);
-        assert_ne!(fausse, b.tls.empreinte_sha256);
-        let e = erreur(
-            ClientGnmi::connecter(params_vers(&b, VerificationTls::Empreinte(fausse))).await,
+        let spurious = "ab".repeat(32);
+        assert_ne!(spurious, b.tls.fingerprint_sha256);
+        let e = error(
+            ClientGnmi::connect(params_to(&b, VerificationTls::Fingerprint(spurious))).await,
         );
-        assert!(est_certificat_invalide(&e), "{e:?}");
-        assert_eq!(e.effet_ecriture(), EffetEcriture::Inchange);
-        assert!(b.sim.journal_requetes().is_empty());
+        assert!(is_certificate_invalid(&e), "{e:?}");
+        assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
+        assert!(b.sim.log_requests().is_empty());
         // Même certificat valide en date : seule l'empreinte compte.
-        let bonne = ClientGnmi::connecter(params_vers(
+        let correct = ClientGnmi::connect(params_to(
             &b,
-            VerificationTls::Empreinte(b.tls.empreinte_sha256.clone()),
+            VerificationTls::Fingerprint(b.tls.fingerprint_sha256.clone()),
         ))
         .await;
-        assert!(bonne.is_ok(), "{bonne:?}");
+        assert!(correct.is_ok(), "{correct:?}");
     }
 
     // exigence: BRIEF-SEC-1
     #[tokio::test]
-    async fn n03b_empreinte_mal_formee_refusee_avant_le_reseau() {
-        // Personne n'écoute sur le port 1 : si le client touchait au réseau, l'erreur serait `Reseau`.
-        for texte in [
+    async fn n03b_fingerprint_malformed_refused_before_network() {
+        // Personne n'écoute sur le port 1 : si le client touchait au réseau, l'erreur serait `Network`.
+        for text in [
             "".to_owned(),
             "pas-une-empreinte".to_owned(),
             "ab".repeat(31),
             format!("{}a", "ab".repeat(32)),
             "zz".repeat(32),
         ] {
-            let p = ParametresGnmi::nouveau(
+            let p = GnmiParameters::new(
                 "eos-test",
                 "127.0.0.1",
                 "localhost",
-                VerificationTls::Empreinte(texte.clone()),
+                VerificationTls::Fingerprint(text.clone()),
                 "admin",
-                Secret::nouveau(MDP.to_owned()),
+                Secret::new(PWD.to_owned()),
             )
-            .avec_port(1);
-            let e = erreur(ClientGnmi::connecter(p).await);
+            .with_port(1);
+            let e = error(ClientGnmi::connect(p).await);
             assert!(
-                matches!(e.cause(), ErreurConnexion::CertificatInvalide { .. }),
-                "empreinte {texte:?} : {e:?}"
+                matches!(e.cause(), ConnectionError::InvalidCertificate { .. }),
+                "empreinte {text:?} : {e:?}"
             );
         }
     }
 
     // exigence: BRIEF-SEC-1, gNMI-spec-2.3.1-MUST-2
     #[test]
-    fn n03c_verifier_controle_sans_reseau() {
-        type Modif = Box<dyn Fn(&mut ParametresGnmi)>;
+    fn n03c_verify_control_without_network() {
+        type Modification = Box<dyn Fn(&mut GnmiParameters)>;
         let base = || {
-            ParametresGnmi::nouveau(
+            GnmiParameters::new(
                 "eos",
                 "198.51.100.8",
                 "eos.exemple.test",
-                VerificationTls::Empreinte("ab".repeat(32)),
+                VerificationTls::Fingerprint("ab".repeat(32)),
                 "admin",
-                Secret::nouveau(MDP.to_owned()),
+                Secret::new(PWD.to_owned()),
             )
         };
-        assert!(base().verifier().is_ok());
-        // Champs refusés par `OperationRefusee`.
-        let refus: Vec<(&str, Modif)> = vec![
-            ("hôte vide", Box::new(|p| p.hote.clear())),
-            ("nom TLS vide", Box::new(|p| p.nom_tls.clear())),
+        assert!(base().verify().is_ok());
+        // Champs refusés par `DeniedOperation`.
+        let denial: Vec<(&str, Modification)> = vec![
+            ("hôte vide", Box::new(|p| p.host.clear())),
+            ("nom TLS vide", Box::new(|p| p.tls_name.clear())),
             ("port nul", Box::new(|p| p.port = 0)),
             (
                 "délai de connexion nul",
-                Box::new(|p| p.delais.connexion = Duration::ZERO),
+                Box::new(|p| p.timeouts.connection = Duration::ZERO),
             ),
             (
                 "délai de connexion de plus d'une heure",
-                Box::new(|p| p.delais.connexion = Duration::from_secs(3601)),
+                Box::new(|p| p.timeouts.connection = Duration::from_secs(3601)),
             ),
             (
                 "délai de réponse nul",
-                Box::new(|p| p.delais.reponse = Duration::ZERO),
+                Box::new(|p| p.timeouts.response = Duration::ZERO),
             ),
             (
                 "délai de réponse de plus d'une heure",
-                Box::new(|p| p.delais.reponse = Duration::from_secs(3601)),
+                Box::new(|p| p.timeouts.response = Duration::from_secs(3601)),
             ),
             (
                 "message reçu max nul",
-                Box::new(|p| p.limites.message_recu_max = 0),
+                Box::new(|p| p.limits.max_received_message = 0),
             ),
             (
                 "message envoyé max nul",
-                Box::new(|p| p.limites.message_envoye_max = 0),
+                Box::new(|p| p.limits.max_sent_message = 0),
             ),
-            ("chemins max nul", Box::new(|p| p.limites.chemins_max = 0)),
+            ("chemins max nul", Box::new(|p| p.limits.max_paths = 0)),
             (
                 "notifications max nul",
-                Box::new(|p| p.limites.notifications_max = 0),
+                Box::new(|p| p.limits.notifications_max = 0),
             ),
             (
                 "profondeur JSON nulle",
-                Box::new(|p| p.limites.profondeur_json_max = 0),
+                Box::new(|p| p.limits.json_max_depth = 0),
             ),
             (
                 "nœuds JSON nuls",
-                Box::new(|p| p.limites.noeuds_json_max = 0),
+                Box::new(|p| p.limits.json_max_nodes = 0),
             ),
             (
                 "éléments par chemin nuls",
-                Box::new(|p| p.limites.elements_par_chemin_max = 0),
+                Box::new(|p| p.limits.elements_by_path_max = 0),
             ),
-            ("nom max nul", Box::new(|p| p.limites.nom_max = 0)),
-            ("clé max nulle", Box::new(|p| p.limites.cle_max = 0)),
+            ("nom max nul", Box::new(|p| p.limits.max_name = 0)),
+            ("clé max nulle", Box::new(|p| p.limits.max_key = 0)),
             (
                 "encodage exigé JSON",
-                Box::new(|p| p.encodage_requis = EncodageGnmi::Json),
+                Box::new(|p| p.encoding_required = GnmiEncoding::Json),
             ),
         ];
-        for (nom, modif) in &refus {
+        for (name, modification) in &denial {
             let mut p = base();
-            modif(&mut p);
-            let e = erreur(p.verifier());
+            modification(&mut p);
+            let e = error(p.verify());
             assert!(
-                matches!(e, ErreurConnexion::OperationRefusee { .. }),
-                "{nom} : {e:?}"
+                matches!(e, ConnectionError::DeniedOperation { .. }),
+                "{name} : {e:?}"
             );
         }
         // Bornes acceptées : 1 ms et une heure.
         let mut p = base();
-        p.delais = DelaisTransport {
-            connexion: Duration::from_millis(1),
-            reponse: Duration::from_secs(3600),
+        p.timeouts = TransportTimeouts {
+            connection: Duration::from_millis(1),
+            response: Duration::from_secs(3600),
         };
-        assert!(p.verifier().is_ok());
-        // Empreinte mal formée : `CertificatInvalide`.
-        for texte in [
+        assert!(p.verify().is_ok());
+        // Empreinte mal formée : `InvalidCertificate`.
+        for text in [
             "",
             "ab",
             &"ab".repeat(31),
@@ -685,148 +685,148 @@ module t-reseau {
             &"gh".repeat(32),
         ] {
             let mut p = base();
-            p.verification = VerificationTls::Empreinte(texte.to_owned());
-            let e = erreur(p.verifier());
+            p.verification = VerificationTls::Fingerprint(text.to_owned());
+            let e = error(p.verify());
             assert!(
-                matches!(e, ErreurConnexion::CertificatInvalide { .. }),
-                "{texte:?} : {e:?}"
+                matches!(e, ConnectionError::InvalidCertificate { .. }),
+                "{text:?} : {e:?}"
             );
         }
         // Casse libre et `:` permis.
         let mut p = base();
-        p.verification = VerificationTls::Empreinte(vec!["AB"; 32].join(":"));
-        assert!(p.verifier().is_ok());
+        p.verification = VerificationTls::Fingerprint(vec!["AB"; 32].join(":"));
+        assert!(p.verify().is_ok());
     }
 
     // exigence: BRIEF-SEC-1, gNMI-spec-3.1-MUST-1
     #[tokio::test]
-    async fn n04_tls_invalide_refuse() {
+    async fn n04_tls_invalid_refused() {
         // Certificat expiré : refusé par les deux modes de vérification.
-        let tls = FixtureTls::generer(&OptionsFixtureTls::expiree()).expect("fixture expirée");
-        let sim = SimulateurGnmi::demarrer(config(&tls))
+        let tls = FixtureTls::generate(&OptionsFixtureTls::expired()).expect("fixture expirée");
+        let sim = GnmiSimulator::start(config(&tls))
             .await
             .expect("simulateur");
-        let b = Banc { sim, tls };
+        let b = Bench { sim, tls };
         for verification in [
-            VerificationTls::Autorite(b.tls.autorite_pem.clone()),
-            VerificationTls::Empreinte(b.tls.empreinte_sha256.clone()),
+            VerificationTls::Authority(b.tls.pem_authority.clone()),
+            VerificationTls::Fingerprint(b.tls.fingerprint_sha256.clone()),
         ] {
-            let e = erreur(ClientGnmi::connecter(params_vers(&b, verification.clone())).await);
-            assert!(est_certificat_invalide(&e), "{verification:?} : {e:?}");
-            assert_eq!(e.effet_ecriture(), EffetEcriture::Inchange);
+            let e = error(ClientGnmi::connect(params_to(&b, verification.clone())).await);
+            assert!(is_certificate_invalid(&e), "{verification:?} : {e:?}");
+            assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
         }
         // Autorité non déclarée : une autre autorité, un autre certificat.
-        let autre = FixtureTls::generer(&OptionsFixtureTls::par_defaut()).expect("autre fixture");
-        let e = erreur(
-            ClientGnmi::connecter(params_vers(
+        let other = FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("autre fixture");
+        let e = error(
+            ClientGnmi::connect(params_to(
                 &b,
-                VerificationTls::Autorite(autre.autorite_pem),
+                VerificationTls::Authority(other.pem_authority),
             ))
             .await,
         );
-        assert!(est_certificat_invalide(&e), "{e:?}");
+        assert!(is_certificate_invalid(&e), "{e:?}");
         // Rien n'a été envoyé au simulateur : le refus précède l'authentification.
-        assert!(b.sim.journal_requetes().is_empty());
+        assert!(b.sim.log_requests().is_empty());
     }
 
     // exigence: BRIEF-SEC-1, gNMI-spec-3.1-MUST-1
     #[tokio::test]
-    async fn n04b_certificat_pas_encore_valide_refuse() {
+    async fn n04b_certificate_not_yet_valid_refused() {
         let options = OptionsFixtureTls {
-            jours_avant: -2,
-            jours_apres: 30,
-            ..OptionsFixtureTls::par_defaut()
+            days_before: -2,
+            days_after: 30,
+            ..OptionsFixtureTls::by_default()
         };
-        let tls = FixtureTls::generer(&options).expect("fixture future");
-        let sim = SimulateurGnmi::demarrer(config(&tls))
+        let tls = FixtureTls::generate(&options).expect("fixture future");
+        let sim = GnmiSimulator::start(config(&tls))
             .await
             .expect("simulateur");
-        let b = Banc { sim, tls };
+        let b = Bench { sim, tls };
         for verification in [
-            VerificationTls::Autorite(b.tls.autorite_pem.clone()),
-            VerificationTls::Empreinte(b.tls.empreinte_sha256.clone()),
+            VerificationTls::Authority(b.tls.pem_authority.clone()),
+            VerificationTls::Fingerprint(b.tls.fingerprint_sha256.clone()),
         ] {
-            let e = erreur(ClientGnmi::connecter(params_vers(&b, verification.clone())).await);
-            assert!(est_certificat_invalide(&e), "{verification:?} : {e:?}");
+            let e = error(ClientGnmi::connect(params_to(&b, verification.clone())).await);
+            assert!(is_certificate_invalid(&e), "{verification:?} : {e:?}");
         }
-        assert!(b.sim.journal_requetes().is_empty());
+        assert!(b.sim.log_requests().is_empty());
     }
 
     // exigence: gNMI-spec-3.1-MUST-3, gNMI-spec-3.1-MUST-1
     #[tokio::test]
-    async fn n05_authentification_invalide() {
-        let b = banc().await;
-        let faux_mdp = "pas-le-bon-mdp-91c2";
-        let mut mauvais_mot_de_passe = params(&b);
-        mauvais_mot_de_passe.mot_de_passe = Some(Secret::nouveau(faux_mdp.to_owned()));
-        let mut mauvais_nom = params(&b);
-        mauvais_nom.utilisateur = "inconnu".to_owned();
-        let mut sans_mot_de_passe = params(&b);
-        sans_mot_de_passe.mot_de_passe = None;
-        for p in [mauvais_mot_de_passe, mauvais_nom, sans_mot_de_passe] {
-            let e = erreur(ClientGnmi::connecter(p).await);
+    async fn n05_authentication_invalid() {
+        let b = bench().await;
+        let bogus_password = "pas-le-bon-mdp-91c2";
+        let mut bad_password = params(&b);
+        bad_password.password = Some(Secret::new(bogus_password.to_owned()));
+        let mut bad_name = params(&b);
+        bad_name.user = "inconnu".to_owned();
+        let mut without_password = params(&b);
+        without_password.password = None;
+        for p in [bad_password, bad_name, without_password] {
+            let e = error(ClientGnmi::connect(p).await);
             assert_eq!(operation(&e), "connexion", "{e:?}");
             assert!(
-                matches!(e.cause(), ErreurConnexion::GnmiStatut { code: 16, .. }),
+                matches!(e.cause(), ConnectionError::GnmiStatus { code: 16, .. }),
                 "{e:?}"
             );
-            assert_eq!(e.effet_ecriture(), EffetEcriture::Inchange);
-            for texte in [e.to_string(), format!("{e:?}")] {
-                assert!(!texte.contains(faux_mdp), "{texte}");
-                assert!(!texte.contains(MDP), "{texte}");
+            assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
+            for text in [e.to_string(), format!("{e:?}")] {
+                assert!(!text.contains(bogus_password), "{text}");
+                assert!(!text.contains(PWD), "{text}");
             }
         }
         // Le simulateur a refusé trois appels `Capabilities` non authentifiés.
-        let journal = requetes(&b, RpcGnmi::Capabilities);
-        assert_eq!(journal.len(), 3);
-        assert!(journal.iter().all(|r| !r.authentifiee));
+        let log = requests(&b, RpcGnmi::Capabilities);
+        assert_eq!(log.len(), 3);
+        assert!(log.iter().all(|r| !r.authenticated));
     }
 
     // exigence: BRIEF-SEC-1, BRIEF-SEC-5
     #[tokio::test]
-    async fn n06_secrets_non_divulgues_dans_traces() {
+    async fn n06_secrets_not_disclosed_in_traces() {
         let _ = capture();
-        let b = banc().await;
-        let faux_mdp = "faux-mdp-unique-5d0e77";
-        let faux_cle = "MIIEvgIBADANBgkq-fausse-cle-unique-b3c914";
+        let b = bench().await;
+        let bogus_password = "faux-mdp-unique-5d0e77";
+        let bogus_key = "MIIEvgIBADANBgkq-fausse-cle-unique-b3c914";
 
         // Échec d'authentification puis session réussie avec lecture et écriture, traces ouvertes.
-        let mut mauvais = params(&b);
-        mauvais.mot_de_passe = Some(Secret::nouveau(faux_mdp.to_owned()));
-        let e = erreur(ClientGnmi::connecter(mauvais.clone()).await);
-        let mut client = connecter(&b).await.avec_schema(ctx());
+        let mut bad = params(&b);
+        bad.password = Some(Secret::new(bogus_password.to_owned()));
+        let e = error(ClientGnmi::connect(bad.clone()).await);
+        let mut client = connect(&b).await.with_schema(ctx());
         let _ = client
-            .lire(&[oc(vec![el("systeme")])], TypeDonneesGnmi::Config)
+            .read(&[oc(vec![el("systeme")])], GnmiDataType::Config)
             .await;
-        let _ = client.appliquer(&plan_simple()).await;
-        let _ = client.capacites().await;
+        let _ = client.apply(&plan_simple()).await;
+        let _ = client.capabilities().await;
 
         // Identité client : la clé privée n'apparaît dans aucun `Debug`.
-        let mut avec_identite = params(&b);
-        avec_identite.identite_client = Some(IdentiteClientTls {
-            certificat_pem:
+        let mut with_identity = params(&b);
+        with_identity.identity_client = Some(ClientTlsIdentity {
+            certificate_pem:
                 "-----BEGIN CERTIFICATE-----\ncertificat-public\n-----END CERTIFICATE-----"
                     .to_owned(),
             // Pas de marqueur PEM : aucune clé privée, même factice, dans le dépôt (BRIEF-SEC-5).
-            cle_privee_pem: Secret::nouveau(format!("cle-privee-factice\n{faux_cle}\n")),
+            private_key_pem: Secret::new(format!("cle-privee-factice\n{bogus_key}\n")),
         });
 
-        let affichages = [
+        let displays = [
             e.to_string(),
             format!("{e:?}"),
-            format!("{mauvais:?}"),
+            format!("{bad:?}"),
             format!("{:?}", params(&b)),
-            format!("{avec_identite:?}"),
-            format!("{:?}", avec_identite.identite_client),
+            format!("{with_identity:?}"),
+            format!("{:?}", with_identity.identity_client),
             format!("{client:?}"),
         ];
-        let toutes_les_traces = traces();
-        for secret in [faux_mdp, MDP, faux_cle] {
-            for affichage in &affichages {
-                assert!(!affichage.contains(secret), "secret dans : {affichage}");
+        let all_traces = traces();
+        for secret in [bogus_password, PWD, bogus_key] {
+            for display in &displays {
+                assert!(!display.contains(secret), "secret dans : {display}");
             }
             assert!(
-                !toutes_les_traces.contains(secret),
+                !all_traces.contains(secret),
                 "un secret est apparu dans les traces"
             );
         }
@@ -836,24 +836,24 @@ module t-reseau {
 
     // exigence: BRIEF-SEC-1, gNMI-spec-3.1-MUST-1
     #[tokio::test]
-    async fn n07_aucun_repli_en_clair() {
+    async fn n07_no_plaintext_fallback() {
         // Un faux « équipement » qui parle en clair : il note ce que le client lui envoie.
-        let ecouteur = tokio::net::TcpListener::bind("127.0.0.1:0")
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("écoute");
-        let port = ecouteur.local_addr().expect("adresse").port();
-        let recu = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let recu_tache = recu.clone();
-        let tache = tokio::spawn(async move {
-            if let Ok((mut socket, _)) = ecouteur.accept().await {
-                let mut tampon = vec![0u8; 4096];
+        let port = listener.local_addr().expect("adresse").port();
+        let received = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let received_task = received.clone();
+        let task = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buffer = vec![0u8; 4096];
                 let _ = tokio::time::timeout(Duration::from_secs(4), async {
                     loop {
-                        match socket.read(&mut tampon).await {
+                        match socket.read(&mut buffer).await {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
-                                if let Ok(mut v) = recu_tache.lock() {
-                                    v.extend_from_slice(&tampon[..n]);
+                                if let Ok(mut v) = received_task.lock() {
+                                    v.extend_from_slice(&buffer[..n]);
                                 }
                             }
                         }
@@ -862,184 +862,184 @@ module t-reseau {
                 .await;
             }
         });
-        let p = ParametresGnmi::nouveau(
+        let p = GnmiParameters::new(
             "eos-test",
             "127.0.0.1",
             "localhost",
-            VerificationTls::Empreinte("ab".repeat(32)),
+            VerificationTls::Fingerprint("ab".repeat(32)),
             "admin",
-            Secret::nouveau(MDP.to_owned()),
+            Secret::new(PWD.to_owned()),
         )
-        .avec_port(port)
-        .avec_delais(DelaisTransport {
-            connexion: Duration::from_secs(2),
-            reponse: Duration::from_secs(2),
+        .with_port(port)
+        .with_timeouts(TransportTimeouts {
+            connection: Duration::from_secs(2),
+            response: Duration::from_secs(2),
         });
-        let e = erreur(ClientGnmi::connecter(p).await);
-        let _ = tache.await;
-        let octets = recu.lock().map(|v| v.clone()).unwrap_or_default();
+        let e = error(ClientGnmi::connect(p).await);
+        let _ = task.await;
+        let bytes = received.lock().map(|v| v.clone()).unwrap_or_default();
         // Le premier octet est une poignée de main TLS (0x16), jamais le préambule HTTP/2 en clair.
-        assert!(octets.len() > 5, "le client n'a rien envoyé : {e:?}");
-        assert_eq!(octets[0], 0x16);
-        assert!(!octets.windows(3).any(|f| f == b"PRI"));
-        assert!(!octets.windows(MDP.len()).any(|f| f == MDP.as_bytes()));
-        assert!(!octets.windows(8).any(|f| f == b"username"));
-        assert_eq!(e.effet_ecriture(), EffetEcriture::Inchange);
+        assert!(bytes.len() > 5, "le client n'a rien envoyé : {e:?}");
+        assert_eq!(bytes[0], 0x16);
+        assert!(!bytes.windows(3).any(|f| f == b"PRI"));
+        assert!(!bytes.windows(PWD.len()).any(|f| f == PWD.as_bytes()));
+        assert!(!bytes.windows(8).any(|f| f == b"username"));
+        assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
     }
 
     // ================================================================== Capabilities
 
     // exigence: gNMI-spec-3.2-MUST-1, gNMI-spec-3.2.2-MUST-1
     #[tokio::test]
-    async fn p01_capacites_recues() {
-        let b = banc().await;
-        let mut client = connecter(&b).await;
-        let c = client.capacites().await.expect("Capabilities");
+    async fn p01_capacities_received() {
+        let b = bench().await;
+        let mut client = connect(&b).await;
+        let c = client.capabilities().await.expect("Capabilities");
         assert_eq!(
             c,
-            CapacitesGnmi {
+            GnmiCapabilities {
                 version_gnmi: "0.10.0".to_owned(),
-                encodages: vec![EncodageGnmi::JsonIetf, EncodageGnmi::Json],
-                modeles: vec![
-                    ModeleGnmi {
-                        nom: "t-reseau".to_owned(),
-                        organisation: "exemple".to_owned(),
+                encodings: vec![GnmiEncoding::JsonIetf, GnmiEncoding::Json],
+                models: vec![
+                    GnmiModel {
+                        name: "t-reseau".to_owned(),
+                        organization: "exemple".to_owned(),
                         version: "1.0".to_owned(),
                     },
-                    ModeleGnmi {
-                        nom: "openconfig-interfaces".to_owned(),
-                        organisation: "OpenConfig working group".to_owned(),
+                    GnmiModel {
+                        name: "openconfig-interfaces".to_owned(),
+                        organization: "OpenConfig working group".to_owned(),
                         version: "2.4.3".to_owned(),
                     },
                 ],
             }
         );
-        assert_eq!(client.capacites_negociees(), &c);
-        assert!(c.a_modele("openconfig-*"));
-        assert!(!c.a_modele("openconfig-bgp"));
-        // `capacites()` est une nouvelle demande : connexion + ce rappel = deux.
-        assert_eq!(b.sim.compteur_requetes(RpcGnmi::Capabilities), 2);
+        assert_eq!(client.capabilities_negotiated(), &c);
+        assert!(c.has_model("openconfig-*"));
+        assert!(!c.has_model("openconfig-bgp"));
+        // `capabilities()` est une nouvelle demande : connexion + ce rappel = deux.
+        assert_eq!(b.sim.counter_requests(RpcGnmi::Capabilities), 2);
     }
 
     // exigence: gNMI-spec-3.2-MUST-1, gNMI-spec-2.3.1-MUST-2
     #[tokio::test]
-    async fn p02_encodage_json_ietf_absent() {
+    async fn p02_encoding_json_ietf_absent() {
         let b =
-            banc_avec(|c| c.encodages = vec![nos_testkit::sim_gnmi::EncodageControle::Json]).await;
-        let e = erreur(ClientGnmi::connecter(params(&b)).await);
+            bench_with(|c| c.encodings = vec![nos_testkit::sim_gnmi::ControlEncoding::Json]).await;
+        let e = error(ClientGnmi::connect(params(&b)).await);
         assert_eq!(operation(&e), "connexion");
         match e.cause() {
-            ErreurConnexion::FonctionNonSupportee { fonction, .. } => {
-                assert_eq!(fonction, "encodage JSON_IETF");
+            ConnectionError::UnsupportedFunction { function, .. } => {
+                assert_eq!(function, "encodage JSON_IETF");
             }
-            autre => panic!("FonctionNonSupportee attendue, obtenu {autre:?}"),
+            other => panic!("FonctionNonSupportee attendue, obtenu {other:?}"),
         }
-        assert_eq!(e.effet_ecriture(), EffetEcriture::Inchange);
+        assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
         // Rien d'autre que `Capabilities` n'a été demandé.
-        assert_eq!(b.sim.compteur_requetes(RpcGnmi::Get), 0);
-        assert_eq!(b.sim.compteur_requetes(RpcGnmi::Set), 0);
+        assert_eq!(b.sim.counter_requests(RpcGnmi::Get), 0);
+        assert_eq!(b.sim.counter_requests(RpcGnmi::Set), 0);
     }
 
     // ================================================================== conversions M2 <-> gNMI
 
     // exigence: gNMI-spec-2.2.2-MUST-1
     #[test]
-    fn v01_conversion_chemins() {
+    fn v01_path_conversion() {
         let c = ctx();
-        let cas = [
+        let case = [
             (
                 "/t-reseau:interfaces/interface[name='eth0']/mtu",
-                OrigineGnmi::Openconfig,
+                GnmiOrigin::Openconfig,
                 "openconfig:/interfaces/interface[name=eth0]/mtu",
             ),
             (
                 "/t-reseau:interfaces/interface[name='eth0']/mtu",
-                OrigineGnmi::Native,
+                GnmiOrigin::Native,
                 "/interfaces/interface[name=eth0]/mtu",
             ),
             (
                 "/t-reseau:interfaces/interface[name='eth0']/mtu",
-                OrigineGnmi::Rfc7951,
+                GnmiOrigin::Rfc7951,
                 "rfc7951:/t-reseau:interfaces/interface[name=eth0]/mtu",
             ),
             (
                 "/t-reseau:systeme/serveurs[.='ntp1']",
-                OrigineGnmi::Openconfig,
+                GnmiOrigin::Openconfig,
                 "openconfig:/systeme/serveurs[.=ntp1]",
             ),
             (
                 "/t-reseau:vlan[nom='v20']",
-                OrigineGnmi::Openconfig,
+                GnmiOrigin::Openconfig,
                 "openconfig:/vlan[nom=v20]",
             ),
         ];
-        for (texte, origine, attendu) in cas {
-            let m2 = p(texte);
-            let g = CheminGnmi::depuis_chemin_donnees(&m2, origine.clone()).expect("M2 vers gNMI");
-            assert_eq!(g.to_string(), attendu);
-            assert_eq!(g.origine, origine);
+        for (text, origin, expected) in case {
+            let m2 = p(text);
+            let g = GnmiPath::from_data_path(&m2, origin.clone()).expect("M2 vers gNMI");
+            assert_eq!(g.to_string(), expected);
+            assert_eq!(g.origin, origin);
             // Aller-retour sans perte.
-            let retour = g.vers_chemin_donnees(&c).expect("gNMI vers M2");
+            let returned = g.to_data_path(&c).expect("gNMI vers M2");
             assert_eq!(
-                retour.to_string(),
+                returned.to_string(),
                 m2.to_string(),
-                "aller-retour de {texte}"
+                "aller-retour de {text}"
             );
             // Le texte affiché s'analyse en le même chemin.
-            assert_eq!(CheminGnmi::analyser(attendu, origine).expect("analyse"), g);
+            assert_eq!(GnmiPath::parse(expected, origin).expect("analyse"), g);
         }
         // Éléments : nom, clés ; entrée de liste de feuilles = clé spéciale `.`.
-        let g = CheminGnmi::depuis_chemin_donnees(
+        let g = GnmiPath::from_data_path(
             &p("/t-reseau:systeme/serveurs[.='ntp1']"),
-            OrigineGnmi::Openconfig,
+            GnmiOrigin::Openconfig,
         )
         .expect("M2 vers gNMI");
         assert_eq!(g.elements, vec![el("systeme"), ek("serveurs", ".", "ntp1")]);
         // La racine.
-        let racine = CheminGnmi::racine(OrigineGnmi::Native);
-        assert_eq!(racine.to_string(), "/");
+        let root = GnmiPath::root(GnmiOrigin::Native);
+        assert_eq!(root.to_string(), "/");
         assert_eq!(
-            CheminGnmi::analyser("/", OrigineGnmi::Native).expect("racine"),
-            racine
+            GnmiPath::parse("/", GnmiOrigin::Native).expect("racine"),
+            root
         );
     }
 
     // exigence: gNMI-spec-2.2.2-MUST-1
     #[test]
-    fn v01b_valeur_de_cle_avec_caracteres_speciaux() {
+    fn v01b_key_value_with_special_characters() {
         let c = ctx();
-        let nom = "a/b]c\\d";
-        let m2 = CheminDonnees::racine()
-            .joindre(Etape::nouvelle(
+        let name = "a/b]c\\d";
+        let m2 = DataPath::root()
+            .join(Step::new_value(
                 Some("t-reseau"),
                 "interfaces",
-                Predicat::Aucun,
+                Predicate::NoneValue,
             ))
-            .joindre(Etape::nouvelle(
+            .join(Step::new_value(
                 Some("t-reseau"),
                 "interface",
-                Predicat::Cles(vec![("name".to_owned(), nom.to_owned())]),
+                Predicate::Keys(vec![("name".to_owned(), name.to_owned())]),
             ));
-        let g = CheminGnmi::depuis_chemin_donnees(&m2, OrigineGnmi::Native).expect("M2 vers gNMI");
+        let g = GnmiPath::from_data_path(&m2, GnmiOrigin::Native).expect("M2 vers gNMI");
         assert_eq!(
-            g.elements[1].cles.get("name").map(String::as_str),
-            Some(nom)
+            g.elements[1].keys.get("name").map(String::as_str),
+            Some(name)
         );
         assert_eq!(g.to_string(), "/interfaces/interface[name=a\\/b\\]c\\\\d]");
         assert_eq!(
-            CheminGnmi::analyser(&g.to_string(), OrigineGnmi::Native).expect("analyse"),
+            GnmiPath::parse(&g.to_string(), GnmiOrigin::Native).expect("analyse"),
             g
         );
-        assert_eq!(g.vers_chemin_donnees(&c).expect("gNMI vers M2"), m2);
+        assert_eq!(g.to_data_path(&c).expect("gNMI vers M2"), m2);
     }
 
     // exigence: gNMI-spec-2.2.2-MUST-1, BRIEF-TEST-7
     #[test]
-    fn v01c_chemin_refus_et_limites() {
+    fn v01c_path_denial_and_limits() {
         let c = ctx();
-        let analyse = |texte: &str| CheminGnmi::analyser(texte, OrigineGnmi::Openconfig);
+        let analysis = |text: &str| GnmiPath::parse(text, GnmiOrigin::Openconfig);
         // Formes refusées.
-        for texte in [
+        for text in [
             "interfaces/interface",
             "//interfaces",
             "/interfaces//interface",
@@ -1048,68 +1048,68 @@ module t-reseau {
             "/interfaces/",
             "/[name=a]",
         ] {
-            let e = erreur(analyse(texte));
+            let e = error(analysis(text));
             assert!(
-                matches!(e, ErreurConnexion::CheminGnmiInvalide { .. }),
-                "{texte:?} : {e:?}"
+                matches!(e, ConnectionError::InvalidGnmiPath { .. }),
+                "{text:?} : {e:?}"
             );
         }
         // Limites : 64 éléments, nom de 256 octets, valeur de clé de 1 024 octets, texte de 4 096.
-        let soixante_quatre = format!("/{}", vec!["a"; 64].join("/"));
+        let sixty_four = format!("/{}", vec!["a"; 64].join("/"));
         assert_eq!(
-            analyse(&soixante_quatre)
+            analysis(&sixty_four)
                 .expect("64 éléments")
                 .elements
                 .len(),
             64
         );
-        let soixante_cinq = format!("/{}", vec!["a"; 65].join("/"));
+        let sixty_five = format!("/{}", vec!["a"; 65].join("/"));
         assert!(matches!(
-            erreur(analyse(&soixante_cinq)),
-            ErreurConnexion::CheminGnmiInvalide { .. }
+            error(analysis(&sixty_five)),
+            ConnectionError::InvalidGnmiPath { .. }
         ));
-        assert!(analyse(&format!("/{}", "n".repeat(256))).is_ok());
+        assert!(analysis(&format!("/{}", "n".repeat(256))).is_ok());
         assert!(matches!(
-            erreur(analyse(&format!("/{}", "n".repeat(257)))),
-            ErreurConnexion::CheminGnmiInvalide { .. }
+            error(analysis(&format!("/{}", "n".repeat(257)))),
+            ConnectionError::InvalidGnmiPath { .. }
         ));
-        assert!(analyse(&format!("/a[k={}]", "v".repeat(1024))).is_ok());
+        assert!(analysis(&format!("/a[k={}]", "v".repeat(1024))).is_ok());
         assert!(matches!(
-            erreur(analyse(&format!("/a[k={}]", "v".repeat(1025)))),
-            ErreurConnexion::CheminGnmiInvalide { .. }
+            error(analysis(&format!("/a[k={}]", "v".repeat(1025)))),
+            ConnectionError::InvalidGnmiPath { .. }
         ));
         assert!(matches!(
-            erreur(analyse(&format!("/{}", "n/".repeat(2100)))),
-            ErreurConnexion::CheminGnmiInvalide { .. }
+            error(analysis(&format!("/{}", "n/".repeat(2100)))),
+            ConnectionError::InvalidGnmiPath { .. }
         ));
         // Joker : permis à l'analyse (lecture), refusé en M2.
-        let joker = analyse("/interfaces/interface[name=*]/mtu").expect("joker de lecture");
-        assert!(joker.a_joker());
+        let wildcard = analysis("/interfaces/interface[name=*]/mtu").expect("joker de lecture");
+        assert!(wildcard.has_wildcard());
         assert!(matches!(
-            erreur(joker.vers_chemin_donnees(&c)),
-            ErreurConnexion::CheminGnmiInvalide { .. }
+            error(wildcard.to_data_path(&c)),
+            ConnectionError::InvalidGnmiPath { .. }
         ));
-        let sous_arbre = analyse("/interfaces/...").expect("joker ...");
-        assert!(sous_arbre.a_joker());
+        let sub_tree = analysis("/interfaces/...").expect("joker ...");
+        assert!(sub_tree.has_wildcard());
         // Résolution : nœud inconnu, clé manquante.
-        for texte in [
+        for text in [
             "/inconnu",
             "/interfaces/interface/mtu",
             "/interfaces/interface[name=a]/zzz",
         ] {
-            let g = analyse(texte).expect("analyse");
-            let e = erreur(g.vers_chemin_donnees(&c));
+            let g = analysis(text).expect("analyse");
+            let e = error(g.to_data_path(&c));
             assert!(
-                matches!(e, ErreurConnexion::CheminGnmiInvalide { .. }),
-                "{texte} : {e:?}"
+                matches!(e, ConnectionError::InvalidGnmiPath { .. }),
+                "{text} : {e:?}"
             );
         }
     }
 
     // exigence: gNMI-spec-2.3.1-MUST-1, gNMI-spec-2.3.1-MUST-2, RFC7951-6.8-MUST-1, RFC7951-6.10-MUST-1
     #[test]
-    fn v02_encodage_valeurs_json_ietf() {
-        let mut a = arbre();
+    fn v02_encoding_values_json_ietf() {
+        let mut a = tree();
         let eth0 = "/t-reseau:interfaces/interface[name='eth0']";
         txt(&mut a, &format!("{eth0}/description"), "coeur");
         txt(&mut a, &format!("{eth0}/mtu"), "1400");
@@ -1118,42 +1118,42 @@ module t-reseau {
         txt(&mut a, &format!("{eth0}/delta"), "-5");
         txt(&mut a, &format!("{eth0}/poids"), "1.50");
         txt(&mut a, &format!("{eth0}/vitesse"), "100");
-        a.creer(&p(&format!("{eth0}/boucle")))
+        a.create(&p(&format!("{eth0}/boucle")))
             .expect("feuille empty");
-        a.definir_feuille(
+        a.define_leaf(
             &p(&format!("{eth0}/type")),
-            Valeur::Identityref(Identite::nouvelle("t-types", "cuivre")),
+            DataValue::Identityref(Identity::new_value("t-types", "cuivre")),
         )
         .expect("identityref");
-        fn enc(a: &ArbreDonnees, chemin: &str) -> ValeurGnmi {
-            encoder_valeur_gnmi(a, &p(chemin), EncodageGnmi::JsonIetf).expect("encodage")
+        fn enc_short(a: &DataTree, path: &str) -> GnmiValue {
+            encode_gnmi_value(a, &p(path), GnmiEncoding::JsonIetf).expect("encodage")
         }
         // 64 bits en chaîne (RFC 7951, 6.1), décimal en chaîne, autres entiers en nombre.
         assert_eq!(
-            json_de!(&enc(&a, &format!("{eth0}/debit"))),
+            json_of!(&enc_short(&a, &format!("{eth0}/debit"))),
             jv!("\"18446744073709551615\"")
         );
-        assert_eq!(json_de!(&enc(&a, &format!("{eth0}/delta"))), jv!("\"-5\""));
+        assert_eq!(json_of!(&enc_short(&a, &format!("{eth0}/delta"))), jv!("\"-5\""));
         assert_eq!(
-            json_de!(&enc(&a, &format!("{eth0}/poids"))),
+            json_of!(&enc_short(&a, &format!("{eth0}/poids"))),
             jv!("\"1.50\"")
         );
-        assert_eq!(json_de!(&enc(&a, &format!("{eth0}/mtu"))), jv!("1400"));
-        assert_eq!(json_de!(&enc(&a, &format!("{eth0}/enabled"))), jv!("true"));
+        assert_eq!(json_of!(&enc_short(&a, &format!("{eth0}/mtu"))), jv!("1400"));
+        assert_eq!(json_of!(&enc_short(&a, &format!("{eth0}/enabled"))), jv!("true"));
         // `empty` : `[null]`.
-        assert_eq!(json_de!(&enc(&a, &format!("{eth0}/boucle"))), jv!("[null]"));
+        assert_eq!(json_of!(&enc_short(&a, &format!("{eth0}/boucle"))), jv!("[null]"));
         // `identityref` d'un autre module : qualifié par le nom du module (RFC 7951, 6.8).
         assert_eq!(
-            json_de!(&enc(&a, &format!("{eth0}/type"))),
+            json_of!(&enc_short(&a, &format!("{eth0}/type"))),
             jv!("\"t-types:cuivre\"")
         );
         // `union` : selon le type retenu (RFC 7951, 6.10).
-        assert_eq!(json_de!(&enc(&a, &format!("{eth0}/vitesse"))), jv!("100"));
+        assert_eq!(json_of!(&enc_short(&a, &format!("{eth0}/vitesse"))), jv!("100"));
         // Une feuille est une valeur nue ; une entrée de liste un objet.
-        let entree = enc(&a, eth0);
-        assert!(matches!(entree, ValeurGnmi::JsonIetf(_)));
+        let entry = enc_short(&a, eth0);
+        assert!(matches!(entry, GnmiValue::JsonIetf(_)));
         assert_eq!(
-            json_de!(&entree),
+            json_of!(&entry),
             jv!(
                 r#"{"name":"eth0","description":"coeur","mtu":1400,"enabled":true,
                     "type":"t-types:cuivre","debit":"18446744073709551615","delta":"-5",
@@ -1161,106 +1161,106 @@ module t-reseau {
             )
         );
         // Aller-retour : le décodage rend le même arbre.
-        let decode = decoder_valeur_gnmi(&ctx(), &p(eth0), &entree).expect("décodage");
+        let decode = decode_gnmi_value(&ctx(), &p(eth0), &entry).expect("décodage");
         assert_eq!(decode, a);
         // `union` énumérée.
         txt(&mut a, &format!("{eth0}/vitesse"), "auto");
         assert_eq!(
-            json_de!(&enc(&a, &format!("{eth0}/vitesse"))),
+            json_of!(&enc_short(&a, &format!("{eth0}/vitesse"))),
             jv!("\"auto\"")
         );
         // Chemin absent de l'arbre : erreur de données ; `JSON` n'est pas pris en charge en J5.
-        let e = erreur(encoder_valeur_gnmi(
+        let e = error(encode_gnmi_value(
             &a,
             &p("/t-reseau:systeme/nom-hote"),
-            EncodageGnmi::JsonIetf,
+            GnmiEncoding::JsonIetf,
         ));
-        assert!(matches!(e, ErreurConnexion::Donnees(_)), "{e:?}");
-        let e = erreur(encoder_valeur_gnmi(&a, &p(eth0), EncodageGnmi::Json));
+        assert!(matches!(e, ConnectionError::Data(_)), "{e:?}");
+        let e = error(encode_gnmi_value(&a, &p(eth0), GnmiEncoding::Json));
         assert!(
-            matches!(e, ErreurConnexion::FonctionNonSupportee { .. }),
+            matches!(e, ConnectionError::UnsupportedFunction { .. }),
             "{e:?}"
         );
     }
 
     // exigence: gNMI-spec-2.3.1-MUST-1, gNMI-spec-2.2.3-MUST-1, gNMI-spec-2.2.3-MUST-2
     #[test]
-    fn v02b_decodage_des_scalaires_et_formes() {
+    fn v02b_decoding_scalars_and_forms() {
         let c = ctx();
         let eth0 = "/t-reseau:interfaces/interface[name='eth0']";
         let decode =
-            |chemin: &str, valeur: ValeurGnmi| decoder_valeur_gnmi(&c, &p(chemin), &valeur);
+            |path: &str, value: GnmiValue| decode_gnmi_value(&c, &p(path), &value);
         // Scalaires typés : convertis en JSON RFC 7951 avant le codec de M2.
         let a = decode(
             &format!("{eth0}/mtu"),
-            ValeurGnmi::Scalaire(ScalaireGnmi::Entier(1400)),
+            GnmiValue::Scalar(GnmiScalar::Integer(1400)),
         )
         .expect("entier");
         assert_eq!(
-            valeur_de(&a, &format!("{eth0}/mtu")),
-            Some(Valeur::Uint16(1400))
+            value_of(&a, &format!("{eth0}/mtu")),
+            Some(DataValue::Uint16(1400))
         );
         let a = decode(
             &format!("{eth0}/debit"),
-            ValeurGnmi::Scalaire(ScalaireGnmi::EntierNonSigne(u64::MAX)),
+            GnmiValue::Scalar(GnmiScalar::UnsignedInteger(u64::MAX)),
         )
         .expect("entier non signé");
         assert_eq!(
-            valeur_de(&a, &format!("{eth0}/debit")),
-            Some(Valeur::Uint64(u64::MAX))
+            value_of(&a, &format!("{eth0}/debit")),
+            Some(DataValue::Uint64(u64::MAX))
         );
         let a = decode(
             &format!("{eth0}/delta"),
-            ValeurGnmi::Scalaire(ScalaireGnmi::Entier(-5)),
+            GnmiValue::Scalar(GnmiScalar::Integer(-5)),
         )
         .expect("int64");
         assert_eq!(
-            valeur_de(&a, &format!("{eth0}/delta")),
-            Some(Valeur::Int64(-5))
+            value_of(&a, &format!("{eth0}/delta")),
+            Some(DataValue::Int64(-5))
         );
         let a = decode(
             &format!("{eth0}/description"),
-            ValeurGnmi::Scalaire(ScalaireGnmi::Texte("coeur".to_owned())),
+            GnmiValue::Scalar(GnmiScalar::Text("coeur".to_owned())),
         )
         .expect("texte");
         assert_eq!(
-            valeur_de(&a, &format!("{eth0}/description")),
-            Some(Valeur::Chaine("coeur".to_owned()))
+            value_of(&a, &format!("{eth0}/description")),
+            Some(DataValue::Chain("coeur".to_owned()))
         );
         let a = decode(
             &format!("{eth0}/enabled"),
-            ValeurGnmi::Scalaire(ScalaireGnmi::Booleen(true)),
+            GnmiValue::Scalar(GnmiScalar::Boolean(true)),
         )
         .expect("booléen");
         assert_eq!(
-            valeur_de(&a, &format!("{eth0}/enabled")),
-            Some(Valeur::Booleen(true))
+            value_of(&a, &format!("{eth0}/enabled")),
+            Some(DataValue::Boolean(true))
         );
         // Liste de feuilles : éléments scalaires.
         let a = decode(
             "/t-reseau:systeme/serveurs",
-            ValeurGnmi::Tableau(vec![
-                ScalaireGnmi::Texte("ntp1".to_owned()),
-                ScalaireGnmi::Texte("ntp2".to_owned()),
+            GnmiValue::Array(vec![
+                GnmiScalar::Text("ntp1".to_owned()),
+                GnmiScalar::Text("ntp2".to_owned()),
             ]),
         )
         .expect("leaf-list");
         assert!(
-            a.obtenir(&p("/t-reseau:systeme/serveurs[.='ntp1']"))
+            a.obtain(&p("/t-reseau:systeme/serveurs[.='ntp1']"))
                 .is_some()
         );
         assert!(
-            a.obtenir(&p("/t-reseau:systeme/serveurs[.='ntp2']"))
+            a.obtain(&p("/t-reseau:systeme/serveurs[.='ntp2']"))
                 .is_some()
         );
         // Formes refusées : `JSON` (pas `JSON_IETF`), forme non supportée.
-        for valeur in [
-            ValeurGnmi::Json(b"1400".to_vec()),
-            ValeurGnmi::NonSupportee("PROTO".to_owned()),
+        for value in [
+            GnmiValue::Json(b"1400".to_vec()),
+            GnmiValue::Unsupported("PROTO".to_owned()),
         ] {
-            let e = erreur(decode(&format!("{eth0}/mtu"), valeur));
+            let e = error(decode(&format!("{eth0}/mtu"), value));
             assert!(
-                matches!(e, ErreurConnexion::ReponseGnmiInvalide { .. }),
+                matches!(e, ConnectionError::InvalidGnmiResponse { .. }),
                 "{e:?}"
             );
         }
@@ -1268,209 +1268,209 @@ module t-reseau {
 
     // exigence: gNMI-spec-2.4.1-MUST-1
     #[test]
-    fn v03_expansion_prefixe() {
-        let prefixe = PrefixeGnmi {
-            cible: None,
-            chemin: oc(vec![el("interfaces"), ek("interface", "name", "eth0")]),
+    fn v03_expansion_prefix() {
+        let path_prefix = GnmiPrefix {
+            target: None,
+            path: oc(vec![el("interfaces"), ek("interface", "name", "eth0")]),
         };
-        let relatif = |nom: &str| CheminGnmi {
-            origine: OrigineGnmi::Native,
-            elements: vec![el(nom)],
+        let relative = |name: &str| GnmiPath {
+            origin: GnmiOrigin::Native,
+            elements: vec![el(name)],
         };
         let n = NotificationGnmi {
-            horodatage_ns: NS,
-            prefixe,
-            mises_a_jour: vec![
-                MiseAJourGnmi {
-                    chemin: relatif("mtu"),
-                    valeur: ValeurGnmi::JsonIetf(b"1400".to_vec()),
+            timestamp_ns: NS,
+            path_prefix,
+            updates: vec![
+                GnmiUpdate {
+                    path: relative("mtu"),
+                    value: GnmiValue::JsonIetf(b"1400".to_vec()),
                 },
-                MiseAJourGnmi {
-                    chemin: relatif("description"),
-                    valeur: ValeurGnmi::JsonIetf(b"\"coeur\"".to_vec()),
+                GnmiUpdate {
+                    path: relative("description"),
+                    value: GnmiValue::JsonIetf(b"\"coeur\"".to_vec()),
                 },
             ],
-            suppressions: Vec::new(),
+            deletions: Vec::new(),
         };
-        let absolues = n.chemins_absolus().expect("préfixe et chemin");
-        assert_eq!(absolues.len(), 2);
-        assert_eq!(absolues[0].chemin, chemin_iface("eth0", Some("mtu")));
+        let absolutes = n.absolute_paths().expect("préfixe et chemin");
+        assert_eq!(absolutes.len(), 2);
+        assert_eq!(absolutes[0].path, iface_path("eth0", Some("mtu")));
         assert_eq!(
-            absolues[1].chemin,
-            chemin_iface("eth0", Some("description"))
+            absolutes[1].path,
+            iface_path("eth0", Some("description"))
         );
-        assert_eq!(absolues[0].valeur, ValeurGnmi::JsonIetf(b"1400".to_vec()));
+        assert_eq!(absolutes[0].value, GnmiValue::JsonIetf(b"1400".to_vec()));
         // Origine donnée à la fois par le préfixe et par le chemin : refus.
         let mut double = n.clone();
-        double.mises_a_jour[0].chemin.origine = OrigineGnmi::Openconfig;
-        let e = erreur(double.chemins_absolus());
+        double.updates[0].path.origin = GnmiOrigin::Openconfig;
+        let e = error(double.absolute_paths());
         assert!(
-            matches!(e, ErreurConnexion::ReponseGnmiInvalide { .. }),
+            matches!(e, ConnectionError::InvalidGnmiResponse { .. }),
             "{e:?}"
         );
         // Chemin cité deux fois : la dernière mise à jour l'emporte, ordre des dernières apparitions.
-        let mut repete = n.clone();
-        repete.mises_a_jour = vec![
-            MiseAJourGnmi {
-                chemin: relatif("mtu"),
-                valeur: ValeurGnmi::JsonIetf(b"1".to_vec()),
+        let mut repeated = n.clone();
+        repeated.updates = vec![
+            GnmiUpdate {
+                path: relative("mtu"),
+                value: GnmiValue::JsonIetf(b"1".to_vec()),
             },
-            MiseAJourGnmi {
-                chemin: relatif("description"),
-                valeur: ValeurGnmi::JsonIetf(b"\"d\"".to_vec()),
+            GnmiUpdate {
+                path: relative("description"),
+                value: GnmiValue::JsonIetf(b"\"d\"".to_vec()),
             },
-            MiseAJourGnmi {
-                chemin: relatif("mtu"),
-                valeur: ValeurGnmi::JsonIetf(b"2".to_vec()),
+            GnmiUpdate {
+                path: relative("mtu"),
+                value: GnmiValue::JsonIetf(b"2".to_vec()),
             },
         ];
-        let absolues = repete.chemins_absolus().expect("dernier gagnant");
-        assert_eq!(absolues.len(), 2);
+        let absolutes = repeated.absolute_paths().expect("dernier gagnant");
+        assert_eq!(absolutes.len(), 2);
         assert_eq!(
-            absolues[0].chemin,
-            chemin_iface("eth0", Some("description"))
+            absolutes[0].path,
+            iface_path("eth0", Some("description"))
         );
-        assert_eq!(absolues[1].chemin, chemin_iface("eth0", Some("mtu")));
-        assert_eq!(absolues[1].valeur, ValeurGnmi::JsonIetf(b"2".to_vec()));
+        assert_eq!(absolutes[1].path, iface_path("eth0", Some("mtu")));
+        assert_eq!(absolutes[1].value, GnmiValue::JsonIetf(b"2".to_vec()));
     }
 
     // exigence: gNMI-spec-2.4.1-MUST-1, gNMI-spec-3.3.2-MUST-1, BRIEF-TEST-7
     #[test]
-    fn v03b_notifications_vers_arbre_tout_ou_rien() {
+    fn v03b_notifications_to_tree_all_or_nothing() {
         let c = ctx();
-        let avec_prefixe = NotificationGnmi {
-            horodatage_ns: NS,
-            prefixe: PrefixeGnmi {
-                cible: None,
-                chemin: oc(vec![el("interfaces"), ek("interface", "name", "eth0")]),
+        let with_prefix = NotificationGnmi {
+            timestamp_ns: NS,
+            path_prefix: GnmiPrefix {
+                target: None,
+                path: oc(vec![el("interfaces"), ek("interface", "name", "eth0")]),
             },
-            mises_a_jour: vec![
-                MiseAJourGnmi {
-                    chemin: CheminGnmi {
-                        origine: OrigineGnmi::Native,
+            updates: vec![
+                GnmiUpdate {
+                    path: GnmiPath {
+                        origin: GnmiOrigin::Native,
                         elements: vec![el("mtu")],
                     },
-                    valeur: ValeurGnmi::JsonIetf(b"1400".to_vec()),
+                    value: GnmiValue::JsonIetf(b"1400".to_vec()),
                 },
-                MiseAJourGnmi {
-                    chemin: CheminGnmi {
-                        origine: OrigineGnmi::Native,
+                GnmiUpdate {
+                    path: GnmiPath {
+                        origin: GnmiOrigin::Native,
                         elements: vec![el("mtu")],
                     },
-                    valeur: ValeurGnmi::JsonIetf(b"1300".to_vec()),
+                    value: GnmiValue::JsonIetf(b"1300".to_vec()),
                 },
             ],
             // Une suppression dans un `Get` est ignorée.
-            suppressions: vec![chemin_iface("eth9", None)],
+            deletions: vec![iface_path("eth9", None)],
         };
         let a =
-            notifications_vers_arbre(&c, std::slice::from_ref(&avec_prefixe)).expect("assemblage");
+            notifications_to_tree(&c, std::slice::from_ref(&with_prefix)).expect("assemblage");
         let mtu = "/t-reseau:interfaces/interface[name='eth0']/mtu";
-        assert_eq!(valeur_de(&a, mtu), Some(Valeur::Uint16(1300)));
+        assert_eq!(value_of(&a, mtu), Some(DataValue::Uint16(1300)));
         assert!(
-            a.obtenir(&p("/t-reseau:interfaces/interface[name='eth9']"))
+            a.obtain(&p("/t-reseau:interfaces/interface[name='eth9']"))
                 .is_none()
         );
         // Un nœud rendu dans deux notifications : la dernière valeur l'emporte.
-        let seconde = NotificationGnmi {
-            horodatage_ns: NS,
-            mises_a_jour: vec![maj(chemin_iface("eth0", Some("mtu")), "1200")],
+        let second = NotificationGnmi {
+            timestamp_ns: NS,
+            updates: vec![update(iface_path("eth0", Some("mtu")), "1200")],
             ..NotificationGnmi::default()
         };
-        let a = notifications_vers_arbre(&c, &[avec_prefixe.clone(), seconde]).expect("assemblage");
-        assert_eq!(valeur_de(&a, mtu), Some(Valeur::Uint16(1200)));
+        let a = notifications_to_tree(&c, &[with_prefix.clone(), second]).expect("assemblage");
+        assert_eq!(value_of(&a, mtu), Some(DataValue::Uint16(1200)));
         // Tout ou rien : une notification invalide (valeur hors plage) fait échouer l'ensemble.
-        let invalide = NotificationGnmi {
-            horodatage_ns: NS,
-            mises_a_jour: vec![maj(chemin_iface("eth1", Some("mtu")), "99999")],
+        let invalid = NotificationGnmi {
+            timestamp_ns: NS,
+            updates: vec![update(iface_path("eth1", Some("mtu")), "99999")],
             ..NotificationGnmi::default()
         };
-        let e = erreur(notifications_vers_arbre(&c, &[avec_prefixe, invalide]));
+        let e = error(notifications_to_tree(&c, &[with_prefix, invalid]));
         assert!(
-            matches!(e, ErreurConnexion::ReponseGnmiInvalide { .. }),
+            matches!(e, ConnectionError::InvalidGnmiResponse { .. }),
             "{e:?}"
         );
     }
 
     // exigence: gNMI-spec-2.2.2-MUST-1, gNMI-spec-2.7-MUST-2, BRIEF-SIG-1
     #[test]
-    fn v04_origine_openconfig() {
+    fn v04_origin_openconfig() {
         let mut e = edition();
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:interfaces/interface[name='eth0']/mtu",
             None,
-            Some(Valeur::Uint16(1400)),
+            Some(DataValue::Uint16(1400)),
         );
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:vlan[nom='v21']",
-            Some(GenreOperation::Effacement),
+            Some(OperationKind::Erasure),
             None,
         );
         // Origine du profil : dans chaque chemin, sans préfixe.
         let plan =
-            PlanSet::depuis_edition(&e, &OptionsProjection::nouvelles(OrigineGnmi::Openconfig))
+            PlanSet::from_edition(&e, &OptionsProjection::new_items(GnmiOrigin::Openconfig))
                 .expect("projection");
-        assert_eq!(plan.cible, None);
-        assert_eq!(plan.nombre_operations(), 2);
-        let tous: Vec<&CheminGnmi> = plan
-            .suppressions
+        assert_eq!(plan.target, None);
+        assert_eq!(plan.operation_count(), 2);
+        let all: Vec<&GnmiPath> = plan
+            .deletions
             .iter()
-            .chain(plan.remplacements.iter().map(|m| &m.chemin))
-            .chain(plan.mises_a_jour.iter().map(|m| &m.chemin))
+            .chain(plan.replacements.iter().map(|m| &m.path))
+            .chain(plan.updates.iter().map(|m| &m.path))
             .collect();
-        assert!(tous.iter().all(|c| c.origine == OrigineGnmi::Openconfig));
+        assert!(all.iter().all(|c| c.origin == GnmiOrigin::Openconfig));
         assert!(
-            tous.iter()
+            all.iter()
                 .all(|c| c.to_string().starts_with("openconfig:/"))
         );
-        let octets =
-            encoder_message_gnmi(&MessageGnmi::RequeteEcriture(plan.clone())).expect("encodage");
-        let demande = decoder_demande_set(&octets).expect("décodage indépendant");
+        let bytes =
+            encoder_message_gnmi(&MessageGnmi::WriteRequest(plan.clone())).expect("encodage");
+        let request = decode_set_request(&bytes).expect("décodage indépendant");
         assert!(
-            demande
-                .prefixe
+            request
+                .path_prefix
                 .as_ref()
-                .is_none_or(|p| p.cible.is_none() && p.origine.is_none())
+                .is_none_or(|p| p.target.is_none() && p.origin.is_none())
         );
-        let chemins = demande
-            .suppressions
+        let paths = request
+            .deletions
             .iter()
-            .chain(demande.mises_a_jour.iter().map(|m| &m.chemin));
-        for chemin in chemins {
-            assert_eq!(chemin.origine.as_deref(), Some("openconfig"));
+            .chain(request.updates.iter().map(|m| &m.path));
+        for path in paths {
+            assert_eq!(path.origin.as_deref(), Some("openconfig"));
         }
         // Avec `target` : l'origine passe dans le préfixe et dans aucun chemin (gNMI-spec-2.7-MUST-2).
-        let mut options = OptionsProjection::nouvelles(OrigineGnmi::Openconfig);
-        options.cible = Some("eos1".to_owned());
-        let plan = PlanSet::depuis_edition(&e, &options).expect("projection avec cible");
-        assert_eq!(plan.cible.as_deref(), Some("eos1"));
+        let mut options = OptionsProjection::new_items(GnmiOrigin::Openconfig);
+        options.target = Some("eos1".to_owned());
+        let plan = PlanSet::from_edition(&e, &options).expect("projection avec cible");
+        assert_eq!(plan.target.as_deref(), Some("eos1"));
         assert!(
-            plan.suppressions
+            plan.deletions
                 .iter()
-                .all(|c| c.origine == OrigineGnmi::Openconfig)
+                .all(|c| c.origin == GnmiOrigin::Openconfig)
         );
-        let octets =
-            encoder_message_gnmi(&MessageGnmi::RequeteEcriture(plan.clone())).expect("encodage");
-        let demande = decoder_demande_set(&octets).expect("décodage indépendant");
-        let prefixe = demande.prefixe.as_ref().expect("préfixe avec target");
-        assert_eq!(prefixe.cible.as_deref(), Some("eos1"));
-        assert_eq!(prefixe.origine.as_deref(), Some("openconfig"));
-        let chemins = demande
-            .suppressions
+        let bytes =
+            encoder_message_gnmi(&MessageGnmi::WriteRequest(plan.clone())).expect("encodage");
+        let request = decode_set_request(&bytes).expect("décodage indépendant");
+        let path_prefix = request.path_prefix.as_ref().expect("préfixe avec target");
+        assert_eq!(path_prefix.target.as_deref(), Some("eos1"));
+        assert_eq!(path_prefix.origin.as_deref(), Some("openconfig"));
+        let paths = request
+            .deletions
             .iter()
-            .chain(demande.mises_a_jour.iter().map(|m| &m.chemin));
-        for chemin in chemins {
+            .chain(request.updates.iter().map(|m| &m.path));
+        for path in paths {
             assert!(
-                chemin.origine.as_deref().unwrap_or("").is_empty(),
-                "{chemin}"
+                path.origin.as_deref().unwrap_or("").is_empty(),
+                "{path}"
             );
         }
         // L'aller-retour par le décodeur du client redonne le même plan.
         assert_eq!(
-            decoder_message_gnmi(&octets, GenreMessageGnmi::RequeteEcriture).expect("décodage"),
-            MessageGnmi::RequeteEcriture(plan)
+            decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest).expect("décodage"),
+            MessageGnmi::WriteRequest(plan)
         );
     }
 
@@ -1478,143 +1478,143 @@ module t-reseau {
 
     // exigence: gNMI-spec-3.3-MUST-1, gNMI-spec-3.3.1-MUST-2, gNMI-spec-3.3.2-MUST-1
     #[tokio::test]
-    async fn r01_lecture_config_complete() {
-        let b = banc().await;
-        let mut client = connecter(&b).await.avec_schema(ctx());
-        let chemins = [
+    async fn r01_read_config_complete() {
+        let b = bench().await;
+        let mut client = connect(&b).await.with_schema(ctx());
+        let paths = [
             oc(vec![el("interfaces")]),
             oc(vec![el("systeme")]),
             oc(vec![el("vlan")]),
         ];
         let a = client
-            .lire(&chemins, TypeDonneesGnmi::Config)
+            .read(&paths, GnmiDataType::Config)
             .await
             .expect("Get");
         let eth0 = "/t-reseau:interfaces/interface[name='eth0']";
         let eth1 = "/t-reseau:interfaces/interface[name='eth1']";
         assert_eq!(
-            valeur_de(&a, &format!("{eth0}/mtu")),
-            Some(Valeur::Uint16(1500))
+            value_of(&a, &format!("{eth0}/mtu")),
+            Some(DataValue::Uint16(1500))
         );
         assert_eq!(
-            valeur_de(&a, &format!("{eth0}/description")),
-            Some(Valeur::Chaine("coeur".to_owned()))
+            value_of(&a, &format!("{eth0}/description")),
+            Some(DataValue::Chain("coeur".to_owned()))
         );
         assert_eq!(
-            valeur_de(&a, &format!("{eth0}/enabled")),
-            Some(Valeur::Booleen(true))
+            value_of(&a, &format!("{eth0}/enabled")),
+            Some(DataValue::Boolean(true))
         );
         assert_eq!(
-            valeur_de(&a, &format!("{eth0}/debit")),
-            Some(Valeur::Uint64(1_000_000_000))
+            value_of(&a, &format!("{eth0}/debit")),
+            Some(DataValue::Uint64(1_000_000_000))
         );
         assert_eq!(
-            valeur_de(&a, &format!("{eth1}/mtu")),
-            Some(Valeur::Uint16(9000))
+            value_of(&a, &format!("{eth1}/mtu")),
+            Some(DataValue::Uint16(9000))
         );
         assert_eq!(
-            valeur_de(&a, "/t-reseau:systeme/nom-hote"),
-            Some(Valeur::Chaine("pe1".to_owned()))
+            value_of(&a, "/t-reseau:systeme/nom-hote"),
+            Some(DataValue::Chain("pe1".to_owned()))
         );
         assert!(
-            a.obtenir(&p("/t-reseau:systeme/serveurs[.='ntp1']"))
+            a.obtain(&p("/t-reseau:systeme/serveurs[.='ntp1']"))
                 .is_some()
         );
         assert!(
-            a.obtenir(&p("/t-reseau:systeme/serveurs[.='ntp2']"))
+            a.obtain(&p("/t-reseau:systeme/serveurs[.='ntp2']"))
                 .is_some()
         );
         assert_eq!(
-            valeur_de(&a, "/t-reseau:vlan[nom='v20']/id"),
-            Some(Valeur::Uint16(20))
+            value_of(&a, "/t-reseau:vlan[nom='v20']/id"),
+            Some(DataValue::Uint16(20))
         );
         // Un seul `GetRequest`, avec tous les chemins, l'encodage `JSON_IETF` et le type demandé.
-        let gets = requetes(&b, RpcGnmi::Get);
+        let gets = requests(&b, RpcGnmi::Get);
         assert_eq!(gets.len(), 1);
-        let demande = gets[0]
-            .demande_get()
+        let request = gets[0]
+            .request_get()
             .expect("décodage")
             .expect("un GetRequest");
-        assert_eq!(demande.chemins.len(), 3);
-        assert_eq!(demande.type_donnees, TypeDonneesControle::Config);
+        assert_eq!(request.paths.len(), 3);
+        assert_eq!(request.data_type, ControlDataType::Config);
         assert_eq!(
-            demande.encodage,
-            nos_testkit::sim_gnmi::EncodageControle::JsonIetf
+            request.encoding,
+            nos_testkit::sim_gnmi::ControlEncoding::JsonIetf
         );
-        for chemin in &demande.chemins {
-            assert_eq!(chemin.origine.as_deref(), Some("openconfig"));
+        for path in &request.paths {
+            assert_eq!(path.origin.as_deref(), Some("openconfig"));
         }
     }
 
     // exigence: gNMI-spec-3.3-MUST-1, gNMI-spec-2.4.1-MUST-1, gNMI-spec-3.3.2-MUST-1
     #[tokio::test]
-    async fn r01b_notifications_brutes() {
-        let b = banc().await;
-        let mut client = connecter(&b).await;
-        let chemin = oc(vec![el("systeme"), el("nom-hote")]);
+    async fn r01b_raw_notifications() {
+        let b = bench().await;
+        let mut client = connect(&b).await;
+        let path = oc(vec![el("systeme"), el("nom-hote")]);
         let notifications = client
-            .lire_notifications(
-                &[chemin.clone(), oc(vec![el("vlan")])],
-                TypeDonneesGnmi::Config,
+            .read_notifications(
+                &[path.clone(), oc(vec![el("vlan")])],
+                GnmiDataType::Config,
             )
             .await
             .expect("Get");
         // Une notification par chemin demandé, dans l'ordre.
         assert_eq!(notifications.len(), 2);
-        assert_eq!(notifications[0].horodatage_ns, NS);
-        let absolues = notifications[0].chemins_absolus().expect("chemins absolus");
-        assert_eq!(absolues.len(), 1);
-        assert_eq!(absolues[0].chemin, chemin);
-        assert_eq!(json_de!(&absolues[0].valeur), jv!("\"pe1\""));
-        let vlans = notifications[1].chemins_absolus().expect("chemins absolus");
-        assert_eq!(vlans[0].chemin, oc(vec![el("vlan")]));
+        assert_eq!(notifications[0].timestamp_ns, NS);
+        let absolutes = notifications[0].absolute_paths().expect("chemins absolus");
+        assert_eq!(absolutes.len(), 1);
+        assert_eq!(absolutes[0].path, path);
+        assert_eq!(json_of!(&absolutes[0].value), jv!("\"pe1\""));
+        let vlans = notifications[1].absolute_paths().expect("chemins absolus");
+        assert_eq!(vlans[0].path, oc(vec![el("vlan")]));
         assert_eq!(
-            json_de!(&vlans[0].valeur),
+            json_of!(&vlans[0].value),
             jv!(r#"[{"nom":"v20","id":20},{"nom":"v21","id":21}]"#)
         );
     }
 
     // exigence: gNMI-spec-3.3-MUST-1, BRIEF-SEC-1
     #[tokio::test]
-    async fn r01c_lecture_refusee_avant_envoi() {
-        let b = banc().await;
+    async fn r01c_read_refused_before_send() {
+        let b = bench().await;
         // Pas de schéma joint.
-        let mut sans_schema = connecter(&b).await;
-        let e = erreur(
-            sans_schema
-                .lire(&[oc(vec![el("systeme")])], TypeDonneesGnmi::Config)
+        let mut without_schema = connect(&b).await;
+        let e = error(
+            without_schema
+                .read(&[oc(vec![el("systeme")])], GnmiDataType::Config)
                 .await,
         );
         assert!(
-            matches!(e.cause(), ErreurConnexion::OperationRefusee { .. }),
+            matches!(e.cause(), ConnectionError::DeniedOperation { .. }),
             "{e:?}"
         );
         // Liste de chemins vide.
-        let mut client = connecter(&b).await.avec_schema(ctx());
-        let e = erreur(client.lire(&[], TypeDonneesGnmi::Config).await);
+        let mut client = connect(&b).await.with_schema(ctx());
+        let e = error(client.read(&[], GnmiDataType::Config).await);
         assert!(
-            matches!(e.cause(), ErreurConnexion::OperationRefusee { .. }),
+            matches!(e.cause(), ConnectionError::DeniedOperation { .. }),
             "{e:?}"
         );
-        // Plus de chemins que `chemins_max`.
+        // Plus de chemins que `max_paths`.
         let mut p = params(&b);
-        p.limites.chemins_max = 3;
-        let mut limite = ClientGnmi::connecter(p)
+        p.limits.max_paths = 3;
+        let mut limit = ClientGnmi::connect(p)
             .await
             .expect("connexion")
-            .avec_schema(ctx());
-        let quatre = vec![oc(vec![el("systeme")]); 4];
-        let e = erreur(limite.lire(&quatre, TypeDonneesGnmi::Config).await);
+            .with_schema(ctx());
+        let four = vec![oc(vec![el("systeme")]); 4];
+        let e = error(limit.read(&four, GnmiDataType::Config).await);
         assert!(
-            matches!(e.cause(), ErreurConnexion::OperationRefusee { .. }),
+            matches!(e.cause(), ConnectionError::DeniedOperation { .. }),
             "{e:?}"
         );
         assert_eq!(operation(&e), "get");
         // Aucun `Get` n'est parti.
-        assert_eq!(b.sim.compteur_requetes(RpcGnmi::Get), 0);
+        assert_eq!(b.sim.counter_requests(RpcGnmi::Get), 0);
         assert!(
-            limite
-                .lire(&quatre[..3], TypeDonneesGnmi::Config)
+            limit
+                .read(&four[..3], GnmiDataType::Config)
                 .await
                 .is_ok()
         );
@@ -1622,27 +1622,27 @@ module t-reseau {
 
     // exigence: gNMI-spec-3.3-MUST-1, gNMI-spec-3.3.4-MUST-1, gNMI-spec-2.5-MUST-1
     #[tokio::test]
-    async fn r02_chemin_inexistant() {
-        let b = banc().await;
-        let mut client = connecter(&b).await.avec_schema(ctx());
-        let e = erreur(
+    async fn r02_nonexistent_path() {
+        let b = bench().await;
+        let mut client = connect(&b).await.with_schema(ctx());
+        let e = error(
             client
-                .lire(&[oc(vec![el("n-existe-pas")])], TypeDonneesGnmi::Config)
+                .read(&[oc(vec![el("n-existe-pas")])], GnmiDataType::Config)
                 .await,
         );
         assert_eq!(operation(&e), "get");
         match e.cause() {
-            ErreurConnexion::GnmiStatut { code, message, .. } => {
+            ConnectionError::GnmiStatus { code, message, .. } => {
                 assert_eq!(*code, 5);
                 assert!(message.chars().count() <= 513);
             }
-            autre => panic!("GnmiStatut attendue, obtenu {autre:?}"),
+            other => panic!("GnmiStatut attendue, obtenu {other:?}"),
         }
         // Un refus définitif d'un `Get` ne ferme pas la session.
-        assert!(client.est_utilisable());
+        assert!(client.is_usable());
         assert!(
             client
-                .lire(&[oc(vec![el("systeme")])], TypeDonneesGnmi::Config)
+                .read(&[oc(vec![el("systeme")])], GnmiDataType::Config)
                 .await
                 .is_ok()
         );
@@ -1650,140 +1650,140 @@ module t-reseau {
 
     // exigence: gNMI-spec-2.3.1-MUST-1, BRIEF-TEST-7, gNMI-spec-3.3-MUST-1
     #[tokio::test]
-    async fn r03_donnees_malformees_rejetees() {
+    async fn r03_malformed_data_rejected() {
         // Données que le simulateur sert telles quelles, mais que le schéma de M2 refuse.
-        let invalides = [
+        let invalid_items = [
             r#"{"interfaces":{"interface":[{"name":"eth0","mtu":99999}]}}"#,
             r#"{"interfaces":{"interface":[{"name":"eth0","inconnu":1}]}}"#,
             r#"{"interfaces":{"interface":[{"name":"eth0","mtu":"texte"}]}}"#,
             r#"{"interfaces":{"interface":[{"name":"eth0","debit":12}]}}"#,
         ];
-        for json in invalides {
-            let b = banc().await;
+        for json in invalid_items {
+            let b = bench().await;
             b.sim
-                .remplacer_donnees("openconfig", jv!(json))
+                .replace_data("openconfig", jv!(json))
                 .expect("données hors bande");
-            let mut client = connecter(&b).await.avec_schema(ctx());
-            let e = erreur(
+            let mut client = connect(&b).await.with_schema(ctx());
+            let e = error(
                 client
-                    .lire(&[oc(vec![el("interfaces")])], TypeDonneesGnmi::Config)
+                    .read(&[oc(vec![el("interfaces")])], GnmiDataType::Config)
                     .await,
             );
             assert!(
-                matches!(e.cause(), ErreurConnexion::ReponseGnmiInvalide { .. }),
+                matches!(e.cause(), ConnectionError::InvalidGnmiResponse { .. }),
                 "{json} : {e:?}"
             );
         }
         // Charges corrompues rendues directement au décodeur : l'arbre local n'est pas touché.
         let c = ctx();
         let eth0 = p("/t-reseau:interfaces/interface[name='eth0']");
-        for corrompu in [
+        for corrupted in [
             &b"{\"mtu\": "[..],
             &b"{\"mtu\": 1400}}"[..],
             &b"\xff\xfe"[..],
             &b""[..],
             &b"{\"mtu\": 1400, \"mtu\": 1500}"[..],
         ] {
-            let e = erreur(decoder_valeur_gnmi(
+            let e = error(decode_gnmi_value(
                 &c,
                 &eth0,
-                &ValeurGnmi::JsonIetf(corrompu.to_vec()),
+                &GnmiValue::JsonIetf(corrupted.to_vec()),
             ));
             assert!(
-                matches!(e, ErreurConnexion::ReponseGnmiInvalide { .. }),
-                "{corrompu:?} : {e:?}"
+                matches!(e, ConnectionError::InvalidGnmiResponse { .. }),
+                "{corrupted:?} : {e:?}"
             );
         }
         // Protobuf corrompu ou tronqué.
-        for octets in [
+        for bytes in [
             &[0x0a_u8, 0xff, 0xff, 0xff, 0xff, 0x0f][..],
             &[0x0a_u8, 0x05, 0x01][..],
             &[0xff_u8][..],
         ] {
-            let e = erreur(decoder_message_gnmi(
-                octets,
-                GenreMessageGnmi::ReponseLecture,
+            let e = error(decoder_message_gnmi(
+                bytes,
+                GnmiMessageKind::ReadResponse,
             ));
             assert!(
-                matches!(e, ErreurConnexion::ReponseGnmiInvalide { .. }),
-                "{octets:?} : {e:?}"
+                matches!(e, ConnectionError::InvalidGnmiResponse { .. }),
+                "{bytes:?} : {e:?}"
             );
         }
     }
 
     // exigence: gNMI-spec-2.3.1-MUST-1, BRIEF-TEST-7, BRIEF-SEC-1
     #[test]
-    fn r03b_limites_json_avant_allocation() {
+    fn r03b_json_limits_before_allocation() {
         let c = ctx();
-        let serveurs = p("/t-reseau:systeme/serveurs");
+        let servers = p("/t-reseau:systeme/serveurs");
         // Profondeur : un JSON imbriqué sur 100 000 niveaux est refusé sans dépasser la pile.
-        let profond = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
-        let e = erreur(decoder_valeur_gnmi(
+        let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+        let e = error(decode_gnmi_value(
             &c,
-            &serveurs,
-            &ValeurGnmi::JsonIetf(profond.into_bytes()),
+            &servers,
+            &GnmiValue::JsonIetf(deep.into_bytes()),
         ));
         assert!(
-            matches!(e, ErreurConnexion::ReponseGnmiInvalide { .. }),
+            matches!(e, ConnectionError::InvalidGnmiResponse { .. }),
             "{e:?}"
         );
-        let profond_objet = format!("{}1{}", "{\"a\":".repeat(10_000), "}".repeat(10_000));
-        let e = erreur(decoder_valeur_gnmi(
+        let deep_object = format!("{}1{}", "{\"a\":".repeat(10_000), "}".repeat(10_000));
+        let e = error(decode_gnmi_value(
             &c,
             &p("/t-reseau:systeme"),
-            &ValeurGnmi::JsonIetf(profond_objet.into_bytes()),
+            &GnmiValue::JsonIetf(deep_object.into_bytes()),
         ));
         assert!(
-            matches!(e, ErreurConnexion::ReponseGnmiInvalide { .. }),
+            matches!(e, ConnectionError::InvalidGnmiResponse { .. }),
             "{e:?}"
         );
         // Nœuds : 1 000 elements distincts passent, plus d'un million sont refusés.
-        let tableau = |n: usize| {
+        let array = |n: usize| {
             let elements: Vec<String> = (0..n).map(|i| format!("\"s{i}\"")).collect();
             format!("[{}]", elements.join(","))
         };
-        let ok = decoder_valeur_gnmi(
+        let ok = decode_gnmi_value(
             &c,
-            &serveurs,
-            &ValeurGnmi::JsonIetf(tableau(1000).into_bytes()),
+            &servers,
+            &GnmiValue::JsonIetf(array(1000).into_bytes()),
         )
         .expect("1 000 éléments");
         assert!(
-            ok.obtenir(&p("/t-reseau:systeme/serveurs[.='s999']"))
+            ok.obtain(&p("/t-reseau:systeme/serveurs[.='s999']"))
                 .is_some()
         );
-        let e = erreur(decoder_valeur_gnmi(
+        let e = error(decode_gnmi_value(
             &c,
-            &serveurs,
-            &ValeurGnmi::JsonIetf(tableau(1_000_001).into_bytes()),
+            &servers,
+            &GnmiValue::JsonIetf(array(1_000_001).into_bytes()),
         ));
         assert!(
-            matches!(e, ErreurConnexion::ReponseGnmiInvalide { .. }),
+            matches!(e, ConnectionError::InvalidGnmiResponse { .. }),
             "{e:?}"
         );
     }
 
     // exigence: BRIEF-SEC-1, gNMI-spec-2.5-MUST-1
     #[tokio::test]
-    async fn r04_message_recu_trop_gros_refuse() {
-        let b = banc().await;
-        let gros = format!(r#"{{"systeme":{{"nom-hote":"{}"}}}}"#, "x".repeat(20_000));
+    async fn r04_message_received_too_big_refused() {
+        let b = bench().await;
+        let bulk = format!(r#"{{"systeme":{{"nom-hote":"{}"}}}}"#, "x".repeat(20_000));
         b.sim
-            .remplacer_donnees("openconfig", jv!(gros))
+            .replace_data("openconfig", jv!(bulk))
             .expect("données hors bande");
         let mut p = params(&b);
-        p.limites.message_recu_max = 4096;
-        let mut client = ClientGnmi::connecter(p)
+        p.limits.max_received_message = 4096;
+        let mut client = ClientGnmi::connect(p)
             .await
             .expect("connexion")
-            .avec_schema(ctx());
-        let e = erreur(
+            .with_schema(ctx());
+        let e = error(
             client
-                .lire(&[oc(vec![el("systeme")])], TypeDonneesGnmi::Config)
+                .read(&[oc(vec![el("systeme")])], GnmiDataType::Config)
                 .await,
         );
         assert!(
-            matches!(e.cause(), ErreurConnexion::ReponseGnmiInvalide { .. }),
+            matches!(e.cause(), ConnectionError::InvalidGnmiResponse { .. }),
             "{e:?}"
         );
     }
@@ -1795,349 +1795,349 @@ module t-reseau {
     async fn s01_projection_plan_set_request() {
         // Édition dans le désordre : mise à jour, remplacement, mise à jour, suppression.
         let mut e = edition();
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:vlan[nom='v20']/description",
             None,
-            Some(Valeur::Chaine("vingt".to_owned())),
+            Some(DataValue::Chain("vingt".to_owned())),
         );
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:systeme",
-            Some(GenreOperation::Remplacement),
+            Some(OperationKind::Replacement),
             None,
         );
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:systeme/nom-hote",
             None,
-            Some(Valeur::Chaine("pe2".to_owned())),
+            Some(DataValue::Chain("pe2".to_owned())),
         );
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:interfaces/interface[name='eth0']/mtu",
             None,
-            Some(Valeur::Uint16(1400)),
+            Some(DataValue::Uint16(1400)),
         );
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:vlan[nom='v21']",
-            Some(GenreOperation::Effacement),
+            Some(OperationKind::Erasure),
             None,
         );
         let plan =
-            PlanSet::depuis_edition(&e, &OptionsProjection::nouvelles(OrigineGnmi::Openconfig))
+            PlanSet::from_edition(&e, &OptionsProjection::new_items(GnmiOrigin::Openconfig))
                 .expect("projection");
 
         // Ordre des opérations : suppressions, remplacements, mises à jour (dans l'ordre de l'édition).
-        assert_eq!(plan.cible, None);
-        assert_eq!(plan.suppressions, vec![oc(vec![ek("vlan", "nom", "v21")])]);
-        assert_eq!(plan.remplacements.len(), 1);
-        assert_eq!(plan.remplacements[0].chemin, oc(vec![el("systeme")]));
+        assert_eq!(plan.target, None);
+        assert_eq!(plan.deletions, vec![oc(vec![ek("vlan", "nom", "v21")])]);
+        assert_eq!(plan.replacements.len(), 1);
+        assert_eq!(plan.replacements[0].path, oc(vec![el("systeme")]));
         assert_eq!(
-            json_de!(&plan.remplacements[0].valeur),
+            json_of!(&plan.replacements[0].value),
             jv!(r#"{"nom-hote":"pe2"}"#)
         );
-        assert_eq!(plan.mises_a_jour.len(), 2);
+        assert_eq!(plan.updates.len(), 2);
         assert_eq!(
-            plan.mises_a_jour[0].chemin,
+            plan.updates[0].path,
             oc(vec![ek("vlan", "nom", "v20"), el("description")])
         );
-        assert_eq!(json_de!(&plan.mises_a_jour[0].valeur), jv!("\"vingt\""));
+        assert_eq!(json_of!(&plan.updates[0].value), jv!("\"vingt\""));
         assert_eq!(
-            plan.mises_a_jour[1].chemin,
-            chemin_iface("eth0", Some("mtu"))
+            plan.updates[1].path,
+            iface_path("eth0", Some("mtu"))
         );
-        assert_eq!(json_de!(&plan.mises_a_jour[1].valeur), jv!("1400"));
+        assert_eq!(json_of!(&plan.updates[1].value), jv!("1400"));
         // Le plan est déterministe.
         assert_eq!(
             plan,
-            PlanSet::depuis_edition(&e, &OptionsProjection::nouvelles(OrigineGnmi::Openconfig))
+            PlanSet::from_edition(&e, &OptionsProjection::new_items(GnmiOrigin::Openconfig))
                 .expect("projection")
         );
 
         // Envoi : un seul `SetRequest`, dont les octets sont ceux du plan, observés des deux côtés.
-        let b = banc().await;
-        let capteur = Arc::new(Capteur::default());
-        let mut client = connecter(&b).await.avec_observateur(capteur.clone());
-        let resultat = client.appliquer(&plan).await.expect("Set");
-        assert_eq!(resultat.operations.len(), 4);
-        let genres: Vec<GenreOperationSet> = resultat.operations.iter().map(|o| o.genre).collect();
+        let b = bench().await;
+        let sensor = Arc::new(Sensor::default());
+        let mut client = connect(&b).await.with_observer(sensor.clone());
+        let outcome = client.apply(&plan).await.expect("Set");
+        assert_eq!(outcome.operations.len(), 4);
+        let kinds: Vec<OperationSetKind> = outcome.operations.iter().map(|o| o.kind).collect();
         assert_eq!(
-            genres,
+            kinds,
             vec![
-                GenreOperationSet::Suppression,
-                GenreOperationSet::Remplacement,
-                GenreOperationSet::MiseAJour,
-                GenreOperationSet::MiseAJour
+                OperationSetKind::Deletion,
+                OperationSetKind::Replacement,
+                OperationSetKind::Update,
+                OperationSetKind::Update
             ]
         );
-        assert_eq!(resultat.effet(), EffetEcriture::Modifie);
-        assert!(resultat.horodatage_ns > 0);
+        assert_eq!(outcome.effect(), WriteEffect::Modified);
+        assert!(outcome.timestamp_ns > 0);
 
-        let sets = requetes(&b, RpcGnmi::Set);
+        let sets = requests(&b, RpcGnmi::Set);
         assert_eq!(sets.len(), 1, "un plan = exactement un SetRequest");
-        let observes = capteur.envoyes_de(OperationGnmi::Set);
-        assert_eq!(observes.len(), 1);
+        let observed_items = sensor.sent_from(OperationGnmi::Set);
+        assert_eq!(observed_items.len(), 1);
         assert_eq!(
-            observes[0], sets[0].octets,
+            observed_items[0], sets[0].bytes,
             "octets observés = octets reçus"
         );
         assert_eq!(
-            decoder_message_gnmi(&sets[0].octets, GenreMessageGnmi::RequeteEcriture)
+            decoder_message_gnmi(&sets[0].bytes, GnmiMessageKind::WriteRequest)
                 .expect("décodage"),
-            MessageGnmi::RequeteEcriture(plan.clone())
+            MessageGnmi::WriteRequest(plan.clone())
         );
         // Décodeur indépendant du testkit.
-        let demande = sets[0]
-            .demande_set()
+        let request = sets[0]
+            .request_set()
             .expect("décodage")
             .expect("un SetRequest");
-        assert_eq!(demande.suppressions.len(), 1);
-        assert_eq!(demande.remplacements.len(), 1);
-        assert_eq!(demande.mises_a_jour.len(), 2);
+        assert_eq!(request.deletions.len(), 1);
+        assert_eq!(request.replacements.len(), 1);
+        assert_eq!(request.updates.len(), 2);
         // Plan affiché = plan envoyé : mêmes opérations, même ordre.
-        let affiche = plan.decrire(None, &MasqueValeurs::par_defaut());
-        let verbes_affiches: Vec<&str> = affiche
+        let displayed = plan.describe(None, &MaskedValues::by_default());
+        let displayed_verbs: Vec<&str> = displayed
             .lines()
             .filter_map(|l| l.split(' ').next())
             .collect();
-        let decrit = demande.decrire();
-        let verbes_recus: Vec<&str> = decrit.lines().filter_map(|l| l.split(' ').next()).collect();
+        let described = request.describe();
+        let received_verbs: Vec<&str> = described.lines().filter_map(|l| l.split(' ').next()).collect();
         assert_eq!(
-            verbes_affiches,
+            displayed_verbs,
             vec!["delete", "replace", "update", "update"]
         );
-        assert_eq!(verbes_affiches, verbes_recus);
+        assert_eq!(displayed_verbs, received_verbs);
         // Effet sur l'équipement.
-        let donnees = b.sim.donnees("openconfig").expect("données");
-        assert_eq!(donnees["systeme"], jv!(r#"{"nom-hote":"pe2"}"#));
+        let data = b.sim.data("openconfig").expect("données");
+        assert_eq!(data["systeme"], jv!(r#"{"nom-hote":"pe2"}"#));
         assert_eq!(
-            donnees["vlan"],
+            data["vlan"],
             jv!(r#"[{"nom":"v20","id":20,"description":"vingt"}]"#)
         );
-        assert_eq!(donnees["interfaces"]["interface"][0]["mtu"], jv!("1400"));
+        assert_eq!(data["interfaces"]["interface"][0]["mtu"], jv!("1400"));
     }
 
     // exigence: gNMI-spec-3.4-MUST-1, BRIEF-SIG-1
     #[test]
-    fn s01b_projection_regles_de_forme() {
-        let options = OptionsProjection::nouvelles(OrigineGnmi::Openconfig);
+    fn s01b_projection_shape_rules() {
+        let options = OptionsProjection::new_items(GnmiOrigin::Openconfig);
         // Entrée de liste créée : écrite entière, clés comprises, sans descendre.
         let mut e = edition();
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:vlan[nom='v40']",
-            Some(GenreOperation::Creation),
+            Some(OperationKind::Creation),
             None,
         );
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:vlan[nom='v40']/description",
             None,
-            Some(Valeur::Chaine("quarante".to_owned())),
+            Some(DataValue::Chain("quarante".to_owned())),
         );
-        let plan = PlanSet::depuis_edition(&e, &options).expect("création");
-        assert!(plan.suppressions.is_empty() && plan.remplacements.is_empty());
-        assert_eq!(plan.mises_a_jour.len(), 1);
+        let plan = PlanSet::from_edition(&e, &options).expect("création");
+        assert!(plan.deletions.is_empty() && plan.replacements.is_empty());
+        assert_eq!(plan.updates.len(), 1);
         assert_eq!(
-            plan.mises_a_jour[0].chemin,
+            plan.updates[0].path,
             oc(vec![ek("vlan", "nom", "v40")])
         );
         assert_eq!(
-            json_de!(&plan.mises_a_jour[0].valeur),
+            json_of!(&plan.updates[0].value),
             jv!(r#"{"nom":"v40","description":"quarante"}"#)
         );
-        // `Effacement` et `Retrait` : un `delete` du nœud, ses enfants sont ignorés.
-        for operation in [GenreOperation::Effacement, GenreOperation::Retrait] {
+        // `Erasure` et `Removal` : un `delete` du nœud, ses enfants sont ignorés.
+        for operation in [OperationKind::Erasure, OperationKind::Removal] {
             let mut e = edition();
-            ajoute(&mut e, "/t-reseau:vlan[nom='v20']", Some(operation), None);
-            ajoute(
+            added(&mut e, "/t-reseau:vlan[nom='v20']", Some(operation), None);
+            added(
                 &mut e,
                 "/t-reseau:vlan[nom='v20']/description",
                 None,
-                Some(Valeur::Chaine("x".to_owned())),
+                Some(DataValue::Chain("x".to_owned())),
             );
-            let plan = PlanSet::depuis_edition(&e, &options).expect("suppression");
-            assert_eq!(plan.suppressions, vec![oc(vec![ek("vlan", "nom", "v20")])]);
-            assert!(plan.remplacements.is_empty() && plan.mises_a_jour.is_empty());
+            let plan = PlanSet::from_edition(&e, &options).expect("suppression");
+            assert_eq!(plan.deletions, vec![oc(vec![ek("vlan", "nom", "v20")])]);
+            assert!(plan.replacements.is_empty() && plan.updates.is_empty());
         }
-        // `Remplacement` : un `replace` du nœud avec tout son sous-arbre.
+        // `Replacement` : un `replace` du nœud avec tout son sous-arbre.
         let mut e = edition();
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:systeme",
-            Some(GenreOperation::Remplacement),
+            Some(OperationKind::Replacement),
             None,
         );
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:systeme/nom-hote",
             None,
-            Some(Valeur::Chaine("pe2".to_owned())),
+            Some(DataValue::Chain("pe2".to_owned())),
         );
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:systeme/password",
             None,
-            Some(Valeur::Chaine("x".to_owned())),
+            Some(DataValue::Chain("x".to_owned())),
         );
-        let plan = PlanSet::depuis_edition(&e, &options).expect("remplacement");
-        assert_eq!(plan.remplacements.len(), 1);
+        let plan = PlanSet::from_edition(&e, &options).expect("remplacement");
+        assert_eq!(plan.replacements.len(), 1);
         assert_eq!(
-            json_de!(&plan.remplacements[0].valeur),
+            json_of!(&plan.replacements[0].value),
             jv!(r#"{"nom-hote":"pe2","password":"x"}"#)
         );
         // Fusion d'un conteneur à plusieurs enfants : écrit entier (pas de descente).
         let mut e = edition();
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:systeme/nom-hote",
             None,
-            Some(Valeur::Chaine("pe2".to_owned())),
+            Some(DataValue::Chain("pe2".to_owned())),
         );
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:systeme/password",
             None,
-            Some(Valeur::Chaine("x".to_owned())),
+            Some(DataValue::Chain("x".to_owned())),
         );
-        let plan = PlanSet::depuis_edition(&e, &options).expect("fusion");
-        assert_eq!(plan.mises_a_jour.len(), 1);
-        assert_eq!(plan.mises_a_jour[0].chemin, oc(vec![el("systeme")]));
+        let plan = PlanSet::from_edition(&e, &options).expect("fusion");
+        assert_eq!(plan.updates.len(), 1);
+        assert_eq!(plan.updates[0].path, oc(vec![el("systeme")]));
         // Fusion d'une feuille seule : descente jusqu'à la feuille, valeur nue.
         let mut e = edition();
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:systeme/nom-hote",
             None,
-            Some(Valeur::Chaine("pe2".to_owned())),
+            Some(DataValue::Chain("pe2".to_owned())),
         );
-        let plan = PlanSet::depuis_edition(&e, &options).expect("feuille");
+        let plan = PlanSet::from_edition(&e, &options).expect("feuille");
         assert_eq!(
-            plan.mises_a_jour[0].chemin,
+            plan.updates[0].path,
             oc(vec![el("systeme"), el("nom-hote")])
         );
-        assert_eq!(json_de!(&plan.mises_a_jour[0].valeur), jv!("\"pe2\""));
+        assert_eq!(json_of!(&plan.updates[0].value), jv!("\"pe2\""));
         // Une édition vide donne un plan vide.
-        let vide = PlanSet::depuis_edition(&edition(), &options).expect("édition vide");
-        assert!(vide.est_vide());
-        assert_eq!(vide, PlanSet::default());
+        let empty = PlanSet::from_edition(&edition(), &options).expect("édition vide");
+        assert!(empty.is_empty());
+        assert_eq!(empty, PlanSet::default());
     }
 
     // exigence: gNMI-spec-3.4-MUST-1, BRIEF-SIG-1
     #[test]
-    fn s01c_projection_refus() {
-        let options = OptionsProjection::nouvelles(OrigineGnmi::Openconfig);
+    fn s01c_projection_denial() {
+        let options = OptionsProjection::new_items(GnmiOrigin::Openconfig);
         // Un `replace` dont un descendant porte une autre opération : refusé, jamais réécrit en silence.
         let mut e = edition();
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:systeme",
-            Some(GenreOperation::Remplacement),
+            Some(OperationKind::Replacement),
             None,
         );
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:systeme/nom-hote",
-            Some(GenreOperation::Effacement),
+            Some(OperationKind::Erasure),
             None,
         );
-        let err = erreur(PlanSet::depuis_edition(&e, &options));
+        let err = error(PlanSet::from_edition(&e, &options));
         assert!(
-            matches!(err, ErreurConnexion::OperationRefusee { .. }),
+            matches!(err, ConnectionError::DeniedOperation { .. }),
             "{err:?}"
         );
         // Insertion `ordered-by user` : sans équivalent gNMI.
         let mut e = edition();
-        e.ajouter(
+        e.add(
             &p("/t-reseau:systeme/ordres[.='x']"),
             None,
-            Some(Valeur::Chaine("x".to_owned())),
+            Some(DataValue::Chain("x".to_owned())),
             Some(Insertion {
-                position: nos_data::arbre::Position::Premier,
+                position: nos_data::tree::Position::First,
             }),
         )
         .expect("édition avec insertion");
-        let err = erreur(PlanSet::depuis_edition(&e, &options));
+        let err = error(PlanSet::from_edition(&e, &options));
         match err {
-            ErreurConnexion::FonctionNonSupportee { fonction, .. } => {
-                assert_eq!(fonction, "insertion ordered-by user");
+            ConnectionError::UnsupportedFunction { function, .. } => {
+                assert_eq!(function, "insertion ordered-by user");
             }
-            autre => panic!("FonctionNonSupportee attendue, obtenu {autre:?}"),
+            other => panic!("FonctionNonSupportee attendue, obtenu {other:?}"),
         }
         // Encodage autre que `JSON_IETF` : refusé.
         let mut e = edition();
-        ajoute(
+        added(
             &mut e,
             "/t-reseau:systeme/nom-hote",
             None,
-            Some(Valeur::Chaine("x".to_owned())),
+            Some(DataValue::Chain("x".to_owned())),
         );
-        let mut json = OptionsProjection::nouvelles(OrigineGnmi::Openconfig);
-        json.encodage = EncodageGnmi::Json;
-        let err = erreur(PlanSet::depuis_edition(&e, &json));
+        let mut json = OptionsProjection::new_items(GnmiOrigin::Openconfig);
+        json.encoding = GnmiEncoding::Json;
+        let err = error(PlanSet::from_edition(&e, &json));
         assert!(
-            matches!(err, ErreurConnexion::FonctionNonSupportee { .. }),
+            matches!(err, ConnectionError::UnsupportedFunction { .. }),
             "{err:?}"
         );
     }
 
     // exigence: BRIEF-SIG-1, gNMI-spec-3.4.3-MUST-1
     #[tokio::test]
-    async fn s02_difference_vide_aucun_envoi() {
-        let e = PlanSet::depuis_edition(
+    async fn s02_empty_difference_sends_nothing() {
+        let e = PlanSet::from_edition(
             &edition(),
-            &OptionsProjection::nouvelles(OrigineGnmi::Openconfig),
+            &OptionsProjection::new_items(GnmiOrigin::Openconfig),
         )
         .expect("édition vide");
-        assert!(e.est_vide());
-        let b = banc().await;
-        let capteur = Arc::new(Capteur::default());
-        let mut client = connecter(&b).await.avec_observateur(capteur.clone());
-        let avant = b.sim.donnees("openconfig");
+        assert!(e.is_empty());
+        let b = bench().await;
+        let sensor = Arc::new(Sensor::default());
+        let mut client = connect(&b).await.with_observer(sensor.clone());
+        let prior = b.sim.data("openconfig");
         // Un plan vide, même avec une cible : rien ne part.
         for plan in [
             e,
             PlanSet {
-                cible: Some("eos1".to_owned()),
+                target: Some("eos1".to_owned()),
                 ..PlanSet::default()
             },
         ] {
-            let r = client.appliquer(&plan).await.expect("plan vide");
-            assert_eq!(r, nos_connect::gnmi::SetResultat::vide());
+            let r = client.apply(&plan).await.expect("plan vide");
+            assert_eq!(r, nos_connect::gnmi::SetResult::empty());
             assert!(r.operations.is_empty());
-            assert_eq!(r.effet(), EffetEcriture::Inchange);
+            assert_eq!(r.effect(), WriteEffect::Unchanged);
         }
-        assert_eq!(b.sim.compteur_requetes(RpcGnmi::Set), 0);
-        assert!(capteur.envoyes_de(OperationGnmi::Set).is_empty());
-        assert_eq!(b.sim.donnees("openconfig"), avant);
-        assert!(client.est_utilisable());
+        assert_eq!(b.sim.counter_requests(RpcGnmi::Set), 0);
+        assert!(sensor.sent_from(OperationGnmi::Set).is_empty());
+        assert_eq!(b.sim.data("openconfig"), prior);
+        assert!(client.is_usable());
     }
 
     // ================================================================== Set : erreurs
 
     // exigence: gNMI-spec-3.4-MUST-1, gNMI-spec-2.5-MUST-1, gNMI-spec-3.4.3-MUST-1
     #[tokio::test]
-    async fn s03_erreur_set_rollback_simule() {
-        let b = banc_avec(|c| {
-            c.schemas.insert("openconfig".to_owned(), schema_leger());
+    async fn s03_set_error_rollback_simulated() {
+        let b = bench_with(|c| {
+            c.schemas.insert("openconfig".to_owned(), schema_light());
         })
         .await;
-        let mut client = connecter(&b).await;
-        let avant = b.sim.donnees("openconfig");
+        let mut client = connect(&b).await;
+        let prior = b.sim.data("openconfig");
         // Première opération valide, seconde refusée (MTU hors plage) : rien n'est appliqué.
         let plan = PlanSet {
-            mises_a_jour: vec![
-                maj(chemin_iface("eth1", Some("description")), "\"nouveau\""),
-                maj(chemin_iface("eth0", Some("mtu")), "99999"),
+            updates: vec![
+                update(iface_path("eth1", Some("description")), "\"nouveau\""),
+                update(iface_path("eth0", Some("mtu")), "99999"),
             ],
             ..PlanSet::default()
         };
-        let e = erreur(client.appliquer(&plan).await);
+        let e = error(client.apply(&plan).await);
         assert_eq!(operation(&e), "set");
         match e.cause() {
-            ErreurConnexion::GnmiStatut {
+            ConnectionError::GnmiStatus {
                 code,
                 message,
                 details,
@@ -2147,189 +2147,189 @@ module t-reseau {
                 // Le simulateur ne donne pas de détails : le client n'invente aucun rang.
                 assert!(!details.contains("opération"), "{details}");
             }
-            autre => panic!("GnmiStatut attendue, obtenu {autre:?}"),
+            other => panic!("GnmiStatut attendue, obtenu {other:?}"),
         }
-        assert_eq!(e.effet_ecriture(), EffetEcriture::Inchange);
-        assert_eq!(b.sim.donnees("openconfig"), avant, "état initial préservé");
+        assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
+        assert_eq!(b.sim.data("openconfig"), prior, "état initial préservé");
         // Refus définitif : la session reste utilisable, une écriture valide passe ensuite.
-        assert!(client.est_utilisable());
-        let bon = PlanSet {
-            mises_a_jour: vec![maj(
-                chemin_iface("eth1", Some("description")),
+        assert!(client.is_usable());
+        let good = PlanSet {
+            updates: vec![update(
+                iface_path("eth1", Some("description")),
                 "\"nouveau\"",
             )],
             ..PlanSet::default()
         };
-        assert!(client.appliquer(&bon).await.is_ok());
-        assert_eq!(b.sim.compteur_requetes(RpcGnmi::Set), 2);
+        assert!(client.apply(&good).await.is_ok());
+        assert_eq!(b.sim.counter_requests(RpcGnmi::Set), 2);
     }
 
     // exigence: gNMI-spec-3.4.7-MUST-2, gNMI-spec-3.4.7-MUST-3, gNMI-spec-2.5-MUST-1
     #[tokio::test]
-    async fn s03b_operation_fautive_et_rang_quand_les_resultats_le_portent() {
-        let b = banc_avec(|c| {
-            c.schemas.insert("openconfig".to_owned(), schema_leger());
-            c.particularites.details_set_precis = true;
+    async fn s03b_faulty_operation_and_rank_when_results_carry_it() {
+        let b = bench_with(|c| {
+            c.schemas.insert("openconfig".to_owned(), schema_light());
+            c.quirks.details_set_precise = true;
         })
         .await;
-        let mut client = connecter(&b).await;
-        let avant = b.sim.donnees("openconfig");
+        let mut client = connect(&b).await;
+        let prior = b.sim.data("openconfig");
         let plan = PlanSet {
-            mises_a_jour: vec![
-                maj(chemin_iface("eth1", Some("description")), "\"nouveau\""),
-                maj(chemin_iface("eth0", Some("mtu")), "99999"),
+            updates: vec![
+                update(iface_path("eth1", Some("description")), "\"nouveau\""),
+                update(iface_path("eth0", Some("mtu")), "99999"),
             ],
             ..PlanSet::default()
         };
-        let e = erreur(client.appliquer(&plan).await);
+        let e = error(client.apply(&plan).await);
         match e.cause() {
-            ErreurConnexion::GnmiStatut { code, details, .. } => {
+            ConnectionError::GnmiStatus { code, details, .. } => {
                 // La première opération porte ABORTED (10) : l'erreur est celle de la seconde.
                 assert_eq!(*code, 3);
                 assert!(details.contains("opération 2/2 : update"), "{details}");
             }
-            autre => panic!("GnmiStatut attendue, obtenu {autre:?}"),
+            other => panic!("GnmiStatut attendue, obtenu {other:?}"),
         }
-        assert_eq!(e.effet_ecriture(), EffetEcriture::Inchange);
-        assert_eq!(b.sim.donnees("openconfig"), avant);
+        assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
+        assert_eq!(b.sim.data("openconfig"), prior);
     }
 
     // exigence: gNMI-spec-3.4.3-MUST-1, gNMI-spec-2.5-MUST-1
     #[tokio::test]
-    async fn s03c_effet_ecriture_par_code_grpc() {
-        let b = banc().await;
+    async fn s03c_write_effect_by_grpc_code() {
+        let b = bench().await;
         let plan = plan_simple();
-        let mut essais: u64 = 0;
+        let mut attempts: u64 = 0;
         for code in 1..=16 {
-            b.sim.definir_pannes(vec![panne_set(EffetGnmi::Statut {
+            b.sim.define_failures(vec![failure_set(GnmiEffect::Status {
                 code,
                 message: "panne programmée".to_owned(),
             })]);
-            let mut client = connecter(&b).await;
-            let e = erreur(client.appliquer(&plan).await);
-            essais += 1;
+            let mut client = connect(&b).await;
+            let e = error(client.apply(&plan).await);
+            attempts += 1;
             match e.cause() {
-                ErreurConnexion::GnmiStatut { code: recu, .. } => assert_eq!(*recu, code),
-                autre => panic!("GnmiStatut {code} attendue, obtenu {autre:?}"),
+                ConnectionError::GnmiStatus { code: received, .. } => assert_eq!(*received, code),
+                other => panic!("GnmiStatut {code} attendue, obtenu {other:?}"),
             }
-            let attendu = match code {
-                3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16 => EffetEcriture::Inchange,
-                _ => EffetEcriture::Incertain,
+            let expected = match code {
+                3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16 => WriteEffect::Unchanged,
+                _ => WriteEffect::Uncertain,
             };
-            assert_eq!(e.effet_ecriture(), attendu, "code {code}");
+            assert_eq!(e.effect_writing(), expected, "code {code}");
             // UNKNOWN, DEADLINE_EXCEEDED, UNAVAILABLE : résultat incertain, session inutilisable.
             if matches!(code, 2 | 4 | 14) {
-                assert!(!client.est_utilisable(), "code {code}");
+                assert!(!client.is_usable(), "code {code}");
                 match e.cause() {
-                    ErreurConnexion::GnmiStatut { details, .. } => {
+                    ConnectionError::GnmiStatus { details, .. } => {
                         assert!(details.contains("résultat incertain"), "{details}");
                     }
-                    autre => panic!("GnmiStatut attendue, obtenu {autre:?}"),
+                    other => panic!("GnmiStatut attendue, obtenu {other:?}"),
                 }
             }
             // Aucun nouvel essai, quel que soit le code.
-            assert_eq!(b.sim.compteur_requetes(RpcGnmi::Set), essais, "code {code}");
+            assert_eq!(b.sim.counter_requests(RpcGnmi::Set), attempts, "code {code}");
         }
     }
 
     // exigence: gNMI-spec-3.4-MUST-1, gNMI-spec-3.4-MUST-3, BRIEF-SIG-1
     #[tokio::test]
-    async fn s04_suppression_et_recreation_liste() {
-        let b = banc().await;
-        let mut client = connecter(&b).await;
+    async fn s04_deletion_and_recreation_list() {
+        let b = bench().await;
+        let mut client = connect(&b).await;
         // Plan écrit à la main : mêmes chemins dans `delete` et `update`, ordre significatif.
         let plan = PlanSet {
-            suppressions: vec![chemin_iface("eth0", None)],
-            remplacements: vec![maj(oc(vec![el("systeme")]), r#"{"nom-hote":"pe9"}"#)],
-            mises_a_jour: vec![
-                maj(chemin_iface("eth0", None), r#"{"name":"eth0","mtu":1400}"#),
-                maj(oc(vec![el("systeme"), el("nom-hote")]), "\"pe10\""),
+            deletions: vec![iface_path("eth0", None)],
+            replacements: vec![update(oc(vec![el("systeme")]), r#"{"nom-hote":"pe9"}"#)],
+            updates: vec![
+                update(iface_path("eth0", None), r#"{"name":"eth0","mtu":1400}"#),
+                update(oc(vec![el("systeme"), el("nom-hote")]), "\"pe10\""),
             ],
             ..PlanSet::default()
         };
-        let r = client.appliquer(&plan).await.expect("Set");
-        let genres: Vec<GenreOperationSet> = r.operations.iter().map(|o| o.genre).collect();
+        let r = client.apply(&plan).await.expect("Set");
+        let kinds: Vec<OperationSetKind> = r.operations.iter().map(|o| o.kind).collect();
         assert_eq!(
-            genres,
+            kinds,
             vec![
-                GenreOperationSet::Suppression,
-                GenreOperationSet::Remplacement,
-                GenreOperationSet::MiseAJour,
-                GenreOperationSet::MiseAJour
+                OperationSetKind::Deletion,
+                OperationSetKind::Replacement,
+                OperationSetKind::Update,
+                OperationSetKind::Update
             ]
         );
-        assert_eq!(b.sim.compteur_requetes(RpcGnmi::Set), 1);
-        let donnees = b.sim.donnees("openconfig").expect("données");
+        assert_eq!(b.sim.counter_requests(RpcGnmi::Set), 1);
+        let data = b.sim.data("openconfig").expect("données");
         // `delete` avant `update` : eth0 recréée avec le seul MTU voulu, sans l'ancienne description.
-        let liste = donnees["interfaces"]["interface"]
+        let list = data["interfaces"]["interface"]
             .as_array()
             .expect("liste");
-        assert_eq!(liste.len(), 2);
-        let eth0 = liste
+        assert_eq!(list.len(), 2);
+        let eth0 = list
             .iter()
             .find(|i| i["name"] == "eth0")
             .expect("eth0 recréée");
         assert_eq!(*eth0, jv!(r#"{"name":"eth0","mtu":1400}"#));
-        let eth1 = liste
+        let eth1 = list
             .iter()
             .find(|i| i["name"] == "eth1")
             .expect("eth1 intacte");
         assert_eq!(*eth1, jv!(r#"{"name":"eth1","mtu":9000}"#));
         // `replace` avant `update` : le remplacement a retiré les serveurs, la mise à jour a le dernier mot.
-        assert_eq!(donnees["systeme"], jv!(r#"{"nom-hote":"pe10"}"#));
+        assert_eq!(data["systeme"], jv!(r#"{"nom-hote":"pe10"}"#));
     }
 
     // exigence: BRIEF-SIG-1, gNMI-spec-3.4-MUST-1
     #[test]
-    fn s05_plan_decrit_masque_secrets() {
+    fn s05_plan_described_masked_secrets() {
         let secret = "s3cr3t-valeur-91";
         let plan = PlanSet {
-            suppressions: vec![chemin_iface("eth1", None)],
-            remplacements: vec![maj(oc(vec![el("vlan"), el("description")]), "\"visible\"")],
-            mises_a_jour: vec![
-                maj(oc(vec![el("systeme"), el("nom-hote")]), "\"pe1\""),
-                maj(
+            deletions: vec![iface_path("eth1", None)],
+            replacements: vec![update(oc(vec![el("vlan"), el("description")]), "\"visible\"")],
+            updates: vec![
+                update(oc(vec![el("systeme"), el("nom-hote")]), "\"pe1\""),
+                update(
                     oc(vec![el("systeme"), el("password")]),
                     &format!("\"{secret}\""),
                 ),
-                maj(
+                update(
                     oc(vec![el("systeme"), el("snmp"), el("community")]),
                     &format!("\"{secret}\""),
                 ),
             ],
             ..PlanSet::default()
         };
-        let texte = plan.decrire(None, &MasqueValeurs::par_defaut());
-        let lignes: Vec<&str> = texte.lines().collect();
-        assert_eq!(lignes.len(), 5, "{texte}");
+        let text = plan.describe(None, &MaskedValues::by_default());
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 5, "{text}");
         // Une ligne par opération, dans l'ordre d'envoi.
-        assert!(lignes[0].starts_with("delete "));
-        assert!(lignes[1].starts_with("replace "));
-        assert!(lignes[2..].iter().all(|l| l.starts_with("update ")));
+        assert!(lines[0].starts_with("delete "));
+        assert!(lines[1].starts_with("replace "));
+        assert!(lines[2..].iter().all(|l| l.starts_with("update ")));
         // Mots-clés par défaut : la valeur est masquée, le reste reste visible.
-        assert!(!texte.contains(secret), "{texte}");
-        assert!(lignes[3].contains("***") && lignes[4].contains("***"));
-        assert!(texte.contains("pe1"));
-        assert!(texte.contains("visible"));
+        assert!(!text.contains(secret), "{text}");
+        assert!(lines[3].contains("***") && lines[4].contains("***"));
+        assert!(text.contains("pe1"));
+        assert!(text.contains("visible"));
         // Motifs de chemin du profil.
-        let masque = MasqueValeurs::par_defaut().avec_motifs(&["/systeme/nom-hote".to_owned()]);
-        let texte = plan.decrire(None, &masque);
-        assert!(!texte.contains("pe1"), "{texte}");
-        assert!(!texte.contains(secret));
-        assert!(texte.contains("visible"));
+        let masked = MaskedValues::by_default().with_patterns(&["/systeme/nom-hote".to_owned()]);
+        let text = plan.describe(None, &masked);
+        assert!(!text.contains("pe1"), "{text}");
+        assert!(!text.contains(secret));
+        assert!(text.contains("visible"));
         // Joker `*` dans un motif.
-        let masque = MasqueValeurs::par_defaut().avec_motifs(&["/vlan/*".to_owned()]);
-        assert!(!plan.decrire(None, &masque).contains("visible"));
+        let masked = MaskedValues::by_default().with_patterns(&["/vlan/*".to_owned()]);
+        assert!(!plan.describe(None, &masked).contains("visible"));
     }
 
     // exigence: BRIEF-SEC-1, gNMI-spec-3.4.3-MUST-1, BRIEF-SIG-1
     #[tokio::test]
-    async fn s06_limites_et_refus_avant_envoi() {
-        let b = banc().await;
-        let mut client = connecter(&b).await;
+    async fn s06_limits_and_denial_before_send() {
+        let b = bench().await;
+        let mut client = connect(&b).await;
         // Chemin à joker : refusé avant l'envoi.
-        let joker = PlanSet {
-            mises_a_jour: vec![maj(
+        let wildcard = PlanSet {
+            updates: vec![update(
                 oc(vec![
                     el("interfaces"),
                     ek("interface", "name", "*"),
@@ -2339,34 +2339,34 @@ module t-reseau {
             )],
             ..PlanSet::default()
         };
-        let e = erreur(client.appliquer(&joker).await);
+        let e = error(client.apply(&wildcard).await);
         assert!(
             matches!(
                 e.cause(),
-                ErreurConnexion::OperationRefusee { .. }
-                    | ErreurConnexion::CheminGnmiInvalide { .. }
+                ConnectionError::DeniedOperation { .. }
+                    | ConnectionError::InvalidGnmiPath { .. }
             ),
             "{e:?}"
         );
-        assert_eq!(e.effet_ecriture(), EffetEcriture::Inchange);
-        // Plan plus gros que `message_envoye_max` : refusé avant l'envoi.
+        assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
+        // Plan plus gros que `max_sent_message` : refusé avant l'envoi.
         let mut p = params(&b);
-        p.limites.message_envoye_max = 300;
-        let mut petit = ClientGnmi::connecter(p).await.expect("connexion");
-        let gros = PlanSet {
-            mises_a_jour: vec![maj(
-                chemin_iface("eth1", Some("description")),
+        p.limits.max_sent_message = 300;
+        let mut small = ClientGnmi::connect(p).await.expect("connexion");
+        let bulk = PlanSet {
+            updates: vec![update(
+                iface_path("eth1", Some("description")),
                 &format!("\"{}\"", "x".repeat(1000)),
             )],
             ..PlanSet::default()
         };
-        let e = erreur(petit.appliquer(&gros).await);
+        let e = error(small.apply(&bulk).await);
         assert!(
-            !matches!(e.cause(), ErreurConnexion::GnmiStatut { .. }),
+            !matches!(e.cause(), ConnectionError::GnmiStatus { .. }),
             "{e:?}"
         );
-        assert_eq!(e.effet_ecriture(), EffetEcriture::Inchange);
+        assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
         // Aucun `Set` n'est parti.
-        assert_eq!(b.sim.compteur_requetes(RpcGnmi::Set), 0);
+        assert_eq!(b.sim.counter_requests(RpcGnmi::Set), 0);
     }
 }

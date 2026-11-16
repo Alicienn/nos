@@ -6,18 +6,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nos_north::cli_interactive::session::SessionCli;
-use nos_north::erreurs::ErreurNord;
-use nos_north::netconf_serveur::session::ParametresTerminal;
+use nos_north::errors::NorthError;
+use nos_north::netconf_server::session::TerminalParameters;
 use nos_north::tls::{
-    Authentificateur, Coeur, ContextePortes, Identite, InfoSession, LimitesPortes, Methode, Porte,
+    Authenticator, Core, ListenersContext, Identity, InfoSession, ListenerLimits, Method, Listener,
 };
-use nos_server::assemblage::{CoeurServeur, Serveur};
+use nos_server::assembly::{ServerCore, Server};
 use nos_server::config::Configuration;
-use nos_store::moteur::Horodatage;
-use nos_testkit::sim_netconf::{ConfigSimulateur, ModuleYang, PoigneeSimulateur, Simulateur};
+use nos_store::engine::Timestamp;
+use nos_testkit::sim_netconf::{ConfigSimulator, ModuleYang, SimulatorHandle, Simulator};
 use nos_testkit::sim_sros::{MODULE_NOKIA_CONF_TEST, config_sros};
-use nos_testkit::sim_store::{Datastore, NoeudXml};
-use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+use nos_testkit::sim_store::{Datastore, NodeXml};
+use nos_yang::context::{ContextBuilder, FormatSource};
 
 const CAP_NOKIA: &str = "urn:nokia.com:sros:ns:yang:sr:conf?module=nokia-conf&revision=2025-10-01";
 const INITIAL_XML: &str = "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><configure xmlns=\"urn:nokia.com:sros:ns:yang:sr:conf\"><system><name>sr-initial</name><location>test-lab</location></system><router><router-name>Base</router-name><interface><interface-name>lo0</interface-name><description>initial</description><admin-state>enable</admin-state><ipv4><primary><address>192.0.2.1</address><prefix-length>32</prefix-length></primary></ipv4></interface></router></configure></data>";
@@ -25,156 +25,156 @@ static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
 
 struct RefuseAuthentication;
 
-impl Authentificateur for RefuseAuthentication {
-    fn verifier_mot_de_passe(
+impl Authenticator for RefuseAuthentication {
+    fn verify_password(
         &self,
-        _nom: &str,
-        _mot_de_passe: &str,
-        _adresse: IpAddr,
-        _porte: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Authentification {
-            raison: "refused".to_owned(),
+        _name: &str,
+        _password: &str,
+        _address: IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "refused".to_owned(),
         })
     }
 
-    fn verifier_cle_publique(
+    fn verify_public_key(
         &self,
-        _nom: &str,
-        _cle_openssh: &str,
-        _adresse: IpAddr,
-        _porte: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Authentification {
-            raison: "refused".to_owned(),
+        _name: &str,
+        _openssh_key: &str,
+        _address: IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "refused".to_owned(),
         })
     }
 
-    fn identite_depuis_certificat(
+    fn identity_from_certificate(
         &self,
         _der: &[u8],
-        _adresse: IpAddr,
-        _porte: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Authentification {
-            raison: "refused".to_owned(),
+        _address: IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "refused".to_owned(),
         })
     }
 }
 
 struct BancSros {
     session: SessionCli,
-    simulateur: PoigneeSimulateur,
-    dossier: PathBuf,
+    simulator: SimulatorHandle,
+    folder: PathBuf,
 }
 
 impl BancSros {
-    async fn nouveau() -> BancSros {
-        let numero = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
-        let dossier =
-            std::env::temp_dir().join(format!("nos-ecriture-sros-{}-{numero}", std::process::id()));
-        std::fs::create_dir_all(&dossier).unwrap_or_else(|error| panic!("test directory: {error}"));
+    async fn new() -> BancSros {
+        let number_value = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
+        let folder =
+            std::env::temp_dir().join(format!("nos-ecriture-sros-{}-{number_value}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap_or_else(|error| panic!("test directory: {error}"));
 
         let user = "CARGO_PKG_NAME";
         let password = "CARGO_MANIFEST_DIR";
-        let mut sim_config: ConfigSimulateur = config_sros("ecriture-sros-test", user, password);
-        sim_config.avec_validate = true;
+        let mut sim_config: ConfigSimulator = config_sros("ecriture-sros-test", user, password);
+        sim_config.with_validate = true;
         sim_config
-            .capacites_supplementaires
+            .capabilities_additional
             .push(CAP_NOKIA.to_owned());
         sim_config.modules.push(ModuleYang {
-            nom: "nokia-conf".to_owned(),
+            name: "nokia-conf".to_owned(),
             revision: "2025-10-01".to_owned(),
-            espace_noms: "urn:nokia.com:sros:ns:yang:sr:conf".to_owned(),
-            texte: MODULE_NOKIA_CONF_TEST.to_owned(),
+            namespace_names: "urn:nokia.com:sros:ns:yang:sr:conf".to_owned(),
+            text: MODULE_NOKIA_CONF_TEST.to_owned(),
         });
-        sim_config.config_initiale = Some(Arc::new(
-            NoeudXml::analyser(INITIAL_XML)
+        sim_config.config_initial = Some(Arc::new(
+            NodeXml::parse(INITIAL_XML)
                 .unwrap_or_else(|error| panic!("initial config: {error}")),
         ));
-        let simulateur = Simulateur::demarrer(sim_config)
+        let simulator = Simulator::start(sim_config)
             .await
             .unwrap_or_else(|error| panic!("simulator startup: {error}"));
 
         let configuration = Configuration {
-            donnees: dossier.join("data"),
-            cache_schemas: dossier.join("schemas"),
-            profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            data: folder.join("data"),
+            cache_schemas: folder.join("schemas"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
             ..Configuration::default()
         };
-        let serveur = Arc::new(
-            Serveur::ouvrir(&configuration).unwrap_or_else(|error| panic!("server: {error}")),
+        let server = Arc::new(
+            Server::open(&configuration).unwrap_or_else(|error| panic!("server: {error}")),
         );
         let schema = Arc::new(
-            ConstructeurContexte::nouveau()
-                .ajouter_module_texte(MODULE_NOKIA_CONF_TEST, FormatSource::Yang)
+            ContextBuilder::new()
+                .add_module_text(MODULE_NOKIA_CONF_TEST, FormatSource::Yang)
                 .unwrap_or_else(|error| panic!("schema source: {error}"))
-                .compiler()
+                .compile()
                 .unwrap_or_else(|error| panic!("schema compile: {error}")),
         );
-        let coeur: Arc<dyn Coeur> = Arc::new(CoeurServeur::nouveau(serveur, schema));
-        let contexte = Arc::new(ContextePortes::nouveau(
-            coeur,
+        let core: Arc<dyn Core> = Arc::new(ServerCore::new(server, schema));
+        let context = Arc::new(ListenersContext::new(
+            core,
             Arc::new(RefuseAuthentication),
-            LimitesPortes::default(),
+            ListenerLimits::default(),
         ));
-        let numero_session = numero as u32 + 1;
-        let identite = Identite::nouvelle(
+        let numero_session = number_value as u32 + 1;
+        let identity = Identity::new_value(
             "alice",
-            Methode::MotDePasse,
+            Method::Password,
             IpAddr::from([127, 0, 0, 1]),
-            Porte::Cli,
+            Listener::Cli,
         )
-        .avec_session(numero_session);
+        .with_session(numero_session);
         let info = InfoSession {
             id: numero_session,
-            identite,
-            ouverte_le: Horodatage(0),
-            rpc_recus: 0,
-            rpc_en_erreur: 0,
+            identity,
+            opened_at: Timestamp(0),
+            rpc_received: 0,
+            rpc_in_error: 0,
         };
-        let mut session = SessionCli::nouvelle(contexte, info, ParametresTerminal::par_defaut());
-        let _ = session.ouverture_octets();
-        let mut banc = BancSros {
+        let mut session = SessionCli::new_value(context, info, TerminalParameters::by_default());
+        let _ = session.opening_bytes();
+        let mut bench = BancSros {
             session,
-            simulateur,
-            dossier,
+            simulator,
+            folder,
         };
-        banc.command("configure").await;
-        banc.command("devices device sros1 address 127.0.0.1")
+        bench.command("configure").await;
+        bench.command("devices device sros1 address 127.0.0.1")
             .await;
-        banc.command(&format!(
+        bench.command(&format!(
             "devices device sros1 port {}",
-            banc.simulateur.adresse().port()
+            bench.simulator.address().port()
         ))
         .await;
-        banc.command("devices device sros1 profil nokia-sros")
+        bench.command("devices device sros1 profil nokia-sros")
             .await;
-        banc.command("devices device sros1 identifiants CARGO_PKG_NAME CARGO_MANIFEST_DIR")
+        bench.command("devices device sros1 identifiants CARGO_PKG_NAME CARGO_MANIFEST_DIR")
             .await;
-        banc.command("commit").await;
-        banc.command("devices device sros1 ssh fetch-host-keys")
+        bench.command("commit").await;
+        bench.command("devices device sros1 ssh fetch-host-keys")
             .await;
-        banc.command("devices device sros1 sync-from").await;
-        banc
+        bench.command("devices device sros1 sync-from").await;
+        bench
     }
 
     async fn command(&mut self, command: &str) -> String {
         let result = self
             .session
-            .recevoir_octets(format!("{command}\r").as_bytes())
+            .receive_bytes(format!("{command}\r").as_bytes())
             .await;
-        String::from_utf8_lossy(&result.octets).into_owned()
+        String::from_utf8_lossy(&result.bytes).into_owned()
     }
 }
 
 impl Drop for BancSros {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dossier);
+        let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
 
-fn running(sim: &PoigneeSimulateur) -> String {
+fn running(sim: &SimulatorHandle) -> String {
     format!("{:?}", sim.config(Datastore::Running))
 }
 
@@ -182,33 +182,33 @@ fn running(sim: &PoigneeSimulateur) -> String {
 // exigence: NSO-TXN-DRYRUN-04
 #[tokio::test]
 async fn esros_apercu_montre_l_edit_config_candidate_sans_rien_envoyer() {
-    let mut banc = BancSros::nouveau().await;
-    let journal_before = banc.simulateur.journal();
-    banc.command("devices device sros1 config configure system location revised")
+    let mut bench = BancSros::new().await;
+    let journal_before = bench.simulator.log();
+    bench.command("devices device sros1 config configure system location revised")
         .await;
-    let output = banc.command("commit dry-run").await;
+    let output = bench.command("commit dry-run").await;
     assert!(
         output.contains("edit-config") && output.contains("candidate"),
         "dry-run: {output:?}"
     );
     assert_eq!(
-        banc.simulateur.journal(),
+        bench.simulator.log(),
         journal_before,
         "dry-run made no RPC"
     );
-    assert!(running(&banc.simulateur).contains("test-lab"));
+    assert!(running(&bench.simulator).contains("test-lab"));
 }
 
 // exigence: NSO-TXN-ATOMIQUE-02
 #[tokio::test]
 async fn esros_commit_ecrit_dans_candidate_puis_commit_et_la_config_courante_change() {
-    let mut banc = BancSros::nouveau().await;
-    banc.command("devices device sros1 config configure system location revised")
+    let mut bench = BancSros::new().await;
+    bench.command("devices device sros1 config configure system location revised")
         .await;
-    let output = banc.command("commit").await;
-    let received: Vec<String> = banc
-        .simulateur
-        .journal()
+    let output = bench.command("commit").await;
+    let received: Vec<String> = bench
+        .simulator
+        .log()
         .iter()
         .filter(|message| {
             message.xml.contains("<lock>")
@@ -224,29 +224,29 @@ async fn esros_commit_ecrit_dans_candidate_puis_commit_et_la_config_courante_cha
         received.iter().any(|message| message.contains("candidate")),
         "RPC order: {received:?}"
     );
-    assert!(running(&banc.simulateur).contains("revised"));
+    assert!(running(&bench.simulator).contains("revised"));
 }
 
 // exigence: NSO-DEVICE-CHECKSYNC-03
 #[tokio::test]
 async fn esros_check_sync_vert_apres_ecriture() {
-    let mut banc = BancSros::nouveau().await;
-    let output = banc.command("devices device sros1 check-sync").await;
+    let mut bench = BancSros::new().await;
+    let output = bench.command("devices device sros1 check-sync").await;
     assert!(output.contains("en phase"), "check-sync: {output:?}");
 }
 
 // exigence: NSO-DEVICE-SYNCFROM-01
 #[tokio::test]
 async fn esros_modification_hors_bande_detectee_puis_sync_from_remet_en_phase() {
-    let mut banc = BancSros::nouveau().await;
-    let changed = NoeudXml::analyser(&INITIAL_XML.replace("test-lab", "out-of-band"))
+    let mut bench = BancSros::new().await;
+    let changed = NodeXml::parse(&INITIAL_XML.replace("test-lab", "out-of-band"))
         .unwrap_or_else(|error| panic!("changed config: {error}"));
-    banc.simulateur
-        .remplacer_config(Datastore::Running, changed);
-    let before = banc.command("devices device sros1 check-sync").await;
-    let compare = banc.command("devices device sros1 compare-config").await;
-    banc.command("devices device sros1 sync-from").await;
-    let after = banc.command("devices device sros1 check-sync").await;
+    bench.simulator
+        .replace_config(Datastore::Running, changed);
+    let before = bench.command("devices device sros1 check-sync").await;
+    let compare = bench.command("devices device sros1 compare-config").await;
+    bench.command("devices device sros1 sync-from").await;
+    let after = bench.command("devices device sros1 check-sync").await;
     assert!(
         !before.contains("en phase") && !compare.is_empty(),
         "out-of-band diff: {before:?} {compare:?}"
@@ -260,34 +260,34 @@ async fn esros_modification_hors_bande_detectee_puis_sync_from_remet_en_phase() 
 // exigence: NSO-TXN-ROLLBACK-01
 #[tokio::test]
 async fn esros_retour_arriere_restaure_la_config_et_check_sync_vert() {
-    let mut banc = BancSros::nouveau().await;
-    banc.command("devices device sros1 config configure system location revised")
+    let mut bench = BancSros::new().await;
+    bench.command("devices device sros1 config configure system location revised")
         .await;
-    banc.command("commit").await;
-    let rollback = banc.command("rollback configuration 1").await;
-    let committed = banc.command("commit").await;
-    let check = banc.command("devices device sros1 check-sync").await;
+    bench.command("commit").await;
+    let rollback = bench.command("rollback configuration 1").await;
+    let committed = bench.command("commit").await;
+    let check = bench.command("devices device sros1 check-sync").await;
     assert!(
         !rollback.is_empty() && committed.contains("Commit terminé"),
         "rollback: {rollback:?} {committed:?}"
     );
-    assert!(running(&banc.simulateur).contains("test-lab") && check.contains("en phase"));
+    assert!(running(&bench.simulator).contains("test-lab") && check.contains("en phase"));
 }
 
 // exigence: NSO-TXN-ATOMIQUE-02
 #[tokio::test]
 async fn esros_refus_de_l_equipement_laisse_tout_inchange() {
-    let mut banc = BancSros::nouveau().await;
-    let before = running(&banc.simulateur);
-    banc.command("devices device sros1 config configure system location refused")
+    let mut bench = BancSros::new().await;
+    let before = running(&bench.simulator);
+    bench.command("devices device sros1 config configure system location refused")
         .await;
-    let output = banc.command("commit").await;
-    let after = running(&banc.simulateur);
+    let output = bench.command("commit").await;
+    let after = running(&bench.simulator);
     assert!(output.contains("Erreur :"), "device refusal: {output:?}");
     assert_eq!(after, before, "failed write changed running");
     assert!(
-        banc.simulateur
-            .journal()
+        bench.simulator
+            .log()
             .iter()
             .any(|message| message.xml.contains("discard-changes"))
     );
@@ -296,13 +296,13 @@ async fn esros_refus_de_l_equipement_laisse_tout_inchange() {
 // exigence: NSO-DEVICE-ARBRE-11
 #[tokio::test]
 async fn esros_suppression_utilise_l_operation_du_profil() {
-    let mut banc = BancSros::nouveau().await;
-    banc.command("no devices device sros1 config configure router Base interface lo0")
+    let mut bench = BancSros::new().await;
+    bench.command("no devices device sros1 config configure router Base interface lo0")
         .await;
-    banc.command("commit").await;
+    bench.command("commit").await;
     assert!(
-        banc.simulateur
-            .journal()
+        bench.simulator
+            .log()
             .iter()
             .any(|message| message.xml.contains("operation=\"delete\""))
     );
@@ -311,9 +311,9 @@ async fn esros_suppression_utilise_l_operation_du_profil() {
 // exigence: BRIEF-SEC-5
 #[tokio::test]
 async fn esros_aucun_secret_dans_les_sorties() {
-    let mut banc = BancSros::nouveau().await;
-    let output = banc.command("show devices device sros1").await;
-    let check = banc.command("devices device sros1 check-sync").await;
+    let mut bench = BancSros::new().await;
+    let output = bench.command("show devices device sros1").await;
+    let check = bench.command("devices device sros1 check-sync").await;
     assert!(
         !output.contains("test-password") && !output.contains("CARGO_MANIFEST_DIR"),
         "secret leaked: {output:?}"

@@ -1,7 +1,7 @@
 //! Traçabilité des exigences de chargement des paquets pour J6.
 //!
 //! Le contrat WP601 §1 exclut explicitement la copie des paquets dans une arborescence privée.
-//! Le chargeur de §3 consomme les chemins configurés et conserve ces chemins pour son rechargement
+//! Le loader de §3 consomme les chemins configurés et conserve ces chemins pour son rechargement
 //! en cours d'exécution ; il n'implémente donc pas les comportements de copie privée ci-dessous.
 
 // exigence-na: NSO-PKG-CHARGEMENT-01 Contrat WP601 §1 : la copie initiale dans une arborescence privée est explicitement hors contrat ; §3 charge les chemins configurés directement.

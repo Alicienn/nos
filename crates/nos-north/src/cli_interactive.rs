@@ -1,60 +1,60 @@
 //! CLI interactive.
 
-pub mod analyse;
-pub mod equipements;
+pub mod analysis;
+pub mod devices;
 pub mod session;
 
 use std::sync::Arc;
 
-use crate::cli_interactive::session::FabriqueCli;
-use crate::erreurs::ErreurNord;
-use crate::netconf_serveur::session::{ConfigSsh, ServeurSsh, SousSysteme};
-use crate::tls::ContextePortes;
+use crate::cli_interactive::session::CliFactory;
+use crate::errors::NorthError;
+use crate::netconf_server::session::{ConfigSsh, SshServer, Subsystem};
+use crate::tls::ListenersContext;
 
 /// Démarre la porte CLI : même pile SSH que NETCONF, avec une `session::SessionCli` par terminal.
 /// Corps : WP427.
 ///
 /// # Erreurs
 ///
-/// [`ErreurNord::Tls`] : clé d'hôte absente ou illisible, adresse occupée (le message nomme la porte
+/// [`NorthError::Tls`] : clé d'hôte absente ou illisible, adresse occupée (le message nomme la porte
 /// `cli`).
 ///
 /// ```no_run
 /// use std::sync::Arc;
-/// use nos_north::cli_interactive::demarrer;
-/// use nos_north::netconf_serveur::session::ConfigSsh;
+/// use nos_north::cli_interactive::start;
+/// use nos_north::netconf_server::session::ConfigSsh;
 ///
-/// # async fn exemple(c: ConfigSsh, x: Arc<nos_north::tls::ContextePortes>) -> Result<(), nos_north::erreurs::ErreurNord> {
-/// let s = demarrer(&c, x).await?;
-/// s.arreter().await;
+/// # async fn exemple(c: ConfigSsh, x: Arc<nos_north::tls::ListenersContext>) -> Result<(), nos_north::errors::NorthError> {
+/// let s = start(&c, x).await?;
+/// s.stop().await;
 /// # Ok(()) }
 /// ```
-pub async fn demarrer(
+pub async fn start(
     config: &ConfigSsh,
-    contexte: Arc<ContextePortes>,
-) -> Result<ServeurSsh, ErreurNord> {
-    let fabrique = Arc::new(FabriqueCli::nouvelle(contexte.clone()));
-    crate::netconf_serveur::session::demarrer_serveur_ssh(
+    context: Arc<ListenersContext>,
+) -> Result<SshServer, NorthError> {
+    let factory = Arc::new(CliFactory::new_value(context.clone()));
+    crate::netconf_server::session::start_ssh_server(
         config,
-        contexte.authentificateur.clone(),
-        SousSysteme::Cli(fabrique),
-        contexte.sessions.clone(),
-        &contexte.limites,
+        context.authenticator.clone(),
+        Subsystem::Cli(factory),
+        context.sessions.clone(),
+        &context.limits,
     )
     .await
-    .map_err(|erreur| match erreur {
-        ErreurNord::Tls { raison } => ErreurNord::Tls {
-            raison: format!("cli : {raison}"),
+    .map_err(|error| match error {
+        NorthError::Tls { reason } => NorthError::Tls {
+            reason: format!("cli : {reason}"),
         },
-        autre => autre,
+        other => other,
     })
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn analyse_la_commande_show_de_la_cli() {
-        let contexte = super::analyse::ContexteCli::nouveau();
-        assert_eq!(contexte.mode, super::analyse::ModeCli::Operationnel);
+    fn parse_show_command_of_cli() {
+        let context = super::analysis::CliContext::new();
+        assert_eq!(context.mode, super::analysis::ModeCli::Operational);
     }
 }

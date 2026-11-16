@@ -1,14 +1,14 @@
 //! Tests d'acceptation (WP017T) du moteur de scénarios (`scenario`) et du binaire
 //! `nos-scenario`.
 //!
-//! Les scénarios exécutés ici utilisent des cibles `type: simulateur` (lancées par le moteur,
+//! Les scénarios exécutés ici utilisent des cibles `type: simulator` (lancées par le moteur,
 //! dans ce processus) ou des simulateurs lancés par le test ; jamais le banc Containerlab.
-//! Aucune cible `comportements` ni action `comparer` n'est exécutée. Les variables passent par
-//! `OptionsExecution.environnement`, jamais par l'environnement du processus de test.
+//! Aucune cible `behaviors` ni action `compare` n'est exécutée. Les variables passent par
+//! `OptionsExecution.environment`, jamais par l'environnement du processus de test.
 //!
 //! Consigne du contrat (§13) : tant que les WP de code ne sont pas livrés, le `Debug` de
-//! `Scenario` et de `Cible` panique. Aucun de ces types n'est formaté hors du test
-//! `debug_cible_masque` ; les champs sont comparés un par un.
+//! `Scenario` et de `Target` panique. Aucun de ces types n'est formaté hors du test
+//! `debug_target_masked` ; les champs sont comparés un par un.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -19,89 +19,89 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nos_testkit::scenario::{
-    Action, Attendu, CaptureDemandee, Cible, CibleNetconf, ErreurScenario, OptionsExecution,
-    Probleme, RapportScenario, ResultatEtape, Scenario, SourceXml, StatutEtape, ValeurOuReference,
-    code_sortie,
+    Action, Expected, RequestedCapture, Target, NetconfTarget, ScenarioError, OptionsExecution,
+    Problem, ScenarioReport, StepResult, Scenario, SourceXml, StepStatus, ValueOrReference,
+    exit_code,
 };
 use nos_testkit::sim_netconf::{
-    Authentification, ConfigSimulateur, PoigneeSimulateur, Sens, Simulateur, journal_depuis_yaml,
+    Authentication, ConfigSimulator, SimulatorHandle, Direction, Simulator, log_from_yaml,
 };
-use nos_testkit::sim_store::{Datastore, NoeudXml, OperationDefaut, OptionErreur};
+use nos_testkit::sim_store::{Datastore, NodeXml, OperationDefault, ErrorOption};
 
-/// Les tests qui ouvrent des sockets prennent le verrou en lecture ; `ressources_liberees`
+/// Les tests qui ouvrent des sockets prennent le verrou en lecture ; `released_resources`
 /// le prend en écriture pour être seul à ouvrir des sockets dans le processus.
-static VERROU: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+static LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
-const ENTETE: &str = "version: 1\ndescription: scénario de test\nexigences: [BRIEF-TEST-4]\n";
-const CIBLE_SIM: &str = "cibles:\n  sim:\n    type: simulateur\n    config_initiale: config_initiale.xml\n    schema: schema.yaml\n";
+const HEADER: &str = "version: 1\ndescription: scénario de test\nexigences: [BRIEF-TEST-4]\n";
+const TARGET_SIM: &str = "cibles:\n  sim:\n    type: simulateur\n    config_initiale: config_initiale.xml\n    schema: schema.yaml\n";
 
 // ---------------------------------------------------------------------------------------
 // Aides générales (sans unwrap ni expect)
 // ---------------------------------------------------------------------------------------
 
 /// Déballe un `Result` en citant le contexte.
-fn ok<T, E: std::fmt::Debug>(resultat: Result<T, E>, contexte: &str) -> T {
-    resultat.unwrap_or_else(|e| panic!("{contexte} : {e:?}"))
+fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
+    outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
 /// Déballe un `Option` en citant le contexte.
-fn some<T>(option: Option<T>, contexte: &str) -> T {
-    option.unwrap_or_else(|| panic!("{contexte} : valeur absente"))
+fn some<T>(option: Option<T>, context: &str) -> T {
+    option.unwrap_or_else(|| panic!("{context} : valeur absente"))
 }
 
 /// Borne la durée d'un test : un blocage devient un échec.
-async fn borne<T>(futur: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(90), futur)
+async fn bound<T>(future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(90), future)
         .await
         .unwrap_or_else(|_| panic!("délai du test dépassé"))
 }
 
-/// Chaîne aléatoire (hexadécimale, 32 chiffres) précédée de `prefixe`, générée à l'exécution.
-fn aleatoire(prefixe: &str) -> String {
+/// Chaîne aléatoire (hexadécimale, 32 chiffres) précédée de `path_prefix`, générée à l'exécution.
+fn random(path_prefix: &str) -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
-    static COMPTEUR: AtomicU64 = AtomicU64::new(0);
-    let mut sortie = String::from(prefixe);
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut output = String::from(path_prefix);
     for _ in 0..2 {
         let mut h = RandomState::new().build_hasher();
-        h.write_u64(COMPTEUR.fetch_add(1, Ordering::Relaxed));
+        h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         h.write_u128(nanos);
-        sortie.push_str(&format!("{:016x}", h.finish()));
+        output.push_str(&format!("{:016x}", h.finish()));
     }
-    sortie
+    output
 }
 
-fn port_ferme() -> u16 {
-    let ecoute = ok(
+fn port_closed() -> u16 {
+    let listen = ok(
         std::net::TcpListener::bind(("127.0.0.1", 0)),
         "réservation d'un port",
     );
-    ok(ecoute.local_addr(), "adresse locale").port()
+    ok(listen.local_addr(), "adresse locale").port()
 }
 
 /// Dossier temporaire supprimé à la fin du test.
-struct Tmp(PathBuf);
+struct Temp(PathBuf);
 
-impl Tmp {
-    fn nouveau(prefixe: &str) -> Tmp {
-        let chemin = std::env::temp_dir().join(aleatoire(prefixe));
+impl Temp {
+    fn new(path_prefix: &str) -> Temp {
+        let path = std::env::temp_dir().join(random(path_prefix));
         ok(
-            std::fs::create_dir_all(&chemin),
+            std::fs::create_dir_all(&path),
             "création du dossier temporaire",
         );
-        Tmp(chemin)
+        Temp(path)
     }
 
-    fn chemin(&self) -> &Path {
+    fn path(&self) -> &Path {
         &self.0
     }
 }
 
-impl Drop for Tmp {
+impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -114,7 +114,7 @@ fn fixtures() -> PathBuf {
         .join("scenario")
 }
 
-fn dossier_binaires() -> PathBuf {
+fn folder_binaries() -> PathBuf {
     some(
         Path::new(env!("CARGO_BIN_EXE_nos-sim"))
             .parent()
@@ -125,103 +125,103 @@ fn dossier_binaires() -> PathBuf {
 
 fn options(captures: &Path, env: &[(&str, &str)]) -> OptionsExecution {
     OptionsExecution {
-        dossier_captures: captures.to_path_buf(),
-        environnement: env
+        folder_captures: captures.to_path_buf(),
+        environment: env
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect::<BTreeMap<String, String>>(),
-        dossier_binaires: Some(dossier_binaires()),
+        folder_binaries: Some(folder_binaries()),
     }
 }
 
-fn messages(problemes: &[Probleme]) -> Vec<String> {
-    problemes.iter().map(|p| p.message.clone()).collect()
+fn messages(problems: &[Problem]) -> Vec<String> {
+    problems.iter().map(|p| p.message.clone()).collect()
 }
 
 /// Scénario YAML : en-tête commun, nom, variables, cibles et étapes.
-fn yaml(nom: &str, supplement: &str, cibles: &str, etapes: &str) -> String {
-    format!("{ENTETE}nom: {nom}\n{supplement}{cibles}etapes:\n{etapes}")
+fn yaml(name: &str, supplement: &str, targets: &str, steps: &str) -> String {
+    format!("{HEADER}name: {name}\n{supplement}{targets}steps:\n{steps}")
 }
 
-/// Analyse un texte de scénario avec les fichiers de `fixtures/scenario/fichiers`.
-fn analyser_fichiers(texte: &str) -> Scenario {
+/// Analyse un texte de scénario avec les fichiers de `fixtures/scenario/files`.
+fn parse_files(text: &str) -> Scenario {
     ok(
-        Scenario::analyser(texte, &fixtures().join("fichiers")),
+        Scenario::parse(text, &fixtures().join("fichiers")),
         "analyse du scénario de test",
     )
 }
 
 /// Exécute un scénario déjà analysé, sans prendre le verrou.
-async fn executer(
+async fn execute(
     scenario: &Scenario,
     env: &[(&str, &str)],
     captures: &Path,
-) -> Result<RapportScenario, ErreurScenario> {
-    borne(scenario.executer(&options(captures, env))).await
+) -> Result<ScenarioReport, ScenarioError> {
+    bound(scenario.execute(&options(captures, env))).await
 }
 
 /// Analyse, contrôle statiquement (aucun problème attendu) puis exécute un scénario de test.
-async fn jouer(
-    texte: &str,
+async fn play(
+    text: &str,
     env: &[(&str, &str)],
     captures: &Path,
-) -> Result<RapportScenario, ErreurScenario> {
-    let scenario = analyser_fichiers(texte);
-    let problemes = scenario.verifier();
+) -> Result<ScenarioReport, ScenarioError> {
+    let scenario = parse_files(text);
+    let problems = scenario.verify();
     assert!(
-        problemes.is_empty(),
-        "verifier() sur un scénario de test valide : {:?}",
-        messages(&problemes)
+        problems.is_empty(),
+        "verify() sur un scénario de test valide : {:?}",
+        messages(&problems)
     );
-    let _lecture = VERROU.read().await;
-    executer(&scenario, env, captures).await
+    let _read = LOCK.read().await;
+    execute(&scenario, env, captures).await
 }
 
-fn statuts(rapport: &RapportScenario) -> Vec<StatutEtape> {
-    rapport.etapes.iter().map(|e| e.statut.clone()).collect()
+fn statuses(report: &ScenarioReport) -> Vec<StepStatus> {
+    report.steps.iter().map(|e| e.status.clone()).collect()
 }
 
-fn noms_etapes(rapport: &RapportScenario) -> Vec<String> {
-    rapport.etapes.iter().map(|e| e.nom.clone()).collect()
+fn step_names(report: &ScenarioReport) -> Vec<String> {
+    report.steps.iter().map(|e| e.name.clone()).collect()
 }
 
-fn est_echouee(statut: &StatutEtape) -> bool {
-    matches!(statut, StatutEtape::Echouee(_))
+fn is_failed(status: &StepStatus) -> bool {
+    matches!(status, StepStatus::Unsuccessful(_))
 }
 
 /// Un simulateur lancé par le test, avec des identifiants aléatoires.
-async fn demarrer_sim() -> (PoigneeSimulateur, String, String) {
-    let utilisateur = aleatoire("u");
-    let mot_de_passe = aleatoire("m");
-    let config = ConfigSimulateur::nouvelle(
+async fn start_sim() -> (SimulatorHandle, String, String) {
+    let user = random("u");
+    let password = random("m");
+    let config = ConfigSimulator::new_value(
         "externe",
-        Authentification::MotDePasse {
-            utilisateur: utilisateur.clone(),
-            mot_de_passe: mot_de_passe.clone(),
+        Authentication::Password {
+            user: user.clone(),
+            password: password.clone(),
         },
     );
     let sim = ok(
-        Simulateur::demarrer(config).await,
+        Simulator::start(config).await,
         "démarrage du simulateur",
     );
-    (sim, utilisateur, mot_de_passe)
+    (sim, user, password)
 }
 
-async fn attendre_sessions_fermees(sim: &PoigneeSimulateur) {
-    let debut = Instant::now();
-    while sim.sessions_ouvertes() != 0 {
+async fn wait_sessions_closed(sim: &SimulatorHandle) {
+    let start = Instant::now();
+    while sim.sessions_open() != 0 {
         assert!(
-            debut.elapsed() < Duration::from_secs(5),
+            start.elapsed() < Duration::from_secs(5),
             "{} session(s) encore ouverte(s) après l'exécution",
-            sim.sessions_ouvertes()
+            sim.sessions_open()
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
-fn lire_fichier(chemin: &Path) -> String {
+fn read_file(path: &Path) -> String {
     ok(
-        std::fs::read_to_string(chemin),
+        std::fs::read_to_string(path),
         "lecture d'un fichier de test",
     )
 }
@@ -232,95 +232,95 @@ fn lire_fichier(chemin: &Path) -> String {
 
 // exigence: BRIEF-TEST-4
 #[test]
-fn charger_valide() {
+fn load_valid() {
     let scenario = ok(
-        Scenario::charger(&fixtures().join("valides").join("simple.yaml")),
+        Scenario::do_load(&fixtures().join("valides").join("simple.yaml")),
         "chargement de valides/simple.yaml",
     );
     assert_eq!(scenario.version, 1);
-    assert_eq!(scenario.nom, "lecture_simple");
+    assert_eq!(scenario.name, "lecture_simple");
     assert_eq!(
         scenario.description,
         "Écrit puis relit une interface sur un simulateur interne"
     );
     assert_eq!(
-        scenario.exigences,
+        scenario.requirements,
         vec!["BRIEF-TEST-4", "RFC6241-8.1-MUST-5"]
     );
-    assert!(!scenario.banc);
+    assert!(!scenario.bench);
     assert_eq!(scenario.variables.len(), 1);
     assert_eq!(
         scenario.variables.get("INTERFACE").map(String::as_str),
         Some("e1")
     );
-    assert!(scenario.dossier.ends_with("valides"));
+    assert!(scenario.folder.ends_with("valides"));
 
-    assert_eq!(scenario.cibles.len(), 1);
-    match scenario.cibles.get("sim") {
-        Some(Cible::Simulateur(c)) => {
-            assert_eq!(c.capacites, vec!["urn:exemple:capacite"]);
-            assert_eq!(c.config_initiale, None);
+    assert_eq!(scenario.targets.len(), 1);
+    match scenario.targets.get("sim") {
+        Some(Target::Simulator(c)) => {
+            assert_eq!(c.capabilities, vec!["urn:exemple:capacite"]);
+            assert_eq!(c.config_initial, None);
             assert_eq!(c.schema, None);
-            assert_eq!(c.comportements, None);
+            assert_eq!(c.behaviors, None);
         }
         _ => panic!("la cible « sim » doit être un simulateur"),
     }
 
-    let noms: Vec<&str> = scenario.etapes.iter().map(|e| e.nom.as_str()).collect();
-    assert_eq!(noms, vec!["ouvrir", "modifier", "lire", "fermer"]);
-    for etape in &scenario.etapes {
-        assert_eq!(etape.cible.as_deref(), Some("sim"));
-        assert_eq!(etape.session, "principale", "session par défaut");
-        assert_eq!(etape.capturer_sous, None);
-        assert_eq!(etape.delai_s, None);
+    let names: Vec<&str> = scenario.steps.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, vec!["ouvrir", "modifier", "lire", "fermer"]);
+    for step in &scenario.steps {
+        assert_eq!(step.target.as_deref(), Some("sim"));
+        assert_eq!(step.session, "principale", "session par défaut");
+        assert_eq!(step.capture_sub, None);
+        assert_eq!(step.timeout_s, None);
     }
 
-    let ouvrir = &scenario.etapes[0];
-    assert!(matches!(ouvrir.action, Action::Connecter));
+    let open = &scenario.steps[0];
+    assert!(matches!(open.action, Action::Connect));
     assert_eq!(
-        ouvrir.attendu,
-        Some(Attendu {
-            capacites_contiennent: vec![
+        open.expected,
+        Some(Expected {
+            capabilities_contain: vec![
                 "urn:ietf:params:netconf:base:1.1".to_string(),
                 "urn:exemple:capacite".to_string(),
             ],
-            ..Attendu::default()
+            ..Expected::default()
         })
     );
 
-    let modifier = &scenario.etapes[1];
-    match &modifier.action {
+    let modify = &scenario.steps[1];
+    match &modify.action {
         Action::EditConfig {
-            cible,
+            target,
             config: SourceXml::Xml(xml),
-            operation_defaut,
-            option_erreur,
+            default_operation,
+            option_error,
         } => {
-            assert_eq!(*cible, Datastore::Running);
+            assert_eq!(*target, Datastore::Running);
             assert!(
                 xml.starts_with("<interfaces xmlns=\"urn:nos:test:ifs\">"),
                 "{xml}"
             );
             assert!(xml.contains("<mtu>1500</mtu>"));
-            assert_eq!(*operation_defaut, OperationDefaut::Replace);
-            assert_eq!(*option_erreur, OptionErreur::ContinueOnError);
+            assert_eq!(*default_operation, OperationDefault::Replace);
+            assert_eq!(*option_error, ErrorOption::ContinueOnError);
         }
         _ => panic!("edit-config attendu pour l'étape « modifier »"),
     }
     assert_eq!(
-        modifier.attendu,
-        Some(Attendu {
+        modify.expected,
+        Some(Expected {
             ok: true,
-            ..Attendu::default()
+            ..Expected::default()
         })
     );
 
-    let lire = &scenario.etapes[2];
-    match &lire.action {
-        Action::GetConfig { source, filtre } => {
+    let read = &scenario.steps[2];
+    match &read.action {
+        Action::GetConfig { source, filter } => {
             assert_eq!(*source, Datastore::Running);
             assert_eq!(
-                *filtre,
+                *filter,
                 Some(SourceXml::Xml(
                     "<interfaces xmlns=\"urn:nos:test:ifs\"/>".to_string()
                 ))
@@ -329,211 +329,211 @@ fn charger_valide() {
         _ => panic!("get-config attendu pour l'étape « lire »"),
     }
     assert_eq!(
-        lire.attendu,
-        Some(Attendu {
-            contient_xml: Some(SourceXml::Xml(
+        read.expected,
+        Some(Expected {
+            contains_xml: Some(SourceXml::Xml(
                 "<interfaces xmlns=\"urn:nos:test:ifs\"><interface><name>e1</name></interface></interfaces>"
                     .to_string()
             )),
-            ..Attendu::default()
+            ..Expected::default()
         })
     );
 
-    let fermer = &scenario.etapes[3];
-    assert!(matches!(fermer.action, Action::CloseSession));
-    assert_eq!(fermer.attendu, None);
+    let close = &scenario.steps[3];
+    assert!(matches!(close.action, Action::CloseSession));
+    assert_eq!(close.expected, None);
 }
 
 // exigence: BRIEF-TEST-4
 #[test]
-fn charger_valide_fichiers() {
+fn load_valid_files() {
     let scenario = ok(
-        Scenario::charger(&fixtures().join("valides").join("avec_fichiers.yaml")),
+        Scenario::do_load(&fixtures().join("valides").join("avec_fichiers.yaml")),
         "chargement de valides/avec_fichiers.yaml",
     );
-    assert_eq!(scenario.nom, "avec_fichiers");
-    assert!(!scenario.banc, "banc vaut false par défaut");
+    assert_eq!(scenario.name, "avec_fichiers");
+    assert!(!scenario.bench, "banc vaut false par défaut");
     assert!(scenario.variables.is_empty(), "variables vide par défaut");
-    assert_eq!(scenario.cibles.len(), 2);
-    match scenario.cibles.get("sim") {
-        Some(Cible::Simulateur(c)) => {
+    assert_eq!(scenario.targets.len(), 2);
+    match scenario.targets.get("sim") {
+        Some(Target::Simulator(c)) => {
             assert_eq!(
-                c.config_initiale.as_deref(),
+                c.config_initial.as_deref(),
                 Some("../fichiers/config_initiale.xml")
             );
             assert_eq!(c.schema.as_deref(), Some("../fichiers/schema.yaml"));
-            assert!(c.capacites.is_empty());
-            assert_eq!(c.comportements, None);
+            assert!(c.capabilities.is_empty());
+            assert_eq!(c.behaviors, None);
         }
         _ => panic!("la cible « sim » doit être un simulateur"),
     }
-    match scenario.cibles.get("copie") {
-        Some(Cible::Simulateur(c)) => assert_eq!(c.config_initiale, None),
+    match scenario.targets.get("copie") {
+        Some(Target::Simulator(c)) => assert_eq!(c.config_initial, None),
         _ => panic!("la cible « copie » doit être un simulateur"),
     }
-    let etape = |nom: &str| {
+    let step = |name: &str| {
         some(
-            scenario.etapes.iter().find(|e| e.nom == nom),
-            &format!("étape {nom}"),
+            scenario.steps.iter().find(|e| e.name == name),
+            &format!("étape {name}"),
         )
     };
     assert!(matches!(
-        &etape("lire_rpc").action,
-        Action::Rpc { contenu: SourceXml::Fichier(f) } if f == "../fichiers/rpc_get_config.xml"
+        &step("lire_rpc").action,
+        Action::Rpc { content: SourceXml::File(f) } if f == "../fichiers/rpc_get_config.xml"
     ));
     assert!(matches!(
-        &etape("lire_filtre").action,
-        Action::GetConfig { source: Datastore::Running, filtre: Some(SourceXml::Fichier(f)) }
+        &step("lire_filtre").action,
+        Action::GetConfig { source: Datastore::Running, filter: Some(SourceXml::File(f)) }
             if f == "../fichiers/filtre_interfaces.xml"
     ));
-    match &etape("capturer_config").action {
-        Action::Capturer { contenu, vers } => {
-            assert_eq!(vers, "avant/config/sim.xml");
+    match &step("capture_config").action {
+        Action::Capture { content, to } => {
+            assert_eq!(to, "avant/config/sim.xml");
             assert_eq!(
-                *contenu,
-                CaptureDemandee::Config {
+                *content,
+                RequestedCapture::Config {
                     datastore: Datastore::Running,
-                    filtre: None
+                    filter: None
                 }
             );
         }
         _ => panic!("capturer attendu pour l'étape « capturer_config »"),
     }
-    match &etape("reprendre").action {
+    match &step("reprendre").action {
         Action::EditConfig {
-            cible,
+            target,
             config,
-            operation_defaut,
-            option_erreur,
+            default_operation,
+            option_error,
         } => {
-            assert_eq!(*cible, Datastore::Running);
+            assert_eq!(*target, Datastore::Running);
             assert_eq!(
                 *config,
-                SourceXml::Fichier("capture:avant/config/sim.xml".to_string())
+                SourceXml::File("capture:avant/config/sim.xml".to_string())
             );
-            assert_eq!(*operation_defaut, OperationDefaut::Merge, "défaut : merge");
+            assert_eq!(*default_operation, OperationDefault::Merge, "défaut : merge");
             assert_eq!(
-                *option_erreur,
-                OptionErreur::StopOnError,
+                *option_error,
+                ErrorOption::StopOnError,
                 "défaut : stop-on-error"
             );
         }
         _ => panic!("edit-config attendu pour l'étape « reprendre »"),
     }
     assert_eq!(
-        etape("comparer_copie").attendu,
-        Some(Attendu {
-            contient_xml: Some(SourceXml::Fichier(
+        step("comparer_copie").expected,
+        Some(Expected {
+            contains_xml: Some(SourceXml::File(
                 "../fichiers/filtre_interfaces.xml".to_string()
             )),
-            ..Attendu::default()
+            ..Expected::default()
         })
     );
 }
 
 // exigence: BRIEF-TEST-4
 #[test]
-fn verifier_valide_sans_environnement() {
+fn verify_valid_without_environment() {
     let scenario = ok(
-        Scenario::charger(&fixtures().join("valides").join("variable_env.yaml")),
+        Scenario::do_load(&fixtures().join("valides").join("variable_env.yaml")),
         "chargement de valides/variable_env.yaml",
     );
     // les références restent des références : rien n'est résolu à la lecture
-    match scenario.cibles.get("nso") {
-        Some(Cible::Netconf(c)) => {
-            assert_eq!(c.hote, "127.0.0.1");
+    match scenario.targets.get("nso") {
+        Some(Target::Netconf(c)) => {
+            assert_eq!(c.host, "127.0.0.1");
             assert_eq!(
                 c.port,
-                ValeurOuReference::Reference("${NOS_X_PORT}".to_string())
+                ValueOrReference::Reference("${NOS_X_PORT}".to_string())
             );
-            assert_eq!(c.utilisateur, "${NOS_X_UTILISATEUR}");
-            assert_eq!(c.mot_de_passe, "${NOS_X}");
-            assert_eq!(c.empreinte, None);
+            assert_eq!(c.user, "${NOS_X_UTILISATEUR}");
+            assert_eq!(c.password, "${NOS_X}");
+            assert_eq!(c.fingerprint, None);
             assert_eq!(
-                c.delai_s,
-                Some(ValeurOuReference::Reference("${NOS_X_DELAI}".to_string()))
+                c.timeout_s,
+                Some(ValueOrReference::Reference("${NOS_X_DELAI}".to_string()))
             );
         }
         _ => panic!("la cible « nso » doit être un équipement NETCONF"),
     }
-    match scenario.cibles.get("autre") {
-        Some(Cible::Netconf(c)) => {
-            assert_eq!(c.port, ValeurOuReference::Valeur(2022));
-            assert_eq!(c.delai_s, Some(ValeurOuReference::Valeur(30)));
+    match scenario.targets.get("autre") {
+        Some(Target::Netconf(c)) => {
+            assert_eq!(c.port, ValueOrReference::DataValue(2022));
+            assert_eq!(c.timeout_s, Some(ValueOrReference::DataValue(30)));
             assert_eq!(
-                c.empreinte.as_deref(),
+                c.fingerprint.as_deref(),
                 Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
             );
         }
         _ => panic!("la cible « autre » doit être un équipement NETCONF"),
     }
-    let patienter = some(
-        scenario.etapes.iter().find(|e| e.nom == "patienter"),
+    let wait = some(
+        scenario.steps.iter().find(|e| e.name == "patienter"),
         "étape patienter",
     );
     assert!(matches!(
-        &patienter.action,
-        Action::Attendre { secondes: ValeurOuReference::Reference(r) } if r == "${NOS_X_SECONDES}"
+        &wait.action,
+        Action::Wait { seconds: ValueOrReference::Reference(r) } if r == "${NOS_X_SECONDES}"
     ));
     // le contrôle statique ne lit pas l'environnement : aucune variable NOS_X* n'est définie
-    let problemes = scenario.verifier();
+    let problems = scenario.verify();
     assert!(
-        problemes.is_empty(),
+        problems.is_empty(),
         "problèmes inattendus : {:?}",
-        messages(&problemes)
+        messages(&problems)
     );
 }
 
-fn problemes_de(fichier: &str) -> Vec<Probleme> {
+fn problems_of(file: &str) -> Vec<Problem> {
     let scenario = ok(
-        Scenario::charger(&fixtures().join("invalides").join(fichier)),
+        Scenario::do_load(&fixtures().join("invalides").join(file)),
         "chargement structurel d'un fichier invalide sémantiquement",
     );
-    scenario.verifier()
+    scenario.verify()
 }
 
-fn a_etape(problemes: &[Probleme], etape: &str) -> bool {
-    problemes.iter().any(|p| p.etape.as_deref() == Some(etape))
+fn has_step(problems: &[Problem], step: &str) -> bool {
+    problems.iter().any(|p| p.step.as_deref() == Some(step))
 }
 
-fn cite(problemes: &[Probleme], fragment: &str) -> bool {
-    problemes.iter().any(|p| p.message.contains(fragment))
+fn cite(problems: &[Problem], fragment: &str) -> bool {
+    problems.iter().any(|p| p.message.contains(fragment))
 }
 
 // exigence: BRIEF-TEST-4
 #[test]
-fn verifier_invalides() {
+fn verify_invalid() {
     // noms d'étapes en double
-    let p = problemes_de("etapes_doublees.yaml");
+    let p = problems_of("etapes_doublees.yaml");
     assert!(!p.is_empty(), "noms d'étapes en double non signalés");
     assert!(
-        a_etape(&p, "lire"),
+        has_step(&p, "lire"),
         "le problème doit nommer l'étape « lire » : {:?}",
         messages(&p)
     );
 
     // cible inconnue
-    let p = problemes_de("cible_inconnue.yaml");
+    let p = problems_of("cible_inconnue.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
-    assert_eq!(p[0].etape.as_deref(), Some("ouvrir"));
+    assert_eq!(p[0].step.as_deref(), Some("ouvrir"));
 
     // capture utilisée avant d'être créée
-    let p = problemes_de("capture_avant_creation.yaml");
+    let p = problems_of("capture_avant_creation.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
-    assert_eq!(p[0].etape.as_deref(), Some("rejouer"));
+    assert_eq!(p[0].step.as_deref(), Some("rejouer"));
 
     // fichier egal_xml absent
-    let p = problemes_de("egal_xml_absent.yaml");
+    let p = problems_of("egal_xml_absent.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
-    assert_eq!(p[0].etape.as_deref(), Some("verifier_contenu"));
+    assert_eq!(p[0].step.as_deref(), Some("verifier_contenu"));
     assert!(
-        cite(&p, "egal_xml") || cite(&p, "attendu_inexistant.xml"),
+        cite(&p, "equal_xml") || cite(&p, "attendu_inexistant.xml"),
         "le message doit nommer le champ ou le fichier : {:?}",
         messages(&p)
     );
 
     // identifiant d'exigence mal formé
-    let p = problemes_de("exigence_mal_formee.yaml");
+    let p = problems_of("exigence_mal_formee.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert!(
         cite(&p, "BRIEF-TEST-x") || cite(&p, "exigences"),
@@ -542,7 +542,7 @@ fn verifier_invalides() {
     );
 
     // mot de passe littéral
-    let p = problemes_de("mot_de_passe_litteral.yaml");
+    let p = problems_of("mot_de_passe_litteral.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert!(
         cite(&p, "mot_de_passe") || cite(&p, "equipement"),
@@ -551,58 +551,58 @@ fn verifier_invalides() {
     );
 
     // programme qui n'est pas un binaire nos-*
-    let p = problemes_de("programme_ls.yaml");
+    let p = problems_of("programme_ls.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
-    assert_eq!(p[0].etape.as_deref(), Some("lister"));
+    assert_eq!(p[0].step.as_deref(), Some("lister"));
 }
 
-fn probleme_structurel(fichier: &str) -> Vec<Probleme> {
-    let chemin = fixtures().join("invalides").join(fichier);
-    match Scenario::charger(&chemin).err() {
-        Some(ErreurScenario::Invalide {
-            chemin: fautif,
-            problemes,
+fn structural_problem(file: &str) -> Vec<Problem> {
+    let path = fixtures().join("invalides").join(file);
+    match Scenario::do_load(&path).err() {
+        Some(ScenarioError::Invalid {
+            path: fautif,
+            problems,
         }) => {
             assert_eq!(
                 fautif,
-                Some(chemin),
+                Some(path),
                 "Invalide doit porter le chemin du fichier"
             );
-            problemes
+            problems
         }
-        _ => panic!("{fichier} : ErreurScenario::Invalide attendue"),
+        _ => panic!("{file} : ErreurScenario::Invalide attendue"),
     }
 }
 
 // exigence: BRIEF-TEST-4
 #[test]
-fn analyser_invalides() {
-    let p = probleme_structurel("exigences_vide.yaml");
+fn parse_invalid() {
+    let p = structural_problem("exigences_vide.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert!(cite(&p, "exigences"), "{:?}", messages(&p));
 
-    let p = probleme_structurel("deux_actions.yaml");
+    let p = structural_problem("deux_actions.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
-    assert_eq!(p[0].etape.as_deref(), Some("double"));
+    assert_eq!(p[0].step.as_deref(), Some("double"));
 
-    let p = probleme_structurel("aucune_action.yaml");
+    let p = structural_problem("aucune_action.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
-    assert_eq!(p[0].etape.as_deref(), Some("vide"));
+    assert_eq!(p[0].step.as_deref(), Some("vide"));
 
-    let p = probleme_structurel("action_inconnue.yaml");
+    let p = structural_problem("action_inconnue.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
-    assert_eq!(p[0].etape.as_deref(), Some("inconnue"));
+    assert_eq!(p[0].step.as_deref(), Some("inconnue"));
 
-    let p = probleme_structurel("version_2.yaml");
+    let p = structural_problem("version_2.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert!(cite(&p, "version"), "{:?}", messages(&p));
 
     // à partir d'un texte (sans fichier), le chemin est absent
-    let texte = lire_fichier(&fixtures().join("invalides").join("version_2.yaml"));
-    match Scenario::analyser(&texte, Path::new(".")).err() {
-        Some(ErreurScenario::Invalide { chemin, problemes }) => {
-            assert_eq!(chemin, None);
-            assert_eq!(problemes.len(), 1);
+    let text = read_file(&fixtures().join("invalides").join("version_2.yaml"));
+    match Scenario::parse(&text, Path::new(".")).err() {
+        Some(ScenarioError::Invalid { path, problems }) => {
+            assert_eq!(path, None);
+            assert_eq!(problems.len(), 1);
         }
         _ => panic!("ErreurScenario::Invalide attendue"),
     }
@@ -610,92 +610,92 @@ fn analyser_invalides() {
 
 // exigence: BRIEF-TEST-4
 #[test]
-fn yaml_illisible_et_fichier_absent() {
-    match Scenario::analyser("nom: [a\n", Path::new(".")).err() {
-        Some(ErreurScenario::Yaml { chemin, message }) => {
-            assert_eq!(chemin, None);
+fn yaml_unreadable_and_absent_file() {
+    match Scenario::parse("name: [a\n", Path::new(".")).err() {
+        Some(ScenarioError::Yaml { path, message }) => {
+            assert_eq!(path, None);
             assert!(!message.is_empty());
         }
         _ => panic!("ErreurScenario::Yaml attendue pour un texte YAML illisible"),
     }
 
-    let illisible = fixtures().join("dossier_ordre").join("sous").join("c.yaml");
-    match Scenario::charger(&illisible).err() {
-        Some(ErreurScenario::Yaml { chemin, .. }) => assert_eq!(chemin, Some(illisible)),
+    let unreadable = fixtures().join("dossier_ordre").join("sous").join("c.yaml");
+    match Scenario::do_load(&unreadable).err() {
+        Some(ScenarioError::Yaml { path, .. }) => assert_eq!(path, Some(unreadable)),
         _ => panic!("ErreurScenario::Yaml attendue pour un fichier YAML illisible"),
     }
 
     let absent = fixtures().join("valides").join("n_existe_pas.yaml");
-    match Scenario::charger(&absent).err() {
-        Some(ErreurScenario::Lecture { chemin, .. }) => assert_eq!(chemin, absent),
+    match Scenario::do_load(&absent).err() {
+        Some(ScenarioError::Read { path, .. }) => assert_eq!(path, absent),
         _ => panic!("ErreurScenario::Lecture attendue pour un fichier absent"),
     }
 }
 
 // exigence: BRIEF-SEC-5
 #[test]
-fn debug_cible_masque() {
-    let cible = Cible::Netconf(CibleNetconf {
-        hote: "127.0.0.1".to_string(),
-        port: ValeurOuReference::Valeur(830),
-        utilisateur: "admin".to_string(),
-        mot_de_passe: "${NOS_REFERENCE_SECRETE}".to_string(),
-        empreinte: None,
-        delai_s: None,
+fn debug_target_masked() {
+    let target = Target::Netconf(NetconfTarget {
+        host: "127.0.0.1".to_string(),
+        port: ValueOrReference::DataValue(830),
+        user: "admin".to_string(),
+        password: "${NOS_REFERENCE_SECRETE}".to_string(),
+        fingerprint: None,
+        timeout_s: None,
     });
-    let texte = format!("{cible:?}");
+    let text = format!("{target:?}");
     assert!(
-        !texte.contains("NOS_REFERENCE_SECRETE"),
-        "le mot de passe apparaît dans Debug : {texte}"
+        !text.contains("NOS_REFERENCE_SECRETE"),
+        "le mot de passe apparaît dans Debug : {text}"
     );
-    assert!(texte.contains("***"));
+    assert!(text.contains("***"));
 }
 
 // ---------------------------------------------------------------------------------------
 // Exécution
 // ---------------------------------------------------------------------------------------
 
-const ETAPES_REUSSIES: &str = r#"  - nom: ouvrir
-    cible: sim
+const STEPS_SUCCEEDED: &str = r#"  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: lire
-    cible: sim
+  - name: lire
+    target: sim
     get-config:
       source: running
       filtre: filtre_interfaces.xml
-    attendu:
+    expected:
       contient_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>1500</mtu></interface></interfaces>'
-  - nom: modifier
-    cible: sim
+  - name: modifier
+    target: sim
     edit-config:
-      cible: running
+      target: running
       config: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>9000</mtu></interface></interfaces>'
-    attendu:
+    expected:
       ok: true
-  - nom: relire
-    cible: sim
+  - name: relire
+    target: sim
     get-config:
       source: running
-    attendu:
+    expected:
       egal_xml: attendu_e1_mtu_9000.xml
-  - nom: patienter
-    attendre:
+  - name: patienter
+    wait:
       secondes: 0
-  - nom: fermer
-    cible: sim
+  - name: fermer
+    target: sim
     close-session: {}
 "#;
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn executer_reussi() {
-    let tmp = Tmp::nouveau("reussi");
-    let texte = yaml("executer_reussi", "", CIBLE_SIM, ETAPES_REUSSIES);
-    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
-    assert_eq!(rapport.nom, "executer_reussi");
-    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
+async fn execute_succeeded() {
+    let tmp = Temp::new("reussi");
+    let text = yaml("execute_succeeded", "", TARGET_SIM, STEPS_SUCCEEDED);
+    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    assert_eq!(report.name, "execute_succeeded");
+    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
     assert_eq!(
-        noms_etapes(&rapport),
+        step_names(&report),
         vec![
             "ouvrir",
             "lire",
@@ -705,25 +705,25 @@ async fn executer_reussi() {
             "fermer"
         ]
     );
-    assert_eq!(statuts(&rapport), vec![StatutEtape::Reussie; 6]);
+    assert_eq!(statuses(&report), vec![StepStatus::Successful; 6]);
 }
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fichiers_references() {
-    let tmp = Tmp::nouveau("fichiers");
+async fn referenced_files() {
+    let tmp = Temp::new("fichiers");
     let scenario = ok(
-        Scenario::charger(&fixtures().join("valides").join("avec_fichiers.yaml")),
+        Scenario::do_load(&fixtures().join("valides").join("avec_fichiers.yaml")),
         "chargement de valides/avec_fichiers.yaml",
     );
-    let problemes = scenario.verifier();
-    assert!(problemes.is_empty(), "{:?}", messages(&problemes));
-    let _lecture = VERROU.read().await;
-    let rapport = ok(executer(&scenario, &[], tmp.chemin()).await, "exécution");
-    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
-    assert_eq!(rapport.etapes.len(), 7);
+    let problems = scenario.verify();
+    assert!(problems.is_empty(), "{:?}", messages(&problems));
+    let _read = LOCK.read().await;
+    let report = ok(execute(&scenario, &[], tmp.path()).await, "exécution");
+    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    assert_eq!(report.steps.len(), 7);
     assert!(
-        tmp.chemin()
+        tmp.path()
             .join("avant")
             .join("config")
             .join("sim.xml")
@@ -733,195 +733,195 @@ async fn fichiers_references() {
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn executer_echec_puis_non_executees() {
-    let etapes = r#"  - nom: ouvrir
-    cible: sim
+async fn execute_failure_then_not_executed() {
+    let steps = r#"  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: lire
-    cible: sim
+  - name: lire
+    target: sim
     get-config:
       source: running
-    attendu:
+    expected:
       contient_xml: '<interfaces xmlns="urn:nos:test:ifs"/>'
-  - nom: verifier_mtu
-    cible: sim
+  - name: verifier_mtu
+    target: sim
     get-config:
       source: running
-    attendu:
+    expected:
       egal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>1</mtu></interface></interfaces>'
-  - nom: modifier
-    cible: sim
+  - name: modifier
+    target: sim
     edit-config:
-      cible: running
+      target: running
       config: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>9000</mtu></interface></interfaces>'
-  - nom: fermer
-    cible: sim
+  - name: fermer
+    target: sim
     close-session: {}
 "#;
-    let tmp = Tmp::nouveau("echec");
-    let texte = yaml("executer_echec", "", CIBLE_SIM, etapes);
-    let rapport = ok(
-        jouer(&texte, &[], tmp.chemin()).await,
+    let tmp = Temp::new("echec");
+    let text = yaml("executer_echec", "", TARGET_SIM, steps);
+    let report = ok(
+        play(&text, &[], tmp.path()).await,
         "une attente fausse n'est pas une erreur",
     );
-    assert!(!rapport.reussi);
-    let etats = statuts(&rapport);
-    assert_eq!(etats.len(), 5);
-    assert_eq!(etats[0], StatutEtape::Reussie);
-    assert_eq!(etats[1], StatutEtape::Reussie);
-    match &etats[2] {
-        StatutEtape::Echouee(raison) => {
+    assert!(!report.succeeded);
+    let states = statuses(&report);
+    assert_eq!(states.len(), 5);
+    assert_eq!(states[0], StepStatus::Successful);
+    assert_eq!(states[1], StepStatus::Successful);
+    match &states[2] {
+        StepStatus::Unsuccessful(reason) => {
             assert!(
-                raison.contains("egal_xml") || raison.contains("<mtu>1</mtu>"),
-                "la raison doit citer l'attente : {raison}"
+                reason.contains("equal_xml") || reason.contains("<mtu>1</mtu>"),
+                "la raison doit citer l'attente : {reason}"
             );
         }
-        autre => panic!("l'étape 3 doit échouer, obtenu {autre:?}"),
+        other => panic!("l'étape 3 doit échouer, obtenu {other:?}"),
     }
-    assert_eq!(etats[3], StatutEtape::NonExecutee);
-    assert_eq!(etats[4], StatutEtape::NonExecutee);
-    assert_eq!(rapport.etapes[2].nom, "verifier_mtu");
+    assert_eq!(states[3], StepStatus::NotExecuted);
+    assert_eq!(states[4], StepStatus::NotExecuted);
+    assert_eq!(report.steps[2].name, "verifier_mtu");
 }
 
-fn etapes_verrous(session_2: &str, datastore: &str, attendu: &str) -> String {
-    let modele = r#"  - nom: ouvrir_1
-    cible: sim
+fn step_locks(session_2: &str, datastore: &str, expected: &str) -> String {
+    let model = r#"  - name: ouvrir_1
+    target: sim
     connecter: {}
-  - nom: ouvrir_2
-    cible: sim
+  - name: ouvrir_2
+    target: sim
     session: s2
     connecter: {}
-  - nom: verrou_1
-    cible: sim
+  - name: verrou_1
+    target: sim
     lock:
       datastore: running
-    attendu:
+    expected:
       ok: true
-  - nom: verrou_2
-    cible: sim
+  - name: verrou_2
+    target: sim
     session: @SESSION@
     lock:
       datastore: @DATASTORE@
-    attendu:
+    expected:
 @ATTENDU@"#;
-    modele
+    model
         .replace("@SESSION@", session_2)
         .replace("@DATASTORE@", datastore)
-        .replace("@ATTENDU@", attendu)
+        .replace("@ATTENDU@", expected)
 }
 
-const ERREUR_LOCK_DENIED: &str =
+const ERROR_LOCK_DENIED: &str =
     "      erreur:\n        type: protocol\n        tag: lock-denied\n";
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn attendu_erreur() {
-    let tmp = Tmp::nouveau("erreur");
+async fn expected_error() {
+    let tmp = Temp::new("erreur");
 
     // le second lock est refusé : l'erreur attendue est observée
-    let texte = yaml(
-        "attendu_erreur",
+    let text = yaml(
+        "expected_error",
         "",
-        CIBLE_SIM,
-        &etapes_verrous("s2", "running", ERREUR_LOCK_DENIED),
+        TARGET_SIM,
+        &step_locks("s2", "running", ERROR_LOCK_DENIED),
     );
-    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
-    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
-    assert_eq!(statuts(&rapport), vec![StatutEtape::Reussie; 4]);
+    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    assert_eq!(statuses(&report), vec![StepStatus::Successful; 4]);
 
     // un autre tag que celui renvoyé : échec
-    let texte = yaml(
+    let text = yaml(
         "attendu_autre_tag",
         "",
-        CIBLE_SIM,
-        &etapes_verrous(
+        TARGET_SIM,
+        &step_locks(
             "s2",
             "running",
             "      erreur:\n        type: protocol\n        tag: in-use\n",
         ),
     );
-    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
-    assert!(!rapport.reussi);
+    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    assert!(!report.succeeded);
     assert!(
-        est_echouee(&rapport.etapes[3].statut),
+        is_failed(&report.steps[3].status),
         "{:?}",
-        statuts(&rapport)
+        statuses(&report)
     );
 
     // ok: true alors que le serveur répond par une erreur : échec
-    let texte = yaml(
+    let text = yaml(
         "attendu_ok_mais_erreur",
         "",
-        CIBLE_SIM,
-        &etapes_verrous("s2", "running", "      ok: true\n"),
+        TARGET_SIM,
+        &step_locks("s2", "running", "      ok: true\n"),
     );
-    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
-    assert!(!rapport.reussi);
+    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    assert!(!report.succeeded);
     assert!(
-        est_echouee(&rapport.etapes[3].statut),
+        is_failed(&report.steps[3].status),
         "{:?}",
-        statuts(&rapport)
+        statuses(&report)
     );
 
     // erreur attendue alors que l'opération réussit : échec
-    let texte = yaml(
+    let text = yaml(
         "attendu_erreur_absente",
         "",
-        CIBLE_SIM,
-        &etapes_verrous("s2", "candidate", ERREUR_LOCK_DENIED),
+        TARGET_SIM,
+        &step_locks("s2", "candidate", ERROR_LOCK_DENIED),
     );
-    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
-    assert!(!rapport.reussi);
+    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    assert!(!report.succeeded);
     assert!(
-        est_echouee(&rapport.etapes[3].statut),
+        is_failed(&report.steps[3].status),
         "{:?}",
-        statuts(&rapport)
+        statuses(&report)
     );
 }
 
-fn scenario_capacites(capacites_cible: &str, attendues: &str) -> String {
-    let cibles =
-        format!("cibles:\n  sim:\n    type: simulateur\n    capacites: [{capacites_cible}]\n");
-    let etapes = format!(
-        "  - nom: ouvrir\n    cible: sim\n    connecter: {{}}\n    attendu:\n      capacites_contiennent: [{attendues}]\n"
+fn scenario_capabilities(capabilities_target: &str, expected_values: &str) -> String {
+    let targets =
+        format!("cibles:\n  sim:\n    type: simulateur\n    capacites: [{capabilities_target}]\n");
+    let steps = format!(
+        "  - name: ouvrir\n    target: sim\n    connecter: {{}}\n    expected:\n      capacites_contiennent: [{expected_values}]\n"
     );
-    yaml("attendu_capacites", "", &cibles, &etapes)
+    yaml("expected_capabilities", "", &targets, &steps)
 }
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn attendu_capacites() {
-    let tmp = Tmp::nouveau("capacites");
+async fn expected_capabilities() {
+    let tmp = Temp::new("capacites");
 
-    let presentes = scenario_capacites(
+    let present_entries = scenario_capabilities(
         "",
         "\"urn:ietf:params:netconf:base:1.1\", \"urn:ietf:params:netconf:capability:candidate:1.0\"",
     );
-    let rapport = ok(jouer(&presentes, &[], tmp.chemin()).await, "exécution");
-    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
+    let report = ok(play(&present_entries, &[], tmp.path()).await, "exécution");
+    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
 
-    let ajoutee = scenario_capacites("\"urn:exemple:ajoutee\"", "\"urn:exemple:ajoutee\"");
-    let rapport = ok(jouer(&ajoutee, &[], tmp.chemin()).await, "exécution");
+    let newly_added = scenario_capabilities("\"urn:exemple:ajoutee\"", "\"urn:exemple:ajoutee\"");
+    let report = ok(play(&newly_added, &[], tmp.path()).await, "exécution");
     assert!(
-        rapport.reussi,
+        report.succeeded,
         "les capacités de la cible doivent être annoncées : {:?}",
-        statuts(&rapport)
+        statuses(&report)
     );
 
-    let absente = scenario_capacites(
+    let absent = scenario_capabilities(
         "",
         "\"urn:ietf:params:netconf:base:1.1\", \"urn:exemple:absente\"",
     );
-    let rapport = ok(jouer(&absente, &[], tmp.chemin()).await, "exécution");
-    assert!(!rapport.reussi);
-    match &rapport.etapes[0].statut {
-        StatutEtape::Echouee(raison) => {
+    let report = ok(play(&absent, &[], tmp.path()).await, "exécution");
+    assert!(!report.succeeded);
+    match &report.steps[0].status {
+        StepStatus::Unsuccessful(reason) => {
             assert!(
-                raison.contains("urn:exemple:absente"),
-                "la raison doit citer la capacité : {raison}"
+                reason.contains("urn:exemple:absente"),
+                "la raison doit citer la capacité : {reason}"
             );
         }
-        autre => panic!("l'étape doit échouer, obtenu {autre:?}"),
+        other => panic!("l'étape doit échouer, obtenu {other:?}"),
     }
 }
 
@@ -931,213 +931,213 @@ async fn attendu_capacites() {
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn capturer_config() {
-    let etapes = r#"  - nom: ouvrir
-    cible: sim
+async fn capture_config() {
+    let steps = r#"  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: capturer_sim1
-    cible: sim
+  - name: capturer_sim1
+    target: sim
     capturer:
       config:
         datastore: running
-      vers: nous/config/sim1.xml
+      to: nous/config/sim1.xml
 "#;
-    let tmp = Tmp::nouveau("capture-config");
-    let texte = yaml("capturer_config", "", CIBLE_SIM, etapes);
-    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
-    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
-    let ecrit = tmp.chemin().join("nous").join("config").join("sim1.xml");
-    assert!(ecrit.is_file(), "capture absente : {}", ecrit.display());
-    let capture = ok(NoeudXml::analyser(&lire_fichier(&ecrit)), "XML capturé");
-    let initiale = ok(
-        NoeudXml::analyser(&lire_fichier(
+    let tmp = Temp::new("capture-config");
+    let text = yaml("capture_config", "", TARGET_SIM, steps);
+    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    let written = tmp.path().join("nous").join("config").join("sim1.xml");
+    assert!(written.is_file(), "capture absente : {}", written.display());
+    let capture = ok(NodeXml::parse(&read_file(&written)), "XML capturé");
+    let initial = ok(
+        NodeXml::parse(&read_file(
             &fixtures().join("fichiers").join("config_initiale.xml"),
         )),
         "configuration initiale",
     );
-    assert_eq!(capture.nom, "data");
-    assert_eq!(capture, initiale);
+    assert_eq!(capture.name, "data");
+    assert_eq!(capture, initial);
 }
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn capturer_reponse_selecteur() {
-    let etapes = r#"  - nom: ouvrir
-    cible: sim
+async fn capture_response_selector() {
+    let steps = r#"  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: ecrire_note
-    cible: sim
+  - name: ecrire_note
+    target: sim
     edit-config:
-      cible: running
+      target: running
       config: '<note xmlns="urn:nos:test:note">&lt;a xmlns=&quot;urn:nos:test:cap&quot;&gt;&lt;b&gt;1&lt;/b&gt;&lt;/a&gt;</note>'
-    attendu:
+    expected:
       ok: true
-  - nom: lire
-    cible: sim
+  - name: lire
+    target: sim
     rpc:
       xml: '<get-config><source><running/></source></get-config>'
-    attendu:
+    expected:
       ok: true
-  - nom: capturer_note
+  - name: capturer_note
     capturer:
       reponse:
         etape: lire
         selecteur: /data/note
         texte_xml: true
-      vers: nous/reponse/note.xml
+      to: nous/reponse/note.xml
 "#;
-    let tmp = Tmp::nouveau("capture-reponse");
-    let texte = yaml("capturer_reponse", "", CIBLE_SIM, etapes);
-    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
-    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
-    let ecrit = tmp.chemin().join("nous").join("reponse").join("note.xml");
-    let contenu = lire_fichier(&ecrit);
+    let tmp = Temp::new("capture-reponse");
+    let text = yaml("capturer_reponse", "", TARGET_SIM, steps);
+    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    let written = tmp.path().join("nous").join("reponse").join("note.xml");
+    let content = read_file(&written);
     assert!(
-        !contenu.contains("&lt;"),
-        "le XML doit être désérialisé : {contenu}"
+        !content.contains("&lt;"),
+        "le XML doit être désérialisé : {content}"
     );
-    let lu = ok(NoeudXml::analyser(&contenu), "XML capturé");
-    let attendu = ok(
-        NoeudXml::analyser(r#"<a xmlns="urn:nos:test:cap"><b>1</b></a>"#),
+    let lu = ok(NodeXml::parse(&content), "XML capturé");
+    let expected = ok(
+        NodeXml::parse(r#"<a xmlns="urn:nos:test:cap"><b>1</b></a>"#),
         "XML attendu",
     );
-    assert_eq!(lu, attendu);
+    assert_eq!(lu, expected);
 }
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn capturer_journal() {
-    let etapes = r#"  - nom: ouvrir
-    cible: sim
+async fn capture_log() {
+    let steps = r#"  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: lire
-    cible: sim
+  - name: lire
+    target: sim
     get-config:
       source: running
-  - nom: capturer_echanges
-    cible: sim
+  - name: capturer_echanges
+    target: sim
     capturer:
       journal: {}
-      vers: nous/echanges/sim1.yaml
+      to: nous/echanges/sim1.yaml
 "#;
-    let tmp = Tmp::nouveau("capture-journal");
-    let texte = yaml("capturer_journal", "", CIBLE_SIM, etapes);
-    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
-    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
-    let ecrit = tmp.chemin().join("nous").join("echanges").join("sim1.yaml");
-    let journal = ok(
-        journal_depuis_yaml(&lire_fichier(&ecrit)),
+    let tmp = Temp::new("capture-journal");
+    let text = yaml("capture_log", "", TARGET_SIM, steps);
+    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    let written = tmp.path().join("nous").join("echanges").join("sim1.yaml");
+    let log = ok(
+        log_from_yaml(&read_file(&written)),
         "journal capturé",
     );
-    assert!(!journal.is_empty());
+    assert!(!log.is_empty());
 
     // vue équipement : Recu = reçu par l'équipement (les requêtes), Envoye = envoyé par lui
-    let racine = |xml: &str| ok(NoeudXml::analyser(xml), "message du journal").nom;
-    let recus: Vec<String> = journal
+    let root = |xml: &str| ok(NodeXml::parse(xml), "message du journal").name;
+    let received_list: Vec<String> = log
         .iter()
-        .filter(|m| m.sens == Sens::Recu)
-        .map(|m| racine(&m.xml))
+        .filter(|m| m.direction == Direction::Received)
+        .map(|m| root(&m.xml))
         .collect();
-    let envoyes: Vec<String> = journal
+    let sent_all: Vec<String> = log
         .iter()
-        .filter(|m| m.sens == Sens::Envoye)
-        .map(|m| racine(&m.xml))
+        .filter(|m| m.direction == Direction::Sent)
+        .map(|m| root(&m.xml))
         .collect();
     assert!(
-        recus.iter().any(|r| r == "rpc"),
-        "aucune requête reçue : {recus:?}"
+        received_list.iter().any(|r| r == "rpc"),
+        "aucune requête reçue : {received_list:?}"
     );
     assert!(
-        envoyes.iter().any(|r| r == "rpc-reply"),
-        "aucune réponse envoyée : {envoyes:?}"
+        sent_all.iter().any(|r| r == "rpc-reply"),
+        "aucune réponse envoyée : {sent_all:?}"
     );
     assert!(
-        recus.iter().all(|r| r == "rpc" || r == "hello"),
-        "sens inversé : l'équipement ne reçoit que des requêtes et le <hello> du client : {recus:?}"
+        received_list.iter().all(|r| r == "rpc" || r == "hello"),
+        "sens inversé : l'équipement ne reçoit que des requêtes et le <hello> du client : {received_list:?}"
     );
     assert!(
-        envoyes.iter().all(|r| r == "rpc-reply" || r == "hello"),
-        "sens inversé : l'équipement n'envoie que des réponses et son <hello> : {envoyes:?}"
+        sent_all.iter().all(|r| r == "rpc-reply" || r == "hello"),
+        "sens inversé : l'équipement n'envoie que des réponses et son <hello> : {sent_all:?}"
     );
-    let requete = some(
-        journal
+    let request = some(
+        log
             .iter()
-            .position(|m| m.sens == Sens::Recu && m.xml.contains("get-config")),
+            .position(|m| m.direction == Direction::Received && m.xml.contains("get-config")),
         "get-config reçu",
     );
-    let reponse = some(
-        journal
+    let response = some(
+        log
             .iter()
-            .position(|m| m.sens == Sens::Envoye && m.xml.contains("rpc-reply")),
+            .position(|m| m.direction == Direction::Sent && m.xml.contains("rpc-reply")),
         "rpc-reply envoyé",
     );
-    assert!(requete < reponse, "la requête précède sa réponse");
-    for m in journal
+    assert!(request < response, "la requête précède sa réponse");
+    for m in log
         .iter()
         .filter(|m| m.xml.contains("<hello") || m.xml.contains(":hello"))
     {
-        let avec_session = m.xml.contains("session-id");
+        let with_session = m.xml.contains("session-id");
         assert_eq!(
-            avec_session,
-            m.sens == Sens::Envoye,
+            with_session,
+            m.direction == Direction::Sent,
             "seul le <hello> du serveur porte un <session-id> : {:?}",
-            m.sens
+            m.direction
         );
     }
 }
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn capture_reutilisee() {
-    let cibles = "cibles:\n  a:\n    type: simulateur\n    config_initiale: config_initiale.xml\n    schema: schema.yaml\n  b:\n    type: simulateur\n    schema: schema.yaml\n";
-    let etapes = r#"  - nom: ouvrir_a
-    cible: a
+async fn capture_reused() {
+    let targets = "cibles:\n  a:\n    type: simulateur\n    config_initiale: config_initiale.xml\n    schema: schema.yaml\n  b:\n    type: simulateur\n    schema: schema.yaml\n";
+    let steps = r#"  - name: ouvrir_a
+    target: a
     connecter: {}
-  - nom: ouvrir_b
-    cible: b
+  - name: ouvrir_b
+    target: b
     connecter: {}
-  - nom: capturer_a
-    cible: a
+  - name: capturer_a
+    target: a
     capturer:
       config:
         datastore: running
-      vers: a/config/s1.xml
-  - nom: reprendre
-    cible: b
+      to: a/config/s1.xml
+  - name: reprendre
+    target: b
     edit-config:
-      cible: running
+      target: running
       config: capture:a/config/s1.xml
-    attendu:
+    expected:
       ok: true
-  - nom: verifier_b
-    cible: b
+  - name: verifier_b
+    target: b
     get-config:
       source: running
-    attendu:
+    expected:
       egal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>1500</mtu></interface></interfaces>'
 "#;
-    let tmp = Tmp::nouveau("capture-reutilisee");
-    let texte = yaml("capture_reutilisee", "", cibles, etapes);
-    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
-    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
-    assert_eq!(statuts(&rapport), vec![StatutEtape::Reussie; 5]);
+    let tmp = Temp::new("capture-reutilisee");
+    let text = yaml("capture_reused", "", targets, steps);
+    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    assert_eq!(statuses(&report), vec![StepStatus::Successful; 5]);
 
     // une capture jamais écrite est signalée par le contrôle statique
-    let etapes = r#"  - nom: ouvrir
-    cible: sim
+    let steps = r#"  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: reprendre
-    cible: sim
+  - name: reprendre
+    target: sim
     edit-config:
-      cible: running
+      target: running
       config: capture:inexistant.xml
 "#;
-    let scenario = analyser_fichiers(&yaml("capture_inexistante", "", CIBLE_SIM, etapes));
-    let problemes = scenario.verifier();
+    let scenario = parse_files(&yaml("capture_inexistante", "", TARGET_SIM, steps));
+    let problems = scenario.verify();
     assert!(
-        a_etape(&problemes, "reprendre"),
+        has_step(&problems, "reprendre"),
         "le contrôle doit viser l'étape « reprendre » : {:?}",
-        messages(&problemes)
+        messages(&problems)
     );
 }
 
@@ -1149,107 +1149,107 @@ async fn capture_reutilisee() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn variables() {
     let supplement = "variables:\n  INTERFACE: e1\n  DOUBLE: depuis_variables\n";
-    let etapes = r#"  - nom: ouvrir
-    cible: sim
+    let steps = r#"  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: modifier
-    cible: sim
+  - name: modifier
+    target: sim
     edit-config:
-      cible: running
+      target: running
       config: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>${INTERFACE}</name><mtu>${NOS_Y}</mtu><description>${DOUBLE}</description></interface></interfaces>'
-    attendu:
+    expected:
       ok: true
-  - nom: relire
-    cible: sim
+  - name: relire
+    target: sim
     get-config:
       source: running
-    attendu:
+    expected:
       egal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>9000</mtu><description>depuis_variables</description></interface></interfaces>'
-  - nom: patienter
-    attendre:
+  - name: patienter
+    wait:
       secondes: "${NOS_SECONDES}"
 "#;
-    let tmp = Tmp::nouveau("variables");
-    let texte = yaml("variables", supplement, CIBLE_SIM, etapes);
+    let tmp = Temp::new("variables");
+    let text = yaml("variables", supplement, TARGET_SIM, steps);
     let env = [
         ("NOS_Y", "9000"),
         ("DOUBLE", "depuis_environnement"),
         ("NOS_SECONDES", "0"),
     ];
-    let rapport = ok(jouer(&texte, &env, tmp.chemin()).await, "exécution");
+    let report = ok(play(&text, &env, tmp.path()).await, "exécution");
     assert!(
-        rapport.reussi,
+        report.succeeded,
         "`variables` du scénario l'emporte sur l'environnement : {:?}",
-        statuts(&rapport)
+        statuses(&report)
     );
-    assert_eq!(statuts(&rapport), vec![StatutEtape::Reussie; 4]);
+    assert_eq!(statuses(&report), vec![StepStatus::Successful; 4]);
 }
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn variable_manquante() {
-    let etapes = r#"  - nom: ouvrir
-    cible: sim
+async fn missing_variable() {
+    let steps = r#"  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: modifier
-    cible: sim
+  - name: modifier
+    target: sim
     edit-config:
-      cible: running
+      target: running
       config: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>${NOS_ABSENT}</mtu></interface></interfaces>'
 "#;
-    let tmp = Tmp::nouveau("variable-manquante");
-    let texte = yaml("variable_manquante", "", CIBLE_SIM, etapes);
-    let resultat = jouer(&texte, &[("NOS_AUTRE", "1")], tmp.chemin()).await;
+    let tmp = Temp::new("variable-manquante");
+    let text = yaml("missing_variable", "", TARGET_SIM, steps);
+    let outcome = play(&text, &[("NOS_AUTRE", "1")], tmp.path()).await;
     assert_eq!(
-        resultat.clone().err(),
-        Some(ErreurScenario::VariableManquante {
-            nom: "NOS_ABSENT".to_string()
+        outcome.clone().err(),
+        Some(ScenarioError::MissingVariable {
+            name: "NOS_ABSENT".to_string()
         })
     );
-    assert_eq!(code_sortie(&[resultat]), 3);
+    assert_eq!(exit_code(&[outcome]), 3);
 }
 
-fn scenario_netconf(nom: &str, port: &str, empreinte: &str, etapes: &str) -> String {
-    let cibles = format!(
-        "cibles:\n  equip:\n    type: netconf\n    hote: 127.0.0.1\n    port: {port}\n    utilisateur: \"${{NOS_TEST_UTILISATEUR}}\"\n    mot_de_passe: \"${{NOS_TEST_MOT_DE_PASSE}}\"\n{empreinte}    delai_s: 10\n"
+fn scenario_netconf(name: &str, port: &str, fingerprint: &str, steps: &str) -> String {
+    let targets = format!(
+        "cibles:\n  equip:\n    type: netconf\n    hote: 127.0.0.1\n    port: {port}\n    user: \"${{NOS_TEST_UTILISATEUR}}\"\n    mot_de_passe: \"${{NOS_TEST_MOT_DE_PASSE}}\"\n{fingerprint}    timeout_s: 10\n"
     );
-    yaml(nom, "", &cibles, etapes)
+    yaml(name, "", &targets, steps)
 }
 
-const OUVRIR_ECHEC_ATTENDU: &str = r#"  - nom: ouvrir
-    cible: equip
+const OPEN_EXPECTED_FAILURE: &str = r#"  - name: ouvrir
+    target: equip
     connecter: {}
-    attendu:
+    expected:
       echec_connexion: true
 "#;
 
-const OUVRIR_SIMPLE: &str = r#"  - nom: ouvrir
-    cible: equip
+const OPEN_SIMPLE: &str = r#"  - name: ouvrir
+    target: equip
     connecter: {}
 "#;
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reference_non_convertible() {
-    let tmp = Tmp::nouveau("non-convertible");
-    let texte = scenario_netconf(
-        "reference_non_convertible",
+async fn reference_not_convertible() {
+    let tmp = Temp::new("non-convertible");
+    let text = scenario_netconf(
+        "reference_not_convertible",
         "\"${NOS_TEST_PORT}\"",
         "",
-        OUVRIR_SIMPLE,
+        OPEN_SIMPLE,
     );
-    let mot_de_passe = aleatoire("m");
+    let password = random("m");
     let env = [
         ("NOS_TEST_PORT", "abc"),
         ("NOS_TEST_UTILISATEUR", "admin"),
-        ("NOS_TEST_MOT_DE_PASSE", mot_de_passe.as_str()),
+        ("NOS_TEST_MOT_DE_PASSE", password.as_str()),
     ];
-    match jouer(&texte, &env, tmp.chemin()).await.err() {
-        Some(ErreurScenario::Execution { etape, raison }) => {
-            assert_eq!(etape, "ouvrir");
+    match play(&text, &env, tmp.path()).await.err() {
+        Some(ScenarioError::Execution { step, reason }) => {
+            assert_eq!(step, "ouvrir");
             assert!(
-                raison.contains("abc"),
-                "la valeur fautive doit être citée : {raison}"
+                reason.contains("abc"),
+                "la valeur fautive doit être citée : {reason}"
             );
         }
         _ => panic!("ErreurScenario::Execution attendue pour un port « abc »"),
@@ -1258,281 +1258,281 @@ async fn reference_non_convertible() {
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cible_injoignable() {
-    let tmp = Tmp::nouveau("injoignable");
-    let port = port_ferme().to_string();
-    let mot_de_passe = aleatoire("m");
+async fn unreachable_target() {
+    let tmp = Temp::new("injoignable");
+    let port = port_closed().to_string();
+    let password = random("m");
     let env = [
         ("NOS_TEST_UTILISATEUR", "admin"),
-        ("NOS_TEST_MOT_DE_PASSE", mot_de_passe.as_str()),
+        ("NOS_TEST_MOT_DE_PASSE", password.as_str()),
     ];
-    let texte = scenario_netconf("cible_injoignable", &port, "", OUVRIR_SIMPLE);
-    let resultat = jouer(&texte, &env, tmp.chemin()).await;
-    match resultat.clone().err() {
-        Some(ErreurScenario::Execution { etape, .. }) => assert_eq!(etape, "ouvrir"),
+    let text = scenario_netconf("unreachable_target", &port, "", OPEN_SIMPLE);
+    let outcome = play(&text, &env, tmp.path()).await;
+    match outcome.clone().err() {
+        Some(ScenarioError::Execution { step, .. }) => assert_eq!(step, "ouvrir"),
         _ => panic!("ErreurScenario::Execution attendue pour une cible injoignable"),
     }
-    assert_eq!(code_sortie(&[resultat]), 3);
+    assert_eq!(exit_code(&[outcome]), 3);
 
     // la même panne, attendue : l'étape réussit
-    let texte = scenario_netconf("echec_connexion_attendu", &port, "", OUVRIR_ECHEC_ATTENDU);
-    let rapport = ok(jouer(&texte, &env, tmp.chemin()).await, "exécution");
-    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
+    let text = scenario_netconf("echec_connexion_attendu", &port, "", OPEN_EXPECTED_FAILURE);
+    let report = ok(play(&text, &env, tmp.path()).await, "exécution");
+    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
 }
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cible_netconf_externe() {
-    let _lecture = VERROU.read().await;
-    let tmp = Tmp::nouveau("externe");
-    let (sim, utilisateur, mot_de_passe) = demarrer_sim().await;
-    let port = sim.adresse().port().to_string();
-    let empreinte = sim.empreinte_cle_hote();
-    let correcte = format!("    empreinte: \"{empreinte}\"\n");
-    let fausse = format!("    empreinte: \"SHA256:{}\"\n", "A".repeat(43));
-    let faux_mot_de_passe = aleatoire("faux");
-    let env_bon = [
-        ("NOS_TEST_UTILISATEUR", utilisateur.as_str()),
-        ("NOS_TEST_MOT_DE_PASSE", mot_de_passe.as_str()),
+async fn external_netconf_target() {
+    let _read = LOCK.read().await;
+    let tmp = Temp::new("externe");
+    let (sim, user, password) = start_sim().await;
+    let port = sim.address().port().to_string();
+    let fingerprint = sim.fingerprint_host_key();
+    let correct = format!("    fingerprint: \"{fingerprint}\"\n");
+    let spurious = format!("    fingerprint: \"SHA256:{}\"\n", "A".repeat(43));
+    let wrong_password = random("faux");
+    let env_good = [
+        ("NOS_TEST_UTILISATEUR", user.as_str()),
+        ("NOS_TEST_MOT_DE_PASSE", password.as_str()),
     ];
-    let env_mauvais = [
-        ("NOS_TEST_UTILISATEUR", utilisateur.as_str()),
-        ("NOS_TEST_MOT_DE_PASSE", faux_mot_de_passe.as_str()),
+    let env_bad = [
+        ("NOS_TEST_UTILISATEUR", user.as_str()),
+        ("NOS_TEST_MOT_DE_PASSE", wrong_password.as_str()),
     ];
-    let jouer_netconf = |nom: &str, empreinte: &str, etapes: &str, env: &[(&str, &str)]| {
-        let scenario = analyser_fichiers(&scenario_netconf(nom, &port, empreinte, etapes));
-        let problemes = scenario.verifier();
-        assert!(problemes.is_empty(), "{:?}", messages(&problemes));
+    let play_netconf = |name: &str, fingerprint: &str, steps: &str, env: &[(&str, &str)]| {
+        let scenario = parse_files(&scenario_netconf(name, &port, fingerprint, steps));
+        let problems = scenario.verify();
+        assert!(problems.is_empty(), "{:?}", messages(&problems));
         let env: Vec<(String, String)> = env
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        let captures = tmp.chemin().to_path_buf();
+        let captures = tmp.path().to_path_buf();
         async move {
-            let paires: Vec<(&str, &str)> =
+            let pairs: Vec<(&str, &str)> =
                 env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            executer(&scenario, &paires, &captures).await
+            execute(&scenario, &pairs, &captures).await
         }
     };
 
     // connexion normale avec l'empreinte exacte
-    let etapes = r#"  - nom: ouvrir
-    cible: equip
+    let steps = r#"  - name: ouvrir
+    target: equip
     connecter: {}
-    attendu:
+    expected:
       capacites_contiennent: ["urn:ietf:params:netconf:base:1.1"]
-  - nom: lire
-    cible: equip
+  - name: lire
+    target: equip
     get-config:
       source: running
-    attendu:
+    expected:
       ok: true
-  - nom: fermer
-    cible: equip
+  - name: fermer
+    target: equip
     close-session: {}
 "#;
-    let rapport = ok(
-        jouer_netconf("externe_normale", &correcte, etapes, &env_bon).await,
+    let report = ok(
+        play_netconf("externe_normale", &correct, steps, &env_good).await,
         "exécution",
     );
-    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
-    attendre_sessions_fermees(&sim).await;
+    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    wait_sessions_closed(&sim).await;
 
     // mauvaise empreinte, échec attendu
-    let rapport = ok(
-        jouer_netconf("externe_empreinte", &fausse, OUVRIR_ECHEC_ATTENDU, &env_bon).await,
+    let report = ok(
+        play_netconf("externe_empreinte", &spurious, OPEN_EXPECTED_FAILURE, &env_good).await,
         "exécution",
     );
-    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
+    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
 
     // mauvais mot de passe, échec attendu
-    let rapport = ok(
-        jouer_netconf(
+    let report = ok(
+        play_netconf(
             "externe_mot_de_passe",
             "",
-            OUVRIR_ECHEC_ATTENDU,
-            &env_mauvais,
+            OPEN_EXPECTED_FAILURE,
+            &env_bad,
         )
         .await,
         "exécution",
     );
-    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
+    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
 
     // connexion réussie alors que l'échec était attendu : l'étape échoue, la session est fermée
-    let rapport = ok(
-        jouer_netconf(
+    let report = ok(
+        play_netconf(
             "externe_echec_inattendu",
-            &correcte,
-            OUVRIR_ECHEC_ATTENDU,
-            &env_bon,
+            &correct,
+            OPEN_EXPECTED_FAILURE,
+            &env_good,
         )
         .await,
         "exécution",
     );
-    assert!(!rapport.reussi);
+    assert!(!report.succeeded);
     assert!(
-        est_echouee(&rapport.etapes[0].statut),
+        is_failed(&report.steps[0].status),
         "{:?}",
-        statuts(&rapport)
+        statuses(&report)
     );
-    attendre_sessions_fermees(&sim).await;
-    sim.arreter().await;
+    wait_sessions_closed(&sim).await;
+    sim.stop().await;
 }
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn programme() {
-    let etapes = r#"  - nom: demarrer_sans_identifiants
+async fn program() {
+    let steps = r#"  - name: demarrer_sans_identifiants
     programme:
-      nom: nos-sim
+      name: nos-sim
       arguments: ["--ecoute", "127.0.0.1:0"]
-    attendu:
+    expected:
       code_sortie: 2
       sortie_contient: ["NOS_SIM_MOT_DE_PASSE"]
 "#;
-    let tmp = Tmp::nouveau("programme");
+    let tmp = Temp::new("programme");
     // environnement minimal (contrat §15.3), indépendant de celui du processus de test
     let env = [("PATH", "/usr/bin:/bin"), ("HOME", "/tmp")];
-    let texte = yaml("programme", "", CIBLE_SIM, etapes);
-    let rapport = ok(jouer(&texte, &env, tmp.chemin()).await, "exécution");
+    let text = yaml("programme", "", TARGET_SIM, steps);
+    let report = ok(play(&text, &env, tmp.path()).await, "exécution");
     assert!(
-        rapport.reussi,
+        report.succeeded,
         "nos-sim sans identifiants doit refuser de démarrer (code 2) : {:?}",
-        statuts(&rapport)
+        statuses(&report)
     );
 
     // un code de sortie différent de celui observé fait échouer l'étape
-    let mauvais_code = etapes.replace("code_sortie: 2", "code_sortie: 0");
-    let texte = yaml("programme_mauvais_code", "", CIBLE_SIM, &mauvais_code);
-    let rapport = ok(jouer(&texte, &env, tmp.chemin()).await, "exécution");
-    assert!(!rapport.reussi);
+    let bad_code = steps.replace("code_sortie: 2", "code_sortie: 0");
+    let text = yaml("programme_mauvais_code", "", TARGET_SIM, &bad_code);
+    let report = ok(play(&text, &env, tmp.path()).await, "exécution");
+    assert!(!report.succeeded);
     assert!(
-        est_echouee(&rapport.etapes[0].statut),
+        is_failed(&report.steps[0].status),
         "{:?}",
-        statuts(&rapport)
+        statuses(&report)
     );
 
     // un texte absent de la sortie fait échouer l'étape
-    let mauvais_texte = etapes.replace("NOS_SIM_MOT_DE_PASSE", "texte-qui-ne-figure-nulle-part");
-    let texte = yaml("programme_mauvais_texte", "", CIBLE_SIM, &mauvais_texte);
-    let rapport = ok(jouer(&texte, &env, tmp.chemin()).await, "exécution");
-    assert!(!rapport.reussi);
+    let bad_text = steps.replace("NOS_SIM_MOT_DE_PASSE", "texte-qui-ne-figure-nulle-part");
+    let text = yaml("programme_mauvais_texte", "", TARGET_SIM, &bad_text);
+    let report = ok(play(&text, &env, tmp.path()).await, "exécution");
+    assert!(!report.succeeded);
     assert!(
-        est_echouee(&rapport.etapes[0].statut),
+        is_failed(&report.steps[0].status),
         "{:?}",
-        statuts(&rapport)
+        statuses(&report)
     );
 }
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn operations_completes() {
-    let etapes = r#"  - nom: ouvrir
-    cible: sim
+async fn operations_complete() {
+    let steps = r#"  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: verrouiller
-    cible: sim
+  - name: verrouiller
+    target: sim
     lock:
       datastore: candidate
-    attendu:
+    expected:
       ok: true
-  - nom: copier
-    cible: sim
+  - name: copier
+    target: sim
     copy-config:
-      cible: candidate
+      target: candidate
       source: '<running/>'
-    attendu:
+    expected:
       ok: true
-  - nom: modifier
-    cible: sim
+  - name: modifier
+    target: sim
     edit-config:
-      cible: candidate
+      target: candidate
       config: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces>'
-    attendu:
+    expected:
       ok: true
-  - nom: lire_candidate
-    cible: sim
+  - name: lire_candidate
+    target: sim
     get-config:
       source: candidate
-    attendu:
+    expected:
       contient_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces>'
-  - nom: valider
-    cible: sim
+  - name: valider
+    target: sim
     commit: {}
-    attendu:
+    expected:
       ok: true
-  - nom: lire_tout
-    cible: sim
+  - name: lire_tout
+    target: sim
     get: {}
-    attendu:
+    expected:
       contient_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces>'
-  - nom: modifier_encore
-    cible: sim
+  - name: modifier_encore
+    target: sim
     edit-config:
-      cible: candidate
+      target: candidate
       config: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e3</name><mtu>1</mtu></interface></interfaces>'
-  - nom: annuler
-    cible: sim
+  - name: annuler
+    target: sim
     discard-changes: {}
-    attendu:
+    expected:
       ok: true
-  - nom: deverrouiller
-    cible: sim
+  - name: deverrouiller
+    target: sim
     unlock:
       datastore: candidate
-    attendu:
+    expected:
       ok: true
-  - nom: supprimer
-    cible: sim
+  - name: delete
+    target: sim
     delete-config:
       datastore: candidate
-    attendu:
+    expected:
       ok: true
-  - nom: fermer
-    cible: sim
+  - name: fermer
+    target: sim
     close-session: {}
 "#;
-    let tmp = Tmp::nouveau("operations");
-    let texte = yaml("operations_completes", "", CIBLE_SIM, etapes);
-    let rapport = ok(jouer(&texte, &[], tmp.chemin()).await, "exécution");
-    assert!(rapport.reussi, "étapes : {:?}", statuts(&rapport));
-    assert_eq!(statuts(&rapport), vec![StatutEtape::Reussie; 12]);
+    let tmp = Temp::new("operations");
+    let text = yaml("operations_complete", "", TARGET_SIM, steps);
+    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    assert_eq!(statuses(&report), vec![StepStatus::Successful; 12]);
 }
 
 // exigence: BRIEF-SEC-5
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn secret_non_divulgue() {
-    let secret = aleatoire("secret");
-    let etapes = r#"  - nom: ouvrir
-    cible: sim
+async fn secret_not_disclosed() {
+    let secret = random("secret");
+    let steps = r#"  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: verifier_secret
-    cible: sim
+  - name: verifier_secret
+    target: sim
     get-config:
       source: running
-    attendu:
+    expected:
       egal_xml: '<note xmlns="urn:nos:test:note">${NOS_TEST_MOT_DE_PASSE}</note>'
-  - nom: fermer
-    cible: sim
+  - name: fermer
+    target: sim
     close-session: {}
 "#;
-    let tmp = Tmp::nouveau("secret");
-    let texte = yaml("secret_non_divulgue", "", CIBLE_SIM, etapes);
+    let tmp = Temp::new("secret");
+    let text = yaml("secret_not_disclosed", "", TARGET_SIM, steps);
     let env = [("NOS_TEST_MOT_DE_PASSE", secret.as_str())];
-    let rapport = ok(jouer(&texte, &env, tmp.chemin()).await, "exécution");
-    assert!(!rapport.reussi);
-    match &rapport.etapes[1].statut {
-        StatutEtape::Echouee(raison) => {
+    let report = ok(play(&text, &env, tmp.path()).await, "exécution");
+    assert!(!report.succeeded);
+    match &report.steps[1].status {
+        StepStatus::Unsuccessful(reason) => {
             assert!(
-                !raison.contains(&secret),
+                !reason.contains(&secret),
                 "la raison de l'échec divulgue le secret"
             );
         }
-        autre => panic!("l'étape doit échouer, obtenu {autre:?}"),
+        other => panic!("l'étape doit échouer, obtenu {other:?}"),
     }
-    assert_eq!(rapport.etapes[2].statut, StatutEtape::NonExecutee);
+    assert_eq!(report.steps[2].status, StepStatus::NotExecuted);
     assert!(
-        !rapport.vers_yaml().contains(&secret),
+        !report.to_yaml().contains(&secret),
         "le rapport divulgue le secret"
     );
 }
@@ -1542,22 +1542,22 @@ async fn secret_non_divulgue() {
 // ---------------------------------------------------------------------------------------
 
 /// Inodes des sockets ouverts par ce processus.
-fn sockets_du_processus() -> BTreeSet<u64> {
+fn process_sockets() -> BTreeSet<u64> {
     let mut inodes = BTreeSet::new();
-    for entree in ok(
+    for entry in ok(
         std::fs::read_dir("/proc/self/fd"),
         "lecture de /proc/self/fd",
     ) {
-        let Ok(entree) = entree else { continue };
-        let Ok(cible) = std::fs::read_link(entree.path()) else {
+        let Ok(entry) = entry else { continue };
+        let Ok(target) = std::fs::read_link(entry.path()) else {
             continue;
         };
-        let texte = cible.to_string_lossy().into_owned();
-        let numero = texte
+        let text = target.to_string_lossy().into_owned();
+        let number_value = text
             .strip_prefix("socket:[")
-            .and_then(|reste| reste.strip_suffix(']'))
+            .and_then(|remains| remains.strip_suffix(']'))
             .and_then(|n| n.parse::<u64>().ok());
-        if let Some(inode) = numero {
+        if let Some(inode) = number_value {
             inodes.insert(inode);
         }
     }
@@ -1565,25 +1565,25 @@ fn sockets_du_processus() -> BTreeSet<u64> {
 }
 
 /// Ports TCP (IPv4) en écoute dont le socket appartient à ce processus.
-fn ports_en_ecoute() -> BTreeSet<u16> {
-    let inodes = sockets_du_processus();
+fn listening_ports() -> BTreeSet<u16> {
+    let inodes = process_sockets();
     let table = ok(
         std::fs::read_to_string("/proc/net/tcp"),
         "lecture de /proc/net/tcp",
     );
     let mut ports = BTreeSet::new();
-    for ligne in table.lines().skip(1) {
-        let colonnes: Vec<&str> = ligne.split_whitespace().collect();
-        if colonnes.len() < 10 || colonnes[3] != "0A" {
+    for line in table.lines().skip(1) {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        if columns.len() < 10 || columns[3] != "0A" {
             continue;
         }
-        let Ok(inode) = colonnes[9].parse::<u64>() else {
+        let Ok(inode) = columns[9].parse::<u64>() else {
             continue;
         };
         if !inodes.contains(&inode) {
             continue;
         }
-        if let Some((_, port)) = colonnes[1].split_once(':')
+        if let Some((_, port)) = columns[1].split_once(':')
             && let Ok(port) = u16::from_str_radix(port, 16)
         {
             ports.insert(port);
@@ -1594,56 +1594,56 @@ fn ports_en_ecoute() -> BTreeSet<u16> {
 
 // exigence: BRIEF-BANC-2
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ressources_liberees() {
-    let _exclusif = VERROU.write().await;
-    let avant = ports_en_ecoute();
-    let etapes = r#"  - nom: ouvrir
-    cible: sim
+async fn released_resources() {
+    let _exclusive = LOCK.write().await;
+    let prior = listening_ports();
+    let steps = r#"  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: patienter
-    attendre:
+  - name: patienter
+    wait:
       secondes: 1
-  - nom: verifier_echec
-    cible: sim
+  - name: verifier_echec
+    target: sim
     get-config:
       source: running
-    attendu:
+    expected:
       egal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>1</mtu></interface></interfaces>'
-  - nom: fermer
-    cible: sim
+  - name: fermer
+    target: sim
     close-session: {}
 "#;
-    let tmp = Tmp::nouveau("liberees");
-    let scenario = analyser_fichiers(&yaml("ressources_liberees", "", CIBLE_SIM, etapes));
-    let fini = Arc::new(AtomicBool::new(false));
-    let (resultat, vus) = tokio::join!(
+    let tmp = Temp::new("liberees");
+    let scenario = parse_files(&yaml("released_resources", "", TARGET_SIM, steps));
+    let finished = Arc::new(AtomicBool::new(false));
+    let (outcome, seen_items) = tokio::join!(
         async {
-            let r = executer(&scenario, &[], tmp.chemin()).await;
-            fini.store(true, Ordering::SeqCst);
+            let r = execute(&scenario, &[], tmp.path()).await;
+            finished.store(true, Ordering::SeqCst);
             r
         },
         async {
-            let mut vus: BTreeSet<u16> = BTreeSet::new();
-            while !fini.load(Ordering::SeqCst) {
-                vus.extend(ports_en_ecoute().difference(&avant).copied());
+            let mut seen_items: BTreeSet<u16> = BTreeSet::new();
+            while !finished.load(Ordering::SeqCst) {
+                seen_items.extend(listening_ports().difference(&prior).copied());
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            vus
+            seen_items
         }
     );
-    let rapport = ok(resultat, "exécution");
-    assert!(!rapport.reussi);
-    let etats = statuts(&rapport);
-    assert_eq!(etats[0], StatutEtape::Reussie);
-    assert_eq!(etats[1], StatutEtape::Reussie);
-    assert!(est_echouee(&etats[2]), "{etats:?}");
-    assert_eq!(etats[3], StatutEtape::NonExecutee);
+    let report = ok(outcome, "exécution");
+    assert!(!report.succeeded);
+    let states = statuses(&report);
+    assert_eq!(states[0], StepStatus::Successful);
+    assert_eq!(states[1], StepStatus::Successful);
+    assert!(is_failed(&states[2]), "{states:?}");
+    assert_eq!(states[3], StepStatus::NotExecuted);
     assert!(
-        !vus.is_empty(),
+        !seen_items.is_empty(),
         "aucun port d'écoute du simulateur interne n'a été observé pendant l'exécution"
     );
-    for port in &vus {
-        let debut = Instant::now();
+    for port in &seen_items {
+        let start = Instant::now();
         loop {
             if tokio::net::TcpStream::connect(("127.0.0.1", *port))
                 .await
@@ -1652,18 +1652,18 @@ async fn ressources_liberees() {
                 break;
             }
             assert!(
-                debut.elapsed() < Duration::from_secs(3),
+                start.elapsed() < Duration::from_secs(3),
                 "le port {port} du simulateur est encore ouvert après l'exécution"
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
-    let debut = Instant::now();
-    while ports_en_ecoute() != avant {
+    let start = Instant::now();
+    while listening_ports() != prior {
         assert!(
-            debut.elapsed() < Duration::from_secs(3),
+            start.elapsed() < Duration::from_secs(3),
             "des ports d'écoute restent ouverts : {:?}",
-            ports_en_ecoute()
+            listening_ports()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1673,191 +1673,191 @@ async fn ressources_liberees() {
 // Codes de sortie, dossiers, rapports
 // ---------------------------------------------------------------------------------------
 
-type Resultat = Result<RapportScenario, ErreurScenario>;
+type Outcome = Result<ScenarioReport, ScenarioError>;
 
-fn rapport_reussi() -> Resultat {
-    Ok(RapportScenario {
-        nom: "r".to_string(),
-        reussi: true,
-        etapes: Vec::new(),
+fn report_succeeded() -> Outcome {
+    Ok(ScenarioReport {
+        name: "r".to_string(),
+        succeeded: true,
+        steps: Vec::new(),
     })
 }
 
-fn rapport_en_echec() -> Resultat {
-    Ok(RapportScenario {
-        nom: "r".to_string(),
-        reussi: false,
-        etapes: Vec::new(),
+fn report_failed() -> Outcome {
+    Ok(ScenarioReport {
+        name: "r".to_string(),
+        succeeded: false,
+        steps: Vec::new(),
     })
 }
 
-fn erreur_invalide() -> Resultat {
-    Err(ErreurScenario::Invalide {
-        chemin: None,
-        problemes: Vec::new(),
+fn invalid_error() -> Outcome {
+    Err(ScenarioError::Invalid {
+        path: None,
+        problems: Vec::new(),
     })
 }
 
-fn erreur_yaml() -> Resultat {
-    Err(ErreurScenario::Yaml {
-        chemin: None,
+fn yaml_error() -> Outcome {
+    Err(ScenarioError::Yaml {
+        path: None,
         message: "x".to_string(),
     })
 }
 
-fn erreur_lecture() -> Resultat {
-    Err(ErreurScenario::Lecture {
-        chemin: PathBuf::from("x"),
-        raison: "x".to_string(),
+fn read_error() -> Outcome {
+    Err(ScenarioError::Read {
+        path: PathBuf::from("x"),
+        reason: "x".to_string(),
     })
 }
 
-fn erreur_variable() -> Resultat {
-    Err(ErreurScenario::VariableManquante {
-        nom: "X".to_string(),
+fn variable_error() -> Outcome {
+    Err(ScenarioError::MissingVariable {
+        name: "X".to_string(),
     })
 }
 
-fn erreur_execution() -> Resultat {
-    Err(ErreurScenario::Execution {
-        etape: "e".to_string(),
-        raison: "x".to_string(),
+fn execution_error() -> Outcome {
+    Err(ScenarioError::Execution {
+        step: "e".to_string(),
+        reason: "x".to_string(),
     })
 }
 
-fn erreur_ecriture() -> Resultat {
-    Err(ErreurScenario::Ecriture {
-        chemin: PathBuf::from("x"),
-        raison: "x".to_string(),
+fn write_failure() -> Outcome {
+    Err(ScenarioError::Write {
+        path: PathBuf::from("x"),
+        reason: "x".to_string(),
     })
 }
 
 // exigence: BRIEF-TEST-4
 #[test]
-fn codes_sortie() {
-    assert_eq!(code_sortie(&[]), 0, "liste vide");
-    assert_eq!(code_sortie(&[rapport_reussi()]), 0);
-    assert_eq!(code_sortie(&[rapport_en_echec()]), 1);
-    assert_eq!(code_sortie(&[erreur_invalide()]), 2);
-    assert_eq!(code_sortie(&[erreur_yaml()]), 2);
-    assert_eq!(code_sortie(&[erreur_lecture()]), 2);
-    assert_eq!(code_sortie(&[erreur_variable()]), 3);
-    assert_eq!(code_sortie(&[erreur_execution()]), 3);
-    assert_eq!(code_sortie(&[erreur_ecriture()]), 3);
+fn exit_codes() {
+    assert_eq!(exit_code(&[]), 0, "liste vide");
+    assert_eq!(exit_code(&[report_succeeded()]), 0);
+    assert_eq!(exit_code(&[report_failed()]), 1);
+    assert_eq!(exit_code(&[invalid_error()]), 2);
+    assert_eq!(exit_code(&[yaml_error()]), 2);
+    assert_eq!(exit_code(&[read_error()]), 2);
+    assert_eq!(exit_code(&[variable_error()]), 3);
+    assert_eq!(exit_code(&[execution_error()]), 3);
+    assert_eq!(exit_code(&[write_failure()]), 3);
 
     // le plus grand code l'emporte, quel que soit l'ordre
-    assert_eq!(code_sortie(&[rapport_reussi(), rapport_en_echec()]), 1);
-    assert_eq!(code_sortie(&[rapport_en_echec(), rapport_reussi()]), 1);
-    assert_eq!(code_sortie(&[rapport_en_echec(), erreur_invalide()]), 2);
-    assert_eq!(code_sortie(&[erreur_invalide(), rapport_en_echec()]), 2);
-    assert_eq!(code_sortie(&[erreur_invalide(), erreur_variable()]), 3);
-    assert_eq!(code_sortie(&[erreur_variable(), erreur_invalide()]), 3);
-    assert_eq!(code_sortie(&[erreur_execution(), rapport_en_echec()]), 3);
-    assert_eq!(code_sortie(&[rapport_en_echec(), erreur_ecriture()]), 3);
+    assert_eq!(exit_code(&[report_succeeded(), report_failed()]), 1);
+    assert_eq!(exit_code(&[report_failed(), report_succeeded()]), 1);
+    assert_eq!(exit_code(&[report_failed(), invalid_error()]), 2);
+    assert_eq!(exit_code(&[invalid_error(), report_failed()]), 2);
+    assert_eq!(exit_code(&[invalid_error(), variable_error()]), 3);
+    assert_eq!(exit_code(&[variable_error(), invalid_error()]), 3);
+    assert_eq!(exit_code(&[execution_error(), report_failed()]), 3);
+    assert_eq!(exit_code(&[report_failed(), write_failure()]), 3);
     assert_eq!(
-        code_sortie(&[
-            rapport_reussi(),
-            rapport_en_echec(),
-            erreur_yaml(),
-            rapport_reussi()
+        exit_code(&[
+            report_succeeded(),
+            report_failed(),
+            yaml_error(),
+            report_succeeded()
         ]),
         2
     );
     assert_eq!(
-        code_sortie(&[
-            erreur_lecture(),
-            rapport_reussi(),
-            erreur_execution(),
-            rapport_en_echec()
+        exit_code(&[
+            read_error(),
+            report_succeeded(),
+            execution_error(),
+            report_failed()
         ]),
         3
     );
-    assert_eq!(code_sortie(&[rapport_reussi(), rapport_reussi()]), 0);
+    assert_eq!(exit_code(&[report_succeeded(), report_succeeded()]), 0);
 }
 
 // exigence: BRIEF-TEST-4
 #[test]
-fn charger_dossier_ordre() {
-    let dossier = fixtures().join("dossier_ordre");
-    let scenarios = ok(Scenario::charger_dossier(&dossier), "chargement du dossier");
+fn load_folder_order() {
+    let folder = fixtures().join("dossier_ordre");
+    let scenarios = ok(Scenario::load_folder(&folder), "chargement du dossier");
     // a.yaml avant b.yaml (ordre des fichiers, pas des noms de scénarios) ; le sous-dossier,
     // dont le fichier est illisible, et le fichier .txt sont ignorés
-    let noms: Vec<&str> = scenarios.iter().map(|s| s.nom.as_str()).collect();
-    assert_eq!(noms, vec!["zz_a", "aa_b"]);
+    let names: Vec<&str> = scenarios.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, vec!["zz_a", "aa_b"]);
     assert!(
         scenarios
             .iter()
-            .all(|s| s.dossier.ends_with("dossier_ordre"))
+            .all(|s| s.folder.ends_with("dossier_ordre"))
     );
 
     // un dossier inexistant est une erreur de lecture
     let absent = fixtures().join("n_existe_pas");
-    match Scenario::charger_dossier(&absent).err() {
-        Some(ErreurScenario::Lecture { chemin, .. }) => assert_eq!(chemin, absent),
+    match Scenario::load_folder(&absent).err() {
+        Some(ScenarioError::Read { path, .. }) => assert_eq!(path, absent),
         _ => panic!("ErreurScenario::Lecture attendue pour un dossier absent"),
     }
 }
 
 // exigence: BRIEF-TEST-4
 #[test]
-fn rapport_yaml() {
-    let rapport = RapportScenario {
-        nom: "rapport_demo".to_string(),
-        reussi: false,
-        etapes: vec![
-            ResultatEtape {
-                nom: "ouvrir".to_string(),
-                statut: StatutEtape::Reussie,
-                duree_ms: 12,
+fn report_yaml() {
+    let report = ScenarioReport {
+        name: "rapport_demo".to_string(),
+        succeeded: false,
+        steps: vec![
+            StepResult {
+                name: "ouvrir".to_string(),
+                status: StepStatus::Successful,
+                duration_ms: 12,
             },
-            ResultatEtape {
-                nom: "lire".to_string(),
-                statut: StatutEtape::Echouee("attendu egal_xml non satisfait".to_string()),
-                duree_ms: 7,
+            StepResult {
+                name: "lire".to_string(),
+                status: StepStatus::Unsuccessful("attendu egal_xml non satisfait".to_string()),
+                duration_ms: 7,
             },
-            ResultatEtape {
-                nom: "fermer".to_string(),
-                statut: StatutEtape::NonExecutee,
-                duree_ms: 0,
+            StepResult {
+                name: "fermer".to_string(),
+                status: StepStatus::NotExecuted,
+                duration_ms: 0,
             },
         ],
     };
-    let texte = rapport.vers_yaml();
-    let valeur: yaml_serde::Value = ok(yaml_serde::from_str(&texte), "YAML du rapport");
+    let text = report.to_yaml();
+    let value: yaml_serde::Value = ok(yaml_serde::from_str(&text), "YAML du rapport");
     assert_eq!(
-        valeur.get("nom").and_then(|v| v.as_str()),
+        value.get("nom").and_then(|v| v.as_str()),
         Some("rapport_demo")
     );
-    assert_eq!(valeur.get("reussi").and_then(|v| v.as_bool()), Some(false));
-    let etapes = some(
-        valeur.get("etapes").and_then(|v| v.as_sequence()),
+    assert_eq!(value.get("reussi").and_then(|v| v.as_bool()), Some(false));
+    let steps = some(
+        value.get("etapes").and_then(|v| v.as_sequence()),
         "liste des étapes",
     );
-    assert_eq!(etapes.len(), 3);
+    assert_eq!(steps.len(), 3);
 
-    let champ = |i: usize, cle: &str| {
-        etapes[i]
-            .get(cle)
+    let field = |i: usize, key: &str| {
+        steps[i]
+            .get(key)
             .and_then(|v| v.as_str())
             .map(str::to_string)
     };
-    assert_eq!(champ(0, "nom").as_deref(), Some("ouvrir"));
-    assert_eq!(champ(0, "statut").as_deref(), Some("reussie"));
-    assert_eq!(etapes[0].get("duree_ms").and_then(|v| v.as_u64()), Some(12));
-    assert!(etapes[0].get("message").is_none());
+    assert_eq!(field(0, "nom").as_deref(), Some("ouvrir"));
+    assert_eq!(field(0, "statut").as_deref(), Some("reussie"));
+    assert_eq!(steps[0].get("duree_ms").and_then(|v| v.as_u64()), Some(12));
+    assert!(steps[0].get("message").is_none());
 
-    assert_eq!(champ(1, "nom").as_deref(), Some("lire"));
-    assert_eq!(champ(1, "statut").as_deref(), Some("echouee"));
-    assert_eq!(etapes[1].get("duree_ms").and_then(|v| v.as_u64()), Some(7));
+    assert_eq!(field(1, "nom").as_deref(), Some("lire"));
+    assert_eq!(field(1, "statut").as_deref(), Some("echouee"));
+    assert_eq!(steps[1].get("duree_ms").and_then(|v| v.as_u64()), Some(7));
     assert_eq!(
-        champ(1, "message").as_deref(),
+        field(1, "message").as_deref(),
         Some("attendu egal_xml non satisfait")
     );
 
-    assert_eq!(champ(2, "nom").as_deref(), Some("fermer"));
-    assert_eq!(champ(2, "statut").as_deref(), Some("non_executee"));
-    assert_eq!(etapes[2].get("duree_ms").and_then(|v| v.as_u64()), Some(0));
-    assert!(etapes[2].get("message").is_none());
+    assert_eq!(field(2, "nom").as_deref(), Some("fermer"));
+    assert_eq!(field(2, "statut").as_deref(), Some("non_executee"));
+    assert_eq!(steps[2].get("duree_ms").and_then(|v| v.as_u64()), Some(0));
+    assert!(steps[2].get("message").is_none());
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1865,11 +1865,11 @@ fn rapport_yaml() {
 // ---------------------------------------------------------------------------------------
 
 /// Lance une commande ; renvoie le code de sortie et les sorties standard et d'erreur.
-fn lancer(commande: &mut Command) -> (i32, String) {
-    let sortie = ok(commande.output(), "lancement de nos-scenario");
-    let mut texte = String::from_utf8_lossy(&sortie.stdout).into_owned();
-    texte.push_str(&String::from_utf8_lossy(&sortie.stderr));
-    (some(sortie.status.code(), "code de sortie"), texte)
+fn launch(command: &mut Command) -> (i32, String) {
+    let output = ok(command.output(), "lancement de nos-scenario");
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    (some(output.status.code(), "code de sortie"), text)
 }
 
 fn nos_scenario() -> Command {
@@ -1878,96 +1878,96 @@ fn nos_scenario() -> Command {
 
 // exigence: BRIEF-TEST-4
 #[test]
-fn binaire_verifier() {
-    let valides = fixtures().join("valides");
-    let (code, texte) = lancer(nos_scenario().arg("--verifier").arg(&valides));
-    assert_eq!(code, 0, "--verifier valides/ : {texte}");
+fn binary_verify() {
+    let valid_items = fixtures().join("valides");
+    let (code, text) = launch(nos_scenario().arg("--verify").arg(&valid_items));
+    assert_eq!(code, 0, "--verify valides/ : {text}");
 
-    let invalides = fixtures().join("invalides");
-    let (code, texte) = lancer(nos_scenario().arg("--verifier").arg(&invalides));
-    assert_eq!(code, 2, "--verifier invalides/ : {texte}");
+    let invalid_items = fixtures().join("invalides");
+    let (code, text) = launch(nos_scenario().arg("--verify").arg(&invalid_items));
+    assert_eq!(code, 2, "--verify invalides/ : {text}");
     assert!(
-        texte.contains("action_inconnue.yaml"),
-        "la sortie doit citer le chemin du fichier invalide : {texte}"
+        text.contains("action_inconnue.yaml"),
+        "la sortie doit citer le chemin du fichier invalide : {text}"
     );
 
-    let (code, texte) = lancer(
+    let (code, text) = launch(
         nos_scenario()
-            .arg("--verifier")
-            .arg(valides.join("simple.yaml")),
+            .arg("--verify")
+            .arg(valid_items.join("simple.yaml")),
     );
-    assert_eq!(code, 0, "{texte}");
+    assert_eq!(code, 0, "{text}");
 
-    let (code, texte) = lancer(
+    let (code, text) = launch(
         nos_scenario()
-            .arg("--verifier")
-            .arg(invalides.join("etapes_doublees.yaml")),
+            .arg("--verify")
+            .arg(invalid_items.join("etapes_doublees.yaml")),
     );
-    assert_eq!(code, 2, "{texte}");
-    assert!(texte.contains("etapes_doublees.yaml"), "{texte}");
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("etapes_doublees.yaml"), "{text}");
     assert!(
-        texte
+        text
             .lines()
             .any(|l| l.contains("etapes_doublees.yaml") && l.contains("lire")),
-        "une ligne doit citer le fichier et l'étape en double : {texte}"
+        "une ligne doit citer le fichier et l'étape en double : {text}"
     );
 
-    let (code, texte) = lancer(
+    let (code, text) = launch(
         nos_scenario()
-            .arg("--verifier")
-            .arg(invalides.join("mot_de_passe_litteral.yaml")),
+            .arg("--verify")
+            .arg(invalid_items.join("mot_de_passe_litteral.yaml")),
     );
-    assert_eq!(code, 2, "{texte}");
-    assert!(texte.contains("mot_de_passe_litteral.yaml"), "{texte}");
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("mot_de_passe_litteral.yaml"), "{text}");
 }
 
 // exigence: BRIEF-TEST-4
 #[test]
-fn binaire_execution() {
-    let tmp = Tmp::nouveau("binaire");
-    let rapport = tmp.chemin().join("r.yaml");
-    let captures = tmp.chemin().join("captures");
-    let (code, texte) = lancer(
+fn binary_execution() {
+    let tmp = Temp::new("binaire");
+    let report = tmp.path().join("r.yaml");
+    let captures = tmp.path().join("captures");
+    let (code, text) = launch(
         nos_scenario()
-            .current_dir(tmp.chemin())
+            .current_dir(tmp.path())
             .arg("--rapport")
-            .arg(&rapport)
+            .arg(&report)
             .arg("--captures")
             .arg(&captures)
             .arg(fixtures().join("valides").join("simple.yaml")),
     );
-    assert_eq!(code, 0, "{texte}");
+    assert_eq!(code, 0, "{text}");
     assert!(
-        texte.lines().any(|l| l.trim() == "OK lecture_simple"),
-        "ligne « OK lecture_simple » attendue : {texte}"
+        text.lines().any(|l| l.trim() == "OK lecture_simple"),
+        "ligne « OK lecture_simple » attendue : {text}"
     );
-    assert!(rapport.is_file(), "rapport absent : {}", rapport.display());
-    let contenu = lire_fichier(&rapport);
-    assert!(contenu.contains("lecture_simple"), "{contenu}");
-    assert!(contenu.contains("reussi: true"), "{contenu}");
-    let _: yaml_serde::Value = ok(yaml_serde::from_str(&contenu), "YAML du rapport");
+    assert!(report.is_file(), "rapport absent : {}", report.display());
+    let content = read_file(&report);
+    assert!(content.contains("lecture_simple"), "{content}");
+    assert!(content.contains("succeeded: true"), "{content}");
+    let _: yaml_serde::Value = ok(yaml_serde::from_str(&content), "YAML du rapport");
 
-    let (code, texte) = lancer(
+    let (code, text) = launch(
         nos_scenario()
-            .current_dir(tmp.chemin())
+            .current_dir(tmp.path())
             .arg("--captures")
             .arg(&captures)
             .arg(fixtures().join("valides").join("echec_attendu.yaml")),
     );
-    assert_eq!(code, 1, "{texte}");
+    assert_eq!(code, 1, "{text}");
     assert!(
-        texte
+        text
             .lines()
             .any(|l| l.trim_start().starts_with("ECHEC echec_attendu étape lire")),
-        "ligne « ECHEC echec_attendu étape lire » attendue : {texte}"
+        "ligne « ECHEC echec_attendu étape lire » attendue : {text}"
     );
 
-    let (code, texte) = lancer(
+    let (code, text) = launch(
         nos_scenario()
-            .current_dir(tmp.chemin())
+            .current_dir(tmp.path())
             .arg("--captures")
             .arg(&captures)
             .arg(fixtures().join("invalides").join("version_2.yaml")),
     );
-    assert_eq!(code, 2, "{texte}");
+    assert_eq!(code, 2, "{text}");
 }

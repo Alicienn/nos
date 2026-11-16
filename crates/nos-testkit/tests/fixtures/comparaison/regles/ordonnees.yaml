@@ -1,2 +1,2 @@
-listes_ordonnees: ["/acl/regles"]
-attributs_ignores: [message-id]
+ordered_lists: ["/acl/rules"]
+ignored_attributes: [message-id]

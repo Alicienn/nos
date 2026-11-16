@@ -2,8 +2,8 @@
 //!
 //! Configs A et B tirées sur le module de test `t-plan` / `t-plan-aug` (inventé, écrit ci-dessous) :
 //! 0 à 20 interfaces, 0 à 5 règles `ordered-by user`, valeurs dans de petits ensembles pour que A et B
-//! se recoupent. Réglages : `{candidate avec verrou, running avec verrou, running sans verrou}`
-//! × `{delete, remove}` × `mode_defauts` `{Reduire, Explicite}` (la cible `candidate` sans verrou est
+//! se recoupent. Réglages : `{candidate with lock, running with lock, running without lock}`
+//! × `{delete, remove}` × `defaults_mode` `{Reduce, Explicit}` (la cible `candidate` sans verrou est
 //! refusée, elle a son test dans `plan.rs`). Aucun fichier `proptest-regressions/` : un cas de
 //! régression trouvé devient un test ordinaire.
 
@@ -11,20 +11,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 
-use nos_connect::netconf_client::Capacites;
-use nos_connect::profil::{ProfilEquipement, ReglagesEffectifs};
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::{CheminDonnees, Predicat};
+use nos_connect::netconf_client::Capabilities;
+use nos_connect::profile::{DeviceProfile, EffectiveSettings};
+use nos_data::tree::DataTree;
+use nos_data::path::{DataPath, Predicate};
 use nos_data::codec_xml::{
-    OptionsDecodage, OptionsEncodage, decoder_edition_xml, encoder_edition_xml,
+    DecodingOptions, EncodingOptions, decoder_edition_xml, encoder_edition_xml,
 };
-use nos_data::defauts::{ModeDefauts, forme_explicite, forme_reduite};
+use nos_data::defaults::{DefaultMode, explicit_form, reduced_form};
 use nos_data::diff::diff;
-use nos_data::fusion::{NoeudEdition, appliquer_edition};
-use nos_devices::ecarts::comparer;
-use nos_store::moteur::{ConfigStockee, IdEquipement, NumeroCommit};
-use nos_txn::plan::{Plan, calculer_plan};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_data::merge::{NodeEdition, apply_edition};
+use nos_devices::drifts::compare;
+use nos_store::engine::{ConfigStored, DeviceId, CommitNumber};
+use nos_txn::plan::{Plan, compute_plan};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 use proptest::prelude::*;
 
 const T_PLAN: &str = r#"
@@ -55,12 +55,12 @@ module t-plan-aug {
 }
 "#;
 
-trait Attendu<T> {
-    fn attendu(self) -> T;
+trait Expected<T> {
+    fn expected(self) -> T;
 }
 
-impl<T, E: Debug> Attendu<T> for Result<T, E> {
-    fn attendu(self) -> T {
+impl<T, E: Debug> Expected<T> for Result<T, E> {
+    fn expected(self) -> T {
         match self {
             Ok(v) => v,
             Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
@@ -68,26 +68,26 @@ impl<T, E: Debug> Attendu<T> for Result<T, E> {
     }
 }
 
-fn ctx() -> Arc<ContexteYang> {
-    static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn ctx() -> Arc<YangContext> {
+    static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
     CTX.get_or_init(|| {
-        let c = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(T_PLAN, FormatSource::Yang)
-            .attendu()
-            .ajouter_module_texte(T_PLAN_AUG, FormatSource::Yang)
-            .attendu()
-            .compiler()
-            .attendu();
+        let c = ContextBuilder::new()
+            .add_module_text(T_PLAN, FormatSource::Yang)
+            .expected()
+            .add_module_text(T_PLAN_AUG, FormatSource::Yang)
+            .expected()
+            .compile()
+            .expected();
         Arc::new(c)
     })
     .clone()
 }
 
-fn p(texte: &str) -> CheminDonnees {
-    CheminDonnees::analyser(texte).attendu()
+fn p(text: &str) -> DataPath {
+    DataPath::parse(text).expected()
 }
 
-fn echec<E: Debug>(e: E) -> TestCaseError {
+fn failure<E: Debug>(e: E) -> TestCaseError {
     TestCaseError::fail(format!("{e:?}"))
 }
 
@@ -97,27 +97,27 @@ fn echec<E: Debug>(e: E) -> TestCaseError {
 struct SpecIf {
     description: Option<u8>,
     mtu: Option<u8>,
-    actif: Option<bool>,
-    etiquettes: BTreeSet<u8>,
-    couleur: Option<u8>,
+    active: Option<bool>,
+    labels: BTreeSet<u8>,
+    color: Option<u8>,
 }
 
 #[derive(Debug, Clone)]
 struct Spec {
-    systeme: Option<u8>,
+    system: Option<u8>,
     interfaces: BTreeMap<u8, SpecIf>,
-    regles: Vec<u32>,
+    rules: Vec<u32>,
 }
 
 #[derive(Debug, Clone)]
-struct Cas {
+struct Case {
     a: Spec,
     /// `None` : B = A.
     b: Option<Spec>,
     /// 0 : candidate avec verrou ; 1 : running avec verrou ; 2 : running sans verrou.
-    cible: u8,
+    target: u8,
     remove: bool,
-    explicite: bool,
+    explicit: bool,
 }
 
 fn spec_if() -> impl Strategy<Value = SpecIf> {
@@ -128,12 +128,12 @@ fn spec_if() -> impl Strategy<Value = SpecIf> {
         prop::collection::btree_set(0u8..4, 0..=3),
         prop::option::of(0u8..3),
     )
-        .prop_map(|(description, mtu, actif, etiquettes, couleur)| SpecIf {
+        .prop_map(|(description, mtu, active, labels, color)| SpecIf {
             description,
             mtu,
-            actif,
-            etiquettes,
-            couleur,
+            active,
+            labels,
+            color,
         })
 }
 
@@ -143,18 +143,18 @@ fn spec() -> impl Strategy<Value = Spec> {
         prop::collection::btree_map(0u8..24, spec_if(), 0..=20),
         prop::collection::vec(1u32..8, 0..=5),
     )
-        .prop_map(|(systeme, interfaces, regles)| {
-            let mut vues = BTreeSet::new();
-            let regles = regles.into_iter().filter(|k| vues.insert(*k)).collect();
+        .prop_map(|(system, interfaces, rules)| {
+            let mut views = BTreeSet::new();
+            let rules = rules.into_iter().filter(|k| views.insert(*k)).collect();
             Spec {
-                systeme,
+                system,
                 interfaces,
-                regles,
+                rules,
             }
         })
 }
 
-fn cas() -> impl Strategy<Value = Cas> {
+fn case() -> impl Strategy<Value = Case> {
     (
         spec(),
         prop::option::of(spec()),
@@ -162,83 +162,83 @@ fn cas() -> impl Strategy<Value = Cas> {
         any::<bool>(),
         any::<bool>(),
     )
-        .prop_map(|(a, b, cible, remove, explicite)| Cas {
+        .prop_map(|(a, b, target, remove, explicit)| Case {
             a,
             b,
-            cible,
+            target,
             remove,
-            explicite,
+            explicit,
         })
 }
 
 const MTUS: [&str; 4] = ["68", "1400", "1500", "9000"];
 
-fn texte(a: &mut ArbreDonnees, chemin: &str, t: &str) {
-    a.definir_texte(&p(chemin), t).attendu();
+fn text(a: &mut DataTree, path: &str, t: &str) {
+    a.define_text(&p(path), t).expected();
 }
 
-fn construire(s: &Spec) -> ArbreDonnees {
-    let mut a = ArbreDonnees::nouveau(ctx());
-    if let Some(n) = s.systeme {
-        texte(&mut a, "/t-plan:systeme/nom", &format!("s{n}"));
+fn build(s: &Spec) -> DataTree {
+    let mut a = DataTree::new(ctx());
+    if let Some(n) = s.system {
+        text(&mut a, "/t-plan:systeme/nom", &format!("s{n}"));
     }
     for (k, f) in &s.interfaces {
         let i = format!("/t-plan:interface[nom='if{k:02}']");
-        a.creer(&p(&i)).attendu();
+        a.create(&p(&i)).expected();
         if let Some(d) = f.description {
-            texte(&mut a, &format!("{i}/description"), &format!("d{d}"));
+            text(&mut a, &format!("{i}/description"), &format!("d{d}"));
         }
         if let Some(m) = f.mtu {
-            texte(&mut a, &format!("{i}/mtu"), MTUS[m as usize]);
+            text(&mut a, &format!("{i}/mtu"), MTUS[m as usize]);
         }
-        if let Some(x) = f.actif {
-            texte(
+        if let Some(x) = f.active {
+            text(
                 &mut a,
                 &format!("{i}/actif"),
                 if x { "true" } else { "false" },
             );
         }
-        for e in &f.etiquettes {
+        for e in &f.labels {
             let v = format!("e{e}");
-            texte(&mut a, &format!("{i}/etiquette[.='{v}']"), &v);
+            text(&mut a, &format!("{i}/etiquette[.='{v}']"), &v);
         }
-        if let Some(c) = f.couleur {
-            texte(&mut a, &format!("{i}/t-plan-aug:couleur"), &format!("c{c}"));
+        if let Some(c) = f.color {
+            text(&mut a, &format!("{i}/t-plan-aug:couleur"), &format!("c{c}"));
         }
     }
-    for k in &s.regles {
-        a.creer(&p(&format!("/t-plan:regle[id='{k}']"))).attendu();
+    for k in &s.rules {
+        a.create(&p(&format!("/t-plan:regle[id='{k}']"))).expected();
     }
     a
 }
 
-fn reglages(c: &Cas) -> ReglagesEffectifs {
-    let (cible, verrou) = match c.cible {
+fn settings(c: &Case) -> EffectiveSettings {
+    let (target, lock) = match c.target {
         0 => ("candidate", true),
         1 => ("running", true),
         _ => ("running", false),
     };
     let yaml = format!(
-        r#"nom: t-profil
-marque: exemple
-modele: banc
-famille: test
-niveau_support: communautaire
-reconnaissance:
+        r#"name: t-profil
+brand: exemple
+model: banc
+family: test
+support_level: communautaire
+recognition:
   - "urn:ietf:params:netconf:base:*"
 modules:
-  depart: ["t-plan"]
-datastore_cible: {cible}
-verrouiller: {verrou}
-valider_avant_commit: true
-suppression: {}
-operation_par_defaut: merge
-mode_defauts: {}
-filtres_lecture:
+  departure: ["t-plan"]
+target_datastore: {target}
+acquire_lock: {lock}
+validate_before_commit: true
+deletion: {}
+default_operation: merge
+defaults_mode: {}
+read_filters:
   - '<systeme xmlns="urn:nos:test:plan"/>'
 "#,
         if c.remove { "remove" } else { "delete" },
-        if c.explicite { "explicit" } else { "trim" },
+        if c.explicit { "explicit" } else { "trim" },
     );
     let uris: Vec<String> = [
         "urn:ietf:params:netconf:base:1.0",
@@ -250,49 +250,49 @@ filtres_lecture:
     .iter()
     .map(|s| (*s).to_owned())
     .collect();
-    let caps = Capacites::depuis_uris(&uris).attendu();
-    ProfilEquipement::depuis_yaml(&yaml)
-        .attendu()
-        .reglages_effectifs(&caps)
-        .attendu()
+    let caps = Capabilities::from_uris(&uris).expected();
+    DeviceProfile::from_yaml(&yaml)
+        .expected()
+        .effective_settings(&caps)
+        .expected()
 }
 
-fn forme(a: &ArbreDonnees, mode: ModeDefauts) -> ArbreDonnees {
+fn form(a: &DataTree, mode: DefaultMode) -> DataTree {
     match mode {
-        ModeDefauts::Explicite => forme_explicite(a),
-        _ => forme_reduite(a),
+        DefaultMode::Explicit => explicit_form(a),
+        _ => reduced_form(a),
     }
 }
 
-fn stockee(a: &ArbreDonnees) -> ConfigStockee {
-    ConfigStockee {
-        arbre: a.clone(),
-        version: NumeroCommit(12),
-        empreinte_schema: a.empreinte_schema(),
+fn stored(a: &DataTree) -> ConfigStored {
+    ConfigStored {
+        tree: a.clone(),
+        version: CommitNumber(12),
+        fingerprint_schema: a.fingerprint_schema(),
     }
 }
 
-fn calculer(
-    a: &ArbreDonnees,
-    b: &ArbreDonnees,
-    r: &ReglagesEffectifs,
+fn compute(
+    a: &DataTree,
+    b: &DataTree,
+    r: &EffectiveSettings,
 ) -> Result<Plan, TestCaseError> {
-    let id = IdEquipement::nouveau("r1").map_err(echec)?;
-    calculer_plan(&id, &stockee(a), b, r).map_err(echec)
+    let id = DeviceId::new("r1").map_err(failure)?;
+    compute_plan(&id, &stored(a), b, r).map_err(failure)
 }
 
-fn appliquer(a: &ArbreDonnees, plan: &Plan) -> Result<ArbreDonnees, TestCaseError> {
+fn apply(a: &DataTree, plan: &Plan) -> Result<DataTree, TestCaseError> {
     let edition =
-        decoder_edition_xml(&ctx(), &plan.charge, &OptionsDecodage::default()).map_err(echec)?;
-    let mut resultat = a.clone();
-    appliquer_edition(&mut resultat, &edition, plan.operation_defaut).map_err(echec)?;
-    Ok(resultat)
+        decoder_edition_xml(&ctx(), &plan.load, &DecodingOptions::default()).map_err(failure)?;
+    let mut outcome = a.clone();
+    apply_edition(&mut outcome, &edition, plan.default_operation).map_err(failure)?;
+    Ok(outcome)
 }
 
-fn arbres(c: &Cas) -> (ArbreDonnees, ArbreDonnees) {
-    let a = construire(&c.a);
+fn trees(c: &Case) -> (DataTree, DataTree) {
+    let a = build(&c.a);
     let b = match &c.b {
-        Some(s) => construire(s),
+        Some(s) => build(s),
         None => a.clone(),
     };
     (a, b)
@@ -300,26 +300,26 @@ fn arbres(c: &Cas) -> (ArbreDonnees, ArbreDonnees) {
 
 /// Vérifie la minimalité sur les nœuds de l'édition (récursif).
 fn minimal(
-    noeuds: &[NoeudEdition],
-    na: &ArbreDonnees,
-    nb: &ArbreDonnees,
+    nodes: &[NodeEdition],
+    na: &DataTree,
+    count: &DataTree,
 ) -> Result<(), TestCaseError> {
-    for n in noeuds {
-        if let Some(v) = &n.valeur {
-            let est_cle = match (n.chemin.parent(), n.chemin.derniere_etape()) {
-                (Some(parent), Some(etape)) => match parent.derniere_etape().map(|e| &e.predicat) {
-                    Some(Predicat::Cles(cles)) => cles.iter().any(|(nom, _)| *nom == etape.nom),
+    for n in nodes {
+        if let Some(v) = &n.value {
+            let is_key = match (n.path.parent(), n.path.last_step()) {
+                (Some(parent), Some(step)) => match parent.last_step().map(|e| &e.predicate) {
+                    Some(Predicate::Keys(keys)) => keys.iter().any(|(name, _)| *name == step.name),
                     _ => false,
                 },
                 _ => false,
             };
-            if !est_cle {
-                let va = na.obtenir(&n.chemin).and_then(|x| x.valeur().cloned());
-                let vb = nb.obtenir(&n.chemin).and_then(|x| x.valeur().cloned());
-                prop_assert!(va != vb, "feuille inchangée envoyée : {} = {v:?}", n.chemin);
+            if !is_key {
+                let va = na.obtain(&n.path).and_then(|x| x.value().cloned());
+                let vb = count.obtain(&n.path).and_then(|x| x.value().cloned());
+                prop_assert!(va != vb, "feuille inchangée envoyée : {} = {v:?}", n.path);
             }
         }
-        minimal(&n.enfants, na, nb)?;
+        minimal(&n.children, na, count)?;
     }
     Ok(())
 }
@@ -329,87 +329,87 @@ proptest! {
 
     // exigence: BRIEF-SIG-1, BRIEF-TEST-2
     #[test]
-    fn prop_plan_applique_donne_la_cible(c in cas()) {
-        let (a, b) = arbres(&c);
-        let r = reglages(&c);
-        let plan = calculer(&a, &b, &r)?;
-        let resultat = appliquer(&a, &plan)?;
-        let mode = plan.mode_defauts;
-        // À la normalisation du mode près : `comparer` est vide.
-        let ecart = comparer(&resultat, &b, mode).map_err(echec)?;
-        prop_assert!(ecart.est_vide());
-        prop_assert_eq!(forme(&resultat, mode), forme(&b, mode));
+    fn prop_plan_applique_donne_la_cible(c in case()) {
+        let (a, b) = trees(&c);
+        let r = settings(&c);
+        let plan = compute(&a, &b, &r)?;
+        let outcome = apply(&a, &plan)?;
+        let mode = plan.defaults_mode;
+        // À la normalisation du mode près : `compare` est vide.
+        let drift = compare(&outcome, &b, mode).map_err(failure)?;
+        prop_assert!(drift.is_empty());
+        prop_assert_eq!(form(&outcome, mode), form(&b, mode));
         // Exactement B quand A et B sont déjà normalisés.
-        if forme(&a, mode) == a && forme(&b, mode) == b {
-            prop_assert_eq!(resultat, b);
+        if form(&a, mode) == a && form(&b, mode) == b {
+            prop_assert_eq!(outcome, b);
         }
     }
 
     // exigence: NSO-TXN-DRYRUN-01, BRIEF-TEST-2
     #[test]
-    fn prop_plan_vide_si_et_seulement_si_egal(c in cas()) {
-        let (a, b) = arbres(&c);
-        let r = reglages(&c);
-        let plan = calculer(&a, &b, &r)?;
-        let ecart = comparer(&a, &b, plan.mode_defauts).map_err(echec)?;
-        prop_assert_eq!(plan.etapes.is_empty(), ecart.est_vide());
-        prop_assert_eq!(plan.charge.is_empty(), plan.etapes.is_empty());
-        prop_assert_eq!(plan.est_vide(), plan.etapes.is_empty());
+    fn prop_plan_vide_si_et_seulement_si_egal(c in case()) {
+        let (a, b) = trees(&c);
+        let r = settings(&c);
+        let plan = compute(&a, &b, &r)?;
+        let drift = compare(&a, &b, plan.defaults_mode).map_err(failure)?;
+        prop_assert_eq!(plan.steps.is_empty(), drift.is_empty());
+        prop_assert_eq!(plan.load.is_empty(), plan.steps.is_empty());
+        prop_assert_eq!(plan.is_empty(), plan.steps.is_empty());
         if c.b.is_none() {
-            prop_assert!(plan.etapes.is_empty());
+            prop_assert!(plan.steps.is_empty());
         }
     }
 
     // exigence: BRIEF-SIG-1, BRIEF-TEST-2
     #[test]
-    fn prop_plan_deterministe(c in cas()) {
-        let (a, b) = arbres(&c);
-        let r = reglages(&c);
-        let p1 = calculer(&a, &b, &r)?;
-        let p2 = calculer(&a, &b, &r)?;
-        prop_assert_eq!(&p1.charge, &p2.charge);
-        prop_assert_eq!(&p1.etapes, &p2.etapes);
-        prop_assert_eq!(p1.empreinte, p2.empreinte);
+    fn prop_plan_deterministe(c in case()) {
+        let (a, b) = trees(&c);
+        let r = settings(&c);
+        let p1 = compute(&a, &b, &r)?;
+        let p2 = compute(&a, &b, &r)?;
+        prop_assert_eq!(&p1.load, &p2.load);
+        prop_assert_eq!(&p1.steps, &p2.steps);
+        prop_assert_eq!(p1.fingerprint, p2.fingerprint);
     }
 
     // exigence: BRIEF-SIG-1, BRIEF-TEST-2
     #[test]
-    fn prop_plan_minimal(c in cas()) {
-        let (a, b) = arbres(&c);
-        let r = reglages(&c);
-        let plan = calculer(&a, &b, &r)?;
-        let mode = plan.mode_defauts;
-        let edition = decoder_edition_xml(&ctx(), &plan.charge, &OptionsDecodage::default()).map_err(echec)?;
-        let (na, nb) = (forme(&a, mode), forme(&b, mode));
-        minimal(&edition.racines, &na, &nb)?;
+    fn prop_plan_minimal(c in case()) {
+        let (a, b) = trees(&c);
+        let r = settings(&c);
+        let plan = compute(&a, &b, &r)?;
+        let mode = plan.defaults_mode;
+        let edition = decoder_edition_xml(&ctx(), &plan.load, &DecodingOptions::default()).map_err(failure)?;
+        let (na, count) = (form(&a, mode), form(&b, mode));
+        minimal(&edition.roots, &na, &count)?;
         // Et rien n'est envoyé quand les formes normalisées sont égales.
-        let d = diff(&na, &nb).map_err(echec)?;
-        prop_assert_eq!(edition.racines.is_empty(), d.est_vide());
+        let d = diff(&na, &count).map_err(failure)?;
+        prop_assert_eq!(edition.roots.is_empty(), d.is_empty());
     }
 
     // exigence: BRIEF-SIG-1, BRIEF-TEST-2
     #[test]
-    fn prop_plan_aller_retour(c in cas()) {
-        let (a, b) = arbres(&c);
-        let r = reglages(&c);
-        let aller = calculer(&a, &b, &r)?;
-        let retour = calculer(&b, &a, &r)?;
-        let milieu = appliquer(&a, &aller)?;
-        let fin = appliquer(&milieu, &retour)?;
-        let mode = aller.mode_defauts;
-        prop_assert_eq!(forme(&fin, mode), forme(&a, mode));
+    fn prop_plan_aller_retour(c in case()) {
+        let (a, b) = trees(&c);
+        let r = settings(&c);
+        let aller = compute(&a, &b, &r)?;
+        let returned = compute(&b, &a, &r)?;
+        let middle = apply(&a, &aller)?;
+        let end = apply(&middle, &returned)?;
+        let mode = aller.defaults_mode;
+        prop_assert_eq!(form(&end, mode), form(&a, mode));
     }
 
     // exigence: RFC6241-7.2-MUST-1, BRIEF-TEST-2
     #[test]
-    fn prop_plan_document_decodable(c in cas()) {
-        let (a, b) = arbres(&c);
-        let r = reglages(&c);
-        let plan = calculer(&a, &b, &r)?;
-        prop_assert!(std::str::from_utf8(&plan.charge).is_ok());
-        let edition = decoder_edition_xml(&ctx(), &plan.charge, &OptionsDecodage::default()).map_err(echec)?;
-        prop_assert_eq!(&edition, &plan.edition_envoyee);
-        let encodee = encoder_edition_xml(&edition, &OptionsEncodage::default()).map_err(echec)?;
-        prop_assert_eq!(encodee.as_bytes(), plan.charge.as_slice());
+    fn prop_plan_document_decodable(c in case()) {
+        let (a, b) = trees(&c);
+        let r = settings(&c);
+        let plan = compute(&a, &b, &r)?;
+        prop_assert!(std::str::from_utf8(&plan.load).is_ok());
+        let edition = decoder_edition_xml(&ctx(), &plan.load, &DecodingOptions::default()).map_err(failure)?;
+        prop_assert_eq!(&edition, &plan.revision_sent);
+        let encoded = encoder_edition_xml(&edition, &EncodingOptions::default()).map_err(failure)?;
+        prop_assert_eq!(encoded.as_bytes(), plan.load.as_slice());
     }
 }

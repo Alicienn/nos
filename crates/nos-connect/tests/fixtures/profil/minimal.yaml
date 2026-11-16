@@ -1,13 +1,13 @@
-# Seuls les champs obligatoires : tous les autres prennent leur valeur par défaut.
-nom: minimal
-marque: exemple
-modele: boite-m1
-famille: boite
-niveau_support: simulateur
-reconnaissance:
+# Seuls les champs obligatoires : tous les autres prennent leur value par défaut.
+name: minimal
+brand: exemple
+model: boite-m1
+family: boite
+support_level: simulateur
+recognition:
   - "urn:example:minimal*"
 modules:
-  depart: ["minimal-conf"]
-datastore_cible: running
-filtres_lecture:
+  departure: ["minimal-conf"]
+target_datastore: running
+read_filters:
   - '<minimal xmlns="urn:example:minimal"/>'

@@ -9,7 +9,7 @@
 // exigence-na: RFC8639-2.3-MUST-5 WP702 §1 exclut l'ordre des messages dépendants QoS de J7.
 // exigence-na: RFC8639-2.3-MUST-6 WP702 §1 exclut le traitement des références dependency de J7.
 
-// RFC 8639 §2.5 porte sur les abonnements configurés côté publisher.
+// RFC 8639 §2.5 porte sur les subscriptions configurés côté publisher.
 // WP702 §1 les exclut explicitement de J7; WP703 §2.1 ne définit que l'API de souscription dynamique.
 // exigence-na: RFC8639-2.5-MUST-1 WP702 §1 exclut la gestion des souscriptions configurées de J7.
 // exigence-na: RFC8639-2.5-MUST-2 WP702 §1 exclut l'interface réseau par défaut du publisher configuré.

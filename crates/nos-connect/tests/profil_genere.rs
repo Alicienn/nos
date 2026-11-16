@@ -1,4 +1,4 @@
-//! Tests d'acceptation verrouillés (WP834T) : génération d'une proposition de `profil.yaml`
+//! Tests d'acceptation verrouillés (WP834T) : génération d'une proposition de `profile.yaml`
 //! à partir des capacités `<hello>` et des schémas `/netconf-state/schemas` d'un équipement.
 //!
 //! Aucune dépendance réseau extérieure. Les exemples d'URI sont fictifs (sauf `nokia`, profil du
@@ -9,56 +9,56 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nos_connect::erreurs::ErreurConnexion;
+use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::{
     CAP_BASE_1_1, CAP_CANDIDATE, CAP_CONFIRMED_COMMIT, CAP_MONITORING, CAP_VALIDATE,
-    CAP_WRITABLE_RUNNING, Capacites, ClientNetconf, Connecteur, ConnecteurNetconf,
+    CAP_WRITABLE_RUNNING, Capabilities, ClientNetconf, Connector, NetconfConnector,
 };
 use nos_connect::netconf_transport::{
-    Authentification, CibleSsh, DelaisTransport, Secret, VerificationHote,
+    Authentication, SshTarget, TransportTimeouts, Secret, HostVerification,
 };
-use nos_connect::profil::{
-    CommitConfirmeProfil, NiveauSupport, ProfilEquipement, SourceModeles, StrategieEcriture,
+use nos_connect::profile::{
+    ConfirmedCommitProfile, SupportLevel, DeviceProfile, ModelSource, WriteStrategy,
 };
 use nos_connect::profil_genere::{
     OptionsGeneration, ProfilPropose, generer_depuis_session, proposer_profil,
 };
-use nos_connect::schemas::SchemaDistant;
-use nos_data::arbre::IdDatastore;
+use nos_connect::schemas::RemoteSchema;
+use nos_data::tree::IdDatastore;
 use nos_testkit::sim_netconf::{
-    Authentification as SimAuth, ConfigSimulateur, ModuleYang, PoigneeSimulateur, Simulateur,
+    Authentication as SimAuth, ConfigSimulator, ModuleYang, SimulatorHandle, Simulator,
 };
 
 // ---------------------------------------------------------------------------------- helpers
 
-fn test_options(nom: &str) -> OptionsGeneration {
+fn test_options(name: &str) -> OptionsGeneration {
     OptionsGeneration {
-        nom: nom.to_owned(),
-        marque: None,
-        modele: None,
-        famille: None,
+        name: name.to_owned(),
+        brand: None,
+        model: None,
+        family: None,
     }
 }
 
-fn build_caps(uris: &[&str]) -> Capacites {
+fn build_caps(uris: &[&str]) -> Capabilities {
     let list: Vec<String> = uris.iter().map(|u| (*u).to_owned()).collect();
-    match Capacites::depuis_uris(&list) {
+    match Capabilities::from_uris(&list) {
         Ok(c) => c,
         Err(e) => panic!("invalid test capabilities: {e}"),
     }
 }
 
-fn sample_schema(id: &str, ns: &str, version: Option<&str>, format: &str) -> SchemaDistant {
-    SchemaDistant {
-        identifiant: id.to_owned(),
+fn sample_schema(id: &str, ns: &str, version: Option<&str>, format: &str) -> RemoteSchema {
+    RemoteSchema {
+        identifier: id.to_owned(),
         version: version.map(str::to_owned),
         format: format.to_owned(),
-        espace_de_noms: ns.to_owned(),
-        emplacements: vec!["NETCONF".to_owned()],
+        namespace: ns.to_owned(),
+        locations: vec!["NETCONF".to_owned()],
     }
 }
 
-fn default_vendor_caps() -> Capacites {
+fn default_vendor_caps() -> Capabilities {
     build_caps(&[
         CAP_BASE_1_1,
         CAP_CANDIDATE,
@@ -68,7 +68,7 @@ fn default_vendor_caps() -> Capacites {
     ])
 }
 
-fn default_vendor_schemas() -> Vec<SchemaDistant> {
+fn default_vendor_schemas() -> Vec<RemoteSchema> {
     vec![sample_schema(
         "ex-conf",
         "urn:exemple.test:ns:conf",
@@ -77,21 +77,21 @@ fn default_vendor_schemas() -> Vec<SchemaDistant> {
     )]
 }
 
-fn parse_profile(yaml: &str) -> ProfilEquipement {
-    match ProfilEquipement::depuis_yaml(yaml) {
+fn parse_profile(yaml: &str) -> DeviceProfile {
+    match DeviceProfile::from_yaml(yaml) {
         Ok(p) => p,
         Err(e) => panic!("generated YAML rejected by depuis_yaml: {e}\n{yaml}"),
     }
 }
 
-fn expect_ok<T>(res: Result<T, ErreurConnexion>, ctx: &str) -> T {
+fn expect_ok<T>(res: Result<T, ConnectionError>, ctx: &str) -> T {
     match res {
         Ok(v) => v,
         Err(e) => panic!("{ctx}: unexpected error: {e}"),
     }
 }
 
-fn expect_err(res: Result<ProfilPropose, ErreurConnexion>, ctx: &str) -> ErreurConnexion {
+fn expect_err(res: Result<ProfilPropose, ConnectionError>, ctx: &str) -> ConnectionError {
     match res {
         Ok(v) => panic!("{ctx}: unexpected success:\n{}", v.yaml),
         Err(e) => e,
@@ -109,7 +109,7 @@ fn random_token() -> String {
 }
 
 struct SimBench {
-    sim: PoigneeSimulateur,
+    sim: SimulatorHandle,
     username: String,
     password: String,
 }
@@ -118,16 +118,16 @@ impl SimBench {
     async fn start(modules: Vec<ModuleYang>, extra_caps: Vec<String>) -> SimBench {
         let username = format!("u{}", random_token());
         let password = format!("p{}{}", random_token(), random_token());
-        let mut config = ConfigSimulateur::nouvelle(
+        let mut config = ConfigSimulator::new_value(
             "sim-wp834-profile-gen",
-            SimAuth::MotDePasse {
-                utilisateur: username.clone(),
-                mot_de_passe: password.clone(),
+            SimAuth::Password {
+                user: username.clone(),
+                password: password.clone(),
             },
         );
         config.modules = modules;
-        config.capacites_supplementaires = extra_caps;
-        let sim = match Simulateur::demarrer(config).await {
+        config.capabilities_additional = extra_caps;
+        let sim = match Simulator::start(config).await {
             Ok(s) => s,
             Err(e) => panic!("simulator start failed: {e}"),
         };
@@ -139,18 +139,18 @@ impl SimBench {
     }
 
     async fn connect(&self) -> ClientNetconf {
-        let mut target = CibleSsh::nouvelle(
+        let mut target = SshTarget::new_value(
             "127.0.0.1",
             &self.username,
-            Authentification::MotDePasse(Secret::nouveau(self.password.clone())),
-            VerificationHote::Empreinte(self.sim.empreinte_cle_hote()),
+            Authentication::Password(Secret::new(self.password.clone())),
+            HostVerification::Fingerprint(self.sim.fingerprint_host_key()),
         );
-        target.port = self.sim.adresse().port();
-        let connector = ConnecteurNetconf::nouveau().avec_delais(DelaisTransport {
-            connexion: Duration::from_secs(10),
-            reponse: Duration::from_secs(10),
+        target.port = self.sim.address().port();
+        let connector = NetconfConnector::new().with_timeouts(TransportTimeouts {
+            connection: Duration::from_secs(10),
+            response: Duration::from_secs(10),
         });
-        match connector.ouvrir(&target, None).await {
+        match connector.open(&target, None).await {
             Ok(c) => c,
             Err(e) => panic!("cannot open simulator session: {e}"),
         }
@@ -175,16 +175,16 @@ fn pgen_candidate_annoncee_donne_candidate_commit_et_datastore_candidate() {
         "candidate profile",
     );
     let profile = parse_profile(&prop.yaml);
-    assert_eq!(profile.datastore_cible, IdDatastore::Candidate);
-    assert!(profile.verrouiller);
-    let strategy = match profile.strategie_ecriture_effective() {
+    assert_eq!(profile.target_datastore, IdDatastore::Candidate);
+    assert!(profile.acquire_lock);
+    let strategy = match profile.effective_write_strategy() {
         Ok(s) => s,
         Err(e) => panic!("invalid write strategy: {e}"),
     };
     assert_eq!(
         strategy,
-        StrategieEcriture::CandidateCommit {
-            commit_confirme: None,
+        WriteStrategy::CandidateCommit {
+            confirmed_commit: None,
         }
     );
 }
@@ -214,8 +214,8 @@ fn pgen_validate_annoncee_active_valider_avant_commit() {
         )
         .yaml,
     );
-    assert!(with_val.valider_avant_commit);
-    assert!(!without_val.valider_avant_commit);
+    assert!(with_val.validate_before_commit);
+    assert!(!without_val.validate_before_commit);
 }
 
 // exigence: NSO-DEVICE-SCHEMAS-02
@@ -251,27 +251,27 @@ fn pgen_commit_confirme_annonce_ajoute_commit_confirme_dans_la_strategie() {
         .yaml,
     );
 
-    let strat_confirmed = match confirmed.strategie_ecriture_effective() {
+    let strat_confirmed = match confirmed.effective_write_strategy() {
         Ok(s) => s,
         Err(e) => panic!("invalid confirmed strategy: {e}"),
     };
-    let strat_plain = match plain.strategie_ecriture_effective() {
+    let strat_plain = match plain.effective_write_strategy() {
         Ok(s) => s,
         Err(e) => panic!("invalid plain strategy: {e}"),
     };
     assert_eq!(
         strat_confirmed,
-        StrategieEcriture::CandidateCommit {
-            commit_confirme: Some(CommitConfirmeProfil {
-                delai: Duration::from_secs(120),
+        WriteStrategy::CandidateCommit {
+            confirmed_commit: Some(ConfirmedCommitProfile {
+                timeout: Duration::from_secs(120),
                 persist: false,
             }),
         }
     );
     assert_eq!(
         strat_plain,
-        StrategieEcriture::CandidateCommit {
-            commit_confirme: None,
+        WriteStrategy::CandidateCommit {
+            confirmed_commit: None,
         }
     );
 }
@@ -291,13 +291,13 @@ fn pgen_seulement_running_inscriptible_donne_running_direct() {
         "writable-running",
     );
     let profile = parse_profile(&prop.yaml);
-    assert_eq!(profile.datastore_cible, IdDatastore::Running);
-    assert!(profile.verrouiller);
-    let strategy = match profile.strategie_ecriture_effective() {
+    assert_eq!(profile.target_datastore, IdDatastore::Running);
+    assert!(profile.acquire_lock);
+    let strategy = match profile.effective_write_strategy() {
         Ok(s) => s,
         Err(e) => panic!("invalid strategy: {e}"),
     };
-    assert_eq!(strategy, StrategieEcriture::RunningDirect);
+    assert_eq!(strategy, WriteStrategy::RunningDirect);
 }
 
 // exigence: NSO-DEVICE-SCHEMAS-02
@@ -314,7 +314,7 @@ fn pgen_ni_candidate_ni_running_inscriptible_est_refuse() {
         "no writable datastore",
     );
     assert!(
-        matches!(err, ErreurConnexion::CapaciteAbsente { .. }),
+        matches!(err, ConnectionError::AbsentCapability { .. }),
         "expected CapaciteAbsente, got: {err}"
     );
 }
@@ -366,14 +366,14 @@ fn pgen_reconnaissance_vient_des_capacites_du_constructeur() {
     );
     let profile = parse_profile(&prop.yaml);
     assert_eq!(
-        profile.reconnaissance,
+        profile.recognition,
         vec![
             "urn:exemple.test:ns:alpha*".to_owned(),
             "urn:exemple.test:ns:beta*".to_owned(),
             "urn:exemple.test:ns:gamma*".to_owned(),
         ]
     );
-    assert!(profile.reconnait(&caps));
+    assert!(profile.recognizes(&caps));
 }
 
 // exigence: NSO-DEVICE-SCHEMAS-03
@@ -397,7 +397,7 @@ fn pgen_aucune_capacite_du_constructeur_est_refusee() {
         "no vendor module capability",
     );
     assert!(
-        matches!(err, ErreurConnexion::ProfilInvalide { .. }),
+        matches!(err, ConnectionError::InvalidProfile { .. }),
         "expected ProfilInvalide, got: {err}"
     );
 }
@@ -456,9 +456,9 @@ fn pgen_modules_de_depart_sont_les_modules_du_constructeur() {
         "depart modules",
     );
     let profile = parse_profile(&prop.yaml);
-    assert_eq!(profile.modules.source, SourceModeles::GetSchema);
+    assert_eq!(profile.modules.source, ModelSource::GetSchema);
     assert_eq!(
-        profile.modules.depart,
+        profile.modules.departure,
         vec!["ex-bgp".to_owned(), "ex-conf".to_owned()]
     );
 }
@@ -477,7 +477,7 @@ fn pgen_sans_monitoring_le_get_schema_est_impossible() {
         "missing monitoring",
     );
     assert!(
-        matches!(err, ErreurConnexion::CapaciteAbsente { .. }),
+        matches!(err, ConnectionError::AbsentCapability { .. }),
         "expected CapaciteAbsente, got: {err}"
     );
 }
@@ -488,9 +488,9 @@ fn pgen_le_yaml_produit_est_relu_par_depuis_yaml() {
     let caps = default_vendor_caps();
     let schemas = default_vendor_schemas();
     let mut opts = test_options("exemple-relu");
-    opts.marque = Some("exemple".to_owned());
-    opts.modele = Some("routeur-x".to_owned());
-    opts.famille = Some("x-series".to_owned());
+    opts.brand = Some("exemple".to_owned());
+    opts.model = Some("routeur-x".to_owned());
+    opts.family = Some("x-series".to_owned());
     let prop = expect_ok(proposer_profil(&caps, &schemas, &opts), "round-trip YAML");
     assert!(
         prop.yaml.starts_with('#'),
@@ -498,24 +498,24 @@ fn pgen_le_yaml_produit_est_relu_par_depuis_yaml() {
         prop.yaml
     );
     let profile = parse_profile(&prop.yaml);
-    assert_eq!(profile.nom, "exemple-relu");
-    assert_eq!(profile.niveau_support, NiveauSupport::Communautaire);
-    assert_eq!(profile.datastore_cible, IdDatastore::Candidate);
+    assert_eq!(profile.name, "exemple-relu");
+    assert_eq!(profile.support_level, SupportLevel::Community);
+    assert_eq!(profile.target_datastore, IdDatastore::Candidate);
     assert_eq!(
-        profile.reconnaissance,
+        profile.recognition,
         vec!["urn:exemple.test:ns:conf*".to_owned()]
     );
-    assert_eq!(profile.modules.source, SourceModeles::GetSchema);
-    assert_eq!(profile.modules.depart, vec!["ex-conf".to_owned()]);
-    assert!(!profile.filtres_lecture.is_empty());
-    let strategy = match profile.strategie_ecriture_effective() {
+    assert_eq!(profile.modules.source, ModelSource::GetSchema);
+    assert_eq!(profile.modules.departure, vec!["ex-conf".to_owned()]);
+    assert!(!profile.read_filters.is_empty());
+    let strategy = match profile.effective_write_strategy() {
         Ok(s) => s,
         Err(e) => panic!("invalid strategy: {e}"),
     };
     assert_eq!(
         strategy,
-        StrategieEcriture::CandidateCommit {
-            commit_confirme: None,
+        WriteStrategy::CandidateCommit {
+            confirmed_commit: None,
         }
     );
 }
@@ -540,44 +540,44 @@ fn pgen_marque_deduite_ou_donnee_et_avertissements() {
         "deduced brand",
     );
     let deduced_profile = parse_profile(&deduced.yaml);
-    assert_eq!(deduced_profile.marque, "nokia");
-    assert_eq!(deduced_profile.modele, "a-completer");
-    assert_eq!(deduced_profile.famille, "a-completer");
+    assert_eq!(deduced_profile.brand, "nokia");
+    assert_eq!(deduced_profile.model, "a-completer");
+    assert_eq!(deduced_profile.family, "a-completer");
     assert!(
         deduced
-            .avertissements
+            .warnings
             .iter()
             .any(|w| w.to_lowercase().contains("filtre"))
             && deduced
-                .avertissements
+                .warnings
                 .iter()
                 .any(|w| w.to_lowercase().contains("compl"))
-            && deduced.avertissements.len() >= 3,
+            && deduced.warnings.len() >= 3,
         "expected warnings for model, family, and filters: {:?}",
-        deduced.avertissements
+        deduced.warnings
     );
 
     let forced_opts = OptionsGeneration {
-        nom: "nokia-override".to_owned(),
-        marque: Some("exemple-marque".to_owned()),
-        modele: Some("modele-1".to_owned()),
-        famille: Some("famille-1".to_owned()),
+        name: "nokia-override".to_owned(),
+        brand: Some("exemple-marque".to_owned()),
+        model: Some("modele-1".to_owned()),
+        family: Some("famille-1".to_owned()),
     };
     let forced = expect_ok(
         proposer_profil(&nokia_caps, &nokia_schemas, &forced_opts),
         "forced brand",
     );
     let forced_profile = parse_profile(&forced.yaml);
-    assert_eq!(forced_profile.marque, "exemple-marque");
-    assert_eq!(forced_profile.modele, "modele-1");
-    assert_eq!(forced_profile.famille, "famille-1");
+    assert_eq!(forced_profile.brand, "exemple-marque");
+    assert_eq!(forced_profile.model, "modele-1");
+    assert_eq!(forced_profile.family, "famille-1");
     assert!(
         forced
-            .avertissements
+            .warnings
             .iter()
             .any(|w| w.to_lowercase().contains("filtre")),
         "expected filter warning even when metadata is provided: {:?}",
-        forced.avertissements
+        forced.warnings
     );
 
     let opaque_caps = build_caps(&[
@@ -597,14 +597,14 @@ fn pgen_marque_deduite_ou_donnee_et_avertissements() {
         "undeducible brand",
     );
     let unknown_profile = parse_profile(&unknown.yaml);
-    assert_eq!(unknown_profile.marque, "inconnue");
+    assert_eq!(unknown_profile.brand, "inconnue");
     assert!(
         unknown
-            .avertissements
+            .warnings
             .iter()
             .any(|w| w.to_lowercase().contains("marque")),
         "expected warning when brand cannot be deduced: {:?}",
-        unknown.avertissements
+        unknown.warnings
     );
 }
 
@@ -620,7 +620,7 @@ fn pgen_nom_de_profil_invalide_est_refuse() {
             &format!("invalid profile name {invalid:?}"),
         );
         assert!(
-            matches!(err, ErreurConnexion::ProfilInvalide { .. }),
+            matches!(err, ConnectionError::InvalidProfile { .. }),
             "expected ProfilInvalide for {invalid:?}, got: {err}"
         );
     }
@@ -682,17 +682,17 @@ fn pgen_deux_generations_donnent_le_meme_yaml() {
         "second generation",
     );
     assert_eq!(first.yaml, second.yaml);
-    assert_eq!(first.avertissements, second.avertissements);
+    assert_eq!(first.warnings, second.warnings);
 }
 
 // exigence: NSO-DEVICE-CONNECT-10
 #[tokio::test]
 async fn pgen_generer_depuis_la_session_du_simulateur() {
     let module = ModuleYang {
-        nom: "ex-conf".to_owned(),
+        name: "ex-conf".to_owned(),
         revision: "2025-01-01".to_owned(),
-        espace_noms: "urn:exemple.test:ns:conf".to_owned(),
-        texte: concat!(
+        namespace_names: "urn:exemple.test:ns:conf".to_owned(),
+        text: concat!(
             "module ex-conf {\n",
             "  yang-version 1.1;\n",
             "  namespace \"urn:exemple.test:ns:conf\";\n",
@@ -713,9 +713,9 @@ async fn pgen_generer_depuis_la_session_du_simulateur() {
         "generate from simulator session",
     );
     let profile = parse_profile(&prop.yaml);
-    assert_eq!(profile.nom, "sim-exemple");
-    assert_eq!(profile.marque, "exemple");
-    assert_eq!(profile.modules.depart, vec!["ex-conf".to_owned()]);
+    assert_eq!(profile.name, "sim-exemple");
+    assert_eq!(profile.brand, "exemple");
+    assert_eq!(profile.modules.departure, vec!["ex-conf".to_owned()]);
     assert!(!prop.yaml.contains("127.0.0.1"));
     assert!(!prop.yaml.contains(&bench.username));
     assert!(!prop.yaml.contains(&bench.password));

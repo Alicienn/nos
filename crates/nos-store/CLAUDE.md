@@ -17,7 +17,7 @@ Les fichiers de `src/` sont créés par WP004 (squelette minimal : une ligne `//
 - `audit.rs`
 - `git_export.rs`
 - `replication.rs`
-- `replication/journal.rs`
+- `replication/log.rs`
 - `replication/reseau.rs`
 - `migration.rs`
 - `erreurs.rs`

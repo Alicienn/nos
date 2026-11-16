@@ -197,7 +197,7 @@ Un échec d'`unlock` du plan, **après** la relecture, est un avertissement : la
 
 ### 4.2 Ordre équipement puis magasin, et chaque panne
 
-Le magasin de config est écrit **en dernier**, après la confirmation de l'équipement et la relecture : il ne contient jamais un état que l'équipement n'a pas accepté (`NSO-TXN-ATOMIQUE-02`, ordre de NSO, doc 6.7 p. 691) ; l'ordre inverse obligerait à défaire un commit du journal (en ajout seul). Le prix est une fenêtre entre la confirmation et le commit final, **fermée en détection par le marqueur d'intention** : une transaction interrompue reste « inachevée » et est signalée.
+Le magasin de config est écrit **en dernier**, après la confirmation de l'équipement et la relecture : il ne contient jamais un état que l'équipement n'a pas accepté (`NSO-TXN-ATOMIQUE-02`, ordre de NSO, doc 6.7 p. 691) ; l'ordre inverse obligerait à défaire un commit du log (en ajout seul). Le prix est une fenêtre entre la confirmation et le commit final, **fermée en détection par le marqueur d'intention** : une transaction interrompue reste « inachevée » et est signalée.
 
 | Panne | Équipement | Copie | Ce que l'appelant reçoit | Remède |
 |---|---|---|---|---|
@@ -290,7 +290,7 @@ P1 à P6 deviendront `prop_plan` (WP123T) et `prop_plan_applique` (WP124T) ; P7 
 
 ## 8. Complexité et performance (`BRIEF-PERF-3`)
 
-`n` nœuds de A, `m` de B, `k` changements. Plan : deux normalisations `O(n + m)`, validation `O(m)`, `diff` `O(n log n)`, encodage `O(k × profondeur)`, hachage `O(taille de la charge)`. Application, hors temps d'attente réseau : lecture de la copie `O(n)`, `transactions_inachevees` `O(commits)`, décodage de deux lectures `O(n)`, deux `comparer` `O(n log n)`, `diff(A, lue)` `O(n log n)`, **deux** commits du magasin avec `fsync` (marqueur, final). Le surcoût de l'outil pour une petite transaction doit rester sous 50 ms ; WP123 (banc `plan`), WP124 et WP128 le mesurent. Raccourcis permis, de sortie identique : égalité `A == B` avant normalisation (hors mode `Explicite`). Leviers si la mesure dépasse : `Magasin::version_config` (évite de décoder A), index des marqueurs (évite de parcourir le journal) — modifications de M3, non demandées ici.
+`n` nœuds de A, `m` de B, `k` changements. Plan : deux normalisations `O(n + m)`, validation `O(m)`, `diff` `O(n log n)`, encodage `O(k × profondeur)`, hachage `O(taille de la charge)`. Application, hors temps d'attente réseau : lecture de la copie `O(n)`, `transactions_inachevees` `O(commits)`, décodage de deux lectures `O(n)`, deux `comparer` `O(n log n)`, `diff(A, lue)` `O(n log n)`, **deux** commits du magasin avec `fsync` (marqueur, final). Le surcoût de l'outil pour une petite transaction doit rester sous 50 ms ; WP123 (banc `plan`), WP124 et WP128 le mesurent. Raccourcis permis, de sortie identique : égalité `A == B` avant normalisation (hors mode `Explicite`). Leviers si la mesure dépasse : `Magasin::version_config` (évite de décoder A), index des marqueurs (évite de parcourir le log) — modifications de M3, non demandées ici.
 
 ## 9. Exigences couvertes
 
@@ -334,7 +334,7 @@ P1 à P6 deviendront `prop_plan` (WP123T) et `prop_plan_applique` (WP124T) ; P7 
 2. Relecture sur une session coupée : pas de reconnexion automatique en J1 (`ApplicationNonVerifiee` → `sync-from`).
 3. La clôture est explicite : si la commande `sync-from` de WP125 oublie d'appeler `cloturer_transactions_inachevees`, la transaction reste à résoudre (sûr, mais gênant) ; `equipement <id> acquitter` est le recours manuel.
 4. Le marqueur ajoute un commit et un `fsync` par transaction (budget `BRIEF-PERF-3`) ; à mesurer en WP124/WP128.
-5. `transactions_inachevees` parcourt le journal : `O(commits)` (index à prévoir).
+5. `transactions_inachevees` parcourt le log : `O(commits)` (index à prévoir).
 6. `ControlerSynchro` compare la copie entière aux racines du profil, lues en un `get-config` ; coût d'un aller-retour et d'un décodage de plus.
 
 ## 11. Squelette

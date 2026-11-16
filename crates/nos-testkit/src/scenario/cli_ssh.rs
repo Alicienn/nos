@@ -5,19 +5,19 @@ use russh::ChannelMsg;
 use russh::client::{self, Handler};
 use russh::keys::{HashAlg, PublicKeyOrCertificate};
 
-use super::{Action, Cible, Echec, Etape, Moteur, attente, execution};
+use super::{Action, Target, Failure, Step, Engine, waiting, execution};
 
-struct VerifHote {
-    empreinte: String,
+struct HostVerify {
+    fingerprint: String,
 }
 
-impl Handler for VerifHote {
+impl Handler for HostVerify {
     type Error = russh::Error;
     async fn check_server_key(
         &mut self,
-        cle: &PublicKeyOrCertificate,
+        key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let recue = match cle {
+        let received_entry = match key {
             PublicKeyOrCertificate::PublicKey { key, .. } => {
                 key.fingerprint(HashAlg::Sha256).to_string()
             }
@@ -25,20 +25,20 @@ impl Handler for VerifHote {
                 c.public_key().fingerprint(HashAlg::Sha256).to_string()
             }
         };
-        Ok(self.empreinte.trim_end_matches('=') == recue.trim_end_matches('='))
+        Ok(self.fingerprint.trim_end_matches('=') == received_entry.trim_end_matches('='))
     }
 }
 
 pub(super) struct SessionCli {
-    handle: client::Handle<VerifHote>,
-    canal: russh::Channel<client::Msg>,
-    sortie: String,
+    handle: client::Handle<HostVerify>,
+    channel: russh::Channel<client::Msg>,
+    output: String,
 }
 
 impl SessionCli {
-    pub(super) async fn fermer(self) {
-        let _ = self.canal.eof().await;
-        let _ = self.canal.close().await;
+    pub(super) async fn close(self) {
+        let _ = self.channel.eof().await;
+        let _ = self.channel.close().await;
         let _ = self
             .handle
             .disconnect(russh::Disconnect::ByApplication, "fin du scénario", "")
@@ -46,89 +46,89 @@ impl SessionCli {
     }
 }
 
-pub(super) async fn executer(moteur: &mut Moteur<'_>, etape: &Etape) -> Result<(), Echec> {
-    let Action::CliSsh { lignes, delai_s } = &etape.action else {
-        return Err(execution(etape, "action CLI SSH incohérente"));
+pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), Failure> {
+    let Action::CliSsh { lines, timeout_s } = &step.action else {
+        return Err(execution(step, "action CLI SSH incohérente"));
     };
-    let delai = if let Some(s) = delai_s {
+    let timeout = if let Some(s) = timeout_s {
         Duration::from_secs(*s)
-    } else if let Some(s) = etape.delai_s.as_ref() {
-        Duration::from_secs(moteur.nombre_u64(s, etape)?)
+    } else if let Some(s) = step.timeout_s.as_ref() {
+        Duration::from_secs(engine.count_u64(s, step)?)
     } else {
         Duration::from_secs(30)
     };
-    verifier_delai(etape, delai)?;
-    let cle = (
-        etape.cible.clone().unwrap_or_default(),
-        etape.session.clone(),
+    verify_timeout(step, timeout)?;
+    let key = (
+        step.target.clone().unwrap_or_default(),
+        step.session.clone(),
     );
-    if !moteur.sessions_ssh.contains_key(&cle) {
-        connecter(moteur, etape, &cle, delai).await?;
+    if !engine.sessions_ssh.contains_key(&key) {
+        connect(engine, step, &key, timeout).await?;
     }
-    let mut sortie_etape = String::new();
-    for ligne in lignes {
-        let ligne = moteur.resoudre(ligne, etape)?;
-        let invite_exacte = etape
-            .attendu
+    let mut step_output = String::new();
+    for line in lines {
+        let line = engine.resolve(line, step)?;
+        let prompt_exact = step
+            .expected
             .as_ref()
-            .and_then(|a| a.invite_finale.as_ref())
-            .map(|i| moteur.resoudre(i, etape))
+            .and_then(|a| a.prompt_final.as_ref())
+            .map(|i| engine.resolve(i, step))
             .transpose()?;
-        let canal = {
-            let session = moteur
+        let channel = {
+            let session = engine
                 .sessions_ssh
-                .get_mut(&cle)
-                .ok_or_else(|| execution(etape, "session CLI disparue"))?;
+                .get_mut(&key)
+                .ok_or_else(|| execution(step, "session CLI disparue"))?;
             tokio::time::timeout(
-                delai,
-                session.canal.data_bytes(format!("{ligne}\r").into_bytes()),
+                timeout,
+                session.channel.data_bytes(format!("{line}\r").into_bytes()),
             )
             .await
-            .map_err(|_| execution(etape, "délai d'envoi SSH dépassé"))?
-            .map_err(|_| execution(etape, "envoi de commande SSH impossible"))?;
-            &mut session.canal
+            .map_err(|_| execution(step, "délai d'envoi SSH dépassé"))?
+            .map_err(|_| execution(step, "envoi de commande SSH impossible"))?;
+            &mut session.channel
         };
-        let rep = lire_jusqua_invite(canal, delai, invite_exacte.as_deref())
+        let rep = read_up_to_prompt(channel, timeout, prompt_exact.as_deref())
             .await
             .map_err(|_| {
-                attente(format!(
+                waiting(format!(
                     "étape « {} » : invite CLI non reçue dans le délai",
-                    etape.nom
+                    step.name
                 ))
             })?;
-        let rep = retirer_ansi(&rep);
-        let nettoyee = retirer_echo(&rep, &ligne);
-        let sure = moteur.masquer(&nettoyee);
-        sortie_etape.push_str(&sure);
-        if let Some(session) = moteur.sessions_ssh.get_mut(&cle) {
-            session.sortie.push_str(&sure);
+        let rep = remove_ansi(&rep);
+        let cleaned_up = remove_echo(&rep, &line);
+        let sure = engine.mask(&cleaned_up);
+        step_output.push_str(&sure);
+        if let Some(session) = engine.sessions_ssh.get_mut(&key) {
+            session.output.push_str(&sure);
         }
     }
-    let normalisee = retirer_ansi(&sortie_etape);
-    if let Some(attendu) = &etape.attendu {
+    let normalized_value = remove_ansi(&step_output);
+    if let Some(expected) = &step.expected {
         let mut position = 0;
-        for fragment in &attendu.sortie_contient {
-            let fragment = moteur.resoudre(fragment, etape)?;
-            if let Some(i) = normalisee[position..].find(&fragment) {
+        for fragment in &expected.output_contains {
+            let fragment = engine.resolve(fragment, step)?;
+            if let Some(i) = normalized_value[position..].find(&fragment) {
                 position += i + fragment.len();
             } else {
-                return Err(attente(format!(
+                return Err(waiting(format!(
                     "sortie CLI attendue absente ou dans le mauvais ordre : {}",
-                    moteur.masquer(&fragment)
+                    engine.mask(&fragment)
                 )));
             }
         }
-        if let Some(invite) = &attendu.invite_finale {
-            let invite = moteur.resoudre(invite, etape)?;
-            if !normalisee
+        if let Some(prompt) = &expected.prompt_final {
+            let prompt = engine.resolve(prompt, step)?;
+            if !normalized_value
                 .lines()
                 .last()
-                .is_some_and(|l| normaliser_invite(l) == normaliser_invite(&invite))
+                .is_some_and(|l| normalize_prompt(l) == normalize_prompt(&prompt))
             {
-                return Err(attente(format!(
+                return Err(waiting(format!(
                     "invite finale attendue « {} », obtenue « {} »",
-                    moteur.masquer(&invite),
-                    normalisee
+                    engine.mask(&prompt),
+                    normalized_value
                         .trim_end()
                         .chars()
                         .rev()
@@ -141,242 +141,242 @@ pub(super) async fn executer(moteur: &mut Moteur<'_>, etape: &Etape) -> Result<(
             }
         }
     }
-    if let Some(path) = &etape.capturer_sous {
-        moteur.ecrire_capture(etape, path, &moteur.masquer(&normalisee))?;
+    if let Some(path) = &step.capture_sub {
+        engine.write_capture(step, path, &engine.mask(&normalized_value))?;
     }
     Ok(())
 }
 
-pub(super) async fn executer_parallele(moteur: &Moteur<'_>, etape: &Etape) -> Result<(), Echec> {
-    let Action::CliSsh { lignes, delai_s } = &etape.action else {
-        return Err(execution(etape, "action CLI SSH parallèle incohérente"));
+pub(super) async fn execute_parallel(engine: &Engine<'_>, step: &Step) -> Result<(), Failure> {
+    let Action::CliSsh { lines, timeout_s } = &step.action else {
+        return Err(execution(step, "action CLI SSH parallèle incohérente"));
     };
-    let delai = if let Some(s) = delai_s {
+    let timeout = if let Some(s) = timeout_s {
         Duration::from_secs(*s)
-    } else if let Some(s) = etape.delai_s.as_ref() {
-        Duration::from_secs(moteur.nombre_u64(s, etape)?)
+    } else if let Some(s) = step.timeout_s.as_ref() {
+        Duration::from_secs(engine.count_u64(s, step)?)
     } else {
         Duration::from_secs(30)
     };
-    verifier_delai(etape, delai)?;
-    let nom = etape
-        .cible
+    verify_timeout(step, timeout)?;
+    let name = step
+        .target
         .as_deref()
-        .ok_or_else(|| execution(etape, "cible SSH absente"))?;
-    let cible = match moteur.scenario.cibles.get(nom) {
-        Some(Cible::Ssh(c)) => c,
+        .ok_or_else(|| execution(step, "cible SSH absente"))?;
+    let target = match engine.scenario.targets.get(name) {
+        Some(Target::Ssh(c)) => c,
         _ => {
             return Err(execution(
-                etape,
+                step,
                 "cible SSH parallèle absente ou incompatible",
             ));
         }
     };
-    let hote = moteur.resoudre(&cible.hote, etape)?;
-    let utilisateur = moteur.resoudre(&cible.utilisateur, etape)?;
-    let mot_de_passe = moteur.resoudre(&cible.mot_de_passe, etape)?;
-    let pin = cible
-        .empreinte
+    let host = engine.resolve(&target.host, step)?;
+    let user = engine.resolve(&target.user, step)?;
+    let password = engine.resolve(&target.password, step)?;
+    let pin = target
+        .fingerprint
         .as_deref()
-        .ok_or_else(|| execution(etape, "empreinte SSH absente"))?;
-    let pin = moteur.resoudre(pin, etape)?;
-    let port = moteur.nombre_u16(&cible.port, etape)?;
+        .ok_or_else(|| execution(step, "empreinte SSH absente"))?;
+    let pin = engine.resolve(pin, step)?;
+    let port = engine.count_u16(&target.port, step)?;
     let config = Arc::new(client::Config::default());
     let mut handle = tokio::time::timeout(
-        delai,
-        client::connect(config, (hote.as_str(), port), VerifHote { empreinte: pin }),
+        timeout,
+        client::connect(config, (host.as_str(), port), HostVerify { fingerprint: pin }),
     )
     .await
-    .map_err(|_| execution(etape, "délai de connexion SSH dépassé"))?
-    .map_err(|_| execution(etape, "connexion SSH ou vérification de clé d'hôte refusée"))?;
+    .map_err(|_| execution(step, "délai de connexion SSH dépassé"))?
+    .map_err(|_| execution(step, "connexion SSH ou vérification de clé d'hôte refusée"))?;
     let auth = tokio::time::timeout(
-        delai,
-        handle.authenticate_password(utilisateur, mot_de_passe),
+        timeout,
+        handle.authenticate_password(user, password),
     )
     .await
-    .map_err(|_| execution(etape, "délai d'authentification SSH dépassé"))?
-    .map_err(|_| execution(etape, "authentification SSH impossible"))?;
+    .map_err(|_| execution(step, "délai d'authentification SSH dépassé"))?
+    .map_err(|_| execution(step, "authentification SSH impossible"))?;
     if !auth.success() {
-        return Err(execution(etape, "authentification SSH refusée"));
+        return Err(execution(step, "authentification SSH refusée"));
     }
-    let canal = tokio::time::timeout(delai, handle.channel_open_session())
+    let channel = tokio::time::timeout(timeout, handle.channel_open_session())
         .await
-        .map_err(|_| execution(etape, "délai d'ouverture du canal SSH dépassé"))?
-        .map_err(|_| execution(etape, "ouverture du canal SSH impossible"))?;
-    tokio::time::timeout(delai, canal.request_pty(true, "xterm", 80, 24, 0, 0, &[]))
+        .map_err(|_| execution(step, "délai d'ouverture du canal SSH dépassé"))?
+        .map_err(|_| execution(step, "ouverture du canal SSH impossible"))?;
+    tokio::time::timeout(timeout, channel.request_pty(true, "xterm", 80, 24, 0, 0, &[]))
         .await
-        .map_err(|_| execution(etape, "délai de demande de terminal SSH dépassé"))?
-        .map_err(|_| execution(etape, "demande de terminal SSH refusée"))?;
-    tokio::time::timeout(delai, canal.request_shell(true))
+        .map_err(|_| execution(step, "délai de demande de terminal SSH dépassé"))?
+        .map_err(|_| execution(step, "demande de terminal SSH refusée"))?;
+    tokio::time::timeout(timeout, channel.request_shell(true))
         .await
-        .map_err(|_| execution(etape, "délai d'ouverture du shell SSH dépassé"))?
-        .map_err(|_| execution(etape, "ouverture du shell SSH refusée"))?;
+        .map_err(|_| execution(step, "délai d'ouverture du shell SSH dépassé"))?
+        .map_err(|_| execution(step, "ouverture du shell SSH refusée"))?;
     let mut session = SessionCli {
         handle,
-        canal,
-        sortie: String::new(),
+        channel,
+        output: String::new(),
     };
-    let accueil = lire_jusqua_invite(&mut session.canal, delai, None)
+    let welcome = read_up_to_prompt(&mut session.channel, timeout, None)
         .await
-        .map_err(|_| attente(format!("étape « {} » : invite SSH absente", etape.nom)))?;
-    let mut sortie = String::new();
-    sortie.push_str(&moteur.masquer(&retirer_ansi(&accueil)));
-    let invite = etape
-        .attendu
+        .map_err(|_| waiting(format!("étape « {} » : invite SSH absente", step.name)))?;
+    let mut output = String::new();
+    output.push_str(&engine.mask(&remove_ansi(&welcome)));
+    let prompt = step
+        .expected
         .as_ref()
-        .and_then(|a| a.invite_finale.as_ref())
-        .map(|v| moteur.resoudre(v, etape))
+        .and_then(|a| a.prompt_final.as_ref())
+        .map(|v| engine.resolve(v, step))
         .transpose()?;
-    for ligne in lignes {
-        let ligne = moteur.resoudre(ligne, etape)?;
+    for line in lines {
+        let line = engine.resolve(line, step)?;
         tokio::time::timeout(
-            delai,
-            session.canal.data_bytes(format!("{ligne}\r").into_bytes()),
+            timeout,
+            session.channel.data_bytes(format!("{line}\r").into_bytes()),
         )
         .await
-        .map_err(|_| execution(etape, "délai d'envoi SSH dépassé"))?
-        .map_err(|_| execution(etape, "envoi de commande SSH impossible"))?;
-        let reponse = lire_jusqua_invite(&mut session.canal, delai, invite.as_deref())
+        .map_err(|_| execution(step, "délai d'envoi SSH dépassé"))?
+        .map_err(|_| execution(step, "envoi de commande SSH impossible"))?;
+        let response = read_up_to_prompt(&mut session.channel, timeout, prompt.as_deref())
             .await
             .map_err(|_| {
-                attente(format!(
+                waiting(format!(
                     "étape « {} » : invite CLI non reçue dans le délai",
-                    etape.nom
+                    step.name
                 ))
             })?;
-        sortie.push_str(&moteur.masquer(&retirer_echo(&retirer_ansi(&reponse), &ligne)));
+        output.push_str(&engine.mask(&remove_echo(&remove_ansi(&response), &line)));
     }
-    if let Some(attendu) = &etape.attendu {
+    if let Some(expected) = &step.expected {
         let mut pos = 0;
-        for fragment in &attendu.sortie_contient {
-            let fragment = moteur.resoudre(fragment, etape)?;
-            if let Some(i) = sortie[pos..].find(&fragment) {
+        for fragment in &expected.output_contains {
+            let fragment = engine.resolve(fragment, step)?;
+            if let Some(i) = output[pos..].find(&fragment) {
                 pos += i + fragment.len();
             } else {
-                return Err(attente(format!(
+                return Err(waiting(format!(
                     "sortie CLI attendue absente : {}",
-                    moteur.masquer(&fragment)
+                    engine.mask(&fragment)
                 )));
             }
         }
-        if let Some(invite) = invite {
-            let last = sortie.lines().last().unwrap_or("").trim();
-            if normaliser_invite(last) != normaliser_invite(&invite) {
-                return Err(attente(format!(
+        if let Some(prompt) = prompt {
+            let last = output.lines().last().unwrap_or("").trim();
+            if normalize_prompt(last) != normalize_prompt(&prompt) {
+                return Err(waiting(format!(
                     "invite finale attendue « {} »",
-                    moteur.masquer(&invite)
+                    engine.mask(&prompt)
                 )));
             }
         }
     }
-    let _ = tokio::time::timeout(Duration::from_secs(2), session.fermer()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
     Ok(())
 }
 
-fn verifier_delai(etape: &Etape, delai: Duration) -> Result<(), Echec> {
-    if tokio::time::Instant::now().checked_add(delai).is_none() {
-        Err(execution(etape, "délai SSH trop grand pour l'horloge"))
+fn verify_timeout(step: &Step, timeout: Duration) -> Result<(), Failure> {
+    if tokio::time::Instant::now().checked_add(timeout).is_none() {
+        Err(execution(step, "délai SSH trop grand pour l'horloge"))
     } else {
         Ok(())
     }
 }
 
-async fn connecter(
-    moteur: &mut Moteur<'_>,
-    etape: &Etape,
-    cle: &(String, String),
-    delai: Duration,
-) -> Result<(), Echec> {
-    let cible = match moteur.scenario.cibles.get(&cle.0) {
-        Some(Cible::Ssh(c)) => c,
+async fn connect(
+    engine: &mut Engine<'_>,
+    step: &Step,
+    key: &(String, String),
+    timeout: Duration,
+) -> Result<(), Failure> {
+    let target = match engine.scenario.targets.get(&key.0) {
+        Some(Target::Ssh(c)) => c,
         Some(_) => {
             return Err(execution(
-                etape,
-                format!("cible « {} » : une cible SSH est requise", cle.0),
+                step,
+                format!("cible « {} » : une cible SSH est requise", key.0),
             ));
         }
-        None => return Err(execution(etape, format!("cible « {} » inconnue", cle.0))),
+        None => return Err(execution(step, format!("cible « {} » inconnue", key.0))),
     };
-    let hote = moteur.resoudre(&cible.hote, etape)?;
-    let utilisateur = moteur.resoudre(&cible.utilisateur, etape)?;
-    let mot_de_passe = moteur.resoudre(&cible.mot_de_passe, etape)?;
-    let empreinte = cible
-        .empreinte
+    let host = engine.resolve(&target.host, step)?;
+    let user = engine.resolve(&target.user, step)?;
+    let password = engine.resolve(&target.password, step)?;
+    let fingerprint = target
+        .fingerprint
         .as_deref()
-        .ok_or_else(|| execution(etape, "empreinte SSH absente"))?;
-    let empreinte = moteur.resoudre(empreinte, etape)?;
-    let port = moteur.nombre_u16(&cible.port, etape)?;
+        .ok_or_else(|| execution(step, "empreinte SSH absente"))?;
+    let fingerprint = engine.resolve(fingerprint, step)?;
+    let port = engine.count_u16(&target.port, step)?;
     let config = Arc::new(client::Config::default());
     let mut handle = tokio::time::timeout(
         Duration::from_secs(10),
-        client::connect(config, (hote.as_str(), port), VerifHote { empreinte }),
+        client::connect(config, (host.as_str(), port), HostVerify { fingerprint }),
     )
     .await
-    .map_err(|_| execution(etape, "délai de connexion SSH dépassé"))?
-    .map_err(|_| execution(etape, "connexion SSH ou vérification de clé d'hôte refusée"))?;
+    .map_err(|_| execution(step, "délai de connexion SSH dépassé"))?
+    .map_err(|_| execution(step, "connexion SSH ou vérification de clé d'hôte refusée"))?;
     let auth = tokio::time::timeout(
         Duration::from_secs(10),
-        handle.authenticate_password(utilisateur, mot_de_passe),
+        handle.authenticate_password(user, password),
     )
     .await
-    .map_err(|_| execution(etape, "délai d'authentification SSH dépassé"))?
-    .map_err(|_| execution(etape, "authentification SSH impossible"))?;
+    .map_err(|_| execution(step, "délai d'authentification SSH dépassé"))?
+    .map_err(|_| execution(step, "authentification SSH impossible"))?;
     if !auth.success() {
-        return Err(execution(etape, "authentification SSH refusée"));
+        return Err(execution(step, "authentification SSH refusée"));
     }
-    let canal = tokio::time::timeout(delai, handle.channel_open_session())
+    let channel = tokio::time::timeout(timeout, handle.channel_open_session())
         .await
-        .map_err(|_| execution(etape, "délai d'ouverture du canal SSH dépassé"))?
-        .map_err(|_| execution(etape, "ouverture du canal SSH impossible"))?;
-    tokio::time::timeout(delai, canal.request_pty(true, "xterm", 80, 24, 0, 0, &[]))
+        .map_err(|_| execution(step, "délai d'ouverture du canal SSH dépassé"))?
+        .map_err(|_| execution(step, "ouverture du canal SSH impossible"))?;
+    tokio::time::timeout(timeout, channel.request_pty(true, "xterm", 80, 24, 0, 0, &[]))
         .await
-        .map_err(|_| execution(etape, "délai de demande de terminal SSH dépassé"))?
-        .map_err(|_| execution(etape, "demande de terminal SSH refusée"))?;
-    tokio::time::timeout(delai, canal.request_shell(true))
+        .map_err(|_| execution(step, "délai de demande de terminal SSH dépassé"))?
+        .map_err(|_| execution(step, "demande de terminal SSH refusée"))?;
+    tokio::time::timeout(timeout, channel.request_shell(true))
         .await
-        .map_err(|_| execution(etape, "délai d'ouverture du shell SSH dépassé"))?
-        .map_err(|_| execution(etape, "ouverture du shell SSH refusée"))?;
+        .map_err(|_| execution(step, "délai d'ouverture du shell SSH dépassé"))?
+        .map_err(|_| execution(step, "ouverture du shell SSH refusée"))?;
     let mut session = SessionCli {
         handle,
-        canal,
-        sortie: String::new(),
+        channel,
+        output: String::new(),
     };
-    let accueil = lire_jusqua_invite(&mut session.canal, delai, None)
+    let welcome = read_up_to_prompt(&mut session.channel, timeout, None)
         .await
-        .map_err(|_| attente(format!("étape « {} » : invite SSH absente", etape.nom)))?;
-    session.sortie.push_str(&retirer_ansi(&accueil));
-    moteur.sessions_ssh.insert(cle.clone(), session);
+        .map_err(|_| waiting(format!("étape « {} » : invite SSH absente", step.name)))?;
+    session.output.push_str(&remove_ansi(&welcome));
+    engine.sessions_ssh.insert(key.clone(), session);
     Ok(())
 }
 
-async fn lire_jusqua_invite(
-    canal: &mut russh::Channel<client::Msg>,
-    delai: Duration,
-    invite_exacte: Option<&str>,
+async fn read_up_to_prompt(
+    channel: &mut russh::Channel<client::Msg>,
+    timeout: Duration,
+    prompt_exact: Option<&str>,
 ) -> Result<String, ()> {
-    tokio::time::timeout(delai, async {
-        let mut octets_recus = 0usize;
-        let mut reste_utf8 = Vec::new();
-        let mut texte = String::new();
+    tokio::time::timeout(timeout, async {
+        let mut received_bytes = 0usize;
+        let mut remaining_utf8 = Vec::new();
+        let mut text = String::new();
         loop {
-            match canal.wait().await {
+            match channel.wait().await {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                    if octets_recus.saturating_add(data.len()) > 1024 * 1024 {
+                    if received_bytes.saturating_add(data.len()) > 1024 * 1024 {
                         return Err(());
                     }
-                    octets_recus += data.len();
-                    reste_utf8.extend_from_slice(&data);
-                    decoder_utf8_incremental(&mut reste_utf8, &mut texte);
-                    let (propre, complet) = retirer_ansi_incremental(&texte);
-                    if !complet {
+                    received_bytes += data.len();
+                    remaining_utf8.extend_from_slice(&data);
+                    decoder_utf8_incremental(&mut remaining_utf8, &mut text);
+                    let (own, complete) = remove_ansi_incremental(&text);
+                    if !complete {
                         continue;
                     }
-                    let derniere = propre.lines().last().unwrap_or("").trim();
-                    if invite_reconnue(derniere, invite_exacte) {
-                        if !reste_utf8.is_empty() {
-                            texte.push('\u{fffd}');
+                    let latest = own.lines().last().unwrap_or("").trim();
+                    if prompt_recognized(latest, prompt_exact) {
+                        if !remaining_utf8.is_empty() {
+                            text.push('\u{fffd}');
                         }
-                        return Ok(texte);
+                        return Ok(text);
                     }
                 }
                 Some(ChannelMsg::Close | ChannelMsg::Eof) | None => return Err(()),
@@ -388,62 +388,62 @@ async fn lire_jusqua_invite(
     .map_err(|_| ())?
 }
 
-fn invite_reconnue(derniere: &str, exacte: Option<&str>) -> bool {
-    let ligne = derniere.trim();
-    if let Some(invite) = exacte {
-        return normaliser_invite(ligne) == normaliser_invite(invite);
+fn prompt_recognized(latest: &str, exact: Option<&str>) -> bool {
+    let line = latest.trim();
+    if let Some(prompt) = exact {
+        return normalize_prompt(line) == normalize_prompt(prompt);
     }
-    ligne == "Password:"
-        || (ligne.ends_with('#') && !ligne.contains(['<', '>']))
-        || (ligne.ends_with('>') && !ligne.contains('<'))
+    line == "Password:"
+        || (line.ends_with('#') && !line.contains(['<', '>']))
+        || (line.ends_with('>') && !line.contains('<'))
 }
 
-fn normaliser_invite(invite: &str) -> &str {
-    let invite = invite.trim();
-    invite
+fn normalize_prompt(prompt: &str) -> &str {
+    let prompt = prompt.trim();
+    prompt
         .find('(')
         .filter(|i| *i > 0)
         .and_then(|i| {
-            let suffixe = &invite[i..];
-            (suffixe.ends_with('#') || suffixe.ends_with('>')).then_some(suffixe)
+            let suffix = &prompt[i..];
+            (suffix.ends_with('#') || suffix.ends_with('>')).then_some(suffix)
         })
-        .unwrap_or(invite)
+        .unwrap_or(prompt)
 }
 
-fn retirer_echo(sortie: &str, commande: &str) -> String {
-    let Some((premiere, reste)) = sortie.split_once('\n') else {
-        return if sortie.trim_end_matches('\r').trim() == commande {
+fn remove_echo(output: &str, command: &str) -> String {
+    let Some((first_one, remains)) = output.split_once('\n') else {
+        return if output.trim_end_matches('\r').trim() == command {
             String::new()
         } else {
-            sortie.to_owned()
+            output.to_owned()
         };
     };
-    if premiere.trim_end_matches('\r').trim() == commande {
-        reste.to_owned()
+    if first_one.trim_end_matches('\r').trim() == command {
+        remains.to_owned()
     } else {
-        sortie.to_owned()
+        output.to_owned()
     }
 }
 
-fn decoder_utf8_incremental(reste: &mut Vec<u8>, texte: &mut String) {
+fn decoder_utf8_incremental(remains: &mut Vec<u8>, text: &mut String) {
     loop {
-        match std::str::from_utf8(reste) {
-            Ok(valide) => {
-                texte.push_str(valide);
-                reste.clear();
+        match std::str::from_utf8(remains) {
+            Ok(valid) => {
+                text.push_str(valid);
+                remains.clear();
                 return;
             }
-            Err(erreur) => {
-                let valide = erreur.valid_up_to();
-                if valide > 0 {
-                    if let Ok(prefixe) = std::str::from_utf8(&reste[..valide]) {
-                        texte.push_str(prefixe);
+            Err(error) => {
+                let valid = error.valid_up_to();
+                if valid > 0 {
+                    if let Ok(path_prefix) = std::str::from_utf8(&remains[..valid]) {
+                        text.push_str(path_prefix);
                     }
-                    reste.drain(..valide);
+                    remains.drain(..valid);
                 }
-                if let Some(longueur) = erreur.error_len() {
-                    texte.push('\u{fffd}');
-                    reste.drain(..longueur.min(reste.len()));
+                if let Some(length) = error.error_len() {
+                    text.push('\u{fffd}');
+                    remains.drain(..length.min(remains.len()));
                 } else {
                     return;
                 }
@@ -452,11 +452,11 @@ fn decoder_utf8_incremental(reste: &mut Vec<u8>, texte: &mut String) {
     }
 }
 
-fn retirer_ansi(s: &str) -> String {
-    retirer_ansi_incremental(s).0
+fn remove_ansi(s: &str) -> String {
+    remove_ansi_incremental(s).0
 }
 
-fn retirer_ansi_incremental(s: &str) -> (String, bool) {
+fn remove_ansi_incremental(s: &str) -> (String, bool) {
     let b = s.as_bytes();
     let mut out = String::new();
     let mut i = 0;
@@ -504,76 +504,76 @@ fn retirer_ansi_incremental(s: &str) -> (String, bool) {
 mod tests {
     // exigence: BRIEF-TEST-4
     #[test]
-    fn echo_de_commande_ne_compte_pas_comme_sortie() {
-        assert_eq!(super::retirer_echo("show version\n", "show version"), "");
+    fn echo_command_does_not_count_as_output() {
+        assert_eq!(super::remove_echo("show version\n", "show version"), "");
         assert_eq!(
-            super::retirer_echo("show version\nVersion 1\n", "show version"),
+            super::remove_echo("show version\nVersion 1\n", "show version"),
             "Version 1\n"
         );
     }
     // exigence: BRIEF-TEST-4
     #[test]
-    fn echo_avec_ansi_est_retire_apres_normalisation() {
-        let reponse = "\u{1b}[32mshow version\u{1b}[0m\nVersion 1\n";
+    fn echo_with_ansi_is_removed_after_normalization() {
+        let response = "\u{1b}[32mshow version\u{1b}[0m\nVersion 1\n";
         assert_eq!(
-            super::retirer_echo(&super::retirer_ansi(reponse), "show version"),
+            super::remove_echo(&super::remove_ansi(response), "show version"),
             "Version 1\n"
         );
     }
     // exigence: BRIEF-TEST-4
     #[test]
-    fn invite_exacte_n_accepte_pas_le_repli_generique() {
-        assert!(!super::invite_reconnue("R1#", Some("(config)#")));
-        assert!(super::invite_reconnue("(config)#", Some("(config)#")));
+    fn prompt_exact_rejects_generic_fallback() {
+        assert!(!super::prompt_recognized("R1#", Some("(config)#")));
+        assert!(super::prompt_recognized("(config)#", Some("(config)#")));
     }
     // exigence: BRIEF-TEST-4
     #[test]
-    fn invite_finale_compare_exactement_le_mode_attendu() {
-        assert!(super::invite_reconnue("nos(config)#", Some("(config)#")));
-        assert!(super::invite_reconnue("nos(config)#", Some("nos(config)#")));
-        assert!(!super::invite_reconnue("nos(config)#", Some("(oper)#")));
-        assert!(!super::invite_reconnue("nos#", Some("(config)#")));
+    fn prompt_final_compares_exactly_expected_mode() {
+        assert!(super::prompt_recognized("nos(config)#", Some("(config)#")));
+        assert!(super::prompt_recognized("nos(config)#", Some("nos(config)#")));
+        assert!(!super::prompt_recognized("nos(config)#", Some("(oper)#")));
+        assert!(!super::prompt_recognized("nos#", Some("(config)#")));
     }
     // exigence: BRIEF-TEST-7
     #[test]
-    fn utf8_coupe_est_conserve_dans_le_tampon() {
-        let mut tampon = vec![0xC3];
-        let mut texte = String::new();
-        super::decoder_utf8_incremental(&mut tampon, &mut texte);
-        assert_eq!(texte, "");
-        tampon.push(0xA9);
-        super::decoder_utf8_incremental(&mut tampon, &mut texte);
-        assert_eq!(texte, "é");
-        assert!(tampon.is_empty());
+    fn utf8_cut_is_preserved_in_buffer() {
+        let mut buffer = vec![0xC3];
+        let mut text = String::new();
+        super::decoder_utf8_incremental(&mut buffer, &mut text);
+        assert_eq!(text, "");
+        buffer.push(0xA9);
+        super::decoder_utf8_incremental(&mut buffer, &mut text);
+        assert_eq!(text, "é");
+        assert!(buffer.is_empty());
     }
     // exigence: BRIEF-TEST-7
     #[test]
-    fn ansi_partiel_disparait_quand_le_buffer_est_complet() {
-        let mut tampon = "\x1b[31".to_string();
-        assert!(!super::retirer_ansi_incremental(&tampon).1);
-        tampon.push_str("mrouge\x1b[0m");
+    fn ansi_partial_disappears_when_buffer_is_complete() {
+        let mut buffer = "\x1b[31".to_string();
+        assert!(!super::remove_ansi_incremental(&buffer).1);
+        buffer.push_str("mrouge\x1b[0m");
         assert_eq!(
-            super::retirer_ansi_incremental(&tampon),
+            super::remove_ansi_incremental(&buffer),
             ("rouge".into(), true)
         );
     }
     // exigence: BRIEF-TEST-7
     #[test]
-    fn retire_les_sequences_de_couleur() {
-        assert_eq!(super::retirer_ansi("\x1b[31mrouge\x1b[0m"), "rouge");
+    fn remove_color_sequences() {
+        assert_eq!(super::remove_ansi("\x1b[31mrouge\x1b[0m"), "rouge");
     }
     // exigence: BRIEF-TEST-7
     #[test]
-    fn garde_texte_sans_sequence() {
-        assert_eq!(super::retirer_ansi("invite#"), "invite#");
+    fn guard_text_without_sequence() {
+        assert_eq!(super::remove_ansi("invite#"), "invite#");
     }
     // exigence: BRIEF-TEST-7
     #[test]
-    fn seule_la_derniere_ligne_peut_etre_une_invite() {
-        assert!(!super::invite_reconnue("<xml>", None));
-        assert!(!super::invite_reconnue("router#\n<xml>", None));
-        assert!(super::invite_reconnue("router#", None));
-        assert!(super::invite_reconnue(
+    fn sole_last_line_may_be_prompt() {
+        assert!(!super::prompt_recognized("<xml>", None));
+        assert!(!super::prompt_recognized("router#\n<xml>", None));
+        assert!(super::prompt_recognized("router#", None));
+        assert!(super::prompt_recognized(
             "target-prompt",
             Some("target-prompt")
         ));

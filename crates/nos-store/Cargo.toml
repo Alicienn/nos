@@ -41,5 +41,5 @@ criterion.workspace = true
 rcgen.workspace = true
 
 [[bench]]
-name = "stockage"
+name = "storage"
 harness = false

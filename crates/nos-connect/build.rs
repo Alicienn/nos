@@ -11,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "#[allow(clippy::enum_variant_names)]",
         )
         // Messages d'abonnement du schéma gNMI : générés avec le reste du schéma, ils ne servent
-        // qu'aux abonnements (J7, WP713). Seuls ces cinq types générés sont marqués, jamais le
+        // qu'aux subscriptions (J7, WP713). Seuls ces cinq types générés sont marqués, jamais le
         // code écrit à la main.
         // (prost applique aussi l'attribut d'un message à ses types imbriqués : `request`, `response`.)
         .type_attribute(".gnmi.SubscribeRequest", "#[allow(dead_code)]")

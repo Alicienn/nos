@@ -1,13 +1,13 @@
 //! Transactions multi-équipements : plan, application, verrous, commit confirmé, vagues.
 
 pub mod application;
-pub mod confirme;
-pub mod erreurs;
-pub mod file_commits;
+pub mod confirmed;
+pub mod errors;
+pub mod commit_queue;
 pub mod plan;
-pub mod propositions;
-pub mod regles;
-pub mod suivi;
+pub mod proposals;
+pub mod rules;
+pub mod tracked;
 pub mod transaction;
-pub mod vagues;
-pub mod verrous;
+pub mod waves;
+pub mod locks;

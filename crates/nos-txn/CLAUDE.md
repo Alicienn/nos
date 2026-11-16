@@ -19,7 +19,7 @@ Les fichiers de `src/` sont créés par WP004 (squelette minimal : une ligne `//
 - `vagues.rs`
 - `propositions.rs`
 - `file_commits.rs`
-- `erreurs.rs`
+- `errors.rs`
 
 ## Tests
 
@@ -50,7 +50,7 @@ Un WP `T` termine par `outils/verif-rouge/rouge.sh -p nos-txn --test <cible>` (l
 
 - jamais de `unwrap()` / `expect()` en production, jamais de `#![allow(...)]`, pas de `panic!` sur une donnée externe ;
 - pas d'`unsafe` (`unsafe_code = "forbid"`) ;
-- erreurs typées avec `thiserror` (pas d'`anyhow`) ;
+- errors typées avec `thiserror` (pas d'`anyhow`) ;
 - chaque fonction publique est documentée (`missing_docs`) ;
 - chaque test cite `// exigence: <ID>` (ou `// exigence-na: <ID> <raison>`) ;
 - aucune dépendance hors brief sans question dans le rapport du WP ;

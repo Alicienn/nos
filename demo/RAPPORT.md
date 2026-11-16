@@ -2,7 +2,7 @@
 
 Cette démo reprend l'image tout-en-un et les scripts de démarrage précédemment
 préparés sur une branche de travail locale. Elle lance le serveur et trois
-routeurs `nos-sim`, charge le profil et le module YANG de démonstration, puis
+routeurs `nos-sim`, charge le profile et le module YANG de démonstration, puis
 synchronise les routeurs avant d'ouvrir RESTCONF et la CLI.
 
 WP835 adapte le démarrage au format de configuration actuel, sert le module

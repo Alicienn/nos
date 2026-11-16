@@ -1,15 +1,15 @@
-//! Descriptions YANG exposées par `NoeudSchema::description` (aide et complétion de la CLI).
+//! Descriptions YANG exposées par `NodeSchema::description` (aide et complétion de la CLI).
 
 use std::path::Path;
 
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang};
+use nos_yang::context::{ContextBuilder, YangContext};
 
-fn contexte() -> ContexteYang {
-    let dossier = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/description");
-    match ConstructeurContexte::nouveau()
-        .chemin_recherche(&dossier)
-        .charger_module("ex-description", None)
-        .and_then(|c| c.compiler())
+fn context() -> YangContext {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/description");
+    match ContextBuilder::new()
+        .search_path(&folder)
+        .load_module("ex-description", None)
+        .and_then(|c| c.compile())
     {
         Ok(c) => c,
         Err(e) => panic!("compilation impossible : {e}"),
@@ -18,24 +18,24 @@ fn contexte() -> ContexteYang {
 
 // exigence: BRIEF-TEST-2
 #[test]
-fn description_des_noeuds() {
-    let ctx = contexte();
-    let boite = match ctx.noeud("/ex-description:boite") {
+fn description_of_nodes() {
+    let ctx = context();
+    let boxed = match ctx.node("/ex-description:boite") {
         Ok(n) => n,
         Err(e) => panic!("boite : {e}"),
     };
     assert_eq!(
-        boite.description(),
+        boxed.description(),
         Some("Une boîte de test. Deuxième phrase.")
     );
-    let nom = match ctx.noeud("/ex-description:boite/nom") {
+    let name = match ctx.node("/ex-description:boite/nom") {
         Ok(n) => n,
         Err(e) => panic!("nom : {e}"),
     };
-    assert_eq!(nom.description(), Some("Nom de la boîte."));
-    let sans = match ctx.noeud("/ex-description:boite/sans") {
+    assert_eq!(name.description(), Some("Nom de la boîte."));
+    let without = match ctx.node("/ex-description:boite/sans") {
         Ok(n) => n,
         Err(e) => panic!("sans : {e}"),
     };
-    assert_eq!(sans.description(), None);
+    assert_eq!(without.description(), None);
 }

@@ -4,16 +4,16 @@
 //! nos-sim --ecoute <ip:port> [--nom <nom>] [--config-initiale <fichier.xml>]
 //!         [--schema <fichier.yaml>] [--cle-hote <fichier>] [--cle-autorisee <fichier.pub>]
 //!         [--module <fichier.yang>]...
-//!         [--base 1.0|1.1|1.0,1.1] [--sans-candidate] [--running-lecture-seule]
+//!         [--base 1.0|1.1|1.0,1.1] [--without-candidate] [--running-reading-sole]
 //!         [--capacite <urn>]... [--comportements <fichier.yaml>] [--journal <fichier.yaml>]
 //!         [--flotte <n> --port-base <p>]
 //! ```
 //!
-//! Identifiants : variables d'environnement `NOS_SIM_UTILISATEUR` (défaut `admin`) et
-//! `NOS_SIM_MOT_DE_PASSE`, ou `--cle-autorisee`. Sans l'un ni l'autre : code de sortie 2.
+//! Credentials : variables d'environment `NOS_SIM_UTILISATEUR` (défaut `admin`) and
+//! `NOS_SIM_MOT_DE_PASSE`, or `--key-authorized_value`. Without l'one nor l'other : code de output 2.
 //!
-//! Codes de sortie : 0 arrêt normal, 2 arguments, identifiants ou configuration invalides,
-//! 3 erreur d'exécution.
+//! Codes de output : 0 arrêt normal, 2 arguments, identifiers or configuration invalid_items,
+//! 3 error d'exécution.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -21,13 +21,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use nos_testkit::sim_comportements::Comportements;
-use nos_testkit::sim_flotte::{ConfigFlotte, Flotte};
+use nos_testkit::sim_behaviors::Behaviors;
+use nos_testkit::sim_fleet::{ConfigFleet, Fleet};
 use nos_testkit::sim_netconf::{
-    Authentification, ConfigSimulateur, ErreurSimulateur, ModuleYang, Simulateur, VersionBase,
-    journal_vers_yaml,
+    Authentication, ConfigSimulator, SimulatorError, ModuleYang, Simulator, VersionBase,
+    log_to_yaml,
 };
-use nos_testkit::sim_store::{NoeudXml, SchemaLeger};
+use nos_testkit::sim_store::{NodeXml, LightSchema};
 
 const USAGE: &str = "usage : nos-sim --ecoute <ip:port> [--nom <nom>] [--config-initiale <fichier.xml>] \
 [--schema <fichier.yaml>] [--cle-hote <fichier>] [--cle-autorisee <fichier.pub>] \
@@ -38,103 +38,103 @@ const USAGE: &str = "usage : nos-sim --ecoute <ip:port> [--nom <nom>] [--config-
 /// Arguments de la ligne de commande.
 #[derive(Debug, PartialEq, Eq)]
 struct Arguments {
-    ecoute: SocketAddr,
-    nom: String,
-    config_initiale: Option<PathBuf>,
+    listen: SocketAddr,
+    name: String,
+    config_initial: Option<PathBuf>,
     schema: Option<PathBuf>,
     modules: Vec<PathBuf>,
-    cle_hote: Option<PathBuf>,
-    cle_autorisee: Option<PathBuf>,
+    host_key: Option<PathBuf>,
+    authorized_key: Option<PathBuf>,
     base: Vec<VersionBase>,
-    sans_candidate: bool,
-    running_lecture_seule: bool,
-    capacites: Vec<String>,
-    comportements: Option<PathBuf>,
-    journal: Option<PathBuf>,
-    flotte: Option<usize>,
+    without_candidate: bool,
+    running_read_only: bool,
+    capabilities: Vec<String>,
+    behaviors: Option<PathBuf>,
+    log: Option<PathBuf>,
+    fleet: Option<usize>,
     port_base: u16,
 }
 
 /// Échec de `nos-sim`, avec son code de sortie.
 #[derive(Debug)]
-enum Echec {
+enum Failure {
     /// Arguments, identifiants ou configuration invalides (code 2).
     Usage(String),
     /// Erreur d'exécution (code 3).
     Execution(String),
 }
 
-fn analyser_arguments(args: &[String]) -> Result<Arguments, String> {
+fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
     let mut a = Arguments {
-        ecoute: SocketAddr::from(([0, 0, 0, 0], 830)),
-        nom: "sim".to_string(),
-        config_initiale: None,
+        listen: SocketAddr::from(([0, 0, 0, 0], 830)),
+        name: "sim".to_string(),
+        config_initial: None,
         schema: None,
         modules: Vec::new(),
-        cle_hote: None,
-        cle_autorisee: None,
+        host_key: None,
+        authorized_key: None,
         base: vec![VersionBase::V1_0, VersionBase::V1_1],
-        sans_candidate: false,
-        running_lecture_seule: false,
-        capacites: Vec::new(),
-        comportements: None,
-        journal: None,
-        flotte: None,
+        without_candidate: false,
+        running_read_only: false,
+        capabilities: Vec::new(),
+        behaviors: None,
+        log: None,
+        fleet: None,
         port_base: 0,
     };
     let mut iter = args.iter();
     while let Some(option) = iter.next() {
-        let mut valeur = |nom: &str| {
+        let mut value = |name: &str| {
             iter.next()
                 .cloned()
-                .ok_or_else(|| format!("{nom} attend une valeur"))
+                .ok_or_else(|| format!("{name} attend une valeur"))
         };
         match option.as_str() {
             "--ecoute" => {
-                let texte = valeur("--ecoute")?;
-                a.ecoute = texte
+                let text = value("--ecoute")?;
+                a.listen = text
                     .parse()
-                    .map_err(|_| format!("adresse d'écoute invalide : {texte}"))?;
+                    .map_err(|_| format!("adresse d'écoute invalide : {text}"))?;
             }
-            "--nom" => a.nom = valeur("--nom")?,
-            "--config-initiale" => a.config_initiale = Some(valeur("--config-initiale")?.into()),
-            "--schema" => a.schema = Some(valeur("--schema")?.into()),
-            "--module" => a.modules.push(valeur("--module")?.into()),
-            "--cle-hote" => a.cle_hote = Some(valeur("--cle-hote")?.into()),
-            "--cle-autorisee" => a.cle_autorisee = Some(valeur("--cle-autorisee")?.into()),
-            "--base" => a.base = versions_base(&valeur("--base")?)?,
-            "--sans-candidate" => a.sans_candidate = true,
-            "--running-lecture-seule" => a.running_lecture_seule = true,
-            "--capacite" => a.capacites.push(valeur("--capacite")?),
-            "--comportements" => a.comportements = Some(valeur("--comportements")?.into()),
-            "--journal" => a.journal = Some(valeur("--journal")?.into()),
+            "--nom" => a.name = value("--nom")?,
+            "--config-initiale" => a.config_initial = Some(value("--config-initiale")?.into()),
+            "--schema" => a.schema = Some(value("--schema")?.into()),
+            "--module" => a.modules.push(value("--module")?.into()),
+            "--cle-hote" => a.host_key = Some(value("--cle-hote")?.into()),
+            "--cle-autorisee" => a.authorized_key = Some(value("--cle-autorisee")?.into()),
+            "--base" => a.base = versions_base(&value("--base")?)?,
+            "--sans-candidate" => a.without_candidate = true,
+            "--running-lecture-seule" => a.running_read_only = true,
+            "--capacite" => a.capabilities.push(value("--capacite")?),
+            "--comportements" => a.behaviors = Some(value("--comportements")?.into()),
+            "--journal" => a.log = Some(value("--journal")?.into()),
             "--flotte" => {
-                let texte = valeur("--flotte")?;
-                a.flotte = Some(
-                    texte
+                let text = value("--flotte")?;
+                a.fleet = Some(
+                    text
                         .parse()
-                        .map_err(|_| format!("nombre d'équipements invalide : {texte}"))?,
+                        .map_err(|_| format!("nombre d'équipements invalide : {text}"))?,
                 );
             }
             "--port-base" => {
-                let texte = valeur("--port-base")?;
-                a.port_base = texte
+                let text = value("--port-base")?;
+                a.port_base = text
                     .parse()
-                    .map_err(|_| format!("port de base invalide : {texte}"))?;
+                    .map_err(|_| format!("port de base invalide : {text}"))?;
             }
-            autre => return Err(format!("option inconnue : {autre}")),
+            other => return Err(format!("option inconnue : {other}")),
         }
     }
     Ok(a)
 }
 
-fn versions_base(texte: &str) -> Result<Vec<VersionBase>, String> {
+fn versions_base(text: &str) -> Result<Vec<VersionBase>, String> {
     let mut versions = Vec::new();
-    for morceau in texte.split(',') {
-        let version = match morceau.trim() {
+    for chunk in text.split(',') {
+        let version = match chunk.trim() {
             "1.0" => VersionBase::V1_0,
             "1.1" => VersionBase::V1_1,
-            autre => return Err(format!("version de base inconnue : {autre}")),
+            other => return Err(format!("version de base inconnue : {other}")),
         };
         if !versions.contains(&version) {
             versions.push(version);
@@ -143,66 +143,66 @@ fn versions_base(texte: &str) -> Result<Vec<VersionBase>, String> {
     Ok(versions)
 }
 
-fn lire(chemin: &Path) -> Result<String, Echec> {
-    std::fs::read_to_string(chemin)
-        .map_err(|e| Echec::Usage(format!("lecture de {} impossible : {e}", chemin.display())))
+fn read(path: &Path) -> Result<String, Failure> {
+    std::fs::read_to_string(path)
+        .map_err(|e| Failure::Usage(format!("lecture de {} impossible : {e}", path.display())))
 }
 
-fn lire_module(chemin: &Path) -> Result<ModuleYang, Echec> {
-    let texte = lire(chemin)?;
-    let erreur = |champ: &str| {
-        Echec::Usage(format!(
-            "module YANG {} : déclaration {champ} absente ou invalide",
-            chemin.display()
+fn lire_module(path: &Path) -> Result<ModuleYang, Failure> {
+    let text = read(path)?;
+    let error = |field: &str| {
+        Failure::Usage(format!(
+            "module YANG {} : déclaration {field} absente ou invalide",
+            path.display()
         ))
     };
-    let nom = argument_yang(&texte, "module").ok_or_else(|| erreur("module"))?;
-    let espace_noms = argument_yang(&texte, "namespace").ok_or_else(|| erreur("namespace"))?;
-    let revision = argument_yang(&texte, "revision").ok_or_else(|| erreur("revision"))?;
-    if !revision_valide(&revision) {
-        return Err(erreur("revision"));
+    let name = argument_yang(&text, "module").ok_or_else(|| error("module"))?;
+    let namespace_names = argument_yang(&text, "namespace").ok_or_else(|| error("namespace"))?;
+    let revision = argument_yang(&text, "revision").ok_or_else(|| error("revision"))?;
+    if !revision_valid(&revision) {
+        return Err(error("revision"));
     }
     Ok(ModuleYang {
-        nom,
+        name,
         revision,
-        espace_noms,
-        texte,
+        namespace_names,
+        text,
     })
 }
 
-fn argument_yang(texte: &str, mot_cle: &str) -> Option<String> {
-    let octets = texte.as_bytes();
-    let cle = mot_cle.as_bytes();
-    let mut debut = 0;
-    while let Some(position) = texte.get(debut..)?.find(mot_cle) {
-        let index = debut + position;
-        let avant = index.checked_sub(1).and_then(|i| octets.get(i)).copied();
-        let apres = octets.get(index + cle.len()).copied();
-        let limite_avant = avant.is_none_or(|c| c.is_ascii_whitespace() || c == b';' || c == b'{');
-        let limite_apres = apres.is_some_and(|c| c.is_ascii_whitespace());
+fn argument_yang(text: &str, keyword: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let key = keyword.as_bytes();
+    let mut start = 0;
+    while let Some(position) = text.get(start..)?.find(keyword) {
+        let index = start + position;
+        let prior = index.checked_sub(1).and_then(|i| bytes.get(i)).copied();
+        let after = bytes.get(index + key.len()).copied();
+        let limite_avant = prior.is_none_or(|c| c.is_ascii_whitespace() || c == b';' || c == b'{');
+        let limite_apres = after.is_some_and(|c| c.is_ascii_whitespace());
         if limite_avant && limite_apres {
-            let mut suite = texte[index + cle.len()..].trim_start();
-            if let Some(reste) = suite.strip_prefix('"') {
-                let fin = reste.find('"')?;
-                let valeur = reste[..fin].trim();
-                return (!valeur.is_empty()).then(|| valeur.to_string());
+            let mut sequence = text[index + key.len()..].trim_start();
+            if let Some(remains) = sequence.strip_prefix('"') {
+                let end = remains.find('"')?;
+                let value = remains[..end].trim();
+                return (!value.is_empty()).then(|| value.to_string());
             }
-            if let Some(reste) = suite.strip_prefix('\'') {
-                let fin = reste.find('\'')?;
-                let valeur = reste[..fin].trim();
-                return (!valeur.is_empty()).then(|| valeur.to_string());
+            if let Some(remains) = sequence.strip_prefix('\'') {
+                let end = remains.find('\'')?;
+                let value = remains[..end].trim();
+                return (!value.is_empty()).then(|| value.to_string());
             }
-            suite = suite.trim_start();
-            let fin = suite.find(|c: char| c.is_whitespace() || c == ';' || c == '{')?;
-            let valeur = suite[..fin].trim();
-            return (!valeur.is_empty()).then(|| valeur.to_string());
+            sequence = sequence.trim_start();
+            let end = sequence.find(|c: char| c.is_whitespace() || c == ';' || c == '{')?;
+            let value = sequence[..end].trim();
+            return (!value.is_empty()).then(|| value.to_string());
         }
-        debut = index + cle.len();
+        start = index + key.len();
     }
     None
 }
 
-fn revision_valide(revision: &str) -> bool {
+fn revision_valid(revision: &str) -> bool {
     let mut elements = revision.split('-');
     let Some(annee) = elements.next() else {
         return false;
@@ -210,50 +210,50 @@ fn revision_valide(revision: &str) -> bool {
     let Some(mois) = elements.next() else {
         return false;
     };
-    let Some(jour) = elements.next() else {
+    let Some(day) = elements.next() else {
         return false;
     };
     elements.next().is_none()
         && annee.len() == 4
         && mois.len() == 2
-        && jour.len() == 2
+        && day.len() == 2
         && annee.bytes().all(|c| c.is_ascii_digit())
         && mois.bytes().all(|c| c.is_ascii_digit())
-        && jour.bytes().all(|c| c.is_ascii_digit())
+        && day.bytes().all(|c| c.is_ascii_digit())
         && (1..=12).contains(&mois.parse::<u8>().unwrap_or(0))
-        && (1..=31).contains(&jour.parse::<u8>().unwrap_or(0))
+        && (1..=31).contains(&day.parse::<u8>().unwrap_or(0))
 }
 
 /// Identifiants : clés autorisées, sinon variables d'environnement.
-fn identifiants(a: &Arguments) -> Result<Authentification, Echec> {
-    let utilisateur = std::env::var("NOS_SIM_UTILISATEUR")
+fn identifiers(a: &Arguments) -> Result<Authentication, Failure> {
+    let user = std::env::var("NOS_SIM_UTILISATEUR")
         .ok()
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| "admin".to_string());
-    if let Some(fichier) = &a.cle_autorisee {
-        let cles: Vec<String> = lire(fichier)?
+    if let Some(file) = &a.authorized_key {
+        let keys: Vec<String> = read(file)?
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(str::to_string)
             .collect();
-        if cles.is_empty() {
-            return Err(Echec::Usage(format!(
+        if keys.is_empty() {
+            return Err(Failure::Usage(format!(
                 "aucune clé publique dans {}",
-                fichier.display()
+                file.display()
             )));
         }
-        return Ok(Authentification::ClesPubliques {
-            utilisateur,
-            cles_openssh: cles,
+        return Ok(Authentication::PublicKeys {
+            user,
+            openssh_keys: keys,
         });
     }
     match std::env::var("NOS_SIM_MOT_DE_PASSE") {
-        Ok(mot_de_passe) if !mot_de_passe.is_empty() => Ok(Authentification::MotDePasse {
-            utilisateur,
-            mot_de_passe,
+        Ok(password) if !password.is_empty() => Ok(Authentication::Password {
+            user,
+            password,
         }),
-        _ => Err(Echec::Usage(
+        _ => Err(Failure::Usage(
             "aucun identifiant : définir la variable d'environnement NOS_SIM_MOT_DE_PASSE \
 (et NOS_SIM_UTILISATEUR, « admin » par défaut) ou passer --cle-autorisee <fichier.pub>"
                 .to_string(),
@@ -261,49 +261,49 @@ fn identifiants(a: &Arguments) -> Result<Authentification, Echec> {
     }
 }
 
-fn construire_config(
+fn build_config(
     a: &Arguments,
-    authentification: Authentification,
-) -> Result<ConfigSimulateur, Echec> {
-    let mut config = ConfigSimulateur::nouvelle(&a.nom, authentification);
-    config.ecoute = a.ecoute;
+    authentication: Authentication,
+) -> Result<ConfigSimulator, Failure> {
+    let mut config = ConfigSimulator::new_value(&a.name, authentication);
+    config.listen = a.listen;
     config.versions_base = a.base.clone();
-    config.avec_candidate = !a.sans_candidate;
-    config.running_modifiable = !a.running_lecture_seule;
-    config.capacites_supplementaires = a.capacites.clone();
-    if let Some(fichier) = &a.cle_hote {
-        config.cle_hote = nos_testkit::sim_netconf::CleHote::Fichier(fichier.clone());
+    config.with_candidate = !a.without_candidate;
+    config.running_modifiable = !a.running_read_only;
+    config.capabilities_additional = a.capabilities.clone();
+    if let Some(file) = &a.host_key {
+        config.host_key = nos_testkit::sim_netconf::HostKey::File(file.clone());
     }
-    if let Some(fichier) = &a.config_initiale {
-        let donnees = NoeudXml::analyser(&lire(fichier)?)
-            .map_err(|e| Echec::Usage(format!("{} : {e}", fichier.display())))?;
-        config.config_initiale = Some(Arc::new(donnees));
+    if let Some(file) = &a.config_initial {
+        let data = NodeXml::parse(&read(file)?)
+            .map_err(|e| Failure::Usage(format!("{} : {e}", file.display())))?;
+        config.config_initial = Some(Arc::new(data));
     }
-    if let Some(fichier) = &a.schema {
-        config.schema = SchemaLeger::depuis_yaml(&lire(fichier)?)
-            .map_err(|e| Echec::Usage(format!("{} : {e}", fichier.display())))?;
+    if let Some(file) = &a.schema {
+        config.schema = LightSchema::from_yaml(&read(file)?)
+            .map_err(|e| Failure::Usage(format!("{} : {e}", file.display())))?;
     }
-    for fichier in &a.modules {
-        config.modules.push(lire_module(fichier)?);
+    for file in &a.modules {
+        config.modules.push(lire_module(file)?);
     }
-    if let Some(fichier) = &a.comportements {
-        config.comportements = Comportements::depuis_yaml(&lire(fichier)?)
-            .map_err(|e| Echec::Usage(format!("{} : {e}", fichier.display())))?;
+    if let Some(file) = &a.behaviors {
+        config.behaviors = Behaviors::from_yaml(&read(file)?)
+            .map_err(|e| Failure::Usage(format!("{} : {e}", file.display())))?;
     }
     Ok(config)
 }
 
-fn echec_demarrage(e: &ErreurSimulateur) -> Echec {
+fn startup_failure(e: &SimulatorError) -> Failure {
     match e {
-        ErreurSimulateur::Configuration { .. } | ErreurSimulateur::CleHote { .. } => {
-            Echec::Usage(e.to_string())
+        SimulatorError::Configuration { .. } | SimulatorError::HostKey { .. } => {
+            Failure::Usage(e.to_string())
         }
-        _ => Echec::Execution(e.to_string()),
+        _ => Failure::Execution(e.to_string()),
     }
 }
 
 /// Attend `SIGINT` ou `SIGTERM`.
-async fn attendre_arret() {
+async fn wait_stop() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
@@ -318,60 +318,60 @@ async fn attendre_arret() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-fn ecrire_journal(chemin: &Path, yaml: &str) -> Result<(), Echec> {
-    std::fs::write(chemin, yaml)
-        .map_err(|e| Echec::Execution(format!("écriture de {} impossible : {e}", chemin.display())))
+fn write_log(path: &Path, yaml: &str) -> Result<(), Failure> {
+    std::fs::write(path, yaml)
+        .map_err(|e| Failure::Execution(format!("écriture de {} impossible : {e}", path.display())))
 }
 
-async fn executer(args: Vec<String>) -> Result<(), Echec> {
-    let a = analyser_arguments(&args).map_err(Echec::Usage)?;
-    let authentification = identifiants(&a)?;
-    let config = construire_config(&a, authentification)?;
-    if let Some(nombre) = a.flotte {
-        let flotte = Flotte::demarrer(ConfigFlotte {
-            prefixe_nom: format!("{}-", a.nom),
-            nombre,
-            gabarit: config,
-            ip: a.ecoute.ip(),
+async fn execute(args: Vec<String>) -> Result<(), Failure> {
+    let a = parse_arguments(&args).map_err(Failure::Usage)?;
+    let authentication = identifiers(&a)?;
+    let config = build_config(&a, authentication)?;
+    if let Some(count) = a.fleet {
+        let fleet = Fleet::start(ConfigFleet {
+            prefix_name: format!("{}-", a.name),
+            count,
+            template: config,
+            ip: a.listen.ip(),
             port_base: a.port_base,
-            surcharges: BTreeMap::new(),
+            overloads: BTreeMap::new(),
         })
         .await
-        .map_err(|e| echec_demarrage(&e))?;
-        let mut journal = Vec::new();
-        for (nom, adresse) in flotte.equipements() {
-            if let Some(sim) = flotte.simulateur(&nom) {
-                println!("nos-sim pret {nom} {adresse} {}", sim.empreinte_cle_hote());
+        .map_err(|e| startup_failure(&e))?;
+        let mut log = Vec::new();
+        for (name, address) in fleet.devices() {
+            if let Some(sim) = fleet.simulator(&name) {
+                println!("nos-sim pret {name} {address} {}", sim.fingerprint_host_key());
             }
         }
-        attendre_arret().await;
-        if a.journal.is_some() {
-            for (nom, _) in flotte.equipements() {
-                if let Some(sim) = flotte.simulateur(&nom) {
-                    journal.extend(sim.journal());
+        wait_stop().await;
+        if a.log.is_some() {
+            for (name, _) in fleet.devices() {
+                if let Some(sim) = fleet.simulator(&name) {
+                    log.extend(sim.log());
                 }
             }
         }
-        flotte.arreter().await;
-        if let Some(chemin) = &a.journal {
-            ecrire_journal(chemin, &journal_vers_yaml(&journal))?;
+        fleet.stop().await;
+        if let Some(path) = &a.log {
+            write_log(path, &log_to_yaml(&log))?;
         }
         return Ok(());
     }
-    let sim = Simulateur::demarrer(config)
+    let sim = Simulator::start(config)
         .await
-        .map_err(|e| echec_demarrage(&e))?;
+        .map_err(|e| startup_failure(&e))?;
     println!(
         "nos-sim pret {} {} {}",
-        sim.nom(),
-        sim.adresse(),
-        sim.empreinte_cle_hote()
+        sim.name(),
+        sim.address(),
+        sim.fingerprint_host_key()
     );
-    attendre_arret().await;
-    let journal = sim.journal();
-    sim.arreter().await;
-    if let Some(chemin) = &a.journal {
-        ecrire_journal(chemin, &journal_vers_yaml(&journal))?;
+    wait_stop().await;
+    let log = sim.log();
+    sim.stop().await;
+    if let Some(path) = &a.log {
+        write_log(path, &log_to_yaml(&log))?;
     }
     Ok(())
 }
@@ -383,14 +383,14 @@ async fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    match executer(args).await {
+    match execute(args).await {
         Ok(()) => ExitCode::SUCCESS,
-        Err(Echec::Usage(message)) => {
+        Err(Failure::Usage(message)) => {
             eprintln!("nos-sim : {message}");
             eprintln!("{USAGE}");
             ExitCode::from(2)
         }
-        Err(Echec::Execution(message)) => {
+        Err(Failure::Execution(message)) => {
             eprintln!("nos-sim : {message}");
             ExitCode::from(3)
         }
@@ -401,21 +401,21 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    fn args(liste: &[&str]) -> Vec<String> {
-        liste.iter().map(|s| (*s).to_string()).collect()
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
     }
 
     #[test]
-    fn defauts() {
-        let a = analyser_arguments(&[]).unwrap();
-        assert_eq!(a.ecoute, "0.0.0.0:830".parse::<SocketAddr>().unwrap());
+    fn defaults() {
+        let a = parse_arguments(&[]).unwrap();
+        assert_eq!(a.listen, "0.0.0.0:830".parse::<SocketAddr>().unwrap());
         assert_eq!(a.base.len(), 2);
-        assert!(!a.sans_candidate);
+        assert!(!a.without_candidate);
     }
 
     #[test]
-    fn options_completes() {
-        let a = analyser_arguments(&args(&[
+    fn options_complete() {
+        let a = parse_arguments(&args(&[
             "--ecoute",
             "127.0.0.1:0",
             "--nom",
@@ -433,30 +433,30 @@ mod tests {
             "2000",
         ]))
         .unwrap();
-        assert_eq!(a.nom, "x");
+        assert_eq!(a.name, "x");
         assert_eq!(a.base, vec![VersionBase::V1_0]);
-        assert!(a.sans_candidate);
-        assert_eq!(a.capacites, vec!["urn:a".to_string(), "urn:b".to_string()]);
-        assert_eq!(a.flotte, Some(3));
+        assert!(a.without_candidate);
+        assert_eq!(a.capabilities, vec!["urn:a".to_string(), "urn:b".to_string()]);
+        assert_eq!(a.fleet, Some(3));
         assert_eq!(a.port_base, 2000);
     }
 
     #[test]
-    fn options_invalides() {
-        for mauvais in [
+    fn invalid_options() {
+        for bad in [
             &["--ecoute", "pas-une-adresse"][..],
             &["--ecoute"],
             &["--base", "2.0"],
             &["--flotte", "x"],
             &["--inconnue"],
         ] {
-            assert!(analyser_arguments(&args(mauvais)).is_err(), "{mauvais:?}");
+            assert!(parse_arguments(&args(bad)).is_err(), "{bad:?}");
         }
     }
 
     #[test]
     fn module_est_repetable() {
-        let a = analyser_arguments(&args(&["--module", "un.yang", "--module", "deux.yang"]))
+        let a = parse_arguments(&args(&["--module", "un.yang", "--module", "deux.yang"]))
             .expect("les options module sont acceptées");
         assert_eq!(
             a.modules,
@@ -466,67 +466,67 @@ mod tests {
 
     #[test]
     fn module_charge_nom_espace_revision_et_texte() {
-        let chemin =
+        let path =
             std::env::temp_dir().join(format!("nos-sim-module-{}.yang", std::process::id()));
         std::fs::write(
-            &chemin,
+            &path,
             "module demo { namespace \"urn:example:demo\"; prefix d; revision 2026-11-16; }",
         )
         .expect("module temporaire écrit");
-        let module = lire_module(&chemin).expect("module valide lu");
-        assert_eq!(module.nom, "demo");
-        assert_eq!(module.espace_noms, "urn:example:demo");
+        let module = lire_module(&path).expect("module valide lu");
+        assert_eq!(module.name, "demo");
+        assert_eq!(module.namespace_names, "urn:example:demo");
         assert_eq!(module.revision, "2026-11-16");
-        assert!(module.texte.contains("namespace"));
-        std::fs::remove_file(chemin).expect("module temporaire supprimé");
+        assert!(module.text.contains("namespace"));
+        std::fs::remove_file(path).expect("module temporaire supprimé");
     }
 
     #[test]
     fn module_absent_est_refuse_avec_son_chemin() {
-        let chemin =
+        let path =
             std::env::temp_dir().join(format!("nos-sim-absent-{}.yang", std::process::id()));
-        let erreur = lire_module(&chemin).expect_err("fichier absent refusé");
-        let Echec::Usage(message) = erreur else {
+        let error = lire_module(&path).expect_err("fichier absent refusé");
+        let Failure::Usage(message) = error else {
             panic!("erreur d'usage attendue")
         };
-        assert!(message.contains(&chemin.display().to_string()));
+        assert!(message.contains(&path.display().to_string()));
     }
 
     #[test]
     fn module_incomplet_nomme_le_champ_et_le_fichier() {
-        let chemin =
+        let path =
             std::env::temp_dir().join(format!("nos-sim-incomplet-{}.yang", std::process::id()));
-        std::fs::write(&chemin, "module demo { namespace urn:demo; }")
+        std::fs::write(&path, "module demo { namespace urn:demo; }")
             .expect("module temporaire écrit");
-        let erreur = lire_module(&chemin).expect_err("révision absente refusée");
-        let Echec::Usage(message) = erreur else {
+        let error = lire_module(&path).expect_err("révision absente refusée");
+        let Failure::Usage(message) = error else {
             panic!("erreur d'usage attendue")
         };
         assert!(message.contains("revision"));
-        assert!(message.contains(&chemin.display().to_string()));
-        std::fs::remove_file(chemin).expect("module temporaire supprimé");
+        assert!(message.contains(&path.display().to_string()));
+        std::fs::remove_file(path).expect("module temporaire supprimé");
     }
 
     #[test]
     fn module_sans_nom_ou_espace_de_noms_est_refuse() {
-        let chemin =
+        let path =
             std::env::temp_dir().join(format!("nos-sim-sans-champ-{}.yang", std::process::id()));
         for source in [
             "namespace urn:demo; revision 2026-11-16;",
             "module demo { revision 2026-11-16; }",
         ] {
-            std::fs::write(&chemin, source).expect("module temporaire écrit");
-            let erreur = lire_module(&chemin).expect_err("déclaration obligatoire refusée");
-            let Echec::Usage(message) = erreur else {
+            std::fs::write(&path, source).expect("module temporaire écrit");
+            let error = lire_module(&path).expect_err("déclaration obligatoire refusée");
+            let Failure::Usage(message) = error else {
                 panic!("erreur d'usage attendue")
             };
-            assert!(message.contains(&chemin.display().to_string()));
+            assert!(message.contains(&path.display().to_string()));
             assert!(message.contains(if source.starts_with("namespace") {
                 "module"
             } else {
                 "namespace"
             }));
         }
-        std::fs::remove_file(chemin).expect("module temporaire supprimé");
+        std::fs::remove_file(path).expect("module temporaire supprimé");
     }
 }

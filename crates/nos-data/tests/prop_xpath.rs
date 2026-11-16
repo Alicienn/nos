@@ -2,20 +2,20 @@
 //!
 //! Les modules YANG sont ceux de `xpath.rs` (recopiés : un fichier de test ne partage rien avec un
 //! autre). Les arbres ont de 0 à 6 entrées d'interface (jusqu'à une quarantaine de nœuds) et de 0 à
-//! 3 entrées de `ex-yp`. Un cas qui échoue se recopie en test d'exemple dans `xpath.rs`
+//! 3 entrées de `example-yp`. Un cas qui échoue se recopie en test d'exemple dans `xpath.rs`
 //! (`failure_persistence: None`).
 
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::{CheminDonnees, Etape, Predicat};
-use nos_data::erreurs::ErreurXPath;
-use nos_data::xpath::{ContexteXPath, Expression, LimitesXPath, Prefixes, ValeurXPath};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_data::tree::DataTree;
+use nos_data::path::{DataPath, Step, Predicate};
+use nos_data::errors::XPathError;
+use nos_data::xpath::{XPathContext, Expression, XPathLimits, Prefixes, XPathValue};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 use proptest::prelude::*;
 
-const EX_XP: &str = r#"
+const EXAMPLE_XP: &str = r#"
 module ex-xp {
   yang-version 1.1; namespace "urn:example:xp"; prefix xp;
   identity lien;
@@ -34,7 +34,7 @@ module ex-xp {
 }
 "#;
 
-const EX_YP: &str = r#"
+const EXAMPLE_YP: &str = r#"
 module ex-yp {
   yang-version 1.1; namespace "urn:example:yp"; prefix yp;
   container interfaces {
@@ -44,66 +44,66 @@ module ex-yp {
 }
 "#;
 
-fn reussi<T, E: std::fmt::Debug>(r: Result<T, E>, quoi: &str) -> T {
+fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
     match r {
         Ok(v) => v,
-        Err(e) => panic!("{quoi} : {e:?}"),
+        Err(e) => panic!("{what} : {e:?}"),
     }
 }
 
-fn schema() -> Arc<ContexteYang> {
-    static C: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn schema() -> Arc<YangContext> {
+    static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| {
-        let mut b = ConstructeurContexte::nouveau();
-        for m in [EX_XP, EX_YP] {
-            b = reussi(
-                b.ajouter_module_texte(m, FormatSource::Yang),
+        let mut b = ContextBuilder::new();
+        for m in [EXAMPLE_XP, EXAMPLE_YP] {
+            b = succeeded(
+                b.add_module_text(m, FormatSource::Yang),
                 "module de test",
             );
         }
-        Arc::new(reussi(b.compiler(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
     }))
 }
 
 fn prefixes() -> Prefixes {
-    Prefixes::nouveau()
-        .avec("xp", "ex-xp")
-        .avec("yp", "ex-yp")
-        .avec_module_courant("ex-xp")
+    Prefixes::new()
+        .with("xp", "ex-xp")
+        .with("yp", "ex-yp")
+        .with_current_module("ex-xp")
 }
 
-fn norm(a: &ArbreDonnees, texte: &str) -> CheminDonnees {
-    let brut = reussi(CheminDonnees::analyser(texte), texte);
-    reussi(brut.resoudre(a.schema()), texte).0
+fn norm(a: &DataTree, text: &str) -> DataPath {
+    let raw = succeeded(DataPath::parse(text), text);
+    succeeded(raw.resolve(a.schema()), text).0
 }
 
-fn txt(a: &mut ArbreDonnees, chemin: &str, texte: &str) {
-    reussi(a.definir_texte(&norm(a, chemin), texte), chemin);
+fn txt(a: &mut DataTree, path: &str, text: &str) {
+    succeeded(a.define_text(&norm(a, path), text), path);
 }
 
-fn cree(a: &mut ArbreDonnees, chemin: &str) {
-    reussi(a.creer(&norm(a, chemin)), chemin);
+fn created(a: &mut DataTree, path: &str) {
+    succeeded(a.create(&norm(a, path)), path);
 }
 
 /// Une entrée d'interface engendrée.
 #[derive(Debug, Clone)]
-struct Entree {
-    nom: u8,
+struct Entry {
+    name: u8,
     mtu: Option<u16>,
     enabled: Option<bool>,
     desc: Option<String>,
     tags: Vec<u8>,
 }
 
-/// Plan d'un arbre : entrées d'interface et entrées de `ex-yp`.
+/// Plan d'un arbre : entrées d'interface et entrées de `example-yp`.
 #[derive(Debug, Clone)]
 struct Plan {
-    entrees: Vec<Entree>,
-    autres: Vec<u8>,
+    entries: Vec<Entry>,
+    others: Vec<u8>,
     z: Option<String>,
 }
 
-fn entree() -> impl Strategy<Value = Entree> {
+fn entry() -> impl Strategy<Value = Entry> {
     (
         0u8..8,
         proptest::option::of(0u16..3000),
@@ -111,8 +111,8 @@ fn entree() -> impl Strategy<Value = Entree> {
         proptest::option::of("[a-z ]{0,6}"),
         proptest::collection::vec(0u8..5, 0..3),
     )
-        .prop_map(|(nom, mtu, enabled, desc, tags)| Entree {
-            nom,
+        .prop_map(|(name, mtu, enabled, desc, tags)| Entry {
+            name,
             mtu,
             enabled,
             desc,
@@ -122,18 +122,18 @@ fn entree() -> impl Strategy<Value = Entree> {
 
 fn plan() -> impl Strategy<Value = Plan> {
     (
-        proptest::collection::vec(entree(), 0..7),
+        proptest::collection::vec(entry(), 0..7),
         proptest::collection::vec(0u8..5, 0..4),
         proptest::option::of("[a-z]{0,4}"),
     )
-        .prop_map(|(entrees, autres, z)| Plan { entrees, autres, z })
+        .prop_map(|(entries, others, z)| Plan { entries, others, z })
 }
 
-fn construire(p: &Plan) -> ArbreDonnees {
-    let mut a = ArbreDonnees::nouveau(schema());
-    for en in &p.entrees {
-        let base = format!("/ex-xp:interfaces/interface[name='if{}']", en.nom);
-        cree(&mut a, &base);
+fn build(p: &Plan) -> DataTree {
+    let mut a = DataTree::new(schema());
+    for en in &p.entries {
+        let base = format!("/ex-xp:interfaces/interface[name='if{}']", en.name);
+        created(&mut a, &base);
         if let Some(m) = en.mtu {
             txt(&mut a, &format!("{base}/mtu"), &m.to_string());
         }
@@ -147,8 +147,8 @@ fn construire(p: &Plan) -> ArbreDonnees {
             txt(&mut a, &format!("{base}/tag[.='t{t}']"), &format!("t{t}"));
         }
     }
-    for n in &p.autres {
-        cree(&mut a, &format!("/ex-yp:interfaces/interface[name='y{n}']"));
+    for n in &p.others {
+        created(&mut a, &format!("/ex-yp:interfaces/interface[name='y{n}']"));
     }
     if let Some(z) = &p.z {
         txt(&mut a, "/ex-yp:interfaces/z", z);
@@ -156,42 +156,42 @@ fn construire(p: &Plan) -> ArbreDonnees {
     a
 }
 
-fn racine(a: &ArbreDonnees) -> ContexteXPath<'_> {
-    ContexteXPath::nouveau(a, &CheminDonnees::racine())
+fn root(a: &DataTree) -> XPathContext<'_> {
+    XPathContext::new(a, &DataPath::root())
 }
 
 /// Préfixe XPath d'un nom de module de test.
-fn prefixe_de(module: &str) -> &'static str {
+fn prefix_of(module: &str) -> &'static str {
     if module == "ex-yp" { "yp" } else { "xp" }
 }
 
 /// Écrit un chemin normalisé comme une expression XPath absolue.
-fn chemin_en_xpath(c: &CheminDonnees) -> String {
+fn path_to_xpath(c: &DataPath) -> String {
     let mut s = String::new();
-    for Etape {
+    for Step {
         module,
-        nom,
-        predicat,
-    } in c.etapes()
+        name,
+        predicate,
+    } in c.steps()
     {
         s.push('/');
-        let prefixe = prefixe_de(module.as_deref().unwrap_or("ex-xp"));
-        s.push_str(&format!("{prefixe}:{nom}"));
-        match predicat {
-            Predicat::Aucun => {}
-            Predicat::Cles(cles) => {
-                for (k, v) in cles {
-                    s.push_str(&format!("[{prefixe}:{k}='{v}']"));
+        let path_prefix = prefix_of(module.as_deref().unwrap_or("ex-xp"));
+        s.push_str(&format!("{path_prefix}:{name}"));
+        match predicate {
+            Predicate::NoneValue => {}
+            Predicate::Keys(keys) => {
+                for (k, v) in keys {
+                    s.push_str(&format!("[{path_prefix}:{k}='{v}']"));
                 }
             }
-            Predicat::Valeur(v) => s.push_str(&format!("[.='{v}']")),
+            Predicate::DataValue(v) => s.push_str(&format!("[.='{v}']")),
         }
     }
     s
 }
 
 /// Expressions de la batterie : toutes rendent des ensembles de nœuds.
-const ENSEMBLES: [&str; 16] = [
+const SETS: [&str; 16] = [
     "//*",
     "//xp:interface",
     "//xp:interface/xp:name",
@@ -210,13 +210,13 @@ const ENSEMBLES: [&str; 16] = [
     "//xp:name[. = //xp:desc]",
 ];
 
-fn ensemble() -> impl Strategy<Value = &'static str> {
-    proptest::sample::select(ENSEMBLES.to_vec())
+fn set() -> impl Strategy<Value = &'static str> {
+    proptest::sample::select(SETS.to_vec())
 }
 
-fn rendu(a: &ArbreDonnees, texte: &str) -> String {
-    let c = racine(a);
-    let r = Expression::analyser(texte, &prefixes()).and_then(|x| x.evaluer(&c));
+fn rendered(a: &DataTree, text: &str) -> String {
+    let c = root(a);
+    let r = Expression::parse(text, &prefixes()).and_then(|x| x.evaluate(&c));
     format!("{r:?}")
 }
 
@@ -226,21 +226,21 @@ proptest! {
     // exigence: RFC7950-6.4-MUST-1, BRIEF-TEST-2
     #[test]
     fn prop_chemin_absolu_retrouve_le_noeud(p in plan()) {
-        let a = construire(&p);
-        let c = racine(&a);
-        for (chemin, _) in a.parcourir() {
-            let texte = chemin_en_xpath(&chemin);
-            let x = reussi(Expression::analyser(&texte, &prefixes()), &texte);
-            let n = reussi(x.evaluer_noeuds(&c), &texte);
-            prop_assert_eq!(n, vec![chemin.clone()], "chemin {}", texte);
+        let a = build(&p);
+        let c = root(&a);
+        for (path, _) in a.browse() {
+            let text = path_to_xpath(&path);
+            let x = succeeded(Expression::parse(&text, &prefixes()), &text);
+            let n = succeeded(x.evaluate_nodes(&c), &text);
+            prop_assert_eq!(n, vec![path.clone()], "chemin {}", text);
         }
     }
 
     // exigence: RFC7950-6.4-SHOULD-1, BRIEF-TEST-2
     #[test]
-    fn prop_evaluation_deterministe(p in plan(), t in ensemble(), v in 0u16..3000) {
-        let a = construire(&p);
-        let c = racine(&a).avec_variable("v", ValeurXPath::Nombre(f64::from(v)));
+    fn prop_evaluation_deterministe(p in plan(), t in set(), v in 0u16..3000) {
+        let a = build(&p);
+        let c = root(&a).with_variable("v", XPathValue::Count(f64::from(v)));
         let expressions = [
             t.to_owned(),
             format!("count({t})"),
@@ -248,40 +248,40 @@ proptest! {
             format!("sum({t}) > $v"),
             format!("boolean({t})"),
         ];
-        for texte in &expressions {
-            let x1 = Expression::analyser(texte, &prefixes());
-            let x2 = Expression::analyser(texte, &prefixes());
-            prop_assert_eq!(&x1, &x2, "deux compilations de {}", texte);
+        for text in &expressions {
+            let x1 = Expression::parse(text, &prefixes());
+            let x2 = Expression::parse(text, &prefixes());
+            prop_assert_eq!(&x1, &x2, "deux compilations de {}", text);
             if let (Ok(x), Ok(y)) = (x1, x2) {
-                let r1 = format!("{:?}", x.evaluer(&c));
-                let r2 = format!("{:?}", x.evaluer(&c));
-                let r3 = format!("{:?}", y.evaluer(&c));
-                prop_assert_eq!(&r1, &r2, "deux évaluations de {}", texte);
-                prop_assert_eq!(&r1, &r3, "deux compilations de {}", texte);
+                let r1 = format!("{:?}", x.evaluate(&c));
+                let r2 = format!("{:?}", x.evaluate(&c));
+                let r3 = format!("{:?}", y.evaluate(&c));
+                prop_assert_eq!(&r1, &r2, "deux évaluations de {}", text);
+                prop_assert_eq!(&r1, &r3, "deux compilations de {}", text);
             }
         }
     }
 
     // exigence: RFC7950-6.4-SHOULD-1, BRIEF-TEST-2
     #[test]
-    fn prop_ensemble_ordre_du_document_sans_doublon(p in plan(), t in ensemble()) {
-        let a = construire(&p);
-        let c = racine(&a);
-        let x = reussi(Expression::analyser(t, &prefixes()), t);
-        let n = reussi(x.evaluer_noeuds(&c), t);
-        // Position de chaque nœud de l'arbre dans l'ordre de `parcourir`.
-        let position: std::collections::HashMap<CheminDonnees, usize> = a
-            .parcourir()
+    fn prop_ensemble_ordre_du_document_sans_doublon(p in plan(), t in set()) {
+        let a = build(&p);
+        let c = root(&a);
+        let x = succeeded(Expression::parse(t, &prefixes()), t);
+        let n = succeeded(x.evaluate_nodes(&c), t);
+        // Position de chaque nœud de l'arbre dans l'ordre de `browse`.
+        let position: std::collections::HashMap<DataPath, usize> = a
+            .browse()
             .enumerate()
-            .map(|(i, (chemin, _))| (chemin, i))
+            .map(|(i, (path, _))| (path, i))
             .collect();
-        let mut vus = HashSet::new();
-        for chemin in &n {
-            prop_assert!(vus.insert(chemin.clone()), "doublon {} dans {}", chemin, t);
+        let mut seen_items = HashSet::new();
+        for path in &n {
+            prop_assert!(seen_items.insert(path.clone()), "doublon {} dans {}", path, t);
         }
         // Les nœuds qui ne sont pas dans l'arbre (racine, conteneurs sans `presence` vides) n'ont
         // pas de position : les autres sont strictement croissants.
-        let positions: Vec<usize> = n.iter().filter_map(|chemin| position.get(chemin).copied()).collect();
+        let positions: Vec<usize> = n.iter().filter_map(|path| position.get(path).copied()).collect();
         for w in positions.windows(2) {
             prop_assert!(w[0] < w[1], "ordre du document violé dans {} : {:?}", t, n);
         }
@@ -289,36 +289,36 @@ proptest! {
 
     // exigence: BRIEF-TEST-7, BRIEF-TEST-2
     #[test]
-    fn prop_aucune_panique_expression_quelconque(p in plan(), texte in expression_xpath()) {
-        let a = construire(&p);
-        let limites = LimitesXPath { etapes: 200_000, ..LimitesXPath::default() };
-        let c = racine(&a).avec_variable("v", ValeurXPath::Nombre(3.0)).avec_limites(limites);
-        match Expression::analyser(&texte, &prefixes()) {
+    fn prop_aucune_panique_expression_quelconque(p in plan(), text in expression_xpath()) {
+        let a = build(&p);
+        let limits = XPathLimits { steps: 200_000, ..XPathLimits::default() };
+        let c = root(&a).with_variable("v", XPathValue::Count(3.0)).with_limits(limits);
+        match Expression::parse(&text, &prefixes()) {
             Ok(x) => {
-                let r = x.evaluer(&c);
+                let r = x.evaluate(&c);
                 prop_assert!(
                     matches!(
                         r,
                         Ok(_)
                             | Err(
-                                ErreurXPath::FonctionInconnue { .. }
-                                    | ErreurXPath::VariableAbsente { .. }
-                                    | ErreurXPath::Type { .. }
-                                    | ErreurXPath::LimiteDepassee { .. }
+                                XPathError::UnknownFunction { .. }
+                                    | XPathError::AbsentVariable { .. }
+                                    | XPathError::Type { .. }
+                                    | XPathError::LimitExceeded { .. }
                             )
                     ),
-                    "erreur d'évaluation inattendue pour {} : {:?}", texte, r
+                    "erreur d'évaluation inattendue pour {} : {:?}", text, r
                 );
             }
             Err(e) => {
                 prop_assert!(
                     matches!(
                         e,
-                        ErreurXPath::Syntaxe { .. }
-                            | ErreurXPath::PrefixeInconnu { .. }
-                            | ErreurXPath::LimiteDepassee { .. }
+                        XPathError::Syntax { .. }
+                            | XPathError::UnknownPrefix { .. }
+                            | XPathError::LimitExceeded { .. }
                     ),
-                    "erreur d'analyse inattendue pour {} : {:?}", texte, e
+                    "erreur d'analyse inattendue pour {} : {:?}", text, e
                 );
             }
         }
@@ -326,44 +326,44 @@ proptest! {
 
     // exigence: BRIEF-TEST-2
     #[test]
-    fn prop_union_commutative_en_ensemble(p in plan(), x in ensemble(), y in ensemble()) {
-        let a = construire(&p);
-        let ab = rendu(&a, &format!("({x}) | ({y})"));
-        let ba = rendu(&a, &format!("({y}) | ({x})"));
+    fn prop_union_commutative_en_ensemble(p in plan(), x in set(), y in set()) {
+        let a = build(&p);
+        let ab = rendered(&a, &format!("({x}) | ({y})"));
+        let ba = rendered(&a, &format!("({y}) | ({x})"));
         prop_assert_eq!(ab, ba, "{} | {}", x, y);
         // Une union avec soi-même ne change rien.
-        let xx = rendu(&a, &format!("({x}) | ({x})"));
-        prop_assert_eq!(xx, rendu(&a, x), "{}", x);
+        let xx = rendered(&a, &format!("({x}) | ({x})"));
+        prop_assert_eq!(xx, rendered(&a, x), "{}", x);
     }
 
     // exigence: NSO-TEMPLATE-FONCTION-01, BRIEF-TEST-2
     #[test]
-    fn prop_string_nombre_coherents(entier in -1_000_000i64..1_000_000, huitiemes in -80_000i64..80_000, s in "[a-z ]{0,6}") {
-        let a = ArbreDonnees::nouveau(schema());
-        let n = (entier as f64) + (huitiemes as f64) / 8.0;
-        let c = racine(&a)
-            .avec_variable("n", ValeurXPath::Nombre(n))
-            .avec_variable("s", ValeurXPath::Chaine(s.clone()));
-        let x = reussi(Expression::analyser("number(string($n))", &prefixes()), "number(string)");
-        let r = reussi(x.evaluer(&c), "number(string)");
-        prop_assert_eq!(r, ValeurXPath::Nombre(n));
+    fn prop_string_nombre_coherents(integer in -1_000_000i64..1_000_000, huitiemes in -80_000i64..80_000, s in "[a-z ]{0,6}") {
+        let a = DataTree::new(schema());
+        let n = (integer as f64) + (huitiemes as f64) / 8.0;
+        let c = root(&a)
+            .with_variable("n", XPathValue::Count(n))
+            .with_variable("s", XPathValue::Chain(s.clone()));
+        let x = succeeded(Expression::parse("number(string($n))", &prefixes()), "number(string)");
+        let r = succeeded(x.evaluate(&c), "number(string)");
+        prop_assert_eq!(r, XPathValue::Count(n));
         // `boolean(string(x))` est vrai si et seulement si `x` est non vide.
-        let b = reussi(Expression::analyser("boolean(string($s))", &prefixes()), "boolean(string)");
-        prop_assert_eq!(reussi(b.evaluer(&c), "boolean(string)"), ValeurXPath::Booleen(!s.is_empty()));
-        prop_assert_eq!(ValeurXPath::Chaine(s.clone()).en_booleen(), !s.is_empty());
+        let b = succeeded(Expression::parse("boolean(string($s))", &prefixes()), "boolean(string)");
+        prop_assert_eq!(succeeded(b.evaluate(&c), "boolean(string)"), XPathValue::Boolean(!s.is_empty()));
+        prop_assert_eq!(XPathValue::Chain(s.clone()).as_boolean(), !s.is_empty());
         // Les formes de chaîne propres de `NaN` et des infinis.
-        let nan = reussi(Expression::analyser("string(0 div 0)", &prefixes()), "nan");
-        prop_assert_eq!(reussi(nan.evaluer(&c), "nan"), ValeurXPath::Chaine("NaN".to_owned()));
-        let inf = reussi(Expression::analyser("string($n div 0)", &prefixes()), "inf");
-        let attendu = if n > 0.0 { "Infinity" } else if n < 0.0 { "-Infinity" } else { "NaN" };
-        prop_assert_eq!(reussi(inf.evaluer(&c), "inf"), ValeurXPath::Chaine(attendu.to_owned()));
+        let nan = succeeded(Expression::parse("string(0 div 0)", &prefixes()), "nan");
+        prop_assert_eq!(succeeded(nan.evaluate(&c), "nan"), XPathValue::Chain("NaN".to_owned()));
+        let inf = succeeded(Expression::parse("string($n div 0)", &prefixes()), "inf");
+        let expected = if n > 0.0 { "Infinity" } else if n < 0.0 { "-Infinity" } else { "NaN" };
+        prop_assert_eq!(succeeded(inf.evaluate(&c), "inf"), XPathValue::Chain(expected.to_owned()));
     }
 }
 
 /// Grammaire XPath bornée : chemins, prédicats, opérateurs, fonctions connues et inconnues,
 /// variables (définie `$v` et absente `$w`), littéraux.
 fn expression_xpath() -> impl Strategy<Value = String> {
-    let feuille = prop_oneof![
+    let leaf = prop_oneof![
         Just("1".to_owned()),
         Just("0 div 0".to_owned()),
         Just("'a'".to_owned()),
@@ -385,14 +385,14 @@ fn expression_xpath() -> impl Strategy<Value = String> {
         Just("/zz:a".to_owned()),
         Just("[".to_owned()),
     ];
-    feuille.prop_recursive(4, 24, 3, |interne| {
+    leaf.prop_recursive(4, 24, 3, |internal| {
         prop_oneof![
             (
-                interne.clone(),
+                internal.clone(),
                 proptest::sample::select(vec![
                     "+", "-", "*", "div", "mod", "=", "!=", "<", "<=", ">", ">=", "and", "or", "|"
                 ]),
-                interne.clone()
+                internal.clone()
             )
                 .prop_map(|(a, o, b)| format!("({a}) {o} ({b})")),
             (
@@ -416,7 +416,7 @@ fn expression_xpath() -> impl Strategy<Value = String> {
                     "position",
                     "true"
                 ]),
-                interne.clone()
+                internal.clone()
             )
                 .prop_map(|(f, a)| format!("{f}({a})")),
             (
@@ -432,13 +432,13 @@ fn expression_xpath() -> impl Strategy<Value = String> {
                     "translate",
                     "substring"
                 ]),
-                interne.clone(),
-                interne.clone()
+                internal.clone(),
+                internal.clone()
             )
                 .prop_map(|(f, a, b)| format!("{f}({a}, {b})")),
-            (interne.clone(), interne.clone()).prop_map(|(a, b)| format!("({a})[{b}]")),
-            interne.clone().prop_map(|a| format!("-({a})")),
-            interne.prop_map(|a| format!("//*[{a}]")),
+            (internal.clone(), internal.clone()).prop_map(|(a, b)| format!("({a})[{b}]")),
+            internal.clone().prop_map(|a| format!("-({a})")),
+            internal.prop_map(|a| format!("//*[{a}]")),
         ]
     })
 }

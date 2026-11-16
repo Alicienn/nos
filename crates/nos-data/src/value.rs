@@ -1,0 +1,1015 @@
+//! Valeurs typées des feuilles YANG (contrat de WP102).
+//!
+//! Une [`DataValue`] est toujours **conservée en forme canonique** (RFC 7950 §9.1). `Eq`, `Hash` et
+//! `Ord` dérivés comparent les variantes et leurs valeurs : l'ordre est numérique dans une variante
+//! entière et sert au tri des listes « système ». Une `DataValue` n'entre dans un arbre que si elle est conforme au type
+//! de la feuille (invariant I1) ; toute vérification passe par `NodeSchema::canonize` de M1.
+//!
+//! # Aller-retour (I14)
+//!
+//! Pour une union chevauchante, la variante peut changer à la relecture XML : `Chain("42")` et
+//! `Uint8(42)` restent distinctes comme `DataValue`. Les comparaisons dans l'arbre et le diff utilisent
+//! la forme canonique du type de feuille pour traiter ces variantes comme équivalentes. L'analyse
+//! XML choisit toujours le premier membre accepté selon RFC 7950 §9.12 (et le JSON suit RFC 7951 §6.10).
+//! `decimal64` (même `mantissa` et même `digits`),
+//! `identityref` (`module:name`), `instance-identifier` (voir la limite ci-dessous) et `bits` (ordre
+//! des positions). La forme canonique n'est pas nécessairement injective pour les branches d'une
+//! union.
+//!
+//! # Limite : `instance-identifier`
+//!
+//! `NodeSchema` ne donne pas accès au `YangContext`. `DataValue::from_lexical` ne peut donc
+//! normaliser un `instance-identifier` (clés dans l'ordre de `key`, valeurs canoniques, toutes les
+//! clés présentes) que si le chemin part du **même nœud de premier niveau** que la feuille ; sinon
+//! il garde les clés telles que M1 les a vérifiées (modules renseignés à chaque pas, rien de plus).
+//! La normalisation complète se fait à l'écriture dans un arbre, qui a le contexte :
+//! `DataTree::define_text` normalise, `define_leaf` et `define_default` refusent
+//! (`InvalidValue`) une valeur qui n'est pas déjà normalisée. Hors de l'arbre, deux
+//! `instance-identifier` équivalents vers un autre nœud de premier niveau peuvent donc être
+//! différents pour `==`.
+//!
+//! # Choix de la variante
+//!
+//! `DataValue::from_lexical` choisit la variante d'après `CanonicalValue::kind` (le type
+//! **effectif** : cible d'un `leafref`, membre retenu d'une `union`) :
+//!
+//! | `TypeKind` | Variante |
+//! |---|---|
+//! | `Int8` à `Int64`, `Uint8` à `Uint64` | `Int8` à `Int64`, `Uint8` à `Uint64` |
+//! | `Decimal64 { digits }` | `Decimal64 { mantissa, digits }` (mantisse = valeur × 10^chiffres) |
+//! | `Chain` | `Chain` |
+//! | `Boolean` | `Boolean` |
+//! | `Enumeration` | `Enumeration(name)` |
+//! | `Bits` | `Bits(names sortés by position)` |
+//! | `Binary` | `Binary(bytes décodés)` |
+//! | `Identityref` | `Identityref(Identity)` |
+//! | `Empty` | `Empty` |
+//! | `InstanceIdentifier` | `InstanceIdentifier(path normalisé)` |
+//! | `Leafref`, `Union` | jamais (remplacés par le type effectif) |
+
+use nos_yang::context::Identity;
+use nos_yang::errors::YangError;
+use nos_yang::schema::{TypeKind, NodeSchema, CanonicalValue};
+
+use crate::path::{DataPath, Step, resolve_steps};
+use crate::errors::DataError;
+
+/// Valeur d'une feuille ou d'une entrée de liste de feuilles, en forme canonique.
+///
+/// `Eq`, `Hash` et `Ord` dérivés préservent l'identité de variante et l'ordre naturel des valeurs.
+/// Les comparaisons dépendantes du type de feuille traitent spécialement les unions dans l'arbre.
+///
+/// ```
+/// use nos_data::value::DataValue;
+///
+/// assert!(DataValue::Uint16(9) < DataValue::Uint16(10));
+/// assert!(DataValue::Chain("10".to_owned()) < DataValue::Chain("9".to_owned()));
+/// assert!(DataValue::Int8(100) < DataValue::Uint8(1)); // variants : order de déclaration
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DataValue {
+    /// `int8`.
+    Int8(i8),
+    /// `int16`.
+    Int16(i16),
+    /// `int32`.
+    Int32(i32),
+    /// `int64`.
+    Int64(i64),
+    /// `uint8`.
+    Uint8(u8),
+    /// `uint16`.
+    Uint16(u16),
+    /// `uint32`.
+    Uint32(u32),
+    /// `uint64`.
+    Uint64(u64),
+    /// `decimal64` : la valeur est `mantissa / 10^digits`, avec `digits` égal au
+    /// `fraction-digits` du type de la feuille.
+    Decimal64 {
+        /// Valeur multipliée par `10^digits`.
+        mantissa: i64,
+        /// `fraction-digits` (1 à 18).
+        digits: u8,
+    },
+    /// `string`.
+    Chain(String),
+    /// `boolean`.
+    Boolean(bool),
+    /// `enumeration` : le nom de la valeur.
+    Enumeration(String),
+    /// `bits` : les noms des bits positionnés, triés par position croissante, sans doublon.
+    Bits(Vec<String>),
+    /// `binary` : les octets décodés.
+    Binary(Vec<u8>),
+    /// `identityref` : l'identité (module qui la définit et nom).
+    Identityref(Identity),
+    /// `empty`.
+    Empty,
+    /// `instance-identifier` : chemin (noms de modules comme préfixes), normalisé par l'arbre à
+    /// l'écriture.
+    InstanceIdentifier(DataPath),
+}
+
+pub(crate) fn equal_for_node(node: NodeSchema<'_>, a: &DataValue, b: &DataValue) -> bool {
+    if a == b {
+        return true;
+    }
+    if node
+        .leaf_type()
+        .is_some_and(|t| t.kind() == TypeKind::Union)
+    {
+        match (
+            node.canonize(&a.canonical_form()),
+            node.canonize(&b.canonical_form()),
+        ) {
+            (Ok(a), Ok(b)) => a.text == b.text,
+            _ => a == b,
+        }
+    } else {
+        a == b
+    }
+}
+
+impl DataValue {
+    /// Lit `text` (forme lexicale **interne** de M1 : `module:name` pour une `identityref`, noms de
+    /// modules dans les `instance-identifier`) avec le type de la feuille `node`.
+    ///
+    /// Passe par `NodeSchema::canonize` : aucune règle de type n'est réimplémentée ici. Pour
+    /// `InstanceIdentifier`, le texte canonisé est ensuite analysé, puis normalisé **seulement si**
+    /// le chemin part du même nœud de premier niveau que la feuille (voir la limite dans la
+    /// documentation du module : sinon, clés et valeurs gardées telles que M1 les a vérifiées, et
+    /// c'est l'arbre qui normalise à l'écriture).
+    ///
+    /// Erreurs : `ValeurInvalide { chemin: chemin de schéma du nœud sans prédicat, valeur: texte,
+    /// raison, etiquette_app: None }` when M1 refused current value (or que le nœud n'est nor `Feuille`
+    /// ni `LeavesList`) ; `Schema(..)` pour toute autre erreur de M1. Aucune panique, y compris
+    /// pour un texte contenant NUL.
+    ///
+    /// ```no_run
+    /// use nos_data::value::DataValue;
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let ctx = nos_yang::context::ContextBuilder::new().compile()?;
+    /// let mtu = ctx.node("/ex-reseau:reseau/interface/mtu")?;
+    /// assert_eq!(DataValue::from_lexical(mtu, "+1500")?, DataValue::Uint16(1500));
+    /// assert!(DataValue::from_lexical(mtu, "9217").is_err());
+    /// # Ok(()) }
+    /// ```
+    pub fn from_lexical(node: NodeSchema<'_>, text: &str) -> Result<DataValue, DataError> {
+        let canonical_form = node
+            .canonize(text)
+            .map_err(|e| convert_error(node, text, e))?;
+        DataValue::from_canonical(node, &canonical_form)
+    }
+
+    /// Forme canonique texte (la même que `CanonicalValue::text` de M1) :
+    /// entiers en décimal sans `+` ni zéro de tête ; `Decimal64` avec au moins un chiffre avant et
+    /// après la virgule et sans zéro final superflu (`mantissa` 700, `digits` 2 donne `7.0` ;
+    /// 150 donne `1.5`) ; `Chain` et `Enumeration` inchangées ; `Boolean` `true` / `false` ;
+    /// `Bits` noms séparés par un espace ; `Binary` base64 standard avec remplissage, sans espace ;
+    /// `Identityref` `module:name` ; `Empty` chaîne vide ; `InstanceIdentifier` la forme texte de
+    /// `DataPath` (`Display`).
+    ///
+    /// ```no_run
+    /// use nos_data::value::DataValue;
+    ///
+    /// assert_eq!(DataValue::Decimal64 { mantissa: 700, digits: 2 }.canonical_form(), "7.0");
+    /// assert_eq!(DataValue::Bits(vec!["a".to_owned(), "b".to_owned()]).canonical_form(), "a b");
+    /// ```
+    pub fn canonical_form(&self) -> String {
+        match self {
+            DataValue::Int8(v) => v.to_string(),
+            DataValue::Int16(v) => v.to_string(),
+            DataValue::Int32(v) => v.to_string(),
+            DataValue::Int64(v) => v.to_string(),
+            DataValue::Uint8(v) => v.to_string(),
+            DataValue::Uint16(v) => v.to_string(),
+            DataValue::Uint32(v) => v.to_string(),
+            DataValue::Uint64(v) => v.to_string(),
+            DataValue::Decimal64 { mantissa, digits } => format_decimal(*mantissa, *digits),
+            DataValue::Chain(s) | DataValue::Enumeration(s) => s.clone(),
+            DataValue::Boolean(b) => b.to_string(),
+            DataValue::Bits(names) => names.join(" "),
+            DataValue::Binary(bytes) => encoder_base64(bytes),
+            DataValue::Identityref(identity) => identity.to_string(),
+            DataValue::Empty => String::new(),
+            DataValue::InstanceIdentifier(path) => path.to_string(),
+        }
+    }
+
+    /// Genre de type que cette valeur représente (`Decimal64` garde ses `digits`).
+    ///
+    /// ```no_run
+    /// use nos_data::value::DataValue;
+    /// use nos_yang::schema::TypeKind;
+    ///
+    /// assert_eq!(DataValue::Uint16(1).kind(), TypeKind::Uint16);
+    /// ```
+    pub fn kind(&self) -> TypeKind {
+        match self {
+            DataValue::Int8(_) => TypeKind::Int8,
+            DataValue::Int16(_) => TypeKind::Int16,
+            DataValue::Int32(_) => TypeKind::Int32,
+            DataValue::Int64(_) => TypeKind::Int64,
+            DataValue::Uint8(_) => TypeKind::Uint8,
+            DataValue::Uint16(_) => TypeKind::Uint16,
+            DataValue::Uint32(_) => TypeKind::Uint32,
+            DataValue::Uint64(_) => TypeKind::Uint64,
+            DataValue::Decimal64 { digits, .. } => TypeKind::Decimal64 {
+                digits: *digits,
+            },
+            DataValue::Chain(_) => TypeKind::Chain,
+            DataValue::Boolean(_) => TypeKind::Boolean,
+            DataValue::Enumeration(_) => TypeKind::Enumeration,
+            DataValue::Bits(_) => TypeKind::Bits,
+            DataValue::Binary(_) => TypeKind::Binary,
+            DataValue::Identityref(_) => TypeKind::Identityref,
+            DataValue::Empty => TypeKind::Empty,
+            DataValue::InstanceIdentifier(_) => TypeKind::InstanceIdentifier,
+        }
+    }
+
+    /// Vérifie que la valeur est valide pour la feuille `node` **et** sous sa forme canonique :
+    /// `node.canonize(&self.canonical_form())` doit réussir, rendre le même texte et la même variante,
+    /// sauf pour une `Chain` d'union préalablement choisie depuis JSON : RFC 7951 choisit la
+    /// branche selon la forme JSON, tandis que `from_lexical` conserve l'ordre de RFC 7950 §9.12.
+    ///
+    /// Erreurs : `InvalidValue` (type, plage, longueur, motif... ; variante qui ne correspond
+    /// pas au type effectif de la valeur canonisée ; `InstanceIdentifier` dont une valeur de clé mêle
+    /// `'` et `"`, refus propre à `nos-data` car non représentable en XML).
+    ///
+    /// ```no_run
+    /// use nos_data::value::DataValue;
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let ctx = nos_yang::context::ContextBuilder::new().compile()?;
+    /// let mtu = ctx.node("/ex-reseau:reseau/interface/mtu")?;
+    /// assert!(DataValue::Uint16(1500).conforms_to(mtu).is_ok());
+    /// assert!(DataValue::Chain("x".to_owned()).conforms_to(mtu).is_err());
+    /// # Ok(()) }
+    /// ```
+    pub fn conforms_to(&self, node: NodeSchema<'_>) -> Result<(), DataError> {
+        let text = self.canonical_form();
+        if matches!(self, DataValue::Chain(_))
+            && node
+                .leaf_type()
+                .is_some_and(|leaf_type| leaf_type.kind() == TypeKind::Union)
+            && union_accepts_string(node, &text)
+        {
+            return Ok(());
+        }
+        let canonical_form = node
+            .canonize(&text)
+            .map_err(|e| convert_error(node, &text, e))?;
+        if canonical_form.text != text {
+            return Err(invalid(
+                node,
+                &text,
+                format!(
+                    "la valeur n'est pas sous sa forme canonique (« {} »)",
+                    canonical_form.text
+                ),
+            ));
+        }
+        let reread_entry = DataValue::from_canonical(node, &canonical_form)?;
+        if reread_entry != *self {
+            return Err(invalid(
+                node,
+                &text,
+                format!(
+                    "la variante {:?} n'est pas celle du type effectif de la feuille ({:?})",
+                    self.kind(),
+                    reread_entry.kind()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Construit la valeur à partir du résultat de `NodeSchema::canonize` : la variante suit
+    /// `CanonicalValue::kind`, le contenu est lu dans `CanonicalValue::text`.
+    pub(crate) fn from_canonical(
+        node: NodeSchema<'_>,
+        canonical_form: &CanonicalValue,
+    ) -> Result<DataValue, DataError> {
+        let t = canonical_form.text.as_str();
+        let unexpected = || invalid(node, t, "forme canonique inattendue");
+        match canonical_form.kind {
+            TypeKind::Int8 => t.parse().map(DataValue::Int8).map_err(|_| unexpected()),
+            TypeKind::Int16 => t.parse().map(DataValue::Int16).map_err(|_| unexpected()),
+            TypeKind::Int32 => t.parse().map(DataValue::Int32).map_err(|_| unexpected()),
+            TypeKind::Int64 => t.parse().map(DataValue::Int64).map_err(|_| unexpected()),
+            TypeKind::Uint8 => t.parse().map(DataValue::Uint8).map_err(|_| unexpected()),
+            TypeKind::Uint16 => t.parse().map(DataValue::Uint16).map_err(|_| unexpected()),
+            TypeKind::Uint32 => t.parse().map(DataValue::Uint32).map_err(|_| unexpected()),
+            TypeKind::Uint64 => t.parse().map(DataValue::Uint64).map_err(|_| unexpected()),
+            TypeKind::Decimal64 { digits } => read_decimal(t, digits)
+                .map(|mantissa| DataValue::Decimal64 { mantissa, digits })
+                .ok_or_else(unexpected),
+            TypeKind::Chain => Ok(DataValue::Chain(t.to_owned())),
+            TypeKind::Boolean => match t {
+                "true" => Ok(DataValue::Boolean(true)),
+                "false" => Ok(DataValue::Boolean(false)),
+                _ => Err(unexpected()),
+            },
+            TypeKind::Enumeration => Ok(DataValue::Enumeration(t.to_owned())),
+            TypeKind::Bits => Ok(DataValue::Bits(
+                t.split(' ')
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            )),
+            TypeKind::Binary => decoder_base64(t)
+                .map(DataValue::Binary)
+                .ok_or_else(unexpected),
+            TypeKind::Identityref => t
+                .split_once(':')
+                .map(|(module, name)| DataValue::Identityref(Identity::new_value(module, name)))
+                .ok_or_else(unexpected),
+            TypeKind::Empty if t.is_empty() => Ok(DataValue::Empty),
+            TypeKind::InstanceIdentifier => read_instance(node, t),
+            TypeKind::Empty | TypeKind::Leafref | TypeKind::Union => Err(unexpected()),
+        }
+    }
+}
+
+/// Détermine si une branche `string` de l'union accepte la valeur JSON sous forme de chaîne.
+/// L'analyse lexicale XML continue d'utiliser `from_lexical`, qui suit l'ordre YANG des branches.
+fn union_accepts_string(node: NodeSchema<'_>, text: &str) -> bool {
+    fn branch_accepted(
+        kind: TypeKind,
+        leaf_type: &nos_yang::schema::LeafType<'_>,
+        node: NodeSchema<'_>,
+        text: &str,
+    ) -> bool {
+        match kind {
+            TypeKind::Chain => {
+                let Ok(length) = i128::try_from(text.chars().count()) else {
+                    return false;
+                };
+                let accepted_length = leaf_type.lengths().is_empty()
+                    || leaf_type
+                        .lengths()
+                        .iter()
+                        .any(|p| match (p.min, p.max) {
+                            (
+                                nos_yang::schema::Bound::Integer(min),
+                                nos_yang::schema::Bound::Integer(max),
+                            ) => min <= length && length <= max,
+                            _ => false,
+                        });
+                if !accepted_length {
+                    return false;
+                }
+                // Les motifs sont validés par libyang pendant la canonicalisation normale. Si un
+                // autre membre a déjà gagné cette canonicalisation, nous ne pouvons pas conclure
+                // qu'un motif de cette branche est satisfait à partir des seules métadonnées.
+                leaf_type.patterns().is_empty()
+                    || node
+                        .canonize(text)
+                        .is_ok_and(|v| v.kind == TypeKind::Chain)
+            }
+            TypeKind::Union => leaf_type
+                .union_members()
+                .iter()
+                .any(|member| branch_accepted(member.kind(), member, node, text)),
+            _ => false,
+        }
+    }
+
+    let Some(leaf_type) = node.leaf_type() else {
+        return false;
+    };
+    if leaf_type.kind() != TypeKind::Union {
+        return false;
+    }
+    leaf_type
+        .union_members()
+        .iter()
+        .any(|member| branch_accepted(member.kind(), member, node, text))
+}
+
+/// Chemin de schéma d'un nœud, sous forme de `DataPath` sans prédicat (le `path` des erreurs
+/// `InvalidValue` de `from_lexical`).
+pub(crate) fn node_path(node: NodeSchema<'_>) -> DataPath {
+    let mut steps = Vec::new();
+    let mut current = if node.kind().is_data_node() {
+        Some(node)
+    } else {
+        node.parent_data()
+    };
+    while let Some(n) = current {
+        steps.push(Step::simple(Some(n.module()), n.name()));
+        current = n.parent_data();
+    }
+    steps.reverse();
+    DataPath::from_steps(steps)
+}
+
+/// Erreur `InvalidValue` d'une feuille du schéma (sans `label_app`, voir le contrat).
+pub(crate) fn invalid(
+    node: NodeSchema<'_>,
+    text: &str,
+    reason: impl Into<String>,
+) -> DataError {
+    DataError::InvalidValue {
+        path: node_path(node),
+        value: text.to_owned(),
+        reason: reason.into(),
+        label_app: None,
+    }
+}
+
+/// Convertit une erreur de M1 : `InvalidValue` devient celle de `nos-data`, le reste est enveloppé.
+fn convert_error(node: NodeSchema<'_>, text: &str, error: YangError) -> DataError {
+    match error {
+        YangError::InvalidValue { reason, .. } => invalid(node, text, reason),
+        other => DataError::Schema(other),
+    }
+}
+
+/// Lit une mantisse dans la forme canonique `[-]integer.décimales` d'un `decimal64`.
+fn read_decimal(text: &str, digits: u8) -> Option<i64> {
+    let (negative, remains) = match text.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, text),
+    };
+    let (integer, fraction) = remains.split_once('.')?;
+    let digits = usize::from(digits);
+    let are_digits = |s: &str| s.bytes().all(|c| c.is_ascii_digit());
+    if integer.is_empty()
+        || fraction.is_empty()
+        || fraction.len() > digits
+        || !are_digits(integer)
+        || !are_digits(fraction)
+    {
+        return None;
+    }
+    let mut everything = String::with_capacity(integer.len() + digits);
+    everything.push_str(integer);
+    everything.push_str(fraction);
+    everything.extend(std::iter::repeat_n('0', digits - fraction.len()));
+    let absolute_value: i128 = everything.parse().ok()?;
+    i64::try_from(if negative { -absolute_value } else { absolute_value }).ok()
+}
+
+/// Forme canonique d'un `decimal64` : au moins un chiffre de chaque côté de la virgule, pas de zéro
+/// final superflu.
+fn format_decimal(mantissa: i64, digits: u8) -> String {
+    let signed = if mantissa < 0 { "-" } else { "" };
+    let mut absolute_value = mantissa.unsigned_abs().to_string();
+    let c = usize::from(digits);
+    if absolute_value.len() <= c {
+        absolute_value.insert_str(0, &"0".repeat(c + 1 - absolute_value.len()));
+    }
+    let (integer, fraction) = absolute_value.split_at(absolute_value.len() - c);
+    let fraction = fraction.trim_end_matches('0');
+    let fraction = if fraction.is_empty() { "0" } else { fraction };
+    format!("{signed}{integer}.{fraction}")
+}
+
+const ALPHABET_BASE64: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Base64 standard (RFC 4648 §4) avec remplissage.
+fn encoder_base64(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for block in bytes.chunks(3) {
+        let mut v: u32 = 0;
+        for (i, byte) in block.iter().enumerate() {
+            v |= u32::from(*byte) << (16 - 8 * i);
+        }
+        for k in 0..4 {
+            if k <= block.len() {
+                let rank = usize::try_from((v >> (18 - 6 * k)) & 0x3f).unwrap_or(0);
+                output.push(char::from(
+                    ALPHABET_BASE64.get(rank).copied().unwrap_or(b'='),
+                ));
+            } else {
+                output.push('=');
+            }
+        }
+    }
+    output
+}
+
+fn value_base64(c: u8) -> Option<u8> {
+    match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// Décode du base64 standard avec remplissage (la forme canonique de M1 : sans espace).
+fn decoder_base64(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let block_count = bytes.len() / 4;
+    let mut output = Vec::with_capacity(block_count * 3);
+    for (i, block) in bytes.chunks(4).enumerate() {
+        let filling = block.iter().rev().take_while(|&&c| c == b'=').count();
+        if filling > 2 || (filling > 0 && i + 1 != block_count) {
+            return None;
+        }
+        let useful = 4 - filling;
+        let mut v: u32 = 0;
+        for (k, &c) in block.iter().take(useful).enumerate() {
+            v |= u32::from(value_base64(c)?) << (18 - 6 * k);
+        }
+        for j in 0..useful - 1 {
+            output.push(u8::try_from((v >> (16 - 8 * j)) & 0xff).ok()?);
+        }
+    }
+    Some(output)
+}
+
+/// Nœud de premier niveau qui contient `node` (le nœud lui-même s'il est de premier niveau).
+fn vertex(node: NodeSchema<'_>) -> NodeSchema<'_> {
+    let mut current = node;
+    while let Some(parent) = current.parent_data() {
+        current = parent;
+    }
+    current
+}
+
+/// Lit un `instance-identifier` canonisé par M1 : analyse puis normalisation (voir
+/// `normalize_instance`).
+///
+/// Une valeur de clé qui mêle apostrophe et guillemet n'arrive jamais ici : le littéral XPath 1.0 n'a
+/// pas d'échappement, M1 la refuse (`InvalidValue`), et `conforms_to` la refuse donc aussi.
+fn read_instance(node: NodeSchema<'_>, text: &str) -> Result<DataValue, DataError> {
+    let denial = |reason: String| invalid(node, text, reason);
+    let path = DataPath::parse(text).map_err(|e| denial(e.to_string()))?;
+    let normalized = normalize_instance(node, path).map_err(|e| denial(e.to_string()))?;
+    Ok(DataValue::InstanceIdentifier(normalized))
+}
+
+/// Normalise le chemin d'un `instance-identifier` (modules à chaque pas, clés dans l'ordre de `key`,
+/// valeurs canoniques) **quand il part du même nœud de premier niveau que la feuille**.
+///
+/// Limite : `NodeSchema` ne donne pas accès au `YangContext`, donc les autres nœuds de premier
+/// niveau sont hors d'atteinte. Un chemin qui en désigne un autre est gardé tel que M1 l'a vérifié
+/// (nœuds existants), avec le module de chaque pas renseigné : ni l'ordre des clés ni la forme
+/// canonique des valeurs ne sont contrôlés (voir la question du rapport de WP112).
+fn normalize_instance(
+    node: NodeSchema<'_>,
+    path: DataPath,
+) -> Result<DataPath, DataError> {
+    let high = vertex(node);
+    let concerns = path
+        .steps()
+        .first()
+        .is_some_and(|e| e.module.as_deref() == Some(high.module()) && e.name == high.name());
+    if !concerns {
+        return Ok(path);
+    }
+    let root =
+        |module: &str, name: &str| (module == high.module() && name == high.name()).then_some(high);
+    let step = resolve_steps(path.steps(), &root)?;
+    Ok(DataPath::from_steps(
+        step.into_iter().map(|p| p.step).collect(),
+    ))
+}
+
+/// Schéma partagé par les tests unitaires des trois fichiers (module inventé).
+#[cfg(test)]
+pub(crate) mod attempts {
+    use std::sync::{Arc, OnceLock};
+
+    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+
+    pub(crate) const MODULE: &str = r#"
+module t-unite {
+  yang-version 1.1; namespace "urn:nos:test:unite"; prefix tu;
+  identity base-id; identity enfant-id { base base-id; }
+  container racine {
+    leaf nom-hote { type string; }
+    leaf actif { type boolean; default true; }
+    list interface {
+      key nom;
+      leaf nom { type string; }
+      leaf mtu { type uint16 { range "68..9216"; } default 1500; }
+      leaf description { type string; }
+      leaf poids { type decimal64 { fraction-digits 2; } }
+    leaf union-nombre { type union { type uint8; type string; } }
+    leaf union-sans-chaine { type union { type uint8; type boolean; } }
+      leaf-list groupes { type string; ordered-by user; }
+      leaf-list etiquettes { type string; default "e1"; default "e2"; }
+      container surveillance { presence "x"; leaf seuil { type uint8; } }
+      container compteurs { config false; leaf entrees { type uint64; } }
+      choice mode { default acces;
+        case acces { leaf vlan { type uint16; default 1; } }
+        case tronc { leaf-list vlans { type uint16; } leaf ids { type uint8; } } }
+    }
+    list voisin { key "adresse vrf"; leaf vrf { type string; } leaf adresse { type uint32; } leaf poids { type uint8; } }
+    list regle { key seq; ordered-by user; leaf seq { type uint32; } leaf action { type enumeration { enum accepter; enum refuser; } } }
+    list stats { config false; leaf n { type uint8; } }
+    anydata donnees;
+    leaf ref { type instance-identifier; }
+    leaf-list libres { type uint16; }
+  }
+  container autre {
+    leaf cible { type instance-identifier; }
+    leaf-list chaines { type string; ordered-by user; }
+    list ordonnee { key id; ordered-by user; leaf id { type uint32; } leaf v { type string; } }
+    list union_systeme { key cle; leaf cle { type union { type uint8; type string; } } }
+    list union_utilisateur { key cle; ordered-by user; leaf cle { type union { type uint8; type string; } } }
+    leaf vide { type empty; }
+    list paire { key "a b"; leaf a { type uint8; } leaf b { type uint8; } }
+    leaf texte { type string; }
+  }
+  rpc action-x { input { leaf a { type string; } } }
+  choice haut { case c1 { leaf h1 { type string; } } case c2 { leaf h2 { type string; } } }
+}
+"#;
+
+    pub(crate) fn context() -> Arc<YangContext> {
+        static C: OnceLock<Arc<YangContext>> = OnceLock::new();
+        Arc::clone(C.get_or_init(|| {
+            let b = ContextBuilder::new()
+                .add_module_text(MODULE, FormatSource::Yang)
+                .expect("module de test");
+            Arc::new(b.compile().expect("schéma de test"))
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::attempts::context;
+    use super::*;
+    use crate::path::Predicate;
+
+    fn node(path: &str) -> NodeSchema<'static> {
+        // Le contexte de test vit pour toute la durée du processus.
+        static C: std::sync::OnceLock<&'static nos_yang::context::YangContext> =
+            std::sync::OnceLock::new();
+        let ctx = C.get_or_init(|| {
+            let shared: &'static std::sync::Arc<nos_yang::context::YangContext> =
+                Box::leak(Box::new(context()));
+            shared
+        });
+        ctx.node(path).expect("nœud de test")
+    }
+
+    fn bad_text(kind: TypeKind, text: &str) -> bool {
+        let n = node("/t-unite:racine/interface/mtu");
+        let canonical = CanonicalValue {
+            text: text.to_owned(),
+            kind,
+            union_member: None,
+        };
+        matches!(
+            DataValue::from_canonical(n, &canonical),
+            Err(DataError::InvalidValue { .. })
+        )
+    }
+
+    // exigence: RFC7950-9.5.1-MUST-1
+    #[test]
+    fn base64_vectors_rfc4648() {
+        let vectors: [(&[u8], &str); 7] = [
+            (b"", ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"fooba", "Zm9vYmE="),
+            (b"foobar", "Zm9vYmFy"),
+        ];
+        for (bytes, text) in vectors {
+            assert_eq!(encoder_base64(bytes), text);
+            assert_eq!(decoder_base64(text), Some(bytes.to_vec()));
+        }
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(decoder_base64(&encoder_base64(&all)), Some(all));
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let bytes = decoder_base64(alphabet).expect("alphabet complet");
+        assert_eq!(encoder_base64(&bytes), alphabet);
+    }
+
+    // exigence: RFC7950-9.5.1-MUST-1
+    #[test]
+    fn base64_denial() {
+        for text in [
+            "A", "AA", "AAA", "AA=A", "=AAA", "A===", "====", "AA==AAAA", "AA*A", "AAA ", "AA-_",
+        ] {
+            assert_eq!(decoder_base64(text), None, "{text:?}");
+        }
+        assert_eq!(decoder_base64("AA=="), Some(vec![0]));
+        assert_eq!(decoder_base64("AAA="), Some(vec![0, 0]));
+    }
+
+    // exigence: RFC7950-9.3.2-MUST-1
+    #[test]
+    fn decimal_canonical_form() {
+        let case: [(i64, u8, &str); 11] = [
+            (0, 2, "0.0"),
+            (5, 2, "0.05"),
+            (-5, 2, "-0.05"),
+            (700, 2, "7.0"),
+            (150, 2, "1.5"),
+            (-1234, 2, "-12.34"),
+            (10, 1, "1.0"),
+            (1, 18, "0.000000000000000001"),
+            (1_000_000_000_000_000_000, 18, "1.0"),
+            (i64::MIN, 18, "-9.223372036854775808"),
+            (i64::MAX, 1, "922337203685477580.7"),
+        ];
+        for (mantissa, digits, expected) in case {
+            let v = DataValue::Decimal64 { mantissa, digits };
+            assert_eq!(v.canonical_form(), expected);
+            assert_eq!(read_decimal(expected, digits), Some(mantissa), "{expected}");
+        }
+        // Zéros finaux acceptés à la lecture, refus des formes non canoniques.
+        assert_eq!(read_decimal("1.50", 3), Some(1500));
+        assert_eq!(read_decimal("1.5", 2), Some(150));
+        for text in [
+            "1.", ".5", "1.234", "a.1", "1.a", "-", "1", "", "--1.0", "+1.0",
+        ] {
+            assert_eq!(read_decimal(text, 2), None, "{text:?}");
+        }
+        assert_eq!(read_decimal("92233720368547758.08", 2), None);
+        assert_eq!(read_decimal("-92233720368547758.08", 2), Some(i64::MIN));
+        assert_eq!(read_decimal("-0.05", 2), Some(-5));
+    }
+
+    // exigence: RFC7950-9.1-MUST-2
+    #[test]
+    fn canonical_and_kind_of_each_variant() {
+        let path = DataPath::from_steps(vec![
+            Step::simple(Some("t-unite"), "racine"),
+            Step::new_value(
+                Some("t-unite"),
+                "interface",
+                Predicate::Keys(vec![("nom".to_owned(), "a".to_owned())]),
+            ),
+        ]);
+        let case: Vec<(DataValue, &str, TypeKind)> = vec![
+            (DataValue::Int8(-8), "-8", TypeKind::Int8),
+            (DataValue::Int16(-16), "-16", TypeKind::Int16),
+            (DataValue::Int32(-32), "-32", TypeKind::Int32),
+            (
+                DataValue::Int64(i64::MIN),
+                "-9223372036854775808",
+                TypeKind::Int64,
+            ),
+            (DataValue::Uint8(8), "8", TypeKind::Uint8),
+            (DataValue::Uint16(16), "16", TypeKind::Uint16),
+            (DataValue::Uint32(32), "32", TypeKind::Uint32),
+            (
+                DataValue::Uint64(u64::MAX),
+                "18446744073709551615",
+                TypeKind::Uint64,
+            ),
+            (
+                DataValue::Decimal64 {
+                    mantissa: 25,
+                    digits: 1,
+                },
+                "2.5",
+                TypeKind::Decimal64 { digits: 1 },
+            ),
+            (DataValue::Chain("x y".to_owned()), "x y", TypeKind::Chain),
+            (DataValue::Boolean(true), "true", TypeKind::Boolean),
+            (DataValue::Boolean(false), "false", TypeKind::Boolean),
+            (
+                DataValue::Enumeration("e".to_owned()),
+                "e",
+                TypeKind::Enumeration,
+            ),
+            (
+                DataValue::Bits(vec!["a".to_owned(), "b".to_owned()]),
+                "a b",
+                TypeKind::Bits,
+            ),
+            (DataValue::Binary(vec![255, 0]), "/wA=", TypeKind::Binary),
+            (
+                DataValue::Identityref(Identity::new_value("m", "i")),
+                "m:i",
+                TypeKind::Identityref,
+            ),
+            (DataValue::Empty, "", TypeKind::Empty),
+            (
+                DataValue::InstanceIdentifier(path),
+                "/t-unite:racine/interface[nom='a']",
+                TypeKind::InstanceIdentifier,
+            ),
+        ];
+        for (value, text, kind) in case {
+            assert_eq!(value.canonical_form(), text, "{value:?}");
+            assert_eq!(value.kind(), kind, "{value:?}");
+        }
+    }
+
+    // exigence: RFC7950-9.1-MUST-1
+    #[test]
+    fn from_canonical_refuses_unexpected_forms() {
+        assert!(bad_text(TypeKind::Int8, "x"));
+        assert!(bad_text(TypeKind::Int8, "128"));
+        assert!(bad_text(TypeKind::Uint64, "-1"));
+        assert!(bad_text(TypeKind::Decimal64 { digits: 2 }, "1"));
+        assert!(bad_text(TypeKind::Boolean, "oui"));
+        assert!(bad_text(TypeKind::Binary, "***"));
+        assert!(bad_text(TypeKind::Identityref, "sansmodule"));
+        assert!(bad_text(TypeKind::Empty, "x"));
+        assert!(bad_text(TypeKind::Leafref, "x"));
+        assert!(bad_text(TypeKind::Union, "x"));
+        assert!(bad_text(
+            TypeKind::InstanceIdentifier,
+            "pas un chemin"
+        ));
+        let n = node("/t-unite:racine/interface/mtu");
+        let ok = |kind, text: &str| {
+            DataValue::from_canonical(
+                n,
+                &CanonicalValue {
+                    text: text.to_owned(),
+                    kind,
+                    union_member: None,
+                },
+            )
+        };
+        assert_eq!(ok(TypeKind::Int16, "-5"), Ok(DataValue::Int16(-5)));
+        assert_eq!(ok(TypeKind::Empty, ""), Ok(DataValue::Empty));
+        assert_eq!(ok(TypeKind::Boolean, "false"), Ok(DataValue::Boolean(false)));
+        assert_eq!(
+            ok(TypeKind::Identityref, "m:i"),
+            Ok(DataValue::Identityref(Identity::new_value("m", "i")))
+        );
+        assert_eq!(ok(TypeKind::Bits, ""), Ok(DataValue::Bits(Vec::new())));
+        assert_eq!(
+            ok(TypeKind::Bits, "a b"),
+            Ok(DataValue::Bits(vec!["a".to_owned(), "b".to_owned()]))
+        );
+    }
+
+    // exigence: RFC7950-9.13-MUST-1
+    #[test]
+    fn node_not_leaf() {
+        let container = node("/t-unite:racine");
+        match DataValue::from_lexical(container, "x") {
+            Err(DataError::InvalidValue { path, value, .. }) => {
+                assert_eq!(path.to_string(), "/t-unite:racine");
+                assert_eq!(value, "x");
+            }
+            other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
+        }
+        assert!(DataValue::Uint8(1).conforms_to(container).is_err());
+        // Chemin d'un nœud d'un autre module de premier niveau et d'un nœud sous un choix.
+        assert_eq!(
+            node_path(node("/t-unite:racine/interface/mtu")).to_string(),
+            "/t-unite:racine/interface/mtu"
+        );
+        assert_eq!(
+            node_path(node("/t-unite:h1")).to_string(),
+            "/t-unite:h1"
+        );
+    }
+
+    // exigence: RFC7950-9.13-MUST-1
+    #[test]
+    fn instance_identifier_normalized_and_refused() {
+        let target = node("/t-unite:racine/ref");
+        let read = |t: &str| DataValue::from_lexical(target, t);
+        // Clés remises dans l'ordre de `key`, valeurs canoniques.
+        let v = read("/t-unite:racine/voisin[vrf='r'][adresse='+7']").expect("valide");
+        assert_eq!(
+            v.canonical_form(),
+            "/t-unite:racine/voisin[adresse='7'][vrf='r']"
+        );
+        assert_eq!(v.conforms_to(target), Ok(()));
+        // Clé manquante, nom de clé inconnu, clé répétée : refusés.
+        for t in [
+            "/t-unite:racine/voisin[adresse='7']",
+            "/t-unite:racine/voisin[adresse='7'][vrf='r'][x='1']",
+            "/t-unite:racine/voisin[adresse='7'][adresse='8'][vrf='r']",
+            "/t-unite:racine/voisin[adresse='x'][vrf='r']",
+        ] {
+            assert!(
+                matches!(read(t), Err(DataError::InvalidValue { .. })),
+                "{t}"
+            );
+        }
+        // Une valeur de clé qui mêle apostrophe et guillemet n'est pas représentable.
+        let mixed = "/t-unite:racine/interface[nom=\"a'b\\\"c\"]";
+        assert!(matches!(
+            read(mixed),
+            Err(DataError::InvalidValue { .. })
+        ));
+        let mix = DataValue::InstanceIdentifier(DataPath::from_steps(vec![
+            Step::simple(Some("t-unite"), "racine"),
+            Step::new_value(
+                Some("t-unite"),
+                "interface",
+                Predicate::Keys(vec![("nom".to_owned(), "a'b\"c".to_owned())]),
+            ),
+        ]));
+        assert!(matches!(
+            mix.conforms_to(target),
+            Err(DataError::InvalidValue { .. })
+        ));
+        // Une valeur avec une seule sorte de guillemet reste valide et fait l'aller-retour.
+        let simple = read("/t-unite:racine/interface[nom=\"a'b\"]").expect("valide");
+        assert_eq!(simple.canonical_form(), "/t-unite:racine/interface[nom=\"a'b\"]");
+        assert_eq!(
+            DataValue::from_lexical(target, &simple.canonical_form()),
+            Ok(simple)
+        );
+        // Mélange dans une liste de feuilles.
+        assert!(read("/t-unite:racine/interface[nom='a']/groupes[.=\"x'y\\\"z\"]").is_err());
+        // Chemin qui part d'un autre nœud de premier niveau : gardé tel que M1 l'a vérifié, avec les
+        // modules renseignés.
+        let other = read("/t-unite:autre/ordonnee[id='3']/v").expect("valide");
+        assert_eq!(other.canonical_form(), "/t-unite:autre/ordonnee[id='3']/v");
+        let from_other = node("/t-unite:autre/cible");
+        let v =
+            DataValue::from_lexical(from_other, "/t-unite:racine/regle[seq='1']").expect("valide");
+        assert_eq!(v.canonical_form(), "/t-unite:racine/regle[seq='1']");
+        // conforme_a refuse un chemin non normalisé.
+        let not_normalized = DataValue::InstanceIdentifier(DataPath::from_steps(vec![
+            Step::simple(Some("t-unite"), "racine"),
+            Step::new_value(
+                Some("t-unite"),
+                "voisin",
+                Predicate::Keys(vec![
+                    ("vrf".to_owned(), "r".to_owned()),
+                    ("adresse".to_owned(), "7".to_owned()),
+                ]),
+            ),
+        ]));
+        assert!(not_normalized.conforms_to(target).is_err());
+    }
+
+    // exigence: RFC7950-9.1-MUST-1
+    #[test]
+    fn conforms_to_rejects_non_canonical_form() {
+        let desc = node("/t-unite:racine/interface/poids");
+        assert!(matches!(
+            DataValue::Decimal64 {
+                mantissa: 150,
+                digits: 3
+            }
+            .conforms_to(desc),
+            Err(DataError::InvalidValue { .. })
+        ));
+        let mtu = node("/t-unite:racine/interface/mtu");
+        match DataValue::Uint16(9217).conforms_to(mtu) {
+            Err(DataError::InvalidValue {
+                path,
+                value,
+                label_app,
+                ..
+            }) => {
+                assert_eq!(path.to_string(), "/t-unite:racine/interface/mtu");
+                assert_eq!(value, "9217");
+                assert_eq!(label_app, None);
+            }
+            other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
+        }
+        match DataValue::Uint32(1500).conforms_to(mtu) {
+            Err(DataError::InvalidValue { reason, .. }) => {
+                assert!(
+                    reason.contains("Uint32") && reason.contains("Uint16"),
+                    "{reason}"
+                );
+            }
+            other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
+        }
+    }
+
+    // exigence: RFC7951-6.10-MUST-1
+    #[test]
+    fn union_json_preserves_string_branch_without_changing_xml_order() {
+        let union = node("/t-unite:racine/interface/union-nombre");
+        let chain = DataValue::Chain("42".to_owned());
+        assert_eq!(chain.conforms_to(union), Ok(()));
+        assert_eq!(chain, DataValue::Chain("42".to_owned()));
+        assert_eq!(DataValue::Uint8(42).conforms_to(union), Ok(()));
+        assert_eq!(DataValue::from_lexical(union, "42"), Ok(DataValue::Uint8(42)));
+        let text = DataValue::Chain("abc".to_owned());
+        assert_eq!(text.conforms_to(union), Ok(()));
+        assert_eq!(text, DataValue::Chain("abc".to_owned()));
+
+        let without_chain = node("/t-unite:racine/interface/union-sans-chaine");
+        assert!(
+            DataValue::Chain("42".to_owned())
+                .conforms_to(without_chain)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn branches_union_of_same_text_remain_distinct_outside_typed_comparison() {
+        let chain = DataValue::Chain("42".to_owned());
+        let count = DataValue::Uint8(42);
+
+        assert_ne!(chain, count);
+        assert!(DataValue::Uint8(9) < DataValue::Uint8(10));
+    }
+}

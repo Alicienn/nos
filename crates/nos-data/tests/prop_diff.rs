@@ -1,7 +1,7 @@
 //! Propriétés (`proptest`) de la différence et de la fusion (WP114T, contrat WP102).
 //!
-//! Chaque propriété est vérifiée sur deux formes de paires d'arbres : `proche` (B = A modifié par
-//! 1 à 8 opérations) et `libre` (A et B tirés indépendamment). Le module de test `t-donnees` /
+//! Chaque propriété est vérifiée sur deux formes de paires d'arbres : `near` (B = A modifié par
+//! 1 à 8 opérations) et `free` (A et B tirés indépendamment). Le module de test `t-data` /
 //! `t-aug` est inventé (même texte que WP112T). Aucun fichier `proptest-regressions/` : un cas de
 //! régression trouvé devient un test ordinaire.
 
@@ -9,18 +9,18 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::arbre::{ArbreDonnees, Position};
-use nos_data::chemin::{CheminDonnees, Predicat};
-use nos_data::diff::{GenreChangement, appliquer, diff};
-use nos_data::fusion::{
-    Edition, GenreOperation, Insertion, NoeudEdition, OperationParDefaut, Suppression,
-    appliquer_edition,
+use nos_data::tree::{DataTree, Position};
+use nos_data::path::{DataPath, Predicate};
+use nos_data::diff::{ChangeKind, apply, diff};
+use nos_data::merge::{
+    Edition, OperationKind, Insertion, NodeEdition, DefaultOperation, Deletion,
+    apply_edition,
 };
-use nos_data::valeur::Valeur;
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_data::value::DataValue;
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 use proptest::prelude::*;
 
-const T_DONNEES: &str = r#"
+const T_DATA: &str = r#"
 module t-donnees {
   yang-version 1.1; namespace "urn:nos:test:donnees"; prefix td;
   identity type-if; identity ethernet { base type-if; } identity boucle { base type-if; }
@@ -72,16 +72,16 @@ module t-aug {
 }
 "#;
 
-const RACINE: &str = "/t-donnees:racine";
+const ROOT: &str = "/t-donnees:racine";
 
 /// Extraction qui fait échouer le test avec un message clair (les aides hors `#[test]` n'ont pas
 /// droit à `unwrap`).
-trait Attendu<T> {
-    fn attendu(self) -> T;
+trait Expected<T> {
+    fn expected(self) -> T;
 }
 
-impl<T, E: Debug> Attendu<T> for Result<T, E> {
-    fn attendu(self) -> T {
+impl<T, E: Debug> Expected<T> for Result<T, E> {
+    fn expected(self) -> T {
         match self {
             Ok(v) => v,
             Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
@@ -89,8 +89,8 @@ impl<T, E: Debug> Attendu<T> for Result<T, E> {
     }
 }
 
-impl<T> Attendu<T> for Option<T> {
-    fn attendu(self) -> T {
+impl<T> Expected<T> for Option<T> {
+    fn expected(self) -> T {
         match self {
             Some(v) => v,
             None => panic!("valeur attendue, obtenu None"),
@@ -98,23 +98,23 @@ impl<T> Attendu<T> for Option<T> {
     }
 }
 
-fn ctx() -> Arc<ContexteYang> {
-    static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn ctx() -> Arc<YangContext> {
+    static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
     CTX.get_or_init(|| {
-        let c = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(T_DONNEES, FormatSource::Yang)
-            .attendu()
-            .ajouter_module_texte(T_AUG, FormatSource::Yang)
-            .attendu()
-            .compiler()
-            .attendu();
+        let c = ContextBuilder::new()
+            .add_module_text(T_DATA, FormatSource::Yang)
+            .expected()
+            .add_module_text(T_AUG, FormatSource::Yang)
+            .expected()
+            .compile()
+            .expected();
         Arc::new(c)
     })
     .clone()
 }
 
-fn p(texte: &str) -> CheminDonnees {
-    CheminDonnees::analyser(texte).attendu()
+fn p(text: &str) -> DataPath {
+    DataPath::parse(text).expected()
 }
 
 fn i(n: &str) -> String {
@@ -129,46 +129,46 @@ fn g(n: &str, v: &str) -> String {
     format!("{}/groupes[.='{v}']", i(n))
 }
 
-fn mtu_de(n: &str) -> String {
+fn mtu_of(n: &str) -> String {
     format!("{}/mtu", i(n))
 }
 
-fn vide() -> ArbreDonnees {
-    ArbreDonnees::nouveau(ctx())
+fn empty() -> DataTree {
+    DataTree::new(ctx())
 }
 
-fn texte(a: &mut ArbreDonnees, chemin: &str, t: &str) {
-    a.definir_texte(&p(chemin), t).attendu();
+fn text(a: &mut DataTree, path: &str, t: &str) {
+    a.define_text(&p(path), t).expected();
 }
 
-fn creer(a: &mut ArbreDonnees, chemin: &str) {
-    a.creer(&p(chemin)).attendu();
+fn create(a: &mut DataTree, path: &str) {
+    a.create(&p(path)).expected();
 }
 
-fn echec<E: Debug>(e: E) -> TestCaseError {
+fn failure<E: Debug>(e: E) -> TestCaseError {
     TestCaseError::fail(format!("{e:?}"))
 }
 
-/// Valeurs de clé (ou de feuille) des enfants `nom` de `parent`, dans l'ordre de l'arbre.
-fn ordre(a: &ArbreDonnees, parent: &str, nom: &str) -> Vec<String> {
-    let Some(v) = a.obtenir(&p(parent)) else {
+/// Valeurs de clé (ou de feuille) des enfants `name` de `parent`, dans l'ordre de l'arbre.
+fn order(a: &DataTree, parent: &str, name: &str) -> Vec<String> {
+    let Some(v) = a.obtain(&p(parent)) else {
         return Vec::new();
     };
-    v.enfants()
+    v.children()
         .iter()
-        .filter(|e| e.nom() == nom)
-        .map(|e| match e.etape().predicat {
-            Predicat::Cles(c) => c.into_iter().map(|(_, x)| x).collect::<Vec<_>>().join("/"),
-            Predicat::Valeur(s) => s,
-            Predicat::Aucun => String::new(),
+        .filter(|e| e.name() == name)
+        .map(|e| match e.step().predicate {
+            Predicate::Keys(c) => c.into_iter().map(|(_, x)| x).collect::<Vec<_>>().join("/"),
+            Predicate::DataValue(s) => s,
+            Predicate::NoneValue => String::new(),
         })
         .collect()
 }
 
-fn distincts<T: Clone + Ord>(xs: &[T]) -> Vec<T> {
-    let mut vus = BTreeSet::new();
+fn distinct_items<T: Clone + Ord>(xs: &[T]) -> Vec<T> {
+    let mut seen_items = BTreeSet::new();
     xs.iter()
-        .filter(|x| vus.insert((*x).clone()))
+        .filter(|x| seen_items.insert((*x).clone()))
         .cloned()
         .collect()
 }
@@ -176,37 +176,37 @@ fn distincts<T: Clone + Ord>(xs: &[T]) -> Vec<T> {
 // --- Générateur d'arbres ---
 
 #[derive(Debug, Clone)]
-enum CasChoix {
-    Aucun,
-    Acces(u16),
-    Tronc(Vec<u16>),
+enum ChoiceCase {
+    NoneValue,
+    Access(u16),
+    Trunk(Vec<u16>),
 }
 
 #[derive(Debug, Clone)]
 struct SpecIf {
-    nom: u8,
+    name: u8,
     mtu: Option<u16>,
     description: Option<String>,
-    groupes: Vec<u8>,
-    etiquettes: Vec<u8>,
-    cas: CasChoix,
-    surveillance: Option<Option<u8>>,
-    cout: Option<u32>,
+    groups: Vec<u8>,
+    labels: Vec<u8>,
+    case: ChoiceCase,
+    watch: Option<Option<u8>>,
+    cost: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
-struct SpecArbre {
-    nom_hote: Option<String>,
-    actif: Option<bool>,
+struct TreeSpec {
+    host_name: Option<String>,
+    active: Option<bool>,
     interfaces: Vec<SpecIf>,
-    regles: Vec<(u32, Option<bool>)>,
+    rules: Vec<(u32, Option<bool>)>,
 }
 
-fn cas_choix() -> impl Strategy<Value = CasChoix> {
+fn case_choice() -> impl Strategy<Value = ChoiceCase> {
     prop_oneof![
-        Just(CasChoix::Aucun),
-        (1u16..100).prop_map(CasChoix::Acces),
-        prop::collection::vec(1u16..100, 1..=4).prop_map(CasChoix::Tronc),
+        Just(ChoiceCase::NoneValue),
+        (1u16..100).prop_map(ChoiceCase::Access),
+        prop::collection::vec(1u16..100, 1..=4).prop_map(ChoiceCase::Trunk),
     ]
 }
 
@@ -217,113 +217,113 @@ fn spec_if() -> impl Strategy<Value = SpecIf> {
         prop::option::of("[a-z]{0,10}"),
         prop::collection::vec(0u8..12, 0..=8),
         prop::collection::vec(0u8..12, 0..=6),
-        cas_choix(),
+        case_choice(),
         prop::option::of(prop::option::of(any::<u8>())),
         prop::option::of(any::<u32>()),
     )
         .prop_map(
-            |(nom, mtu, description, groupes, etiquettes, cas, surveillance, cout)| SpecIf {
-                nom,
+            |(name, mtu, description, groups, labels, case, watch, cost)| SpecIf {
+                name,
                 mtu,
                 description,
-                groupes,
-                etiquettes,
-                cas,
-                surveillance,
-                cout,
+                groups,
+                labels,
+                case,
+                watch,
+                cost,
             },
         )
 }
 
-fn spec_arbre() -> impl Strategy<Value = SpecArbre> {
+fn spec_tree() -> impl Strategy<Value = TreeSpec> {
     (
         prop::option::of("[a-z]{1,8}"),
         prop::option::of(any::<bool>()),
         prop::collection::vec(spec_if(), 0..=30),
         prop::collection::vec((1u32..=20, prop::option::of(any::<bool>())), 0..=15),
     )
-        .prop_map(|(nom_hote, actif, interfaces, regles)| SpecArbre {
-            nom_hote,
-            actif,
+        .prop_map(|(host_name, active, interfaces, rules)| TreeSpec {
+            host_name,
+            active,
             interfaces,
-            regles,
+            rules,
         })
 }
 
-fn remplir(a: &mut ArbreDonnees, f: &SpecIf, inverse: bool) {
-    let n = format!("e{}", f.nom);
-    creer(a, &i(&n));
+fn fill(a: &mut DataTree, f: &SpecIf, inverse: bool) {
+    let n = format!("e{}", f.name);
+    create(a, &i(&n));
     if let Some(m) = f.mtu {
-        texte(a, &mtu_de(&n), &m.to_string());
+        text(a, &mtu_of(&n), &m.to_string());
     }
     if let Some(d) = &f.description {
-        texte(a, &format!("{}/description", i(&n)), d);
+        text(a, &format!("{}/description", i(&n)), d);
     }
-    for gp in distincts(&f.groupes) {
+    for gp in distinct_items(&f.groups) {
         let v = format!("g{gp}");
-        texte(a, &g(&n, &v), &v);
+        text(a, &g(&n, &v), &v);
     }
-    let mut etiq = distincts(&f.etiquettes);
+    let mut tag = distinct_items(&f.labels);
     if inverse {
-        etiq.reverse();
+        tag.reverse();
     }
-    for e in etiq {
+    for e in tag {
         let v = format!("s{e}");
-        texte(a, &format!("{}/etiquettes[.='{v}']", i(&n)), &v);
+        text(a, &format!("{}/etiquettes[.='{v}']", i(&n)), &v);
     }
-    match &f.cas {
-        CasChoix::Aucun => {}
-        CasChoix::Acces(v) => texte(a, &format!("{}/vlan", i(&n)), &v.to_string()),
-        CasChoix::Tronc(vs) => {
-            let mut vlans = distincts(vs);
+    match &f.case {
+        ChoiceCase::NoneValue => {}
+        ChoiceCase::Access(v) => text(a, &format!("{}/vlan", i(&n)), &v.to_string()),
+        ChoiceCase::Trunk(vs) => {
+            let mut vlans = distinct_items(vs);
             if inverse {
                 vlans.reverse();
             }
             for v in vlans {
-                texte(a, &format!("{}/vlans[.='{v}']", i(&n)), &v.to_string());
+                text(a, &format!("{}/vlans[.='{v}']", i(&n)), &v.to_string());
             }
         }
     }
-    match f.surveillance {
+    match f.watch {
         None => {}
-        Some(None) => creer(a, &format!("{}/surveillance", i(&n))),
-        Some(Some(s)) => texte(a, &format!("{}/surveillance/seuil", i(&n)), &s.to_string()),
+        Some(None) => create(a, &format!("{}/surveillance", i(&n))),
+        Some(Some(s)) => text(a, &format!("{}/surveillance/seuil", i(&n)), &s.to_string()),
     }
-    if let Some(c) = f.cout {
-        texte(a, &format!("{}/t-aug:cout", i(&n)), &c.to_string());
+    if let Some(c) = f.cost {
+        text(a, &format!("{}/t-aug:cout", i(&n)), &c.to_string());
     }
 }
 
 /// Construit l'arbre de la spécification ; `inverse` change l'ordre d'insertion des listes
 /// `ordered-by system` (l'arbre obtenu est égal).
-fn construire(s: &SpecArbre, inverse: bool) -> ArbreDonnees {
-    let mut a = vide();
-    if let Some(h) = &s.nom_hote {
-        texte(&mut a, &format!("{RACINE}/nom-hote"), h);
+fn build(s: &TreeSpec, inverse: bool) -> DataTree {
+    let mut a = empty();
+    if let Some(h) = &s.host_name {
+        text(&mut a, &format!("{ROOT}/nom-hote"), h);
     }
-    if let Some(x) = s.actif {
-        texte(
+    if let Some(x) = s.active {
+        text(
             &mut a,
-            &format!("{RACINE}/actif"),
+            &format!("{ROOT}/actif"),
             if x { "true" } else { "false" },
         );
     }
-    let mut vus = BTreeSet::new();
-    let mut ifs: Vec<&SpecIf> = s.interfaces.iter().filter(|f| vus.insert(f.nom)).collect();
+    let mut seen_items = BTreeSet::new();
+    let mut ifs: Vec<&SpecIf> = s.interfaces.iter().filter(|f| seen_items.insert(f.name)).collect();
     if inverse {
         ifs.reverse();
     }
     for f in ifs {
-        remplir(&mut a, f, inverse);
+        fill(&mut a, f, inverse);
     }
-    let mut vues = BTreeSet::new();
-    for (k, action) in &s.regles {
-        if !vues.insert(*k) {
+    let mut views = BTreeSet::new();
+    for (k, action) in &s.rules {
+        if !views.insert(*k) {
             continue;
         }
-        creer(&mut a, &r(*k));
+        create(&mut a, &r(*k));
         if let Some(x) = action {
-            texte(
+            text(
                 &mut a,
                 &format!("{}/action", r(*k)),
                 if *x { "accepter" } else { "refuser" },
@@ -338,35 +338,35 @@ fn construire(s: &SpecArbre, inverse: bool) -> ArbreDonnees {
 #[derive(Debug, Clone)]
 enum Op {
     Mtu(usize, u16),
-    AjoutIf(u8, u16),
-    SuppIf(usize),
-    Deplace(usize, usize, u8),
-    AjoutRegle(u32),
-    SuppRegle(usize),
-    ActionRegle(usize, bool),
-    Bascule(usize, bool, u16),
+    AddIf(u8, u16),
+    DeleteIf(usize),
+    Moved(usize, usize, u8),
+    AddRule(u32),
+    DeleteRule(usize),
+    RuleAction(usize, bool),
+    Toggle(usize, bool, u16),
     Presence(usize, bool),
-    NomHote(Option<String>),
-    Groupe(usize, u8, u8),
+    HostName(Option<String>),
+    Group(usize, u8, u8),
 }
 
 fn op_strat() -> impl Strategy<Value = Op> {
     prop_oneof![
         (any::<usize>(), 68u16..=9216).prop_map(|(s, v)| Op::Mtu(s, v)),
-        (0u8..24, 68u16..=9216).prop_map(|(n, v)| Op::AjoutIf(n, v)),
-        any::<usize>().prop_map(Op::SuppIf),
-        (any::<usize>(), any::<usize>(), 0u8..3).prop_map(|(a, b, m)| Op::Deplace(a, b, m)),
-        (1u32..=20).prop_map(Op::AjoutRegle),
-        any::<usize>().prop_map(Op::SuppRegle),
-        (any::<usize>(), any::<bool>()).prop_map(|(s, x)| Op::ActionRegle(s, x)),
-        (any::<usize>(), any::<bool>(), 1u16..100).prop_map(|(s, t, v)| Op::Bascule(s, t, v)),
+        (0u8..24, 68u16..=9216).prop_map(|(n, v)| Op::AddIf(n, v)),
+        any::<usize>().prop_map(Op::DeleteIf),
+        (any::<usize>(), any::<usize>(), 0u8..3).prop_map(|(a, b, m)| Op::Moved(a, b, m)),
+        (1u32..=20).prop_map(Op::AddRule),
+        any::<usize>().prop_map(Op::DeleteRule),
+        (any::<usize>(), any::<bool>()).prop_map(|(s, x)| Op::RuleAction(s, x)),
+        (any::<usize>(), any::<bool>(), 1u16..100).prop_map(|(s, t, v)| Op::Toggle(s, t, v)),
         (any::<usize>(), any::<bool>()).prop_map(|(s, o)| Op::Presence(s, o)),
-        prop::option::of("[a-z]{1,8}").prop_map(Op::NomHote),
-        (any::<usize>(), 0u8..12, 0u8..3).prop_map(|(s, v, m)| Op::Groupe(s, v, m)),
+        prop::option::of("[a-z]{1,8}").prop_map(Op::HostName),
+        (any::<usize>(), 0u8..12, 0u8..3).prop_map(|(s, v, m)| Op::Group(s, v, m)),
     ]
 }
 
-fn choisir(xs: &[String], s: usize) -> Option<&String> {
+fn choose(xs: &[String], s: usize) -> Option<&String> {
     if xs.is_empty() {
         None
     } else {
@@ -375,85 +375,85 @@ fn choisir(xs: &[String], s: usize) -> Option<&String> {
 }
 
 /// Applique une opération, au mieux : une opération sans objet (liste vide) ne fait rien.
-fn operation(a: &mut ArbreDonnees, o: &Op) {
-    let ifs = ordre(a, RACINE, "interface");
-    let rs = ordre(a, RACINE, "regle");
+fn operation(a: &mut DataTree, o: &Op) {
+    let ifs = order(a, ROOT, "interface");
+    let rs = order(a, ROOT, "regle");
     match o {
         Op::Mtu(s, v) => {
-            if let Some(n) = choisir(&ifs, *s) {
-                let _ = a.definir_feuille(&p(&mtu_de(n)), Valeur::Uint16(*v));
+            if let Some(n) = choose(&ifs, *s) {
+                let _ = a.define_leaf(&p(&mtu_of(n)), DataValue::Uint16(*v));
             }
         }
-        Op::AjoutIf(n, v) => {
-            let _ = a.definir_feuille(&p(&mtu_de(&format!("e{n}"))), Valeur::Uint16(*v));
+        Op::AddIf(n, v) => {
+            let _ = a.define_leaf(&p(&mtu_of(&format!("e{n}"))), DataValue::Uint16(*v));
         }
-        Op::SuppIf(s) => {
-            if let Some(n) = choisir(&ifs, *s) {
-                let _ = a.supprimer(&p(&i(n)));
+        Op::DeleteIf(s) => {
+            if let Some(n) = choose(&ifs, *s) {
+                let _ = a.delete(&p(&i(n)));
             }
         }
-        Op::Deplace(s1, s2, m) => {
-            if let (Some(k), Some(autre)) = (choisir(&rs, *s1), choisir(&rs, *s2)) {
-                let position = match (*m, k == autre) {
-                    (0, _) => Position::Premier,
+        Op::Moved(s1, s2, m) => {
+            if let (Some(k), Some(other)) = (choose(&rs, *s1), choose(&rs, *s2)) {
+                let position = match (*m, k == other) {
+                    (0, _) => Position::First,
                     (2, false) => {
-                        Position::Avant(Predicat::Cles(vec![("seq".to_owned(), autre.clone())]))
+                        Position::Before(Predicate::Keys(vec![("seq".to_owned(), other.clone())]))
                     }
-                    _ => Position::Dernier,
+                    _ => Position::Last,
                 };
-                let _ = a.placer(&p(&format!("{RACINE}/regle[seq='{k}']")), position);
+                let _ = a.place(&p(&format!("{ROOT}/regle[seq='{k}']")), position);
             }
         }
-        Op::AjoutRegle(k) => {
-            let _ = a.creer(&p(&r(*k)));
+        Op::AddRule(k) => {
+            let _ = a.create(&p(&r(*k)));
         }
-        Op::SuppRegle(s) => {
-            if let Some(k) = choisir(&rs, *s) {
-                let _ = a.supprimer(&p(&format!("{RACINE}/regle[seq='{k}']")));
+        Op::DeleteRule(s) => {
+            if let Some(k) = choose(&rs, *s) {
+                let _ = a.delete(&p(&format!("{ROOT}/regle[seq='{k}']")));
             }
         }
-        Op::ActionRegle(s, x) => {
-            if let Some(k) = choisir(&rs, *s) {
-                let _ = a.definir_texte(
-                    &p(&format!("{RACINE}/regle[seq='{k}']/action")),
+        Op::RuleAction(s, x) => {
+            if let Some(k) = choose(&rs, *s) {
+                let _ = a.define_text(
+                    &p(&format!("{ROOT}/regle[seq='{k}']/action")),
                     if *x { "accepter" } else { "refuser" },
                 );
             }
         }
-        Op::Bascule(s, tronc, v) => {
-            if let Some(n) = choisir(&ifs, *s) {
-                let chemin = if *tronc {
+        Op::Toggle(s, trunk, v) => {
+            if let Some(n) = choose(&ifs, *s) {
+                let path = if *trunk {
                     format!("{}/vlans[.='{v}']", i(n))
                 } else {
                     format!("{}/vlan", i(n))
                 };
-                let _ = a.definir_feuille(&p(&chemin), Valeur::Uint16(*v));
+                let _ = a.define_leaf(&p(&path), DataValue::Uint16(*v));
             }
         }
         Op::Presence(s, on) => {
-            if let Some(n) = choisir(&ifs, *s) {
-                let chemin = p(&format!("{}/surveillance", i(n)));
+            if let Some(n) = choose(&ifs, *s) {
+                let path = p(&format!("{}/surveillance", i(n)));
                 if *on {
-                    let _ = a.creer(&chemin);
+                    let _ = a.create(&path);
                 } else {
-                    let _ = a.supprimer(&chemin);
+                    let _ = a.delete(&path);
                 }
             }
         }
-        Op::NomHote(Some(h)) => {
-            let _ = a.definir_texte(&p(&format!("{RACINE}/nom-hote")), h);
+        Op::HostName(Some(h)) => {
+            let _ = a.define_text(&p(&format!("{ROOT}/nom-hote")), h);
         }
-        Op::NomHote(None) => {
-            let _ = a.supprimer(&p(&format!("{RACINE}/nom-hote")));
+        Op::HostName(None) => {
+            let _ = a.delete(&p(&format!("{ROOT}/nom-hote")));
         }
-        Op::Groupe(s, v, m) => {
-            if let Some(n) = choisir(&ifs, *s) {
+        Op::Group(s, v, m) => {
+            if let Some(n) = choose(&ifs, *s) {
                 let val = format!("g{v}");
-                let chemin = p(&g(n, &val));
+                let path = p(&g(n, &val));
                 let _ = match *m {
-                    0 => a.definir_feuille(&chemin, Valeur::Chaine(val)),
-                    1 => a.placer(&chemin, Position::Dernier),
-                    _ => a.placer(&chemin, Position::Premier),
+                    0 => a.define_leaf(&path, DataValue::Chain(val)),
+                    1 => a.place(&path, Position::Last),
+                    _ => a.place(&path, Position::First),
                 };
             }
         }
@@ -462,23 +462,23 @@ fn operation(a: &mut ArbreDonnees, o: &Op) {
 
 /// Un tirage : trois spécifications d'arbres et deux suites d'opérations.
 #[derive(Debug, Clone)]
-struct Cas {
-    s1: SpecArbre,
-    s2: SpecArbre,
-    s3: SpecArbre,
+struct Case {
+    s1: TreeSpec,
+    s2: TreeSpec,
+    s3: TreeSpec,
     ops1: Vec<Op>,
     ops2: Vec<Op>,
 }
 
-fn cas() -> impl Strategy<Value = Cas> {
+fn case() -> impl Strategy<Value = Case> {
     (
-        spec_arbre(),
-        spec_arbre(),
-        spec_arbre(),
+        spec_tree(),
+        spec_tree(),
+        spec_tree(),
         prop::collection::vec(op_strat(), 1..=8),
         prop::collection::vec(op_strat(), 1..=8),
     )
-        .prop_map(|(s1, s2, s3, ops1, ops2)| Cas {
+        .prop_map(|(s1, s2, s3, ops1, ops2)| Case {
             s1,
             s2,
             s3,
@@ -487,7 +487,7 @@ fn cas() -> impl Strategy<Value = Cas> {
         })
 }
 
-fn modifie(a: &ArbreDonnees, ops: &[Op]) -> ArbreDonnees {
+fn modified(a: &DataTree, ops: &[Op]) -> DataTree {
     let mut b = a.clone();
     for o in ops {
         operation(&mut b, o);
@@ -495,31 +495,31 @@ fn modifie(a: &ArbreDonnees, ops: &[Op]) -> ArbreDonnees {
     b
 }
 
-impl Cas {
+impl Case {
     /// B = A modifié par 1 à 8 opérations.
-    fn proche(&self) -> (ArbreDonnees, ArbreDonnees) {
-        let a = construire(&self.s1, false);
-        let b = modifie(&a, &self.ops1);
+    fn near(&self) -> (DataTree, DataTree) {
+        let a = build(&self.s1, false);
+        let b = modified(&a, &self.ops1);
         (a, b)
     }
 
     /// A et B tirés indépendamment.
-    fn libre(&self) -> (ArbreDonnees, ArbreDonnees) {
-        (construire(&self.s1, false), construire(&self.s2, false))
+    fn free(&self) -> (DataTree, DataTree) {
+        (build(&self.s1, false), build(&self.s2, false))
     }
 
-    fn trio_proche(&self) -> [ArbreDonnees; 3] {
-        let a = construire(&self.s1, false);
-        let b = modifie(&a, &self.ops1);
-        let c = modifie(&b, &self.ops2);
+    fn trio_near(&self) -> [DataTree; 3] {
+        let a = build(&self.s1, false);
+        let b = modified(&a, &self.ops1);
+        let c = modified(&b, &self.ops2);
         [a, b, c]
     }
 
-    fn trio_libre(&self) -> [ArbreDonnees; 3] {
+    fn trio_free(&self) -> [DataTree; 3] {
         [
-            construire(&self.s1, false),
-            construire(&self.s2, false),
-            construire(&self.s3, false),
+            build(&self.s1, false),
+            build(&self.s2, false),
+            build(&self.s3, false),
         ]
     }
 }
@@ -529,81 +529,81 @@ impl Cas {
 #[derive(Debug, Clone)]
 enum Item {
     Mtu(u8, u16, u8),
-    NomHote(String, u8),
-    Regle(u32, u8, bool),
-    Etiq(u8, u8, u8),
+    HostName(String, u8),
+    Rule(u32, u8, bool),
+    Label(u8, u8, u8),
     Vlan(u8, bool, u16, u8),
 }
 
 fn item() -> impl Strategy<Value = Item> {
     prop_oneof![
         (0u8..24, 68u16..=9216, 0u8..3).prop_map(|(n, v, o)| Item::Mtu(n, v, o)),
-        ("[a-z]{1,8}", 0u8..3).prop_map(|(s, o)| Item::NomHote(s, o)),
-        (1u32..=20, 0u8..3, any::<bool>()).prop_map(|(k, o, x)| Item::Regle(k, o, x)),
-        (0u8..24, 0u8..12, 0u8..3).prop_map(|(n, e, o)| Item::Etiq(n, e, o)),
+        ("[a-z]{1,8}", 0u8..3).prop_map(|(s, o)| Item::HostName(s, o)),
+        (1u32..=20, 0u8..3, any::<bool>()).prop_map(|(k, o, x)| Item::Rule(k, o, x)),
+        (0u8..24, 0u8..12, 0u8..3).prop_map(|(n, e, o)| Item::Label(n, e, o)),
         (0u8..24, any::<bool>(), 1u16..100, 0u8..3).prop_map(|(n, t, v, o)| Item::Vlan(n, t, v, o)),
     ]
 }
 
 /// 0 : pas d'opération ; 1 : `merge` ; 2 : `replace`. Jamais `create`, `delete` ni `insert`.
-fn code_operation(c: u8) -> Option<GenreOperation> {
+fn code_operation(c: u8) -> Option<OperationKind> {
     match c {
         0 => None,
-        1 => Some(GenreOperation::Fusion),
-        _ => Some(GenreOperation::Remplacement),
+        1 => Some(OperationKind::Merge),
+        _ => Some(OperationKind::Replacement),
     }
 }
 
 /// Ajoute l'élément à l'édition ; un doublon de chemin est ignoré.
-fn ajouter_item(e: &mut Edition, it: &Item) {
+fn add_item(e: &mut Edition, it: &Item) {
     match it {
         Item::Mtu(n, v, o) => {
-            let _ = e.ajouter(
-                &p(&mtu_de(&format!("e{n}"))),
+            let _ = e.add(
+                &p(&mtu_of(&format!("e{n}"))),
                 code_operation(*o),
-                Some(Valeur::Uint16(*v)),
+                Some(DataValue::Uint16(*v)),
                 None,
             );
         }
-        Item::NomHote(s, o) => {
-            let _ = e.ajouter(
-                &p(&format!("{RACINE}/nom-hote")),
+        Item::HostName(s, o) => {
+            let _ = e.add(
+                &p(&format!("{ROOT}/nom-hote")),
                 code_operation(*o),
-                Some(Valeur::Chaine(s.clone())),
+                Some(DataValue::Chain(s.clone())),
                 None,
             );
         }
-        Item::Regle(k, o, avec_action) => {
-            let _ = e.ajouter(&p(&r(*k)), code_operation(*o), None, None);
+        Item::Rule(k, o, avec_action) => {
+            let _ = e.add(&p(&r(*k)), code_operation(*o), None, None);
             if *avec_action {
-                let _ = e.ajouter(
+                let _ = e.add(
                     &p(&format!("{}/action", r(*k))),
                     None,
-                    Some(Valeur::Enumeration("accepter".to_owned())),
+                    Some(DataValue::Enumeration("accepter".to_owned())),
                     None,
                 );
             }
         }
-        Item::Etiq(n, x, o) => {
+        Item::Label(n, x, o) => {
             let v = format!("s{x}");
-            let _ = e.ajouter(
+            let _ = e.add(
                 &p(&format!("{}/etiquettes[.='{v}']", i(&format!("e{n}")))),
                 code_operation(*o),
-                Some(Valeur::Chaine(v)),
+                Some(DataValue::Chain(v)),
                 None,
             );
         }
-        Item::Vlan(n, tronc, v, o) => {
-            let nom = format!("e{n}");
-            let chemin = if *tronc {
-                format!("{}/vlans[.='{v}']", i(&nom))
+        Item::Vlan(n, trunk, v, o) => {
+            let name = format!("e{n}");
+            let path = if *trunk {
+                format!("{}/vlans[.='{v}']", i(&name))
             } else {
-                format!("{}/vlan", i(&nom))
+                format!("{}/vlan", i(&name))
             };
-            let _ = e.ajouter(
-                &p(&chemin),
+            let _ = e.add(
+                &p(&path),
                 code_operation(*o),
-                Some(Valeur::Uint16(*v)),
+                Some(DataValue::Uint16(*v)),
                 None,
             );
         }
@@ -612,67 +612,67 @@ fn ajouter_item(e: &mut Edition, it: &Item) {
 
 // --- Propriétés ---
 
-fn q01(a: &ArbreDonnees, b: &ArbreDonnees) -> Result<(), TestCaseError> {
-    let d = diff(a, b).map_err(echec)?;
+fn q01(a: &DataTree, b: &DataTree) -> Result<(), TestCaseError> {
+    let d = diff(a, b).map_err(failure)?;
     let mut c = a.clone();
-    appliquer(&mut c, &d).map_err(echec)?;
+    apply(&mut c, &d).map_err(failure)?;
     prop_assert_eq!(&c, b);
-    prop_assert_eq!(c.taille(), b.taille());
+    prop_assert_eq!(c.size(), b.size());
     Ok(())
 }
 
-fn q02(a: &ArbreDonnees, b: &ArbreDonnees, remove: bool) -> Result<(), TestCaseError> {
+fn q02(a: &DataTree, b: &DataTree, remove: bool) -> Result<(), TestCaseError> {
     let s = if remove {
-        Suppression::Remove
+        Deletion::Remove
     } else {
-        Suppression::Delete
+        Deletion::Delete
     };
-    let d = diff(a, b).map_err(echec)?;
+    let d = diff(a, b).map_err(failure)?;
     let mut c = a.clone();
-    appliquer_edition(&mut c, &d.en_edition(s), OperationParDefaut::Fusion).map_err(echec)?;
+    apply_edition(&mut c, &d.in_revision(s), DefaultOperation::Merge).map_err(failure)?;
     prop_assert_eq!(&c, b);
-    prop_assert_eq!(c.taille(), b.taille());
+    prop_assert_eq!(c.size(), b.size());
     Ok(())
 }
 
-fn q03(a: &ArbreDonnees, b: &ArbreDonnees) -> Result<(), TestCaseError> {
-    let d = diff(a, b).map_err(echec)?;
-    prop_assert_eq!(d.est_vide(), a == b);
-    prop_assert_eq!(d.changements().is_empty(), d.est_vide());
-    prop_assert!(diff(a, a).map_err(echec)?.est_vide());
+fn q03(a: &DataTree, b: &DataTree) -> Result<(), TestCaseError> {
+    let d = diff(a, b).map_err(failure)?;
+    prop_assert_eq!(d.is_empty(), a == b);
+    prop_assert_eq!(d.changes().is_empty(), d.is_empty());
+    prop_assert!(diff(a, a).map_err(failure)?.is_empty());
     Ok(())
 }
 
-fn q04(a: &ArbreDonnees, b: &ArbreDonnees) -> Result<(), TestCaseError> {
-    let d = diff(a, b).map_err(echec)?;
-    let di = diff(b, a).map_err(echec)?;
+fn q04(a: &DataTree, b: &DataTree) -> Result<(), TestCaseError> {
+    let d = diff(a, b).map_err(failure)?;
+    let di = diff(b, a).map_err(failure)?;
     prop_assert_eq!(d.inverse(), di);
     let mut c = b.clone();
-    appliquer(&mut c, &d.inverse()).map_err(echec)?;
+    apply(&mut c, &d.inverse()).map_err(failure)?;
     prop_assert_eq!(&c, a);
     Ok(())
 }
 
-fn q05(c: &Cas) -> Result<(), TestCaseError> {
-    let a = construire(&c.s1, false);
-    let a2 = construire(&c.s1, true);
+fn q05(c: &Case) -> Result<(), TestCaseError> {
+    let a = build(&c.s1, false);
+    let a2 = build(&c.s1, true);
     prop_assert_eq!(&a, &a2);
-    for b in [c.proche().1, c.libre().1] {
-        let d1 = diff(&a, &b).map_err(echec)?;
-        let d2 = diff(&a2, &b).map_err(echec)?;
-        prop_assert_eq!(d1.changements(), d2.changements());
-        let e1 = diff(&b, &a).map_err(echec)?;
-        let e2 = diff(&b, &a2).map_err(echec)?;
-        prop_assert_eq!(e1.changements(), e2.changements());
+    for b in [c.near().1, c.free().1] {
+        let d1 = diff(&a, &b).map_err(failure)?;
+        let d2 = diff(&a2, &b).map_err(failure)?;
+        prop_assert_eq!(d1.changes(), d2.changes());
+        let e1 = diff(&b, &a).map_err(failure)?;
+        let e2 = diff(&b, &a2).map_err(failure)?;
+        prop_assert_eq!(e1.changes(), e2.changes());
     }
     Ok(())
 }
 
 fn lcs(x: &[String], y: &[String]) -> usize {
     let mut t = vec![vec![0usize; y.len() + 1]; x.len() + 1];
-    for (ix, ex) in x.iter().enumerate() {
+    for (ix, example) in x.iter().enumerate() {
         for (iy, ey) in y.iter().enumerate() {
-            t[ix + 1][iy + 1] = if ex == ey {
+            t[ix + 1][iy + 1] = if example == ey {
                 t[ix][iy] + 1
             } else {
                 t[ix][iy + 1].max(t[ix + 1][iy])
@@ -683,232 +683,232 @@ fn lcs(x: &[String], y: &[String]) -> usize {
 }
 
 /// Entrées communes moins longueur de la plus longue sous-suite commune des deux ordres.
-fn deplacements_attendus(ordre_a: &[String], ordre_b: &[String]) -> usize {
-    let sa: Vec<String> = ordre_a
+fn moves_expected(order_a: &[String], order_b: &[String]) -> usize {
+    let sa: Vec<String> = order_a
         .iter()
-        .filter(|x| ordre_b.contains(x))
+        .filter(|x| order_b.contains(x))
         .cloned()
         .collect();
-    let sb: Vec<String> = ordre_b
+    let sb: Vec<String> = order_b
         .iter()
-        .filter(|x| ordre_a.contains(x))
+        .filter(|x| order_a.contains(x))
         .cloned()
         .collect();
     sa.len() - lcs(&sa, &sb)
 }
 
-fn q06(a: &ArbreDonnees, b: &ArbreDonnees) -> Result<(), TestCaseError> {
-    let d = diff(a, b).map_err(echec)?;
-    let compte = |parent: &str, nom: &str| {
+fn q06(a: &DataTree, b: &DataTree) -> Result<(), TestCaseError> {
+    let d = diff(a, b).map_err(failure)?;
+    let count = |parent: &str, name: &str| {
         let parent = p(parent);
-        d.changements()
+        d.changes()
             .iter()
             .filter(|c| {
-                matches!(c.genre, GenreChangement::Deplace { .. })
-                    && c.chemin.parent().as_ref() == Some(&parent)
-                    && c.chemin.derniere_etape().map(|e| e.nom.as_str()) == Some(nom)
+                matches!(c.kind, ChangeKind::Moved { .. })
+                    && c.path.parent().as_ref() == Some(&parent)
+                    && c.path.last_step().map(|e| e.name.as_str()) == Some(name)
             })
             .count()
     };
     prop_assert_eq!(
-        compte(RACINE, "regle"),
-        deplacements_attendus(&ordre(a, RACINE, "regle"), &ordre(b, RACINE, "regle"))
+        count(ROOT, "regle"),
+        moves_expected(&order(a, ROOT, "regle"), &order(b, ROOT, "regle"))
     );
-    let ifs_b = ordre(b, RACINE, "interface");
-    for n in ordre(a, RACINE, "interface") {
+    let ifs_b = order(b, ROOT, "interface");
+    for n in order(a, ROOT, "interface") {
         if ifs_b.contains(&n) {
             let parent = i(&n);
             prop_assert_eq!(
-                compte(&parent, "groupes"),
-                deplacements_attendus(&ordre(a, &parent, "groupes"), &ordre(b, &parent, "groupes"))
+                count(&parent, "groupes"),
+                moves_expected(&order(a, &parent, "groupes"), &order(b, &parent, "groupes"))
             );
         }
     }
     Ok(())
 }
 
-fn prefixe_strict(x: &CheminDonnees, y: &CheminDonnees) -> bool {
-    x.etapes().len() < y.etapes().len() && y.etapes().starts_with(x.etapes())
+fn prefix_strict(x: &DataPath, y: &DataPath) -> bool {
+    x.steps().len() < y.steps().len() && y.steps().starts_with(x.steps())
 }
 
-fn q07(a: &ArbreDonnees, b: &ArbreDonnees) -> Result<(), TestCaseError> {
-    let d = diff(a, b).map_err(echec)?;
-    let tous: Vec<CheminDonnees> = d.changements().iter().map(|c| c.chemin.clone()).collect();
-    for c in d.changements() {
+fn q07(a: &DataTree, b: &DataTree) -> Result<(), TestCaseError> {
+    let d = diff(a, b).map_err(failure)?;
+    let all: Vec<DataPath> = d.changes().iter().map(|c| c.path.clone()).collect();
+    for c in d.changes() {
         if matches!(
-            c.genre,
-            GenreChangement::Cree { .. } | GenreChangement::Supprime { .. }
+            c.kind,
+            ChangeKind::Created { .. } | ChangeKind::Deleted { .. }
         ) {
-            for autre in &tous {
+            for other in &all {
                 prop_assert!(
-                    !prefixe_strict(&c.chemin, autre),
+                    !prefix_strict(&c.path, other),
                     "{} est un descendant de {}",
-                    autre,
-                    c.chemin
+                    other,
+                    c.path
                 );
             }
         }
     }
-    let uniques: HashSet<&CheminDonnees> = tous.iter().collect();
-    prop_assert_eq!(uniques.len(), tous.len());
-    let touches = d.chemins_touches();
+    let uniques: HashSet<&DataPath> = all.iter().collect();
+    prop_assert_eq!(uniques.len(), all.len());
+    let touches = d.touched_paths();
     prop_assert!(touches.windows(2).all(|w| w[0] < w[1]));
-    prop_assert_eq!(touches.len(), tous.len());
+    prop_assert_eq!(touches.len(), all.len());
     prop_assert!(touches.iter().all(|t| uniques.contains(t)));
     Ok(())
 }
 
 struct Contexte08 {
-    touches: HashSet<CheminDonnees>,
-    ancetres: HashSet<CheminDonnees>,
-    crees: Vec<CheminDonnees>,
-    modifies: HashSet<CheminDonnees>,
+    touches: HashSet<DataPath>,
+    ancestors: HashSet<DataPath>,
+    created_items: Vec<DataPath>,
+    modifies: HashSet<DataPath>,
 }
 
 impl Contexte08 {
-    fn sur_le_chemin(&self, c: &CheminDonnees) -> bool {
-        self.touches.contains(c) || self.ancetres.contains(c)
+    fn on_path(&self, c: &DataPath) -> bool {
+        self.touches.contains(c) || self.ancestors.contains(c)
     }
 
-    fn sous_cree(&self, c: &CheminDonnees) -> bool {
-        self.crees
+    fn sub_created(&self, c: &DataPath) -> bool {
+        self.created_items
             .iter()
-            .any(|cree| c.etapes().starts_with(cree.etapes()))
+            .any(|created| c.steps().starts_with(created.steps()))
     }
 }
 
-fn est_cle_de(parent: &CheminDonnees, n: &CheminDonnees) -> bool {
+fn is_key_of(parent: &DataPath, n: &DataPath) -> bool {
     let direct = n.parent().as_ref() == Some(parent);
-    let nom_cle = match (parent.derniere_etape(), n.derniere_etape()) {
-        (Some(pa), Some(e)) => match &pa.predicat {
-            Predicat::Cles(cs) => cs.iter().any(|(k, _)| *k == e.nom),
+    let key_name = match (parent.last_step(), n.last_step()) {
+        (Some(pa), Some(e)) => match &pa.predicate {
+            Predicate::Keys(cs) => cs.iter().any(|(k, _)| *k == e.name),
             _ => false,
         },
         _ => false,
     };
-    direct && nom_cle
+    direct && key_name
 }
 
-fn visiter(
+fn traverse(
     c: &Contexte08,
-    parent: Option<&CheminDonnees>,
-    n: &NoeudEdition,
-    vus: &mut HashSet<CheminDonnees>,
+    parent: Option<&DataPath>,
+    n: &NodeEdition,
+    seen_items: &mut HashSet<DataPath>,
 ) -> Result<(), TestCaseError> {
-    vus.insert(n.chemin.clone());
-    let cle = parent.is_some_and(|pa| est_cle_de(pa, &n.chemin) && c.sur_le_chemin(pa));
-    let en_place = c.sur_le_chemin(&n.chemin) || c.sous_cree(&n.chemin) || cle;
-    prop_assert!(en_place, "nœud en trop dans l'édition : {}", n.chemin);
-    if n.valeur.is_some() && !c.sous_cree(&n.chemin) {
-        let suppression = matches!(
+    seen_items.insert(n.path.clone());
+    let key = parent.is_some_and(|pa| is_key_of(pa, &n.path) && c.on_path(pa));
+    let in_place = c.on_path(&n.path) || c.sub_created(&n.path) || key;
+    prop_assert!(in_place, "nœud en trop dans l'édition : {}", n.path);
+    if n.value.is_some() && !c.sub_created(&n.path) {
+        let deletion = matches!(
             n.operation,
-            Some(GenreOperation::Effacement | GenreOperation::Retrait)
+            Some(OperationKind::Erasure | OperationKind::Removal)
         );
         prop_assert!(
-            cle || c.modifies.contains(&n.chemin) || (suppression && c.touches.contains(&n.chemin)),
+            key || c.modifies.contains(&n.path) || (deletion && c.touches.contains(&n.path)),
             "feuille avec valeur en trop dans l'édition : {}",
-            n.chemin
+            n.path
         );
     }
-    for e in &n.enfants {
-        visiter(c, Some(&n.chemin), e, vus)?;
+    for e in &n.children {
+        traverse(c, Some(&n.path), e, seen_items)?;
     }
     Ok(())
 }
 
-fn q08(a: &ArbreDonnees, b: &ArbreDonnees) -> Result<(), TestCaseError> {
-    let d = diff(a, b).map_err(echec)?;
-    let e = d.en_edition(Suppression::Delete);
-    let touches: HashSet<CheminDonnees> = d.chemins_touches().into_iter().collect();
-    let mut ancetres = HashSet::new();
+fn q08(a: &DataTree, b: &DataTree) -> Result<(), TestCaseError> {
+    let d = diff(a, b).map_err(failure)?;
+    let e = d.in_revision(Deletion::Delete);
+    let touches: HashSet<DataPath> = d.touched_paths().into_iter().collect();
+    let mut ancestors = HashSet::new();
     for t in &touches {
-        let mut courant = t.parent();
-        while let Some(x) = courant {
-            if x.est_racine() {
+        let mut current = t.parent();
+        while let Some(x) = current {
+            if x.is_root() {
                 break;
             }
-            courant = x.parent();
-            ancetres.insert(x);
+            current = x.parent();
+            ancestors.insert(x);
         }
     }
-    let crees = d
-        .changements()
+    let created_items = d
+        .changes()
         .iter()
-        .filter(|c| matches!(c.genre, GenreChangement::Cree { .. }))
-        .map(|c| c.chemin.clone())
+        .filter(|c| matches!(c.kind, ChangeKind::Created { .. }))
+        .map(|c| c.path.clone())
         .collect();
     let modifies = d
-        .changements()
+        .changes()
         .iter()
         .filter(|c| {
             // Une entrée déplacée d'une liste de feuilles porte sa valeur (E3).
             matches!(
-                c.genre,
-                GenreChangement::ValeurModifiee { .. } | GenreChangement::Deplace { .. }
+                c.kind,
+                ChangeKind::ModifiedValue { .. } | ChangeKind::Moved { .. }
             )
         })
-        .map(|c| c.chemin.clone())
+        .map(|c| c.path.clone())
         .collect();
     let ctx08 = Contexte08 {
         touches,
-        ancetres,
-        crees,
+        ancestors,
+        created_items,
         modifies,
     };
-    let mut vus = HashSet::new();
-    for racine in &e.racines {
-        visiter(&ctx08, None, racine, &mut vus)?;
+    let mut seen_items = HashSet::new();
+    for root in &e.roots {
+        traverse(&ctx08, None, root, &mut seen_items)?;
     }
     for t in &ctx08.touches {
-        prop_assert!(vus.contains(t), "chemin touché absent de l'édition : {}", t);
+        prop_assert!(seen_items.contains(t), "chemin touché absent de l'édition : {}", t);
     }
     Ok(())
 }
 
-fn q09(a: &ArbreDonnees, items: &[Item], remplacement: bool) -> Result<(), TestCaseError> {
-    let mut e = Edition::nouvelle(ctx());
+fn q09(a: &DataTree, items: &[Item], replacement: bool) -> Result<(), TestCaseError> {
+    let mut e = Edition::new_value(ctx());
     for it in items {
-        ajouter_item(&mut e, it);
+        add_item(&mut e, it);
     }
-    let defaut = if remplacement {
-        OperationParDefaut::Remplacement
+    let default_value = if replacement {
+        DefaultOperation::Replacement
     } else {
-        OperationParDefaut::Fusion
+        DefaultOperation::Merge
     };
-    let mut une = a.clone();
-    appliquer_edition(&mut une, &e, defaut).map_err(echec)?;
-    let mut deux = une.clone();
-    appliquer_edition(&mut deux, &e, defaut).map_err(echec)?;
-    prop_assert_eq!(&deux, &une);
-    prop_assert_eq!(deux.taille(), une.taille());
+    let mut item = a.clone();
+    apply_edition(&mut item, &e, default_value).map_err(failure)?;
+    let mut two = item.clone();
+    apply_edition(&mut two, &e, default_value).map_err(failure)?;
+    prop_assert_eq!(&two, &item);
+    prop_assert_eq!(two.size(), item.size());
     Ok(())
 }
 
-fn q10(a: &ArbreDonnees, items: &[Item], pos: usize, genre: u8) -> Result<(), TestCaseError> {
+fn q10(a: &DataTree, items: &[Item], pos: usize, kind: u8) -> Result<(), TestCaseError> {
     let mut a = a.clone();
-    texte(&mut a, &mtu_de("zz"), "1500");
+    text(&mut a, &mtu_of("zz"), "1500");
     let k = pos % (items.len() + 1);
-    let mut e = Edition::nouvelle(ctx());
+    let mut e = Edition::new_value(ctx());
     for it in &items[..k] {
-        ajouter_item(&mut e, it);
+        add_item(&mut e, it);
     }
-    let (etiquette, ajout) = match genre % 3 {
+    let (label, addition) = match kind % 3 {
         0 => (
             "data-exists",
-            e.ajouter(&p(&i("zz")), Some(GenreOperation::Creation), None, None),
+            e.add(&p(&i("zz")), Some(OperationKind::Creation), None, None),
         ),
         1 => (
             "data-missing",
-            e.ajouter(&p(&i("qq")), Some(GenreOperation::Effacement), None, None),
+            e.add(&p(&i("qq")), Some(OperationKind::Erasure), None, None),
         ),
         _ => (
             "bad-attribute",
-            e.ajouter(
+            e.add(
                 &p(&r(777)),
                 None,
                 None,
                 Some(Insertion {
-                    position: Position::Avant(Predicat::Cles(vec![(
+                    position: Position::Before(Predicate::Keys(vec![(
                         "seq".to_owned(),
                         "998".to_owned(),
                     )])),
@@ -916,27 +916,27 @@ fn q10(a: &ArbreDonnees, items: &[Item], pos: usize, genre: u8) -> Result<(), Te
             ),
         ),
     };
-    ajout.map_err(echec)?;
+    addition.map_err(failure)?;
     for it in &items[k..] {
-        ajouter_item(&mut e, it);
+        add_item(&mut e, it);
     }
-    let avant = a.clone();
-    let resultat = appliquer_edition(&mut a, &e, OperationParDefaut::Fusion);
-    prop_assert!(resultat.is_err(), "l'édition invalide a été acceptée");
-    if let Err(err) = resultat {
-        prop_assert_eq!(err.etiquette_netconf(), etiquette);
+    let prior = a.clone();
+    let outcome = apply_edition(&mut a, &e, DefaultOperation::Merge);
+    prop_assert!(outcome.is_err(), "l'édition invalide a été acceptée");
+    if let Err(err) = outcome {
+        prop_assert_eq!(err.netconf_label(), label);
     }
-    prop_assert_eq!(&a, &avant);
-    prop_assert_eq!(a.taille(), avant.taille());
+    prop_assert_eq!(&a, &prior);
+    prop_assert_eq!(a.size(), prior.size());
     Ok(())
 }
 
-fn q11(a: &ArbreDonnees, b: &ArbreDonnees, c: &ArbreDonnees) -> Result<(), TestCaseError> {
-    let d1 = diff(a, b).map_err(echec)?;
-    let d2 = diff(b, c).map_err(echec)?;
+fn q11(a: &DataTree, b: &DataTree, c: &DataTree) -> Result<(), TestCaseError> {
+    let d1 = diff(a, b).map_err(failure)?;
+    let d2 = diff(b, c).map_err(failure)?;
     let mut x = a.clone();
-    appliquer(&mut x, &d1).map_err(echec)?;
-    appliquer(&mut x, &d2).map_err(echec)?;
+    apply(&mut x, &d1).map_err(failure)?;
+    apply(&mut x, &d2).map_err(failure)?;
     prop_assert_eq!(&x, c);
     Ok(())
 }
@@ -946,42 +946,42 @@ proptest! {
 
     // exigence: BRIEF-TEST-2
     #[test]
-    fn prop_appliquer_diff_donne_b(c in cas()) {
-        let (a, b) = c.proche();
+    fn prop_appliquer_diff_donne_b(c in case()) {
+        let (a, b) = c.near();
         q01(&a, &b)?;
-        let (a, b) = c.libre();
+        let (a, b) = c.free();
         q01(&a, &b)?;
-            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+            prop_assert_eq!(a.is_empty(), a.size() == 0);
 }
 
     // exigence: BRIEF-TEST-2, BRIEF-SIG-1
     #[test]
-    fn prop_edition_du_diff_donne_b(c in cas(), remove in any::<bool>()) {
-        let (a, b) = c.proche();
+    fn prop_edition_du_diff_donne_b(c in case(), remove in any::<bool>()) {
+        let (a, b) = c.near();
         q02(&a, &b, remove)?;
-        let (a, b) = c.libre();
+        let (a, b) = c.free();
         q02(&a, &b, remove)?;
-            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+            prop_assert_eq!(a.is_empty(), a.size() == 0);
 }
 
     // exigence: BRIEF-TEST-2
     #[test]
-    fn prop_vide_ssi_egaux(c in cas()) {
-        let (a, b) = c.proche();
+    fn prop_vide_ssi_egaux(c in case()) {
+        let (a, b) = c.near();
         q03(&a, &b)?;
-        let (a, b) = c.libre();
+        let (a, b) = c.free();
         q03(&a, &b)?;
-            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+            prop_assert_eq!(a.is_empty(), a.size() == 0);
 }
 
     // exigence: BRIEF-TEST-2
     #[test]
-    fn prop_inverse(c in cas()) {
-        let (a, b) = c.proche();
+    fn prop_inverse(c in case()) {
+        let (a, b) = c.near();
         q04(&a, &b)?;
-        let (a, b) = c.libre();
+        let (a, b) = c.free();
         q04(&a, &b)?;
-            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+            prop_assert_eq!(a.is_empty(), a.size() == 0);
 }
 }
 
@@ -990,72 +990,72 @@ proptest! {
 
     // exigence: BRIEF-TEST-2
     #[test]
-    fn prop_deterministe(c in cas()) {
+    fn prop_deterministe(c in case()) {
         q05(&c)?;
             prop_assert!(c.ops1.len() <= 8 && c.ops2.len() <= 8);
 }
 
     // exigence: BRIEF-TEST-2, RFC7950-7.8.6-MUST-1
     #[test]
-    fn prop_deplacements_minimaux(c in cas()) {
-        let (a, b) = c.proche();
+    fn prop_deplacements_minimaux(c in case()) {
+        let (a, b) = c.near();
         q06(&a, &b)?;
-        let (a, b) = c.libre();
+        let (a, b) = c.free();
         q06(&a, &b)?;
-            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+            prop_assert_eq!(a.is_empty(), a.size() == 0);
 }
 
     // exigence: BRIEF-TEST-2
     #[test]
-    fn prop_pas_de_redondance(c in cas()) {
-        let (a, b) = c.proche();
+    fn prop_pas_de_redondance(c in case()) {
+        let (a, b) = c.near();
         q07(&a, &b)?;
-        let (a, b) = c.libre();
+        let (a, b) = c.free();
         q07(&a, &b)?;
-            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+            prop_assert_eq!(a.is_empty(), a.size() == 0);
 }
 
     // exigence: BRIEF-TEST-2, BRIEF-SIG-1
     #[test]
-    fn prop_edition_minimale(c in cas()) {
-        let (a, b) = c.proche();
+    fn prop_edition_minimale(c in case()) {
+        let (a, b) = c.near();
         q08(&a, &b)?;
-        let (a, b) = c.libre();
+        let (a, b) = c.free();
         q08(&a, &b)?;
-            prop_assert_eq!(a.est_vide(), a.taille() == 0);
+            prop_assert_eq!(a.is_empty(), a.size() == 0);
 }
 
     // exigence: BRIEF-TEST-2
     #[test]
     fn prop_fusion_idempotente(
-        c in cas(),
+        c in case(),
         items in prop::collection::vec(item(), 0..=12),
-        remplacement in any::<bool>()
+        replacement in any::<bool>()
     ) {
-        q09(&c.proche().0, &items, remplacement)?;
-        q09(&c.libre().1, &items, remplacement)?;
+        q09(&c.near().0, &items, replacement)?;
+        q09(&c.free().1, &items, replacement)?;
             prop_assert!(c.ops1.len() <= 8 && c.ops2.len() <= 8);
 }
 
     // exigence: BRIEF-TEST-2, BRIEF-TEST-3
     #[test]
     fn prop_atomicite(
-        c in cas(),
+        c in case(),
         items in prop::collection::vec(item(), 0..=12),
         pos in any::<usize>(),
-        genre in 0u8..3
+        kind in 0u8..3
     ) {
-        q10(&c.proche().0, &items, pos, genre)?;
-        q10(&c.libre().1, &items, pos, genre)?;
+        q10(&c.near().0, &items, pos, kind)?;
+        q10(&c.free().1, &items, pos, kind)?;
             prop_assert!(c.ops1.len() <= 8 && c.ops2.len() <= 8);
 }
 
     // exigence: BRIEF-TEST-2
     #[test]
-    fn prop_composition(c in cas()) {
-        let [a, b, x] = c.trio_proche();
+    fn prop_composition(c in case()) {
+        let [a, b, x] = c.trio_near();
         q11(&a, &b, &x)?;
-        let [a, b, x] = c.trio_libre();
+        let [a, b, x] = c.trio_free();
         q11(&a, &b, &x)?;
             prop_assert!(c.ops1.len() <= 8 && c.ops2.len() <= 8);
 }

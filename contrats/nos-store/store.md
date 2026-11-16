@@ -88,7 +88,7 @@ Total : `L + 10` octets. Le CRC est le CRC-32 ISO-HDLC (zlib) : polynôme réfl�
 | `auteur` | `texte` | |
 | `message` | `texte` | |
 | `horodatage` | `u64` | ms depuis l'époque Unix |
-| `equipements` | `liste<texte>` | équipements touchés, **triés** par octets, sans doublon (dérivé des changements ; `decoder_resume` s'arrête ici, sans schéma) |
+| `devices` | `liste<texte>` | équipements touchés, **triés** par octets, sans doublon (dérivé des changements ; `decoder_resume` s'arrête ici, sans schéma) |
 | `changements` | `liste<changement>` | dans l'ordre d'application |
 
 `changement` commence par une balise `u8` :
@@ -98,7 +98,7 @@ Total : `L + 10` octets. Le CRC est le CRC-32 ISO-HDLC (zlib) : polynôme réfl�
 
 Toute autre balise : `Corrompu`.
 
-**Contrôles de cohérence au décodage** (tous rendent `Corrompu`) : `terme` ≠ 0 (J1 ; WP810 lèvera cette règle) ; la liste `equipements` de l'en-tête diffère de celle déduite des changements (triée par octets, sans doublon) ; pour une entrée lue dans la table `journal`, `index` ≠ clé de la ligne ; l'empreinte écrite d'un changement de config diffère de l'empreinte du contexte rendu par le `FournisseurSchemas` (`difference.schema().empreinte()`). L'encodeur refuse de même une entrée incohérente (empreinte d'un changement ≠ `difference.empreinte_schema()`, `terme` ≠ 0).
+**Contrôles de cohérence au décodage** (tous rendent `Corrompu`) : `terme` ≠ 0 (J1 ; WP810 lèvera cette règle) ; la liste `devices` de l'en-tête diffère de celle déduite des changements (triée par octets, sans doublon) ; pour une entrée lue dans la table `journal`, `index` ≠ clé de la ligne ; l'empreinte écrite d'un changement de config diffère de l'empreinte du contexte rendu par le `FournisseurSchemas` (`difference.schema().empreinte()`). L'encodeur refuse de même une entrée incohérente (empreinte d'un changement ≠ `difference.empreinte_schema()`, `terme` ≠ 0).
 
 ### 4.4 Tables `redb` (noms fixés)
 
@@ -159,7 +159,7 @@ Encadrement §4.2 ; corps : `version u64` (numéro du commit qui a écrit la con
 | `ecriture` / `ajouter` / `valider` | Même logique ; `ajouter` applique tout de suite le changement à l'état de la transaction (une erreur n'ajoute rien et la transaction reste utilisable). `numero()` : numéro prévu. La destruction sans `valider` abandonne. |
 | `lecture` | Instantané `redb` : toutes les lectures de l'`Instantane` sont cohérentes entre elles. |
 | `fiches` | Triées par identifiant. |
-| `equipements` | Équipements qui ont une config, triés. |
+| `devices` | Équipements qui ont une config, triés. |
 | `reconstruire_depuis_journal` | Lit toutes les entrées d'un instantané, les applique à un `EtatApplique` vide, compare à `configs`, `fiches` et `versions` (et à `meta.dernier_index`) ; `Corrompu { table, cle, .. }` au premier écart. Ne modifie rien. |
 | `journal` | Du plus récent au plus ancien. Filtre `equipement` : lignes de `versions` de cet équipement ; sinon parcours à rebours du journal. `depuis` : numéros ≥ (`NumeroCommit(0)` équivaut à 1 ; une valeur plus grande que le dernier commit donne une liste vide, sans erreur). `limite` : appliquée après (`Some(0)` donne une liste vide). Équipement inconnu : liste vide. Les résumés se lisent avec `decoder_resume` (pas besoin de schéma). |
 | `detail_commit` | `Ok(None)` si le numéro n'existe pas. Utilise `decoder_entree` (donc les schémas). |
@@ -173,7 +173,7 @@ Encadrement §4.2 ; corps : `version u64` (numéro du commit qui a écrit la con
 | `ecriture` | `Moteur` (transaction déjà ouverte dans ce fil, ou magasin à rouvrir) |
 | `lire_config`, `Instantane::lire_config` | `SchemaIncompatible`, `Corrompu`, `Donnees`, `Moteur` |
 | `valider_commit`, `TransactionEcriture::{ajouter, valider}` | `IdentifiantInvalide`, `BaseObsolete`, `EquipementInconnu`, `SchemaIncompatible`, `Donnees`, `EspaceInsuffisant` (disque plein, ou taille hors borne §4.1), `Moteur` (dont « magasin à rouvrir »), `Io` |
-| `lire_fiche`, `fiches`, `dernier_commit`, `equipements` | `Corrompu`, `Moteur` |
+| `lire_fiche`, `fiches`, `dernier_commit`, `devices` | `Corrompu`, `Moteur` |
 | `journal`, `Instantane::journal` | `Corrompu`, `Moteur` |
 | `detail_commit`, `Instantane::detail_commit` | `SchemaAbsent`, `Corrompu`, `Donnees`, `Moteur` |
 | `lire_version`, `Instantane::lire_version` | `CommitInconnu`, `SchemaIncompatible`, `Corrompu`, `Donnees`, `Moteur` |
@@ -230,14 +230,14 @@ Encadrement §4.2 ; corps : `version u64` (numéro du commit qui a écrit la con
 5. **Changement de schéma d'un équipement** : hors J1 (migration : WP812). En attendant, la séquence atomique `[Fiche None, Fiche Some, Config base None]` du §2 le permet sans changer le contrat. À confirmer, ou ajouter une variante `ConfigComplete` (modification du contrat).
 6. **Limite de taille** : voir §4.1 (mesure `L` sans encadrement, borne `u32::MAX` incluse) ; le dépassement rend `EspaceInsuffisant` (pas de variante dédiée).
 7. **Instantané tous les 16 commits** : valeur par défaut de départ ; le banc de J2 (WP218) la réglera.
-8. **Ajouts à la liste de la spec** (LIBRE) : `OptionsMagasin::cache_octets`, `Magasin::options`, `TransactionEcriture::numero`, `Instantane::equipements` n'existe pas (non demandé), `EtatApplique`, `decoder_resume`, `encoder_config` / `decoder_config`, `somme_controle`, `impl FournisseurSchemas for Arc<ContexteYang>`, constantes de tables.
+8. **Ajouts à la liste de la spec** (LIBRE) : `OptionsMagasin::cache_octets`, `Magasin::options`, `TransactionEcriture::numero`, `Instantane::devices` n'existe pas (non demandé), `EtatApplique`, `decoder_resume`, `encoder_config` / `decoder_config`, `somme_controle`, `impl FournisseurSchemas for Arc<ContexteYang>`, constantes de tables.
 9. **Exigences RFC 8342 §5 et §5.1** : les identifiants `RFC8342-5` et `RFC8342-5.1` n'existent pas dans `connaissances/exigences/rfc/RFC8342.md` ; seuls `RFC8342-5.1.3-MUST-1` et `-2` y sont (cités ici).
 
 **Complexités** : `lire_config` O(taille de la config) ; `valider_commit` O(taille des différences + taille de la config décodée pour chaque équipement modifié) ; `journal` O(nombre de commits rendus) ; `lire_version` O(taille de la config × (1 + différences rejouées ≤ intervalle − 1)).
 
 > **Précision de l'orchestrateur (2026-11-10, relecture du contrat WP105)** : un changement
 > `Config { base: None }` dont la différence est **vide**, sur un équipement qui n'a pas de config, **crée une config
-> vide** : `lire_config` rend ensuite `Some` (arbre vide) avec pour version le numéro du commit, et `equipements()`
+> vide** : `lire_config` rend ensuite `Some` (arbre vide) avec pour version le numéro du commit, et `devices()`
 > contient l'identifiant. C'est le cas du premier `sync-from` d'un équipement dont la configuration est vide. Hors de
 > ce cas, M4 et M5 n'envoient pas de différence vide.
 

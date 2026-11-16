@@ -12,17 +12,17 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, OnceLock};
 
-    use nos_connect::erreurs::ErreurConnexion;
+    use nos_connect::errors::ConnectionError;
     use nos_connect::gnmi::{
-        CapacitesGnmi, CheminGnmi, ElementCheminGnmi, EncodageGnmi, GenreMessageGnmi, MessageGnmi,
-        MiseAJourGnmi, ModeleGnmi, NotificationGnmi, OptionsProjection, OrigineGnmi, PlanSet,
-        PrefixeGnmi, ScalaireGnmi, ValeurGnmi, decoder_message_gnmi, decoder_valeur_gnmi,
+        GnmiCapabilities, GnmiPath, GnmiPathItem, GnmiEncoding, GnmiMessageKind, MessageGnmi,
+        GnmiUpdate, GnmiModel, NotificationGnmi, OptionsProjection, GnmiOrigin, PlanSet,
+        GnmiPrefix, GnmiScalar, GnmiValue, decoder_message_gnmi, decode_gnmi_value,
         encoder_message_gnmi,
     };
-    use nos_data::chemin::CheminDonnees;
-    use nos_data::fusion::{Edition, GenreOperation};
-    use nos_data::valeur::Valeur;
-    use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+    use nos_data::path::DataPath;
+    use nos_data::merge::{Edition, OperationKind};
+    use nos_data::value::DataValue;
+    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
     use proptest::prelude::*;
 
     const YANG: &str = r#"
@@ -43,26 +43,26 @@ module t-reseau {
 }
 "#;
 
-    fn ctx() -> Arc<ContexteYang> {
-        static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+    fn ctx() -> Arc<YangContext> {
+        static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
         CTX.get_or_init(|| {
-            let c = ConstructeurContexte::nouveau()
-                .ajouter_module_texte(YANG, FormatSource::Yang)
+            let c = ContextBuilder::new()
+                .add_module_text(YANG, FormatSource::Yang)
                 .expect("module de test")
-                .compiler()
+                .compile()
                 .expect("compilation");
             Arc::new(c)
         })
         .clone()
     }
 
-    fn p(texte: &str) -> CheminDonnees {
-        CheminDonnees::analyser(texte).expect("chemin de test")
+    fn p(text: &str) -> DataPath {
+        DataPath::parse(text).expect("chemin de test")
     }
 
-    fn config(cas: u32) -> ProptestConfig {
+    fn config(case: u32) -> ProptestConfig {
         ProptestConfig {
-            cases: cas,
+            cases: case,
             failure_persistence: None,
             ..ProptestConfig::default()
         }
@@ -70,146 +70,146 @@ module t-reseau {
 
     // ------------------------------------------------------------------ stratégies
 
-    fn origine() -> impl Strategy<Value = OrigineGnmi> {
+    fn origin() -> impl Strategy<Value = GnmiOrigin> {
         prop_oneof![
-            Just(OrigineGnmi::Native),
-            Just(OrigineGnmi::Openconfig),
-            Just(OrigineGnmi::Rfc7951),
-            Just(OrigineGnmi::Autre("eos_native".to_owned())),
+            Just(GnmiOrigin::Native),
+            Just(GnmiOrigin::Openconfig),
+            Just(GnmiOrigin::Rfc7951),
+            Just(GnmiOrigin::Other("eos_native".to_owned())),
         ]
     }
 
-    fn element() -> impl Strategy<Value = ElementCheminGnmi> {
+    fn element() -> impl Strategy<Value = GnmiPathItem> {
         (
             "[a-z][a-z0-9-]{0,8}",
             proptest::collection::btree_map("[a-z]{1,4}", r"[a-zA-Z0-9_./:\\\]-]{1,12}", 0..3),
         )
-            .prop_map(|(nom, cles): (String, BTreeMap<String, String>)| {
-                ElementCheminGnmi { nom, cles }
+            .prop_map(|(name, keys): (String, BTreeMap<String, String>)| {
+                GnmiPathItem { name, keys }
             })
     }
 
-    fn chemin(o: OrigineGnmi) -> impl Strategy<Value = CheminGnmi> {
-        proptest::collection::vec(element(), 0..5).prop_map(move |elements| CheminGnmi {
-            origine: o.clone(),
+    fn path(o: GnmiOrigin) -> impl Strategy<Value = GnmiPath> {
+        proptest::collection::vec(element(), 0..5).prop_map(move |elements| GnmiPath {
+            origin: o.clone(),
             elements,
         })
     }
 
-    fn scalaire() -> impl Strategy<Value = ScalaireGnmi> {
+    fn scalar() -> impl Strategy<Value = GnmiScalar> {
         prop_oneof![
-            any::<String>().prop_map(ScalaireGnmi::Texte),
-            any::<i64>().prop_map(ScalaireGnmi::Entier),
-            any::<u64>().prop_map(ScalaireGnmi::EntierNonSigne),
-            any::<bool>().prop_map(ScalaireGnmi::Booleen),
+            any::<String>().prop_map(GnmiScalar::Text),
+            any::<i64>().prop_map(GnmiScalar::Integer),
+            any::<u64>().prop_map(GnmiScalar::UnsignedInteger),
+            any::<bool>().prop_map(GnmiScalar::Boolean),
             any::<f32>()
                 .prop_filter("fini", |f| f.is_finite())
-                .prop_map(|f| ScalaireGnmi::Flottant(f64::from(f))),
-            proptest::collection::vec(any::<u8>(), 0..16).prop_map(ScalaireGnmi::Octets),
+                .prop_map(|f| GnmiScalar::Floating(f64::from(f))),
+            proptest::collection::vec(any::<u8>(), 0..16).prop_map(GnmiScalar::Bytes),
         ]
     }
 
-    fn valeur() -> impl Strategy<Value = ValeurGnmi> {
+    fn value() -> impl Strategy<Value = GnmiValue> {
         prop_oneof![
-            proptest::collection::vec(any::<u8>(), 0..40).prop_map(ValeurGnmi::JsonIetf),
-            proptest::collection::vec(any::<u8>(), 0..40).prop_map(ValeurGnmi::Json),
-            scalaire().prop_map(ValeurGnmi::Scalaire),
-            proptest::collection::vec(scalaire(), 0..4).prop_map(ValeurGnmi::Tableau),
+            proptest::collection::vec(any::<u8>(), 0..40).prop_map(GnmiValue::JsonIetf),
+            proptest::collection::vec(any::<u8>(), 0..40).prop_map(GnmiValue::Json),
+            scalar().prop_map(GnmiValue::Scalar),
+            proptest::collection::vec(scalar(), 0..4).prop_map(GnmiValue::Array),
         ]
     }
 
-    fn mises_a_jour(o: OrigineGnmi) -> impl Strategy<Value = Vec<MiseAJourGnmi>> {
+    fn updates(o: GnmiOrigin) -> impl Strategy<Value = Vec<GnmiUpdate>> {
         proptest::collection::vec(
-            (chemin(o), valeur()).prop_map(|(chemin, valeur)| MiseAJourGnmi { chemin, valeur }),
+            (path(o), value()).prop_map(|(path, value)| GnmiUpdate { path, value }),
             0..3,
         )
     }
 
     fn plan() -> impl Strategy<Value = PlanSet> {
-        (origine(), proptest::option::of("[a-z]{1,6}"))
-            .prop_flat_map(|(o, cible)| {
+        (origin(), proptest::option::of("[a-z]{1,6}"))
+            .prop_flat_map(|(o, target)| {
                 (
-                    Just(cible),
-                    proptest::collection::vec(chemin(o.clone()), 0..3),
-                    mises_a_jour(o.clone()),
-                    mises_a_jour(o),
+                    Just(target),
+                    proptest::collection::vec(path(o.clone()), 0..3),
+                    updates(o.clone()),
+                    updates(o),
                 )
             })
             .prop_map(
-                |(cible, suppressions, remplacements, mises_a_jour)| PlanSet {
-                    cible,
-                    suppressions,
-                    remplacements,
-                    mises_a_jour,
+                |(target, deletions, replacements, updates)| PlanSet {
+                    target,
+                    deletions,
+                    replacements,
+                    updates,
                 },
             )
     }
 
     fn notification() -> impl Strategy<Value = NotificationGnmi> {
         (
-            origine(),
+            origin(),
             any::<bool>(),
             proptest::option::of("[a-z]{1,6}"),
             any::<i64>(),
         )
-            .prop_flat_map(|(o, prefixe_porte_origine, cible, horodatage_ns)| {
+            .prop_flat_map(|(o, prefixe_porte_origine, target, timestamp_ns)| {
                 let (o_prefixe, o_chemins) = if prefixe_porte_origine {
-                    (o, OrigineGnmi::Native)
+                    (o, GnmiOrigin::Native)
                 } else {
-                    (OrigineGnmi::Native, o)
+                    (GnmiOrigin::Native, o)
                 };
                 (
-                    Just((horodatage_ns, cible)),
-                    chemin(o_prefixe),
-                    mises_a_jour(o_chemins.clone()),
-                    proptest::collection::vec(chemin(o_chemins), 0..3),
+                    Just((timestamp_ns, target)),
+                    path(o_prefixe),
+                    updates(o_chemins.clone()),
+                    proptest::collection::vec(path(o_chemins), 0..3),
                 )
             })
             .prop_map(
-                |((horodatage_ns, cible), chemin, mises_a_jour, suppressions)| NotificationGnmi {
-                    horodatage_ns,
-                    prefixe: PrefixeGnmi { cible, chemin },
-                    mises_a_jour,
-                    suppressions,
+                |((timestamp_ns, target), path, updates, deletions)| NotificationGnmi {
+                    timestamp_ns,
+                    path_prefix: GnmiPrefix { target, path },
+                    updates,
+                    deletions,
                 },
             )
     }
 
-    fn capacites() -> impl Strategy<Value = CapacitesGnmi> {
+    fn capabilities() -> impl Strategy<Value = GnmiCapabilities> {
         (
             "[ -~]{0,10}",
             proptest::collection::vec(
                 prop_oneof![
-                    Just(EncodageGnmi::Json),
-                    Just(EncodageGnmi::Octets),
-                    Just(EncodageGnmi::Proto),
-                    Just(EncodageGnmi::Ascii),
-                    Just(EncodageGnmi::JsonIetf),
+                    Just(GnmiEncoding::Json),
+                    Just(GnmiEncoding::Bytes),
+                    Just(GnmiEncoding::Proto),
+                    Just(GnmiEncoding::Ascii),
+                    Just(GnmiEncoding::JsonIetf),
                 ],
                 0..5,
             ),
             proptest::collection::vec(("[ -~]{0,12}", "[ -~]{0,12}", "[ -~]{0,8}"), 0..3),
         )
-            .prop_map(|(version_gnmi, encodages, modeles)| CapacitesGnmi {
+            .prop_map(|(version_gnmi, encodings, models)| GnmiCapabilities {
                 version_gnmi,
-                encodages,
-                modeles: modeles
+                encodings,
+                models: models
                     .into_iter()
-                    .map(|(nom, organisation, version)| ModeleGnmi {
-                        nom,
-                        organisation,
+                    .map(|(name, organization, version)| GnmiModel {
+                        name,
+                        organization,
                         version,
                     })
                     .collect(),
             })
     }
 
-    const GENRES: [GenreMessageGnmi; 5] = [
-        GenreMessageGnmi::ReponseCapacites,
-        GenreMessageGnmi::RequeteLecture,
-        GenreMessageGnmi::ReponseLecture,
-        GenreMessageGnmi::RequeteEcriture,
-        GenreMessageGnmi::ReponseEcriture,
+    const KINDS: [GnmiMessageKind; 5] = [
+        GnmiMessageKind::CapacitiesResponse,
+        GnmiMessageKind::ReadRequest,
+        GnmiMessageKind::ReadResponse,
+        GnmiMessageKind::WriteRequest,
+        GnmiMessageKind::WriteResponse,
     ];
 
     proptest! {
@@ -217,30 +217,30 @@ module t-reseau {
 
         // exigence: BRIEF-TEST-7, gNMI-spec-2.5-MUST-1
         #[test]
-        fn z01_propriete_decodeur_proptest(octets in proptest::collection::vec(any::<u8>(), 0..2048)) {
-            for genre in GENRES {
-                let r = decoder_message_gnmi(&octets, genre);
-                // Jamais de panique ; seule erreur permise : `ReponseGnmiInvalide`.
+        fn z01_propriete_decodeur_proptest(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
+            for kind in KINDS {
+                let r = decoder_message_gnmi(&bytes, kind);
+                // Jamais de panique ; seule erreur permise : `InvalidGnmiResponse`.
                 assert!(
-                    matches!(r, Ok(_) | Err(ErreurConnexion::ReponseGnmiInvalide { .. })),
-                    "{genre:?} : {r:?}"
+                    matches!(r, Ok(_) | Err(ConnectionError::InvalidGnmiResponse { .. })),
+                    "{kind:?} : {r:?}"
                 );
             }
         }
 
         // exigence: BRIEF-TEST-7, gNMI-spec-2.2.2-MUST-1
         #[test]
-        fn z02_analyse_chemin_sans_panique(texte in ".{0,6000}") {
-            for o in [OrigineGnmi::Native, OrigineGnmi::Openconfig] {
-                match CheminGnmi::analyser(&texte, o) {
+        fn z02_analyse_chemin_sans_panique(text in ".{0,6000}") {
+            for o in [GnmiOrigin::Native, GnmiOrigin::Openconfig] {
+                match GnmiPath::parse(&text, o) {
                     Ok(c) => {
-                        // Bornes de `LimitesGnmi` respectées par tout chemin accepté.
+                        // Bornes de `GnmiLimits` respectées par tout chemin accepté.
                         assert!(c.elements.len() <= 64);
-                        assert!(c.elements.iter().all(|e| !e.nom.is_empty() && e.nom.len() <= 256));
-                        assert!(c.elements.iter().all(|e| e.cles.values().all(|v| v.len() <= 1024)));
+                        assert!(c.elements.iter().all(|e| !e.name.is_empty() && e.name.len() <= 256));
+                        assert!(c.elements.iter().all(|e| e.keys.values().all(|v| v.len() <= 1024)));
                     }
                     Err(e) => assert!(
-                        matches!(e, ErreurConnexion::CheminGnmiInvalide { .. }),
+                        matches!(e, ConnectionError::InvalidGnmiPath { .. }),
                         "{e:?}"
                     ),
                 }
@@ -250,21 +250,21 @@ module t-reseau {
         // exigence: BRIEF-TEST-7, gNMI-spec-2.3.1-MUST-1
         #[test]
         fn z03_decodage_valeur_sans_panique(
-            octets in proptest::collection::vec(any::<u8>(), 0..512),
-            v in valeur(),
+            bytes in proptest::collection::vec(any::<u8>(), 0..512),
+            v in value(),
         ) {
             let c = ctx();
-            for chemin in [
+            for path in [
                 "/t-reseau:interfaces/interface[name='a']/mtu",
                 "/t-reseau:interfaces/interface[name='a']",
                 "/t-reseau:systeme",
                 "/t-reseau:systeme/serveurs",
             ] {
-                for candidat in [ValeurGnmi::JsonIetf(octets.clone()), v.clone()] {
-                    let r = decoder_valeur_gnmi(&c, &p(chemin), &candidat);
+                for candidate in [GnmiValue::JsonIetf(bytes.clone()), v.clone()] {
+                    let r = decode_gnmi_value(&c, &p(path), &candidate);
                     assert!(
-                        matches!(r, Ok(_) | Err(ErreurConnexion::ReponseGnmiInvalide { .. })),
-                        "{chemin} : {r:?}"
+                        matches!(r, Ok(_) | Err(ConnectionError::InvalidGnmiResponse { .. })),
+                        "{path} : {r:?}"
                     );
                 }
             }
@@ -277,17 +277,17 @@ module t-reseau {
         // exigence: BRIEF-SIG-1, BRIEF-TEST-7, gNMI-spec-3.4-MUST-1
         #[test]
         fn z04_aller_retour_protobuf_du_plan(plan in plan()) {
-            let message = MessageGnmi::RequeteEcriture(plan.clone());
-            let octets = encoder_message_gnmi(&message).expect("plan représentable");
-            let decode = decoder_message_gnmi(&octets, GenreMessageGnmi::RequeteEcriture)
+            let message = MessageGnmi::WriteRequest(plan.clone());
+            let bytes = encoder_message_gnmi(&message).expect("plan représentable");
+            let decode = decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest)
                 .expect("décodage de ce qui vient d'être encodé");
             assert_eq!(decode, message);
             // Encodage déterministe.
-            assert_eq!(encoder_message_gnmi(&message).expect("encodage"), octets);
+            assert_eq!(encoder_message_gnmi(&message).expect("encodage"), bytes);
             // Le texte affiché d'un chemin s'analyse en le même chemin.
-            for c in plan.suppressions.iter().chain(plan.mises_a_jour.iter().map(|m| &m.chemin)) {
-                let relu = CheminGnmi::analyser(&c.to_string(), c.origine.clone());
-                assert_eq!(relu.as_ref().ok(), Some(c), "{c}");
+            for c in plan.deletions.iter().chain(plan.updates.iter().map(|m| &m.path)) {
+                let reread = GnmiPath::parse(&c.to_string(), c.origin.clone());
+                assert_eq!(reread.as_ref().ok(), Some(c), "{c}");
             }
         }
 
@@ -295,18 +295,18 @@ module t-reseau {
         #[test]
         fn z05_aller_retour_protobuf_lecture_et_capacites(
             notifications in proptest::collection::vec(notification(), 0..3),
-            c in capacites(),
+            c in capabilities(),
         ) {
-            let message = MessageGnmi::ReponseLecture(notifications);
-            let octets = encoder_message_gnmi(&message).expect("encodage");
+            let message = MessageGnmi::ReadResponse(notifications);
+            let bytes = encoder_message_gnmi(&message).expect("encodage");
             assert_eq!(
-                decoder_message_gnmi(&octets, GenreMessageGnmi::ReponseLecture).expect("décodage"),
+                decoder_message_gnmi(&bytes, GnmiMessageKind::ReadResponse).expect("décodage"),
                 message
             );
-            let message = MessageGnmi::ReponseCapacites(c);
-            let octets = encoder_message_gnmi(&message).expect("encodage");
+            let message = MessageGnmi::CapacitiesResponse(c);
+            let bytes = encoder_message_gnmi(&message).expect("encodage");
             assert_eq!(
-                decoder_message_gnmi(&octets, GenreMessageGnmi::ReponseCapacites).expect("décodage"),
+                decoder_message_gnmi(&bytes, GnmiMessageKind::CapacitiesResponse).expect("décodage"),
                 message
             );
         }
@@ -314,63 +314,63 @@ module t-reseau {
         // exigence: BRIEF-SIG-1, gNMI-spec-3.4-MUST-1, gNMI-spec-3.4.3-MUST-1
         #[test]
         fn z06_projection_ordre_et_identite(
-            ordre in Just((0..6usize).collect::<Vec<_>>()).prop_shuffle(),
-            masque in proptest::collection::vec(any::<bool>(), 6),
+            order in Just((0..6usize).collect::<Vec<_>>()).prop_shuffle(),
+            masked in proptest::collection::vec(any::<bool>(), 6),
         ) {
-            let choisis: Vec<usize> = ordre.into_iter().filter(|i| masque[*i]).collect();
-            let mut e = Edition::nouvelle(ctx());
-            let chaine = |s: &str| Some(Valeur::Chaine(s.to_owned()));
-            for i in &choisis {
+            let chosen_items: Vec<usize> = order.into_iter().filter(|i| masked[*i]).collect();
+            let mut e = Edition::new_value(ctx());
+            let chain = |s: &str| Some(DataValue::Chain(s.to_owned()));
+            for i in &chosen_items {
                 match i {
-                    0 => e.ajouter(&p("/t-reseau:vlan[nom='v20']"), Some(GenreOperation::Effacement), None, None),
-                    1 => e.ajouter(&p("/t-reseau:vlan[nom='v21']"), Some(GenreOperation::Retrait), None, None),
+                    0 => e.add(&p("/t-reseau:vlan[nom='v20']"), Some(OperationKind::Erasure), None, None),
+                    1 => e.add(&p("/t-reseau:vlan[nom='v21']"), Some(OperationKind::Removal), None, None),
                     2 => {
-                        e.ajouter(&p("/t-reseau:systeme"), Some(GenreOperation::Remplacement), None, None)
+                        e.add(&p("/t-reseau:systeme"), Some(OperationKind::Replacement), None, None)
                             .expect("racine du remplacement");
-                        e.ajouter(&p("/t-reseau:systeme/nom-hote"), None, chaine("pe"), None)
+                        e.add(&p("/t-reseau:systeme/nom-hote"), None, chain("pe"), None)
                     }
-                    3 => e.ajouter(&p("/t-reseau:vlan[nom='v30']/description"), None, chaine("d"), None),
-                    4 => e.ajouter(&p("/t-reseau:interfaces/interface[name='eth0']/mtu"), None, Some(Valeur::Uint16(1400)), None),
+                    3 => e.add(&p("/t-reseau:vlan[nom='v30']/description"), None, chain("d"), None),
+                    4 => e.add(&p("/t-reseau:interfaces/interface[name='eth0']/mtu"), None, Some(DataValue::Uint16(1400)), None),
                     _ => {
-                        e.ajouter(&p("/t-reseau:vlan[nom='v31']"), Some(GenreOperation::Creation), None, None)
+                        e.add(&p("/t-reseau:vlan[nom='v31']"), Some(OperationKind::Creation), None, None)
                             .expect("racine de la création");
-                        e.ajouter(&p("/t-reseau:vlan[nom='v31']/description"), None, chaine("c"), None)
+                        e.add(&p("/t-reseau:vlan[nom='v31']/description"), None, chain("c"), None)
                     }
                 }
                 .expect("édition de test");
             }
-            let options = OptionsProjection::nouvelles(OrigineGnmi::Openconfig);
-            let plan = PlanSet::depuis_edition(&e, &options).expect("projection");
-            assert_eq!(plan, PlanSet::depuis_edition(&e, &options).expect("projection"));
-            let oc = |elements: Vec<ElementCheminGnmi>| CheminGnmi { origine: OrigineGnmi::Openconfig, elements };
-            let vlan = |n: &str| ElementCheminGnmi::nouveau("vlan").avec_cle("nom", n);
-            let attendu_suppr: Vec<CheminGnmi> = choisis.iter().filter_map(|i| match i {
+            let options = OptionsProjection::new_items(GnmiOrigin::Openconfig);
+            let plan = PlanSet::from_edition(&e, &options).expect("projection");
+            assert_eq!(plan, PlanSet::from_edition(&e, &options).expect("projection"));
+            let oc = |elements: Vec<GnmiPathItem>| GnmiPath { origin: GnmiOrigin::Openconfig, elements };
+            let vlan = |n: &str| GnmiPathItem::new("vlan").with_key("nom", n);
+            let attendu_suppr: Vec<GnmiPath> = chosen_items.iter().filter_map(|i| match i {
                 0 => Some(oc(vec![vlan("v20")])),
                 1 => Some(oc(vec![vlan("v21")])),
                 _ => None,
             }).collect();
-            let attendu_maj: Vec<CheminGnmi> = choisis.iter().filter_map(|i| match i {
-                3 => Some(oc(vec![vlan("v30"), ElementCheminGnmi::nouveau("description")])),
+            let attendu_maj: Vec<GnmiPath> = chosen_items.iter().filter_map(|i| match i {
+                3 => Some(oc(vec![vlan("v30"), GnmiPathItem::new("description")])),
                 4 => Some(oc(vec![
-                    ElementCheminGnmi::nouveau("interfaces"),
-                    ElementCheminGnmi::nouveau("interface").avec_cle("name", "eth0"),
-                    ElementCheminGnmi::nouveau("mtu"),
+                    GnmiPathItem::new("interfaces"),
+                    GnmiPathItem::new("interface").with_key("name", "eth0"),
+                    GnmiPathItem::new("mtu"),
                 ])),
                 5 => Some(oc(vec![vlan("v31")])),
                 _ => None,
             }).collect();
             // Suppressions et mises à jour : dans l'ordre de l'édition ; un seul remplacement au plus.
-            assert_eq!(plan.suppressions, attendu_suppr);
-            let chemins_maj: Vec<CheminGnmi> = plan.mises_a_jour.iter().map(|m| m.chemin.clone()).collect();
+            assert_eq!(plan.deletions, attendu_suppr);
+            let chemins_maj: Vec<GnmiPath> = plan.updates.iter().map(|m| m.path.clone()).collect();
             assert_eq!(chemins_maj, attendu_maj);
-            assert_eq!(plan.remplacements.len(), usize::from(choisis.contains(&2)));
-            assert_eq!(plan.nombre_operations(), choisis.len());
-            assert_eq!(plan.est_vide(), choisis.is_empty());
+            assert_eq!(plan.replacements.len(), usize::from(chosen_items.contains(&2)));
+            assert_eq!(plan.operation_count(), chosen_items.len());
+            assert_eq!(plan.is_empty(), chosen_items.is_empty());
             // Ce qui est encodé redonne le plan (le plan affiché est ce qui part).
-            let message = MessageGnmi::RequeteEcriture(plan);
-            let octets = encoder_message_gnmi(&message).expect("encodage");
+            let message = MessageGnmi::WriteRequest(plan);
+            let bytes = encoder_message_gnmi(&message).expect("encodage");
             assert_eq!(
-                decoder_message_gnmi(&octets, GenreMessageGnmi::RequeteEcriture).expect("décodage"),
+                decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest).expect("décodage"),
                 message
             );
         }

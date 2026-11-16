@@ -17,7 +17,7 @@ done
 rm -rf "$dossier"
 mkdir -p "$dossier"; chmod 700 "$dossier"
 "$racine/banc/scripts/certificats-j4.sh" "$dossier"
-mkdir -p "$dossier/donnees" "$dossier/cache" "$dossier/profils"
+mkdir -p "$dossier/data" "$dossier/cache" "$dossier/profils"
 cp -R "$racine/profils/." "$dossier/profils/"
 mkdir -p "$dossier/profils/demo-routeur"
 cp "$racine/demo/profils/demo-routeur/profil.yaml" "$dossier/profils/demo-routeur/profil.yaml"
@@ -32,7 +32,7 @@ registre.write_text(texte)
 PY
 (cd "$racine" && cargo build --release -p nos-server && cargo build --release -p nos-testkit --bin nos-sim)
 export NOS_SIM_UTILISATEUR=demo NOS_SIM_MOT_DE_PASSE=demo
-export NOS_DONNEES="$dossier/donnees" NOS_CACHE_SCHEMAS="$dossier/cache" NOS_PROFILS="$dossier/profils"
+export NOS_DONNEES="$dossier/data" NOS_CACHE_SCHEMAS="$dossier/cache" NOS_PROFILS="$dossier/profils"
 cat >"$dossier/schema.yaml" <<'YAML'
 listes:
   - chemin: "/{urn:nosopensource:demo:routeur}interfaces/{urn:nosopensource:demo:routeur}interface"
@@ -59,8 +59,8 @@ for nom in pe-paris pe-lyon pe-lille; do
 done
 for nom in pe-paris pe-lyon pe-lille; do
   read -r _ _ _ adresse empreinte < <(grep -m1 '^nos-sim pret ' "$dossier/$nom.out")
-  if [[ ! -f "$dossier/donnees/utilisateurs.json" ]]; then "$cible/nos-server" --donnees "$dossier/donnees" utilisateur ajouter demo --mot-de-passe-stdin <<< demo >/dev/null; fi
-  "$cible/nos-server" --donnees "$dossier/donnees" --profils "$dossier/profils" equipement "$nom" ajouter --hote "${adresse%:*}" --port "${adresse##*:}" --profil demo-routeur --empreinte-hote "$empreinte" --var-utilisateur NOS_SIM_UTILISATEUR --var-mot-de-passe NOS_SIM_MOT_DE_PASSE
+  if [[ ! -f "$dossier/data/utilisateurs.json" ]]; then "$cible/nos-server" --data "$dossier/data" utilisateur ajouter demo --mot-de-passe-stdin <<< demo >/dev/null; fi
+  "$cible/nos-server" --data "$dossier/data" --profils "$dossier/profils" equipement "$nom" ajouter --hote "${adresse%:*}" --port "${adresse##*:}" --profil demo-routeur --empreinte-hote "$empreinte" --var-utilisateur NOS_SIM_UTILISATEUR --var-mot-de-passe NOS_SIM_MOT_DE_PASSE
 done
 cat >"$dossier/serveur.yaml" <<YAML
 version: 1
@@ -126,7 +126,7 @@ git: {depot: /var/lib/nos/config-git, branche: main, intervalle_flush_ms: 1000}
 regles: {actives: false}
 vagues: {strategie: canari, rollback_automatique: true}
 YAML
-setsid env NOS_DONNEES="$dossier/donnees" NOS_CACHE_SCHEMAS="$dossier/cache" NOS_PROFILS="$dossier/profils" NOS_SIM_UTILISATEUR=demo NOS_SIM_MOT_DE_PASSE=demo "$cible/nos-server" servir --config "$dossier/serveur.yaml" </dev/null >"$dossier/serveur.log" 2>&1 &
+setsid env NOS_DONNEES="$dossier/data" NOS_CACHE_SCHEMAS="$dossier/cache" NOS_PROFILS="$dossier/profils" NOS_SIM_UTILISATEUR=demo NOS_SIM_MOT_DE_PASSE=demo "$cible/nos-server" servir --config "$dossier/serveur.yaml" </dev/null >"$dossier/serveur.log" 2>&1 &
 echo "$!" >"$dossier/serveur.pid"
 pret=0
 for _ in $(seq 1 200); do

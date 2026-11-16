@@ -161,7 +161,7 @@ jobs:
         run: |
           cargo build --release -p nos-testkit
           banc/scripts/construire-images.sh
-      - name: Tests du profil banc (équipements simulés)
+      - name: Tests du profile banc (équipements simulés)
         env:
           NOS_SIM_UTILISATEUR: ${{ secrets.NOS_SIM_UTILISATEUR }}
           NOS_SIM_MOT_DE_PASSE: ${{ secrets.NOS_SIM_MOT_DE_PASSE }}

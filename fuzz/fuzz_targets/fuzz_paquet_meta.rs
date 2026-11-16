@@ -3,27 +3,27 @@
 use std::path::Path;
 
 use libfuzzer_sys::fuzz_target;
-use nos_compat::meta_paquet::{analyser_nom_archive, comparer_versions, lire_meta};
+use nos_compat::meta_package::{parse_archive_name, compare_versions, read_meta};
 
-fn sonder_texte(texte: &str) {
-    let milieu = texte.len() / 2;
-    let borne = (0..=milieu)
+fn probe_text(text: &str) {
+    let middle = text.len() / 2;
+    let bound = (0..=middle)
         .rev()
-        .find(|&index| texte.is_char_boundary(index))
+        .find(|&index| text.is_char_boundary(index))
         .expect("le début d'une chaîne UTF-8 est une frontière");
-    let (premiere_moitie, seconde_moitie) = texte.split_at(borne);
+    let (premiere_moitie, seconde_moitie) = text.split_at(bound);
 
-    for fragment in texte.lines().chain([premiere_moitie, seconde_moitie]) {
-        if let Ok(archive) = analyser_nom_archive(fragment) {
+    for fragment in text.lines().chain([premiere_moitie, seconde_moitie]) {
+        if let Ok(archive) = parse_archive_name(fragment) {
             assert_eq!(
-                comparer_versions(archive.version.texte(), archive.version.texte()),
+                compare_versions(archive.version.text(), archive.version.text()),
                 Ok(std::cmp::Ordering::Equal)
             );
         }
 
-        if comparer_versions(fragment, fragment).is_ok() {
+        if compare_versions(fragment, fragment).is_ok() {
             assert_eq!(
-                comparer_versions(fragment, fragment),
+                compare_versions(fragment, fragment),
                 Ok(std::cmp::Ordering::Equal)
             );
         }
@@ -31,12 +31,12 @@ fn sonder_texte(texte: &str) {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let origine = Path::new("fuzz/package-meta-data.xml");
-    if let Ok(meta) = lire_meta(data, origine) {
-        assert_eq!(lire_meta(data, origine), Ok(meta));
+    let origin = Path::new("fuzz/package-meta-data.xml");
+    if let Ok(meta) = read_meta(data, origin) {
+        assert_eq!(read_meta(data, origin), Ok(meta));
     }
 
-    if let Ok(texte) = std::str::from_utf8(data) {
-        sonder_texte(texte);
+    if let Ok(text) = std::str::from_utf8(data) {
+        probe_text(text);
     }
 });

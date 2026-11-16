@@ -1,4 +1,4 @@
-# Profil petit (à chaque fusion) : mesures de l'outillage (simulateur), moins de 2 minutes.
+# Profil petit (à chaque merge) : mesures de l'outillage (simulateur), moins de 2 minutes.
 mesures:
   - id: sim_demarrage_flotte_1000
     type: demarrage_flotte

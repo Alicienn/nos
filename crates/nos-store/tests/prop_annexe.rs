@@ -4,18 +4,18 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
+use nos_data::tree::DataTree;
+use nos_data::path::DataPath;
 use nos_data::diff::diff;
-use nos_store::erreurs::ErreurStockage;
+use nos_store::errors::StorageError;
 use nos_store::format::{
-    AnnexeEnregistree, CommitEnregistre, EntreeJournal, decoder_entree_avec_annexes,
-    encoder_entree_avec_annexes,
+    RecordedAnnex, RecordedCommit, LogEntry, decode_entry_with_annexes,
+    encode_entry_with_annexes,
 };
-use nos_store::moteur::{
-    ChangementEquipement, Horodatage, IdEquipement, Magasin, NouveauCommit, NumeroCommit,
+use nos_store::engine::{
+    DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
 };
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 use proptest::prelude::*;
 
 const T_STORE: &str = r#"
@@ -27,7 +27,7 @@ module t-annexe {
 }
 "#;
 
-const CLES: [&str; 5] = [
+const KEYS: [&str; 5] = [
     "a",
     "service_memoire/a",
     "service_memoire//l3vpn:vpn[name='v1']",
@@ -35,89 +35,89 @@ const CLES: [&str; 5] = [
     "x y",
 ];
 
-fn reussi<T, E: std::fmt::Debug>(r: Result<T, E>, quoi: &str) -> T {
+fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
     match r {
         Ok(v) => v,
-        Err(e) => panic!("{quoi} : {e:?}"),
+        Err(e) => panic!("{what} : {e:?}"),
     }
 }
 
-fn ctx() -> Arc<ContexteYang> {
-    static C: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn ctx() -> Arc<YangContext> {
+    static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| {
-        let b = reussi(
-            ConstructeurContexte::nouveau().ajouter_module_texte(T_STORE, FormatSource::Yang),
+        let b = succeeded(
+            ContextBuilder::new().add_module_text(T_STORE, FormatSource::Yang),
             "module de test",
         );
-        Arc::new(reussi(b.compiler(), "compilation du module de test"))
+        Arc::new(succeeded(b.compile(), "compilation du module de test"))
     }))
 }
 
-fn id(texte: &str) -> IdEquipement {
-    reussi(IdEquipement::nouveau(texte), "identifiant d'équipement")
+fn id(text: &str) -> DeviceId {
+    succeeded(DeviceId::new(text), "identifiant d'équipement")
 }
 
-fn arbre(hote: &str) -> ArbreDonnees {
-    let mut a = ArbreDonnees::nouveau(ctx());
-    let c = reussi(
-        CheminDonnees::analyser("/t-annexe:systeme/nom-hote"),
+fn tree(host: &str) -> DataTree {
+    let mut a = DataTree::new(ctx());
+    let c = succeeded(
+        DataPath::parse("/t-annexe:systeme/nom-hote"),
         "chemin",
     );
-    reussi(a.definir_texte(&c, hote), "feuille");
+    succeeded(a.define_text(&c, host), "feuille");
     a
 }
 
-fn commit(changements: Vec<ChangementEquipement>) -> NouveauCommit {
-    NouveauCommit {
-        auteur: "alice".to_owned(),
+fn commit(changes: Vec<DeviceChange>) -> NewCommit {
+    NewCommit {
+        author: "alice".to_owned(),
         message: "prop".to_owned(),
-        horodatage: Horodatage(1_000),
-        changements,
+        timestamp: Timestamp(1_000),
+        changes,
     }
 }
 
 /// Commit initial : la fiche et la config de `pe1`.
-fn initial(m: &Magasin) -> NumeroCommit {
-    let vide = ArbreDonnees::nouveau(ctx());
-    reussi(
-        m.valider_commit(commit(vec![
-            ChangementEquipement::Fiche {
-                equipement: id("pe1"),
-                fiche: Some(b"f".to_vec()),
+fn initial(m: &Store) -> CommitNumber {
+    let empty = DataTree::new(ctx());
+    succeeded(
+        m.validate_commit(commit(vec![
+            DeviceChange::Record {
+                device: id("pe1"),
+                record: Some(b"f".to_vec()),
             },
-            ChangementEquipement::Config {
-                equipement: id("pe1"),
+            DeviceChange::Config {
+                device: id("pe1"),
                 base: None,
-                difference: reussi(diff(&vide, &arbre("h0")), "différence"),
+                difference: succeeded(diff(&empty, &tree("h0")), "différence"),
             },
         ])),
         "commit initial",
     )
 }
 
-fn annexe(cle: usize, octets: &Option<Vec<u8>>) -> ChangementEquipement {
-    ChangementEquipement::Annexe {
-        cle: CLES[cle].to_owned(),
-        octets: octets.clone(),
+fn annex(key: usize, bytes: &Option<Vec<u8>>) -> DeviceChange {
+    DeviceChange::Annex {
+        key: KEYS[key].to_owned(),
+        bytes: bytes.clone(),
     }
 }
 
-fn octets_opt() -> impl Strategy<Value = Option<Vec<u8>>> {
+fn opt_bytes() -> impl Strategy<Value = Option<Vec<u8>>> {
     prop::option::of(prop::collection::vec(any::<u8>(), 0..6))
 }
 
-fn changement_annexe() -> impl Strategy<Value = (usize, Option<Vec<u8>>)> {
-    (0..CLES.len(), octets_opt())
+fn change_annex() -> impl Strategy<Value = (usize, Option<Vec<u8>>)> {
+    (0..KEYS.len(), opt_bytes())
 }
 
-fn relever(m: &Magasin) -> BTreeMap<String, Vec<u8>> {
-    let mut vu = BTreeMap::new();
-    for cle in reussi(m.cles_annexes(""), "clés") {
-        if let Some(octets) = reussi(m.lire_annexe(&cle), "lecture") {
-            vu.insert(cle, octets);
+fn read(m: &Store) -> BTreeMap<String, Vec<u8>> {
+    let mut seen = BTreeMap::new();
+    for key in succeeded(m.annex_keys(""), "clés") {
+        if let Some(bytes) = succeeded(m.read_annex(&key), "lecture") {
+            seen.insert(key, bytes);
         }
     }
-    vu
+    seen
 }
 
 proptest! {
@@ -127,47 +127,47 @@ proptest! {
     #[test]
     fn prop_annexes_egales_au_modele(
         commits in prop::collection::vec(
-            (prop::collection::vec(changement_annexe(), 0..4), any::<bool>(), any::<bool>()),
+            (prop::collection::vec(change_annex(), 0..4), any::<bool>(), any::<bool>()),
             1..6,
         ),
     ) {
-        let m = reussi(Magasin::en_memoire(), "magasin");
+        let m = succeeded(Store::in_memory(), "magasin");
         let mut version = initial(&m);
-        let mut hote = 0u32;
-        let mut modele: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-        for (changements, avec_config, refuse) in commits {
-            let mut liste: Vec<ChangementEquipement> =
-                changements.iter().map(|(c, o)| annexe(*c, o)).collect();
-            if avec_config {
-                let ancien = arbre(&format!("h{hote}"));
-                let nouveau = arbre(&format!("h{}", hote + 1));
-                liste.push(ChangementEquipement::Config {
-                    equipement: id("pe1"),
+        let mut host = 0u32;
+        let mut model: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        for (changes, with_config, refused) in commits {
+            let mut list: Vec<DeviceChange> =
+                changes.iter().map(|(c, o)| annex(*c, o)).collect();
+            if with_config {
+                let old = tree(&format!("h{host}"));
+                let new = tree(&format!("h{}", host + 1));
+                list.push(DeviceChange::Config {
+                    device: id("pe1"),
                     base: Some(version),
-                    difference: reussi(diff(&ancien, &nouveau), "différence"),
+                    difference: succeeded(diff(&old, &new), "différence"),
                 });
             }
-            if refuse {
+            if refused {
                 // clé vide : le commit entier est refusé, le modèle ne bouge pas
-                liste.push(ChangementEquipement::Annexe { cle: String::new(), octets: Some(vec![1]) });
-                prop_assert!(m.valider_commit(commit(liste)).is_err());
+                list.push(DeviceChange::Annex { key: String::new(), bytes: Some(vec![1]) });
+                prop_assert!(m.validate_commit(commit(list)).is_err());
             } else {
-                let numero = reussi(m.valider_commit(commit(liste)), "commit");
-                if avec_config {
-                    hote += 1;
-                    version = numero;
+                let number_value = succeeded(m.validate_commit(commit(list)), "commit");
+                if with_config {
+                    host += 1;
+                    version = number_value;
                 }
-                for (c, o) in &changements {
+                for (c, o) in &changes {
                     match o {
-                        Some(octets) => { modele.insert(CLES[*c].to_owned(), octets.clone()); }
-                        None => { modele.remove(CLES[*c]); }
+                        Some(bytes) => { model.insert(KEYS[*c].to_owned(), bytes.clone()); }
+                        None => { model.remove(KEYS[*c]); }
                     }
                 }
             }
-            for cle in CLES {
-                prop_assert_eq!(reussi(m.lire_annexe(cle), "lecture"), modele.get(cle).cloned());
+            for key in KEYS {
+                prop_assert_eq!(succeeded(m.read_annex(key), "lecture"), model.get(key).cloned());
             }
-            prop_assert_eq!(relever(&m), modele.clone());
+            prop_assert_eq!(read(&m), model.clone());
         }
     }
 
@@ -175,81 +175,81 @@ proptest! {
     #[test]
     fn prop_annexe_journal_aller_retour_octets_stables(
         index in 1u64..1000,
-        liste in prop::collection::vec(changement_annexe(), 0..5),
+        list in prop::collection::vec(change_annex(), 0..5),
         avec_fiche in any::<bool>(),
     ) {
-        let annexes: Vec<AnnexeEnregistree> = liste
+        let annexes: Vec<RecordedAnnex> = list
             .iter()
-            .map(|(c, o)| AnnexeEnregistree { cle: CLES[*c].to_owned(), octets: o.clone() })
+            .map(|(c, o)| RecordedAnnex { key: KEYS[*c].to_owned(), bytes: o.clone() })
             .collect();
-        let changements = if avec_fiche {
-            vec![nos_store::format::ChangementEnregistre::Fiche {
-                equipement: id("pe1"),
-                fiche: Some(vec![1, 2, 3]),
+        let changes = if avec_fiche {
+            vec![nos_store::format::RecordedChange::Record {
+                device: id("pe1"),
+                record: Some(vec![1, 2, 3]),
             }]
         } else {
             Vec::new()
         };
-        let entree = EntreeJournal {
+        let entry = LogEntry {
             index,
-            terme: 0,
-            commit: CommitEnregistre {
-                auteur: "alice".to_owned(),
+            term: 0,
+            commit: RecordedCommit {
+                author: "alice".to_owned(),
                 message: "prop".to_owned(),
-                horodatage: Horodatage(7),
-                changements,
+                timestamp: Timestamp(7),
+                changes,
             },
         };
         let schemas = ctx();
-        let octets = reussi(encoder_entree_avec_annexes(&entree, &annexes), "encodage");
-        let (relue, annexes_relues) = reussi(decoder_entree_avec_annexes(&octets, &schemas), "décodage");
-        prop_assert_eq!(&relue, &entree);
+        let bytes = succeeded(encode_entry_with_annexes(&entry, &annexes), "encodage");
+        let (reread_entry, annexes_relues) = succeeded(decode_entry_with_annexes(&bytes, &schemas), "décodage");
+        prop_assert_eq!(&reread_entry, &entry);
         prop_assert_eq!(&annexes_relues, &annexes);
-        let encore = reussi(encoder_entree_avec_annexes(&relue, &annexes_relues), "ré-encodage");
-        prop_assert_eq!(encore, octets);
+        let still = succeeded(encode_entry_with_annexes(&reread_entry, &annexes_relues), "ré-encodage");
+        prop_assert_eq!(still, bytes);
     }
 
     // exigence: NSO-TXN-ATOMIQUE-09
     #[test]
     fn prop_commit_refuse_n_ecrit_aucune_annexe(
-        avant in prop::collection::vec(changement_annexe(), 0..4),
-        pendant in prop::collection::vec(changement_annexe(), 1..4),
+        prior in prop::collection::vec(change_annex(), 0..4),
+        during in prop::collection::vec(change_annex(), 1..4),
         genre_echec in 0usize..3,
     ) {
-        let m = reussi(Magasin::en_memoire(), "magasin");
+        let m = succeeded(Store::in_memory(), "magasin");
         let version = initial(&m);
-        let liste: Vec<ChangementEquipement> = avant.iter().map(|(c, o)| annexe(*c, o)).collect();
-        reussi(m.valider_commit(commit(liste)), "annexes de départ");
-        let etat_avant = relever(&m);
-        let dernier_avant = reussi(m.dernier_commit(), "dernier");
+        let list: Vec<DeviceChange> = prior.iter().map(|(c, o)| annex(*c, o)).collect();
+        succeeded(m.validate_commit(commit(list)), "annexes de départ");
+        let etat_avant = read(&m);
+        let dernier_avant = succeeded(m.last_commit(), "dernier");
 
-        let vide = ArbreDonnees::nouveau(ctx());
-        let mut liste: Vec<ChangementEquipement> = pendant.iter().map(|(c, o)| annexe(*c, o)).collect();
-        liste.push(match genre_echec {
+        let empty = DataTree::new(ctx());
+        let mut list: Vec<DeviceChange> = during.iter().map(|(c, o)| annex(*c, o)).collect();
+        list.push(match genre_echec {
             // clé invalide
-            0 => ChangementEquipement::Annexe { cle: "a\nb".to_owned(), octets: Some(vec![9]) },
+            0 => DeviceChange::Annex { key: "a\nb".to_owned(), bytes: Some(vec![9]) },
             // base obsolète
-            1 => ChangementEquipement::Config {
-                equipement: id("pe1"),
-                base: Some(NumeroCommit(version.0 + 50)),
-                difference: reussi(diff(&vide, &arbre("zz")), "différence"),
+            1 => DeviceChange::Config {
+                device: id("pe1"),
+                base: Some(CommitNumber(version.0 + 50)),
+                difference: succeeded(diff(&empty, &tree("zz")), "différence"),
             },
             // équipement inconnu
-            _ => ChangementEquipement::Config {
-                equipement: id("inconnu"),
+            _ => DeviceChange::Config {
+                device: id("inconnu"),
                 base: None,
-                difference: reussi(diff(&vide, &arbre("zz")), "différence"),
+                difference: succeeded(diff(&empty, &tree("zz")), "différence"),
             },
         });
-        let resultat = m.valider_commit(commit(liste));
+        let outcome = m.validate_commit(commit(list));
         let refus_attendu = matches!(
-            resultat,
-            Err(ErreurStockage::IdentifiantInvalide { .. }
-                | ErreurStockage::BaseObsolete { .. }
-                | ErreurStockage::EquipementInconnu { .. })
+            outcome,
+            Err(StorageError::InvalidIdentifier { .. }
+                | StorageError::BaseObsolete { .. }
+                | StorageError::UnknownDevice { .. })
         );
         prop_assert!(refus_attendu);
-        prop_assert_eq!(relever(&m), etat_avant);
-        prop_assert_eq!(reussi(m.dernier_commit(), "dernier"), dernier_avant);
+        prop_assert_eq!(read(&m), etat_avant);
+        prop_assert_eq!(succeeded(m.last_commit(), "dernier"), dernier_avant);
     }
 }

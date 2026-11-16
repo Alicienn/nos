@@ -1,4 +1,4 @@
 - session_id: 1
-  sens: inconnu
+  direction: inconnu
   instant_ms: 0
   xml: '<hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"/>'

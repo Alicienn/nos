@@ -1,19 +1,19 @@
 version: 1
-nom: gnmi_code_inconnu
+name: gnmi_code_inconnu
 description: "Code gRPC attendu inconnu"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:
     type: simulateur-gnmi
-etapes:
-  - nom: etape_saine
-    cible: eq
+steps:
+  - name: etape_saine
+    target: eq
     gnmi:
       capabilities: {}
-  - nom: etape_fautive
-    cible: eq
+  - name: etape_fautive
+    target: eq
     gnmi:
       get:
         chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
-    attendu:
+    expected:
       code_grpc: PERIME

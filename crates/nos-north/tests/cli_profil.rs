@@ -1,6 +1,6 @@
-//! Tests d'acceptation verrouillés (WP834T) : commande CLI `devices device <nom> generate-profile <nom-profil>`.
+//! Tests d'acceptation verrouillés (WP834T) : commande CLI `devices device <name> generate-profile <name-profile>`.
 //!
-//! Écrits contre `SessionCli` et la façade `Coeur` (`generer_profil` et `OptionsProfilNord` de
+//! Écrits contre `SessionCli` et la façade `Core` (`generer_profil` et `OptionsProfilNord` de
 //! `nos_north::tls`), avec une doublure locale recopiée de `cli_equipements.rs`.
 //! Tous les tests doivent compiler et échouer tant que WP834 n'est pas implémenté.
 
@@ -8,20 +8,20 @@ use std::collections::BTreeSet;
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::codec_json::ArbreOperation;
+use nos_data::tree::DataTree;
+use nos_data::codec_json::OperationTree;
 use nos_north::cli_interactive::session::SessionCli;
-use nos_north::erreurs::{ErreurNord, EtiquetteErreur, TypeErreur};
-use nos_north::netconf_serveur::session::ParametresTerminal;
+use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
+use nos_north::netconf_server::session::TerminalParameters;
 use nos_north::tls::{
-    ActionAcces, Authentificateur, CibleNord, Coeur, ContextePortes, Datastore,
-    EtatConfirmationNord, FuturCoeur, Identite, InfoSession, LimitesPortes, Methode,
-    ModificationNord, OptionsCommitNord, OptionsProfilNord, PlanNord, Porte, ResultatCommitNord,
-    ResultatEquipement, VerrouNord, VersionLue,
+    AccessAction, Authenticator, NorthboundTarget, Core, ListenersContext, Datastore,
+    NorthConfirmationState, FutureCore, Identity, InfoSession, ListenerLimits, Method,
+    NorthboundModification, NorthCommitOptions, OptionsProfilNord, NorthPlan, Listener, NorthboundCommitResult,
+    DeviceResult, NorthboundLock, ReadVersion,
 };
-use nos_store::historique::ResumeCommit;
-use nos_store::moteur::{Horodatage, IdEquipement};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_store::history_log::CommitSummary;
+use nos_store::engine::{Timestamp, DeviceId};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
 // ---------------------------------------------------------------------------------- YANG model
 
@@ -38,14 +38,14 @@ module ex-eq {
 }
 "#;
 
-fn schema() -> Arc<ContexteYang> {
-    static SCHEMA: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn schema() -> Arc<YangContext> {
+    static SCHEMA: OnceLock<Arc<YangContext>> = OnceLock::new();
     SCHEMA
         .get_or_init(|| {
-            let contexte = ConstructeurContexte::nouveau()
-                .ajouter_module_texte(YANG, FormatSource::Yang)
-                .and_then(ConstructeurContexte::compiler);
-            match contexte {
+            let context = ContextBuilder::new()
+                .add_module_text(YANG, FormatSource::Yang)
+                .and_then(ContextBuilder::compile);
+            match context {
                 Ok(c) => Arc::new(c),
                 Err(e) => panic!("invalid example YANG model: {e}"),
             }
@@ -53,8 +53,8 @@ fn schema() -> Arc<ContexteYang> {
         .clone()
 }
 
-fn device_id(name: &str) -> IdEquipement {
-    match IdEquipement::nouveau(name) {
+fn device_id(name: &str) -> DeviceId {
+    match DeviceId::new(name) {
         Ok(i) => i,
         Err(e) => panic!("invalid test device id {name}: {e}"),
     }
@@ -65,35 +65,35 @@ fn device_id(name: &str) -> IdEquipement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ProfileCall {
     user: String,
-    gate: Porte,
+    gate: Listener,
     session: Option<u32>,
-    device: IdEquipement,
+    device: DeviceId,
     options: OptionsProfilNord,
 }
 
 struct MockCore {
     calls: Mutex<Vec<ProfileCall>>,
     devices: Mutex<BTreeSet<String>>,
-    denied: Mutex<Vec<(String, ActionAcces)>>,
+    denied: Mutex<Vec<(String, AccessAction)>>,
     reply_text: Mutex<Option<String>>,
     error_message: Mutex<Option<String>>,
 }
 
-fn protocol_error(tag: EtiquetteErreur, message: &str) -> ErreurNord {
-    ErreurNord::Protocole {
-        type_erreur: TypeErreur::Application,
-        etiquette: tag,
-        chemin: None,
+fn protocol_error(tag: ErrorLabel, message: &str) -> NorthError {
+    NorthError::Protocol {
+        error_type: ErrorType::Application,
+        label: tag,
+        path: None,
         message: message.to_owned(),
         app_tag: None,
         info: Vec::new(),
     }
 }
 
-fn unimplemented_op<T: Send + 'static>() -> FuturCoeur<'static, T> {
+fn unimplemented_op<T: Send + 'static>() -> FutureCore<'static, T> {
     Box::pin(async {
         Err(protocol_error(
-            EtiquetteErreur::OperationNotSupported,
+            ErrorLabel::OperationNotSupported,
             "mock: operation unused in cli_profil tests",
         ))
     })
@@ -124,7 +124,7 @@ impl MockCore {
             .insert(name.to_owned());
     }
 
-    fn deny(&self, user: &str, action: ActionAcces) {
+    fn deny(&self, user: &str, action: AccessAction) {
         self.denied
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -146,16 +146,16 @@ impl MockCore {
     }
 }
 
-impl Coeur for MockCore {
-    fn schema_serveur(&self) -> Arc<ContexteYang> {
+impl Core for MockCore {
+    fn schema_server(&self) -> Arc<YangContext> {
         schema()
     }
 
-    fn schema_equipement(&self, _id: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
+    fn schema_device(&self, _id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
         unimplemented_op()
     }
 
-    fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
+    fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
         let names: Vec<String> = self
             .devices
             .lock()
@@ -166,129 +166,129 @@ impl Coeur for MockCore {
         Box::pin(async move { Ok(names.iter().map(|n| device_id(n)).collect()) })
     }
 
-    fn lire_config(
+    fn read_config(
         &self,
-        _identite: &Identite,
+        _identity: &Identity,
         _datastore: Datastore,
-        _cible: &CibleNord,
-        _version: VersionLue,
-    ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+        _target: &NorthboundTarget,
+        _version: ReadVersion,
+    ) -> FutureCore<'_, Option<DataTree>> {
         Box::pin(async { Ok(None) })
     }
 
-    fn lire_etat(
+    fn read_state(
         &self,
-        _identite: &Identite,
-        _cible: &CibleNord,
-    ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+        _identity: &Identity,
+        _target: &NorthboundTarget,
+    ) -> FutureCore<'_, Option<DataTree>> {
         Box::pin(async { Ok(None) })
     }
 
-    fn preparer_plan(
+    fn prepare_plan(
         &self,
-        _identite: &Identite,
-        _modifications: Vec<ModificationNord>,
-    ) -> FuturCoeur<'_, PlanNord> {
+        _identity: &Identity,
+        _modifications: Vec<NorthboundModification>,
+    ) -> FutureCore<'_, NorthPlan> {
         unimplemented_op()
     }
 
-    fn preparer_plan_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, PlanNord> {
+    fn prepare_candidate_plan(&self, _identity: &Identity) -> FutureCore<'_, NorthPlan> {
         unimplemented_op()
     }
 
-    fn appliquer_plan(
+    fn apply_plan(
         &self,
-        _identite: &Identite,
-        _plan: &PlanNord,
-        _options: &OptionsCommitNord,
-    ) -> FuturCoeur<'_, ResultatCommitNord> {
+        _identity: &Identity,
+        _plan: &NorthPlan,
+        _options: &NorthCommitOptions,
+    ) -> FutureCore<'_, NorthboundCommitResult> {
         unimplemented_op()
     }
 
-    fn modifier_candidate(
+    fn modify_candidate(
         &self,
-        _identite: &Identite,
-        _modifications: Vec<ModificationNord>,
-    ) -> FuturCoeur<'_, ()> {
+        _identity: &Identity,
+        _modifications: Vec<NorthboundModification>,
+    ) -> FutureCore<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn valider(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
+    fn validate(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn annuler_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, ()> {
+    fn cancel_candidate(&self, _identity: &Identity) -> FutureCore<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn poser_verrou(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
+    fn set_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
         unimplemented_op()
     }
 
-    fn liberer_verrou(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
+    fn release_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
         unimplemented_op()
     }
 
-    fn session_terminee(&self, _session: u32) -> FuturCoeur<'_, ()> {
+    fn session_terminated(&self, _session: u32) -> FutureCore<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn tenant_verrou(&self, _datastore: Datastore) -> FuturCoeur<'_, Option<VerrouNord>> {
+    fn holding_lock(&self, _datastore: Datastore) -> FutureCore<'_, Option<NorthboundLock>> {
         Box::pin(async { Ok(None) })
     }
 
-    fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
+    fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
         Box::pin(async { Ok(None) })
     }
 
-    fn confirmer(&self, _identite: &Identite, _persist_id: Option<&str>) -> FuturCoeur<'_, ()> {
+    fn confirm(&self, _identity: &Identity, _persist_id: Option<&str>) -> FutureCore<'_, ()> {
         unimplemented_op()
     }
 
-    fn annuler_confirmation(
+    fn cancel_confirmation(
         &self,
-        _identite: &Identite,
+        _identity: &Identity,
         _persist_id: Option<&str>,
-    ) -> FuturCoeur<'_, ()> {
+    ) -> FutureCore<'_, ()> {
         unimplemented_op()
     }
 
-    fn executer_operation(
+    fn execute_operation(
         &self,
-        _identite: &Identite,
-        _equipement: Option<&IdEquipement>,
-        _entree: ArbreOperation,
-    ) -> FuturCoeur<'_, Option<ArbreOperation>> {
+        _identity: &Identity,
+        _device: Option<&DeviceId>,
+        _entry: OperationTree,
+    ) -> FutureCore<'_, Option<OperationTree>> {
         unimplemented_op()
     }
 
-    fn source_module(&self, _nom: &str, _revision: Option<&str>) -> FuturCoeur<'_, String> {
+    fn source_module(&self, _name: &str, _revision: Option<&str>) -> FutureCore<'_, String> {
         unimplemented_op()
     }
 
-    fn historique(
+    fn history_log(
         &self,
-        _identite: &Identite,
-        _limite: usize,
-    ) -> FuturCoeur<'_, Vec<ResumeCommit>> {
+        _identity: &Identity,
+        _limit: usize,
+    ) -> FutureCore<'_, Vec<CommitSummary>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    fn autoriser(
+    fn authorize(
         &self,
-        identite: &Identite,
-        action: ActionAcces,
-        _cible: &CibleNord,
-    ) -> Result<(), ErreurNord> {
+        identity: &Identity,
+        action: AccessAction,
+        _target: &NorthboundTarget,
+    ) -> Result<(), NorthError> {
         let is_denied = self
             .denied
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .any(|(u, a)| *u == identite.nom && *a == action);
+            .any(|(u, a)| *u == identity.name && *a == action);
         if is_denied {
             Err(protocol_error(
-                EtiquetteErreur::AccessDenied,
+                ErrorLabel::AccessDenied,
                 "accès refusé",
             ))
         } else {
@@ -298,18 +298,18 @@ impl Coeur for MockCore {
 
     fn generer_profil(
         &self,
-        identite: &Identite,
-        equipement: &IdEquipement,
+        identity: &Identity,
+        device: &DeviceId,
         options: &OptionsProfilNord,
-    ) -> FuturCoeur<'_, ResultatEquipement> {
+    ) -> FutureCore<'_, DeviceResult> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(ProfileCall {
-                user: identite.nom.clone(),
-                gate: identite.porte,
-                session: identite.session,
-                device: equipement.clone(),
+                user: identity.name.clone(),
+                gate: identity.listener,
+                session: identity.session,
+                device: device.clone(),
                 options: options.clone(),
             });
         let err = self
@@ -322,17 +322,17 @@ impl Coeur for MockCore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let profile_name = options.nom.clone();
+        let profile_name = options.name.clone();
         Box::pin(async move {
             if let Some(msg) = err {
-                Err(protocol_error(EtiquetteErreur::OperationFailed, &msg))
+                Err(protocol_error(ErrorLabel::OperationFailed, &msg))
             } else {
-                let texte = reply.unwrap_or_else(|| {
+                let text = reply.unwrap_or_else(|| {
                     format!("profil proposé : profils/{profile_name}/profil.yaml\n")
                 });
-                Ok(ResultatEquipement {
-                    texte,
-                    reussi: true,
+                Ok(DeviceResult {
+                    text,
+                    succeeded: true,
                 })
             }
         })
@@ -343,39 +343,39 @@ impl Coeur for MockCore {
 
 struct RejectAllAuth;
 
-impl Authentificateur for RejectAllAuth {
-    fn verifier_mot_de_passe(
+impl Authenticator for RejectAllAuth {
+    fn verify_password(
         &self,
-        _nom: &str,
-        _mot_de_passe: &str,
-        _adresse: std::net::IpAddr,
-        _porte: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Authentification {
-            raison: "refusée".to_owned(),
+        _name: &str,
+        _password: &str,
+        _address: std::net::IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "refusée".to_owned(),
         })
     }
 
-    fn verifier_cle_publique(
+    fn verify_public_key(
         &self,
-        _nom: &str,
-        _cle_openssh: &str,
-        _adresse: std::net::IpAddr,
-        _porte: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Authentification {
-            raison: "refusée".to_owned(),
+        _name: &str,
+        _openssh_key: &str,
+        _address: std::net::IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "refusée".to_owned(),
         })
     }
 
-    fn identite_depuis_certificat(
+    fn identity_from_certificate(
         &self,
         _der: &[u8],
-        _adresse: std::net::IpAddr,
-        _porte: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Authentification {
-            raison: "refusée".to_owned(),
+        _address: std::net::IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "refusée".to_owned(),
         })
     }
 }
@@ -384,41 +384,41 @@ static NEXT_SESSION: AtomicU32 = AtomicU32::new(700);
 
 struct Bench {
     core: Arc<MockCore>,
-    ctx: Arc<ContextePortes>,
+    ctx: Arc<ListenersContext>,
 }
 
 impl Bench {
     fn new() -> Bench {
         let core = MockCore::new();
-        let ctx = Arc::new(ContextePortes::nouveau(
+        let ctx = Arc::new(ListenersContext::new(
             core.clone(),
             Arc::new(RejectAllAuth),
-            LimitesPortes::default(),
+            ListenerLimits::default(),
         ));
         Bench { core, ctx }
     }
 
     fn operational(&self, user: &str) -> Terminal {
-        let num = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let number = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let info = InfoSession {
-            id: num,
-            identite: Identite::nouvelle(
+            id: number,
+            identity: Identity::new_value(
                 user,
-                Methode::MotDePasse,
+                Method::Password,
                 std::net::IpAddr::from([127, 0, 0, 1]),
-                Porte::Cli,
+                Listener::Cli,
             )
-            .avec_session(num),
-            ouverte_le: Horodatage(0),
-            rpc_recus: 0,
-            rpc_en_erreur: 0,
+            .with_session(number),
+            opened_at: Timestamp(0),
+            rpc_received: 0,
+            rpc_in_error: 0,
         };
         let mut session =
-            SessionCli::nouvelle(self.ctx.clone(), info, ParametresTerminal::par_defaut());
-        let _ = session.ouverture_octets();
+            SessionCli::new_value(self.ctx.clone(), info, TerminalParameters::by_default());
+        let _ = session.opening_bytes();
         Terminal {
             session,
-            session_id: num,
+            session_id: number,
         }
     }
 
@@ -473,9 +473,9 @@ impl Terminal {
     async fn line(&mut self, text: &str) -> String {
         let out = self
             .session
-            .recevoir_octets(format!("{text}\r").as_bytes())
+            .receive_bytes(format!("{text}\r").as_bytes())
             .await;
-        clean_ansi(&out.octets)
+        clean_ansi(&out.bytes)
     }
 
     async fn command(&mut self, text: &str) -> String {
@@ -484,8 +484,8 @@ impl Terminal {
     }
 
     async fn bytes(&mut self, input: &[u8]) -> String {
-        let out = self.session.recevoir_octets(input).await;
-        clean_ansi(&out.octets)
+        let out = self.session.receive_bytes(input).await;
+        clean_ansi(&out.bytes)
     }
 }
 
@@ -505,15 +505,15 @@ async fn cprof_generate_profile_appelle_le_coeur_avec_le_nom_du_profil() {
         calls,
         vec![ProfileCall {
             user: "alice".to_owned(),
-            gate: Porte::Cli,
+            gate: Listener::Cli,
             session: Some(term.session_id),
             device: device_id("sros1"),
             options: OptionsProfilNord {
-                nom: "mon-profil".to_owned(),
-                marque: None,
-                modele: None,
-                famille: None,
-                ecraser: false,
+                name: "mon-profil".to_owned(),
+                brand: None,
+                model: None,
+                family: None,
+                overwrite: false,
             },
         }]
     );
@@ -531,9 +531,9 @@ async fn cprof_la_sortie_du_coeur_est_rendue_avec_retours_de_ligne_de_terminal()
     let mut term = bench.operational("alice");
     let raw = term
         .session
-        .recevoir_octets(b"devices device sros1 generate-profile mon-profil\r")
+        .receive_bytes(b"devices device sros1 generate-profile mon-profil\r")
         .await
-        .octets;
+        .bytes;
     let text = String::from_utf8_lossy(&raw).into_owned();
     assert!(
         text.contains(
@@ -588,7 +588,7 @@ async fn cprof_nom_de_profil_invalide_est_refuse_sans_appel() {
 async fn cprof_droit_d_ecriture_refuse_aucun_appel_au_coeur() {
     let bench = Bench::new();
     bench.core.add_device("sros1");
-    bench.core.deny("stagiaire", ActionAcces::Ecriture);
+    bench.core.deny("stagiaire", AccessAction::Write);
     let mut intern = bench.operational("stagiaire");
     let refused = intern
         .command("devices device sros1 generate-profile mon-profil")

@@ -1,8 +1,8 @@
 //! Tests d'acceptation verrouillés (WP411T) : socle TLS (`rustls`) et authentification des portes
 //! HTTPS de `nos-north` (`tls.rs`).
 //!
-//! Écrits contre le CONTRAT FINAL WP402 (§ 2 « Socle commun », § 10) : `config_serveur`,
-//! `nom_depuis_certificat`, `ConfigTls`, `Identite`, `Authentificateur`.
+//! Écrits contre le CONTRAT FINAL WP402 (§ 2 « Socle commun », § 10) : `config_server`,
+//! `name_from_certificate`, `ConfigTls`, `Identity`, `Authenticator`.
 //!
 //! # Montage
 //!
@@ -10,20 +10,20 @@
 //!   certificats clients), écrits dans un dossier temporaire unique supprimé par une garde `Drop`
 //!   (clé privée en `0600`). Aucun secret dans le dépôt ; mots de passe tirés au hasard.
 //! - Un petit serveur HTTPS de test (`tokio-rustls`, HTTP/1.1 minimal écrit ici) est monté avec
-//!   `config_serveur` : il lit l'en-tête `Authorization` (Basic) ou le certificat client, appelle
-//!   un `Authentificateur`, et répond `200` ou `401` (`WWW-Authenticate: Basic`). Il rend à un
-//!   « gestionnaire » (la liste `identites`) chaque `Identite` obtenue. Tous les tests qui le
-//!   montent passent par `config_serveur` : ils sont rouges tant que WP411 n'est pas écrit.
+//!   `config_server` : il lit l'en-tête `Authorization` (Basic) ou le certificat client, appelle
+//!   un `Authenticator`, et répond `200` ou `401` (`WWW-Authenticate: Basic`). Il rend à un
+//!   « gestionnaire » (la liste `identities`) chaque `Identity` obtenue. Tous les tests qui le
+//!   montent passent par `config_server` : ils sont rouges tant que WP411 n'est pas écrit.
 //! - Le client est `tokio-rustls` (TLS 1.2 ou 1.3 au choix) ; TLS 1.0 et 1.1, que `rustls` ne sait
 //!   pas parler, sont testés avec un `ClientHello` écrit à la main.
 //!
 //! # Écarts et choix (voir aussi le rapport `agentwork/reports/wp411t.md`)
 //!
 //! - Les tests HTTP utilisent un **authentificateur de test** (`AuthTest`, en mémoire) : le corps de
-//!   `AuthentificateurLocal` est écrit par WP425, qui vient **après** WP411. Le nom tiré du
-//!   certificat passe, lui, par le vrai `nom_depuis_certificat`.
+//!   `LocalAuthenticator` est écrit par WP425, qui vient **après** WP411. Le nom tiré du
+//!   certificat passe, lui, par le vrai `name_from_certificate`.
 //! - T-22 et T-23 (cache d'identité) sont repris par WP425T (le cache vit dans
-//!   `AuthentificateurLocal`) : leur code est dans le rapport `agentwork/reports/wp411t.md`.
+//!   `LocalAuthenticator`) : leur code est dans le rapport `agentwork/reports/wp411t.md`.
 
 #[cfg(test)]
 mod tests {
@@ -35,10 +35,10 @@ mod tests {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use nos_north::erreurs::ErreurNord;
+    use nos_north::errors::NorthError;
     use nos_north::tls::{
-        Authentificateur, ConfigTls, GenreSan, Identite, Methode, Porte, RegleNomCertificat,
-        config_serveur, nom_depuis_certificat,
+        Authenticator, ConfigTls, PlaintextKind, Identity, Method, Listener, CertificateNameRule,
+        config_server, name_from_certificate,
     };
     use proptest::prelude::*;
     use rcgen::{
@@ -58,33 +58,33 @@ mod tests {
     // Outils généraux
     // ------------------------------------------------------------------------------------------
 
-    static COMPTEUR: AtomicU64 = AtomicU64::new(0);
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
 
     /// Dossier temporaire unique, supprimé à la fin du test.
-    struct Dossier(PathBuf);
+    struct Folder(PathBuf);
 
-    impl Dossier {
-        fn nouveau() -> Dossier {
-            let n = COMPTEUR.fetch_add(1, Ordering::Relaxed);
+    impl Folder {
+        fn new() -> Folder {
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
-            let chemin =
+            let path =
                 std::env::temp_dir().join(format!("nos-tls-{}-{n}-{nanos}", std::process::id()));
-            std::fs::create_dir_all(&chemin).unwrap();
-            Dossier(chemin)
+            std::fs::create_dir_all(&path).unwrap();
+            Folder(path)
         }
 
-        fn ecrire(&self, nom: &str, contenu: &[u8], mode: u32) -> PathBuf {
-            let chemin = self.0.join(nom);
-            std::fs::write(&chemin, contenu).unwrap();
-            std::fs::set_permissions(&chemin, std::fs::Permissions::from_mode(mode)).unwrap();
-            chemin
+        fn write(&self, name: &str, content: &[u8], mode: u32) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, content).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            path
         }
     }
 
-    impl Drop for Dossier {
+    impl Drop for Folder {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
@@ -92,26 +92,26 @@ mod tests {
 
     /// Texte hexadécimal « aléatoire » (horloge, processus, compteur) : mots de passe et marques
     /// de test, jamais écrits dans le dépôt.
-    fn alea_hex(octets: usize) -> String {
-        let mut etat = SystemTime::now()
+    fn random_hex(bytes: usize) -> String {
+        let mut state = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(1)
             ^ (u64::from(std::process::id()) << 32)
-            ^ COMPTEUR
+            ^ COUNTER
                 .fetch_add(1, Ordering::Relaxed)
                 .wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let mut sortie = String::new();
-        for _ in 0..octets {
-            etat ^= etat << 13;
-            etat ^= etat >> 7;
-            etat ^= etat << 17;
-            sortie.push_str(&format!("{:02x}", (etat >> 24) as u8));
+        let mut output = String::new();
+        for _ in 0..bytes {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            output.push_str(&format!("{:02x}", (state >> 24) as u8));
         }
-        sortie
+        output
     }
 
-    fn empreinte_hex(der: &[u8]) -> String {
+    fn fingerprint_hex(der: &[u8]) -> String {
         Sha256::digest(der)
             .iter()
             .map(|o| format!("{o:02x}"))
@@ -120,105 +120,105 @@ mod tests {
 
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-    fn base64_encoder(octets: &[u8]) -> String {
-        let mut sortie = String::new();
-        for bloc in octets.chunks(3) {
+    fn base64_encoder(bytes: &[u8]) -> String {
+        let mut output = String::new();
+        for block in bytes.chunks(3) {
             let b = [
-                bloc[0],
-                bloc.get(1).copied().unwrap_or(0),
-                bloc.get(2).copied().unwrap_or(0),
+                block[0],
+                block.get(1).copied().unwrap_or(0),
+                block.get(2).copied().unwrap_or(0),
             ];
             let v = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-            sortie.push(ALPHABET[(v >> 18) as usize & 63] as char);
-            sortie.push(ALPHABET[(v >> 12) as usize & 63] as char);
-            sortie.push(if bloc.len() > 1 {
+            output.push(ALPHABET[(v >> 18) as usize & 63] as char);
+            output.push(ALPHABET[(v >> 12) as usize & 63] as char);
+            output.push(if block.len() > 1 {
                 ALPHABET[(v >> 6) as usize & 63] as char
             } else {
                 '='
             });
-            sortie.push(if bloc.len() > 2 {
+            output.push(if block.len() > 2 {
                 ALPHABET[v as usize & 63] as char
             } else {
                 '='
             });
         }
-        sortie
+        output
     }
 
     /// Décodage strict (sans espace) ; `None` si invalide.
-    fn base64_decoder(texte: &str) -> Option<Vec<u8>> {
-        let octets = texte.as_bytes();
-        if octets.is_empty() || !octets.len().is_multiple_of(4) {
+    fn base64_decoder(text: &str) -> Option<Vec<u8>> {
+        let bytes = text.as_bytes();
+        if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
             return None;
         }
-        let mut sortie = Vec::new();
-        for bloc in octets.chunks(4) {
+        let mut output = Vec::new();
+        for block in bytes.chunks(4) {
             let mut v = 0u32;
-            let mut rembourrage = 0;
-            for &c in bloc {
+            let mut padding = 0;
+            for &c in block {
                 let x = if c == b'=' {
-                    rembourrage += 1;
+                    padding += 1;
                     0
                 } else {
-                    if rembourrage > 0 {
+                    if padding > 0 {
                         return None;
                     }
                     ALPHABET.iter().position(|&a| a == c)? as u32
                 };
                 v = (v << 6) | x;
             }
-            sortie.push((v >> 16) as u8);
-            if rembourrage < 2 {
-                sortie.push((v >> 8) as u8);
+            output.push((v >> 16) as u8);
+            if padding < 2 {
+                output.push((v >> 8) as u8);
             }
-            if rembourrage < 1 {
-                sortie.push(v as u8);
+            if padding < 1 {
+                output.push(v as u8);
             }
         }
-        Some(sortie)
+        Some(output)
     }
 
     // ------------------------------------------------------------------------------------------
     // Certificats de test (rcgen)
     // ------------------------------------------------------------------------------------------
 
-    struct Autorite {
+    struct Authority {
         cert: rcgen::Certificate,
-        emetteur: Issuer<'static, KeyPair>,
+        emitter: Issuer<'static, KeyPair>,
     }
 
-    fn nouvelle_autorite(cn: &str) -> Autorite {
-        let cle = KeyPair::generate().unwrap();
+    fn new_authority(cn: &str) -> Authority {
+        let key = KeyPair::generate().unwrap();
         let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params.distinguished_name.push(DnType::CommonName, cn);
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-        let cert = params.self_signed(&cle).unwrap();
-        Autorite {
+        let cert = params.self_signed(&key).unwrap();
+        Authority {
             cert,
-            emetteur: Issuer::new(params, cle),
+            emitter: Issuer::new(params, key),
         }
     }
 
     type Date = (i32, u8, u8);
-    type Periode = (Date, Date);
+    type Period = (Date, Date);
 
     /// Un certificat feuille et sa clé privée (PKCS#8, DER).
-    struct Feuille {
+    struct Leaf {
         pem: String,
         der: Vec<u8>,
-        cle_pem: String,
-        cle_der: Vec<u8>,
+        pem_key: String,
+        der_key: Vec<u8>,
     }
 
-    fn feuille(
-        ca: &Autorite,
+    fn leaf(
+        ca: &Authority,
         cn: Option<&str>,
-        sans: Vec<SanType>,
+        without: Vec<SanType>,
         client: bool,
-        validite: Option<Periode>,
-    ) -> Feuille {
-        let cle = KeyPair::generate().unwrap();
+        validity: Option<Period>,
+    ) -> Leaf {
+        let key = KeyPair::generate().unwrap();
         let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
         params.distinguished_name = DistinguishedName::new();
         match cn {
@@ -227,109 +227,109 @@ mod tests {
                 .distinguished_name
                 .push(DnType::OrganizationName, "Essai sans nom commun"),
         }
-        params.subject_alt_names = sans;
+        params.subject_alt_names = without;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![if client {
             ExtendedKeyUsagePurpose::ClientAuth
         } else {
             ExtendedKeyUsagePurpose::ServerAuth
         }];
-        if let Some((debut, fin)) = validite {
-            params.not_before = date_time_ymd(debut.0, debut.1, debut.2);
-            params.not_after = date_time_ymd(fin.0, fin.1, fin.2);
+        if let Some((start, end)) = validity {
+            params.not_before = date_time_ymd(start.0, start.1, start.2);
+            params.not_after = date_time_ymd(end.0, end.1, end.2);
         }
-        let cert = params.signed_by(&cle, &ca.emetteur).unwrap();
-        Feuille {
+        let cert = params.signed_by(&key, &ca.emitter).unwrap();
+        Leaf {
             pem: cert.pem(),
             der: cert.der().as_ref().to_vec(),
-            cle_pem: cle.serialize_pem(),
-            cle_der: cle.serialize_der(),
+            pem_key: key.serialize_pem(),
+            der_key: key.serialize_der(),
         }
     }
 
-    fn san_dns(nom: &str) -> SanType {
-        SanType::DnsName(nom.try_into().unwrap())
+    fn san_dns(name: &str) -> SanType {
+        SanType::DnsName(name.try_into().unwrap())
     }
 
-    fn san_mail(nom: &str) -> SanType {
-        SanType::Rfc822Name(nom.try_into().unwrap())
+    fn san_mail(name: &str) -> SanType {
+        SanType::Rfc822Name(name.try_into().unwrap())
     }
 
     /// Environnement d'un serveur : fichiers de config et ce qu'il faut au client.
     struct Env {
-        _dossier: Dossier,
+        _folder: Folder,
         config: ConfigTls,
-        racine: CertificateDer<'static>,
-        cert_serveur_der: Vec<u8>,
-        clients: Option<Autorite>,
+        root: CertificateDer<'static>,
+        cert_server_der: Vec<u8>,
+        clients: Option<Authority>,
     }
 
-    fn env_serveur() -> Env {
-        let dossier = Dossier::nouveau();
-        let ca = nouvelle_autorite("Autorite des essais");
-        let serveur = feuille(
+    fn env_server() -> Env {
+        let folder = Folder::new();
+        let ca = new_authority("Autorite des essais");
+        let server = leaf(
             &ca,
             Some("localhost"),
             vec![san_dns("localhost")],
             false,
             None,
         );
-        let certificat = dossier.ecrire("serveur.pem", serveur.pem.as_bytes(), 0o644);
-        let cle = dossier.ecrire("serveur.cle", serveur.cle_pem.as_bytes(), 0o600);
+        let certificate = folder.write("serveur.pem", server.pem.as_bytes(), 0o644);
+        let key = folder.write("serveur.cle", server.pem_key.as_bytes(), 0o600);
         Env {
-            config: ConfigTls::nouvelle(certificat, cle),
-            racine: ca.cert.der().clone(),
-            cert_serveur_der: serveur.der,
+            config: ConfigTls::new_value(certificate, key),
+            root: ca.cert.der().clone(),
+            cert_server_der: server.der,
             clients: None,
-            _dossier: dossier,
+            _folder: folder,
         }
     }
 
     /// Serveur qui accepte des certificats clients signés par une autorité propre à ce test.
-    fn env_avec_clients(regles: Vec<RegleNomCertificat>, exiger: bool) -> Env {
-        let mut env = env_serveur();
-        let ca_clients = nouvelle_autorite("Autorite des clients");
-        let chemin = env
-            ._dossier
-            .ecrire("clients.pem", ca_clients.cert.pem().as_bytes(), 0o644);
-        env.config.autorites_clients = Some(chemin);
-        env.config.regles_nom = regles;
-        env.config.exiger_certificat_client = exiger;
+    fn env_with_clients(rules: Vec<CertificateNameRule>, require: bool) -> Env {
+        let mut env = env_server();
+        let ca_clients = new_authority("Autorite des clients");
+        let path = env
+            ._folder
+            .write("clients.pem", ca_clients.cert.pem().as_bytes(), 0o644);
+        env.config.client_authorities = Some(path);
+        env.config.name_rules = rules;
+        env.config.require_client_certificate = require;
         env.clients = Some(ca_clients);
         env
     }
 
     fn client_tls(
-        racines: &[CertificateDer<'static>],
+        roots: &[CertificateDer<'static>],
         versions: &[&'static SupportedProtocolVersion],
-        certificat: Option<&Feuille>,
+        certificate: Option<&Leaf>,
     ) -> Arc<ClientConfig> {
-        let fournisseur = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut magasin = RootCertStore::empty();
-        for racine in racines {
-            magasin.add(racine.clone()).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut store = RootCertStore::empty();
+        for root in roots {
+            store.add(root.clone()).unwrap();
         }
-        let constructeur = ClientConfig::builder_with_provider(fournisseur)
+        let builder = ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(versions)
             .unwrap()
-            .with_root_certificates(magasin);
-        let config = match certificat {
-            Some(f) => constructeur
+            .with_root_certificates(store);
+        let config = match certificate {
+            Some(f) => builder
                 .with_client_auth_cert(
                     vec![CertificateDer::from(f.der.clone())],
-                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(f.cle_der.clone())),
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(f.der_key.clone())),
                 )
                 .unwrap(),
-            None => constructeur.with_no_client_auth(),
+            None => builder.with_no_client_auth(),
         };
         Arc::new(config)
     }
 
-    fn tous_les_clients(env: &Env, certificat: Option<&Feuille>) -> Arc<ClientConfig> {
+    fn all_clients(env: &Env, certificate: Option<&Leaf>) -> Arc<ClientConfig> {
         client_tls(
-            std::slice::from_ref(&env.racine),
+            std::slice::from_ref(&env.root),
             rustls::ALL_VERSIONS,
-            certificat,
+            certificate,
         )
     }
 
@@ -338,233 +338,233 @@ mod tests {
     // ------------------------------------------------------------------------------------------
 
     /// Authentificateur en mémoire : mots de passe en clair (valeurs de test), nom de certificat tiré
-    /// par le vrai `nom_depuis_certificat`.
+    /// par le vrai `name_from_certificate`.
     struct AuthTest {
-        utilisateurs: Vec<(String, String)>,
-        regles: Vec<RegleNomCertificat>,
+        users: Vec<(String, String)>,
+        rules: Vec<CertificateNameRule>,
     }
 
-    fn refus() -> ErreurNord {
-        ErreurNord::Authentification {
-            raison: "refusé".to_owned(),
+    fn denial() -> NorthError {
+        NorthError::Authentication {
+            reason: "refusé".to_owned(),
         }
     }
 
-    impl Authentificateur for AuthTest {
-        fn verifier_mot_de_passe(
+    impl Authenticator for AuthTest {
+        fn verify_password(
             &self,
-            nom: &str,
-            mot_de_passe: &str,
-            adresse: IpAddr,
-            porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
+            name: &str,
+            password: &str,
+            address: IpAddr,
+            listener: Listener,
+        ) -> Result<Identity, NorthError> {
             if self
-                .utilisateurs
+                .users
                 .iter()
-                .any(|(n, m)| n == nom && m == mot_de_passe)
+                .any(|(n, m)| n == name && m == password)
             {
-                Ok(Identite::nouvelle(nom, Methode::MotDePasse, adresse, porte))
+                Ok(Identity::new_value(name, Method::Password, address, listener))
             } else {
-                Err(refus())
+                Err(denial())
             }
         }
 
-        fn verifier_cle_publique(
+        fn verify_public_key(
             &self,
-            _nom: &str,
-            _cle_openssh: &str,
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(refus())
+            _name: &str,
+            _openssh_key: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(denial())
         }
 
-        fn identite_depuis_certificat(
+        fn identity_from_certificate(
             &self,
             der: &[u8],
-            adresse: IpAddr,
-            porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            let nom = nom_depuis_certificat(der, &self.regles).ok_or_else(refus)?;
-            if self.utilisateurs.iter().any(|(n, _)| *n == nom) {
-                Ok(Identite::nouvelle(
-                    &nom,
-                    Methode::Certificat,
-                    adresse,
-                    porte,
+            address: IpAddr,
+            listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            let name = name_from_certificate(der, &self.rules).ok_or_else(denial)?;
+            if self.users.iter().any(|(n, _)| *n == name) {
+                Ok(Identity::new_value(
+                    &name,
+                    Method::Certificate,
+                    address,
+                    listener,
                 ))
             } else {
-                Err(refus())
+                Err(denial())
             }
         }
     }
 
     fn auth_test(
-        utilisateurs: &[(&str, &str)],
-        regles: &[RegleNomCertificat],
-    ) -> Arc<dyn Authentificateur> {
+        users: &[(&str, &str)],
+        rules: &[CertificateNameRule],
+    ) -> Arc<dyn Authenticator> {
         Arc::new(AuthTest {
-            utilisateurs: utilisateurs
+            users: users
                 .iter()
                 .map(|(n, m)| ((*n).to_owned(), (*m).to_owned()))
                 .collect(),
-            regles: regles.to_vec(),
+            rules: rules.to_vec(),
         })
     }
 
-    struct Serveur {
-        adresse: SocketAddr,
-        identites: Arc<Mutex<Vec<Identite>>>,
-        tache: JoinHandle<()>,
+    struct Server {
+        address: SocketAddr,
+        identities: Arc<Mutex<Vec<Identity>>>,
+        task: JoinHandle<()>,
     }
 
-    impl Drop for Serveur {
+    impl Drop for Server {
         fn drop(&mut self) {
-            self.tache.abort();
+            self.task.abort();
         }
     }
 
-    impl Serveur {
-        fn identites(&self) -> Vec<Identite> {
-            self.identites.lock().unwrap().clone()
+    impl Server {
+        fn identities(&self) -> Vec<Identity> {
+            self.identities.lock().unwrap().clone()
         }
     }
 
-    /// Monte le serveur avec `config_serveur(&env.config)` : `None` pour `auth` donne une route
+    /// Monte le serveur avec `config_server(&env.config)` : `None` pour `auth` donne une route
     /// ouverte (écouteur de métriques), `Some` une route protégée.
-    async fn servir(env: &Env, auth: Option<Arc<dyn Authentificateur>>) -> Serveur {
-        let config = config_serveur(&env.config).unwrap();
-        servir_config(config, auth).await
+    async fn serve(env: &Env, auth: Option<Arc<dyn Authenticator>>) -> Server {
+        let config = config_server(&env.config).unwrap();
+        serve_config(config, auth).await
     }
 
-    async fn servir_config(
+    async fn serve_config(
         config: Arc<rustls::ServerConfig>,
-        auth: Option<Arc<dyn Authentificateur>>,
-    ) -> Serveur {
-        let ecouteur = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let adresse = ecouteur.local_addr().unwrap();
-        let identites = Arc::new(Mutex::new(Vec::new()));
-        let acceptant = TlsAcceptor::from(config);
-        let ids = identites.clone();
-        let tache = tokio::spawn(async move {
+        auth: Option<Arc<dyn Authenticator>>,
+    ) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let identities = Arc::new(Mutex::new(Vec::new()));
+        let accepting = TlsAcceptor::from(config);
+        let ids = identities.clone();
+        let task = tokio::spawn(async move {
             loop {
-                let Ok((tcp, pair)) = ecouteur.accept().await else {
+                let Ok((tcp, pair)) = listener.accept().await else {
                     break;
                 };
-                let acceptant = acceptant.clone();
+                let accepting = accepting.clone();
                 let auth = auth.clone();
                 let ids = ids.clone();
                 tokio::spawn(async move {
-                    let Ok(flux) = acceptant.accept(tcp).await else {
+                    let Ok(flow) = accepting.accept(tcp).await else {
                         return;
                     };
-                    traiter(flux, pair.ip(), auth, ids).await;
+                    process(flow, pair.ip(), auth, ids).await;
                 });
             }
         });
-        Serveur {
-            adresse,
-            identites,
-            tache,
+        Server {
+            address,
+            identities,
+            task,
         }
     }
 
-    fn trouver(botte: &[u8], aiguille: &[u8]) -> Option<usize> {
-        botte.windows(aiguille.len()).position(|f| f == aiguille)
+    fn find(boot: &[u8], needle: &[u8]) -> Option<usize> {
+        boot.windows(needle.len()).position(|f| f == needle)
     }
 
-    /// Valeur (octets) de l'en-tête `nom` (en minuscules) de la requête, s'il existe.
-    fn valeur_entete<'a>(tete: &'a [u8], nom: &str) -> Option<&'a [u8]> {
-        let mut lignes = tete.split(|&o| o == b'\n');
-        lignes.next()?;
-        for ligne in lignes {
-            let ligne = ligne.strip_suffix(b"\r").unwrap_or(ligne);
-            let Some(deux_points) = ligne.iter().position(|&o| o == b':') else {
+    /// Valeur (octets) de l'en-tête `name` (en minuscules) de la requête, s'il existe.
+    fn value_header<'a>(head: &'a [u8], name: &str) -> Option<&'a [u8]> {
+        let mut lines = head.split(|&o| o == b'\n');
+        lines.next()?;
+        for line in lines {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let Some(two_points) = line.iter().position(|&o| o == b':') else {
                 continue;
             };
-            if ligne[..deux_points].eq_ignore_ascii_case(nom.as_bytes()) {
-                let valeur = &ligne[deux_points + 1..];
-                let debut = valeur
+            if line[..two_points].eq_ignore_ascii_case(name.as_bytes()) {
+                let value = &line[two_points + 1..];
+                let start = value
                     .iter()
                     .position(|&o| o != b' ' && o != b'\t')
-                    .unwrap_or(valeur.len());
-                return Some(&valeur[debut..]);
+                    .unwrap_or(value.len());
+                return Some(&value[start..]);
             }
         }
         None
     }
 
-    async fn authentifier(
-        auth: &Arc<dyn Authentificateur>,
-        autorisation: Option<&[u8]>,
-        certificat: Option<Vec<u8>>,
+    async fn authenticate(
+        auth: &Arc<dyn Authenticator>,
+        authorization: Option<&[u8]>,
+        certificate: Option<Vec<u8>>,
         ip: IpAddr,
-    ) -> Option<Identite> {
-        if let Some(valeur) = autorisation {
-            let valeur = std::str::from_utf8(valeur).ok()?;
-            let (schema, reste) = valeur.split_once(' ')?;
+    ) -> Option<Identity> {
+        if let Some(value) = authorization {
+            let value = std::str::from_utf8(value).ok()?;
+            let (schema, remains) = value.split_once(' ')?;
             if !schema.eq_ignore_ascii_case("basic") {
                 return None;
             }
-            let decode = base64_decoder(reste.trim())?;
-            let texte = String::from_utf8(decode).ok()?;
-            let (nom, mot_de_passe) = texte.split_once(':')?;
-            let (nom, mot_de_passe) = (nom.to_owned(), mot_de_passe.to_owned());
+            let decode = base64_decoder(remains.trim())?;
+            let text = String::from_utf8(decode).ok()?;
+            let (name, password) = text.split_once(':')?;
+            let (name, password) = (name.to_owned(), password.to_owned());
             let auth = auth.clone();
             // Un plantage du code testé doit faire échouer le test, pas passer pour un refus.
             return tokio::task::spawn_blocking(move || {
-                auth.verifier_mot_de_passe(&nom, &mot_de_passe, ip, Porte::Restconf)
+                auth.verify_password(&name, &password, ip, Listener::Restconf)
                     .ok()
             })
             .await
             .unwrap();
         }
-        let der = certificat?;
+        let der = certificate?;
         let auth = auth.clone();
         tokio::task::spawn_blocking(move || {
-            auth.identite_depuis_certificat(&der, ip, Porte::Restconf)
+            auth.identity_from_certificate(&der, ip, Listener::Restconf)
                 .ok()
         })
         .await
         .unwrap()
     }
 
-    async fn traiter(
-        mut flux: tokio_rustls::server::TlsStream<TcpStream>,
+    async fn process(
+        mut flow: tokio_rustls::server::TlsStream<TcpStream>,
         ip: IpAddr,
-        auth: Option<Arc<dyn Authentificateur>>,
-        identites: Arc<Mutex<Vec<Identite>>>,
+        auth: Option<Arc<dyn Authenticator>>,
+        identities: Arc<Mutex<Vec<Identity>>>,
     ) {
-        let certificat = flux
+        let certificate = flow
             .get_ref()
             .1
             .peer_certificates()
             .and_then(|c| c.first())
             .map(|d| d.as_ref().to_vec());
-        let mut tete = Vec::new();
-        let mut tampon = vec![0u8; 16 * 1024];
+        let mut head = Vec::new();
+        let mut buffer = vec![0u8; 16 * 1024];
         loop {
-            if let Some(pos) = trouver(&tete, b"\r\n\r\n") {
-                tete.truncate(pos);
+            if let Some(pos) = find(&head, b"\r\n\r\n") {
+                head.truncate(pos);
                 break;
             }
-            if tete.len() > 8 * 1024 * 1024 {
+            if head.len() > 8 * 1024 * 1024 {
                 return;
             }
-            match flux.read(&mut tampon).await {
+            match flow.read(&mut buffer).await {
                 Ok(0) | Err(_) => return,
-                Ok(n) => tete.extend_from_slice(&tampon[..n]),
+                Ok(n) => head.extend_from_slice(&buffer[..n]),
             }
         }
-        let (statut, supplement, corps) = match auth {
+        let (status, supplement, body) = match auth {
             None => (200, "", "metriques".to_owned()),
             Some(a) => {
-                let autorisation = valeur_entete(&tete, "authorization");
-                match authentifier(&a, autorisation, certificat, ip).await {
-                    Some(identite) => {
-                        let corps = format!("nom={}", identite.nom);
-                        identites.lock().unwrap().push(identite);
-                        (200, "", corps)
+                let authorization = value_header(&head, "authorization");
+                match authenticate(&a, authorization, certificate, ip).await {
+                    Some(identity) => {
+                        let body = format!("nom={}", identity.name);
+                        identities.lock().unwrap().push(identity);
+                        (200, "", body)
                     }
                     None => (
                         401,
@@ -574,110 +574,110 @@ mod tests {
                 }
             }
         };
-        let reponse = format!(
-            "HTTP/1.1 {statut} X\r\n{supplement}Content-Length: {}\r\nConnection: close\r\n\r\n{corps}",
-            corps.len()
+        let response = format!(
+            "HTTP/1.1 {status} X\r\n{supplement}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
         );
-        let _ = flux.write_all(reponse.as_bytes()).await;
-        let _ = flux.flush().await;
-        let _ = flux.shutdown().await;
+        let _ = flow.write_all(response.as_bytes()).await;
+        let _ = flow.flush().await;
+        let _ = flow.shutdown().await;
     }
 
     // ------------------------------------------------------------------------------------------
     // Client de test
     // ------------------------------------------------------------------------------------------
 
-    struct Reponse {
-        octets: Vec<u8>,
+    struct Response {
+        bytes: Vec<u8>,
         version: Option<ProtocolVersion>,
-        certificats_serveur: Vec<Vec<u8>>,
+        certificates_server: Vec<Vec<u8>>,
     }
 
-    impl Reponse {
-        fn statut(&self) -> Option<u16> {
-            let texte = std::str::from_utf8(self.octets.get(..12)?).ok()?;
-            texte.strip_prefix("HTTP/1.1 ")?.get(..3)?.parse().ok()
+    impl Response {
+        fn status(&self) -> Option<u16> {
+            let text = std::str::from_utf8(self.bytes.get(..12)?).ok()?;
+            text.strip_prefix("HTTP/1.1 ")?.get(..3)?.parse().ok()
         }
 
-        fn entete(&self, nom: &str) -> Option<String> {
-            let fin = trouver(&self.octets, b"\r\n\r\n").unwrap_or(self.octets.len());
-            let tete = String::from_utf8_lossy(&self.octets[..fin]).into_owned();
-            tete.lines().skip(1).find_map(|l| {
+        fn header(&self, name: &str) -> Option<String> {
+            let end = find(&self.bytes, b"\r\n\r\n").unwrap_or(self.bytes.len());
+            let head = String::from_utf8_lossy(&self.bytes[..end]).into_owned();
+            head.lines().skip(1).find_map(|l| {
                 let (n, v) = l.split_once(':')?;
-                n.eq_ignore_ascii_case(nom).then(|| v.trim().to_owned())
+                n.eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
             })
         }
 
-        fn corps(&self) -> String {
-            let debut = trouver(&self.octets, b"\r\n\r\n").map_or(self.octets.len(), |p| p + 4);
-            String::from_utf8_lossy(&self.octets[debut..]).into_owned()
+        fn body(&self) -> String {
+            let start = find(&self.bytes, b"\r\n\r\n").map_or(self.bytes.len(), |p| p + 4);
+            String::from_utf8_lossy(&self.bytes[start..]).into_owned()
         }
     }
 
-    /// Connexion TLS, envoi de `requete`, lecture jusqu'à la fin. `Err` : poignée de main refusée.
+    /// Connexion TLS, envoi de `request`, lecture jusqu'à la fin. `Err` : poignée de main refusée.
     /// Une erreur de lecture après coup (alerte reçue après une poignée de main TLS 1.3) laisse
-    /// simplement `octets` vide.
-    async fn echanger(
-        adresse: SocketAddr,
+    /// simplement `bytes` vide.
+    async fn exchange(
+        address: SocketAddr,
         client: Arc<ClientConfig>,
-        requete: &[u8],
-    ) -> io::Result<Reponse> {
+        request: &[u8],
+    ) -> io::Result<Response> {
         timeout(Duration::from_secs(30), async {
-            let tcp = TcpStream::connect(adresse).await?;
-            let connecteur = TlsConnector::from(client);
-            let nom = ServerName::try_from("localhost").unwrap();
-            let mut flux = connecteur.connect(nom, tcp).await?;
-            let version = flux.get_ref().1.protocol_version();
-            let certificats_serveur = flux
+            let tcp = TcpStream::connect(address).await?;
+            let connector = TlsConnector::from(client);
+            let name = ServerName::try_from("localhost").unwrap();
+            let mut flow = connector.connect(name, tcp).await?;
+            let version = flow.get_ref().1.protocol_version();
+            let certificates_server = flow
                 .get_ref()
                 .1
                 .peer_certificates()
                 .map(|c| c.iter().map(|d| d.as_ref().to_vec()).collect())
                 .unwrap_or_default();
-            let _ = flux.write_all(requete).await;
-            let _ = flux.flush().await;
-            let mut octets = Vec::new();
-            let mut tampon = vec![0u8; 16 * 1024];
+            let _ = flow.write_all(request).await;
+            let _ = flow.flush().await;
+            let mut bytes = Vec::new();
+            let mut buffer = vec![0u8; 16 * 1024];
             loop {
-                match flux.read(&mut tampon).await {
+                match flow.read(&mut buffer).await {
                     Ok(0) | Err(_) => break,
-                    Ok(n) => octets.extend_from_slice(&tampon[..n]),
+                    Ok(n) => bytes.extend_from_slice(&buffer[..n]),
                 }
             }
-            Ok(Reponse {
-                octets,
+            Ok(Response {
+                bytes,
                 version,
-                certificats_serveur,
+                certificates_server,
             })
         })
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "délai dépassé"))?
     }
 
-    fn get(autorisation: Option<&[u8]>) -> Vec<u8> {
-        let mut requete = b"GET /restconf/ HTTP/1.1\r\nHost: localhost\r\n".to_vec();
-        if let Some(valeur) = autorisation {
-            requete.extend_from_slice(b"Authorization: ");
-            requete.extend_from_slice(valeur);
-            requete.extend_from_slice(b"\r\n");
+    fn get(authorization: Option<&[u8]>) -> Vec<u8> {
+        let mut request = b"GET /restconf/ HTTP/1.1\r\nHost: localhost\r\n".to_vec();
+        if let Some(value) = authorization {
+            request.extend_from_slice(b"Authorization: ");
+            request.extend_from_slice(value);
+            request.extend_from_slice(b"\r\n");
         }
-        requete.extend_from_slice(b"Connection: close\r\n\r\n");
-        requete
+        request.extend_from_slice(b"Connection: close\r\n\r\n");
+        request
     }
 
-    fn basic(nom: &str, mot_de_passe: &str) -> Vec<u8> {
+    fn basic(name: &str, password: &str) -> Vec<u8> {
         format!(
             "Basic {}",
-            base64_encoder(format!("{nom}:{mot_de_passe}").as_bytes())
+            base64_encoder(format!("{name}:{password}").as_bytes())
         )
         .into_bytes()
     }
 
     /// `true` si la connexion a été refusée : poignée de main en erreur, ou aucune donnée HTTP.
-    fn refusee(resultat: &io::Result<Reponse>) -> bool {
-        match resultat {
+    fn denied(outcome: &io::Result<Response>) -> bool {
+        match outcome {
             Err(_) => true,
-            Ok(r) => r.octets.is_empty(),
+            Ok(r) => r.bytes.is_empty(),
         }
     }
 
@@ -689,258 +689,258 @@ mod tests {
 
     // exigence: RFC8040-2.1-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn tls_poignee_tls13() {
-        let env = env_serveur();
-        let serveur = servir(&env, None).await;
+    async fn tls_handshake_tls13() {
+        let env = env_server();
+        let server = serve(&env, None).await;
         let client = client_tls(
-            std::slice::from_ref(&env.racine),
+            std::slice::from_ref(&env.root),
             &[&rustls::version::TLS13],
             None,
         );
-        let reponse = echanger(serveur.adresse, client, &get(None)).await.unwrap();
-        assert_eq!(reponse.version, Some(ProtocolVersion::TLSv1_3));
-        assert_eq!(reponse.statut(), Some(200));
+        let response = exchange(server.address, client, &get(None)).await.unwrap();
+        assert_eq!(response.version, Some(ProtocolVersion::TLSv1_3));
+        assert_eq!(response.status(), Some(200));
     }
 
     // exigence: RFC8040-2.1-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn tls_poignee_tls12() {
-        let env = env_serveur();
-        let serveur = servir(&env, None).await;
+    async fn tls_handshake_tls12() {
+        let env = env_server();
+        let server = serve(&env, None).await;
         let client = client_tls(
-            std::slice::from_ref(&env.racine),
+            std::slice::from_ref(&env.root),
             &[&rustls::version::TLS12],
             None,
         );
-        let reponse = echanger(serveur.adresse, client, &get(None)).await.unwrap();
-        assert_eq!(reponse.version, Some(ProtocolVersion::TLSv1_2));
-        assert_eq!(reponse.statut(), Some(200));
+        let response = exchange(server.address, client, &get(None)).await.unwrap();
+        assert_eq!(response.version, Some(ProtocolVersion::TLSv1_2));
+        assert_eq!(response.status(), Some(200));
     }
 
     /// `ClientHello` écrit à la main : `version` est la version annoncée par le client (TLS 1.0 :
     /// `0x0301`, TLS 1.1 : `0x0302`), sans extension `supported_versions`.
     fn client_hello(version: u16) -> Vec<u8> {
-        let mut corps = Vec::new();
-        corps.extend_from_slice(&version.to_be_bytes());
-        corps.extend_from_slice(&[0x42; 32]);
-        corps.push(0);
-        let suites: [u16; 6] = [0xc013, 0xc014, 0x002f, 0x0035, 0xc02f, 0xc030];
-        corps.extend_from_slice(&((suites.len() * 2) as u16).to_be_bytes());
-        for s in suites {
-            corps.extend_from_slice(&s.to_be_bytes());
+        let mut body = Vec::new();
+        body.extend_from_slice(&version.to_be_bytes());
+        body.extend_from_slice(&[0x42; 32]);
+        body.push(0);
+        let sequences: [u16; 6] = [0xc013, 0xc014, 0x002f, 0x0035, 0xc02f, 0xc030];
+        body.extend_from_slice(&((sequences.len() * 2) as u16).to_be_bytes());
+        for s in sequences {
+            body.extend_from_slice(&s.to_be_bytes());
         }
-        corps.extend_from_slice(&[1, 0]);
+        body.extend_from_slice(&[1, 0]);
         let mut extensions = Vec::new();
-        let mut ext = |type_ext: u16, donnees: &[u8]| {
+        let mut ext = |type_ext: u16, data: &[u8]| {
             extensions.extend_from_slice(&type_ext.to_be_bytes());
-            extensions.extend_from_slice(&(donnees.len() as u16).to_be_bytes());
-            extensions.extend_from_slice(donnees);
+            extensions.extend_from_slice(&(data.len() as u16).to_be_bytes());
+            extensions.extend_from_slice(data);
         };
-        let nom = b"localhost";
+        let name = b"localhost";
         let mut sni = vec![0u8];
-        sni.extend_from_slice(&(nom.len() as u16).to_be_bytes());
-        sni.extend_from_slice(nom);
-        let mut liste_sni = (sni.len() as u16).to_be_bytes().to_vec();
-        liste_sni.extend_from_slice(&sni);
-        ext(0x0000, &liste_sni);
+        sni.extend_from_slice(&(name.len() as u16).to_be_bytes());
+        sni.extend_from_slice(name);
+        let mut list_sni = (sni.len() as u16).to_be_bytes().to_vec();
+        list_sni.extend_from_slice(&sni);
+        ext(0x0000, &list_sni);
         ext(0x000a, &[0, 2, 0, 0x17]);
         ext(0x000b, &[1, 0]);
         ext(0x000d, &[0, 6, 4, 1, 4, 3, 8, 4]);
-        corps.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
-        corps.extend_from_slice(&extensions);
-        let mut poignee = vec![0x01];
-        poignee.extend_from_slice(&(corps.len() as u32).to_be_bytes()[1..]);
-        poignee.extend_from_slice(&corps);
-        let mut enregistrement = vec![0x16, 0x03, 0x01];
-        enregistrement.extend_from_slice(&(poignee.len() as u16).to_be_bytes());
-        enregistrement.extend_from_slice(&poignee);
-        enregistrement
+        body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
+        body.extend_from_slice(&extensions);
+        let mut handle = vec![0x01];
+        handle.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+        handle.extend_from_slice(&body);
+        let mut recording = vec![0x16, 0x03, 0x01];
+        recording.extend_from_slice(&(handle.len() as u16).to_be_bytes());
+        recording.extend_from_slice(&handle);
+        recording
     }
 
     // exigence: RFC8040-2.1-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn tls_refuse_tls10_et_tls11() {
-        let env = env_serveur();
-        let serveur = servir(&env, None).await;
-        for (version, nom) in [(0x0301u16, "TLS 1.0"), (0x0302, "TLS 1.1")] {
-            let mut tcp = TcpStream::connect(serveur.adresse).await.unwrap();
+    async fn tls_refused_tls10_and_tls11() {
+        let env = env_server();
+        let server = serve(&env, None).await;
+        for (version, name) in [(0x0301u16, "TLS 1.0"), (0x0302, "TLS 1.1")] {
+            let mut tcp = TcpStream::connect(server.address).await.unwrap();
             tcp.write_all(&client_hello(version)).await.unwrap();
-            let mut recu = Vec::new();
-            let mut tampon = [0u8; 1024];
-            let lecture = timeout(Duration::from_secs(10), async {
-                while recu.len() < 7 {
-                    match tcp.read(&mut tampon).await {
+            let mut received = Vec::new();
+            let mut buffer = [0u8; 1024];
+            let reading = timeout(Duration::from_secs(10), async {
+                while received.len() < 7 {
+                    match tcp.read(&mut buffer).await {
                         Ok(0) | Err(_) => break,
-                        Ok(n) => recu.extend_from_slice(&tampon[..n]),
+                        Ok(n) => received.extend_from_slice(&buffer[..n]),
                     }
                 }
             })
             .await;
-            assert!(lecture.is_ok(), "{nom} : pas de réponse dans les 10 s");
-            assert!(recu.len() >= 7, "{nom} : alerte attendue, reçu {recu:?}");
+            assert!(reading.is_ok(), "{name} : pas de réponse dans les 10 s");
+            assert!(received.len() >= 7, "{name} : alerte attendue, reçu {received:?}");
             assert_eq!(
-                recu[0], 0x15,
-                "{nom} : un enregistrement d'alerte est attendu"
+                received[0], 0x15,
+                "{name} : un enregistrement d'alerte est attendu"
             );
-            assert_eq!(recu[5], 2, "{nom} : l'alerte doit être fatale");
-            assert_eq!(recu[6], 70, "{nom} : alerte protocol_version (70) attendue");
+            assert_eq!(received[5], 2, "{name} : l'alerte doit être fatale");
+            assert_eq!(received[6], 70, "{name} : alerte protocol_version (70) attendue");
         }
     }
 
     // exigence: RFC8040-2.1-MUST-2
     // exigence: BRIEF-SEC-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn tls_refuse_http_en_clair() {
-        let env = env_serveur();
-        let serveur = servir(&env, Some(auth_test(&[("alice", "x")], &[]))).await;
-        let mut tcp = TcpStream::connect(serveur.adresse).await.unwrap();
+    async fn tls_refused_http_plain() {
+        let env = env_server();
+        let server = serve(&env, Some(auth_test(&[("alice", "x")], &[]))).await;
+        let mut tcp = TcpStream::connect(server.address).await.unwrap();
         tcp.write_all(b"GET /restconf/ HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .await
             .unwrap();
-        let mut recu = Vec::new();
-        let mut tampon = [0u8; 4096];
-        let lecture = timeout(Duration::from_secs(10), async {
+        let mut received = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let reading = timeout(Duration::from_secs(10), async {
             loop {
-                match tcp.read(&mut tampon).await {
+                match tcp.read(&mut buffer).await {
                     Ok(0) | Err(_) => break,
-                    Ok(n) => recu.extend_from_slice(&tampon[..n]),
+                    Ok(n) => received.extend_from_slice(&buffer[..n]),
                 }
             }
         })
         .await;
         assert!(
-            lecture.is_ok(),
+            reading.is_ok(),
             "la connexion doit être fermée par le serveur"
         );
         assert!(
-            !recu.starts_with(b"HTTP/"),
-            "aucune réponse HTTP en clair : {recu:?}"
+            !received.starts_with(b"HTTP/"),
+            "aucune réponse HTTP en clair : {received:?}"
         );
-        assert!(trouver(&recu, b"200").is_none() || !recu.starts_with(b"HTTP"));
-        assert!(trouver(&recu, b"metriques").is_none());
-        assert!(trouver(&recu, b"nom=").is_none());
+        assert!(find(&received, b"200").is_none() || !received.starts_with(b"HTTP"));
+        assert!(find(&received, b"metriques").is_none());
+        assert!(find(&received, b"nom=").is_none());
     }
 
     // exigence: BRIEF-SEC-1
     #[test]
-    fn tls_refuse_demarrage_sans_materiel() {
+    fn tls_startup_refused_without_hardware() {
         // Ni certificat ni clé : fichiers absents.
-        let dossier = Dossier::nouveau();
+        let folder = Folder::new();
         let config =
-            ConfigTls::nouvelle(dossier.0.join("absent.pem"), dossier.0.join("absent.cle"));
+            ConfigTls::new_value(folder.0.join("absent.pem"), folder.0.join("absent.cle"));
         assert!(matches!(
-            config_serveur(&config).err(),
-            Some(ErreurNord::Tls { .. })
+            config_server(&config).err(),
+            Some(NorthError::Tls { .. })
         ));
 
         // Fichiers présents mais vides : pas de repli.
-        let vide_cert = dossier.ecrire("vide.pem", b"", 0o644);
-        let vide_cle = dossier.ecrire("vide.cle", b"", 0o600);
-        let config = ConfigTls::nouvelle(vide_cert, vide_cle);
+        let empty_cert = folder.write("vide.pem", b"", 0o644);
+        let empty_key = folder.write("vide.cle", b"", 0o600);
+        let config = ConfigTls::new_value(empty_cert, empty_key);
         assert!(matches!(
-            config_serveur(&config).err(),
-            Some(ErreurNord::Tls { .. })
+            config_server(&config).err(),
+            Some(NorthError::Tls { .. })
         ));
 
         // Certificat sans clé, et clé sans certificat.
-        let env = env_serveur();
-        let mut sans_cle = env.config.clone();
-        sans_cle.cle_privee = dossier.0.join("absente.cle");
+        let env = env_server();
+        let mut without_key = env.config.clone();
+        without_key.private_key = folder.0.join("absente.cle");
         assert!(matches!(
-            config_serveur(&sans_cle).err(),
-            Some(ErreurNord::Tls { .. })
+            config_server(&without_key).err(),
+            Some(NorthError::Tls { .. })
         ));
-        let mut sans_cert = env.config.clone();
-        sans_cert.certificat = dossier.0.join("absent.pem");
+        let mut without_cert = env.config.clone();
+        without_cert.certificate = folder.0.join("absent.pem");
         assert!(matches!(
-            config_serveur(&sans_cert).err(),
-            Some(ErreurNord::Tls { .. })
+            config_server(&without_cert).err(),
+            Some(NorthError::Tls { .. })
         ));
 
-        // Config contradictoire (`ConfigTls::verifier` est appelée d'abord) : refus typé.
-        let mut contradictoire = env.config.clone();
-        contradictoire.exiger_certificat_client = true;
+        // Config contradictoire (`ConfigTls::verify` est appelée d'abord) : refus typé.
+        let mut contradictory = env.config.clone();
+        contradictory.require_client_certificate = true;
         assert!(matches!(
-            config_serveur(&contradictoire).err(),
-            Some(ErreurNord::Tls { .. })
+            config_server(&contradictory).err(),
+            Some(NorthError::Tls { .. })
         ));
 
         // Le matériel valide, lui, est accepté.
-        assert!(config_serveur(&env.config).is_ok());
+        assert!(config_server(&env.config).is_ok());
     }
 
     // exigence: RFC8040-2.2-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn tls_certificat_x509_v3() {
-        let env = env_serveur();
-        let serveur = servir(&env, None).await;
-        let client = tous_les_clients(&env, None);
-        let reponse = echanger(serveur.adresse, client, &get(None)).await.unwrap();
-        let presente = reponse
-            .certificats_serveur
+    async fn tls_certificate_x509_v3() {
+        let env = env_server();
+        let server = serve(&env, None).await;
+        let client = all_clients(&env, None);
+        let response = exchange(server.address, client, &get(None)).await.unwrap();
+        let present = response
+            .certificates_server
             .first()
             .expect("le serveur présente un certificat");
         assert!(
-            *presente == env.cert_serveur_der,
+            *present == env.cert_server_der,
             "le certificat présenté doit être celui de la config"
         );
-        let (_, analyse) = x509_parser::parse_x509_certificate(presente).unwrap();
-        assert_eq!(analyse.version(), x509_parser::x509::X509Version::V3);
+        let (_, analysis) = x509_parser::parse_x509_certificate(present).unwrap();
+        assert_eq!(analysis.version(), x509_parser::x509::X509Version::V3);
     }
 
     // exigence: RFC8040-2.2-MUST-2
     #[test]
-    fn tls_certificat_expire_refuse() {
-        let dossier = Dossier::nouveau();
-        let ca = nouvelle_autorite("Autorite des essais");
-        let expire = feuille(
+    fn tls_certificate_expired_refused() {
+        let folder = Folder::new();
+        let ca = new_authority("Autorite des essais");
+        let expire = leaf(
             &ca,
             Some("localhost"),
             vec![san_dns("localhost")],
             false,
             Some(((2019, 1, 1), (2020, 1, 1))),
         );
-        let certificat = dossier.ecrire("expire.pem", expire.pem.as_bytes(), 0o644);
-        let cle = dossier.ecrire("expire.cle", expire.cle_pem.as_bytes(), 0o600);
-        let config = ConfigTls::nouvelle(certificat, cle);
-        match config_serveur(&config).err() {
-            Some(ErreurNord::Tls { raison }) => assert!(
-                raison.to_lowercase().contains("expir"),
-                "le message doit dire « expiré » : {raison}"
+        let certificate = folder.write("expire.pem", expire.pem.as_bytes(), 0o644);
+        let key = folder.write("expire.cle", expire.pem_key.as_bytes(), 0o600);
+        let config = ConfigTls::new_value(certificate, key);
+        match config_server(&config).err() {
+            Some(NorthError::Tls { reason }) => assert!(
+                reason.to_lowercase().contains("expir"),
+                "le message doit dire « expiré » : {reason}"
             ),
-            autre => panic!("ErreurNord::Tls attendue, reçu {autre:?}"),
+            other => panic!("ErreurNord::Tls attendue, reçu {other:?}"),
         }
     }
 
     // exigence: RFC8040-2.2-MUST-2
     #[test]
-    fn tls_cle_privee_discordante() {
-        let dossier = Dossier::nouveau();
-        let ca = nouvelle_autorite("Autorite des essais");
-        let serveur = feuille(
+    fn tls_private_key_mismatched() {
+        let folder = Folder::new();
+        let ca = new_authority("Autorite des essais");
+        let server = leaf(
             &ca,
             Some("localhost"),
             vec![san_dns("localhost")],
             false,
             None,
         );
-        let autre = feuille(
+        let other = leaf(
             &ca,
             Some("localhost"),
             vec![san_dns("localhost")],
             false,
             None,
         );
-        let certificat = dossier.ecrire("serveur.pem", serveur.pem.as_bytes(), 0o644);
-        let cle_autre = dossier.ecrire("autre.cle", autre.cle_pem.as_bytes(), 0o600);
-        let config = ConfigTls::nouvelle(certificat.clone(), cle_autre);
+        let certificate = folder.write("serveur.pem", server.pem.as_bytes(), 0o644);
+        let other_key = folder.write("autre.cle", other.pem_key.as_bytes(), 0o600);
+        let config = ConfigTls::new_value(certificate.clone(), other_key);
         assert!(matches!(
-            config_serveur(&config).err(),
-            Some(ErreurNord::Tls { .. })
+            config_server(&config).err(),
+            Some(NorthError::Tls { .. })
         ));
         // Contrôle : avec la bonne clé, le même certificat est accepté.
-        let bonne = dossier.ecrire("bonne.cle", serveur.cle_pem.as_bytes(), 0o600);
-        assert!(config_serveur(&ConfigTls::nouvelle(certificat, bonne)).is_ok());
+        let correct = folder.write("bonne.cle", server.pem_key.as_bytes(), 0o600);
+        assert!(config_server(&ConfigTls::new_value(certificate, correct)).is_ok());
     }
 
     // ------------------------------------------------------------------------------------------
@@ -950,346 +950,346 @@ mod tests {
     // exigence: RFC8040-2.5-MUST-1
     // exigence: RFC8040-12-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn auth_sans_en_tete_401() {
-        let env = env_serveur();
-        let serveur = servir(&env, Some(auth_test(&[("alice", "x")], &[]))).await;
-        let client = tous_les_clients(&env, None);
-        let reponse = echanger(serveur.adresse, client, &get(None)).await.unwrap();
-        assert_eq!(reponse.statut(), Some(401));
-        let defi = reponse.entete("www-authenticate");
-        assert!(defi.is_some(), "WWW-Authenticate est exigé avec un 401");
-        assert!(defi.unwrap_or_default().to_lowercase().starts_with("basic"));
-        assert!(serveur.identites().is_empty());
+    async fn auth_without_header_401() {
+        let env = env_server();
+        let server = serve(&env, Some(auth_test(&[("alice", "x")], &[]))).await;
+        let client = all_clients(&env, None);
+        let response = exchange(server.address, client, &get(None)).await.unwrap();
+        assert_eq!(response.status(), Some(401));
+        let challenge = response.header("www-authenticate");
+        assert!(challenge.is_some(), "WWW-Authenticate est exigé avec un 401");
+        assert!(challenge.unwrap_or_default().to_lowercase().starts_with("basic"));
+        assert!(server.identities().is_empty());
     }
 
     // exigence: RFC8040-2.5-MUST-2
     // exigence: RFC8040-2.5-MUST-4
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn auth_basic_ok_identite() {
-        let mot_de_passe = format!("mdp-{}", alea_hex(8));
-        let env = env_serveur();
-        let serveur = servir(&env, Some(auth_test(&[("alice", &mot_de_passe)], &[]))).await;
-        let client = tous_les_clients(&env, None);
-        let reponse = echanger(
-            serveur.adresse,
+    async fn auth_basic_ok_identity() {
+        let password = format!("mdp-{}", random_hex(8));
+        let env = env_server();
+        let server = serve(&env, Some(auth_test(&[("alice", &password)], &[]))).await;
+        let client = all_clients(&env, None);
+        let response = exchange(
+            server.address,
             client,
-            &get(Some(&basic("alice", &mot_de_passe))),
+            &get(Some(&basic("alice", &password))),
         )
         .await
         .unwrap();
-        assert_eq!(reponse.statut(), Some(200));
-        assert_eq!(reponse.corps(), "nom=alice");
-        let identites = serveur.identites();
-        assert_eq!(identites.len(), 1);
-        assert_eq!(identites[0].nom, "alice");
+        assert_eq!(response.status(), Some(200));
+        assert_eq!(response.body(), "nom=alice");
+        let identities = server.identities();
+        assert_eq!(identities.len(), 1);
+        assert_eq!(identities[0].name, "alice");
     }
 
     // exigence: RFC8040-2.5-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn auth_basic_mauvais_mot_de_passe() {
-        let mot_de_passe = format!("mdp-{}", alea_hex(8));
-        let env = env_serveur();
-        let serveur = servir(&env, Some(auth_test(&[("alice", &mot_de_passe)], &[]))).await;
-        let client = tous_les_clients(&env, None);
-        let faux = format!("faux-{}", alea_hex(8));
-        let mauvais_mdp = echanger(
-            serveur.adresse,
+    async fn auth_basic_bad_password() {
+        let password = format!("mdp-{}", random_hex(8));
+        let env = env_server();
+        let server = serve(&env, Some(auth_test(&[("alice", &password)], &[]))).await;
+        let client = all_clients(&env, None);
+        let bogus = format!("faux-{}", random_hex(8));
+        let wrong_password = exchange(
+            server.address,
             client.clone(),
-            &get(Some(&basic("alice", &faux))),
+            &get(Some(&basic("alice", &bogus))),
         )
         .await
         .unwrap();
-        let nom_inconnu = echanger(
-            serveur.adresse,
+        let unknown_name = exchange(
+            server.address,
             client.clone(),
-            &get(Some(&basic("inconnu", &mot_de_passe))),
+            &get(Some(&basic("inconnu", &password))),
         )
         .await
         .unwrap();
-        assert_eq!(mauvais_mdp.statut(), Some(401));
-        assert_eq!(nom_inconnu.statut(), Some(401));
-        assert!(mauvais_mdp.entete("www-authenticate").is_some());
+        assert_eq!(wrong_password.status(), Some(401));
+        assert_eq!(unknown_name.status(), Some(401));
+        assert!(wrong_password.header("www-authenticate").is_some());
         // Rien ne distingue « nom inconnu » de « mot de passe faux ».
-        assert_eq!(mauvais_mdp.corps(), nom_inconnu.corps());
+        assert_eq!(wrong_password.body(), unknown_name.body());
         assert_eq!(
-            mauvais_mdp.entete("www-authenticate"),
-            nom_inconnu.entete("www-authenticate")
+            wrong_password.header("www-authenticate"),
+            unknown_name.header("www-authenticate")
         );
         // Et l'erreur de l'authentificateur est la même dans les deux cas.
-        let auth = auth_test(&[("alice", &mot_de_passe)], &[]);
-        let e1 = auth.verifier_mot_de_passe("alice", &faux, LOCAL, Porte::Restconf);
-        let e2 = auth.verifier_mot_de_passe("inconnu", &mot_de_passe, LOCAL, Porte::Restconf);
+        let auth = auth_test(&[("alice", &password)], &[]);
+        let e1 = auth.verify_password("alice", &bogus, LOCAL, Listener::Restconf);
+        let e2 = auth.verify_password("inconnu", &password, LOCAL, Listener::Restconf);
         match (e1, e2) {
             (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string()),
             _ => panic!("les deux vérifications doivent échouer"),
         }
-        assert!(serveur.identites().is_empty());
+        assert!(server.identities().is_empty());
     }
 
     // exigence: RFC8040-2.5-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn auth_schema_inconnu() {
-        let mot_de_passe = format!("mdp-{}", alea_hex(8));
-        let env = env_serveur();
-        let serveur = servir(&env, Some(auth_test(&[("alice", &mot_de_passe)], &[]))).await;
-        let client = tous_les_clients(&env, None);
-        let identifiants = base64_encoder(format!("alice:{mot_de_passe}").as_bytes());
-        for valeur in [
+    async fn auth_schema_unknown() {
+        let password = format!("mdp-{}", random_hex(8));
+        let env = env_server();
+        let server = serve(&env, Some(auth_test(&[("alice", &password)], &[]))).await;
+        let client = all_clients(&env, None);
+        let identifiers = base64_encoder(format!("alice:{password}").as_bytes());
+        for value in [
             "Foo xyz".to_owned(),
-            format!("Foo {identifiants}"),
-            format!("Bearer {identifiants}"),
-            format!("Digest {identifiants}"),
+            format!("Foo {identifiers}"),
+            format!("Bearer {identifiers}"),
+            format!("Digest {identifiers}"),
         ] {
-            let reponse = echanger(
-                serveur.adresse,
+            let response = exchange(
+                server.address,
                 client.clone(),
-                &get(Some(valeur.as_bytes())),
+                &get(Some(value.as_bytes())),
             )
             .await
             .unwrap();
-            assert_eq!(reponse.statut(), Some(401), "schéma refusé : {valeur:.12}");
-            assert!(reponse.entete("www-authenticate").is_some());
+            assert_eq!(response.status(), Some(401), "schéma refusé : {value:.12}");
+            assert!(response.header("www-authenticate").is_some());
         }
-        assert!(serveur.identites().is_empty());
+        assert!(server.identities().is_empty());
     }
 
     // exigence: RFC8040-2.5-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn auth_basic_mal_forme() {
-        let mot_de_passe = format!("mdp-{}", alea_hex(8));
-        let env = env_serveur();
-        let serveur = servir(&env, Some(auth_test(&[("alice", &mot_de_passe)], &[]))).await;
-        let client = tous_les_clients(&env, None);
-        let sans_deux_points = base64_encoder(b"alicesansdeuxpoints");
-        for valeur in [
+    async fn auth_basic_malformed() {
+        let password = format!("mdp-{}", random_hex(8));
+        let env = env_server();
+        let server = serve(&env, Some(auth_test(&[("alice", &password)], &[]))).await;
+        let client = all_clients(&env, None);
+        let without_colon = base64_encoder(b"alicesansdeuxpoints");
+        for value in [
             "Basic !!!pas-du-base64!!!".to_owned(),
-            format!("Basic {sans_deux_points}"),
+            format!("Basic {without_colon}"),
             "Basic".to_owned(),
             "Basic ".to_owned(),
             "Basic =".to_owned(),
             String::new(),
         ] {
-            let reponse = echanger(
-                serveur.adresse,
+            let response = exchange(
+                server.address,
                 client.clone(),
-                &get(Some(valeur.as_bytes())),
+                &get(Some(value.as_bytes())),
             )
             .await
             .unwrap();
             assert_eq!(
-                reponse.statut(),
+                response.status(),
                 Some(401),
-                "en-tête mal formé : {valeur:?}"
+                "en-tête mal formé : {value:?}"
             );
         }
         // Pas de plantage : une requête correcte réussit ensuite.
-        let reponse = echanger(
-            serveur.adresse,
+        let response = exchange(
+            server.address,
             client,
-            &get(Some(&basic("alice", &mot_de_passe))),
+            &get(Some(&basic("alice", &password))),
         )
         .await
         .unwrap();
-        assert_eq!(reponse.statut(), Some(200));
+        assert_eq!(response.status(), Some(200));
     }
 
     // exigence: RFC8040-2.5-MUST-3
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn auth_certificat_client_associe() {
+    async fn auth_certificate_client_associated() {
         // Règle « nom commun » : le certificat de CN `alice` donne l'utilisateur `alice`.
-        let env = env_avec_clients(vec![RegleNomCertificat::NomCommun], false);
+        let env = env_with_clients(vec![CertificateNameRule::CommonName], false);
         let ca = env.clients.as_ref().unwrap();
-        let alice = feuille(ca, Some("alice"), vec![], true, None);
-        let auth = auth_test(&[("alice", "x")], &env.config.regles_nom);
-        let serveur = servir(&env, Some(auth)).await;
-        let client = tous_les_clients(&env, Some(&alice));
-        let reponse = echanger(serveur.adresse, client, &get(None)).await.unwrap();
-        assert_eq!(reponse.statut(), Some(200));
-        let identites = serveur.identites();
-        assert_eq!(identites.len(), 1);
-        assert_eq!(identites[0].nom, "alice");
-        assert_eq!(identites[0].methode, Methode::Certificat);
+        let alice = leaf(ca, Some("alice"), vec![], true, None);
+        let auth = auth_test(&[("alice", "x")], &env.config.name_rules);
+        let server = serve(&env, Some(auth)).await;
+        let client = all_clients(&env, Some(&alice));
+        let response = exchange(server.address, client, &get(None)).await.unwrap();
+        assert_eq!(response.status(), Some(200));
+        let identities = server.identities();
+        assert_eq!(identities.len(), 1);
+        assert_eq!(identities[0].name, "alice");
+        assert_eq!(identities[0].method, Method::Certificate);
 
         // Règle « empreinte » : le nom vient de la config, pas du certificat.
-        let autre = feuille(ca, Some("zzz"), vec![], true, None);
-        let mut env2 = env_avec_clients(
-            vec![RegleNomCertificat::Empreinte {
-                empreinte_hex: empreinte_hex(&autre.der),
-                nom: "alice".to_owned(),
+        let other = leaf(ca, Some("zzz"), vec![], true, None);
+        let mut env2 = env_with_clients(
+            vec![CertificateNameRule::Fingerprint {
+                fingerprint_hex: fingerprint_hex(&other.der),
+                name: "alice".to_owned(),
             }],
             false,
         );
         // Le certificat client doit être signé par l'autorité de CE serveur.
-        let autre = feuille(
+        let other = leaf(
             env2.clients.as_ref().unwrap(),
             Some("zzz"),
             vec![],
             true,
             None,
         );
-        env2.config.regles_nom = vec![RegleNomCertificat::Empreinte {
-            empreinte_hex: empreinte_hex(&autre.der),
-            nom: "alice".to_owned(),
+        env2.config.name_rules = vec![CertificateNameRule::Fingerprint {
+            fingerprint_hex: fingerprint_hex(&other.der),
+            name: "alice".to_owned(),
         }];
-        let auth2 = auth_test(&[("alice", "x")], &env2.config.regles_nom);
-        let serveur2 = servir(&env2, Some(auth2)).await;
-        let client2 = tous_les_clients(&env2, Some(&autre));
-        let reponse2 = echanger(serveur2.adresse, client2, &get(None))
+        let auth2 = auth_test(&[("alice", "x")], &env2.config.name_rules);
+        let serveur2 = serve(&env2, Some(auth2)).await;
+        let client2 = all_clients(&env2, Some(&other));
+        let reponse2 = exchange(serveur2.address, client2, &get(None))
             .await
             .unwrap();
-        assert_eq!(reponse2.statut(), Some(200));
-        assert_eq!(serveur2.identites()[0].nom, "alice");
+        assert_eq!(reponse2.status(), Some(200));
+        assert_eq!(serveur2.identities()[0].name, "alice");
     }
 
     // exigence: RFC8040-2.5-MUST-3
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn auth_certificat_autorite_inconnue() {
-        for exiger in [false, true] {
-            let env = env_avec_clients(vec![RegleNomCertificat::NomCommun], exiger);
-            let inconnue = nouvelle_autorite("Autorite inconnue du serveur");
-            let intrus = feuille(&inconnue, Some("alice"), vec![], true, None);
-            let serveur = servir(
+    async fn auth_certificate_authority_unknown() {
+        for require in [false, true] {
+            let env = env_with_clients(vec![CertificateNameRule::CommonName], require);
+            let unknown_entry = new_authority("Autorite inconnue du serveur");
+            let intruder = leaf(&unknown_entry, Some("alice"), vec![], true, None);
+            let server = serve(
                 &env,
-                Some(auth_test(&[("alice", "x")], &env.config.regles_nom)),
+                Some(auth_test(&[("alice", "x")], &env.config.name_rules)),
             )
             .await;
-            let client = tous_les_clients(&env, Some(&intrus));
-            let resultat = echanger(serveur.adresse, client, &get(None)).await;
+            let client = all_clients(&env, Some(&intruder));
+            let outcome = exchange(server.address, client, &get(None)).await;
             assert!(
-                refusee(&resultat),
+                denied(&outcome),
                 "certificat d'une autorité inconnue accepté"
             );
-            assert!(serveur.identites().is_empty());
+            assert!(server.identities().is_empty());
         }
     }
 
     // exigence: RFC8040-2.5-MUST-3
     // exigence: RFC8040-2.5-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn auth_certificat_sans_regle() {
+    async fn auth_certificate_without_rule() {
         // Aucune règle ne correspond (empreinte d'un autre certificat) : pas d'identité, `401`.
-        let env = env_avec_clients(
-            vec![RegleNomCertificat::Empreinte {
-                empreinte_hex: "00".repeat(32),
-                nom: "zoe".to_owned(),
+        let env = env_with_clients(
+            vec![CertificateNameRule::Fingerprint {
+                fingerprint_hex: "00".repeat(32),
+                name: "zoe".to_owned(),
             }],
             false,
         );
         let ca = env.clients.as_ref().unwrap();
-        let alice = feuille(ca, Some("alice"), vec![], true, None);
-        let auth = auth_test(&[("alice", "x"), ("zoe", "x")], &env.config.regles_nom);
-        let serveur = servir(&env, Some(auth)).await;
-        let client = tous_les_clients(&env, Some(&alice));
-        let reponse = echanger(serveur.adresse, client, &get(None)).await.unwrap();
-        assert_eq!(reponse.statut(), Some(401));
-        assert!(reponse.entete("www-authenticate").is_some());
-        assert!(serveur.identites().is_empty());
+        let alice = leaf(ca, Some("alice"), vec![], true, None);
+        let auth = auth_test(&[("alice", "x"), ("zoe", "x")], &env.config.name_rules);
+        let server = serve(&env, Some(auth)).await;
+        let client = all_clients(&env, Some(&alice));
+        let response = exchange(server.address, client, &get(None)).await.unwrap();
+        assert_eq!(response.status(), Some(401));
+        assert!(response.header("www-authenticate").is_some());
+        assert!(server.identities().is_empty());
 
         // Règle « nom commun » qui donne un nom que le serveur ne connaît pas : `401` aussi.
-        let env = env_avec_clients(vec![RegleNomCertificat::NomCommun], false);
+        let env = env_with_clients(vec![CertificateNameRule::CommonName], false);
         let ca = env.clients.as_ref().unwrap();
-        let mallory = feuille(ca, Some("mallory"), vec![], true, None);
-        let auth = auth_test(&[("alice", "x")], &env.config.regles_nom);
-        let serveur = servir(&env, Some(auth)).await;
-        let client = tous_les_clients(&env, Some(&mallory));
-        let reponse = echanger(serveur.adresse, client, &get(None)).await.unwrap();
-        assert_eq!(reponse.statut(), Some(401));
-        assert!(serveur.identites().is_empty());
+        let mallory = leaf(ca, Some("mallory"), vec![], true, None);
+        let auth = auth_test(&[("alice", "x")], &env.config.name_rules);
+        let server = serve(&env, Some(auth)).await;
+        let client = all_clients(&env, Some(&mallory));
+        let response = exchange(server.address, client, &get(None)).await.unwrap();
+        assert_eq!(response.status(), Some(401));
+        assert!(server.identities().is_empty());
     }
 
     // exigence: RFC8040-2.5-MUST-3
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn auth_certificat_exige_sans_certificat() {
-        let env = env_avec_clients(vec![RegleNomCertificat::NomCommun], true);
-        let serveur = servir(
+    async fn auth_certificate_required_without_certificate() {
+        let env = env_with_clients(vec![CertificateNameRule::CommonName], true);
+        let server = serve(
             &env,
-            Some(auth_test(&[("alice", "x")], &env.config.regles_nom)),
+            Some(auth_test(&[("alice", "x")], &env.config.name_rules)),
         )
         .await;
-        let sans_certificat = tous_les_clients(&env, None);
-        let resultat = echanger(
-            serveur.adresse,
-            sans_certificat,
+        let without_certificate = all_clients(&env, None);
+        let outcome = exchange(
+            server.address,
+            without_certificate,
             &get(Some(&basic("alice", "x"))),
         )
         .await;
         assert!(
-            refusee(&resultat),
+            denied(&outcome),
             "un client sans certificat doit être refusé"
         );
-        assert!(serveur.identites().is_empty());
+        assert!(server.identities().is_empty());
 
         // Contrôle : avec un certificat valide, le même serveur répond.
         let ca = env.clients.as_ref().unwrap();
-        let alice = feuille(ca, Some("alice"), vec![], true, None);
-        let avec = tous_les_clients(&env, Some(&alice));
-        let reponse = echanger(serveur.adresse, avec, &get(None)).await.unwrap();
-        assert_eq!(reponse.statut(), Some(200));
+        let alice = leaf(ca, Some("alice"), vec![], true, None);
+        let with = all_clients(&env, Some(&alice));
+        let response = exchange(server.address, with, &get(None)).await.unwrap();
+        assert_eq!(response.status(), Some(200));
     }
 
     /// Certificat d'essai : CN, SAN dans l'ordre donné.
-    fn certificat_pour_noms(cn: Option<&str>, sans: Vec<SanType>) -> Vec<u8> {
-        let ca = nouvelle_autorite("Autorite des noms");
-        feuille(&ca, cn, sans, true, None).der
+    fn certificate_for_names(cn: Option<&str>, without: Vec<SanType>) -> Vec<u8> {
+        let ca = new_authority("Autorite des noms");
+        leaf(&ca, cn, without, true, None).der
     }
 
     // exigence: RFC8040-2.5-MUST-3
     #[test]
-    fn auth_regle_empreinte_ordre() {
-        let der = certificat_pour_noms(Some("alice"), vec![san_mail("alice@example.org")]);
-        let bonne = empreinte_hex(&der);
-        let autre = "ab".repeat(32);
-        let empreinte = |hex: &str, nom: &str| RegleNomCertificat::Empreinte {
-            empreinte_hex: hex.to_owned(),
-            nom: nom.to_owned(),
+    fn auth_rule_fingerprint_order() {
+        let der = certificate_for_names(Some("alice"), vec![san_mail("alice@example.org")]);
+        let correct = fingerprint_hex(&der);
+        let other = "ab".repeat(32);
+        let fingerprint = |hex: &str, name: &str| CertificateNameRule::Fingerprint {
+            fingerprint_hex: hex.to_owned(),
+            name: name.to_owned(),
         };
 
         // Règle « empreinte » : le nom de la config.
         assert_eq!(
-            nom_depuis_certificat(&der, &[empreinte(&bonne, "compte-ops")]),
+            name_from_certificate(&der, &[fingerprint(&correct, "compte-ops")]),
             Some("compte-ops".to_owned())
         );
         // Une empreinte qui ne correspond pas : aucune identité.
         assert_eq!(
-            nom_depuis_certificat(&der, &[empreinte(&autre, "intrus")]),
+            name_from_certificate(&der, &[fingerprint(&other, "intrus")]),
             None
         );
         // Aucune règle : aucune identité.
-        assert_eq!(nom_depuis_certificat(&der, &[]), None);
+        assert_eq!(name_from_certificate(&der, &[]), None);
         // La première règle qui correspond gagne.
         assert_eq!(
-            nom_depuis_certificat(
+            name_from_certificate(
                 &der,
-                &[empreinte(&bonne, "premiere"), empreinte(&bonne, "seconde")]
+                &[fingerprint(&correct, "premiere"), fingerprint(&correct, "seconde")]
             ),
             Some("premiere".to_owned())
         );
         assert_eq!(
-            nom_depuis_certificat(
+            name_from_certificate(
                 &der,
-                &[empreinte(&bonne, "premiere"), RegleNomCertificat::NomCommun]
+                &[fingerprint(&correct, "premiere"), CertificateNameRule::CommonName]
             ),
             Some("premiere".to_owned())
         );
         assert_eq!(
-            nom_depuis_certificat(
+            name_from_certificate(
                 &der,
-                &[RegleNomCertificat::NomCommun, empreinte(&bonne, "premiere")]
+                &[CertificateNameRule::CommonName, fingerprint(&correct, "premiere")]
             ),
             Some("alice".to_owned())
         );
         // Une règle qui ne correspond pas est sautée : la suivante donne le nom.
         assert_eq!(
-            nom_depuis_certificat(
+            name_from_certificate(
                 &der,
-                &[empreinte(&autre, "intrus"), empreinte(&bonne, "ops")]
+                &[fingerprint(&other, "intrus"), fingerprint(&correct, "ops")]
             ),
             Some("ops".to_owned())
         );
         assert_eq!(
-            nom_depuis_certificat(
+            name_from_certificate(
                 &der,
-                &[empreinte(&autre, "intrus"), RegleNomCertificat::NomCommun]
+                &[fingerprint(&other, "intrus"), CertificateNameRule::CommonName]
             ),
             Some("alice".to_owned())
         );
@@ -1297,29 +1297,29 @@ mod tests {
 
     // exigence: RFC8040-2.5-MUST-3
     #[test]
-    fn auth_regle_nom_commun() {
-        let alice = certificat_pour_noms(Some("alice"), vec![]);
+    fn auth_rule_common_name() {
+        let alice = certificate_for_names(Some("alice"), vec![]);
         assert_eq!(
-            nom_depuis_certificat(&alice, &[RegleNomCertificat::NomCommun]),
+            name_from_certificate(&alice, &[CertificateNameRule::CommonName]),
             Some("alice".to_owned())
         );
         // Un nom commun différent donne un autre nom, jamais `alice`.
-        let bob = certificat_pour_noms(Some("bob"), vec![]);
-        let nom = nom_depuis_certificat(&bob, &[RegleNomCertificat::NomCommun]);
-        assert_eq!(nom, Some("bob".to_owned()));
-        assert!(nom != Some("alice".to_owned()));
+        let bob = certificate_for_names(Some("bob"), vec![]);
+        let name = name_from_certificate(&bob, &[CertificateNameRule::CommonName]);
+        assert_eq!(name, Some("bob".to_owned()));
+        assert!(name != Some("alice".to_owned()));
         // Pas de nom commun : aucune identité.
-        let sans_cn = certificat_pour_noms(None, vec![san_dns("alice")]);
+        let without_cn = certificate_for_names(None, vec![san_dns("alice")]);
         assert_eq!(
-            nom_depuis_certificat(&sans_cn, &[RegleNomCertificat::NomCommun]),
+            name_from_certificate(&without_cn, &[CertificateNameRule::CommonName]),
             None
         );
     }
 
     // exigence: RFC8040-2.5-MUST-3
     #[test]
-    fn auth_regle_san() {
-        let der = certificat_pour_noms(
+    fn auth_rule_san() {
+        let der = certificate_for_names(
             Some("cn-ignore"),
             vec![
                 san_dns("hote.example.org"),
@@ -1328,189 +1328,189 @@ mod tests {
                 SanType::IpAddress(IpAddr::from([192, 0, 2, 7])),
             ],
         );
-        let san = |g| RegleNomCertificat::PremierSan(g);
+        let san = |g| CertificateNameRule::FirstSan(g);
         // Le premier SAN du genre demandé.
         assert_eq!(
-            nom_depuis_certificat(&der, &[san(GenreSan::Rfc822)]),
+            name_from_certificate(&der, &[san(PlaintextKind::Rfc822)]),
             Some("alice@example.org".to_owned())
         );
         assert_eq!(
-            nom_depuis_certificat(&der, &[san(GenreSan::Dns)]),
+            name_from_certificate(&der, &[san(PlaintextKind::Dns)]),
             Some("hote.example.org".to_owned())
         );
         assert_eq!(
-            nom_depuis_certificat(&der, &[san(GenreSan::Ip)]),
+            name_from_certificate(&der, &[san(PlaintextKind::Ip)]),
             Some("192.0.2.7".to_owned())
         );
         // Le premier SAN, quel qu'en soit le genre : dans l'ordre du certificat.
         assert_eq!(
-            nom_depuis_certificat(&der, &[RegleNomCertificat::NomAlternatif]),
+            name_from_certificate(&der, &[CertificateNameRule::AlternativeName]),
             Some("hote.example.org".to_owned())
         );
 
         // Aucun SAN du genre : la règle suivante s'applique.
-        let sans_courrier = certificat_pour_noms(Some("alice"), vec![san_dns("hote.example.org")]);
+        let without_mail = certificate_for_names(Some("alice"), vec![san_dns("hote.example.org")]);
         assert_eq!(
-            nom_depuis_certificat(&sans_courrier, &[san(GenreSan::Rfc822)]),
+            name_from_certificate(&without_mail, &[san(PlaintextKind::Rfc822)]),
             None
         );
         assert_eq!(
-            nom_depuis_certificat(
-                &sans_courrier,
-                &[san(GenreSan::Rfc822), RegleNomCertificat::NomCommun]
+            name_from_certificate(
+                &without_mail,
+                &[san(PlaintextKind::Rfc822), CertificateNameRule::CommonName]
             ),
             Some("alice".to_owned())
         );
         assert_eq!(
-            nom_depuis_certificat(&sans_courrier, &[san(GenreSan::Rfc822), san(GenreSan::Dns)]),
+            name_from_certificate(&without_mail, &[san(PlaintextKind::Rfc822), san(PlaintextKind::Dns)]),
             Some("hote.example.org".to_owned())
         );
         // Aucun SAN du tout.
-        let nu = certificat_pour_noms(Some("alice"), vec![]);
+        let bare = certificate_for_names(Some("alice"), vec![]);
         assert_eq!(
-            nom_depuis_certificat(&nu, &[RegleNomCertificat::NomAlternatif]),
+            name_from_certificate(&bare, &[CertificateNameRule::AlternativeName]),
             None
         );
     }
 
     // exigence: RFC6241-2.2-MUST-3
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn identite_fournie_au_gestionnaire() {
-        let mot_de_passe = format!("mdp-{}", alea_hex(8));
-        let env = env_avec_clients(vec![RegleNomCertificat::NomCommun], false);
+    async fn identity_provided_to_manager() {
+        let password = format!("mdp-{}", random_hex(8));
+        let env = env_with_clients(vec![CertificateNameRule::CommonName], false);
         let ca = env.clients.as_ref().unwrap();
-        let bob = feuille(ca, Some("bob"), vec![], true, None);
+        let bob = leaf(ca, Some("bob"), vec![], true, None);
         let auth = auth_test(
-            &[("alice", &mot_de_passe), ("bob", "inutile")],
-            &env.config.regles_nom,
+            &[("alice", &password), ("bob", "inutile")],
+            &env.config.name_rules,
         );
-        let serveur = servir(&env, Some(auth)).await;
+        let server = serve(&env, Some(auth)).await;
 
-        let sans_certificat = tous_les_clients(&env, None);
-        let r1 = echanger(
-            serveur.adresse,
-            sans_certificat,
-            &get(Some(&basic("alice", &mot_de_passe))),
+        let without_certificate = all_clients(&env, None);
+        let r1 = exchange(
+            server.address,
+            without_certificate,
+            &get(Some(&basic("alice", &password))),
         )
         .await
         .unwrap();
-        assert_eq!(r1.statut(), Some(200));
-        let avec_certificat = tous_les_clients(&env, Some(&bob));
-        let r2 = echanger(serveur.adresse, avec_certificat, &get(None))
+        assert_eq!(r1.status(), Some(200));
+        let with_certificate = all_clients(&env, Some(&bob));
+        let r2 = exchange(server.address, with_certificate, &get(None))
             .await
             .unwrap();
-        assert_eq!(r2.statut(), Some(200));
+        assert_eq!(r2.status(), Some(200));
 
-        let identites = serveur.identites();
-        assert_eq!(identites.len(), 2);
-        let attendue_mdp = Identite::nouvelle("alice", Methode::MotDePasse, LOCAL, Porte::Restconf);
+        let identities = server.identities();
+        assert_eq!(identities.len(), 2);
+        let expected_password = Identity::new_value("alice", Method::Password, LOCAL, Listener::Restconf);
         assert!(
-            identites[0] == attendue_mdp,
+            identities[0] == expected_password,
             "identité reçue : {:?}",
-            identites[0]
+            identities[0]
         );
-        let attendue_cert = Identite::nouvelle("bob", Methode::Certificat, LOCAL, Porte::Restconf);
+        let expected_cert = Identity::new_value("bob", Method::Certificate, LOCAL, Listener::Restconf);
         assert!(
-            identites[1] == attendue_cert,
+            identities[1] == expected_cert,
             "identité reçue : {:?}",
-            identites[1]
+            identities[1]
         );
         // RESTCONF n'a pas de session.
-        assert_eq!(identites[0].session, None);
+        assert_eq!(identities[0].session, None);
     }
 
     // exigence: BRIEF-SEC-5
     #[test]
-    fn identite_et_config_debug_masques() {
-        let marque = format!("CLE-SECRETE-{}", alea_hex(6));
-        let secret = format!("mdp-{}", alea_hex(8));
-        let mut config = ConfigTls::nouvelle(
+    fn identity_and_config_debug_masked() {
+        let brand = format!("CLE-SECRETE-{}", random_hex(6));
+        let secret = format!("mdp-{}", random_hex(8));
+        let mut config = ConfigTls::new_value(
             PathBuf::from("/etc/nos/serveur.pem"),
-            PathBuf::from(format!("/etc/nos/{marque}/serveur.cle")),
+            PathBuf::from(format!("/etc/nos/{brand}/serveur.cle")),
         );
-        config.autorites_clients = Some(PathBuf::from("/etc/nos/clients.pem"));
-        config.regles_nom = vec![RegleNomCertificat::Empreinte {
-            empreinte_hex: "ab".repeat(32),
-            nom: "alice".to_owned(),
+        config.client_authorities = Some(PathBuf::from("/etc/nos/clients.pem"));
+        config.name_rules = vec![CertificateNameRule::Fingerprint {
+            fingerprint_hex: "ab".repeat(32),
+            name: "alice".to_owned(),
         }];
-        let affichage = format!("{config:?}");
-        assert!(affichage.contains("ConfigTls"), "type absent : {affichage}");
+        let display = format!("{config:?}");
+        assert!(display.contains("ConfigTls"), "type absent : {display}");
         assert!(
-            !affichage.contains(&marque),
-            "le chemin de la clé privée ne doit pas apparaître : {affichage}"
+            !display.contains(&brand),
+            "le chemin de la clé privée ne doit pas apparaître : {display}"
         );
-        assert!(!affichage.contains("serveur.cle"));
-        assert!(!affichage.to_lowercase().contains("begin private key"));
-        let copie = config.clone();
-        assert!(copie == config);
+        assert!(!display.contains("serveur.cle"));
+        assert!(!display.to_lowercase().contains("begin private key"));
+        let copy = config.clone();
+        assert!(copy == config);
 
-        let identite = Identite::nouvelle("alice", Methode::MotDePasse, LOCAL, Porte::Restconf)
-            .avec_session(7);
-        let affichage = format!("{identite:?}");
-        assert!(affichage.contains("alice"));
-        assert!(!affichage.contains(&secret));
+        let identity = Identity::new_value("alice", Method::Password, LOCAL, Listener::Restconf)
+            .with_session(7);
+        let display = format!("{identity:?}");
+        assert!(display.contains("alice"));
+        assert!(!display.contains(&secret));
         for interdit in ["passw", "mot_de_passe", "secret", "token", "jeton"] {
             assert!(
-                !affichage.to_lowercase().contains(interdit),
-                "champ suspect « {interdit} » dans {affichage}"
+                !display.to_lowercase().contains(interdit),
+                "champ suspect « {interdit} » dans {display}"
             );
         }
-        let autre = Identite::nouvelle("alice", Methode::MotDePasse, LOCAL, Porte::Restconf)
-            .avec_session(7);
-        assert!(identite == autre);
+        let other = Identity::new_value("alice", Method::Password, LOCAL, Listener::Restconf)
+            .with_session(7);
+        assert!(identity == other);
     }
 
     // ------------------------------------------------------------------------------------------
     // Robustesse
     // ------------------------------------------------------------------------------------------
 
-    struct Banc {
+    struct Bench {
         rt: tokio::runtime::Runtime,
-        adresse: SocketAddr,
+        address: SocketAddr,
         client: Arc<ClientConfig>,
-        _serveur: Serveur,
+        _server: Server,
         _env: Env,
     }
 
-    static BANC: OnceLock<Banc> = OnceLock::new();
+    static BENCH: OnceLock<Bench> = OnceLock::new();
 
     /// Un serveur et un client partagés par tous les cas des propriétés.
-    fn banc() -> &'static Banc {
-        BANC.get_or_init(|| {
+    fn bench() -> &'static Bench {
+        BENCH.get_or_init(|| {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
                 .build()
                 .unwrap();
-            let env = env_serveur();
-            let serveur = rt.block_on(servir(&env, Some(auth_test(&[("alice", "x")], &[]))));
-            let client = tous_les_clients(&env, None);
-            Banc {
+            let env = env_server();
+            let server = rt.block_on(serve(&env, Some(auth_test(&[("alice", "x")], &[]))));
+            let client = all_clients(&env, None);
+            Bench {
                 rt,
-                adresse: serveur.adresse,
+                address: server.address,
                 client,
-                _serveur: serveur,
+                _server: server,
                 _env: env,
             }
         })
     }
 
-    static CERTIFICAT_PROP: OnceLock<Vec<u8>> = OnceLock::new();
+    static OWN_CERTIFICATE: OnceLock<Vec<u8>> = OnceLock::new();
 
-    fn certificat_prop() -> &'static Vec<u8> {
-        CERTIFICAT_PROP
-            .get_or_init(|| certificat_pour_noms(Some("alice"), vec![san_mail("a@example.org")]))
+    fn certificate_prop() -> &'static Vec<u8> {
+        OWN_CERTIFICATE
+            .get_or_init(|| certificate_for_names(Some("alice"), vec![san_mail("a@example.org")]))
     }
 
-    fn regles_toutes() -> Vec<RegleNomCertificat> {
+    fn all_rules() -> Vec<CertificateNameRule> {
         vec![
-            RegleNomCertificat::Empreinte {
-                empreinte_hex: "00".repeat(32),
-                nom: "x".to_owned(),
+            CertificateNameRule::Fingerprint {
+                fingerprint_hex: "00".repeat(32),
+                name: "x".to_owned(),
             },
-            RegleNomCertificat::NomCommun,
-            RegleNomCertificat::NomAlternatif,
-            RegleNomCertificat::PremierSan(GenreSan::Dns),
+            CertificateNameRule::CommonName,
+            CertificateNameRule::AlternativeName,
+            CertificateNameRule::FirstSan(PlaintextKind::Dns),
         ]
     }
 
@@ -1524,123 +1524,123 @@ mod tests {
         // exigence: BRIEF-TEST-7
         #[test]
         fn auth_en_tetes_aleatoires(
-            octets in prop_oneof![
+            bytes in prop_oneof![
                 proptest::collection::vec(any::<u8>(), 0..512),
                 proptest::collection::vec(any::<u8>(), 8_000..70_000),
             ]
         ) {
             // CR et LF couperaient l'en-tête : le reste est quelconque.
-            let valeur: Vec<u8> = octets
+            let value: Vec<u8> = bytes
                 .into_iter()
                 .map(|o| if o == b'\r' || o == b'\n' { b' ' } else { o })
                 .collect();
-            let banc = banc();
-            let reponse = banc
+            let bench = bench();
+            let response = bench
                 .rt
-                .block_on(echanger(banc.adresse, banc.client.clone(), &get(Some(&valeur))));
-            let reponse = reponse.map_err(|e| TestCaseError::fail(format!("échange : {e}")))?;
-            let statut = reponse.statut();
-            prop_assert!(statut == Some(401) || statut == Some(400), "statut {statut:?}");
+                .block_on(exchange(bench.address, bench.client.clone(), &get(Some(&value))));
+            let response = response.map_err(|e| TestCaseError::fail(format!("échange : {e}")))?;
+            let status = response.status();
+            prop_assert!(status == Some(401) || status == Some(400), "statut {status:?}");
         }
 
         // exigence: BRIEF-TEST-7
         #[test]
         fn nom_certificat_octets_quelconques(der in proptest::collection::vec(any::<u8>(), 0..4096)) {
-            prop_assert_eq!(nom_depuis_certificat(&der, &regles_toutes()), None);
+            prop_assert_eq!(name_from_certificate(&der, &all_rules()), None);
         }
 
         // exigence: BRIEF-TEST-7
         #[test]
-        fn nom_certificat_tronque(coupe in 0usize..2048) {
-            let der = certificat_prop();
-            let coupe = coupe % der.len();
-            prop_assert_eq!(nom_depuis_certificat(&der[..coupe], &regles_toutes()), None);
+        fn nom_certificat_tronque(cut in 0usize..2048) {
+            let der = certificate_prop();
+            let cut = cut % der.len();
+            prop_assert_eq!(name_from_certificate(&der[..cut], &all_rules()), None);
         }
     }
 
     // exigence: BRIEF-TEST-7
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn auth_nom_de_1_mio_borne() {
-        let env = env_serveur();
-        let serveur = servir(&env, Some(auth_test(&[("alice", "x")], &[]))).await;
-        let client = tous_les_clients(&env, None);
-        let mio = 1024 * 1024;
-        let long_nom = "a".repeat(mio);
-        let debut = std::time::Instant::now();
-        let reponse = echanger(
-            serveur.adresse,
+    async fn auth_name_1_mib_bound() {
+        let env = env_server();
+        let server = serve(&env, Some(auth_test(&[("alice", "x")], &[]))).await;
+        let client = all_clients(&env, None);
+        let mib = 1024 * 1024;
+        let long_name = "a".repeat(mib);
+        let start = std::time::Instant::now();
+        let response = exchange(
+            server.address,
             client.clone(),
-            &get(Some(&basic(&long_nom, "x"))),
+            &get(Some(&basic(&long_name, "x"))),
         )
         .await
         .unwrap();
-        let statut = reponse.statut();
+        let status = response.status();
         assert!(
-            statut == Some(400) || statut == Some(401),
-            "statut {statut:?}"
+            status == Some(400) || status == Some(401),
+            "statut {status:?}"
         );
-        assert!(reponse.octets.len() < 4096, "réponse bornée");
+        assert!(response.bytes.len() < 4096, "réponse bornée");
         // Même chose pour un mot de passe de 1 Mio.
-        let long_mdp = "b".repeat(mio);
-        let reponse = echanger(
-            serveur.adresse,
+        let long_password = "b".repeat(mib);
+        let response = exchange(
+            server.address,
             client.clone(),
-            &get(Some(&basic("alice", &long_mdp))),
+            &get(Some(&basic("alice", &long_password))),
         )
         .await
         .unwrap();
-        let statut = reponse.statut();
+        let status = response.status();
         assert!(
-            statut == Some(400) || statut == Some(401),
-            "statut {statut:?}"
+            status == Some(400) || status == Some(401),
+            "statut {status:?}"
         );
-        assert!(debut.elapsed() < Duration::from_secs(25), "refus trop lent");
-        assert!(serveur.identites().is_empty());
+        assert!(start.elapsed() < Duration::from_secs(25), "refus trop lent");
+        assert!(server.identities().is_empty());
         // Le serveur répond toujours ensuite.
-        let ok = echanger(serveur.adresse, client, &get(Some(&basic("alice", "x"))))
+        let ok = exchange(server.address, client, &get(Some(&basic("alice", "x"))))
             .await
             .unwrap();
-        assert_eq!(ok.statut(), Some(200));
+        assert_eq!(ok.status(), Some(200));
     }
 
     // exigence: BRIEF-SEC-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn tls_metriques_refuse_clair_accepte_tls() {
+    async fn tls_metrics_refused_plain_accepted_tls() {
         // Écouteur de métriques monté avec la même config TLS, sans authentification.
-        let env = env_serveur();
-        let serveur = servir(&env, None).await;
+        let env = env_server();
+        let server = serve(&env, None).await;
 
         // En clair : aucune donnée HTTP, connexion fermée.
-        let mut tcp = TcpStream::connect(serveur.adresse).await.unwrap();
+        let mut tcp = TcpStream::connect(server.address).await.unwrap();
         tcp.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .await
             .unwrap();
-        let mut recu = Vec::new();
-        let mut tampon = [0u8; 4096];
-        let lecture = timeout(Duration::from_secs(10), async {
+        let mut received = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let reading = timeout(Duration::from_secs(10), async {
             loop {
-                match tcp.read(&mut tampon).await {
+                match tcp.read(&mut buffer).await {
                     Ok(0) | Err(_) => break,
-                    Ok(n) => recu.extend_from_slice(&tampon[..n]),
+                    Ok(n) => received.extend_from_slice(&buffer[..n]),
                 }
             }
         })
         .await;
-        assert!(lecture.is_ok(), "connexion en clair non fermée");
+        assert!(reading.is_ok(), "connexion en clair non fermée");
         assert!(
-            !recu.starts_with(b"HTTP/"),
-            "réponse HTTP en clair : {recu:?}"
+            !received.starts_with(b"HTTP/"),
+            "réponse HTTP en clair : {received:?}"
         );
-        assert!(trouver(&recu, b"metriques").is_none());
+        assert!(find(&received, b"metriques").is_none());
 
         // En TLS avec le certificat de test : accepté.
-        let client = tous_les_clients(&env, None);
-        let reponse = echanger(serveur.adresse, client, &get(None)).await.unwrap();
-        assert_eq!(reponse.statut(), Some(200));
-        assert_eq!(reponse.corps(), "metriques");
+        let client = all_clients(&env, None);
+        let response = exchange(server.address, client, &get(None)).await.unwrap();
+        assert_eq!(response.status(), Some(200));
+        assert_eq!(response.body(), "metriques");
         assert!(
-            reponse.version == Some(ProtocolVersion::TLSv1_2)
-                || reponse.version == Some(ProtocolVersion::TLSv1_3)
+            response.version == Some(ProtocolVersion::TLSv1_2)
+                || response.version == Some(ProtocolVersion::TLSv1_3)
         );
     }
 }

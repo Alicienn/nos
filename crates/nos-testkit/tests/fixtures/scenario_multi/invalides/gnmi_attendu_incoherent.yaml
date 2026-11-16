@@ -1,20 +1,20 @@
 version: 1
-nom: gnmi_attendu_incoherent
+name: gnmi_attendu_incoherent
 description: "Valeurs attendues sur un set"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:
     type: simulateur-gnmi
-etapes:
-  - nom: etape_saine
-    cible: eq
+steps:
+  - name: etape_saine
+    target: eq
     gnmi:
       capabilities: {}
-  - nom: etape_fautive
-    cible: eq
+  - name: etape_fautive
+    target: eq
     gnmi:
       set:
         mettre_a_jour:
-          - {chemin: "openconfig:/interfaces/interface[name=eth1]/config/mtu", valeur: 9000}
-    attendu:
+          - {path: "openconfig:/interfaces/interface[name=eth1]/config/mtu", value: 9000}
+    expected:
       valeurs: [9000]

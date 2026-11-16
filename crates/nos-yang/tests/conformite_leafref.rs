@@ -2,11 +2,11 @@
 //!
 //! Test ajouté par l'orchestrateur (traçabilité de J2). Les modules sont inventés pour le test.
 
-use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource};
 
-/// Module de test : `ref` est une feuille de configuration, de type leafref vers `cible`.
-/// `cible_config` dit si la feuille visée est de configuration (`config true`) ou d'état (`config false`).
-fn module(cible_config: bool) -> String {
+/// Module de test : `ref` est une feuille de configuration, de type leafref vers `target`.
+/// `target_config` dit si la feuille visée est de configuration (`config true`) ou d'état (`config false`).
+fn module(target_config: bool) -> String {
     format!(
         r#"module ex-lr {{
   yang-version 1.1;
@@ -23,20 +23,20 @@ fn module(cible_config: bool) -> String {
     }}
   }}
 }}"#,
-        cible_config
+        target_config
     )
 }
 
-fn compile(texte: &str) -> bool {
-    ConstructeurContexte::nouveau()
-        .ajouter_module_texte(texte, FormatSource::Yang)
-        .and_then(|c| c.compiler())
+fn compile(text: &str) -> bool {
+    ContextBuilder::new()
+        .add_module_text(text, FormatSource::Yang)
+        .and_then(|c| c.compile())
         .is_ok()
 }
 
 // exigence: RFC7950-9.9-MUST-2
 #[test]
-fn leafref_de_configuration_vers_un_noeud_d_etat_refuse() {
+fn leafref_from_config_to_state_node_refused() {
     // témoin : la même référence vers une feuille de configuration est acceptée
     assert!(
         compile(&module(true)),
