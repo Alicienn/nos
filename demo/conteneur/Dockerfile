@@ -1,7 +1,7 @@
 # Image de démo NOS « tout-en-un » : le serveur NOS et trois routeurs simulés dans un seul conteneur.
 #   docker build -t nos-demo:1.0 -f demo/conteneur/Dockerfile .
 #   docker run --rm -it -p 2024:2024 -p 8888:8888 nos-demo:1.0
-FROM rust:1.99.1-bookworm AS construction
+FROM rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS construction
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends cmake clang pkg-config libssl-dev protobuf-compiler libprotobuf-dev \
@@ -13,7 +13,7 @@ COPY crates ./crates
 RUN cargo build --locked --release -p nos-server \
     && cargo build --locked --release -p nos-testkit --bin nos-sim
 
-FROM ubuntu:24.04
+FROM ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
