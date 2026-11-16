@@ -9,4 +9,5 @@ pub mod notifications;
 pub mod openconfig;
 pub mod plugin_cli;
 pub mod profil;
+pub mod profil_genere;
 pub mod schemas;
