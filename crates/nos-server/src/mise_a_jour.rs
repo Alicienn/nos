@@ -299,9 +299,156 @@ async fn restaurer_commences(
 mod tests {
     use super::*;
     use nos_store::{
-        moteur::NumeroCommit,
-        replication::{EtatJournal, PairConfigure, StatutNoeud},
+        moteur::{Magasin, NumeroCommit},
+        replication::reseau::CertificatsNoeud,
+        replication::{ConfigGrappe, DelaisRaft, EtatJournal, PairConfigure, StatutNoeud},
     };
+    use std::error::Error;
+
+    #[derive(Default)]
+    struct RedemarrageTest {
+        appels: Mutex<Vec<(u64, bool)>>,
+        echec_maj: Option<u64>,
+        echec_restauration: Option<u64>,
+    }
+
+    impl RedemarrageNoeud for RedemarrageTest {
+        fn mettre_a_jour(
+            &self,
+            id_noeud: u64,
+        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+            Box::pin(async move {
+                self.appels
+                    .lock()
+                    .map_err(|_| "journal verrouillé".to_owned())?
+                    .push((id_noeud, true));
+                if self.echec_maj == Some(id_noeud) {
+                    Err("échec simulé".to_owned())
+                } else {
+                    Ok(())
+                }
+            })
+        }
+
+        fn restaurer(
+            &self,
+            id_noeud: u64,
+        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+            Box::pin(async move {
+                self.appels
+                    .lock()
+                    .map_err(|_| "journal verrouillé".to_owned())?
+                    .push((id_noeud, false));
+                if self.echec_restauration == Some(id_noeud) {
+                    Err("échec simulé".to_owned())
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    }
+
+    async fn grappe_reelle() -> Result<Vec<Arc<NoeudGrappe>>, Box<dyn Error>> {
+        grappe_reelle_de(3).await
+    }
+
+    async fn grappe_reelle_de(taille: usize) -> Result<Vec<Arc<NoeudGrappe>>, Box<dyn Error>> {
+        let mut adresses = Vec::new();
+        for _ in 0..taille {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            adresses.push(listener.local_addr()?.to_string());
+        }
+        let paires = adresses
+            .iter()
+            .enumerate()
+            .map(|(index, adresse)| PairConfigure {
+                id: index as u64 + 1,
+                adresse: adresse.clone(),
+                nom: format!("maj-unitaire-{}", index + 1),
+            })
+            .collect::<Vec<_>>();
+        let cle = rcgen::KeyPair::generate()?;
+        let certificat = rcgen::CertificateParams::new(Vec::<String>::new())?.self_signed(&cle)?;
+        let pem = certificat.pem();
+        let certificats = CertificatsNoeud::depuis_pem(
+            pem.as_bytes(),
+            pem.as_bytes(),
+            cle.serialize_pem().as_bytes(),
+        )?;
+        let mut noeuds = Vec::new();
+        for (index, adresse) in adresses.iter().enumerate() {
+            let config = crate::cluster::ConfigNoeud {
+                grappe: ConfigGrappe {
+                    nom_grappe: format!("grappe-maj-unitaire-{adresse}"),
+                    id_noeud: index as u64 + 1,
+                    adresse: adresse.clone(),
+                    pairs: paires.clone(),
+                    certificats: certificats.clone(),
+                    dossier_raft: None,
+                    delais: DelaisRaft {
+                        battement: Duration::from_millis(50),
+                        election_min: Duration::from_millis(150),
+                        election_max: Duration::from_millis(300),
+                        delai_ecriture: Duration::from_secs(2),
+                        delai_reseau: Duration::from_secs(2),
+                    },
+                    plafond_journal_octets: None,
+                },
+                protocole_max: 1,
+                creer: true,
+            };
+            let noeud = NoeudGrappe::demarrer(
+                config,
+                Arc::new(Magasin::en_memoire()?),
+                Arc::new(TachesMeneurTest),
+                Arc::new(AlarmesTest),
+            )
+            .await?;
+            noeuds.push(Arc::new(noeud));
+        }
+        Ok(noeuds)
+    }
+
+    struct TachesMeneurTest;
+
+    impl crate::cluster::TachesMeneur for TachesMeneurTest {
+        fn conclure_intentions(
+            &self,
+        ) -> Pin<
+            Box<
+                dyn Future<
+                        Output = Result<
+                            crate::cluster::RapportReprise,
+                            crate::cluster::CategorieErreurTache,
+                        >,
+                    > + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async { Ok(crate::cluster::RapportReprise::default()) })
+        }
+
+        fn demarrer(
+            &self,
+            _terme: u64,
+        ) -> Pin<
+            Box<dyn Future<Output = Result<(), crate::cluster::CategorieErreurTache>> + Send + '_>,
+        > {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn arreter(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(async {})
+        }
+    }
+
+    struct AlarmesTest;
+
+    impl crate::cluster::SignalAlarmeGrappe for AlarmesTest {
+        fn lever(&self, _type_alarme: &'static str, _noeud: Option<u64>, _texte: &str) {}
+
+        fn effacer(&self, _type_alarme: &'static str, _noeud: Option<u64>) {}
+    }
 
     fn statut() -> StatutGrappe {
         StatutGrappe {
@@ -366,5 +513,122 @@ mod tests {
             PlanMiseAJour::calculer(&statut, VersionProtocole(2)),
             Err(ErreurCluster::GrappeIncomplete { .. })
         ));
+    }
+
+    // exigence: NSO-HA-MAJ-01
+    #[tokio::test(flavor = "multi_thread")]
+    async fn orchestration_met_a_jour_tous_les_membres_avant_activation()
+    -> Result<(), Box<dyn Error>> {
+        let noeuds = grappe_reelle().await?;
+        let meneur = Arc::clone(&noeuds[0]);
+        let plan = PlanMiseAJour::calculer(&meneur.statut(), VersionProtocole(1))?;
+        let redemarrage = Arc::new(RedemarrageTest::default());
+        let orchestration = OrchestrationMiseAJour::nouvelle(meneur, plan, redemarrage.clone());
+
+        orchestration.lancer().await?;
+
+        assert_eq!(orchestration.etat(), EtatMiseAJour::ProtocoleActive);
+        assert_eq!(
+            redemarrage
+                .appels
+                .lock()
+                .map_err(|erreur| erreur.to_string())?
+                .iter()
+                .filter(|(_, maj)| *maj)
+                .count(),
+            3
+        );
+        Ok(())
+    }
+
+    // exigence: NSO-HA-MAJ-01
+    #[tokio::test(flavor = "multi_thread")]
+    async fn orchestration_restaure_les_noeuds_modifies_apres_echec_activation()
+    -> Result<(), Box<dyn Error>> {
+        let noeuds = grappe_reelle().await?;
+        let meneur = Arc::clone(&noeuds[0]);
+        let plan = PlanMiseAJour::calculer(&meneur.statut(), VersionProtocole(2))?;
+        let redemarrage = Arc::new(RedemarrageTest::default());
+        let orchestration = OrchestrationMiseAJour::nouvelle(meneur, plan, redemarrage.clone());
+
+        assert!(matches!(
+            orchestration.lancer().await,
+            Err(ErreurCluster::Stockage(_))
+        ));
+        assert!(matches!(orchestration.etat(), EtatMiseAJour::Echec { .. }));
+        orchestration.annuler().await?;
+        assert_eq!(orchestration.etat(), EtatMiseAJour::Annulee);
+        assert_eq!(
+            redemarrage
+                .appels
+                .lock()
+                .map_err(|erreur| erreur.to_string())?
+                .iter()
+                .filter(|(_, maj)| !*maj)
+                .count(),
+            3
+        );
+        Ok(())
+    }
+
+    // exigence: NSO-HA-MAJ-01
+    #[tokio::test(flavor = "multi_thread")]
+    async fn orchestration_restaure_les_membres_modifies_apres_echec_redemarrage()
+    -> Result<(), Box<dyn Error>> {
+        let noeuds = grappe_reelle().await?;
+        let meneur = Arc::clone(&noeuds[0]);
+        let plan = PlanMiseAJour::calculer(&meneur.statut(), VersionProtocole(1))?;
+        let redemarrage = Arc::new(RedemarrageTest {
+            appels: Mutex::new(Vec::new()),
+            echec_maj: Some(plan.etapes[1].id_noeud),
+            echec_restauration: None,
+        });
+        let orchestration =
+            OrchestrationMiseAJour::nouvelle(meneur, plan.clone(), redemarrage.clone());
+
+        assert!(matches!(
+            orchestration.lancer().await,
+            Err(ErreurCluster::NoeudNonRevenu { .. })
+        ));
+        assert!(matches!(orchestration.etat(), EtatMiseAJour::Echec { .. }));
+        orchestration.annuler().await?;
+        assert_eq!(orchestration.etat(), EtatMiseAJour::Annulee);
+        let appels = redemarrage
+            .appels
+            .lock()
+            .map_err(|erreur| erreur.to_string())?;
+        let restaurations = appels
+            .iter()
+            .filter(|(_, maj)| !*maj)
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            restaurations,
+            vec![
+                plan.etapes[1].id_noeud,
+                plan.etapes[0].id_noeud,
+                plan.etapes[0].id_noeud
+            ]
+        );
+        Ok(())
+    }
+
+    // exigence: NSO-HA-MAJ-01
+    #[tokio::test(flavor = "multi_thread")]
+    async fn orchestration_grappe_maximale_active_apres_cinq_noeuds() -> Result<(), Box<dyn Error>>
+    {
+        let noeuds = grappe_reelle_de(5).await?;
+        let meneur = Arc::clone(&noeuds[0]);
+        let plan = PlanMiseAJour::calculer(&meneur.statut(), VersionProtocole(1))?;
+        let orchestration =
+            OrchestrationMiseAJour::nouvelle(meneur, plan, Arc::new(RedemarrageTest::default()));
+        let debut = std::time::Instant::now();
+
+        orchestration.lancer().await?;
+
+        let duree = debut.elapsed();
+        eprintln!("mesure WP815, mise à jour de cinq nœuds: {duree:?}");
+        assert_eq!(orchestration.etat(), EtatMiseAJour::ProtocoleActive);
+        Ok(())
     }
 }
