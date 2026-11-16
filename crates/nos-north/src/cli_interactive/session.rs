@@ -316,6 +316,7 @@ impl SessionCli {
             .limites
             .taille_message_max
             .min(1_048_576);
+        let mut ligne_a_redessiner = false;
         let mut i = 0usize;
         while i < octets.len() {
             let b = octets[i];
@@ -435,6 +436,7 @@ impl SessionCli {
                         let texte = texte.to_owned();
                         if self.ligne.len().saturating_add(texte.len()) <= max {
                             self.inserer(&texte);
+                            ligne_a_redessiner = true;
                         } else {
                             self.utf8_en_cours.clear();
                             self.ligne.clear();
@@ -458,6 +460,10 @@ impl SessionCli {
             }
             match b {
                 b'\r' | b'\n' => {
+                    if ligne_a_redessiner {
+                        self.redessiner(&mut out);
+                        ligne_a_redessiner = false;
+                    }
                     if b == b'\r' && octets.get(i + 1) == Some(&b'\n') {
                         i += 1;
                     }
@@ -554,12 +560,14 @@ impl SessionCli {
                         self.curseur = self.precedent_caractere(self.curseur);
                     }
                     self.ligne.replace_range(self.curseur..fin_mot, "");
+                    ligne_a_redessiner = true;
                 }
                 0x08 | 0x7f => {
                     if self.curseur > 0 {
                         let p = self.precedent_caractere(self.curseur);
                         self.ligne.replace_range(p..self.curseur, "");
                         self.curseur = p;
+                        ligne_a_redessiner = true;
                     }
                 }
                 b'\t' => {
@@ -575,7 +583,7 @@ impl SessionCli {
                     {
                         let suffixe = &p.texte[prefixe.len()..];
                         self.inserer(suffixe);
-                        out.extend_from_slice(suffixe.as_bytes());
+                        ligne_a_redessiner = true;
                     }
                 }
                 b'?' => {
@@ -590,6 +598,8 @@ impl SessionCli {
                         }
                         out.extend_from_slice(b"\r\n");
                     }
+                    self.redessiner(&mut out);
+                    ligne_a_redessiner = false;
                 }
                 b' ' if !self.pages_suivantes.is_empty() => {
                     if let Some(page) = self.pages_suivantes.pop_front() {
@@ -609,11 +619,15 @@ impl SessionCli {
                     } else {
                         let c = char::from(b);
                         self.inserer(&c.to_string());
+                        ligne_a_redessiner = true;
                     }
                 }
                 _ => {}
             }
             i += 1;
+        }
+        if ligne_a_redessiner {
+            self.redessiner(&mut out);
         }
         SortieSession {
             octets: out,
@@ -627,6 +641,19 @@ impl SessionCli {
             .next_back()
             .map_or(0, |(i, _)| i)
     }
+
+    fn redessiner(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(b"\r\x1b[K");
+        out.extend_from_slice(self.invite().as_bytes());
+        if !self.ligne_contient_secret(&self.ligne) && !equipements::ligne_sensible(&self.ligne) {
+            out.extend_from_slice(self.ligne.as_bytes());
+            let apres_curseur = self.ligne[self.curseur..].chars().count();
+            if apres_curseur > 0 {
+                out.extend_from_slice(format!("\x1b[{apres_curseur}D").as_bytes());
+            }
+        }
+    }
+
     fn suivant_caractere(&self, pos: usize) -> usize {
         self.ligne[pos..]
             .char_indices()
