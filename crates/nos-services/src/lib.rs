@@ -3,6 +3,7 @@
 pub mod bac_a_sable;
 pub mod cycle;
 pub mod erreurs;
+pub mod lsa_dispatch;
 pub mod memoire;
 pub mod previsualisation;
 pub mod recalcul;

@@ -4,6 +4,7 @@ pub mod application;
 pub mod confirme;
 pub mod erreurs;
 pub mod file_commits;
+pub mod lsa_queue;
 pub mod plan;
 pub mod propositions;
 pub mod regles;

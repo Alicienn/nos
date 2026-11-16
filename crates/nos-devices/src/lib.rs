@@ -7,4 +7,6 @@ pub mod erreurs;
 pub mod flotte;
 pub mod identifiants;
 pub mod inventaire;
+pub mod lsa;
+pub mod lsa_sync;
 pub mod synchro;
