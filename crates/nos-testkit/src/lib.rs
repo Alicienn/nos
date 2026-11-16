@@ -9,4 +9,5 @@ pub mod sim_flotte;
 pub mod sim_gnmi;
 pub mod sim_netconf;
 pub mod sim_notifications;
+pub mod sim_sros;
 pub mod sim_store;
