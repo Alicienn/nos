@@ -1,0 +1,44 @@
+module demo-routeur {
+  yang-version 1.1;
+  namespace "urn:nosopensource:demo:routeur";
+  prefix dr;
+
+  organization "NOS demo";
+  description
+    "Petit modele NETCONF de demonstration : interfaces et routes statiques.";
+
+  revision 2026-11-16 {
+    description "Modele local de la demonstration orchestrateur.";
+  }
+
+  container interfaces {
+    list interface {
+      key "name";
+      leaf name {
+        type string;
+      }
+      leaf description {
+        type string;
+      }
+      leaf adresse {
+        type string;
+        description "Adresse IPv4/prefixe en notation CIDR.";
+      }
+    }
+  }
+
+  container routage {
+    list route-statique {
+      key "destination";
+      leaf destination {
+        type string;
+      }
+      leaf next-hop {
+        type string;
+      }
+      leaf description {
+        type string;
+      }
+    }
+  }
+}
