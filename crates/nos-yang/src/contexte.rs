@@ -70,8 +70,8 @@ use crate::erreurs::ErreurYang;
 use crate::liaison::{self, Liaison};
 use crate::schema::{NoeudSchema, Schema, TypeFeuille, ValeurCanonique, est_identifiant};
 
-/// Taille maximale du texte d'un module : 16 Mio.
-pub(crate) const TAILLE_MAX_MODULE: usize = 16 * 1024 * 1024;
+/// Taille maximale du texte d'un module : 64 Mio (contrat WP101 §2 amendé le 16/11/2026 : nokia-conf de SR OS 25 dépasse 16 Mio).
+pub(crate) const TAILLE_MAX_MODULE: usize = 64 * 1024 * 1024;
 /// Longueur maximale d'un nom de module, de fonctionnalité ou de déviation.
 pub(crate) const LONGUEUR_MAX_NOM: usize = 255;
 
