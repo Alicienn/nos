@@ -1,6 +1,7 @@
 //! CLI interactive.
 
 pub mod analyse;
+pub mod equipements;
 pub mod session;
 
 use std::sync::Arc;
