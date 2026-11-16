@@ -5,15 +5,31 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use nos_connect::erreurs::ErreurConnexion;
-use nos_connect::netconf_client::{ClientNetconf, Connecteur, ObservateurEchanges};
+use nos_connect::netconf_client::{
+    Capacites, Connecteur, Filtre, ObservateurEchanges, OptionsEdition, SessionEquipement,
+};
 use nos_connect::netconf_transport::CibleSsh;
 use nos_connect::profil::ReglagesEffectifs;
+use nos_data::arbre::{ArbreDonnees, IdDatastore};
+use nos_data::codec_xml::{OptionsDecodage, decoder_xml};
+use nos_data::defauts::ModeDefauts;
+use nos_data::diff::diff;
+use nos_data::fusion::{OperationParDefaut, Suppression};
 use nos_devices::ecarts::EtatSynchro;
 use nos_devices::erreurs::{ErreurEquipement, ErreurFlotte};
 use nos_devices::flotte::{BudgetRessources, Flotte, SelectionEquipements, SourceContexte, Tache};
 use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants, encoder_fiche};
 use nos_store::moteur::{ChangementEquipement, Horodatage, IdEquipement, Magasin};
-use nos_yang::contexte::ContexteYang;
+use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+
+const YANG_FLOTTE: &str = r#"module test-flotte {
+  yang-version 1.1;
+  namespace "urn:test:flotte";
+  prefix tf;
+  container conf {
+    leaf-list ligne { type string; }
+  }
+}"#;
 
 struct MesureTest {
     nom: &'static str,
@@ -36,15 +52,17 @@ impl Drop for MesureTest {
 }
 
 struct ConnecteurDoublure {
-    ouvertures: AtomicUsize,
-    maximum: AtomicUsize,
+    ouvertures: Arc<AtomicUsize>,
+    maximum: Arc<AtomicUsize>,
+    configs: std::collections::HashMap<String, Arc<Vec<u8>>>,
 }
 
 impl ConnecteurDoublure {
-    fn nouveau() -> Self {
+    fn nouveau(configs: std::collections::HashMap<String, Arc<Vec<u8>>>) -> Self {
         Self {
-            ouvertures: AtomicUsize::new(0),
-            maximum: AtomicUsize::new(0),
+            ouvertures: Arc::new(AtomicUsize::new(0)),
+            maximum: Arc::new(AtomicUsize::new(0)),
+            configs,
         }
     }
 
@@ -57,8 +75,77 @@ impl ConnecteurDoublure {
     }
 }
 
+struct SessionDoublure {
+    capacites: Capacites,
+    config: Arc<Vec<u8>>,
+    ouvertures: Arc<AtomicUsize>,
+}
+
+impl SessionEquipement for SessionDoublure {
+    fn capacites(&self) -> &Capacites {
+        &self.capacites
+    }
+    fn est_utilisable(&self) -> bool {
+        true
+    }
+    fn reglages(&self) -> Option<&ReglagesEffectifs> {
+        None
+    }
+
+    async fn lire_config(
+        &mut self,
+        _source: IdDatastore,
+        _filtre: Option<&Filtre>,
+    ) -> Result<Vec<u8>, ErreurConnexion> {
+        Ok(self.config.as_ref().clone())
+    }
+    async fn lire_etat(&mut self, _filtre: Option<&Filtre>) -> Result<Vec<u8>, ErreurConnexion> {
+        Err(ErreurConnexion::SessionFermee)
+    }
+    async fn obtenir_schema(
+        &mut self,
+        _identifiant: &str,
+        _version: Option<&str>,
+        _format: &str,
+    ) -> Result<String, ErreurConnexion> {
+        Err(ErreurConnexion::SessionFermee)
+    }
+    async fn editer(
+        &mut self,
+        _cible: IdDatastore,
+        _config: &[u8],
+        _options: &OptionsEdition,
+    ) -> Result<(), ErreurConnexion> {
+        Err(ErreurConnexion::SessionFermee)
+    }
+    async fn verrouiller(&mut self, _cible: IdDatastore) -> Result<(), ErreurConnexion> {
+        Err(ErreurConnexion::SessionFermee)
+    }
+    async fn deverrouiller(&mut self, _cible: IdDatastore) -> Result<(), ErreurConnexion> {
+        Err(ErreurConnexion::SessionFermee)
+    }
+    async fn valider(&mut self, _source: IdDatastore) -> Result<(), ErreurConnexion> {
+        Err(ErreurConnexion::SessionFermee)
+    }
+    async fn valider_candidat(&mut self) -> Result<(), ErreurConnexion> {
+        Err(ErreurConnexion::SessionFermee)
+    }
+    async fn abandonner(&mut self) -> Result<(), ErreurConnexion> {
+        Err(ErreurConnexion::SessionFermee)
+    }
+    async fn fermer(self) -> Result<(), ErreurConnexion> {
+        Ok(())
+    }
+}
+
+impl Drop for SessionDoublure {
+    fn drop(&mut self) {
+        self.ouvertures.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Connecteur for ConnecteurDoublure {
-    type Session = ClientNetconf;
+    type Session = SessionDoublure;
 
     async fn ouvrir(
         &self,
@@ -67,29 +154,16 @@ impl Connecteur for ConnecteurDoublure {
     ) -> Result<Self::Session, ErreurConnexion> {
         let courant = self.ouvertures.fetch_add(1, Ordering::SeqCst) + 1;
         self.maximum.fetch_max(courant, Ordering::SeqCst);
-        let resultat = Connecteur::ouvrir(
-            &nos_connect::netconf_client::ConnecteurNetconf::nouveau(),
-            cible,
-            observateur,
-        )
-        .await;
-        self.ouvertures.fetch_sub(1, Ordering::SeqCst);
-        resultat
-    }
-}
-
-struct ContexteDoublure;
-
-impl SourceContexte for ContexteDoublure {
-    fn reglages(&self, eq: &Equipement) -> Result<ReglagesEffectifs, ErreurEquipement> {
-        Err(ErreurEquipement::CapacitesInconnues {
-            equipement: eq.id.clone(),
-        })
-    }
-
-    fn schema(&self, eq: &Equipement) -> Result<Arc<ContexteYang>, ErreurEquipement> {
-        Err(ErreurEquipement::CapacitesInconnues {
-            equipement: eq.id.clone(),
+        let _ = observateur;
+        let config = self
+            .configs
+            .get(&cible.hote)
+            .cloned()
+            .unwrap_or_else(|| Arc::new(Vec::new()));
+        Ok(SessionDoublure {
+            capacites: Capacites::default(),
+            config,
+            ouvertures: Arc::clone(&self.ouvertures),
         })
     }
 }
@@ -100,15 +174,29 @@ struct Banc {
 }
 
 fn banc(nombre: usize) -> Option<Banc> {
+    banc_avec(nombre, 0, 0, false)
+}
+
+fn banc_avec(nombre: usize, lignes: usize, modifies: usize, gros_equipement: bool) -> Option<Banc> {
     let magasin_arc: &'static Arc<Magasin> =
         Box::leak(Box::new(Arc::new(Magasin::en_memoire().ok()?)));
     let inventaire = Arc::new(Inventaire::sur(magasin_arc.as_ref()));
     let mut transaction = magasin_arc.ecriture().ok()?;
+    let schema = Arc::new(
+        ConstructeurContexte::nouveau()
+            .ajouter_module_texte(YANG_FLOTTE, FormatSource::Yang)
+            .ok()?
+            .compiler()
+            .ok()?,
+    );
+    let mut configs = std::collections::HashMap::new();
+    let mut changements_config = Vec::new();
     for index in 1..=nombre {
         let nom = format!("r{index:05}");
+        let hote = format!("{nom}.test");
         let equipement = Equipement::nouveau(
             &nom,
-            "127.0.0.1",
+            &hote,
             "profil-test",
             SourceIdentifiants::Environnement {
                 utilisateur: "PATH".to_owned(),
@@ -123,6 +211,29 @@ fn banc(nombre: usize) -> Option<Banc> {
                 fiche: Some(encoder_fiche(&equipement)),
             })
             .ok()?;
+        if lignes > 0 {
+            let nombre_lignes = if gros_equipement && index == nombre {
+                200_000
+            } else {
+                lignes
+            };
+            let xml_reference = config_xml(nombre_lignes, false);
+            let xml_equipement = config_xml(nombre_lignes, index <= modifies);
+            let arbre = decoder_xml(
+                &schema,
+                xml_reference.as_bytes(),
+                &OptionsDecodage::default(),
+            )
+            .ok()?;
+            let vide = ArbreDonnees::nouveau(Arc::clone(&schema));
+            let difference = diff(&vide, &arbre).ok()?;
+            changements_config.push(ChangementEquipement::Config {
+                equipement: equipement.id.clone(),
+                base: None,
+                difference,
+            });
+            configs.insert(hote, Arc::new(xml_equipement.into_bytes()));
+        }
     }
     transaction
         .valider(
@@ -131,15 +242,59 @@ fn banc(nombre: usize) -> Option<Banc> {
             Horodatage(1),
         )
         .ok()?;
-    let connecteur = Arc::new(ConnecteurDoublure::nouveau());
+    if !changements_config.is_empty() {
+        let mut transaction = magasin_arc.ecriture().ok()?;
+        for changement in changements_config {
+            transaction.ajouter(changement).ok()?;
+        }
+        transaction
+            .valider(
+                "test".to_owned(),
+                "copies de référence synthétiques".to_owned(),
+                Horodatage(2),
+            )
+            .ok()?;
+    }
+    let connecteur = Arc::new(ConnecteurDoublure::nouveau(configs));
     let flotte = Flotte::nouvelle(
         Arc::clone(&connecteur),
         Arc::clone(&inventaire),
         Arc::clone(magasin_arc),
-        Arc::new(ContexteDoublure),
+        Arc::new(ContexteValide { schema }),
         BudgetRessources::default(),
     );
     Some(Banc { flotte, connecteur })
+}
+
+fn config_xml(lignes: usize, modifiee: bool) -> String {
+    let mut xml = String::from("<conf xmlns=\"urn:test:flotte\">");
+    for index in 1..=lignes {
+        let valeur = if modifiee { "modifiee" } else { "reference" };
+        xml.push_str(&format!("<ligne>ligne-{index}-{valeur}</ligne>"));
+    }
+    xml.push_str("</conf>");
+    xml
+}
+
+struct ContexteValide {
+    schema: Arc<ContexteYang>,
+}
+
+impl SourceContexte for ContexteValide {
+    fn reglages(&self, _eq: &Equipement) -> Result<ReglagesEffectifs, ErreurEquipement> {
+        Ok(ReglagesEffectifs {
+            cible: IdDatastore::Running,
+            verrouiller: false,
+            valider: false,
+            suppression: Suppression::Delete,
+            operation_par_defaut: OperationParDefaut::Fusion,
+            mode_defauts: ModeDefauts::Explicite,
+            filtres_lecture: vec!["<conf xmlns=\"urn:test:flotte\"/>".to_owned()],
+        })
+    }
+    fn schema(&self, _eq: &Equipement) -> Result<Arc<ContexteYang>, ErreurEquipement> {
+        Ok(Arc::clone(&self.schema))
+    }
 }
 
 fn rss_octets() -> Option<u64> {
@@ -208,7 +363,7 @@ async fn fl_cout_par_equipement_borne() {
 // exigence: BRIEF-PERF-1
 async fn fl_ecarts_mille_equipements_inchanges_sous_douze_secondes() {
     let _mesure = MesureTest::nouvelle("fl_ecarts_mille_equipements_inchanges_sous_douze_secondes");
-    let option_b = banc(1_000);
+    let option_b = banc_avec(1_000, 200, 0, false);
     assert!(option_b.is_some(), "création de l'inventaire");
     let Some(b) = option_b else {
         return;
@@ -229,25 +384,31 @@ async fn fl_ecarts_mille_equipements_inchanges_sous_douze_secondes() {
 // exigence: BRIEF-PERF-1
 async fn fl_croissance_lineaire_cinq_cents_puis_mille() {
     let _mesure = MesureTest::nouvelle("fl_croissance_lineaire_cinq_cents_puis_mille");
-    let option_petit = banc(500);
+    let option_petit = banc_avec(500, 200, 0, false);
     assert!(option_petit.is_some(), "petit inventaire");
     let Some(petit) = option_petit else {
         return;
     };
-    let option_grand = banc(1_000);
+    let option_grand = banc_avec(1_000, 200, 0, false);
     assert!(option_grand.is_some(), "grand inventaire");
     let Some(grand) = option_grand else {
         return;
     };
     assert!(petit.flotte.charger_inventaire().await.is_ok());
     assert!(grand.flotte.charger_inventaire().await.is_ok());
-    let t500 = Instant::now();
-    let r500 = verifier_tous(&petit).await;
-    let d500 = t500.elapsed();
-    let t1000 = Instant::now();
-    let r1000 = verifier_tous(&grand).await;
-    let d1000 = t1000.elapsed();
-    assert!(r500.is_ok() && r1000.is_ok());
+    let mut d500 = Duration::MAX;
+    let mut d1000 = Duration::MAX;
+    let mut r500_ok = true;
+    let mut r1000_ok = true;
+    for _ in 0..3 {
+        let t500 = Instant::now();
+        r500_ok &= verifier_tous(&petit).await.is_ok();
+        d500 = d500.min(t500.elapsed());
+        let t1000 = Instant::now();
+        r1000_ok &= verifier_tous(&grand).await.is_ok();
+        d1000 = d1000.min(t1000.elapsed());
+    }
+    assert!(r500_ok && r1000_ok);
     assert!(d1000.as_secs_f64() <= d500.as_secs_f64() * 2.2);
 }
 
@@ -255,7 +416,7 @@ async fn fl_croissance_lineaire_cinq_cents_puis_mille() {
 // exigence: BRIEF-PERF-1
 async fn fl_ecarts_detectes_sur_dix_pour_cent_modifies() {
     let _mesure = MesureTest::nouvelle("fl_ecarts_detectes_sur_dix_pour_cent_modifies");
-    let option_b = banc(1_000);
+    let option_b = banc_avec(1_000, 200, 100, false);
     assert!(option_b.is_some(), "création de l'inventaire");
     let Some(b) = option_b else {
         return;
@@ -325,11 +486,15 @@ async fn fl_budget_memoire_jamais_depasse_cinq_cents_puis_deux_mille() {
 // exigence: BRIEF-PERF-8
 async fn fl_equipement_trop_gros_pour_le_budget() {
     let _mesure = MesureTest::nouvelle("fl_equipement_trop_gros_pour_le_budget");
-    let option_b = banc(51);
+    let option_b = banc_avec(51, 20, 0, true);
     assert!(option_b.is_some(), "création de l'inventaire");
     let Some(b) = option_b else {
         return;
     };
+    b.flotte.definir_budget(BudgetRessources {
+        memoire_max: 8 * 1024 * 1024,
+        ..BudgetRessources::default()
+    });
     assert!(b.flotte.charger_inventaire().await.is_ok());
     let rapport = verifier_tous(&b).await;
     assert!(rapport.is_ok());
