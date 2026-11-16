@@ -25,6 +25,28 @@ fn a(args: &[&str]) -> Vec<String> {
 #[derive(Default)]
 struct MoteurTest;
 
+// Correction de l'orchestrateur (WP827, 2026-11-16) : la spec WP820T décrit un moteur qui refuse le deuxième
+// `reinitialiser` et le deuxième `annuler` (`AdhesionRefusee`), et un moteur suiveur qui rend `PasMeneur` ; la
+// doublure ne gardait aucun état et répondait toujours `Ok`. Chaque test a son fil, donc son état.
+thread_local! {
+    static REINITIALISATIONS: Cell<u32> = const { Cell::new(0) };
+    static ANNULATIONS: Cell<u32> = const { Cell::new(0) };
+    static REFUS_SUIVEUR: Cell<bool> = const { Cell::new(false) };
+}
+
+fn compter(c: &'static std::thread::LocalKey<Cell<u32>>) -> u32 {
+    c.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    })
+}
+
+fn refus_grappe(raison: &str) -> ErreurNord {
+    ErreurNord::Stockage(Box::new(ErreurStockage::AdhesionRefusee {
+        raison: raison.to_owned(),
+    }))
+}
+
 fn equipement(nom: &str) -> Result<IdEquipement, ErreurNord> {
     IdEquipement::nouveau(nom).map_err(|e| ErreurNord::Stockage(Box::new(e)))
 }
@@ -188,6 +210,11 @@ impl MoteurFileCommits for MoteurTest {
         _: &[String],
         options: &OptionsFileCli,
     ) -> Result<Deposition, ErreurNord> {
+        if REFUS_SUIVEUR.with(Cell::get) {
+            return Err(ErreurNord::Stockage(Box::new(ErreurStockage::PasMeneur {
+                meneur_connu: Some("a.example:4570".to_owned()),
+            })));
+        }
         if options.envoi == Some(nos_txn::file_commits::Envoi::Synchrone) {
             Ok(Deposition::Termine(element_termine(13)?))
         } else {
@@ -263,6 +290,9 @@ impl MoteurGrappe for MoteurTest {
         }
     }
     fn grappe_reinitialiser(&self, _: bool) -> Result<(), ErreurNord> {
+        if compter(&REINITIALISATIONS) > 1 {
+            return Err(refus_grappe("le nœud est déjà réinitialisé"));
+        }
         Ok(())
     }
     fn grappe_lecture_seule(&self, _: bool) -> Result<(), ErreurNord> {
@@ -279,6 +309,9 @@ impl MoteurGrappe for MoteurTest {
         })
     }
     fn mise_a_jour_annuler(&self) -> Result<(), ErreurNord> {
+        if compter(&ANNULATIONS) > 1 {
+            return Err(refus_grappe("la version 2 est déjà activée"));
+        }
         Ok(())
     }
 }
@@ -632,6 +665,7 @@ fn cmd8_mise_a_jour_lancer_statut_annuler() {
 // exigence: NSO-HA-REPLICATION-02
 #[test]
 fn cmd8_ecriture_sur_suiveur_code_20_avec_adresse() {
+    REFUS_SUIVEUR.with(|c| c.set(true));
     let (code, out, err) =
         executer(&["appliquer", "--set", "/ex:conf/x=y", "--file", "asynchrone"]);
     assert_eq!(code, CodeSortie::PasMeneur);
