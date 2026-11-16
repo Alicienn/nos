@@ -23,9 +23,13 @@ pub const TAILLE_MAX_MESSAGE_RESEAU: usize = 16 * 1024 * 1024;
 pub const ENTREES_MAX_APPEND_ENTRIES: usize = 10_000;
 
 /// Types gRPC générés depuis `proto/raft.proto`.
-mod proto {
+/// Module généré par tonic-build : ses RPC imposent `tonic::Status` comme erreur.
+#[allow(clippy::result_large_err)]
+#[allow(missing_docs)]
+pub mod raft_v1 {
     tonic::include_proto!("nos.store.raft.v1");
 }
+use raft_v1 as proto;
 
 /// Certificat d'autorité, certificat serveur et clé privée locale.
 #[derive(Clone)]
@@ -178,6 +182,8 @@ impl ServeurRaft {
     pub async fn demarrer(
         adresse: &str,
         certificats: CertificatsNoeud,
+        id_noeud: u64,
+        nom_grappe: String,
         _raft: Arc<Grappe>,
     ) -> Result<Self, ErreurStockage> {
         let adresse = adresse
@@ -186,8 +192,8 @@ impl ServeurRaft {
                 message: format!("adresse du transport Raft invalide : {erreur}"),
             })?;
         let service = ServiceRaft {
-            nom_grappe: String::new(),
-            id_noeud: 0,
+            nom_grappe,
+            id_noeud,
         };
         let tls = ServerTlsConfig::new()
             .identity(certificats.identite_tls())
