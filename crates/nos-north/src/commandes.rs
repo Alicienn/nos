@@ -76,7 +76,7 @@ use nos_store::format::ChangementEnregistre;
 use nos_store::historique::{DetailCommit, ResumeCommit};
 use nos_store::moteur::{Horodatage, IdEquipement, NumeroCommit};
 use nos_txn::application::{RapportApplication, ResultatApplication};
-use nos_txn::erreurs::ErreurTxn;
+use nos_txn::erreurs::{ErreurFileCommits, ErreurTxn};
 use nos_txn::plan::{CibleModification, EmpreintePlan, Plan};
 use nos_txn::suivi::{EtatTransaction, GenreMarque, TransactionInachevee};
 use nos_yang::contexte::ContexteYang;
@@ -445,8 +445,243 @@ pub trait MoteurGrappe {
 }
 
 /// Analyse les arguments des commandes d'échelle J8.
-pub fn analyser_arguments_j8(_args: &[String]) -> Result<CommandeJ8, ErreurNord> {
-    Err(erreur_j8())
+pub fn analyser_arguments_j8(args: &[String]) -> Result<CommandeJ8, ErreurNord> {
+    let usage = || ErreurNord::Usage {
+        message: format!(
+            "arguments invalides pour {}",
+            args.first().map_or("commande J8", String::as_str)
+        ),
+    };
+    let parse_id = |s: &str| s.parse::<u64>().map(IdElement).map_err(|_| usage());
+    let parse_node = |s: &str| s.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(usage);
+    let parse_equipement = |s: &str| IdEquipement::nouveau(s).map_err(|_| usage());
+    let Some(root) = args.first().map(String::as_str) else {
+        return Err(usage());
+    };
+    match root {
+        "aide" | "--help" | "-h" if args.len() == 1 => Ok(CommandeJ8::Aide),
+        "file" => {
+            let Some(action) = args.get(1).map(String::as_str) else {
+                return Err(usage());
+            };
+            let rest = &args[2..];
+            match action {
+                "lister" => {
+                    let mut filtre = FiltreFile {
+                        equipement: None,
+                        etat: None,
+                        limite: None,
+                    };
+                    let mut i = 0;
+                    while i < rest.len() {
+                        let val = rest.get(i + 1).ok_or_else(usage)?;
+                        match rest[i].as_str() {
+                            "--equipement" if filtre.equipement.is_none() => {
+                                filtre.equipement = Some(parse_equipement(val)?)
+                            }
+                            "--etat" if filtre.etat.is_none() => {
+                                filtre.etat = Some(match val.as_str() {
+                                    "en-attente" => EtatElement::EnAttente { attend: Vec::new() },
+                                    "en-cours" => EtatElement::EnCours,
+                                    "verrouille" => EtatElement::Verrouille {
+                                        raison: String::new(),
+                                    },
+                                    _ => return Err(usage()),
+                                })
+                            }
+                            _ => return Err(usage()),
+                        }
+                        i += 2;
+                    }
+                    Ok(CommandeJ8::FileLister(filtre))
+                }
+                "detail" if rest.len() == 1 => Ok(CommandeJ8::FileDetail(parse_id(&rest[0])?)),
+                "termines" => {
+                    let limite = if rest.is_empty() {
+                        100
+                    } else if rest.len() == 2 && rest[0] == "--limite" {
+                        rest[1].parse().map_err(|_| usage())?
+                    } else {
+                        return Err(usage());
+                    };
+                    if limite > 1000 {
+                        return Err(usage());
+                    }
+                    Ok(CommandeJ8::FileTermines(limite))
+                }
+                "supprimer" | "verrouiller" | "deverrouiller" | "reessayer" | "retour-arriere"
+                    if rest.len() == 1 =>
+                {
+                    let id = parse_id(&rest[0])?;
+                    Ok(match action {
+                        "supprimer" => CommandeJ8::FileSupprimer(id),
+                        "verrouiller" => CommandeJ8::FileVerrouiller(id),
+                        "deverrouiller" => CommandeJ8::FileDeverrouiller(id),
+                        "reessayer" => CommandeJ8::FileReessayer(id),
+                        _ => CommandeJ8::FileRetourArriere(id),
+                    })
+                }
+                "vider" if rest.is_empty() => Ok(CommandeJ8::FileVider),
+                "purger" if !rest.is_empty() => {
+                    let mut ids = Vec::new();
+                    for nom in rest {
+                        let id = parse_equipement(nom)?;
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                    Ok(CommandeJ8::FilePurger(ids))
+                }
+                "atomique" if rest.len() == 2 => Ok(CommandeJ8::FileAtomique(
+                    parse_id(&rest[0])?,
+                    match rest[1].as_str() {
+                        "oui" => Mode::Atomique,
+                        "non" => Mode::NonAtomique,
+                        _ => return Err(usage()),
+                    },
+                )),
+                "ajouter-verrou" => {
+                    let bloque = rest.last().is_some_and(|v| v == "--bloquant");
+                    let noms = if bloque {
+                        &rest[..rest.len() - 1]
+                    } else {
+                        rest
+                    };
+                    if noms.is_empty() {
+                        return Err(usage());
+                    }
+                    Ok(CommandeJ8::FileAjouterVerrou(
+                        noms.iter()
+                            .map(|n| parse_equipement(n))
+                            .collect::<Result<Vec<_>, _>>()?,
+                        bloque,
+                    ))
+                }
+                "attendre" => {
+                    let mut id = None;
+                    let mut delai = None;
+                    let mut i = 0;
+                    while i < rest.len() {
+                        if rest[i] == "--delai" && delai.is_none() {
+                            let secs = rest
+                                .get(i + 1)
+                                .ok_or_else(usage)?
+                                .parse::<u64>()
+                                .map_err(|_| usage())?;
+                            delai = Some(Duration::from_secs(secs));
+                            i += 2;
+                        } else if id.is_none() && !rest[i].starts_with('-') {
+                            id = Some(parse_id(&rest[i])?);
+                            i += 1;
+                        } else {
+                            return Err(usage());
+                        }
+                    }
+                    Ok(CommandeJ8::FileAttendre(id, delai))
+                }
+                _ => Err(usage()),
+            }
+        }
+        "grappe" => {
+            let action = args.get(1).map(String::as_str).ok_or_else(usage)?;
+            let r = &args[2..];
+            match action {
+                "statut" if r.is_empty() => Ok(CommandeJ8::GrappeStatut),
+                "ajouter" if r.len() == 2 => {
+                    Ok(CommandeJ8::GrappeAjouter(parse_node(&r[0])?, r[1].clone()))
+                }
+                "retirer" if r.len() == 1 => Ok(CommandeJ8::GrappeRetirer(parse_node(&r[0])?)),
+                "transferer" if r.len() <= 1 => Ok(CommandeJ8::GrappeTransferer(
+                    r.first().map(|s| parse_node(s)).transpose()?,
+                )),
+                "reinitialiser" if r.is_empty() || r == ["--force"] => {
+                    Ok(CommandeJ8::GrappeReinitialiser(!r.is_empty()))
+                }
+                "lecture-seule" if r.len() == 1 => {
+                    Ok(CommandeJ8::GrappeLectureSeule(match r[0].as_str() {
+                        "oui" => true,
+                        "non" => false,
+                        _ => return Err(usage()),
+                    }))
+                }
+                _ => Err(usage()),
+            }
+        }
+        "mise-a-jour" => match args.get(1).map(String::as_str) {
+            Some("lancer") if args.len() == 4 && args[2] == "--version" => {
+                Ok(CommandeJ8::MiseAJourLancer(
+                    args[3].parse().ok().filter(|v| *v > 0).ok_or_else(usage)?,
+                ))
+            }
+            Some("statut") if args.len() == 2 => Ok(CommandeJ8::MiseAJourStatut),
+            Some("annuler") if args.len() == 2 => Ok(CommandeJ8::MiseAJourAnnuler),
+            _ => Err(usage()),
+        },
+        "appliquer" => {
+            let mut options = OptionsFileCli {
+                envoi: None,
+                mode: None,
+                option_erreur: None,
+                verrou: false,
+                bloquer_les_autres: false,
+            };
+            let mut arguments = Vec::new();
+            let mut i = 1;
+            while i < args.len() {
+                let name = args[i].as_str();
+                if name == "--verrou" || name == "--bloquer-les-autres" {
+                    let slot = if name == "--verrou" {
+                        &mut options.verrou
+                    } else {
+                        &mut options.bloquer_les_autres
+                    };
+                    if *slot {
+                        return Err(usage());
+                    }
+                    *slot = true;
+                    i += 1;
+                    continue;
+                }
+                if ["--file", "--atomique", "--option-erreur"].contains(&name) {
+                    let value = args.get(i + 1).ok_or_else(usage)?;
+                    match name {
+                        "--file" if options.envoi.is_none() => {
+                            options.envoi = Some(match value.as_str() {
+                                "asynchrone" => nos_txn::file_commits::Envoi::Asynchrone,
+                                "synchrone" => nos_txn::file_commits::Envoi::Synchrone,
+                                _ => return Err(usage()),
+                            })
+                        }
+                        "--atomique" if options.mode.is_none() => {
+                            options.mode = Some(match value.as_str() {
+                                "oui" => Mode::Atomique,
+                                "non" => Mode::NonAtomique,
+                                _ => return Err(usage()),
+                            })
+                        }
+                        "--option-erreur" if options.option_erreur.is_none() => {
+                            options.option_erreur = Some(match value.as_str() {
+                                "continuer" => OptionErreur::Continuer,
+                                "retour" => OptionErreur::RetourArriere,
+                                "arret" => OptionErreur::Arret,
+                                _ => return Err(usage()),
+                            })
+                        }
+                        _ => return Err(usage()),
+                    }
+                    i += 2;
+                } else {
+                    arguments.push(args[i].clone());
+                    i += 1;
+                }
+            }
+            if arguments.is_empty() {
+                return Err(usage());
+            }
+            Ok(CommandeJ8::Appliquer { arguments, options })
+        }
+        _ => Err(usage()),
+    }
 }
 
 fn erreur_j8() -> ErreurNord {
@@ -457,14 +692,370 @@ fn erreur_j8() -> ErreurNord {
 
 /// Exécute une commande J8 et rend son code de sortie.
 pub fn executer_j8(
-    _args: &[String],
-    _moteur: &(impl MoteurFileCommits + MoteurGrappe),
-    _sortie: &mut dyn Write,
+    args: &[String],
+    moteur: &(impl MoteurFileCommits + MoteurGrappe),
+    sortie: &mut dyn Write,
     erreurs: &mut dyn Write,
 ) -> CodeSortie {
-    let erreur = erreur_j8();
-    let _ = writeln!(erreurs, "erreur : {erreur}");
-    CodeSortie::Usage
+    let commande = match analyser_arguments_j8(args) {
+        Ok(c) => c,
+        Err(e) => return ecrire_erreur(erreurs, &e, args),
+    };
+    let result: Result<String, ErreurNord> = (|| {
+        use std::fmt::Write as FmtWrite;
+        let mut s = String::new();
+        match commande {
+            CommandeJ8::Aide => s.push_str(&aide_j8()),
+            CommandeJ8::FileLister(f) => {
+                let rows = moteur.file_lister(&f)?;
+                if rows.is_empty() {
+                    s.push_str("la file est vide\n")
+                } else {
+                    s.push_str("numero\tage\tetat\tequipements\tattend\tatomique\tutilisateur\n");
+                    for e in rows {
+                        let equip = e
+                            .equipements
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let attend = if e.attend.is_empty() {
+                            "-".to_owned()
+                        } else {
+                            e.attend
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        };
+                        let _ = writeln!(
+                            s,
+                            "{}\t{}s\t{}\t{}\t{}\t{}\t{}",
+                            e.id.0,
+                            e.age.as_secs(),
+                            etat_texte(&e.etat),
+                            equip,
+                            attend,
+                            oui_non(e.atomique),
+                            e.utilisateur
+                        );
+                    }
+                }
+            }
+            CommandeJ8::FileDetail(id) => {
+                let d = moteur.file_detail(id)?;
+                let r = &d.resume;
+                let _ = writeln!(
+                    s,
+                    "élément {}\nétat : {}\ndéposé par : {} (il y a {} s)\nmode : {}\noption d'erreur : {}\nattend : {}\néquipements :",
+                    id.0,
+                    etat_texte(&r.etat),
+                    r.utilisateur,
+                    r.age.as_secs(),
+                    if r.atomique {
+                        "atomique"
+                    } else {
+                        "non atomique"
+                    },
+                    option_texte(&d.option_erreur),
+                    if r.attend.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        r.attend
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    }
+                );
+                for (eq, n) in d.changements {
+                    let _ = writeln!(s, "  {eq} : {n} changement(s)");
+                }
+                s.push_str("erreurs passagères :\n");
+                for e in d.erreurs {
+                    let _ = writeln!(
+                        s,
+                        "  {} : {} (depuis {} s)",
+                        e.equipement,
+                        e.raison,
+                        age_horodatage(e.depuis)
+                    );
+                }
+            }
+            CommandeJ8::FileTermines(n) => {
+                let v = moteur.file_termines(n)?;
+                if v.is_empty() {
+                    s.push_str("aucun élément terminé\n")
+                } else {
+                    for e in v {
+                        let ok = e
+                            .reussis
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let nok = e
+                            .echoues
+                            .iter()
+                            .map(|(id, r)| format!("{id} ({r})"))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let _ = writeln!(
+                            s,
+                            "{}\t{}\t{}\t{}",
+                            e.id.0,
+                            formater_horodatage(e.quand),
+                            ok,
+                            nok
+                        );
+                    }
+                }
+            }
+            CommandeJ8::FileSupprimer(id) => {
+                moteur.file_supprimer(id)?;
+                let _ = writeln!(s, "élément {id} supprimé");
+            }
+            CommandeJ8::FileVerrouiller(id) => {
+                moteur.file_verrouiller(id)?;
+                let _ = writeln!(s, "élément {id} verrouillé");
+            }
+            CommandeJ8::FileDeverrouiller(id) => {
+                moteur.file_deverrouiller(id)?;
+                let _ = writeln!(s, "élément {id} déverrouillé");
+            }
+            CommandeJ8::FilePurger(ids) => {
+                let n = moteur.file_purger(&ids)?;
+                let _ = writeln!(s, "{n} élément(s) modifié(s)");
+            }
+            CommandeJ8::FileVider => {
+                let n = moteur.file_vider()?;
+                let _ = writeln!(s, "{n} élément(s) supprimé(s)");
+            }
+            CommandeJ8::FileReessayer(id) => {
+                moteur.file_reessayer(id)?;
+                let _ = writeln!(s, "élément {id} relancé");
+            }
+            CommandeJ8::FileAtomique(id, m) => {
+                moteur.file_definir_atomique(id, m)?;
+                let _ = writeln!(
+                    s,
+                    "élément {id} : mode {}",
+                    if m == Mode::Atomique {
+                        "atomique"
+                    } else {
+                        "non atomique"
+                    }
+                );
+            }
+            CommandeJ8::FileAjouterVerrou(ids, b) => {
+                let id = moteur.file_ajouter_verrou(&ids, b)?;
+                let _ = writeln!(s, "verrou déposé : élément {id}");
+            }
+            CommandeJ8::FileAttendre(id, d) => match moteur.file_attendre(id, d)? {
+                ResultatAttente::Delai => {
+                    return Err(ErreurNord::FileCommits(Box::new(
+                        ErreurFileCommits::DelaiDepasse {
+                            id: id.unwrap_or(IdElement(0)),
+                        },
+                    )));
+                }
+                ResultatAttente::Termine(e) => {
+                    if id.is_none() && e.id.0 == 0 {
+                        s.push_str("la file est vide\n")
+                    } else {
+                        let _ = writeln!(s, "élément {} terminé", e.id.0);
+                    }
+                }
+            },
+            CommandeJ8::FileRetourArriere(id) => {
+                let nouveau = moteur.file_retour_arriere(id)?;
+                let _ = writeln!(s, "retour en arrière déposé : élément {nouveau}");
+            }
+            CommandeJ8::GrappeStatut => {
+                let st = moteur.grappe_statut()?;
+                let role = role_texte(st.role);
+                let meneur = st
+                    .meneur
+                    .as_ref()
+                    .map_or("-".to_owned(), |p| format!("{} ({})", p.id, p.adresse));
+                let _ = writeln!(
+                    s,
+                    "nœud local : {}\nrôle : {}\nmeneur : {}\nterme : {}\nprotocole : {}\nlecture seule : {}\nmembres :\nnœud\tadresse\trôle\tjournal\tretard\tjoignable",
+                    st.id_noeud,
+                    role,
+                    meneur,
+                    st.terme,
+                    st.protocole_actif,
+                    oui_non(st.lecture_seule)
+                );
+                for n in st.membres {
+                    let retard = if n.joignable {
+                        n.retard.to_string()
+                    } else {
+                        "-".to_owned()
+                    };
+                    let _ = writeln!(
+                        s,
+                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        n.id,
+                        n.adresse,
+                        role_texte(n.role),
+                        journal_texte(n.etat_journal),
+                        retard,
+                        oui_non(n.joignable)
+                    );
+                }
+            }
+            CommandeJ8::GrappeAjouter(id, a) => {
+                moteur.grappe_ajouter(id, &a)?;
+                let _ = writeln!(s, "nœud {id} ajouté ({a})");
+            }
+            CommandeJ8::GrappeRetirer(id) => {
+                moteur.grappe_retirer(id)?;
+                let _ = writeln!(s, "nœud {id} retiré");
+            }
+            CommandeJ8::GrappeTransferer(id) => {
+                moteur.grappe_transferer(id)?;
+                s.push_str("transfert de meneur demandé\n");
+            }
+            CommandeJ8::GrappeReinitialiser(f) => {
+                moteur.grappe_reinitialiser(f)?;
+                s.push_str("nœud réinitialisé\n");
+            }
+            CommandeJ8::GrappeLectureSeule(v) => {
+                moteur.grappe_lecture_seule(v)?;
+                let _ = writeln!(s, "lecture seule : {}", oui_non(v));
+            }
+            CommandeJ8::MiseAJourLancer(v) => {
+                moteur.mise_a_jour_lancer(v)?;
+                let _ = writeln!(s, "mise à jour lancée vers le protocole {v}");
+            }
+            CommandeJ8::MiseAJourStatut => {
+                let r = moteur.mise_a_jour_statut()?;
+                let _ = writeln!(s, "état : {}", resume_texte(&r));
+            }
+            CommandeJ8::MiseAJourAnnuler => {
+                moteur.mise_a_jour_annuler()?;
+                s.push_str("mise à jour annulée\n");
+            }
+            CommandeJ8::Appliquer { arguments, options } => {
+                let statut = moteur.grappe_statut()?;
+                if statut.role != nos_store::replication::Role::Meneur {
+                    return Err(ErreurNord::Stockage(Box::new(ErreurStockage::PasMeneur {
+                        meneur_connu: statut.meneur.map(|m| m.adresse),
+                    })));
+                }
+                match moteur.appliquer_file(&arguments, &options)? {
+                    Deposition::Identifiant(id) => {
+                        let _ = writeln!(s, "élément de file {id}");
+                    }
+                    Deposition::Termine(e) => {
+                        let _ = writeln!(s, "élément de file {} terminé", e.id.0);
+                    }
+                }
+            }
+        }
+        Ok(s)
+    })();
+    match result {
+        Ok(s) => {
+            if sortie.write_all(s.as_bytes()).is_err() {
+                return CodeSortie::Stockage;
+            }
+            CodeSortie::Succes
+        }
+        Err(e) => ecrire_erreur(erreurs, &e, args),
+    }
+}
+
+fn ecrire_erreur(w: &mut dyn Write, e: &ErreurNord, args: &[String]) -> CodeSortie {
+    let texte = match e {
+        ErreurNord::Stockage(source) => match source.as_ref() {
+            ErreurStockage::PasMeneur { meneur_connu } => match meneur_connu {
+                Some(adresse) => {
+                    format!("écriture refusée : ce nœud n'est pas meneur (meneur : {adresse})")
+                }
+                None => "écriture refusée : ce nœud n'est pas meneur".to_owned(),
+            },
+            autre => autre.to_string(),
+        },
+        ErreurNord::FileCommits(source) => match source.as_ref() {
+            ErreurFileCommits::ElementInconnu { id } => format!("élément {id} inconnu"),
+            ErreurFileCommits::ElementEnCours { id } => {
+                format!("élément {id} en cours : action impossible")
+            }
+            ErreurFileCommits::ElementVerrouille { id, .. } => {
+                format!("élément {id} verrouillé : action impossible")
+            }
+            ErreurFileCommits::DelaiDepasse { id } => {
+                let delai = args
+                    .windows(2)
+                    .find(|pair| pair[0] == "--delai")
+                    .and_then(|pair| pair[1].parse::<u64>().ok())
+                    .unwrap_or(0);
+                format!("délai dépassé ({delai} s) en attendant l'élément {id}")
+            }
+            autre => autre.to_string(),
+        },
+        _ => e.to_string(),
+    };
+    let _ = writeln!(w, "erreur : {texte}");
+    e.code_sortie()
+}
+fn oui_non(v: bool) -> &'static str {
+    if v { "oui" } else { "non" }
+}
+fn etat_texte(e: &EtatElement) -> &'static str {
+    match e {
+        EtatElement::EnAttente { .. } => "en-attente",
+        EtatElement::EnCours => "en-cours",
+        EtatElement::Verrouille { .. } => "verrouille",
+    }
+}
+fn role_texte(r: nos_store::replication::Role) -> &'static str {
+    match r {
+        nos_store::replication::Role::Meneur => "meneur",
+        nos_store::replication::Role::Suiveur => "suiveur",
+        nos_store::replication::Role::Candidat => "candidat",
+        nos_store::replication::Role::Apprenant => "apprenant",
+        nos_store::replication::Role::Desactive => "désactivé",
+    }
+}
+fn journal_texte(e: nos_store::replication::EtatJournal) -> &'static str {
+    match e {
+        nos_store::replication::EtatJournal::ASynchronise => "a-jour",
+        nos_store::replication::EtatJournal::EnRetard => "en-retard",
+        nos_store::replication::EtatJournal::Injoignable => "injoignable",
+        nos_store::replication::EtatJournal::InstantaneRequis => "instantané-requis",
+    }
+}
+fn option_texte(e: &OptionErreur) -> &'static str {
+    match e {
+        OptionErreur::Continuer => "continuer",
+        OptionErreur::RetourArriere => "retour arrière",
+        OptionErreur::Arret => "arrêter",
+    }
+}
+fn resume_texte(e: &ResumeMiseAJour) -> String {
+    let base = match e.etat {
+        EtatResume::EnAttente => "en attente",
+        EtatResume::NoeudEnCours => "nœud en cours",
+        EtatResume::ProtocoleActive => "protocole actif",
+        EtatResume::Annulee => "annulée",
+        EtatResume::Echec => "échec",
+    };
+    match (e.noeud.as_ref(), e.etape.as_ref()) {
+        (Some(n), Some(et)) => format!("{base} (nœud {n}, {et})"),
+        (Some(n), None) => format!("{base} (nœud {n})"),
+        (None, _) => base.to_owned(),
+    }
+}
+fn age_horodatage(h: Horodatage) -> u64 {
+    1_700_000_000_000u64.saturating_sub(h.0) / 1000
+}
+/// Grammaire des commandes J8.
+pub fn aide_j8() -> String {
+    "Commandes J8 :\n  file lister|detail|termines|supprimer|verrouiller|deverrouiller|purger|vider|reessayer|atomique|ajouter-verrou|attendre|retour-arriere\n  grappe statut|ajouter|retirer|transferer|reinitialiser|lecture-seule\n  mise-a-jour lancer|statut|annuler\n  appliquer <modifications> [--file synchrone|asynchrone] [--atomique oui|non] [--option-erreur continuer|retour] [--verrou] [--bloquer-les-autres]\n".to_owned()
 }
 
 use nos_store::replication::StatutGrappe;
