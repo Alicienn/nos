@@ -32,9 +32,15 @@ fn nc_extract_merges_locations_of_identical_texts() {
     let output = run(&["extract-strings"], dir.path());
     assert!(rows(&output).iter().any(|row| {
         row.first().is_some_and(|value| value == "Repeated phrase")
-            && row
-                .last()
-                .is_some_and(|value| value.matches(':').count() >= 5)
+            && row.last().is_some_and(|value| {
+                let locations: Vec<&str> = value.split(' ').collect();
+                locations.len() == 2
+                    && locations.iter().all(|location| {
+                        location.starts_with("src/lib.rs:") && location.matches(':').count() == 2
+                    })
+                    && locations[0].starts_with("src/lib.rs:1:")
+                    && locations[1].starts_with("src/lib.rs:2:")
+            })
     }));
 }
 
@@ -112,7 +118,13 @@ fn nc_extract_raw_and_multiline_literals() {
     );
     let output = run(&["extract-strings"], dir.path());
     let result = stdout(&output);
-    assert!(result.contains("raw \"text\"") && result.contains("first\\n    second"));
+    // r##"raw "text"## : le dernier guillemet appartient au délimiteur, la valeur est `raw "text`.
+    // La continuation `\` en fin de ligne est gardée (retour à la ligne et espaces), comme avant.
+    assert!(
+        result.contains("raw \\\"text\t")
+            && !result.contains("raw \\\"text\\\"")
+            && result.contains("first\\n    second\t")
+    );
 }
 
 // exigence: BRIEF-PROD-9
