@@ -70,8 +70,8 @@ use crate::erreurs::ErreurYang;
 use crate::liaison::{self, Liaison};
 use crate::schema::{NoeudSchema, Schema, TypeFeuille, ValeurCanonique, est_identifiant};
 
-/// Taille maximale du texte d'un module : 16 Mio.
-pub(crate) const TAILLE_MAX_MODULE: usize = 16 * 1024 * 1024;
+/// Taille maximale du texte d'un module : 64 Mio (contrat WP101 §2 amendé le 16/11/2026 : nokia-conf de SR OS 25 dépasse 16 Mio).
+pub(crate) const TAILLE_MAX_MODULE: usize = 64 * 1024 * 1024;
 /// Longueur maximale d'un nom de module, de fonctionnalité ou de déviation.
 pub(crate) const LONGUEUR_MAX_NOM: usize = 255;
 
@@ -2129,7 +2129,7 @@ mod tests {
     #[test]
     fn taille_maximale_exacte_du_texte() {
         let au_plus = " ".repeat(TAILLE_MAX_MODULE);
-        assert_eq!(TAILLE_MAX_MODULE, 16 * 1024 * 1024);
+        assert_eq!(TAILLE_MAX_MODULE, 64 * 1024 * 1024); // contrat WP101 §2 amendé (WP830)
         assert!(verifier_texte_module(&au_plus).is_ok());
         let trop = " ".repeat(TAILLE_MAX_MODULE + 1);
         assert!(matches!(
