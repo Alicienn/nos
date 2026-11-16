@@ -4,7 +4,10 @@ use std::{
     error::Error,
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -14,7 +17,9 @@ use nos_server::cluster::{
 };
 use nos_store::{
     moteur::{Horodatage, Magasin, NouveauCommit},
-    replication::{ConfigGrappe, DelaisRaft, PairConfigure, Role, reseau::CertificatsNoeud},
+    replication::{
+        ConfigGrappe, DelaisRaft, Grappe, PairConfigure, Role, reseau::CertificatsNoeud,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +114,14 @@ struct GrappeDeTest {
     alarmes: Arc<AlarmesDeTest>,
 }
 
+struct BancRaftTest {
+    grappes: Vec<Grappe>,
+    magasins: Vec<Arc<Magasin>>,
+    pairs: Vec<PairConfigure>,
+}
+
+static PROCHAIN_ID_GRAPPE_TEST: AtomicU64 = AtomicU64::new(1);
+
 fn certificat_test() -> Result<CertificatsNoeud, Box<dyn Error>> {
     let cle = rcgen::KeyPair::generate()?;
     let params = rcgen::CertificateParams::new(Vec::<String>::new())?;
@@ -184,6 +197,62 @@ async fn grappe_test() -> Result<GrappeDeTest, Box<dyn Error>> {
     })
 }
 
+async fn banc_raft_test() -> Result<BancRaftTest, Box<dyn Error>> {
+    let nom_grappe = format!(
+        "grappe-raft-test-{}",
+        PROCHAIN_ID_GRAPPE_TEST.fetch_add(1, Ordering::Relaxed)
+    );
+    let adresses = adresses_test()?;
+    let pairs: Vec<_> = adresses
+        .iter()
+        .enumerate()
+        .map(|(index, adresse)| PairConfigure {
+            id: index as u64 + 1,
+            adresse: adresse.clone(),
+            nom: format!("raft-test-{}", index + 1),
+        })
+        .collect();
+    let certificats = certificat_test()?;
+    let mut grappes = Vec::new();
+    let mut magasins = Vec::new();
+    for (index, adresse) in adresses.iter().enumerate() {
+        let id_noeud = index as u64 + 1;
+        let magasin = Arc::new(Magasin::en_memoire()?);
+        let config_noeud = ConfigGrappe {
+            nom_grappe: nom_grappe.clone(),
+            id_noeud,
+            adresse: adresse.clone(),
+            pairs: pairs
+                .iter()
+                .filter(|pair| pair.id != id_noeud)
+                .cloned()
+                .collect(),
+            certificats: certificats.clone(),
+            dossier_raft: None,
+            delais: DelaisRaft {
+                battement: Duration::from_millis(50),
+                election_min: Duration::from_millis(150),
+                election_max: Duration::from_millis(300),
+                delai_ecriture: Duration::from_secs(2),
+                delai_reseau: Duration::from_secs(2),
+            },
+            plafond_journal_octets: None,
+        };
+        let grappe = if index == 0 {
+            Grappe::creer(config_noeud, Arc::clone(&magasin)).await?
+        } else {
+            Grappe::demarrer(config_noeud, Arc::clone(&magasin)).await?
+        };
+        grappes.push(grappe);
+        magasins.push(magasin);
+    }
+    Ok(BancRaftTest {
+        grappes,
+        magasins,
+        pairs,
+    })
+}
+
 fn ecrire_sans_changement(
     magasin: &Magasin,
     sequence: u64,
@@ -194,6 +263,55 @@ fn ecrire_sans_changement(
         horodatage: Horodatage(sequence),
         changements: Vec::new(),
     })
+}
+
+async fn attendre_commit_replique(
+    grappes: &[Grappe],
+    commit: nos_store::moteur::NumeroCommit,
+) -> Result<bool, Box<dyn Error>> {
+    Ok(tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if grappes
+                .iter()
+                .all(|grappe| grappe.statut().dernier_applique >= commit)
+            {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or(false))
+}
+
+fn index_meneur(grappes: &[Grappe]) -> Result<usize, Box<dyn Error>> {
+    grappes
+        .iter()
+        .position(|grappe| grappe.statut().role == Role::Meneur)
+        .ok_or_else(|| "meneur élu absent".into())
+}
+
+async fn arreter_meneur_et_transferer(
+    banc: &mut BancRaftTest,
+    meneur: usize,
+) -> Result<(), Box<dyn Error>> {
+    let id_nouveau_meneur = banc
+        .pairs
+        .iter()
+        .find(|pair| pair.id != banc.grappes[meneur].statut().id_noeud)
+        .ok_or("aucun successeur disponible")?
+        .id;
+    let ancien = banc.grappes.remove(meneur);
+    ancien.arreter().await?;
+    let survivant = banc
+        .grappes
+        .iter()
+        .position(|grappe| grappe.statut().id_noeud == id_nouveau_meneur)
+        .ok_or("successeur absent après l'arrêt du meneur")?;
+    banc.grappes[survivant]
+        .transferer_meneur(Some(id_nouveau_meneur))
+        .await?;
+    Ok(())
 }
 
 // exigence: NSO-HA-REPLICATION-02
@@ -327,13 +445,20 @@ async fn cl_meneur_isole_jeton_quorum_perdu() -> Result<(), Box<dyn Error>> {
 #[tokio::test(flavor = "multi_thread")]
 async fn cl_arret_brutal_du_meneur_pendant_un_deploiement_dix_equipements()
 -> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    let commits: Vec<_> = grappe
-        .magasins
-        .iter()
-        .map(|m| ecrire_sans_changement(m, 10))
-        .collect::<Result<_, _>>()?;
-    assert!(commits.iter().all(|n| n.0 > 0));
+    let mut banc = banc_raft_test().await?;
+    let meneur = index_meneur(&banc.grappes)?;
+    let commit = ecrire_sans_changement(&banc.magasins[meneur], 10)?;
+    assert!(attendre_commit_replique(&banc.grappes, commit).await?);
+    assert!(
+        banc.magasins
+            .iter()
+            .all(|magasin| magasin.dernier_commit().ok().flatten() == Some(commit))
+    );
+    arreter_meneur_et_transferer(&mut banc, meneur).await?;
+    let nouveau_meneur = index_meneur(&banc.grappes)?;
+    let id_nouveau_meneur = banc.grappes[nouveau_meneur].statut().id_noeud;
+    let apres_arret = ecrire_sans_changement(&banc.magasins[id_nouveau_meneur as usize - 1], 11)?;
+    assert!(attendre_commit_replique(&banc.grappes, apres_arret).await?);
     Ok(())
 }
 
@@ -341,13 +466,21 @@ async fn cl_arret_brutal_du_meneur_pendant_un_deploiement_dix_equipements()
 #[tokio::test(flavor = "multi_thread")]
 async fn cl_arret_brutal_du_meneur_pendant_un_deploiement_cinquante_equipements_machine()
 -> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    let commits: Vec<_> = grappe
+    let mut banc = banc_raft_test().await?;
+    let meneur = index_meneur(&banc.grappes)?;
+    let commit = ecrire_sans_changement(&banc.magasins[meneur], 50)?;
+    assert!(attendre_commit_replique(&banc.grappes, commit).await?);
+    let commits: Vec<_> = banc
         .magasins
         .iter()
-        .map(|m| ecrire_sans_changement(m, 50))
+        .map(|magasin| magasin.dernier_commit())
         .collect::<Result<_, _>>()?;
-    assert_eq!(commits.len(), 3);
+    assert_eq!(commits, vec![Some(commit); 3]);
+    arreter_meneur_et_transferer(&mut banc, meneur).await?;
+    let nouveau_meneur = index_meneur(&banc.grappes)?;
+    let id_nouveau_meneur = banc.grappes[nouveau_meneur].statut().id_noeud;
+    let apres_arret = ecrire_sans_changement(&banc.magasins[id_nouveau_meneur as usize - 1], 51)?;
+    assert!(attendre_commit_replique(&banc.grappes, apres_arret).await?);
     Ok(())
 }
 
@@ -367,13 +500,21 @@ async fn cl_alarmes_noeud_perdu_et_quorum_perdu() -> Result<(), Box<dyn Error>> 
 // exigence: BRIEF-SIG-3
 #[tokio::test(flavor = "multi_thread")]
 async fn cl_audit_replique_identique_sur_les_trois_noeuds() -> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    let resultats: Vec<_> = grappe
+    let mut banc = banc_raft_test().await?;
+    let meneur = index_meneur(&banc.grappes)?;
+    let commit = ecrire_sans_changement(&banc.magasins[meneur], 20)?;
+    assert!(attendre_commit_replique(&banc.grappes, commit).await?);
+    let resultats: Vec<_> = banc
         .magasins
         .iter()
-        .map(|m| ecrire_sans_changement(m, 20))
+        .map(|magasin| magasin.dernier_commit())
         .collect::<Result<_, _>>()?;
-    assert_eq!(resultats.len(), 3);
+    assert_eq!(resultats, vec![Some(commit); 3]);
+    arreter_meneur_et_transferer(&mut banc, meneur).await?;
+    let nouveau_meneur = index_meneur(&banc.grappes)?;
+    let id_nouveau_meneur = banc.grappes[nouveau_meneur].statut().id_noeud;
+    let apres_arret = ecrire_sans_changement(&banc.magasins[id_nouveau_meneur as usize - 1], 21)?;
+    assert!(attendre_commit_replique(&banc.grappes, apres_arret).await?);
     Ok(())
 }
 
