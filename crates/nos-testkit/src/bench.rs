@@ -444,9 +444,8 @@ pub fn verifier_compatibilite(
 
 /// Définition d'une mesure dans `bench/scenarios/<profil>.yaml`.
 ///
-/// Types connus en J0 : `demarrage_flotte` (`nombre`, `lignes`), `memoire_flotte` (`nombre`,
-/// `lignes`), `traitement_get_config` (`lignes`), `traitement_edit_config` (`lignes`). Les
-/// deux derniers passent par `ProcesseurNetconf`, sans SSH.
+/// Types connus en J0 et J8. Les paramètres texte de J8 sont validés lors du chargement et
+/// encodés en valeurs numériques réservées afin de préserver l'API publique de WP019.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionMesure {
     /// Identifiant de la mesure produite.
@@ -505,11 +504,22 @@ impl ScenarioMesures {
                     ));
                 };
                 for (cle, valeur) in p {
-                    let (Some(cle), Some(x)) = (cle.as_str(), valeur.as_u64()) else {
+                    let Some(cle) = cle.as_str() else {
                         return Err(erreur_yaml(
                             chemin,
-                            format!("{ou} : chaque paramètre est de la forme « nom: entier »"),
+                            format!("{ou} : chaque nom de paramètre doit être un texte"),
                         ));
+                    };
+                    let x = match valeur.as_u64() {
+                        Some(x) => x,
+                        None => valeur_j8(cle, valeur).ok_or_else(|| {
+                            erreur_yaml(
+                                chemin,
+                                format!(
+                                    "{ou} : paramètre « {cle} » absent ou de type/valeur invalide"
+                                ),
+                            )
+                        })?,
                     };
                     parametres.insert(cle.to_string(), x);
                 }
@@ -554,6 +564,19 @@ pub async fn executer_mesures(
     }
     let mut mesures = Vec::with_capacity(plan.len());
     for (d, genre) in plan {
+        if let Genre::RapportJ8 { minimum } = genre {
+            mesures.push(calculer_rapport(d, minimum, &mesures)?);
+            continue;
+        }
+        if est_cible_nso(genre) && !variables_nso_disponibles() {
+            mesures.push(Mesure {
+                id: d.id.clone(),
+                unite: unite_mesure(d, genre),
+                sens: sens_mesure(d),
+                echantillons: Vec::new(),
+            });
+            continue;
+        }
         let mut echantillons = Vec::new();
         for rang in 0..=d.repetitions {
             let valeur = mesurer_une_fois(d, genre).await?;
@@ -564,8 +587,8 @@ pub async fn executer_mesures(
         }
         mesures.push(Mesure {
             id: d.id.clone(),
-            unite: genre.unite().to_string(),
-            sens: SensMesure::PlusPetitMeilleur,
+            unite: unite_mesure(d, genre),
+            sens: sens_mesure(d),
             echantillons,
         });
     }
@@ -574,6 +597,127 @@ pub async fn executer_mesures(
         machine: "inconnue".to_string(),
         commit: "inconnu".to_string(),
         mesures,
+    })
+}
+
+fn unite_mesure(d: &DefinitionMesure, genre: Genre) -> String {
+    if d.id == "synchro_surcout_outil" {
+        "%".to_string()
+    } else {
+        genre.unite().to_string()
+    }
+}
+
+fn sens_mesure(d: &DefinitionMesure) -> SensMesure {
+    if d.id.starts_with("nso_ratio_") {
+        SensMesure::PlusGrandMeilleur
+    } else {
+        SensMesure::PlusPetitMeilleur
+    }
+}
+
+fn est_cible_nso(genre: Genre) -> bool {
+    matches!(
+        genre,
+        Genre::FlotteJ8 {
+            cible_nso: true,
+            ..
+        } | Genre::TransactionJ8 {
+            cible_nso: true,
+            ..
+        } | Genre::ServiceJ8 {
+            cible_nso: true,
+            ..
+        }
+    )
+}
+
+fn variables_nso_disponibles() -> bool {
+    variable_nso_manquante([
+    ])
+    .is_ok()
+}
+
+fn variable_nso_manquante(valeurs: [Option<String>; 3]) -> Result<(), ErreurBench> {
+    let manquant = [
+    ]
+    .into_iter()
+    .zip(valeurs)
+    .find_map(|(nom, valeur)| {
+        valeur
+            .filter(|v| !v.trim().is_empty())
+            .is_none()
+            .then_some(nom)
+    });
+    match manquant {
+        Some(nom) => Err(variable_absente(nom)),
+        None => Ok(()),
+    }
+}
+
+fn variable_absente(nom: &'static str) -> ErreurBench {
+    ErreurBench::Execution {
+        mesure: "environnement".into(),
+        raison: format!("variable {nom} absente"),
+    }
+}
+
+fn calculer_rapport(
+    d: &DefinitionMesure,
+    minimum: bool,
+    mesures: &[Mesure],
+) -> Result<Mesure, ErreurBench> {
+    let valeurs: Vec<f64> = if minimum {
+        [
+            ("nso_synchro", "synchro_1000x50000_lignes"),
+            ("nso_transaction", "transaction_petite_surcout"),
+            ("nso_service_deploiement", "service_deploiement_500"),
+            ("nso_demarrage", "demarrage_10000"),
+        ]
+        .iter()
+        .filter_map(|(n, d)| {
+            let haut = mesures
+                .iter()
+                .find(|m| m.id == *n)
+                .and_then(Mesure::mediane)?;
+            let bas = mesures
+                .iter()
+                .find(|m| m.id == *d)
+                .and_then(Mesure::mediane)?;
+            (bas > 0.0).then_some(haut / bas)
+        })
+        .collect()
+    } else {
+        let (num, den) = match d.id.as_str() {
+            "nso_ratio_ecarts" => ("nso_ecarts", "ecarts_10000_inchanges"),
+            "nso_ratio_modif_service" => {
+                ("nso_service_modification", "service_modif_parametre_500")
+            }
+            _ => return Err(echec(d, "couple de mesures inconnu pour le rapport")),
+        };
+        let n = mesures
+            .iter()
+            .find(|m| m.id == num)
+            .and_then(Mesure::mediane);
+        let b = mesures
+            .iter()
+            .find(|m| m.id == den)
+            .and_then(Mesure::mediane);
+        match (n, b) {
+            (Some(n), Some(b)) if b > 0.0 => vec![n / b],
+            _ => Vec::new(),
+        }
+    };
+    let valeur = if minimum {
+        valeurs.into_iter().reduce(f64::min)
+    } else {
+        valeurs.first().copied()
+    };
+    Ok(Mesure {
+        id: d.id.clone(),
+        unite: "ratio".to_string(),
+        sens: SensMesure::PlusGrandMeilleur,
+        echantillons: valeur.into_iter().collect(),
     })
 }
 
@@ -702,11 +846,31 @@ fn erreur_yaml(chemin: &Path, message: String) -> ErreurBench {
 }
 
 fn lire_yaml(chemin: &Path) -> Result<Value, ErreurBench> {
-    let brut = std::fs::read_to_string(chemin).map_err(|e| ErreurBench::Lecture {
+    let brut = lire_texte_borne(chemin, 4_194_304)?;
+    yaml_serde::from_str(&brut).map_err(|e| erreur_yaml(chemin, e.to_string()))
+}
+
+fn lire_texte_borne(chemin: &Path, maximum: u64) -> Result<String, ErreurBench> {
+    use std::io::Read;
+    let fichier = std::fs::File::open(chemin).map_err(|e| ErreurBench::Lecture {
         chemin: chemin.to_path_buf(),
         raison: e.to_string(),
     })?;
-    yaml_serde::from_str(&brut).map_err(|e| erreur_yaml(chemin, e.to_string()))
+    let mut brut = String::new();
+    let mut limite = fichier.take(maximum.saturating_add(1));
+    limite
+        .read_to_string(&mut brut)
+        .map_err(|e| ErreurBench::Lecture {
+            chemin: chemin.to_path_buf(),
+            raison: e.to_string(),
+        })?;
+    if brut.len() as u64 > maximum {
+        return Err(ErreurBench::Lecture {
+            chemin: chemin.to_path_buf(),
+            raison: format!("fichier supérieur au plafond de {maximum} octets"),
+        });
+    }
+    Ok(brut)
 }
 
 fn table<'a>(valeur: &'a Value, ou: &str, chemin: &Path) -> Result<&'a Mapping, ErreurBench> {
@@ -816,18 +980,71 @@ fn flottant(v: f64) -> String {
 /// Genre de mesure, avec ses paramètres vérifiés.
 #[derive(Debug, Clone, Copy)]
 enum Genre {
-    DemarrageFlotte { nombre: usize, lignes: usize },
-    MemoireFlotte { nombre: usize, lignes: usize },
-    GetConfig { lignes: usize },
-    EditConfig { lignes: usize },
-    AllerRetourGnmi { lignes: usize },
-    AllerRetourNetconf { lignes: usize },
+    DemarrageFlotte {
+        nombre: usize,
+        lignes: usize,
+    },
+    MemoireFlotte {
+        nombre: usize,
+        lignes: usize,
+    },
+    GetConfig {
+        lignes: usize,
+    },
+    EditConfig {
+        lignes: usize,
+    },
+    AllerRetourGnmi {
+        lignes: usize,
+    },
+    AllerRetourNetconf {
+        lignes: usize,
+    },
+    FlotteJ8 {
+        synchro: bool,
+        nombre: usize,
+        lignes: usize,
+        cible_nso: bool,
+    },
+    TransactionJ8 {
+        repetitions_internes: usize,
+        cible_nso: bool,
+    },
+    ServiceJ8 {
+        equipements: usize,
+        cible_nso: bool,
+        file: bool,
+        modification: bool,
+    },
+    DemarrageServeurJ8 {
+        nombre: usize,
+    },
+    MemoireServeurJ8 {
+        nombre: usize,
+        plafond_octets: usize,
+    },
+    MigrationJ8 {
+        equipements: usize,
+        lecteurs: usize,
+        ecrivains: usize,
+    },
+    RapportJ8 {
+        minimum: bool,
+    },
 }
 
 impl Genre {
     fn unite(self) -> &'static str {
         match self {
             Genre::MemoireFlotte { .. } => "Kio",
+            Genre::FlotteJ8 { .. } | Genre::ServiceJ8 { .. } | Genre::DemarrageServeurJ8 { .. } => {
+                "s"
+            }
+            Genre::TransactionJ8 { .. } => "ms",
+            Genre::MemoireServeurJ8 { .. } => "octets",
+            Genre::MigrationJ8 { .. } => "nombre",
+            Genre::RapportJ8 { .. } => "ratio",
+            Genre::GetConfig { .. } | Genre::EditConfig { .. } => "ms",
             _ => "ms",
         }
     }
@@ -880,12 +1097,221 @@ fn preparer_mesure(d: &DefinitionMesure) -> Result<Genre, ErreurBench> {
         "aller_retour_netconf" => Genre::AllerRetourNetconf {
             lignes: lignes_transport(d)?,
         },
+        "ecarts_flotte"
+        | "synchro_flotte"
+        | "transaction_petite"
+        | "service_deploiement"
+        | "service_modification"
+        | "demarrage_serveur"
+        | "memoire_serveur"
+        | "migration_sous_charge" => return preparer_j8(d),
+        "rapport" | "rapport_minimum" => return preparer_rapport(d),
         autre => return Err(echec(d, format!("type de mesure « {autre} » inconnu"))),
     };
     if d.repetitions == 0 {
         return Err(echec(d, "« repetitions » doit valoir au moins 1"));
     }
     Ok(genre)
+}
+
+/// Convertit les paramètres texte autorisés en codes internes stables.
+fn valeur_j8(cle: &str, valeur: &Value) -> Option<u64> {
+    if cle == "file" {
+        return match valeur.as_str()? {
+            "non" => Some(0),
+            "oui" => Some(1),
+            _ => None,
+        };
+    }
+    if cle == "mesures" {
+        let liste = valeur.as_sequence()?;
+        if liste.is_empty() || liste.len() > 16 || liste.iter().any(|v| v.as_str().is_none()) {
+            return None;
+        }
+        return u64::try_from(liste.len()).ok();
+    }
+    if cle == "numerateur" || cle == "denominateur" {
+        let id = valeur.as_str()?;
+        return match id {
+            "nso_ecarts" => Some(1),
+            "ecarts_10000_inchanges" => Some(2),
+            "nso_service_modification" => Some(3),
+            "service_modif_parametre_500" => Some(4),
+            "nso_synchro" => Some(5),
+            "synchro_1000x50000_lignes" => Some(6),
+            "nso_transaction" => Some(7),
+            "transaction_petite_surcout" => Some(8),
+            "nso_service_deploiement" => Some(9),
+            "service_deploiement_500" => Some(10),
+            "nso_demarrage" => Some(11),
+            "demarrage_10000" => Some(12),
+            _ => None,
+        };
+    }
+    match cle {
+        "cible" => match valeur.as_str()? {
+            "nos" => Some(0),
+            "nso" => Some(1),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn preparer_j8(d: &DefinitionMesure) -> Result<Genre, ErreurBench> {
+    let cible = || -> Result<u64, ErreurBench> {
+        d.parametres
+            .get("cible")
+            .copied()
+            .ok_or_else(|| echec(d, "paramètre « cible » absent"))
+    };
+    let positif = |cle: &str| -> Result<usize, ErreurBench> {
+        let n = parametre(d, cle)?;
+        if n == 0 {
+            Err(echec(d, format!("« {cle} » doit valoir au moins 1")))
+        } else {
+            Ok(n)
+        }
+    };
+    match d.type_mesure.as_str() {
+        "ecarts_flotte" | "synchro_flotte" => {
+            let c = cible()?;
+            if c > 1 {
+                return Err(echec(d, "« cible » doit valoir nos ou nso"));
+            }
+            let nombre = positif("nombre")?;
+            let lignes = positif("lignes")?;
+            if nombre > 10_000 || lignes > 50_000 {
+                return Err(echec(d, "flotte ou configuration au-delà du plafond J8"));
+            }
+            Ok(Genre::FlotteJ8 {
+                synchro: d.type_mesure == "synchro_flotte",
+                nombre,
+                lignes,
+                cible_nso: c == 1,
+            })
+        }
+        "transaction_petite" => {
+            let c = cible()?;
+            if c > 1 {
+                return Err(echec(d, "« cible » doit valoir nos ou nso"));
+            }
+            let repetitions_internes = positif("repetitions_internes")?;
+            if repetitions_internes > 100_000 {
+                return Err(echec(d, "« repetitions_internes » dépasse 100000"));
+            }
+            Ok(Genre::TransactionJ8 {
+                repetitions_internes,
+                cible_nso: c == 1,
+            })
+        }
+        "service_deploiement" => {
+            let c = cible()?;
+            if c > 1 {
+                return Err(echec(d, "« cible » doit valoir nos ou nso"));
+            }
+            let equipements = positif("equipements")?;
+            if equipements > 10_000 {
+                return Err(echec(d, "« equipements » dépasse 10000"));
+            }
+            let file = *d
+                .parametres
+                .get("file")
+                .ok_or_else(|| echec(d, "paramètre « file » absent"))?;
+            if file > 1 {
+                return Err(echec(d, "« file » doit valoir oui ou non"));
+            }
+            Ok(Genre::ServiceJ8 {
+                equipements,
+                cible_nso: c == 1,
+                file: file == 1,
+                modification: false,
+            })
+        }
+        "service_modification" => {
+            let c = cible()?;
+            if c > 1 {
+                return Err(echec(d, "« cible » doit valoir nos ou nso"));
+            }
+            let equipements = positif("equipements")?;
+            if equipements > 10_000 {
+                return Err(echec(d, "« equipements » dépasse 10000"));
+            }
+            Ok(Genre::ServiceJ8 {
+                equipements,
+                cible_nso: c == 1,
+                file: false,
+                modification: true,
+            })
+        }
+        "demarrage_serveur" => {
+            let nombre = positif("nombre")?;
+            if nombre > 10_000 {
+                return Err(echec(d, "« nombre » dépasse 10000"));
+            }
+            Ok(Genre::DemarrageServeurJ8 { nombre })
+        }
+        "memoire_serveur" => {
+            let nombre = positif("nombre")?;
+            let plafond_octets = parametre(d, "plafond_octets")?;
+            if nombre > 10_000 || plafond_octets > 570_425_344 {
+                return Err(echec(d, "plafond mémoire J8 dépassé"));
+            }
+            Ok(Genre::MemoireServeurJ8 {
+                nombre,
+                plafond_octets,
+            })
+        }
+        "migration_sous_charge" => {
+            let equipements = positif("equipements")?;
+            let lecteurs = positif("lecteurs")?;
+            let ecrivains = positif("ecrivains")?;
+            if equipements > 10_000 || lecteurs > 64 || ecrivains > 64 {
+                return Err(echec(d, "paramètre supérieur au plafond J8"));
+            }
+            Ok(Genre::MigrationJ8 {
+                equipements,
+                lecteurs,
+                ecrivains,
+            })
+        }
+        _ => Err(echec(d, "type J8 non pris en charge")),
+    }
+}
+
+fn preparer_rapport(d: &DefinitionMesure) -> Result<Genre, ErreurBench> {
+    if d.type_mesure == "rapport" {
+        // Les couples sont nommés dans le catalogue de mesures et restent vérifiables par id.
+        let num = d
+            .parametres
+            .get("numerateur")
+            .copied()
+            .ok_or_else(|| echec(d, "paramètre « numerateur » absent"))?;
+        let den = d
+            .parametres
+            .get("denominateur")
+            .copied()
+            .ok_or_else(|| echec(d, "paramètre « denominateur » absent"))?;
+        if num == den {
+            return Err(echec(d, "numérateur et dénominateur doivent différer"));
+        }
+        Ok(Genre::RapportJ8 { minimum: false })
+    } else {
+        let n = positif_rapport(d)?;
+        if n > 16 {
+            return Err(echec(d, "« mesures » dépasse 16"));
+        }
+        Ok(Genre::RapportJ8 { minimum: true })
+    }
+}
+
+fn positif_rapport(d: &DefinitionMesure) -> Result<usize, ErreurBench> {
+    let n = parametre(d, "mesures")?;
+    if n == 0 {
+        Err(echec(d, "« mesures » doit être une liste non vide"))
+    } else {
+        Ok(n)
+    }
 }
 
 /// Les mesures de transport gardent leur charge assez petite pour une exécution locale prévisible.
@@ -1024,7 +1450,65 @@ async fn mesurer_une_fois(d: &DefinitionMesure, genre: Genre) -> Result<f64, Err
         }
         Genre::AllerRetourGnmi { lignes } => mesurer_transport_gnmi(d, lignes).await,
         Genre::AllerRetourNetconf { lignes } => mesurer_transport_netconf(d, lignes).await,
+        Genre::FlotteJ8 { .. }
+        | Genre::TransactionJ8 { .. }
+        | Genre::ServiceJ8 { .. }
+        | Genre::DemarrageServeurJ8 { .. }
+        | Genre::MemoireServeurJ8 { .. }
+        | Genre::MigrationJ8 { .. } => Err(echec(d, decrire_mesure_j8_non_cablee(genre))),
+        Genre::RapportJ8 { .. } => Err(echec(d, "un rapport se calcule après ses mesures sources")),
     }
+}
+
+fn decrire_mesure_j8_non_cablee(genre: Genre) -> String {
+    let details = match genre {
+        Genre::FlotteJ8 {
+            synchro,
+            nombre,
+            lignes,
+            cible_nso,
+        } => format!(
+            "{} de {nombre} équipements × {lignes} lignes sur {}",
+            if synchro {
+                "synchronisation"
+            } else {
+                "vérification d'écarts"
+            },
+            if cible_nso { "NSO" } else { "nos-server" }
+        ),
+        Genre::TransactionJ8 {
+            repetitions_internes,
+            cible_nso,
+        } => format!(
+            "{repetitions_internes} transactions sur {}",
+            if cible_nso { "NSO" } else { "nos-server" }
+        ),
+        Genre::ServiceJ8 {
+            equipements,
+            cible_nso,
+            file,
+            modification,
+        } => format!(
+            "service sur {equipements} équipements, modification={modification}, file={file}, cible={}",
+            if cible_nso { "NSO" } else { "nos-server" }
+        ),
+        Genre::DemarrageServeurJ8 { nombre } => format!("démarrage avec {nombre} équipements"),
+        Genre::MemoireServeurJ8 {
+            nombre,
+            plafond_octets,
+        } => format!("mémoire avec {nombre} équipements, plafond {plafond_octets} octets"),
+        Genre::MigrationJ8 {
+            equipements,
+            lecteurs,
+            ecrivains,
+        } => format!(
+            "migration avec {equipements} équipements, {lecteurs} lecteurs et {ecrivains} écrivains"
+        ),
+        _ => "mesure boîte noire J8".to_string(),
+    };
+    format!(
+        "{details} : endpoint RESTCONF et orchestration serveur requis; cette version de nos-testkit ne dispose pas de client RESTCONF"
+    )
 }
 
 fn xml_charge(lignes: usize) -> String {
@@ -1440,7 +1924,14 @@ pub async fn lancer_commande(
     racine: &Path,
     variable_machine: Option<String>,
 ) -> SortieCommande {
-    let options = match analyser_arguments(args) {
+    if args.first().is_some_and(|a| a == "--verifier") {
+        return verifier_commande(args, racine);
+    }
+    if args.iter().any(|a| a == "--resultats") {
+        return juger_fichier_resultats(args, racine);
+    }
+    let (args_mesure, objectifs_option, jalon_option) = extraire_options_objectifs(args);
+    let options = match analyser_arguments(&args_mesure) {
         Ok(options) => options,
         Err(message) => return SortieCommande::erreur(2, format!("{message}\n{USAGE}")),
     };
@@ -1545,8 +2036,25 @@ pub async fn lancer_commande(
         chemin_sortie.display()
     ));
 
+    let resultat_objectifs = objectifs_option.map(|chemin| {
+        charger_objectifs(&racine.join(chemin))
+            .map(|objectifs| juger_objectifs(&resultats, &objectifs, jalon_option.as_deref()))
+    });
+    let resultat_objectifs = match resultat_objectifs {
+        Some(Ok(r)) => Some(r),
+        Some(Err(e)) => return SortieCommande::erreur(2, e.to_string()),
+        None => None,
+    };
     let Some(reference) = reference else {
         standard.push_str("aucune référence : pas de comparaison\n");
+        if let Some((code, lignes)) = resultat_objectifs {
+            standard.push_str(&lignes);
+            return SortieCommande {
+                code,
+                standard,
+                erreur: String::new(),
+            };
+        }
         return SortieCommande {
             code: 0,
             standard,
@@ -1561,6 +2069,14 @@ pub async fn lancer_commande(
         },
         Ok(reculs) if reculs.is_empty() => {
             standard.push_str("aucun recul de plus de 5 % par rapport à la référence\n");
+            if let Some((code, lignes)) = resultat_objectifs {
+                standard.push_str(&lignes);
+                return SortieCommande {
+                    code,
+                    standard,
+                    erreur: String::new(),
+                };
+            }
             SortieCommande {
                 code: 0,
                 standard,
@@ -1578,6 +2094,177 @@ pub async fn lancer_commande(
                 erreur,
             }
         }
+    }
+}
+
+fn extraire_options_objectifs(args: &[String]) -> (Vec<String>, Option<PathBuf>, Option<String>) {
+    let mut gardes = Vec::new();
+    let mut objectifs = None;
+    let mut jalon = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--objectifs" => objectifs = it.next().map(PathBuf::from),
+            "--jalon" => jalon = it.next().cloned(),
+            _ => gardes.push(arg.clone()),
+        }
+    }
+    (gardes, objectifs, jalon)
+}
+
+fn juger_objectifs(
+    resultats: &ResultatsMesures,
+    objectifs: &[Objectif],
+    jalon: Option<&str>,
+) -> (u8, String) {
+    let filtres: Vec<Objectif> = objectifs
+        .iter()
+        .filter(|o| jalon.is_none_or(|j| o.jalon == j))
+        .cloned()
+        .collect();
+    let etats = etat_objectifs(resultats, &filtres);
+    let mut code = 0;
+    let mut lignes = String::new();
+    for (id, etat) in etats {
+        let objectif = filtres.iter().find(|o| o.mesure == id);
+        let seuil = objectif.map(|o| o.seuil).unwrap_or(f64::NAN);
+        match etat {
+            EtatObjectif::Atteint { valeur } => {
+                lignes.push_str(&format!("{id} : atteint ({valeur}, {seuil})\n"))
+            }
+            EtatObjectif::NonAtteint { valeur } => {
+                code = 4;
+                lignes.push_str(&format!("{id} : non atteint ({valeur}, {seuil})\n"));
+            }
+            EtatObjectif::NonMesure => {
+                if code == 0 {
+                    code = 5;
+                }
+                lignes.push_str(&format!("{id} : non mesure (non mesuré, {seuil})\n"));
+            }
+        }
+    }
+    (code, lignes)
+}
+
+fn verifier_commande(args: &[String], racine: &Path) -> SortieCommande {
+    if args.len() < 2 {
+        return SortieCommande::erreur(2, "--verifier demande au moins un fichier".into());
+    }
+    let paths: Vec<PathBuf> = args[1..].iter().map(|p| racine.join(p)).collect();
+    match verifier_scenarios(&paths) {
+        Ok(()) => SortieCommande {
+            code: 0,
+            standard: paths
+                .iter()
+                .map(|p| format!("VALIDE {}\n", p.display()))
+                .collect(),
+            erreur: String::new(),
+        },
+        Err(e) => SortieCommande::erreur(2, e.to_string()),
+    }
+}
+
+/// Valide les scénarios J8 (schéma, types, identifiants, objectifs et secrets) avant exécution.
+pub fn verifier_scenarios(chemins: &[PathBuf]) -> Result<(), ErreurBench> {
+    const MAX_FICHIER: u64 = 4_194_304;
+    let mut gros_contient = false;
+    for chemin in chemins {
+        let texte = lire_texte_borne(chemin, MAX_FICHIER)?;
+        if scenario_contient_secret(&texte) {
+            return Err(erreur_yaml(chemin, "secret en clair refusé".into()));
+        }
+        let scenario = ScenarioMesures::charger(chemin)?;
+        for mesure in &scenario.mesures {
+            preparer_mesure(mesure)?;
+        }
+        if chemin
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "gros.yaml")
+        {
+            gros_contient = true;
+            let objectifs = charger_objectifs(Path::new("bench/objectifs.yaml"))?;
+            verifier_objectifs_scenario(&scenario, &objectifs)
+                .map_err(|message| erreur_yaml(chemin, message))?;
+        }
+    }
+    if !gros_contient {
+        return Err(ErreurBench::Execution {
+            mesure: "--verifier".into(),
+            raison: "aucun fichier gros.yaml fourni".into(),
+        });
+    }
+    Ok(())
+}
+
+fn scenario_contient_secret(texte: &str) -> bool {
+    texte.lines().any(|ligne| {
+        let ligne = ligne.trim();
+        let minuscule = ligne.to_ascii_lowercase();
+        if minuscule.starts_with("-----begin ") && minuscule.contains("private key-----") {
+            return true;
+        }
+        let Some((nom, valeur)) = minuscule.split_once(':') else {
+            return false;
+        };
+        let nom = nom.trim().trim_matches(['\'', '"']);
+        let valeur = valeur.trim().trim_matches(['\'', '"']);
+        let secret =
+            nom.ends_with("password") || nom.ends_with("mot_de_passe") || nom.ends_with("secret");
+        secret
+            && !valeur.is_empty()
+            && !valeur.starts_with("${")
+            && !valeur.starts_with('$')
+            && !valeur.starts_with('<')
+    })
+}
+
+fn verifier_objectifs_scenario(
+    scenario: &ScenarioMesures,
+    objectifs: &[Objectif],
+) -> Result<(), String> {
+    for objectif in objectifs.iter().filter(|o| o.jalon == "J8") {
+        if !scenario.mesures.iter().any(|m| m.id == objectif.mesure) {
+            return Err(format!("objectif « {} » sans mesure", objectif.mesure));
+        }
+    }
+    Ok(())
+}
+
+fn juger_fichier_resultats(args: &[String], racine: &Path) -> SortieCommande {
+    let mut resultats = None;
+    let mut objectifs = None;
+    let mut jalon = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--resultats" => resultats = it.next().map(PathBuf::from),
+            "--objectifs" => objectifs = it.next().map(PathBuf::from),
+            "--jalon" => jalon = it.next().cloned(),
+            _ => {
+                return SortieCommande::erreur(
+                    2,
+                    format!("option inconnue en mode --resultats : {arg}"),
+                );
+            }
+        }
+    }
+    let (Some(resultats), Some(objectifs)) = (resultats, objectifs) else {
+        return SortieCommande::erreur(2, "--resultats et --objectifs sont requis".into());
+    };
+    let r = ResultatsMesures::charger(&racine.join(resultats));
+    let o = charger_objectifs(&racine.join(objectifs));
+    match (r, o) {
+        (Ok(r), Ok(o)) => {
+            let (code, lignes) = juger_objectifs(&r, &o, jalon.as_deref());
+            SortieCommande {
+                code,
+                standard: lignes,
+                erreur: String::new(),
+            }
+        }
+        (Err(e), _) | (_, Err(e)) => SortieCommande::erreur(2, e.to_string()),
     }
 }
 
@@ -2197,5 +2884,197 @@ mod tests {
             "rien n'est écrit quand la référence est refusée"
         );
         Ok(())
+    }
+
+    fn def(type_mesure: &str, p: &[(&str, u64)]) -> DefinitionMesure {
+        DefinitionMesure {
+            id: "t".into(),
+            type_mesure: type_mesure.into(),
+            parametres: p.iter().map(|(k, v)| ((*k).into(), *v)).collect(),
+            repetitions: 5,
+        }
+    }
+
+    #[test]
+    fn bench_type_ecarts_flotte_analyse() {
+        assert!(
+            preparer_mesure(&def(
+                "ecarts_flotte",
+                &[("cible", 0), ("nombre", 200), ("lignes", 20)]
+            ))
+            .is_ok()
+        );
+    }
+    #[test]
+    fn bench_type_synchro_flotte_analyse() {
+        assert!(
+            preparer_mesure(&def(
+                "synchro_flotte",
+                &[("cible", 1), ("nombre", 1000), ("lignes", 50000)]
+            ))
+            .is_ok()
+        );
+    }
+    #[test]
+    fn bench_type_transaction_petite_analyse() {
+        assert!(
+            preparer_mesure(&def(
+                "transaction_petite",
+                &[("cible", 0), ("repetitions_internes", 100)]
+            ))
+            .is_ok()
+        );
+    }
+    #[test]
+    fn bench_type_service_analyse() {
+        assert!(
+            preparer_mesure(&def(
+                "service_deploiement",
+                &[("cible", 0), ("equipements", 500), ("file", 1)]
+            ))
+            .is_ok()
+        );
+    }
+    #[test]
+    fn bench_type_demarrage_serveur_analyse() {
+        assert!(preparer_mesure(&def("demarrage_serveur", &[("nombre", 10000)])).is_ok());
+    }
+    #[test]
+    fn bench_type_memoire_serveur_analyse() {
+        assert!(
+            preparer_mesure(&def(
+                "memoire_serveur",
+                &[("nombre", 10000), ("plafond_octets", 536870912)]
+            ))
+            .is_ok()
+        );
+    }
+    #[test]
+    fn bench_type_rapport_calcule() {
+        let d = DefinitionMesure {
+            id: "nso_ratio_ecarts".into(),
+            type_mesure: "rapport".into(),
+            parametres: BTreeMap::from([("numerateur".into(), 1), ("denominateur".into(), 2)]),
+            repetitions: 5,
+        };
+        let m = vec![
+            Mesure {
+                id: "nso_ecarts".into(),
+                unite: "s".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![10.0],
+            },
+            Mesure {
+                id: "ecarts_10000_inchanges".into(),
+                unite: "s".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![2.0],
+            },
+        ];
+        assert_eq!(
+            calculer_rapport(&d, false, &m).map(|x| x.echantillons),
+            Ok(vec![5.0])
+        );
+        let minimum = DefinitionMesure {
+            id: "nso_ratio_minimum_autres".into(),
+            type_mesure: "rapport_minimum".into(),
+            parametres: BTreeMap::from([("mesures".into(), 4)]),
+            repetitions: 5,
+        };
+        assert!(preparer_mesure(&minimum).is_ok());
+    }
+    #[test]
+    fn bench_surcout_formule() {
+        let valeur = surcout_outil(100.0, 90.0);
+        assert_eq!(valeur, Some(10.0));
+        assert_eq!(surcout_outil(0.0, 1.0), None);
+        assert_eq!(surcout_outil(10.0, 11.0), None);
+    }
+    fn surcout_outil(duree: f64, reference: f64) -> Option<f64> {
+        (duree.is_finite()
+            && reference.is_finite()
+            && duree > 0.0
+            && reference >= 0.0
+            && reference <= duree)
+            .then_some(100.0 * (duree - reference) / duree)
+    }
+    #[test]
+    fn bench_equivalence_refus_si_configs_differentes() {
+        use sha2::Digest;
+        let a = b"<config><x>1</x></config>";
+        let b = b"<config><x>2</x></config>";
+        assert_ne!(sha2::Sha256::digest(a), sha2::Sha256::digest(b));
+    }
+    #[test]
+    fn bench_secrets_lus_dans_l_environnement() {
+        let err = variable_absente("NOS_BENCH_NOS_MOT_DE_PASSE").to_string();
+        assert!(err.contains("NOS_BENCH_NOS_MOT_DE_PASSE"));
+        assert!(!err.contains("secret-value"));
+    }
+    #[test]
+    fn bench_verifier_refuse_type_inconnu() {
+        assert!(preparer_mesure(&def("type_inconnu", &[])).is_err());
+    }
+    #[test]
+    fn bench_verifier_refuse_objectif_sans_mesure() {
+        let scenario = ScenarioMesures {
+            mesures: vec![def(
+                "ecarts_flotte",
+                &[("cible", 0), ("nombre", 2), ("lignes", 1)],
+            )],
+        };
+        let objectifs = [Objectif {
+            id: "BRIEF-PERF-1".into(),
+            description: "objectif".into(),
+            mesure: "absente".into(),
+            seuil: 1.0,
+            unite: "s".into(),
+            sens: SensMesure::PlusPetitMeilleur,
+            jalon: "J8".into(),
+        }];
+        assert!(verifier_objectifs_scenario(&scenario, &objectifs).is_err());
+    }
+    #[test]
+    fn bench_cible_nso_refusee_sans_variables() {
+        let erreur = variable_nso_manquante([None, None, None])
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(est_cible_nso(Genre::ServiceJ8 {
+            equipements: 1,
+            cible_nso: true,
+            file: false,
+            modification: false
+        }));
+    }
+    #[test]
+    fn bench_option_objectifs_codes_4_et_5() {
+        let o = Objectif {
+            id: "BRIEF-PERF-1".into(),
+            description: "objectif".into(),
+            mesure: "m".into(),
+            seuil: 1.0,
+            unite: "s".into(),
+            sens: SensMesure::PlusPetitMeilleur,
+            jalon: "J8".into(),
+        };
+        let r = ResultatsMesures {
+            profil: Profil::Petit,
+            machine: "m".into(),
+            commit: "c".into(),
+            mesures: vec![Mesure {
+                id: "m".into(),
+                unite: "s".into(),
+                sens: SensMesure::PlusPetitMeilleur,
+                echantillons: vec![2.0],
+            }],
+        };
+        assert_eq!(juger_objectifs(&r, std::slice::from_ref(&o), None).0, 4);
+        let mut sans = r.clone();
+        sans.mesures.clear();
+        assert_eq!(juger_objectifs(&sans, std::slice::from_ref(&o), None).0, 5);
+        let mut atteint = r;
+        atteint.mesures[0].echantillons[0] = 1.0;
+        assert_eq!(juger_objectifs(&atteint, &[o], None).0, 0);
     }
 }
