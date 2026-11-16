@@ -939,12 +939,6 @@ pub fn executer_j8(
                 s.push_str("mise à jour annulée\n");
             }
             CommandeJ8::Appliquer { arguments, options } => {
-                let statut = moteur.grappe_statut()?;
-                if statut.role != nos_store::replication::Role::Meneur {
-                    return Err(ErreurNord::Stockage(Box::new(ErreurStockage::PasMeneur {
-                        meneur_connu: statut.meneur.map(|m| m.adresse),
-                    })));
-                }
                 match moteur.appliquer_file(&arguments, &options)? {
                     Deposition::Identifiant(id) => {
                         let _ = writeln!(s, "élément de file {id}");
@@ -973,10 +967,11 @@ fn ecrire_erreur(w: &mut dyn Write, e: &ErreurNord, args: &[String]) -> CodeSort
         ErreurNord::Stockage(source) => match source.as_ref() {
             ErreurStockage::PasMeneur { meneur_connu } => match meneur_connu {
                 Some(adresse) => {
-                    format!("écriture refusée : ce nœud n'est pas meneur (meneur : {adresse})")
+                    format!("écriture refusée : ce nœud n'est pas le meneur (meneur : {adresse})")
                 }
-                None => "écriture refusée : ce nœud n'est pas meneur".to_owned(),
+                None => "écriture refusée : ce nœud n'est pas le meneur".to_owned(),
             },
+            ErreurStockage::AdhesionRefusee { raison } => raison.clone(),
             autre => autre.to_string(),
         },
         ErreurNord::FileCommits(source) => match source.as_ref() {
