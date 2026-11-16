@@ -41,6 +41,10 @@ async fn lancer() -> anyhow::Result<u8> {
 }
 
 async fn lancer_avec(arguments: Vec<String>) -> anyhow::Result<u8> {
+    if arguments.as_slice() == ["--version"] || arguments.as_slice() == ["-V"] {
+        println!("nos-server {}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
     if arguments.first().is_some_and(|a| a == "--verifier-config") {
         let Some(chemin) = arguments.get(1) else {
             anyhow::bail!("--verifier-config attend un fichier YAML");
@@ -50,6 +54,11 @@ async fn lancer_avec(arguments: Vec<String>) -> anyhow::Result<u8> {
         }
         verifier_configuration_j4(std::path::Path::new(chemin))?;
         let jalon = if std::path::Path::new(chemin)
+            .file_name()
+            .is_some_and(|nom| nom == "j8.yaml")
+        {
+            "J8"
+        } else if std::path::Path::new(chemin)
             .file_name()
             .is_some_and(|nom| nom == "j5.yaml")
         {
@@ -576,7 +585,39 @@ fn verifier_configuration_j4(chemin: &std::path::Path) -> anyhow::Result<()> {
             }
         }
     }
+    if let Some(grappe) = &configuration.j8.grappe {
+        for (nom, fichier) in [
+            ("grappe.certificat", &grappe.certificat),
+            ("grappe.cle", &grappe.cle),
+            ("grappe.autorite", &grappe.autorite),
+        ] {
+            if !fichier.is_file() {
+                anyhow::bail!("{nom} introuvable : {}", fichier.display());
+            }
+        }
+        let autorite = lire_fichier_tls_borne(&grappe.autorite, "autorité")?;
+        let certificat = lire_fichier_tls_borne(&grappe.certificat, "certificat")?;
+        let cle = lire_fichier_tls_borne(&grappe.cle, "clé")?;
+        nos_store::replication::reseau::CertificatsNoeud::depuis_pem(&autorite, &certificat, &cle)
+            .map_err(|_| anyhow::anyhow!("certificat, clé ou autorité TLS de grappe invalide"))?;
+    }
     Ok(())
+}
+
+fn lire_fichier_tls_borne(chemin: &std::path::Path, nature: &str) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read;
+    const LIMITE: u64 = 1_048_576;
+    let fichier = std::fs::File::open(chemin)
+        .map_err(|_| anyhow::anyhow!("ouverture du {nature} TLS de grappe impossible"))?;
+    if fichier.metadata()?.len() > LIMITE {
+        anyhow::bail!("fichier {nature} TLS de grappe supérieur à 1 Mio");
+    }
+    let mut contenu = Vec::new();
+    fichier.take(LIMITE + 1).read_to_end(&mut contenu)?;
+    if contenu.len() as u64 > LIMITE {
+        anyhow::bail!("fichier {nature} TLS de grappe supérieur à 1 Mio");
+    }
+    Ok(contenu)
 }
 
 fn preparer_commande(
@@ -827,5 +868,13 @@ mod tests {
         let texte = std::fs::read_to_string(&metriques).expect("fichier J2 réécrit");
         assert!(texte.contains("nos_transactions_total"));
         let _ = std::fs::remove_dir_all(racine);
+    }
+
+    #[test]
+    fn sous_commandes_grappe_et_mise_a_jour_analysees() {
+        let statut = args(&["grappe", "statut"]);
+        let lancement = args(&["mise-a-jour", "lancer", "2"]);
+        assert!(nos_north::commandes::analyser_arguments_j8(&statut).is_ok());
+        assert!(nos_north::commandes::analyser_arguments_j8(&lancement).is_ok());
     }
 }

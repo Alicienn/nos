@@ -4922,9 +4922,147 @@ impl Serveur {
     }
 }
 
+/// Vérifie que la première partie d'une requête de contrôle appartient aux familles J8 permises.
+pub fn famille_controle_permise(arguments: &[String]) -> bool {
+    matches!(
+        arguments.first().map(String::as_str),
+        Some("grappe" | "mise-a-jour" | "file" | "aide")
+    )
+}
+
+/// Refuse une écriture si le nœud Raft local n'est pas meneur.
+pub fn refuser_si_suiveur(noeud: Option<&crate::cluster::NoeudGrappe>) -> Result<(), ErreurNord> {
+    let Some(noeud) = noeud else {
+        return Ok(());
+    };
+    adapter_resultat_garde_grappe(noeud.refuser_si_suiveur())
+}
+
+fn adapter_resultat_garde_grappe(
+    resultat: Result<(), crate::cluster::ErreurCluster>,
+) -> Result<(), ErreurNord> {
+    match resultat {
+        Ok(()) => Ok(()),
+        Err(crate::cluster::ErreurCluster::PasMeneur { meneur_connu }) => {
+            let meneur = meneur_connu.unwrap_or_else(|| "inconnu".to_owned());
+            Err(ErreurNord::Protocole {
+                type_erreur: nos_north::erreurs::TypeErreur::Application,
+                etiquette: nos_north::erreurs::EtiquetteErreur::OperationFailed,
+                chemin: None,
+                message: format!("opération impossible, ressource indisponible; meneur : {meneur}"),
+                app_tag: Some("pas-meneur".to_owned()),
+                info: vec![("meneur".to_owned(), meneur)],
+            })
+        }
+        Err(crate::cluster::ErreurCluster::Stockage(erreur)) => {
+            Err(ErreurNord::Stockage(Box::new(erreur)))
+        }
+        Err(_) => Err(ErreurNord::Protocole {
+            type_erreur: nos_north::erreurs::TypeErreur::Application,
+            etiquette: nos_north::erreurs::EtiquetteErreur::OperationFailed,
+            chemin: None,
+            message: "opération impossible, quorum de grappe indisponible".to_owned(),
+            app_tag: Some("pas-meneur".to_owned()),
+            info: Vec::new(),
+        }),
+    }
+}
+
+/// Lie une socket Unix de contrôle avec un dossier privé et des droits limités à l'utilisateur.
+#[cfg(unix)]
+pub fn ouvrir_socket_controle(chemin: &Path) -> Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let parent = chemin
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("création du dossier de contrôle {}", parent.display()))?;
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("protection du dossier de contrôle {}", parent.display()))?;
+    match std::fs::symlink_metadata(chemin) {
+        Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(chemin)
+            .with_context(|| format!("retrait de l'ancienne socket {}", chemin.display()))?,
+        Ok(_) => anyhow::bail!("le chemin de contrôle existe et n'est pas une socket"),
+        Err(erreur) if erreur.kind() == std::io::ErrorKind::NotFound => {}
+        Err(erreur) => {
+            return Err(erreur).with_context(|| format!("inspection de {}", chemin.display()));
+        }
+    }
+    let listener = tokio::net::UnixListener::bind(chemin)
+        .with_context(|| format!("création de la socket de contrôle {}", chemin.display()))?;
+    std::fs::set_permissions(chemin, std::fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("protection de la socket de contrôle {}", chemin.display()))?;
+    Ok(listener)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assemblage_points_d_ecriture_gardes_par_le_noeud() {
+        let resultat =
+            adapter_resultat_garde_grappe(Err(crate::cluster::ErreurCluster::PasMeneur {
+                meneur_connu: Some("127.0.0.1:4571".to_owned()),
+            }));
+        assert!(
+            matches!(resultat, Err(ErreurNord::Protocole { ref app_tag, ref info, .. })
+            if app_tag.as_deref() == Some("pas-meneur") && info.iter().any(|(cle, valeur)| cle == "meneur" && valeur == "127.0.0.1:4571"))
+        );
+    }
+
+    #[tokio::test]
+    async fn assemblage_demarrage_sans_connexion_equipement() {
+        let dossier = dossier_test("demarrage-paresseux-j8");
+        let configuration = Configuration {
+            donnees: dossier.join("data"),
+            cache_schemas: dossier.join("cache"),
+            profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let serveur = Serveur::ouvrir(&configuration).expect("serveur initialisé sans connecteur");
+        let equipements = serveur
+            .lister_equipements()
+            .await
+            .expect("inventaire local lu");
+        assert!(equipements.is_empty());
+        drop(serveur);
+        let _ = std::fs::remove_dir_all(dossier);
+    }
+
+    #[tokio::test]
+    async fn socket_controle_droits_0600_et_familles_permises() {
+        use std::os::unix::fs::PermissionsExt;
+        let dossier = std::env::temp_dir().join(format!("nos-controle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dossier);
+        let chemin = dossier.join("controle.sock");
+        let listener = ouvrir_socket_controle(&chemin).expect("socket privée ouverte");
+        assert_eq!(
+            std::fs::metadata(&chemin)
+                .expect("métadonnées")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&dossier)
+                .expect("dossier")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert!(famille_controle_permise(&[
+            "grappe".to_owned(),
+            "statut".to_owned()
+        ]));
+        assert!(famille_controle_permise(&["file".to_owned()]));
+        assert!(!famille_controle_permise(&["transaction".to_owned()]));
+        drop(listener);
+        let _ = std::fs::remove_dir_all(dossier);
+    }
     use nos_north::commandes::{CodeSortie, executer, executer_j2};
     use nos_store::moteur::NouveauCommit;
     use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur, ModuleYang, Simulateur};
