@@ -1,0 +1,6 @@
+pub fn construire(largeur: usize) -> String {
+    let equipement = largeur;
+    format!("{equipement} {equipement:?} {:largeur$}", equipement, largeur = largeur)
+}
+
+pub mod enfant;
