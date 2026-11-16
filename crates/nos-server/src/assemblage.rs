@@ -171,6 +171,7 @@ pub struct CoeurServeur {
     plans_candidate: Mutex<HashMap<nos_txn::suivi::IdTransaction, Vec<IdEquipement>>>,
     textes_plans_candidate: Mutex<HashMap<nos_txn::suivi::IdTransaction, String>>,
     plans_candidate_perimes: Mutex<BTreeSet<nos_txn::suivi::IdTransaction>>,
+    noeud_grappe: Mutex<Option<Arc<crate::cluster::NoeudGrappe>>>,
 }
 
 #[derive(Clone)]
@@ -208,7 +209,24 @@ impl CoeurServeur {
             plans_candidate: Mutex::new(HashMap::new()),
             textes_plans_candidate: Mutex::new(HashMap::new()),
             plans_candidate_perimes: Mutex::new(BTreeSet::new()),
+            noeud_grappe: Mutex::new(None),
         }
+    }
+
+    /// Attache le nœud Raft avant l'ouverture des portes nord.
+    pub fn attacher_grappe(&self, noeud: Arc<crate::cluster::NoeudGrappe>) {
+        *self
+            .noeud_grappe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(noeud);
+    }
+
+    fn garder_ecriture_grappe(&self) -> Result<(), ErreurNord> {
+        let noeud = self
+            .noeud_grappe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        refuser_si_suiveur(noeud.as_deref())
     }
 
     async fn lire_arbre_serveur(&self) -> Result<ArbreDonnees, ErreurNord> {
@@ -605,6 +623,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
         let debut = std::time::Instant::now();
         Box::pin(async move {
             let resultat = async {
+                self.garder_ecriture_grappe()?;
                 if modifications.len() != 1 {
                     return Err(ErreurNord::Protocole {
                         type_erreur: nos_north::erreurs::TypeErreur::Application,
@@ -642,6 +661,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
     ) -> nos_north::tls::FuturCoeur<'_, nos_north::tls::PlanNord> {
         let identite = identite.clone();
         Box::pin(async move {
+            self.garder_ecriture_grappe()?;
             let _cycle = self.candidate_cycle.lock().await;
             self.verifier_verrou_candidate(&identite)?;
             let candidats = self
@@ -725,6 +745,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
         let debut = std::time::Instant::now();
         Box::pin(async move {
             let resultat = async {
+                self.garder_ecriture_grappe()?;
                 let _cycle = if self
                     .plans_candidate
                     .lock()
@@ -934,6 +955,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
     ) -> nos_north::tls::FuturCoeur<'_, ()> {
         let identite = identite.clone();
         Box::pin(async move {
+            self.garder_ecriture_grappe()?;
             let _cycle = self.candidate_cycle.lock().await;
             self.verifier_verrou_candidate(&identite)?;
             if modifications.is_empty() {
@@ -1029,6 +1051,9 @@ impl nos_north::tls::Coeur for CoeurServeur {
     ) -> nos_north::tls::FuturCoeur<'_, ()> {
         let identite = identite.clone();
         Box::pin(async move {
+            if datastore != nos_north::tls::Datastore::Candidate {
+                self.garder_ecriture_grappe()?;
+            }
             let resultat = if datastore == nos_north::tls::Datastore::Candidate {
                 let candidats = self
                     .candidate
@@ -1253,6 +1278,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
         let identite = identite.clone();
         let persist_id = persist_id.map(str::to_owned);
         Box::pin(async move {
+            self.garder_ecriture_grappe()?;
             self.serveur
                 .confirmer_transaction(
                     None,
@@ -1279,6 +1305,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
         let identite = identite.clone();
         let persist_id = persist_id.map(str::to_owned);
         Box::pin(async move {
+            self.garder_ecriture_grappe()?;
             self.serveur
                 .annuler_transaction_avec_message(
                     None,
@@ -1324,6 +1351,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
             let id = equipement.or(id_chemin);
             match nom.as_str() {
                 "sync-from" => {
+                    self.garder_ecriture_grappe()?;
                     let id = id.ok_or_else(|| {
                         erreur_operation_non_raccordee("sync-from sans équipement")
                     })?;
@@ -1513,6 +1541,11 @@ impl FournisseurSchemasService for SchemaServices {
 }
 
 impl Serveur {
+    /// Rend une référence comptée au magasin pour le démarrage du transport Raft.
+    pub fn magasin_partage(&self) -> Arc<Magasin> {
+        Arc::clone(&self.magasin)
+    }
+
     /// Attache un chargeur de paquets pour les commandes exécutées hors démon.
     pub fn attacher_chargeur_j6(&self, chargeur: Arc<nos_compat::chargeur::Chargeur>) {
         *self

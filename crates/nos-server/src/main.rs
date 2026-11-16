@@ -1,6 +1,9 @@
 //! Point d'entrée du binaire `nos-server` pour les commandes J1.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::Context;
 use nos_north::commandes::{
@@ -10,6 +13,59 @@ use nos_north::commandes::{
 };
 use nos_north::tls::ConfigTls;
 use nos_server::{assemblage::Serveur, config, observabilite};
+
+struct TachesMeneurServeur {
+    serveur: Arc<Serveur>,
+}
+
+impl nos_server::cluster::TachesMeneur for TachesMeneurServeur {
+    fn conclure_intentions(
+        &self,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        nos_server::cluster::RapportReprise,
+                        nos_server::cluster::CategorieErreurTache,
+                    >,
+                > + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            self.serveur
+                .reprendre_au_demarrage()
+                .await
+                .map(|_| nos_server::cluster::RapportReprise::default())
+                .map_err(|_| nos_server::cluster::CategorieErreurTache::Reprise)
+        })
+    }
+
+    fn demarrer(
+        &self,
+        _terme: u64,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<(), nos_server::cluster::CategorieErreurTache>> + Send + '_>,
+    > {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn arreter(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
+}
+
+struct AlarmesGrappeServeur;
+
+impl nos_server::cluster::SignalAlarmeGrappe for AlarmesGrappeServeur {
+    fn lever(&self, type_alarme: &'static str, noeud: Option<u64>, _texte: &str) {
+        tracing::warn!(alarme = type_alarme, noeud, "alarme de grappe active");
+    }
+
+    fn effacer(&self, type_alarme: &'static str, noeud: Option<u64>) {
+        tracing::info!(alarme = type_alarme, noeud, "alarme de grappe effacée");
+    }
+}
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -186,6 +242,7 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let debut_demarrage = std::time::Instant::now();
     let mut chemin = None;
     let mut donnees = None;
     let mut cache_schemas = None;
@@ -272,7 +329,73 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         j4.admettre_profils_communautaires,
         &j4.niveaux_support_profils,
     )?);
-    base.reprendre_au_demarrage().await?;
+    let noeud_grappe = if let Some(grappe) = &j4.j8.grappe {
+        let autorite = lire_pem_j8(&grappe.autorite)?;
+        let certificat = lire_pem_j8(&grappe.certificat)?;
+        let cle = lire_pem_j8(&grappe.cle)?;
+        let certificats = nos_store::replication::reseau::CertificatsNoeud::depuis_pem(
+            &autorite,
+            &certificat,
+            &cle,
+        )?;
+        let dossier_raft = j4.base.donnees.join("raft");
+        let config_grappe = nos_store::replication::ConfigGrappe {
+            nom_grappe: grappe.nom.clone(),
+            id_noeud: grappe.id_noeud,
+            adresse: grappe.adresse.to_string(),
+            pairs: grappe
+                .pairs
+                .iter()
+                .map(|pair| nos_store::replication::PairConfigure {
+                    id: pair.id,
+                    adresse: pair.adresse.to_string(),
+                    nom: grappe.nom.clone(),
+                })
+                .collect(),
+            certificats,
+            dossier_raft: Some(dossier_raft.clone()),
+            delais: nos_store::replication::DelaisRaft {
+                battement: std::time::Duration::from_millis(grappe.delais.battement_ms),
+                election_min: std::time::Duration::from_millis(grappe.delais.election_min_ms),
+                election_max: std::time::Duration::from_millis(grappe.delais.election_max_ms),
+                delai_ecriture: std::time::Duration::from_secs(grappe.delais.ecriture_s),
+                ..Default::default()
+            },
+            plafond_journal_octets: None,
+        };
+        Some(Arc::new(
+            nos_server::cluster::NoeudGrappe::demarrer(
+                nos_server::cluster::ConfigNoeud {
+                    grappe: config_grappe,
+                    protocole_max: nos_store::replication::reseau::PROTOCOLE_MAX,
+                    creer: grappe.creer && !dossier_raft.exists(),
+                },
+                base.magasin_partage(),
+                Arc::new(TachesMeneurServeur {
+                    serveur: Arc::clone(&base),
+                }),
+                Arc::new(AlarmesGrappeServeur),
+            )
+            .await?,
+        ))
+    } else {
+        base.reprendre_au_demarrage().await?;
+        None
+    };
+    if let Some(noeud) = &noeud_grappe {
+        let statut = noeud.statut();
+        let role = match statut.role {
+            nos_store::replication::Role::Meneur => "meneur",
+            nos_store::replication::Role::Suiveur => "suiveur",
+            nos_store::replication::Role::Candidat => "candidat",
+            nos_store::replication::Role::Apprenant => "apprenant",
+            nos_store::replication::Role::Desactive => "desactive",
+        };
+        observabilite::observer_grappe_role(&statut.id_noeud.to_string(), role);
+        for membre in &statut.membres {
+            observabilite::observer_grappe_retard(&membre.id.to_string(), membre.retard);
+        }
+    }
     let base_persistance = std::sync::Arc::clone(&base);
     let tache_persistance_alarmes = tokio::spawn(async move {
         let mut intervalle = tokio::time::interval(std::time::Duration::from_millis(250));
@@ -331,6 +454,9 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         Arc::new(schema),
         sources_yang,
     ));
+    if let Some(noeud) = &noeud_grappe {
+        coeur.attacher_grappe(Arc::clone(noeud));
+    }
     let mut limites = LimitesPortes::default();
     limites.taille_message_max = j4.limites.taille_max_mio.saturating_mul(1024 * 1024);
     limites.sessions_max = j4.limites.sessions_max;
@@ -362,6 +488,7 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         cli: ConfigSsh::nouvelle(cli.adresse, cles_ssh(cli)),
     };
     let portes = nos_north::restconf::demarrer_portes(&configuration_portes, contexte).await?;
+    observabilite::observer_demarrage(debut_demarrage.elapsed());
     tracing::info!(https = %portes.adresse_https(), netconf = %portes.adresse_netconf(), cli = %portes.adresse_cli(), "portes J4 prêtes");
     #[cfg(unix)]
     loop {
@@ -393,6 +520,7 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         let _ = tache.await;
     }
     portes.arreter().await;
+    drop(coeur);
     tache_persistance_alarmes.abort();
     let _ = tache_persistance_alarmes.await;
     if base.persister_alarmes_j7().is_err() {
@@ -401,7 +529,28 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
     if let Some(pont) = pont_python {
         pont.arreter().await;
     }
+    if let Some(noeud) = noeud_grappe {
+        Arc::try_unwrap(noeud)
+            .map_err(|_| anyhow::anyhow!("le nœud Raft est encore référencé à l'arrêt"))?
+            .arreter()
+            .await?;
+    }
     Ok(())
+}
+
+fn lire_pem_j8(chemin: &std::path::Path) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read as _;
+    const LIMITE: u64 = 1_048_576;
+    let fichier = std::fs::File::open(chemin)?;
+    if fichier.metadata()?.len() > LIMITE {
+        anyhow::bail!("fichier TLS de grappe supérieur à 1 Mio");
+    }
+    let mut octets = Vec::new();
+    fichier.take(LIMITE + 1).read_to_end(&mut octets)?;
+    if octets.len() as u64 > LIMITE {
+        anyhow::bail!("fichier TLS de grappe supérieur à 1 Mio");
+    }
+    Ok(octets)
 }
 
 fn surveiller_relances_python(

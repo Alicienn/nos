@@ -424,17 +424,10 @@ impl Default for FlotteYaml {
         }
     }
 }
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct MiseAJourYaml {
     commande_redemarrage: String,
-}
-impl Default for MiseAJourYaml {
-    fn default() -> Self {
-        Self {
-            commande_redemarrage: String::new(),
-        }
-    }
 }
 #[derive(serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
