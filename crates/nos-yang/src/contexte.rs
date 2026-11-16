@@ -2129,7 +2129,7 @@ mod tests {
     #[test]
     fn taille_maximale_exacte_du_texte() {
         let au_plus = " ".repeat(TAILLE_MAX_MODULE);
-        assert_eq!(TAILLE_MAX_MODULE, 16 * 1024 * 1024);
+        assert_eq!(TAILLE_MAX_MODULE, 64 * 1024 * 1024); // contrat WP101 §2 amendé (WP830)
         assert!(verifier_texte_module(&au_plus).is_ok());
         let trop = " ".repeat(TAILLE_MAX_MODULE + 1);
         assert!(matches!(
