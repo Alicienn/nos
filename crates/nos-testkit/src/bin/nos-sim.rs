@@ -3,6 +3,7 @@
 //! ```text
 //! nos-sim --ecoute <ip:port> [--nom <nom>] [--config-initiale <fichier.xml>]
 //!         [--schema <fichier.yaml>] [--cle-hote <fichier>] [--cle-autorisee <fichier.pub>]
+//!         [--module <fichier.yang>]...
 //!         [--base 1.0|1.1|1.0,1.1] [--sans-candidate] [--running-lecture-seule]
 //!         [--capacite <urn>]... [--comportements <fichier.yaml>] [--journal <fichier.yaml>]
 //!         [--flotte <n> --port-base <p>]
@@ -23,13 +24,14 @@ use std::sync::Arc;
 use nos_testkit::sim_comportements::Comportements;
 use nos_testkit::sim_flotte::{ConfigFlotte, Flotte};
 use nos_testkit::sim_netconf::{
-    Authentification, ConfigSimulateur, ErreurSimulateur, Simulateur, VersionBase,
+    Authentification, ConfigSimulateur, ErreurSimulateur, ModuleYang, Simulateur, VersionBase,
     journal_vers_yaml,
 };
 use nos_testkit::sim_store::{NoeudXml, SchemaLeger};
 
 const USAGE: &str = "usage : nos-sim --ecoute <ip:port> [--nom <nom>] [--config-initiale <fichier.xml>] \
 [--schema <fichier.yaml>] [--cle-hote <fichier>] [--cle-autorisee <fichier.pub>] \
+[--module <fichier.yang>]... \
 [--base 1.0|1.1|1.0,1.1] [--sans-candidate] [--running-lecture-seule] [--capacite <urn>]... \
 [--comportements <fichier.yaml>] [--journal <fichier.yaml>] [--flotte <n> --port-base <p>]";
 
@@ -40,6 +42,7 @@ struct Arguments {
     nom: String,
     config_initiale: Option<PathBuf>,
     schema: Option<PathBuf>,
+    modules: Vec<PathBuf>,
     cle_hote: Option<PathBuf>,
     cle_autorisee: Option<PathBuf>,
     base: Vec<VersionBase>,
@@ -67,6 +70,7 @@ fn analyser_arguments(args: &[String]) -> Result<Arguments, String> {
         nom: "sim".to_string(),
         config_initiale: None,
         schema: None,
+        modules: Vec::new(),
         cle_hote: None,
         cle_autorisee: None,
         base: vec![VersionBase::V1_0, VersionBase::V1_1],
@@ -95,6 +99,7 @@ fn analyser_arguments(args: &[String]) -> Result<Arguments, String> {
             "--nom" => a.nom = valeur("--nom")?,
             "--config-initiale" => a.config_initiale = Some(valeur("--config-initiale")?.into()),
             "--schema" => a.schema = Some(valeur("--schema")?.into()),
+            "--module" => a.modules.push(valeur("--module")?.into()),
             "--cle-hote" => a.cle_hote = Some(valeur("--cle-hote")?.into()),
             "--cle-autorisee" => a.cle_autorisee = Some(valeur("--cle-autorisee")?.into()),
             "--base" => a.base = versions_base(&valeur("--base")?)?,
@@ -141,6 +146,82 @@ fn versions_base(texte: &str) -> Result<Vec<VersionBase>, String> {
 fn lire(chemin: &Path) -> Result<String, Echec> {
     std::fs::read_to_string(chemin)
         .map_err(|e| Echec::Usage(format!("lecture de {} impossible : {e}", chemin.display())))
+}
+
+fn lire_module(chemin: &Path) -> Result<ModuleYang, Echec> {
+    let texte = lire(chemin)?;
+    let erreur = |champ: &str| {
+        Echec::Usage(format!(
+            "module YANG {} : déclaration {champ} absente ou invalide",
+            chemin.display()
+        ))
+    };
+    let nom = argument_yang(&texte, "module").ok_or_else(|| erreur("module"))?;
+    let espace_noms = argument_yang(&texte, "namespace").ok_or_else(|| erreur("namespace"))?;
+    let revision = argument_yang(&texte, "revision").ok_or_else(|| erreur("revision"))?;
+    if !revision_valide(&revision) {
+        return Err(erreur("revision"));
+    }
+    Ok(ModuleYang {
+        nom,
+        revision,
+        espace_noms,
+        texte,
+    })
+}
+
+fn argument_yang(texte: &str, mot_cle: &str) -> Option<String> {
+    let octets = texte.as_bytes();
+    let cle = mot_cle.as_bytes();
+    let mut debut = 0;
+    while let Some(position) = texte.get(debut..)?.find(mot_cle) {
+        let index = debut + position;
+        let avant = index.checked_sub(1).and_then(|i| octets.get(i)).copied();
+        let apres = octets.get(index + cle.len()).copied();
+        let limite_avant = avant.is_none_or(|c| c.is_ascii_whitespace() || c == b';' || c == b'{');
+        let limite_apres = apres.is_some_and(|c| c.is_ascii_whitespace());
+        if limite_avant && limite_apres {
+            let mut suite = texte[index + cle.len()..].trim_start();
+            if let Some(reste) = suite.strip_prefix('"') {
+                let fin = reste.find('"')?;
+                let valeur = reste[..fin].trim();
+                return (!valeur.is_empty()).then(|| valeur.to_string());
+            }
+            if let Some(reste) = suite.strip_prefix('\'') {
+                let fin = reste.find('\'')?;
+                let valeur = reste[..fin].trim();
+                return (!valeur.is_empty()).then(|| valeur.to_string());
+            }
+            suite = suite.trim_start();
+            let fin = suite.find(|c: char| c.is_whitespace() || c == ';' || c == '{')?;
+            let valeur = suite[..fin].trim();
+            return (!valeur.is_empty()).then(|| valeur.to_string());
+        }
+        debut = index + cle.len();
+    }
+    None
+}
+
+fn revision_valide(revision: &str) -> bool {
+    let mut elements = revision.split('-');
+    let Some(annee) = elements.next() else {
+        return false;
+    };
+    let Some(mois) = elements.next() else {
+        return false;
+    };
+    let Some(jour) = elements.next() else {
+        return false;
+    };
+    elements.next().is_none()
+        && annee.len() == 4
+        && mois.len() == 2
+        && jour.len() == 2
+        && annee.bytes().all(|c| c.is_ascii_digit())
+        && mois.bytes().all(|c| c.is_ascii_digit())
+        && jour.bytes().all(|c| c.is_ascii_digit())
+        && (1..=12).contains(&mois.parse::<u8>().unwrap_or(0))
+        && (1..=31).contains(&jour.parse::<u8>().unwrap_or(0))
 }
 
 /// Identifiants : clés autorisées, sinon variables d'environnement.
@@ -201,6 +282,9 @@ fn construire_config(
     if let Some(fichier) = &a.schema {
         config.schema = SchemaLeger::depuis_yaml(&lire(fichier)?)
             .map_err(|e| Echec::Usage(format!("{} : {e}", fichier.display())))?;
+    }
+    for fichier in &a.modules {
+        config.modules.push(lire_module(fichier)?);
     }
     if let Some(fichier) = &a.comportements {
         config.comportements = Comportements::depuis_yaml(&lire(fichier)?)
@@ -368,5 +452,81 @@ mod tests {
         ] {
             assert!(analyser_arguments(&args(mauvais)).is_err(), "{mauvais:?}");
         }
+    }
+
+    #[test]
+    fn module_est_repetable() {
+        let a = analyser_arguments(&args(&["--module", "un.yang", "--module", "deux.yang"]))
+            .expect("les options module sont acceptées");
+        assert_eq!(
+            a.modules,
+            vec![PathBuf::from("un.yang"), PathBuf::from("deux.yang")]
+        );
+    }
+
+    #[test]
+    fn module_charge_nom_espace_revision_et_texte() {
+        let chemin =
+            std::env::temp_dir().join(format!("nos-sim-module-{}.yang", std::process::id()));
+        std::fs::write(
+            &chemin,
+            "module demo { namespace \"urn:example:demo\"; prefix d; revision 2026-11-16; }",
+        )
+        .expect("module temporaire écrit");
+        let module = lire_module(&chemin).expect("module valide lu");
+        assert_eq!(module.nom, "demo");
+        assert_eq!(module.espace_noms, "urn:example:demo");
+        assert_eq!(module.revision, "2026-11-16");
+        assert!(module.texte.contains("namespace"));
+        std::fs::remove_file(chemin).expect("module temporaire supprimé");
+    }
+
+    #[test]
+    fn module_absent_est_refuse_avec_son_chemin() {
+        let chemin =
+            std::env::temp_dir().join(format!("nos-sim-absent-{}.yang", std::process::id()));
+        let erreur = lire_module(&chemin).expect_err("fichier absent refusé");
+        let Echec::Usage(message) = erreur else {
+            panic!("erreur d'usage attendue")
+        };
+        assert!(message.contains(&chemin.display().to_string()));
+    }
+
+    #[test]
+    fn module_incomplet_nomme_le_champ_et_le_fichier() {
+        let chemin =
+            std::env::temp_dir().join(format!("nos-sim-incomplet-{}.yang", std::process::id()));
+        std::fs::write(&chemin, "module demo { namespace urn:demo; }")
+            .expect("module temporaire écrit");
+        let erreur = lire_module(&chemin).expect_err("révision absente refusée");
+        let Echec::Usage(message) = erreur else {
+            panic!("erreur d'usage attendue")
+        };
+        assert!(message.contains("revision"));
+        assert!(message.contains(&chemin.display().to_string()));
+        std::fs::remove_file(chemin).expect("module temporaire supprimé");
+    }
+
+    #[test]
+    fn module_sans_nom_ou_espace_de_noms_est_refuse() {
+        let chemin =
+            std::env::temp_dir().join(format!("nos-sim-sans-champ-{}.yang", std::process::id()));
+        for source in [
+            "namespace urn:demo; revision 2026-11-16;",
+            "module demo { revision 2026-11-16; }",
+        ] {
+            std::fs::write(&chemin, source).expect("module temporaire écrit");
+            let erreur = lire_module(&chemin).expect_err("déclaration obligatoire refusée");
+            let Echec::Usage(message) = erreur else {
+                panic!("erreur d'usage attendue")
+            };
+            assert!(message.contains(&chemin.display().to_string()));
+            assert!(message.contains(if source.starts_with("namespace") {
+                "module"
+            } else {
+                "namespace"
+            }));
+        }
+        std::fs::remove_file(chemin).expect("module temporaire supprimé");
     }
 }
