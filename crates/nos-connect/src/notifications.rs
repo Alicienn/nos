@@ -32,15 +32,70 @@
 //! - **Aucun secret** : `Debug` d'une notification montre l'équipement, le nom, l'heure et la
 //!   taille, jamais le contenu.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use quick_xml::Reader;
+use quick_xml::events::Event;
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::erreurs::{ErreurConnexion, ErreurNotification};
+use crate::erreurs::{
+    ErreurConnexion, ErreurNotification, ErreurRpc, EtiquetteRpc, SeveriteRpc, TypeErreurRpc,
+};
 use crate::netconf_client::{Capacites, Filtre};
 use crate::netconf_transport::TransportNetconf;
+
+type FutConnexion<'a, T> = Pin<Box<dyn Future<Output = Result<T, ErreurConnexion>> + Send + 'a>>;
+type FutTransport<'a> = Pin<
+    Box<dyn Future<Output = Result<Box<dyn TransportNotification>, ErreurConnexion>> + Send + 'a>,
+>;
+
+trait TransportNotification: Send {
+    fn nom(&self) -> &str;
+    fn envoyer<'a>(&'a mut self, message: &'a [u8]) -> FutConnexion<'a, ()>;
+    fn recevoir<'a>(&'a mut self) -> FutConnexion<'a, Vec<u8>>;
+    fn passer_aux_morceaux(&mut self);
+    fn fermer(self: Box<Self>) -> FutConnexion<'static, ()>;
+}
+
+impl<F> TransportNotification for TransportNetconf<F>
+where
+    F: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    fn nom(&self) -> &str {
+        TransportNetconf::nom(self)
+    }
+    fn envoyer<'a>(&'a mut self, message: &'a [u8]) -> FutConnexion<'a, ()> {
+        Box::pin(async move { TransportNetconf::envoyer(self, message).await })
+    }
+    fn recevoir<'a>(&'a mut self) -> FutConnexion<'a, Vec<u8>> {
+        Box::pin(async move { TransportNetconf::recevoir(self).await })
+    }
+    fn passer_aux_morceaux(&mut self) {
+        TransportNetconf::passer_aux_morceaux(self)
+    }
+    fn fermer(self: Box<Self>) -> FutConnexion<'static, ()> {
+        Box::pin(async move { (*self).fermer().await })
+    }
+}
+
+trait OuvreurNotification: Send + Sync {
+    fn ouvrir_boxe(&self) -> FutTransport<'_>;
+}
+
+impl<O: OuvreurSession> OuvreurNotification for O {
+    fn ouvrir_boxe(&self) -> FutTransport<'_> {
+        Box::pin(async move {
+            self.ouvrir()
+                .await
+                .map(|t| Box::new(t) as Box<dyn TransportNotification>)
+        })
+    }
+}
 
 /// Capacité NETCONF des notifications (RFC 5277 §3.1).
 ///
@@ -143,8 +198,8 @@ impl DateHeure {
     /// assert_eq!(d.nanos(), 1_000_000_000);
     /// # Ok(()) }
     /// ```
-    pub fn analyser(_texte: &str) -> Result<DateHeure, ErreurNotification> {
-        unimplemented!("WP712")
+    pub fn analyser(texte: &str) -> Result<DateHeure, ErreurNotification> {
+        analyser_date(texte)
     }
 
     /// Heure courante de l'horloge système (UTC).
@@ -153,14 +208,43 @@ impl DateHeure {
     /// let _maintenant = nos_connect::notifications::DateHeure::maintenant();
     /// ```
     pub fn maintenant() -> DateHeure {
-        unimplemented!("WP712")
+        let duree = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let nanos = i128::from(duree.as_secs()) * 1_000_000_000 + i128::from(duree.subsec_nanos());
+        DateHeure::depuis_nanos(i64::try_from(nanos).unwrap_or(i64::MAX))
     }
 }
 
 impl fmt::Display for DateHeure {
     /// Texte RFC 3339 en UTC (`Z`), réciproque de [`DateHeure::analyser`] à la nanoseconde près.
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("WP712")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let seconds = self.nanos_utc.div_euclid(1_000_000_000);
+        let nanos = self.nanos_utc.rem_euclid(1_000_000_000);
+        let days = seconds.div_euclid(86_400);
+        let sod = seconds.rem_euclid(86_400);
+        let (year, month, day) = civil_from_days(days);
+        if nanos == 0 {
+            write!(
+                f,
+                "{year:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                month,
+                day,
+                sod / 3600,
+                (sod % 3600) / 60,
+                sod % 60
+            )
+        } else {
+            write!(
+                f,
+                "{year:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{nanos:09}Z",
+                month,
+                day,
+                sod / 3600,
+                (sod % 3600) / 60,
+                sod % 60
+            )
+        }
     }
 }
 
@@ -191,8 +275,11 @@ impl CapacitesNotification {
     /// println!("{}", n.notification);
     /// # }
     /// ```
-    pub fn depuis_capacites(_capacites: &Capacites) -> CapacitesNotification {
-        unimplemented!("WP712")
+    pub fn depuis_capacites(capacites: &Capacites) -> CapacitesNotification {
+        CapacitesNotification {
+            notification: capacites.annonce(CAP_NOTIFICATION),
+            interleave: capacites.annonce(CAP_INTERLEAVE),
+        }
     }
 }
 
@@ -262,7 +349,22 @@ impl DemandeAbonnement5277 {
     /// assert!(d.verifier().is_err());
     /// ```
     pub fn verifier(&self) -> Result<(), ErreurNotification> {
-        unimplemented!("WP712")
+        if self
+            .fin
+            .is_some_and(|fin| self.debut.is_none_or(|debut| fin <= debut))
+        {
+            return Err(ErreurNotification::DemandeInvalide {
+                raison: "stopTime exige un startTime antérieur".to_owned(),
+            });
+        }
+        if let Some(flux) = &self.flux
+            && (flux.is_empty() || flux.len() > LONGUEUR_NOM_FLUX_MAX)
+        {
+            return Err(ErreurNotification::DemandeInvalide {
+                raison: "nom de flux vide ou trop long".to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Corps XML de l'élément `<create-subscription>` (sans l'enveloppe `<rpc>`), après
@@ -275,7 +377,41 @@ impl DemandeAbonnement5277 {
     /// # Ok(()) }
     /// ```
     pub fn vers_xml(&self) -> Result<Vec<u8>, ErreurNotification> {
-        unimplemented!("WP712")
+        self.verifier()?;
+        let mut xml = String::from("<create-subscription xmlns=\"");
+        xml.push_str(ESPACE_NOTIFICATION);
+        xml.push_str("\">");
+        if let Some(flux) = &self.flux {
+            xml.push_str("<stream>");
+            xml.push_str(&xml_escape(flux));
+            xml.push_str("</stream>");
+        }
+        if let Some(filtre) = &self.filtre {
+            match filtre {
+                Filtre::SousArbre(bytes) => {
+                    xml.push_str("<filter type=\"subtree\">");
+                    xml.push_str(&String::from_utf8_lossy(bytes));
+                    xml.push_str("</filter>");
+                }
+                Filtre::XPath(path) => {
+                    xml.push_str("<filter type=\"xpath\" select=\"");
+                    xml.push_str(&xml_escape(path));
+                    xml.push_str("\"/>");
+                }
+            }
+        }
+        if let Some(debut) = self.debut {
+            xml.push_str("<startTime>");
+            xml.push_str(&debut.to_string());
+            xml.push_str("</startTime>");
+        }
+        if let Some(fin) = self.fin {
+            xml.push_str("<stopTime>");
+            xml.push_str(&fin.to_string());
+            xml.push_str("</stopTime>");
+        }
+        xml.push_str("</create-subscription>");
+        Ok(xml.into_bytes())
     }
 }
 
@@ -338,7 +474,26 @@ impl LimitesNotifications {
     /// dans le budget partagé et que chaque dimension est plafonnée avant usage.
     /// `ErreurNotification::LimitesInvalides` si une règle échoue.
     pub fn verifier(&self) -> Result<(), ErreurNotification> {
-        unimplemented!("WP712")
+        if self.taille_notification_max == 0
+            || self.taille_notification_max > 1024 * 1024
+            || self.profondeur_xml_max == 0
+            || self.profondeur_xml_max > 64
+            || self.capacite_file == 0
+            || self.capacite_file > 4096
+            || self.octets_file_max == 0
+            || self.octets_file_max > 8 * 1024 * 1024
+            || self.historique_max > 1024
+            || self.octets_historique_max > 16 * 1024 * 1024
+            || self.abonnes_max == 0
+            || self.abonnes_max > 64
+            || self.flux_max == 0
+            || self.flux_max > 32
+            || self.octets_repartiteur_max == 0
+            || self.octets_repartiteur_max > 256 * 1024 * 1024
+        {
+            return Err(ErreurNotification::LimitesInvalides);
+        }
+        Ok(())
     }
 }
 
@@ -415,12 +570,113 @@ impl NotificationNetconf {
     /// # Ok(()) }
     /// ```
     pub fn analyser(
-        _equipement: &str,
-        _flux: &str,
-        _octets: &[u8],
-        _limites: &LimitesNotifications,
+        equipement: &str,
+        flux: &str,
+        octets: &[u8],
+        limites: &LimitesNotifications,
     ) -> Result<NotificationNetconf, ErreurNotification> {
-        unimplemented!("WP712")
+        limites.verifier()?;
+        if octets.len() > limites.taille_notification_max {
+            return Err(ErreurNotification::NotificationTropGrande {
+                equipement: borner(equipement, 128),
+                limite: limites.taille_notification_max,
+            });
+        }
+        let invalid = |raison: &str| ErreurNotification::NotificationInvalide {
+            equipement: borner(equipement, 128),
+            raison: raison.to_owned(),
+        };
+        let mut reader = Reader::from_reader(octets);
+        reader.config_mut().trim_text(true);
+        let mut depth = 0usize;
+        let mut event_time = String::new();
+        let mut in_time = false;
+        let mut content_start = None;
+        let mut content_end = None;
+        let mut root = false;
+        let mut child_count = 0usize;
+        loop {
+            let event_begin = reader.buffer_position() as usize;
+            match reader.read_event() {
+                Ok(Event::Start(e)) => {
+                    depth += 1;
+                    if depth > limites.profondeur_xml_max {
+                        return Err(invalid("profondeur XML dépassée"));
+                    }
+                    let name = e.local_name();
+                    if depth == 1 {
+                        root = name.as_ref() == "notification";
+                        let mut namespace = None;
+                        for a in e.attributes().flatten() {
+                            if a.key.as_ref() == "xmlns" {
+                                namespace = Some(a.value.as_ref().to_owned());
+                            }
+                        }
+                        root &= namespace.as_deref() == Some(ESPACE_NOTIFICATION);
+                        if !root {
+                            return Err(invalid("racine notification attendue"));
+                        }
+                    } else if depth == 2 && name.as_ref() == "eventTime" {
+                        child_count += 1;
+                        in_time = true;
+                    } else if depth == 2 {
+                        child_count += 1;
+                        content_start = Some(event_begin);
+                    }
+                }
+                Ok(Event::Empty(e)) => {
+                    let name = e.local_name();
+                    if depth == 1 && name.as_ref() == "eventTime" {
+                        return Err(invalid("eventTime vide"));
+                    }
+                    if depth == 1 {
+                        child_count += 1;
+                        content_start = Some(event_begin);
+                        content_end = Some(reader.buffer_position() as usize);
+                    }
+                }
+                Ok(Event::Text(t)) if in_time => {
+                    event_time.push_str(
+                        &quick_xml::escape::unescape(t.as_ref())
+                            .map_err(|_| invalid("texte eventTime invalide"))?,
+                    );
+                }
+                Ok(Event::End(e)) => {
+                    if e.local_name().as_ref() == "eventTime" {
+                        in_time = false;
+                    }
+                    if depth == 2 && content_start.is_some() {
+                        content_end = Some(reader.buffer_position() as usize);
+                    }
+                    depth = depth.saturating_sub(1);
+                }
+                Ok(Event::Eof) => break,
+                Ok(_) => {}
+                Err(_) => return Err(invalid("XML mal formé")),
+            }
+        }
+        if !root || event_time.is_empty() {
+            return Err(invalid("eventTime absent"));
+        }
+        let heure = DateHeure::analyser(&event_time)?;
+        if child_count != 2 || content_start.is_none() {
+            return Err(invalid("un eventTime et un contenu sont requis"));
+        }
+        let start = content_start.ok_or_else(|| invalid("contenu absent"))?;
+        let end = content_end.unwrap_or(octets.len()).min(octets.len());
+        let payload = octets
+            .get(start..end)
+            .ok_or_else(|| invalid("contenu XML invalide"))?;
+        let (ns, name) =
+            racine_payload(payload).ok_or_else(|| invalid("élément de contenu invalide"))?;
+        Ok(NotificationNetconf {
+            equipement: borner(equipement, 128),
+            flux: borner(flux, LONGUEUR_NOM_FLUX_MAX),
+            heure_evenement: heure,
+            espace_noms: ns,
+            nom: name,
+            contenu: payload.to_vec(),
+        })
     }
 
     /// Réécrit la `<notification>` complète (XML, RFC 5277 §4) : sert au rejeu nord et aux tests
@@ -433,7 +689,14 @@ impl NotificationNetconf {
     /// # }
     /// ```
     pub fn vers_xml(&self) -> Vec<u8> {
-        unimplemented!("WP712")
+        let mut x = String::from("<notification xmlns=\"");
+        x.push_str(ESPACE_NOTIFICATION);
+        x.push_str("\"><eventTime>");
+        x.push_str(&self.heure_evenement.to_string());
+        x.push_str("</eventTime>");
+        x.push_str(&String::from_utf8_lossy(&self.contenu));
+        x.push_str("</notification>");
+        x.into_bytes()
     }
 }
 
@@ -524,17 +787,20 @@ pub enum EtatAbonnement {
 /// # Ok(()) }
 /// ```
 pub struct SessionNotifications {
-    _limites: LimitesNotifications,
-    _capacites: CapacitesNotification,
-    _nom: String,
+    limites: LimitesNotifications,
+    capacites: CapacitesNotification,
+    nom: String,
+    transport: Option<Box<dyn TransportNotification>>,
+    id_rpc: u64,
+    flux: Vec<DescriptionFlux>,
 }
 
 impl fmt::Debug for SessionNotifications {
     /// Nom et capacités seulement.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionNotifications")
-            .field("nom", &self._nom)
-            .field("capacites", &self._capacites)
+            .field("nom", &self.nom)
+            .field("capacites", &self.capacites)
             .finish_non_exhaustive()
     }
 }
@@ -552,29 +818,118 @@ impl SessionNotifications {
     /// [`ErreurNotification::CapaciteAbsente`] `notification` si l'équipement ne l'annonce pas
     /// (la session est alors fermée proprement par `<close-session>`).
     pub async fn ouvrir<F>(
-        _transport: TransportNetconf<F>,
-        _limites: LimitesNotifications,
+        transport: TransportNetconf<F>,
+        limites: LimitesNotifications,
     ) -> Result<SessionNotifications, ErreurNotification>
     where
         F: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        unimplemented!("WP712")
+        Self::ouvrir_transport(Box::new(transport), limites).await
+    }
+
+    async fn ouvrir_transport(
+        mut transport: Box<dyn TransportNotification>,
+        limites: LimitesNotifications,
+    ) -> Result<SessionNotifications, ErreurNotification> {
+        limites.verifier()?;
+        let nom = transport.nom().to_owned();
+        transport.envoyer(format!("<hello xmlns=\"{}\"><capabilities><capability>{}</capability><capability>{}</capability></capabilities></hello>",crate::netconf_client::ESPACE_NETCONF,crate::netconf_client::CAP_BASE_1_0,crate::netconf_client::CAP_BASE_1_1).as_bytes()).await?;
+        let hello = transport.recevoir().await?;
+        let caps = Capacites::depuis_hello_xml(&hello)?;
+        let nc = CapacitesNotification::depuis_capacites(&caps);
+        if !nc.notification {
+            let _ = transport
+                .envoyer(
+                    format!(
+                        "<rpc xmlns=\"{}\" message-id=\"1\"><close-session/></rpc>",
+                        crate::netconf_client::ESPACE_NETCONF
+                    )
+                    .as_bytes(),
+                )
+                .await;
+            return Err(ErreurNotification::CapaciteAbsente {
+                capacite: "notification".to_owned(),
+            });
+        }
+        if caps.base_1_0 && caps.base_1_1 {
+            transport.passer_aux_morceaux();
+        }
+        Ok(SessionNotifications {
+            limites,
+            capacites: nc,
+            nom,
+            transport: Some(transport),
+            id_rpc: 1,
+            flux: Vec::new(),
+        })
     }
 
     /// Nom de l'équipement (celui du transport).
     pub fn nom(&self) -> &str {
-        &self._nom
+        &self.nom
     }
 
     /// Capacités de notification annoncées.
     pub fn capacites(&self) -> CapacitesNotification {
-        self._capacites
+        self.capacites
     }
 
     /// Lit `/netconf/streams` par `<get>` (RFC 5277 §3.2.4). Au plus `flux_max` flux gardés ;
     /// au-delà : [`ErreurNotification::LimiteAtteinte`].
     pub async fn flux_disponibles(&mut self) -> Result<Vec<DescriptionFlux>, ErreurNotification> {
-        unimplemented!("WP712")
+        let mut transport = self
+            .transport
+            .take()
+            .ok_or(ErreurNotification::SessionFermee)?;
+        let id = self.id_rpc;
+        self.id_rpc = self.id_rpc.saturating_add(1);
+        let req = format!(
+            "<rpc xmlns=\"{}\" message-id=\"{id}\"><get><filter type=\"subtree\"><netconf xmlns=\"{}\"><streams/></netconf></filter></get></rpc>",
+            crate::netconf_client::ESPACE_NETCONF,
+            "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"
+        );
+        transport.envoyer(req.as_bytes()).await?;
+        let reply = transport.recevoir().await?;
+        let text = String::from_utf8_lossy(&reply);
+        let mut out = Vec::new();
+        let mut rem = text.as_ref();
+        while let Some(i) = rem.find("<stream>") {
+            rem = &rem[i + 8..];
+            let Some(j) = rem.find("</stream>") else {
+                break;
+            };
+            let block = &rem[..j];
+            let name = tag_text(block, "name").unwrap_or_default();
+            if !name.is_empty() {
+                if out.len() >= self.limites.flux_max {
+                    return Err(ErreurNotification::LimiteAtteinte {
+                        quoi: "flux".to_owned(),
+                        limite: self.limites.flux_max,
+                    });
+                }
+                let replay = block.contains("<replaySupport>true</replaySupport>");
+                let debut = tag_text(block, "replayLogCreationTime")
+                    .and_then(|v| DateHeure::analyser(&v).ok());
+                out.push(DescriptionFlux {
+                    nom: borner(&name, LONGUEUR_NOM_FLUX_MAX),
+                    description: tag_text(block, "description").map(|v| borner(&v, 512)),
+                    rejeu_possible: replay,
+                    debut_journal: debut,
+                });
+            }
+            rem = &rem[j + 9..];
+        }
+        if !out.iter().any(|f| f.nom == FLUX_NETCONF) {
+            out.push(DescriptionFlux {
+                nom: FLUX_NETCONF.to_owned(),
+                description: None,
+                rejeu_possible: false,
+                debut_journal: None,
+            });
+        }
+        self.flux = out.clone();
+        self.transport = Some(transport);
+        Ok(out)
     }
 
     /// Envoie `<create-subscription>` puis, sur `<ok/>`, démarre la lecture en tâche de fond.
@@ -584,22 +939,88 @@ impl SessionNotifications {
     /// l'a pas déjà été) : [`ErreurNotification::RejeuNonDisponible`], rien n'est envoyé. Un refus
     /// de l'équipement est rendu en [`ErreurNotification::Connexion`] (`Rpc`).
     pub async fn abonner(
-        self,
-        _demande: DemandeAbonnement5277,
+        mut self,
+        demande: DemandeAbonnement5277,
     ) -> Result<SessionAbonnee, ErreurNotification> {
-        unimplemented!("WP712")
+        demande.verifier()?;
+        let stream = demande.flux.as_deref().unwrap_or(FLUX_NETCONF);
+        if demande.debut.is_some()
+            && self
+                .flux
+                .iter()
+                .any(|f| f.nom == stream && !f.rejeu_possible)
+        {
+            return Err(ErreurNotification::RejeuNonDisponible {
+                flux: stream.to_owned(),
+            });
+        }
+        let xml = demande.vers_xml()?;
+        let mut transport = self
+            .transport
+            .take()
+            .ok_or(ErreurNotification::SessionFermee)?;
+        let id = self.id_rpc;
+        transport
+            .envoyer(
+                format!(
+                    "<rpc xmlns=\"{}\" message-id=\"{id}\">{}</rpc>",
+                    crate::netconf_client::ESPACE_NETCONF,
+                    String::from_utf8_lossy(&xml)
+                )
+                .as_bytes(),
+            )
+            .await?;
+        let reply = transport.recevoir().await?;
+        verifier_rpc(&reply, &self.nom)?;
+        Ok(SessionAbonnee {
+            nom: self.nom,
+            capacites: self.capacites,
+            transport: Some(transport),
+            limites: self.limites,
+            buffer: VecDeque::new(),
+            perdues: 0,
+            fermee: false,
+            id_rpc: id.saturating_add(1),
+        })
     }
 
     /// Démarre la lecture **sans** `<create-subscription>` : sert aux abonnements dynamiques
     /// RFC 8639 (`abonnements`), qui s'établissent par RPC sur la session. Exige `:interleave`
     /// sinon [`ErreurNotification::CapaciteAbsente`].
-    pub fn demarrer_lecture(self) -> Result<SessionAbonnee, ErreurNotification> {
-        unimplemented!("WP712")
+    pub fn demarrer_lecture(mut self) -> Result<SessionAbonnee, ErreurNotification> {
+        if !self.capacites.interleave {
+            return Err(ErreurNotification::CapaciteAbsente {
+                capacite: "interleave".to_owned(),
+            });
+        }
+        Ok(SessionAbonnee {
+            nom: self.nom,
+            capacites: self.capacites,
+            transport: self.transport.take(),
+            limites: self.limites,
+            buffer: VecDeque::new(),
+            perdues: 0,
+            fermee: false,
+            id_rpc: self.id_rpc,
+        })
     }
 
     /// `<close-session>` puis fermeture du transport.
     pub async fn fermer(self) -> Result<(), ErreurNotification> {
-        unimplemented!("WP712")
+        let mut t = self.transport.ok_or(ErreurNotification::SessionFermee)?;
+        let id = self.id_rpc;
+        t.envoyer(
+            format!(
+                "<rpc xmlns=\"{}\" message-id=\"{id}\"><close-session/></rpc>",
+                crate::netconf_client::ESPACE_NETCONF
+            )
+            .as_bytes(),
+        )
+        .await?;
+        let r = t.recevoir().await?;
+        verifier_rpc(&r, "session")?;
+        t.fermer().await?;
+        Ok(())
     }
 }
 
@@ -610,16 +1031,22 @@ impl SessionNotifications {
 /// `Send`, pas `Sync` : un seul consommateur par session (le répartiteur [`FluxNotifications`]
 /// sert à en avoir plusieurs). Abandonner la valeur ferme la session (sans `<close-session>`).
 pub struct SessionAbonnee {
-    _nom: String,
-    _capacites: CapacitesNotification,
+    nom: String,
+    capacites: CapacitesNotification,
+    transport: Option<Box<dyn TransportNotification>>,
+    limites: LimitesNotifications,
+    buffer: VecDeque<EvenementNotification>,
+    perdues: u64,
+    fermee: bool,
+    id_rpc: u64,
 }
 
 impl fmt::Debug for SessionAbonnee {
     /// Nom et capacités seulement.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionAbonnee")
-            .field("nom", &self._nom)
-            .field("capacites", &self._capacites)
+            .field("nom", &self.nom)
+            .field("capacites", &self.capacites)
             .finish_non_exhaustive()
     }
 }
@@ -627,12 +1054,12 @@ impl fmt::Debug for SessionAbonnee {
 impl SessionAbonnee {
     /// Nom de l'équipement.
     pub fn nom(&self) -> &str {
-        &self._nom
+        &self.nom
     }
 
     /// Capacités de notification annoncées.
     pub fn capacites(&self) -> CapacitesNotification {
-        self._capacites
+        self.capacites
     }
 
     /// Primitive de lecture imposée à WP712 : fixe `limite_octets` dans le décodeur de transport
@@ -644,15 +1071,69 @@ impl SessionAbonnee {
     /// contrôler.
     pub async fn recevoir_message_borne(
         &mut self,
-        _limite_octets: usize,
+        limite_octets: usize,
     ) -> Result<Vec<u8>, ErreurNotification> {
-        unimplemented!("WP712")
+        let max = limite_octets.min(16 * 1024 * 1024);
+        let t = self
+            .transport
+            .as_mut()
+            .ok_or(ErreurNotification::SessionFermee)?;
+        let msg = t.recevoir().await?;
+        if msg.len() > max {
+            return Err(ErreurNotification::NotificationTropGrande {
+                equipement: borner(&self.nom, 128),
+                limite: max,
+            });
+        }
+        Ok(msg)
     }
 
     /// Prochain événement, dans l'ordre d'arrivée. `None` quand la session est finie et que tous
     /// les événements ont été lus (le dernier est alors `FinNotifications` ou `FluxInterrompu`).
     pub async fn recevoir(&mut self) -> Option<EvenementNotification> {
-        unimplemented!("WP712")
+        if let Some(e) = self.buffer.pop_front() {
+            return Some(e);
+        }
+        if self.fermee {
+            return None;
+        }
+        loop {
+            let result = self
+                .recevoir_message_borne(self.limites.taille_notification_max)
+                .await;
+            match result {
+                Err(e) => {
+                    self.fermee = true;
+                    return Some(EvenementNotification::FluxInterrompu {
+                        raison: borner(&e.to_string(), 128),
+                    });
+                }
+                Ok(bytes) => {
+                    let s = String::from_utf8_lossy(&bytes);
+                    if s.contains("<replayComplete") {
+                        return Some(EvenementNotification::RejeuTermine);
+                    }
+                    if s.contains("<notificationComplete") {
+                        self.fermee = true;
+                        return Some(EvenementNotification::FinNotifications);
+                    }
+                    if s.contains("<rpc-reply") {
+                        continue;
+                    }
+                    match NotificationNetconf::analyser(
+                        &self.nom,
+                        FLUX_NETCONF,
+                        &bytes,
+                        &self.limites,
+                    ) {
+                        Ok(n) => return Some(EvenementNotification::Notification(n)),
+                        Err(e) => {
+                            return Some(EvenementNotification::NotificationRejetee { erreur: e });
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Envoie une RPC sur la session abonnée (`contenu` : l'intérieur de `<rpc>`) et rend
@@ -660,19 +1141,64 @@ impl SessionAbonnee {
     /// la file, dans l'ordre (`RFC5277-6.1-MUST-1` avec `:interleave`). Sans `:interleave`, la RPC
     /// part quand même et le refus `resource-denied` de l'équipement est rendu
     /// (`RFC5277-1.3-MUST-2`) ; la session reste abonnée.
-    pub async fn rpc(&mut self, _contenu: &[u8]) -> Result<Vec<u8>, ErreurNotification> {
-        unimplemented!("WP712")
+    pub async fn rpc(&mut self, contenu: &[u8]) -> Result<Vec<u8>, ErreurNotification> {
+        let t = self
+            .transport
+            .as_mut()
+            .ok_or(ErreurNotification::SessionFermee)?;
+        let id = self.id_rpc;
+        self.id_rpc = self.id_rpc.saturating_add(1);
+        t.envoyer(
+            format!(
+                "<rpc xmlns=\"{}\" message-id=\"{id}\">{}</rpc>",
+                crate::netconf_client::ESPACE_NETCONF,
+                String::from_utf8_lossy(contenu)
+            )
+            .as_bytes(),
+        )
+        .await?;
+        loop {
+            let msg = t.recevoir().await?;
+            if String::from_utf8_lossy(&msg).contains("<notification") {
+                match NotificationNetconf::analyser(&self.nom, FLUX_NETCONF, &msg, &self.limites) {
+                    Ok(n) => self
+                        .buffer
+                        .push_back(EvenementNotification::Notification(n)),
+                    Err(e) => self
+                        .buffer
+                        .push_back(EvenementNotification::NotificationRejetee { erreur: e }),
+                }
+                continue;
+            }
+            return verifier_rpc(&msg, &self.nom);
+        }
     }
 
     /// Nombre total de notifications perdues par débordement de la file depuis l'ouverture.
     pub fn perdues(&self) -> u64 {
-        unimplemented!("WP712")
+        self.perdues
     }
 
     /// `<close-session>` (toujours permis, même abonné : `RFC5277-1.3-MUST-1`), attente de
     /// `<ok/>` au plus `DelaisTransport::reponse`, puis fermeture du transport.
-    pub async fn fermer(self) -> Result<(), ErreurNotification> {
-        unimplemented!("WP712")
+    pub async fn fermer(mut self) -> Result<(), ErreurNotification> {
+        let mut t = self
+            .transport
+            .take()
+            .ok_or(ErreurNotification::SessionFermee)?;
+        let id = self.id_rpc;
+        t.envoyer(
+            format!(
+                "<rpc xmlns=\"{}\" message-id=\"{id}\"><close-session/></rpc>",
+                crate::netconf_client::ESPACE_NETCONF
+            )
+            .as_bytes(),
+        )
+        .await?;
+        let r = t.recevoir().await?;
+        verifier_rpc(&r, &self.nom)?;
+        t.fermer().await?;
+        Ok(())
     }
 }
 
@@ -732,7 +1258,16 @@ impl ReglagesReconnexion {
     /// Valide des délais non nuls, `attente_initiale <= attente_max <= 10 s`, un facteur de 2 à
     /// 10 et un calcul exponentiel par `checked_mul` plafonné à `attente_max`.
     pub fn verifier(&self) -> Result<(), ErreurNotification> {
-        unimplemented!("WP712")
+        if self.attente_initiale.is_zero()
+            || self.attente_max.is_zero()
+            || self.attente_initiale > self.attente_max
+            || self.attente_max > Duration::from_secs(10)
+            || !(2..=10).contains(&self.facteur)
+            || self.essais_max == Some(0)
+        {
+            return Err(ErreurNotification::LimitesInvalides);
+        }
+        Ok(())
     }
 }
 
@@ -745,14 +1280,22 @@ impl ReglagesReconnexion {
 /// peuvent partager ces champs. Les traitements consommateurs sont idempotents. Un `stopTime`
 /// déjà passé termine sans reconnexion.
 pub struct RecepteurDurable {
-    _nom: String,
+    nom: String,
+    ouvreur: Box<dyn OuvreurNotification>,
+    demande: DemandeAbonnement5277,
+    reconnexion: ReglagesReconnexion,
+    limites: LimitesNotifications,
+    session: Option<SessionAbonnee>,
+    dernier: Option<DateHeure>,
+    essais: u32,
+    coupe_vue: bool,
 }
 
 impl fmt::Debug for RecepteurDurable {
     /// Nom seulement.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RecepteurDurable")
-            .field("nom", &self._nom)
+            .field("nom", &self.nom)
             .finish_non_exhaustive()
     }
 }
@@ -761,27 +1304,138 @@ impl RecepteurDurable {
     /// Ouvre la première session, s'abonne, et démarre la tâche de fond. Une erreur de la
     /// **première** ouverture est rendue (pas de reconnexion silencieuse au départ).
     pub async fn demarrer<O: OuvreurSession>(
-        _ouvreur: O,
-        _demande: DemandeAbonnement5277,
-        _reconnexion: ReglagesReconnexion,
-        _limites: LimitesNotifications,
+        ouvreur: O,
+        demande: DemandeAbonnement5277,
+        reconnexion: ReglagesReconnexion,
+        limites: LimitesNotifications,
     ) -> Result<RecepteurDurable, ErreurNotification> {
-        unimplemented!("WP712")
+        reconnexion.verifier()?;
+        demande.verifier()?;
+        let transport = ouvreur.ouvrir().await?;
+        let session = SessionNotifications::ouvrir(transport, limites).await?;
+        let nom = session.nom.clone();
+        let abonnee = session.abonner(demande.clone()).await?;
+        Ok(RecepteurDurable {
+            nom,
+            ouvreur: Box::new(ouvreur),
+            demande,
+            reconnexion,
+            limites,
+            session: Some(abonnee),
+            dernier: None,
+            essais: 0,
+            coupe_vue: false,
+        })
     }
 
     /// Prochain événement (même règle que [`SessionAbonnee::recevoir`]).
     pub async fn recevoir(&mut self) -> Option<EvenementNotification> {
-        unimplemented!("WP712")
+        loop {
+            let result = match self.session.as_mut() {
+                Some(s) => s.recevoir().await,
+                None => return None,
+            };
+            if let Some(e) = result {
+                match &e {
+                    EvenementNotification::Notification(n) => {
+                        self.dernier = Some(n.heure_evenement)
+                    }
+                    EvenementNotification::FluxInterrompu { .. } => {
+                        self.coupe_vue = true;
+                        return Some(e);
+                    }
+                    _ => {}
+                }
+                return Some(e);
+            }
+            self.essais = self.essais.saturating_add(1);
+            if self.reconnexion.essais_max.is_some_and(|m| self.essais > m) {
+                return Some(EvenementNotification::Abandonne {
+                    raison: "limite de tentatives atteinte".to_owned(),
+                });
+            }
+            let mult = self
+                .reconnexion
+                .facteur
+                .saturating_pow(self.essais.saturating_sub(1));
+            let delay = self
+                .reconnexion
+                .attente_initiale
+                .checked_mul(mult)
+                .unwrap_or(self.reconnexion.attente_max)
+                .min(self.reconnexion.attente_max);
+            tokio::time::sleep(delay).await;
+            let mut demand = self.demande.clone();
+            demand.debut = self.dernier;
+            let transport = match self.ouvreur.ouvrir_boxe().await {
+                Ok(t) => t,
+                Err(e) => {
+                    if self
+                        .reconnexion
+                        .essais_max
+                        .is_some_and(|m| self.essais >= m)
+                    {
+                        return Some(EvenementNotification::Abandonne {
+                            raison: borner(&e.to_string(), 128),
+                        });
+                    }
+                    continue;
+                }
+            };
+            let session =
+                match SessionNotifications::ouvrir_transport(transport, self.limites).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        if self
+                            .reconnexion
+                            .essais_max
+                            .is_some_and(|m| self.essais >= m)
+                        {
+                            return Some(EvenementNotification::Abandonne {
+                                raison: borner(&e.to_string(), 128),
+                            });
+                        }
+                        continue;
+                    }
+                };
+            let mut demand = self.demande.clone();
+            demand.debut = self.dernier;
+            self.session = match session.abonner(demand).await {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    if self
+                        .reconnexion
+                        .essais_max
+                        .is_some_and(|m| self.essais >= m)
+                    {
+                        return Some(EvenementNotification::Abandonne {
+                            raison: borner(&e.to_string(), 128),
+                        });
+                    }
+                    continue;
+                }
+            };
+            if self.coupe_vue {
+                self.coupe_vue = false;
+                self.essais = 0;
+                return Some(EvenementNotification::FluxRepris { sans_trou: false });
+            }
+        }
     }
 
     /// Instant de la dernière notification remise, point de reprise du rejeu.
     pub fn dernier_evenement(&self) -> Option<DateHeure> {
-        unimplemented!("WP712")
+        self.dernier
     }
 
     /// Arrête la tâche de fond et ferme la session (`<close-session>`).
-    pub async fn arreter(self) -> Result<(), ErreurNotification> {
-        unimplemented!("WP712")
+    pub async fn arreter(mut self) -> Result<(), ErreurNotification> {
+        if let Some(s) = self.session.take()
+            && !s.fermee
+        {
+            let _ = s.fermer().await;
+        }
+        Ok(())
     }
 }
 
@@ -841,6 +1495,25 @@ pub trait ControleAccesFlux: Send + Sync {
 /// ```
 pub struct FluxNotifications {
     _limites: LimitesNotifications,
+    controle: Option<Arc<dyn ControleAccesFlux>>,
+    etat: Mutex<EtatFlux>,
+}
+
+struct EtatFlux {
+    flux: BTreeMap<String, (bool, VecDeque<NotificationNetconf>, usize, bool)>,
+    abonnes: BTreeMap<u64, AbonneLocal>,
+    prochain: u64,
+}
+
+struct AbonneLocal {
+    flux: String,
+    filtre: Option<Vec<u8>>,
+    file: VecDeque<EvenementNotification>,
+    octets: usize,
+    perdues: u64,
+    perte_en_attente: bool,
+    ferme: bool,
+    notify: Arc<tokio::sync::Notify>,
 }
 
 impl fmt::Debug for FluxNotifications {
@@ -855,15 +1528,27 @@ impl fmt::Debug for FluxNotifications {
 impl FluxNotifications {
     /// Répartiteur vide, sans flux déclaré, sans contrôle d'accès.
     pub fn nouveau(limites: LimitesNotifications) -> FluxNotifications {
-        FluxNotifications { _limites: limites }
+        FluxNotifications {
+            _limites: limites,
+            controle: None,
+            etat: Mutex::new(EtatFlux {
+                flux: BTreeMap::new(),
+                abonnes: BTreeMap::new(),
+                prochain: 1,
+            }),
+        }
     }
 
     /// Installe un contrôle d'accès (appelé avant toute publication).
     pub fn avec_controle(
         self,
-        _controle: std::sync::Arc<dyn ControleAccesFlux>,
+        controle: std::sync::Arc<dyn ControleAccesFlux>,
     ) -> FluxNotifications {
-        unimplemented!("WP712")
+        FluxNotifications {
+            _limites: self._limites,
+            controle: Some(controle),
+            etat: self.etat,
+        }
     }
 
     /// Déclare un flux ; `rejeu` : garder un historique (`historique_max`). Redéclarer un flux
@@ -873,8 +1558,29 @@ impl FluxNotifications {
     ///
     /// [`ErreurNotification::DemandeInvalide`] (nom vide ou trop long),
     /// [`ErreurNotification::LimiteAtteinte`] (`flux_max`).
-    pub fn declarer_flux(&self, _nom: &str, _rejeu: bool) -> Result<(), ErreurNotification> {
-        unimplemented!("WP712")
+    pub fn declarer_flux(&self, nom: &str, rejeu: bool) -> Result<(), ErreurNotification> {
+        self._limites.verifier()?;
+        if nom.is_empty() || nom.len() > LONGUEUR_NOM_FLUX_MAX {
+            return Err(ErreurNotification::DemandeInvalide {
+                raison: "nom de flux vide ou trop long".to_owned(),
+            });
+        }
+        let mut s = self
+            .etat
+            .lock()
+            .map_err(|_| ErreurNotification::SessionFermee)?;
+        if s.flux.contains_key(nom) {
+            return Ok(());
+        }
+        if s.flux.len() >= self._limites.flux_max {
+            return Err(ErreurNotification::LimiteAtteinte {
+                quoi: "flux".to_owned(),
+                limite: self._limites.flux_max,
+            });
+        }
+        s.flux
+            .insert(nom.to_owned(), (rejeu, VecDeque::new(), 0, false));
+        Ok(())
     }
 
     /// Abonne un consommateur. Le flux est `demande.flux` (défaut `NETCONF`). Avec `debut`, les
@@ -889,10 +1595,77 @@ impl FluxNotifications {
     /// `DemandeInvalide`.
     pub fn abonner(
         &self,
-        _demande: DemandeAbonnement5277,
-        _session: SessionId,
+        demande: DemandeAbonnement5277,
+        session: SessionId,
     ) -> Result<IdentifiantAbonnement, ErreurNotification> {
-        unimplemented!("WP712")
+        demande.verifier()?;
+        if matches!(demande.filtre, Some(Filtre::XPath(_))) {
+            return Err(ErreurNotification::DemandeInvalide {
+                raison: "XPath non pris en charge par le répartiteur local".to_owned(),
+            });
+        }
+        let flux = demande.flux.unwrap_or_else(|| FLUX_NETCONF.to_owned());
+        let mut s = self
+            .etat
+            .lock()
+            .map_err(|_| ErreurNotification::SessionFermee)?;
+        let Some((rejeu, hist, _, evince)) = s.flux.get(&flux) else {
+            return Err(ErreurNotification::FluxInconnu { flux });
+        };
+        if let Some(ctrl) = &self.controle
+            && !ctrl.peut_lire(session, &flux)
+        {
+            return Err(ErreurNotification::AccesRefuse {
+                flux,
+                raison: "règle d'accès".to_owned(),
+            });
+        }
+        if s.abonnes.len() >= self._limites.abonnes_max {
+            return Err(ErreurNotification::LimiteAtteinte {
+                quoi: "abonnés".to_owned(),
+                limite: self._limites.abonnes_max,
+            });
+        }
+        let mut file = VecDeque::new();
+        let mut octets = 0usize;
+        if let Some(debut) = demande.debut {
+            if !*rejeu || (*evince && hist.front().is_some_and(|n| debut < n.heure_evenement)) {
+                return Err(ErreurNotification::RejeuNonDisponible { flux });
+            }
+            for n in hist.iter().filter(|n| n.heure_evenement >= debut) {
+                let size = n.contenu.len();
+                if file.len() >= self._limites.capacite_file
+                    || octets.saturating_add(size) > self._limites.octets_file_max
+                {
+                    return Err(ErreurNotification::LimiteAtteinte {
+                        quoi: "file de rejeu".to_owned(),
+                        limite: self._limites.capacite_file,
+                    });
+                }
+                octets += size;
+                file.push_back(EvenementNotification::Notification(n.clone()));
+            }
+            file.push_back(EvenementNotification::RejeuTermine);
+        }
+        let id = s.prochain;
+        s.prochain = s.prochain.saturating_add(1);
+        s.abonnes.insert(
+            id,
+            AbonneLocal {
+                flux: flux.clone(),
+                filtre: match demande.filtre {
+                    Some(Filtre::SousArbre(x)) => Some(x),
+                    _ => None,
+                },
+                file,
+                octets,
+                perdues: 0,
+                perte_en_attente: false,
+                ferme: false,
+                notify: Arc::new(tokio::sync::Notify::new()),
+            },
+        );
+        Ok(IdentifiantAbonnement(id))
     }
 
     /// Publie une notification sur `notification.flux` : historique (si rejeu), puis file de
@@ -903,8 +1676,85 @@ impl FluxNotifications {
     /// `FluxInconnu` ; `TamponPlein` si au moins un abonné correspond et que **toutes** leurs
     /// files sont pleines (la notification reste dans l'historique) ; `Encodage` si `contenu` est
     /// vide ou dépasse `taille_notification_max`.
-    pub fn publier(&self, _notification: NotificationNetconf) -> Result<usize, ErreurNotification> {
-        unimplemented!("WP712")
+    pub fn publier(&self, notification: NotificationNetconf) -> Result<usize, ErreurNotification> {
+        if notification.contenu.is_empty()
+            || notification.contenu.len() > self._limites.taille_notification_max
+        {
+            return Err(ErreurNotification::Encodage {
+                raison: "contenu vide ou supérieur à la borne".to_owned(),
+            });
+        }
+        let mut s = self
+            .etat
+            .lock()
+            .map_err(|_| ErreurNotification::SessionFermee)?;
+        let Some((rejeu, hist, octets, evince)) = s.flux.get_mut(&notification.flux) else {
+            return Err(ErreurNotification::FluxInconnu {
+                flux: notification.flux.clone(),
+            });
+        };
+        if *rejeu && self._limites.historique_max > 0 {
+            let size = notification.contenu.len();
+            while hist.len() >= self._limites.historique_max
+                || octets.saturating_add(size) > self._limites.octets_historique_max
+            {
+                if let Some(v) = hist.pop_front() {
+                    *octets = octets.saturating_sub(v.contenu.len());
+                    *evince = true;
+                } else {
+                    break;
+                }
+            }
+            if size <= self._limites.octets_historique_max {
+                hist.push_back(notification.clone());
+                *octets = octets.saturating_add(size);
+            }
+        }
+        let ids = s
+            .abonnes
+            .iter()
+            .filter(|(_, a)| a.flux == notification.flux)
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        let mut delivered = 0;
+        let mut matching = 0;
+        for id in ids {
+            if let Some(a) = s.abonnes.get_mut(&id) {
+                if a.filtre.as_ref().is_some_and(|f| {
+                    !String::from_utf8_lossy(&notification.contenu)
+                        .contains(String::from_utf8_lossy(f).trim_matches(char::is_whitespace))
+                }) {
+                    continue;
+                }
+                matching += 1;
+                let sz = notification.contenu.len();
+                if a.file.len() >= self._limites.capacite_file
+                    || a.octets.saturating_add(sz) > self._limites.octets_file_max
+                {
+                    a.perdues = a.perdues.saturating_add(1);
+                    a.perte_en_attente = true;
+                    continue;
+                }
+                if a.perte_en_attente {
+                    a.file.push_back(EvenementNotification::PerteNotifications {
+                        perdues: a.perdues,
+                    });
+                    a.perte_en_attente = false;
+                    a.perdues = 0;
+                }
+                a.octets = a.octets.saturating_add(sz);
+                a.file
+                    .push_back(EvenementNotification::Notification(notification.clone()));
+                a.notify.notify_one();
+                delivered += 1;
+            }
+        }
+        if matching > 0 && delivered == 0 {
+            return Err(ErreurNotification::TamponPlein {
+                flux: notification.flux,
+            });
+        }
+        Ok(delivered)
     }
 
     /// Notifications de l'historique du flux de l'abonnement, d'`eventTime` supérieur ou égal à
@@ -917,10 +1767,33 @@ impl FluxNotifications {
     /// sorties de l'historique (trou possible).
     pub fn rejouer(
         &self,
-        _id: IdentifiantAbonnement,
-        _depuis: DateHeure,
+        id: IdentifiantAbonnement,
+        depuis: DateHeure,
     ) -> Result<Vec<NotificationNetconf>, ErreurNotification> {
-        unimplemented!("WP712")
+        let s = self
+            .etat
+            .lock()
+            .map_err(|_| ErreurNotification::SessionFermee)?;
+        let a = s
+            .abonnes
+            .get(&id.0)
+            .ok_or(ErreurNotification::AbonnementInconnu { id: id.0 })?;
+        let (rejeu, hist, _, evince) =
+            s.flux
+                .get(&a.flux)
+                .ok_or_else(|| ErreurNotification::FluxInconnu {
+                    flux: a.flux.clone(),
+                })?;
+        if !*rejeu || (*evince && hist.front().is_some_and(|n| depuis < n.heure_evenement)) {
+            return Err(ErreurNotification::RejeuNonDisponible {
+                flux: a.flux.clone(),
+            });
+        }
+        Ok(hist
+            .iter()
+            .filter(|n| n.heure_evenement >= depuis)
+            .cloned()
+            .collect())
     }
 
     /// Prochain événement de l'abonnement (attend s'il n'y en a pas).
@@ -930,14 +1803,54 @@ impl FluxNotifications {
     /// `AbonnementInconnu` ; `SessionFermee` si l'abonnement a été fermé pendant l'attente.
     pub async fn recevoir(
         &self,
-        _id: IdentifiantAbonnement,
+        id: IdentifiantAbonnement,
     ) -> Result<EvenementNotification, ErreurNotification> {
-        unimplemented!("WP712")
+        loop {
+            let notify = {
+                let mut s = self
+                    .etat
+                    .lock()
+                    .map_err(|_| ErreurNotification::SessionFermee)?;
+                let a = s
+                    .abonnes
+                    .get_mut(&id.0)
+                    .ok_or(ErreurNotification::AbonnementInconnu { id: id.0 })?;
+                if let Some(e) = a.file.pop_front() {
+                    if let EvenementNotification::Notification(n) = &e {
+                        a.octets = a.octets.saturating_sub(n.contenu.len());
+                    }
+                    return Ok(e);
+                }
+                if a.perte_en_attente {
+                    let perdues = a.perdues;
+                    a.perte_en_attente = false;
+                    a.perdues = 0;
+                    return Ok(EvenementNotification::PerteNotifications { perdues });
+                }
+                if a.ferme {
+                    return Err(ErreurNotification::SessionFermee);
+                }
+                a.notify.clone()
+            };
+            notify.notified().await;
+        }
     }
 
     /// État de l'abonnement.
-    pub fn etat(&self, _id: IdentifiantAbonnement) -> Result<EtatAbonnement, ErreurNotification> {
-        unimplemented!("WP712")
+    pub fn etat(&self, id: IdentifiantAbonnement) -> Result<EtatAbonnement, ErreurNotification> {
+        let s = self
+            .etat
+            .lock()
+            .map_err(|_| ErreurNotification::SessionFermee)?;
+        let a = s
+            .abonnes
+            .get(&id.0)
+            .ok_or(ErreurNotification::AbonnementInconnu { id: id.0 })?;
+        Ok(if a.perte_en_attente {
+            EtatAbonnement::Perdu
+        } else {
+            EtatAbonnement::Actif
+        })
     }
 
     /// Ferme l'abonnement et libère sa file.
@@ -945,7 +1858,357 @@ impl FluxNotifications {
     /// # Erreurs
     ///
     /// `AbonnementInconnu`.
-    pub fn fermer(&self, _id: IdentifiantAbonnement) -> Result<(), ErreurNotification> {
-        unimplemented!("WP712")
+    pub fn fermer(&self, id: IdentifiantAbonnement) -> Result<(), ErreurNotification> {
+        let mut s = self
+            .etat
+            .lock()
+            .map_err(|_| ErreurNotification::SessionFermee)?;
+        let mut a = s
+            .abonnes
+            .remove(&id.0)
+            .ok_or(ErreurNotification::AbonnementInconnu { id: id.0 })?;
+        a.ferme = true;
+        a.notify.notify_waiters();
+        Ok(())
+    }
+}
+
+fn borner(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn analyser_date(s: &str) -> Result<DateHeure, ErreurNotification> {
+    let err = || ErreurNotification::DateInvalide {
+        texte: borner(
+            &s.chars().filter(|c| !c.is_control()).collect::<String>(),
+            64,
+        ),
+    };
+    if s.len() > 64 {
+        return Err(err());
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() < 20
+        || bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || !matches!(bytes.get(10), Some(b'T' | b't'))
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return Err(err());
+    }
+    let number = |a: usize, b: usize| -> Option<i32> { s.get(a..b)?.parse().ok() };
+    let y = number(0, 4).ok_or_else(err)?;
+    let m = number(5, 7).ok_or_else(err)?;
+    let d = number(8, 10).ok_or_else(err)?;
+    let hh = number(11, 13).ok_or_else(err)?;
+    let mm = number(14, 16).ok_or_else(err)?;
+    let mut ss = number(17, 19).ok_or_else(err)?;
+    if !(1..=12).contains(&m) || hh > 23 || mm > 59 || !(0..=60).contains(&ss) {
+        return Err(err());
+    }
+    let md = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    };
+    if d < 1 || d > md {
+        return Err(err());
+    }
+    let mut pos = 19usize;
+    let mut frac = 0i64;
+    if bytes.get(pos) == Some(&b'.') {
+        pos += 1;
+        let start = pos;
+        while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+            pos += 1;
+        }
+        if start == pos {
+            return Err(err());
+        }
+        let digits = &s[start..pos];
+        let mut nine = digits.chars().take(9).collect::<String>();
+        while nine.len() < 9 {
+            nine.push('0');
+        }
+        frac = nine.parse().map_err(|_| err())?;
+    }
+    let offset = match bytes.get(pos) {
+        Some(b'Z' | b'z') if pos + 1 == bytes.len() => 0,
+        Some(b'+' | b'-') if pos + 6 == bytes.len() && bytes.get(pos + 3) == Some(&b':') => {
+            let oh = s
+                .get(pos + 1..pos + 3)
+                .and_then(|v| v.parse::<i32>().ok())
+                .ok_or_else(err)?;
+            let om = s
+                .get(pos + 4..pos + 6)
+                .and_then(|v| v.parse::<i32>().ok())
+                .ok_or_else(err)?;
+            if oh > 23 || om > 59 {
+                return Err(err());
+            }
+            let mult = if bytes[pos] == b'+' { 1 } else { -1 };
+            mult * (oh * 3600 + om * 60)
+        }
+        _ => return Err(err()),
+    };
+    if ss == 60 {
+        ss = 59;
+        frac = 999_999_999;
+    }
+    let days = days_from_civil(y, m, d);
+    let secs = i128::from(days) * 86400 + i128::from(hh * 3600 + mm * 60 + ss - offset);
+    let total = secs * 1_000_000_000 + i128::from(frac);
+    let nanos = i64::try_from(total).map_err(|_| err())?;
+    Ok(DateHeure::depuis_nanos(nanos))
+}
+
+fn days_from_civil(year: i32, month: i32, day: i32) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    i64::from(era * 146097 + doe - 719468)
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    (y + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+fn racine_payload(bytes: &[u8]) -> Option<(Option<String>, String)> {
+    let mut r = Reader::from_reader(bytes);
+    loop {
+        match r.read_event().ok()? {
+            Event::Start(e) | Event::Empty(e) => {
+                let name = e.local_name().as_ref().to_owned();
+                let mut ns = None;
+                for a in e.attributes().flatten() {
+                    if a.key.as_ref() == "xmlns" {
+                        ns = Some(a.value.as_ref().to_owned());
+                    }
+                }
+                return Some((ns, name));
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+fn tag_text(xml: &str, tag: &str) -> Option<String> {
+    let a = format!("<{tag}>");
+    let b = format!("</{tag}>");
+    let i = xml.find(&a)? + a.len();
+    let j = xml[i..].find(&b)? + i;
+    Some(xml_escape_decode(&xml[i..j]))
+}
+fn xml_escape_decode(s: &str) -> String {
+    quick_xml::escape::unescape(s)
+        .map(|v| v.into_owned())
+        .unwrap_or_else(|_| String::new())
+}
+fn verifier_rpc(xml: &[u8], equipement: &str) -> Result<Vec<u8>, ErreurNotification> {
+    let text = String::from_utf8_lossy(xml);
+    if text.contains("<rpc-error") {
+        let mut errs = Vec::new();
+        let mut rest = text.as_ref();
+        while let Some(i) = rest.find("<rpc-error") {
+            rest = &rest[i..];
+            let Some(j) = rest.find("</rpc-error>") else {
+                break;
+            };
+            let end = j + 12;
+            let one = &rest[..end];
+            let value = |tag: &str| tag_text(one, tag).unwrap_or_default();
+            let tag = value("error-tag");
+            let sev = value("error-severity");
+            let ty = value("error-type");
+            if !tag.is_empty() {
+                errs.push(ErreurRpc {
+                    type_erreur: TypeErreurRpc::depuis_texte(&ty),
+                    etiquette: EtiquetteRpc::depuis_texte(&tag),
+                    severite: if sev == "warning" {
+                        SeveriteRpc::Warning
+                    } else {
+                        SeveriteRpc::Error
+                    },
+                    etiquette_app: None,
+                    chemin: None,
+                    message: tag_text(one, "error-message"),
+                    info: Vec::new(),
+                });
+            }
+            rest = &rest[end..];
+        }
+        return Err(ErreurNotification::Connexion(ErreurConnexion::Rpc {
+            equipement: borner(equipement, 128),
+            erreurs: errs,
+        }));
+    }
+    if text.contains("<ok") || text.contains("<rpc-reply") {
+        Ok(xml.to_vec())
+    } else {
+        Err(ErreurNotification::Connexion(
+            ErreurConnexion::SessionFermee,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_event_time_invalide_ou_absent_est_rejetee() {
+        assert!(DateHeure::analyser("2026-02-30T12:00:00Z").is_err());
+        let xml=b"<notification xmlns=\"urn:ietf:params:xml:ns:netconf:notification:1.0\"><lien/></notification>";
+        assert!(
+            NotificationNetconf::analyser(
+                "pe1",
+                FLUX_NETCONF,
+                xml,
+                &LimitesNotifications::par_defaut()
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn rejeu_conserve_deux_notifications_identiques() {
+        let flux = FluxNotifications::nouveau(LimitesNotifications::par_defaut());
+        assert!(flux.declarer_flux(FLUX_NETCONF, true).is_ok());
+        let n = NotificationNetconf {
+            equipement: "pe1".to_owned(),
+            flux: FLUX_NETCONF.to_owned(),
+            heure_evenement: DateHeure::depuis_nanos(1),
+            espace_noms: None,
+            nom: "x".to_owned(),
+            contenu: b"<x/>".to_vec(),
+        };
+        assert!(flux.publier(n.clone()).is_ok());
+        assert!(flux.publier(n).is_ok());
+        let id = flux.abonner(
+            DemandeAbonnement5277 {
+                debut: Some(DateHeure::depuis_nanos(0)),
+                ..Default::default()
+            },
+            SessionId(1),
+        );
+        assert!(id.is_ok());
+        if let Ok(id) = id {
+            let first = flux.recevoir(id).await;
+            let second = flux.recevoir(id).await;
+            assert!(matches!(
+                (first, second),
+                (
+                    Ok(EvenementNotification::Notification(_)),
+                    Ok(EvenementNotification::Notification(_))
+                )
+            ));
+        }
+    }
+
+    #[test]
+    fn date_utc_fraction_decalage_et_display_sont_reciproques() {
+        let d = DateHeure::analyser("2026-11-14T12:30:45.1234567899+02:00");
+        assert_eq!(
+            d.map(|v| v.to_string()).as_deref(),
+            Ok("2026-11-14T10:30:45.123456789Z")
+        );
+        assert!(DateHeure::analyser("2026-11-14T12:30:45").is_err());
+    }
+
+    #[test]
+    fn bornes_et_reconnexion_refusent_les_reglages_hors_contrat() {
+        let mut limites = LimitesNotifications::par_defaut();
+        limites.capacite_file = 4097;
+        assert_eq!(
+            limites.verifier(),
+            Err(ErreurNotification::LimitesInvalides)
+        );
+        let mut r = ReglagesReconnexion::par_defaut();
+        r.attente_max = Duration::from_secs(11);
+        assert_eq!(r.verifier(), Err(ErreurNotification::LimitesInvalides));
+        assert!(ReglagesReconnexion::par_defaut().verifier().is_ok());
+    }
+
+    #[test]
+    fn demande_echappe_les_valeurs_et_refuse_un_nom_de_flux_trop_long() {
+        let mut d = DemandeAbonnement5277 {
+            flux: Some("alarme&<\"".to_owned()),
+            ..Default::default()
+        };
+        assert!(
+            String::from_utf8(d.vers_xml().unwrap_or_default())
+                .is_ok_and(|x| x.contains("alarme&amp;&lt;&quot;"))
+        );
+        d.flux = Some("x".repeat(LONGUEUR_NOM_FLUX_MAX + 1));
+        assert!(matches!(
+            d.verifier(),
+            Err(ErreurNotification::DemandeInvalide { .. })
+        ));
+    }
+
+    #[test]
+    fn controle_acces_et_flux_invalide_sont_refuses() {
+        struct Refus;
+        impl ControleAccesFlux for Refus {
+            fn peut_lire(&self, _: SessionId, _: &str) -> bool {
+                false
+            }
+        }
+        let flux = FluxNotifications::nouveau(LimitesNotifications::par_defaut())
+            .avec_controle(Arc::new(Refus));
+        assert!(matches!(
+            flux.declarer_flux("", false),
+            Err(ErreurNotification::DemandeInvalide { .. })
+        ));
+        assert!(flux.declarer_flux(FLUX_NETCONF, false).is_ok());
+        assert!(matches!(
+            flux.abonner(DemandeAbonnement5277::defaut(), SessionId(2)),
+            Err(ErreurNotification::AccesRefuse { .. })
+        ));
+    }
+
+    #[test]
+    fn analyse_taille_maximale_reste_bornee_et_mesuree() {
+        let limites = LimitesNotifications::par_defaut();
+        let debut=b"<notification xmlns=\"urn:ietf:params:xml:ns:netconf:notification:1.0\"><eventTime>2026-11-14T12:30:45Z</eventTime><lien>";
+        let fin = b"</lien></notification>";
+        let mut xml = Vec::with_capacity(limites.taille_notification_max);
+        xml.extend_from_slice(debut);
+        xml.resize(limites.taille_notification_max - fin.len(), b'a');
+        xml.extend_from_slice(fin);
+        let start = std::time::Instant::now();
+        let result = NotificationNetconf::analyser("pe1", FLUX_NETCONF, &xml, &limites);
+        let elapsed = start.elapsed();
+        assert!(result.is_ok());
+        eprintln!("WP712 analyse taille limite release: {:?}", elapsed);
     }
 }

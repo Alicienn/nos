@@ -18,14 +18,15 @@ rocksdb = ["dep:rocksdb"]
 nos-yang = { path = "../nos-yang" }
 nos-data = { path = "../nos-data" }
 redb.workspace = true
-openraft.workspace = true
+openraft = { workspace = true, features = ["serde", "storage-v2"] }
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 sha2.workspace = true
 gix.workspace = true
 tokio.workspace = true
-tonic.workspace = true
+tonic = { workspace = true, features = ["tls-aws-lc"] }
+serde_json.workspace = true
 prost.workspace = true
 rocksdb = { workspace = true, optional = true }
 
@@ -37,6 +38,7 @@ proptest.workspace = true
 tracing-subscriber.workspace = true
 nos-testkit = { path = "../nos-testkit" }
 criterion.workspace = true
+rcgen.workspace = true
 
 [[bench]]
 name = "stockage"

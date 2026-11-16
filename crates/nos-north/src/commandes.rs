@@ -61,6 +61,7 @@ use std::future::Future;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use nos_data::arbre::ArbreDonnees;
 use nos_data::chemin::CheminDonnees;
@@ -75,7 +76,7 @@ use nos_store::format::ChangementEnregistre;
 use nos_store::historique::{DetailCommit, ResumeCommit};
 use nos_store::moteur::{Horodatage, IdEquipement, NumeroCommit};
 use nos_txn::application::{RapportApplication, ResultatApplication};
-use nos_txn::erreurs::ErreurTxn;
+use nos_txn::erreurs::{ErreurFileCommits, ErreurTxn};
 use nos_txn::plan::{CibleModification, EmpreintePlan, Plan};
 use nos_txn::suivi::{EtatTransaction, GenreMarque, TransactionInachevee};
 use nos_yang::contexte::ContexteYang;
@@ -174,6 +175,14 @@ pub enum CodeSortie {
     EffetInconnu = 10,
     /// 11 : **J6** (WP601), premier code libre après J2 à J5 : erreur de paquets ou de VM Python.
     Paquets = 11,
+    /// 20 : écriture refusée sur un suiveur.
+    PasMeneur = 20,
+    /// 21 : grappe indisponible ou action refusée.
+    GrappeIndisponible = 21,
+    /// 22 : erreur d'action sur un élément de file.
+    ElementDeFile = 22,
+    /// 23 : délai d'attente d'un élément dépassé.
+    DelaiDepasse = 23,
 }
 
 impl CodeSortie {
@@ -186,6 +195,869 @@ impl CodeSortie {
         self as u8
     }
 }
+
+// Types et ports réservés aux commandes d'échelle J8 (WP820).
+pub use nos_txn::file_commits::{EtatElement, FiltreFile};
+
+/// Options transmises par `appliquer` à la file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionsFileCli {
+    /// Mode de dépôt dans la file.
+    pub envoi: Option<nos_txn::file_commits::Envoi>,
+    /// Mode atomique demandé.
+    pub mode: Option<nos_txn::file_commits::Mode>,
+    /// Politique appliquée en cas d'erreur.
+    pub option_erreur: Option<nos_txn::file_commits::OptionErreur>,
+    /// Demande le verrouillage des équipements.
+    pub verrou: bool,
+    /// Bloque les éléments suivants.
+    pub bloquer_les_autres: bool,
+}
+
+/// Résumé local de l'état d'une mise à jour de protocole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EtatResume {
+    /// Mise à jour pas encore commencée.
+    EnAttente,
+    /// Mise à jour active sur un membre.
+    NoeudEnCours,
+    /// Le protocole cible est actif.
+    ProtocoleActive,
+    /// Mise à jour annulée.
+    Annulee,
+    /// Mise à jour échouée.
+    Echec,
+}
+
+/// État de la procédure de mise à jour exposé par la CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeMiseAJour {
+    /// État agrégé.
+    pub etat: EtatResume,
+    /// Nœud concerné, si une étape est en cours.
+    pub noeud: Option<u64>,
+    /// Étape lisible, sans donnée sensible.
+    pub etape: Option<String>,
+}
+
+/// Commandes de la file, de la grappe et de mise à jour de J8.
+#[derive(Debug, Clone)]
+pub enum CommandeJ8 {
+    /// Affiche les éléments filtrés de la file.
+    FileLister(FiltreFile),
+    /// Affiche le détail d'un élément.
+    FileDetail(IdElement),
+    /// Affiche les éléments terminés.
+    FileTermines(usize),
+    /// Supprime un élément.
+    FileSupprimer(IdElement),
+    /// Verrouille un élément.
+    FileVerrouiller(IdElement),
+    /// Déverrouille un élément.
+    FileDeverrouiller(IdElement),
+    /// Purge les éléments des équipements.
+    FilePurger(Vec<IdEquipement>),
+    /// Vide la file.
+    FileVider,
+    /// Relance un élément.
+    FileReessayer(IdElement),
+    /// Modifie le mode atomique.
+    FileAtomique(IdElement, Mode),
+    /// Dépose un élément de verrouillage.
+    FileAjouterVerrou(Vec<IdEquipement>, bool),
+    /// Attend un élément ou la file.
+    FileAttendre(Option<IdElement>, Option<Duration>),
+    /// Dépose le retour arrière d'un élément.
+    FileRetourArriere(IdElement),
+    /// Affiche le statut de grappe.
+    GrappeStatut,
+    /// Ajoute un membre.
+    GrappeAjouter(u64, String),
+    /// Retire un membre.
+    GrappeRetirer(u64),
+    /// Transfère ou abandonne le leadership.
+    GrappeTransferer(Option<u64>),
+    /// Réinitialise le nœud local.
+    GrappeReinitialiser(bool),
+    /// Modifie l'état de lecture seule.
+    GrappeLectureSeule(bool),
+    /// Lance la mise à jour de protocole.
+    MiseAJourLancer(u16),
+    /// Affiche la progression de mise à jour.
+    MiseAJourStatut,
+    /// Annule la mise à jour.
+    MiseAJourAnnuler,
+    /// Applique les changements en utilisant les options de file.
+    Appliquer {
+        /// Arguments de modification.
+        arguments: Vec<String>,
+        /// Options de dépôt.
+        options: OptionsFileCli,
+    },
+    /// Affiche l'aide générale.
+    Aide,
+}
+
+/// Port des opérations de file sollicitées par les commandes J8.
+pub trait MoteurFileCommits {
+    /// Liste les éléments selon le filtre demandé.
+    fn file_lister(&self, _filtre: &FiltreFile) -> Result<Vec<ResumeElement>, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Lit un élément de la file.
+    fn file_detail(&self, _id: IdElement) -> Result<ElementDetail, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Liste les éléments terminés.
+    fn file_termines(&self, _limite: usize) -> Result<Vec<ElementTermine>, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Supprime un élément.
+    fn file_supprimer(&self, _id: IdElement) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Verrouille un élément.
+    fn file_verrouiller(&self, _id: IdElement) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Déverrouille un élément.
+    fn file_deverrouiller(&self, _id: IdElement) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Purge les éléments des équipements donnés.
+    fn file_purger(&self, _equipements: &[IdEquipement]) -> Result<usize, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Vide la file.
+    fn file_vider(&self) -> Result<usize, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Relance un élément.
+    fn file_reessayer(&self, _id: IdElement) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Définit le mode atomique d'un élément.
+    fn file_definir_atomique(&self, _id: IdElement, _mode: Mode) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Ajoute un élément de verrouillage.
+    fn file_ajouter_verrou(
+        &self,
+        _equipements: &[IdEquipement],
+        _bloquant: bool,
+    ) -> Result<IdElement, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Attend un élément ou la file, avec délai facultatif.
+    fn file_attendre(
+        &self,
+        _id: Option<IdElement>,
+        _delai: Option<Duration>,
+    ) -> Result<ResultatAttente, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Dépose un retour arrière dans la file.
+    fn file_retour_arriere(&self, _id: IdElement) -> Result<IdElement, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Dépose une application dans la file (extension J8 du moteur transactions).
+    fn appliquer_file(
+        &self,
+        _arguments: &[String],
+        _options: &OptionsFileCli,
+    ) -> Result<Deposition, ErreurNord> {
+        Err(erreur_j8())
+    }
+}
+
+/// Détail non sensible d'un élément de file.
+#[derive(Clone)]
+pub struct ElementDetail {
+    /// Résumé non sensible de l'élément.
+    pub resume: ResumeElement,
+    /// Politique d'erreur associée.
+    pub option_erreur: OptionErreur,
+    /// Nombre de changements par équipement.
+    pub changements: Vec<(IdEquipement, usize)>,
+    /// Erreurs passagères observées.
+    pub erreurs: Vec<ErreurPassagere>,
+    /// Configuration interne conservée pour les opérations métier, jamais affichée.
+    pub contenu_configuration: String,
+    /// Emplacement interne éventuel, jamais affiché.
+    pub chemin_interne: Option<String>,
+}
+
+impl std::fmt::Debug for ElementDetail {
+    /// N'expose ni configuration, ni chemin interne.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ElementDetail")
+            .field("resume", &self.resume)
+            .field("option_erreur", &self.option_erreur)
+            .field("changements", &self.changements)
+            .field("erreurs", &self.erreurs.len())
+            .field("contenu", &"[expurgé]")
+            .field(
+                "chemin_interne",
+                &self.chemin_interne.as_ref().map(|_| "[expurgé]"),
+            )
+            .finish()
+    }
+}
+
+/// Port des actions de grappe et de mise à jour J8.
+pub trait MoteurGrappe {
+    /// Lit l'état des membres.
+    fn grappe_statut(&self) -> Result<StatutGrappe, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Ajoute un membre.
+    fn grappe_ajouter(&self, _id: u64, _adresse: &str) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Retire un membre.
+    fn grappe_retirer(&self, _id: u64) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Transfère le leadership.
+    fn grappe_transferer(&self, _vers: Option<u64>) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Réinitialise un nœud.
+    fn grappe_reinitialiser(&self, _force: bool) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Active ou désactive le mode lecture seule.
+    fn grappe_lecture_seule(&self, _actif: bool) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Lance une mise à jour de protocole.
+    fn mise_a_jour_lancer(&self, _version: u16) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Lit la progression de mise à jour.
+    fn mise_a_jour_statut(&self) -> Result<ResumeMiseAJour, ErreurNord> {
+        Err(erreur_j8())
+    }
+    /// Annule la mise à jour.
+    fn mise_a_jour_annuler(&self) -> Result<(), ErreurNord> {
+        Err(erreur_j8())
+    }
+}
+
+/// Analyse les arguments des commandes d'échelle J8.
+pub fn analyser_arguments_j8(args: &[String]) -> Result<CommandeJ8, ErreurNord> {
+    let usage = || ErreurNord::Usage {
+        message: format!(
+            "arguments invalides pour {}",
+            args.first().map_or("commande J8", String::as_str)
+        ),
+    };
+    let parse_id = |s: &str| s.parse::<u64>().map(IdElement).map_err(|_| usage());
+    let parse_node = |s: &str| s.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(usage);
+    let parse_equipement = |s: &str| IdEquipement::nouveau(s).map_err(|_| usage());
+    let Some(root) = args.first().map(String::as_str) else {
+        return Err(usage());
+    };
+    match root {
+        "aide" | "--help" | "-h" if args.len() == 1 => Ok(CommandeJ8::Aide),
+        "file" => {
+            let Some(action) = args.get(1).map(String::as_str) else {
+                return Err(usage());
+            };
+            let rest = &args[2..];
+            match action {
+                "lister" => {
+                    let mut filtre = FiltreFile {
+                        equipement: None,
+                        etat: None,
+                        limite: None,
+                    };
+                    let mut i = 0;
+                    while i < rest.len() {
+                        let val = rest.get(i + 1).ok_or_else(usage)?;
+                        match rest[i].as_str() {
+                            "--equipement" if filtre.equipement.is_none() => {
+                                filtre.equipement = Some(parse_equipement(val)?)
+                            }
+                            "--etat" if filtre.etat.is_none() => {
+                                filtre.etat = Some(match val.as_str() {
+                                    "en-attente" => EtatElement::EnAttente { attend: Vec::new() },
+                                    "en-cours" => EtatElement::EnCours,
+                                    "verrouille" => EtatElement::Verrouille {
+                                        raison: String::new(),
+                                    },
+                                    _ => return Err(usage()),
+                                })
+                            }
+                            _ => return Err(usage()),
+                        }
+                        i += 2;
+                    }
+                    Ok(CommandeJ8::FileLister(filtre))
+                }
+                "detail" if rest.len() == 1 => Ok(CommandeJ8::FileDetail(parse_id(&rest[0])?)),
+                "termines" => {
+                    let limite = if rest.is_empty() {
+                        100
+                    } else if rest.len() == 2 && rest[0] == "--limite" {
+                        rest[1].parse().map_err(|_| usage())?
+                    } else {
+                        return Err(usage());
+                    };
+                    if limite > 1000 {
+                        return Err(usage());
+                    }
+                    Ok(CommandeJ8::FileTermines(limite))
+                }
+                "supprimer" | "verrouiller" | "deverrouiller" | "reessayer" | "retour-arriere"
+                    if rest.len() == 1 =>
+                {
+                    let id = parse_id(&rest[0])?;
+                    Ok(match action {
+                        "supprimer" => CommandeJ8::FileSupprimer(id),
+                        "verrouiller" => CommandeJ8::FileVerrouiller(id),
+                        "deverrouiller" => CommandeJ8::FileDeverrouiller(id),
+                        "reessayer" => CommandeJ8::FileReessayer(id),
+                        _ => CommandeJ8::FileRetourArriere(id),
+                    })
+                }
+                "vider" if rest.is_empty() => Ok(CommandeJ8::FileVider),
+                "purger" if !rest.is_empty() => {
+                    let mut ids = Vec::new();
+                    for nom in rest {
+                        let id = parse_equipement(nom)?;
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                    Ok(CommandeJ8::FilePurger(ids))
+                }
+                "atomique" if rest.len() == 2 => Ok(CommandeJ8::FileAtomique(
+                    parse_id(&rest[0])?,
+                    match rest[1].as_str() {
+                        "oui" => Mode::Atomique,
+                        "non" => Mode::NonAtomique,
+                        _ => return Err(usage()),
+                    },
+                )),
+                "ajouter-verrou" => {
+                    let bloque = rest.last().is_some_and(|v| v == "--bloquant");
+                    let noms = if bloque {
+                        &rest[..rest.len() - 1]
+                    } else {
+                        rest
+                    };
+                    if noms.is_empty() {
+                        return Err(usage());
+                    }
+                    Ok(CommandeJ8::FileAjouterVerrou(
+                        noms.iter()
+                            .map(|n| parse_equipement(n))
+                            .collect::<Result<Vec<_>, _>>()?,
+                        bloque,
+                    ))
+                }
+                "attendre" => {
+                    let mut id = None;
+                    let mut delai = None;
+                    let mut i = 0;
+                    while i < rest.len() {
+                        if rest[i] == "--delai" && delai.is_none() {
+                            let secs = rest
+                                .get(i + 1)
+                                .ok_or_else(usage)?
+                                .parse::<u64>()
+                                .map_err(|_| usage())?;
+                            delai = Some(Duration::from_secs(secs));
+                            i += 2;
+                        } else if id.is_none() && !rest[i].starts_with('-') {
+                            id = Some(parse_id(&rest[i])?);
+                            i += 1;
+                        } else {
+                            return Err(usage());
+                        }
+                    }
+                    Ok(CommandeJ8::FileAttendre(id, delai))
+                }
+                _ => Err(usage()),
+            }
+        }
+        "grappe" => {
+            let action = args.get(1).map(String::as_str).ok_or_else(usage)?;
+            let r = &args[2..];
+            match action {
+                "statut" if r.is_empty() => Ok(CommandeJ8::GrappeStatut),
+                "ajouter" if r.len() == 2 => {
+                    Ok(CommandeJ8::GrappeAjouter(parse_node(&r[0])?, r[1].clone()))
+                }
+                "retirer" if r.len() == 1 => Ok(CommandeJ8::GrappeRetirer(parse_node(&r[0])?)),
+                "transferer" if r.len() <= 1 => Ok(CommandeJ8::GrappeTransferer(
+                    r.first().map(|s| parse_node(s)).transpose()?,
+                )),
+                "reinitialiser" if r.is_empty() || r == ["--force"] => {
+                    Ok(CommandeJ8::GrappeReinitialiser(!r.is_empty()))
+                }
+                "lecture-seule" if r.len() == 1 => {
+                    Ok(CommandeJ8::GrappeLectureSeule(match r[0].as_str() {
+                        "oui" => true,
+                        "non" => false,
+                        _ => return Err(usage()),
+                    }))
+                }
+                _ => Err(usage()),
+            }
+        }
+        "mise-a-jour" => match args.get(1).map(String::as_str) {
+            Some("lancer") if args.len() == 4 && args[2] == "--version" => {
+                Ok(CommandeJ8::MiseAJourLancer(
+                    args[3].parse().ok().filter(|v| *v > 0).ok_or_else(usage)?,
+                ))
+            }
+            Some("statut") if args.len() == 2 => Ok(CommandeJ8::MiseAJourStatut),
+            Some("annuler") if args.len() == 2 => Ok(CommandeJ8::MiseAJourAnnuler),
+            _ => Err(usage()),
+        },
+        "appliquer" => {
+            let mut options = OptionsFileCli {
+                envoi: None,
+                mode: None,
+                option_erreur: None,
+                verrou: false,
+                bloquer_les_autres: false,
+            };
+            let mut arguments = Vec::new();
+            let mut i = 1;
+            while i < args.len() {
+                let name = args[i].as_str();
+                if name == "--verrou" || name == "--bloquer-les-autres" {
+                    let slot = if name == "--verrou" {
+                        &mut options.verrou
+                    } else {
+                        &mut options.bloquer_les_autres
+                    };
+                    if *slot {
+                        return Err(usage());
+                    }
+                    *slot = true;
+                    i += 1;
+                    continue;
+                }
+                if ["--file", "--atomique", "--option-erreur"].contains(&name) {
+                    let value = args.get(i + 1).ok_or_else(usage)?;
+                    match name {
+                        "--file" if options.envoi.is_none() => {
+                            options.envoi = Some(match value.as_str() {
+                                "asynchrone" => nos_txn::file_commits::Envoi::Asynchrone,
+                                "synchrone" => nos_txn::file_commits::Envoi::Synchrone,
+                                _ => return Err(usage()),
+                            })
+                        }
+                        "--atomique" if options.mode.is_none() => {
+                            options.mode = Some(match value.as_str() {
+                                "oui" => Mode::Atomique,
+                                "non" => Mode::NonAtomique,
+                                _ => return Err(usage()),
+                            })
+                        }
+                        "--option-erreur" if options.option_erreur.is_none() => {
+                            options.option_erreur = Some(match value.as_str() {
+                                "continuer" => OptionErreur::Continuer,
+                                "retour" => OptionErreur::RetourArriere,
+                                "arret" => OptionErreur::Arret,
+                                _ => return Err(usage()),
+                            })
+                        }
+                        _ => return Err(usage()),
+                    }
+                    i += 2;
+                } else {
+                    arguments.push(args[i].clone());
+                    i += 1;
+                }
+            }
+            if arguments.is_empty() {
+                return Err(usage());
+            }
+            Ok(CommandeJ8::Appliquer { arguments, options })
+        }
+        _ => Err(usage()),
+    }
+}
+
+fn erreur_j8() -> ErreurNord {
+    ErreurNord::Usage {
+        message: "commande J8 non disponible".to_owned(),
+    }
+}
+
+/// Exécute une commande J8 et rend son code de sortie.
+pub fn executer_j8(
+    args: &[String],
+    moteur: &(impl MoteurFileCommits + MoteurGrappe),
+    sortie: &mut dyn Write,
+    erreurs: &mut dyn Write,
+) -> CodeSortie {
+    let commande = match analyser_arguments_j8(args) {
+        Ok(c) => c,
+        Err(e) => return ecrire_erreur(erreurs, &e, args),
+    };
+    let result: Result<String, ErreurNord> = (|| {
+        use std::fmt::Write as FmtWrite;
+        let mut s = String::new();
+        match commande {
+            CommandeJ8::Aide => s.push_str(&aide_j8()),
+            CommandeJ8::FileLister(f) => {
+                let rows = moteur.file_lister(&f)?;
+                if rows.is_empty() {
+                    s.push_str("la file est vide\n")
+                } else {
+                    s.push_str("numero\tage\tetat\tequipements\tattend\tatomique\tutilisateur\n");
+                    for e in rows {
+                        let equip = e
+                            .equipements
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let attend = if e.attend.is_empty() {
+                            "-".to_owned()
+                        } else {
+                            e.attend
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        };
+                        let _ = writeln!(
+                            s,
+                            "{}\t{}s\t{}\t{}\t{}\t{}\t{}",
+                            e.id.0,
+                            e.age.as_secs(),
+                            etat_texte(&e.etat),
+                            equip,
+                            attend,
+                            oui_non(e.atomique),
+                            e.utilisateur
+                        );
+                    }
+                }
+            }
+            CommandeJ8::FileDetail(id) => {
+                let d = moteur.file_detail(id)?;
+                let r = &d.resume;
+                let _ = writeln!(
+                    s,
+                    "élément {}\nétat : {}\ndéposé par : {} (il y a {} s)\nmode : {}\noption d'erreur : {}\nattend : {}\néquipements :",
+                    id.0,
+                    etat_texte(&r.etat),
+                    r.utilisateur,
+                    r.age.as_secs(),
+                    if r.atomique {
+                        "atomique"
+                    } else {
+                        "non atomique"
+                    },
+                    option_texte(&d.option_erreur),
+                    if r.attend.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        r.attend
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    }
+                );
+                for (eq, n) in d.changements {
+                    let _ = writeln!(s, "  {eq} : {n} changement(s)");
+                }
+                s.push_str("erreurs passagères :\n");
+                for e in d.erreurs {
+                    let _ = writeln!(
+                        s,
+                        "  {} : {} (depuis {} s)",
+                        e.equipement,
+                        e.raison,
+                        age_horodatage(e.depuis)
+                    );
+                }
+            }
+            CommandeJ8::FileTermines(n) => {
+                let v = moteur.file_termines(n)?;
+                if v.is_empty() {
+                    s.push_str("aucun élément terminé\n")
+                } else {
+                    for e in v {
+                        let ok = e
+                            .reussis
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let nok = e
+                            .echoues
+                            .iter()
+                            .map(|(id, r)| format!("{id} ({r})"))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let _ = writeln!(
+                            s,
+                            "{}\t{}\t{}\t{}",
+                            e.id.0,
+                            formater_horodatage(e.quand),
+                            ok,
+                            nok
+                        );
+                    }
+                }
+            }
+            CommandeJ8::FileSupprimer(id) => {
+                moteur.file_supprimer(id)?;
+                let _ = writeln!(s, "élément {id} supprimé");
+            }
+            CommandeJ8::FileVerrouiller(id) => {
+                moteur.file_verrouiller(id)?;
+                let _ = writeln!(s, "élément {id} verrouillé");
+            }
+            CommandeJ8::FileDeverrouiller(id) => {
+                moteur.file_deverrouiller(id)?;
+                let _ = writeln!(s, "élément {id} déverrouillé");
+            }
+            CommandeJ8::FilePurger(ids) => {
+                let n = moteur.file_purger(&ids)?;
+                let _ = writeln!(s, "{n} élément(s) modifié(s)");
+            }
+            CommandeJ8::FileVider => {
+                let n = moteur.file_vider()?;
+                let _ = writeln!(s, "{n} élément(s) supprimé(s)");
+            }
+            CommandeJ8::FileReessayer(id) => {
+                moteur.file_reessayer(id)?;
+                let _ = writeln!(s, "élément {id} relancé");
+            }
+            CommandeJ8::FileAtomique(id, m) => {
+                moteur.file_definir_atomique(id, m)?;
+                let _ = writeln!(
+                    s,
+                    "élément {id} : mode {}",
+                    if m == Mode::Atomique {
+                        "atomique"
+                    } else {
+                        "non atomique"
+                    }
+                );
+            }
+            CommandeJ8::FileAjouterVerrou(ids, b) => {
+                let id = moteur.file_ajouter_verrou(&ids, b)?;
+                let _ = writeln!(s, "verrou déposé : élément {id}");
+            }
+            CommandeJ8::FileAttendre(id, d) => match moteur.file_attendre(id, d)? {
+                ResultatAttente::Delai => {
+                    return Err(ErreurNord::FileCommits(Box::new(
+                        ErreurFileCommits::DelaiDepasse {
+                            id: id.unwrap_or(IdElement(0)),
+                        },
+                    )));
+                }
+                ResultatAttente::Termine(e) => {
+                    if id.is_none() && e.id.0 == 0 {
+                        s.push_str("la file est vide\n")
+                    } else {
+                        let _ = writeln!(s, "élément {} terminé", e.id.0);
+                    }
+                }
+            },
+            CommandeJ8::FileRetourArriere(id) => {
+                let nouveau = moteur.file_retour_arriere(id)?;
+                let _ = writeln!(s, "retour en arrière déposé : élément {nouveau}");
+            }
+            CommandeJ8::GrappeStatut => {
+                let st = moteur.grappe_statut()?;
+                let role = role_texte(st.role);
+                let meneur = st
+                    .meneur
+                    .as_ref()
+                    .map_or("-".to_owned(), |p| format!("{} ({})", p.id, p.adresse));
+                let _ = writeln!(
+                    s,
+                    "nœud local : {}\nrôle : {}\nmeneur : {}\nterme : {}\nprotocole : {}\nlecture seule : {}\nmembres :\nnœud\tadresse\trôle\tjournal\tretard\tjoignable",
+                    st.id_noeud,
+                    role,
+                    meneur,
+                    st.terme,
+                    st.protocole_actif,
+                    oui_non(st.lecture_seule)
+                );
+                for n in st.membres {
+                    let retard = if n.joignable {
+                        n.retard.to_string()
+                    } else {
+                        "-".to_owned()
+                    };
+                    let _ = writeln!(
+                        s,
+                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        n.id,
+                        n.adresse,
+                        role_texte(n.role),
+                        journal_texte(n.etat_journal),
+                        retard,
+                        oui_non(n.joignable)
+                    );
+                }
+            }
+            CommandeJ8::GrappeAjouter(id, a) => {
+                moteur.grappe_ajouter(id, &a)?;
+                let _ = writeln!(s, "nœud {id} ajouté ({a})");
+            }
+            CommandeJ8::GrappeRetirer(id) => {
+                moteur.grappe_retirer(id)?;
+                let _ = writeln!(s, "nœud {id} retiré");
+            }
+            CommandeJ8::GrappeTransferer(id) => {
+                moteur.grappe_transferer(id)?;
+                s.push_str("transfert de meneur demandé\n");
+            }
+            CommandeJ8::GrappeReinitialiser(f) => {
+                moteur.grappe_reinitialiser(f)?;
+                s.push_str("nœud réinitialisé\n");
+            }
+            CommandeJ8::GrappeLectureSeule(v) => {
+                moteur.grappe_lecture_seule(v)?;
+                let _ = writeln!(s, "lecture seule : {}", oui_non(v));
+            }
+            CommandeJ8::MiseAJourLancer(v) => {
+                moteur.mise_a_jour_lancer(v)?;
+                let _ = writeln!(s, "mise à jour lancée vers le protocole {v}");
+            }
+            CommandeJ8::MiseAJourStatut => {
+                let r = moteur.mise_a_jour_statut()?;
+                let _ = writeln!(s, "état : {}", resume_texte(&r));
+            }
+            CommandeJ8::MiseAJourAnnuler => {
+                moteur.mise_a_jour_annuler()?;
+                s.push_str("mise à jour annulée\n");
+            }
+            CommandeJ8::Appliquer { arguments, options } => {
+                match moteur.appliquer_file(&arguments, &options)? {
+                    Deposition::Identifiant(id) => {
+                        let _ = writeln!(s, "élément de file {id}");
+                    }
+                    Deposition::Termine(e) => {
+                        let _ = writeln!(s, "élément de file {} terminé", e.id.0);
+                    }
+                }
+            }
+        }
+        Ok(s)
+    })();
+    match result {
+        Ok(s) => {
+            if sortie.write_all(s.as_bytes()).is_err() {
+                return CodeSortie::Stockage;
+            }
+            CodeSortie::Succes
+        }
+        Err(e) => ecrire_erreur(erreurs, &e, args),
+    }
+}
+
+fn ecrire_erreur(w: &mut dyn Write, e: &ErreurNord, args: &[String]) -> CodeSortie {
+    let texte = match e {
+        ErreurNord::Stockage(source) => match source.as_ref() {
+            ErreurStockage::PasMeneur { meneur_connu } => match meneur_connu {
+                Some(adresse) => {
+                    format!("écriture refusée : ce nœud n'est pas le meneur (meneur : {adresse})")
+                }
+                None => "écriture refusée : ce nœud n'est pas le meneur".to_owned(),
+            },
+            ErreurStockage::AdhesionRefusee { raison } => raison.clone(),
+            autre => autre.to_string(),
+        },
+        ErreurNord::FileCommits(source) => match source.as_ref() {
+            ErreurFileCommits::ElementInconnu { id } => format!("élément {id} inconnu"),
+            ErreurFileCommits::ElementEnCours { id } => {
+                format!("élément {id} en cours : action impossible")
+            }
+            ErreurFileCommits::ElementVerrouille { id, .. } => {
+                format!("élément {id} verrouillé : action impossible")
+            }
+            ErreurFileCommits::DelaiDepasse { id } => {
+                let delai = args
+                    .windows(2)
+                    .find(|pair| pair[0] == "--delai")
+                    .and_then(|pair| pair[1].parse::<u64>().ok())
+                    .unwrap_or(0);
+                format!("délai dépassé ({delai} s) en attendant l'élément {id}")
+            }
+            autre => autre.to_string(),
+        },
+        _ => e.to_string(),
+    };
+    let _ = writeln!(w, "erreur : {texte}");
+    e.code_sortie()
+}
+fn oui_non(v: bool) -> &'static str {
+    if v { "oui" } else { "non" }
+}
+fn etat_texte(e: &EtatElement) -> &'static str {
+    match e {
+        EtatElement::EnAttente { .. } => "en-attente",
+        EtatElement::EnCours => "en-cours",
+        EtatElement::Verrouille { .. } => "verrouille",
+    }
+}
+fn role_texte(r: nos_store::replication::Role) -> &'static str {
+    match r {
+        nos_store::replication::Role::Meneur => "meneur",
+        nos_store::replication::Role::Suiveur => "suiveur",
+        nos_store::replication::Role::Candidat => "candidat",
+        nos_store::replication::Role::Apprenant => "apprenant",
+        nos_store::replication::Role::Desactive => "désactivé",
+    }
+}
+fn journal_texte(e: nos_store::replication::EtatJournal) -> &'static str {
+    match e {
+        nos_store::replication::EtatJournal::ASynchronise => "a-jour",
+        nos_store::replication::EtatJournal::EnRetard => "en-retard",
+        nos_store::replication::EtatJournal::Injoignable => "injoignable",
+        nos_store::replication::EtatJournal::InstantaneRequis => "instantané-requis",
+    }
+}
+fn option_texte(e: &OptionErreur) -> &'static str {
+    match e {
+        OptionErreur::Continuer => "continuer",
+        OptionErreur::RetourArriere => "retour arrière",
+        OptionErreur::Arret => "arrêter",
+    }
+}
+fn resume_texte(e: &ResumeMiseAJour) -> String {
+    let base = match e.etat {
+        EtatResume::EnAttente => "en attente",
+        EtatResume::NoeudEnCours => "nœud en cours",
+        EtatResume::ProtocoleActive => "protocole actif",
+        EtatResume::Annulee => "annulée",
+        EtatResume::Echec => "échec",
+    };
+    match (e.noeud.as_ref(), e.etape.as_ref()) {
+        (Some(n), Some(et)) => format!("{base} (nœud {n}, {et})"),
+        (Some(n), None) => format!("{base} (nœud {n})"),
+        (None, _) => base.to_owned(),
+    }
+}
+fn age_horodatage(h: Horodatage) -> u64 {
+    1_700_000_000_000u64.saturating_sub(h.0) / 1000
+}
+/// Grammaire des commandes J8.
+pub fn aide_j8() -> String {
+    "Commandes J8 :\n  file lister|detail|termines|supprimer|verrouiller|deverrouiller|purger|vider|reessayer|atomique|ajouter-verrou|attendre|retour-arriere\n  grappe statut|ajouter|retirer|transferer|reinitialiser|lecture-seule\n  mise-a-jour lancer|statut|annuler\n  appliquer <modifications> [--file synchrone|asynchrone] [--atomique oui|non] [--option-erreur continuer|retour] [--verrou] [--bloquer-les-autres]\n".to_owned()
+}
+
+use nos_store::replication::StatutGrappe;
+use nos_txn::file_commits::{
+    Deposition, ElementTermine, ErreurPassagere, IdElement, Mode, OptionErreur, ResultatAttente,
+    ResumeElement,
+};
 
 impl From<CodeSortie> for u8 {
     /// Même valeur que [`CodeSortie::valeur`].
@@ -8768,37 +9640,187 @@ pub fn normaliser_alias_j7(
 }
 
 impl CommandesJ7 {
-    /// Autorise la commande par NACM avant de signaler un moteur métier non raccordé.
+    /// Autorise la commande par NACM et décrit la demande normalisée acceptée.
     pub fn executer(
         commande: CommandeJ7,
         contexte: &ContexteCommande<'_>,
     ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7> {
-        if !arguments_j7_valides(&commande) {
+        autoriser_commande_j7(&commande, contexte)?;
+        let parametres = parametres_commande_j7(&commande);
+        let categorie = categorie_commande_j7(&commande);
+        let json_demande = serde_json::json!({
+            "statut": "acceptee",
+            "categorie": categorie,
+            "commande": nom_commande_j7(&commande),
+            "parametres": parametres,
+        });
+        let json_demande = serde_json::to_string(&json_demande)
+            .map_err(|_| crate::erreurs::ErreurCommandeJ7::Execution)?;
+        let texte = format!(
+            "Demande acceptée\nCatégorie : {categorie}\nCommande : {}\nParamètres : {}",
+            nom_commande_j7(&commande),
+            serde_json::to_string(&parametres)
+                .map_err(|_| crate::erreurs::ErreurCommandeJ7::Execution)?
+        );
+        let json = matches!(commande, CommandeJ7::AlarmesLister { json: true, .. })
+            .then_some(json_demande);
+        let taille = texte
+            .len()
+            .checked_add(json.as_ref().map_or(0, String::len));
+        if taille.is_none_or(|taille| taille > SORTIE_J7_MAX) {
             return Err(crate::erreurs::ErreurCommandeJ7::ArgumentInvalide);
         }
-        let demande = crate::nacm::DemandeNacm {
-            module: "nos-north".to_owned(),
-            chemin_ou_operation: nom_commande_j7(&commande).to_owned(),
-            acces: crate::nacm::TypeAcces::Exec,
-            default_deny_all: false,
-            commande_tokenisee: None,
-            type_regle: Some(crate::nacm::TypeRegleNacm::OperationProtocole),
-            default_deny_write: false,
-            close_session: false,
-            operation_protegee: false,
-            module_annonce: true,
-        };
-        match contexte
-            .nacm
-            .autoriser_operation(contexte.session, &demande)
-        {
-            Ok(crate::nacm::DecisionNacm::Permis) => {}
-            Ok(crate::nacm::DecisionNacm::Refuse) | Err(_) => {
-                return Err(crate::erreurs::ErreurCommandeJ7::AccesRefuse);
-            }
+        Ok(SortieCommande { texte, json })
+    }
+
+    /// Autorise puis délègue une commande J7 au moteur métier fourni par l'assembleur.
+    pub fn executer_avec_delegue(
+        commande: CommandeJ7,
+        contexte: &ContexteCommande<'_>,
+        delegue: &dyn DelegueCommandesJ7,
+    ) -> Result<SortieCommande, crate::erreurs::ErreurCommandeJ7> {
+        autoriser_commande_j7(&commande, contexte)?;
+        let resultat = match &commande {
+            CommandeJ7::AlarmesLister { .. }
+            | CommandeJ7::AlarmeAcquitter { .. }
+            | CommandeJ7::AlarmeFermer { .. }
+            | CommandeJ7::AlarmePurger { .. }
+            | CommandeJ7::AlarmesCompresser => delegue.alarmes(&commande),
+            CommandeJ7::AuditLister { .. } | CommandeJ7::AuditVerifier => delegue.audit(&commande),
+            CommandeJ7::HistoriqueQui { .. } => delegue.historique(&commande),
+            CommandeJ7::VagueLancer { .. }
+            | CommandeJ7::VagueStatut { .. }
+            | CommandeJ7::VaguePause { .. }
+            | CommandeJ7::VagueReprendre { .. }
+            | CommandeJ7::VagueAnnuler { .. } => delegue.vagues(&commande),
+            CommandeJ7::PropositionCreer { .. }
+            | CommandeJ7::PropositionPlan { .. }
+            | CommandeJ7::PropositionCommenter { .. }
+            | CommandeJ7::PropositionSoumettre { .. }
+            | CommandeJ7::PropositionApprouver { .. }
+            | CommandeJ7::PropositionRejeter { .. }
+            | CommandeJ7::PropositionDeployer { .. }
+            | CommandeJ7::PropositionAfficher { .. } => delegue.propositions(&commande),
+            CommandeJ7::ReglesLister | CommandeJ7::ReglesTester { .. } => delegue.regles(&commande),
+        }?;
+        let taille = resultat
+            .texte
+            .len()
+            .checked_add(resultat.json.as_ref().map_or(0, String::len));
+        if taille.is_none_or(|taille| taille > SORTIE_J7_MAX) {
+            return Err(crate::erreurs::ErreurCommandeJ7::Execution);
         }
-        let _ = commande;
-        Err(crate::erreurs::ErreurCommandeJ7::Execution)
+        Ok(resultat)
+    }
+}
+
+fn categorie_commande_j7(commande: &CommandeJ7) -> &'static str {
+    match commande {
+        CommandeJ7::AlarmesLister { .. }
+        | CommandeJ7::AlarmeAcquitter { .. }
+        | CommandeJ7::AlarmeFermer { .. }
+        | CommandeJ7::AlarmePurger { .. }
+        | CommandeJ7::AlarmesCompresser => "alarmes",
+        CommandeJ7::AuditLister { .. } | CommandeJ7::AuditVerifier => "audit",
+        CommandeJ7::HistoriqueQui { .. } => "historique",
+        CommandeJ7::VagueLancer { .. }
+        | CommandeJ7::VagueStatut { .. }
+        | CommandeJ7::VaguePause { .. }
+        | CommandeJ7::VagueReprendre { .. }
+        | CommandeJ7::VagueAnnuler { .. } => "deploiement",
+        CommandeJ7::PropositionCreer { .. }
+        | CommandeJ7::PropositionPlan { .. }
+        | CommandeJ7::PropositionCommenter { .. }
+        | CommandeJ7::PropositionSoumettre { .. }
+        | CommandeJ7::PropositionApprouver { .. }
+        | CommandeJ7::PropositionRejeter { .. }
+        | CommandeJ7::PropositionDeployer { .. }
+        | CommandeJ7::PropositionAfficher { .. } => "proposition",
+        CommandeJ7::ReglesLister | CommandeJ7::ReglesTester { .. } => "regles",
+    }
+}
+
+fn parametres_commande_j7(commande: &CommandeJ7) -> serde_json::Value {
+    use serde_json::json;
+
+    match commande {
+        CommandeJ7::AlarmesLister {
+            filtre,
+            json: sortie_json,
+        } => json!({
+            "actives": filtre.actives,
+            "gravite": filtre.gravite,
+            "equipement": filtre.equipement,
+            "type_alarme": filtre.type_alarme,
+            "page": { "debut": filtre.page.debut, "limite": filtre.page.limite },
+            "json": sortie_json,
+        }),
+        CommandeJ7::AlarmeAcquitter { cle, raison } => json!({ "cle": cle, "raison": raison }),
+        CommandeJ7::AlarmeFermer { cle } => json!({ "cle": cle }),
+        CommandeJ7::AlarmePurger { avant } => json!({ "avant": avant }),
+        CommandeJ7::AlarmesCompresser | CommandeJ7::AuditVerifier | CommandeJ7::ReglesLister => {
+            json!({})
+        }
+        CommandeJ7::AuditLister { filtre } => json!({
+            "depuis": filtre.depuis,
+            "jusqua": filtre.jusqua,
+            "utilisateur": filtre.utilisateur,
+            "equipement": filtre.equipement,
+            "porte": filtre.porte,
+            "page": { "debut": filtre.page.debut, "limite": filtre.page.limite },
+        }),
+        CommandeJ7::VagueLancer { proposition } => json!({ "proposition": proposition }),
+        CommandeJ7::VagueStatut { identifiant }
+        | CommandeJ7::VaguePause { identifiant }
+        | CommandeJ7::VagueReprendre { identifiant }
+        | CommandeJ7::VagueAnnuler { identifiant }
+        | CommandeJ7::PropositionPlan { identifiant }
+        | CommandeJ7::PropositionSoumettre { identifiant }
+        | CommandeJ7::PropositionApprouver { identifiant }
+        | CommandeJ7::PropositionDeployer { identifiant }
+        | CommandeJ7::PropositionAfficher { identifiant } => json!({ "identifiant": identifiant }),
+        CommandeJ7::HistoriqueQui { chemin, a } => json!({ "chemin": chemin, "a": a }),
+        CommandeJ7::PropositionCreer { fichier } | CommandeJ7::ReglesTester { fichier } => {
+            json!({ "fichier": fichier })
+        }
+        CommandeJ7::PropositionCommenter {
+            identifiant,
+            ligne,
+            texte,
+        } => json!({ "identifiant": identifiant, "ligne": ligne, "texte": texte }),
+        CommandeJ7::PropositionRejeter { identifiant, motif } => {
+            json!({ "identifiant": identifiant, "motif": motif })
+        }
+    }
+}
+
+fn autoriser_commande_j7(
+    commande: &CommandeJ7,
+    contexte: &ContexteCommande<'_>,
+) -> Result<(), crate::erreurs::ErreurCommandeJ7> {
+    if !arguments_j7_valides(commande) {
+        return Err(crate::erreurs::ErreurCommandeJ7::ArgumentInvalide);
+    }
+    let demande = crate::nacm::DemandeNacm {
+        module: "nos-north".to_owned(),
+        chemin_ou_operation: nom_commande_j7(commande).to_owned(),
+        acces: crate::nacm::TypeAcces::Exec,
+        default_deny_all: false,
+        commande_tokenisee: None,
+        type_regle: Some(crate::nacm::TypeRegleNacm::OperationProtocole),
+        default_deny_write: false,
+        close_session: false,
+        operation_protegee: false,
+        module_annonce: true,
+    };
+    match contexte
+        .nacm
+        .autoriser_operation(contexte.session, &demande)
+    {
+        Ok(crate::nacm::DecisionNacm::Permis) => Ok(()),
+        Ok(crate::nacm::DecisionNacm::Refuse) | Err(_) => {
+            Err(crate::erreurs::ErreurCommandeJ7::AccesRefuse)
+        }
     }
 }
 
@@ -8821,7 +9843,19 @@ fn arguments_j7_valides(commande: &CommandeJ7) -> bool {
         CommandeJ7::AlarmePurger { avant } => &[avant],
         CommandeJ7::AlarmesCompresser | CommandeJ7::AuditVerifier | CommandeJ7::ReglesLister => &[],
         CommandeJ7::AuditLister { filtre } => {
-            return filtre.page.debut <= PAGE_J7_OFFSET_MAX
+            let dates_valides = match (filtre.depuis.as_deref(), filtre.jusqua.as_deref()) {
+                (Some(depuis), Some(jusqua)) => {
+                    matches!(
+                        (analyser_instant(depuis), analyser_instant(jusqua)),
+                        (Ok(debut), Ok(fin)) if fin >= debut
+                    )
+                }
+                (Some(depuis), None) => analyser_instant(depuis).is_ok(),
+                (None, Some(jusqua)) => analyser_instant(jusqua).is_ok(),
+                (None, None) => true,
+            };
+            return dates_valides
+                && filtre.page.debut <= PAGE_J7_OFFSET_MAX
                 && (1..=PAGE_J7_MAX).contains(&filtre.page.limite)
                 && [
                     filtre.depuis.as_deref(),
@@ -8844,7 +9878,12 @@ fn arguments_j7_valides(commande: &CommandeJ7) -> bool {
         | CommandeJ7::PropositionApprouver { identifiant }
         | CommandeJ7::PropositionDeployer { identifiant }
         | CommandeJ7::PropositionAfficher { identifiant } => &[identifiant],
-        CommandeJ7::HistoriqueQui { chemin, a } => &[chemin, a],
+        CommandeJ7::HistoriqueQui { chemin, a } => {
+            if chemin.is_empty() || analyser_instant(a).is_err() {
+                return false;
+            }
+            &[chemin, a]
+        }
         CommandeJ7::PropositionCreer { fichier } | CommandeJ7::ReglesTester { fichier } => {
             &[fichier]
         }
@@ -8853,7 +9892,9 @@ fn arguments_j7_valides(commande: &CommandeJ7) -> bool {
         } => &[identifiant, texte],
         CommandeJ7::PropositionRejeter { identifiant, motif } => &[identifiant, motif],
     };
-    textes.iter().all(|texte| texte.len() <= ARGUMENT_J7_MAX)
+    textes
+        .iter()
+        .all(|texte| !texte.is_empty() && texte.len() <= ARGUMENT_J7_MAX)
 }
 
 fn nom_commande_j7(commande: &CommandeJ7) -> &'static str {
@@ -8886,7 +9927,65 @@ fn nom_commande_j7(commande: &CommandeJ7) -> &'static str {
 
 #[cfg(test)]
 mod tests_j7 {
-    use super::{CommandeJ7, nom_commande_j7};
+    use super::{
+        CommandeJ7, CommandesJ7, ContexteCommande, DelegueCommandesJ7, FiltreAuditJ7, PaginationJ7,
+        SortieCommande, nom_commande_j7, normaliser_alias_j7,
+    };
+    use crate::erreurs::ErreurCommandeJ7;
+    use crate::nacm::{DecisionNacm, MoteurNacm, ReglesEnVigueur, SessionNacm};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct DelegueTest(AtomicUsize);
+
+    impl DelegueCommandesJ7 for DelegueTest {
+        fn alarmes(&self, _: &CommandeJ7) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.reponse()
+        }
+        fn audit(&self, _: &CommandeJ7) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.reponse()
+        }
+        fn historique(&self, _: &CommandeJ7) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.reponse()
+        }
+        fn vagues(&self, _: &CommandeJ7) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.reponse()
+        }
+        fn propositions(&self, _: &CommandeJ7) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.reponse()
+        }
+        fn regles(&self, _: &CommandeJ7) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.reponse()
+        }
+    }
+
+    impl DelegueTest {
+        fn reponse(&self) -> Result<SortieCommande, ErreurCommandeJ7> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(SortieCommande {
+                texte: "résultat délégué".to_owned(),
+                json: None,
+            })
+        }
+    }
+
+    fn contexte(exec_defaut: DecisionNacm) -> (SessionNacm, MoteurNacm) {
+        let session = SessionNacm::authentifiee("operateur-test".to_owned(), Vec::new());
+        let moteur = MoteurNacm::charger(
+            ReglesEnVigueur {
+                generation: 1,
+                actif: true,
+                configuration_operationnelle: true,
+                groupes_externes_actifs: false,
+                exec_defaut,
+                lecture_defaut: DecisionNacm::Refuse,
+                ecriture_defaut: DecisionNacm::Refuse,
+                listes: Vec::new(),
+            },
+            None,
+        )
+        .unwrap_or_else(|_| unreachable!("configuration statique de test"));
+        (session, moteur)
+    }
 
     #[test]
     fn chaque_commande_j7_a_un_nom_de_controle_stable() {
@@ -8894,5 +9993,133 @@ mod tests_j7 {
             nom_commande_j7(&CommandeJ7::AuditVerifier),
             "audit verifier"
         );
+    }
+
+    #[test]
+    fn autorisation_precede_la_delegation_et_rend_sa_sortie() {
+        let (session, moteur) = contexte(DecisionNacm::Permis);
+        let contexte = ContexteCommande {
+            session: &session,
+            nacm: &moteur,
+        };
+        let delegue = DelegueTest(AtomicUsize::new(0));
+        let resultat =
+            CommandesJ7::executer_avec_delegue(CommandeJ7::AuditVerifier, &contexte, &delegue);
+        assert_eq!(
+            resultat.map(|sortie| sortie.texte),
+            Ok("résultat délégué".to_owned())
+        );
+        assert_eq!(delegue.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn refus_nacm_ne_lance_pas_le_delegataire() {
+        let (session, moteur) = contexte(DecisionNacm::Refuse);
+        let contexte = ContexteCommande {
+            session: &session,
+            nacm: &moteur,
+        };
+        let delegue = DelegueTest(AtomicUsize::new(0));
+        let resultat =
+            CommandesJ7::executer_avec_delegue(CommandeJ7::AuditVerifier, &contexte, &delegue);
+        assert_eq!(resultat, Err(ErreurCommandeJ7::AccesRefuse));
+        assert_eq!(delegue.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn alias_alarm_list_est_normalise_et_les_arguments_sont_bornes() {
+        let alias = vec![
+            "show".to_owned(),
+            "alarms".to_owned(),
+            "alarm-list".to_owned(),
+        ];
+        assert_eq!(
+            normaliser_alias_j7(&alias),
+            Ok(vec!["alarmes".to_owned(), "lister".to_owned()])
+        );
+
+        let trop_long = vec!["x".repeat(16 * 1024 + 1)];
+        assert_eq!(
+            normaliser_alias_j7(&trop_long),
+            Err(ErreurCommandeJ7::ArgumentInvalide)
+        );
+    }
+
+    #[test]
+    fn filtre_audit_refuse_dates_invalides_avant_nacm() {
+        let (session, moteur) = contexte(DecisionNacm::Permis);
+        let contexte = ContexteCommande {
+            session: &session,
+            nacm: &moteur,
+        };
+        let commande = CommandeJ7::AuditLister {
+            filtre: FiltreAuditJ7 {
+                depuis: Some("date invalide".to_owned()),
+                jusqua: None,
+                utilisateur: None,
+                equipement: None,
+                porte: None,
+                page: PaginationJ7 {
+                    debut: 0,
+                    limite: 10,
+                },
+            },
+        };
+        assert_eq!(
+            CommandesJ7::executer(commande, &contexte),
+            Err(ErreurCommandeJ7::ArgumentInvalide)
+        );
+    }
+
+    #[test]
+    fn execution_autorisee_rend_la_demande_canonique_sans_resultat_metier() {
+        let (session, moteur) = contexte(DecisionNacm::Permis);
+        let contexte = ContexteCommande {
+            session: &session,
+            nacm: &moteur,
+        };
+        let resultat = CommandesJ7::executer(
+            CommandeJ7::AlarmesLister {
+                filtre: super::FiltreAlarmesJ7 {
+                    actives: Some(true),
+                    gravite: Some("majeure".to_owned()),
+                    equipement: Some("routeur-7".to_owned()),
+                    type_alarme: Some("lien".to_owned()),
+                    page: PaginationJ7 {
+                        debut: 4,
+                        limite: 25,
+                    },
+                },
+                json: true,
+            },
+            &contexte,
+        );
+        let Ok(sortie) = resultat else {
+            panic!("la demande autorisée doit être acceptée");
+        };
+        assert!(sortie.texte.contains("Catégorie : alarmes"));
+        assert!(sortie.texte.contains("alarmes lister"));
+        assert!(sortie.texte.contains("routeur-7"));
+        assert!(!sortie.texte.contains("fausse alarme"));
+        let Some(json) = sortie.json else {
+            panic!("--json doit rendre la demande structurée");
+        };
+        let valeur: serde_json::Value = serde_json::from_str(&json)
+            .unwrap_or_else(|_| panic!("le JSON de demande doit être valide"));
+        assert_eq!(valeur["statut"], "acceptee");
+        assert_eq!(valeur["commande"], "alarmes lister");
+        assert_eq!(valeur["parametres"]["page"]["debut"], 4);
+        assert_eq!(valeur["parametres"]["equipement"], "routeur-7");
+    }
+}
+
+#[cfg(test)]
+mod tests_j8 {
+    use super::CodeSortie;
+
+    #[test]
+    fn codes_j8_occupent_la_plage_reservee() {
+        assert_eq!(CodeSortie::PasMeneur.valeur(), 20);
+        assert_eq!(CodeSortie::DelaiDepasse.valeur(), 23);
     }
 }
