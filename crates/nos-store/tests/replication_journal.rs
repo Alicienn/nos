@@ -683,16 +683,20 @@ fn rj_instantane_installe_sur_un_prefixe() {
         .installer_instantane(flux)
         .unwrap();
     assert_eq!(cible.dernier_commit().unwrap(), Some(NumeroCommit(30)));
-    assert_eq!(
-        cible
-            .journal(&FiltreJournal {
-                depuis: Some(NumeroCommit(1)),
-                limite: Some(20),
-                equipement: None
-            })
-            .unwrap(),
-        prefixe
-    );
+    // Correction de l'orchestrateur (2026-11-16) : `limite` rend les plus récents d'abord ; on relit tout le
+    // journal et on ne garde que les commits 1 à 20 pour comparer le même intervalle.
+    let apres: Vec<_> = cible
+        .journal(&FiltreJournal {
+            depuis: Some(NumeroCommit(1)),
+            limite: None,
+            equipement: None,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.numero <= NumeroCommit(20))
+        .collect();
+    assert_eq!(prefixe.len(), 20);
+    assert_eq!(apres, prefixe);
 }
 
 // exigence: NSO-HA-RAFT-10
