@@ -1022,7 +1022,7 @@ mod tests {
     #[test]
     fn sous_commandes_grappe_et_mise_a_jour_analysees() {
         let statut = args(&["grappe", "statut"]);
-        let lancement = args(&["mise-a-jour", "lancer", "2"]);
+        let lancement = args(&["mise-a-jour", "lancer", "--version", "2"]);
         assert!(nos_north::commandes::analyser_arguments_j8(&statut).is_ok());
         assert!(nos_north::commandes::analyser_arguments_j8(&lancement).is_ok());
     }
