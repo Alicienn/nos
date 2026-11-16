@@ -171,6 +171,7 @@ pub struct CoeurServeur {
     plans_candidate: Mutex<HashMap<nos_txn::suivi::IdTransaction, Vec<IdEquipement>>>,
     textes_plans_candidate: Mutex<HashMap<nos_txn::suivi::IdTransaction, String>>,
     plans_candidate_perimes: Mutex<BTreeSet<nos_txn::suivi::IdTransaction>>,
+    noeud_grappe: Mutex<Option<Arc<crate::cluster::NoeudGrappe>>>,
 }
 
 #[derive(Clone)]
@@ -208,7 +209,24 @@ impl CoeurServeur {
             plans_candidate: Mutex::new(HashMap::new()),
             textes_plans_candidate: Mutex::new(HashMap::new()),
             plans_candidate_perimes: Mutex::new(BTreeSet::new()),
+            noeud_grappe: Mutex::new(None),
         }
+    }
+
+    /// Attache le nœud Raft avant l'ouverture des portes nord.
+    pub fn attacher_grappe(&self, noeud: Arc<crate::cluster::NoeudGrappe>) {
+        *self
+            .noeud_grappe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(noeud);
+    }
+
+    fn garder_ecriture_grappe(&self) -> Result<(), ErreurNord> {
+        let noeud = self
+            .noeud_grappe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        refuser_si_suiveur(noeud.as_deref())
     }
 
     async fn lire_arbre_serveur(&self) -> Result<ArbreDonnees, ErreurNord> {
@@ -605,6 +623,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
         let debut = std::time::Instant::now();
         Box::pin(async move {
             let resultat = async {
+                self.garder_ecriture_grappe()?;
                 if modifications.len() != 1 {
                     return Err(ErreurNord::Protocole {
                         type_erreur: nos_north::erreurs::TypeErreur::Application,
@@ -642,6 +661,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
     ) -> nos_north::tls::FuturCoeur<'_, nos_north::tls::PlanNord> {
         let identite = identite.clone();
         Box::pin(async move {
+            self.garder_ecriture_grappe()?;
             let _cycle = self.candidate_cycle.lock().await;
             self.verifier_verrou_candidate(&identite)?;
             let candidats = self
@@ -725,6 +745,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
         let debut = std::time::Instant::now();
         Box::pin(async move {
             let resultat = async {
+                self.garder_ecriture_grappe()?;
                 let _cycle = if self
                     .plans_candidate
                     .lock()
@@ -934,6 +955,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
     ) -> nos_north::tls::FuturCoeur<'_, ()> {
         let identite = identite.clone();
         Box::pin(async move {
+            self.garder_ecriture_grappe()?;
             let _cycle = self.candidate_cycle.lock().await;
             self.verifier_verrou_candidate(&identite)?;
             if modifications.is_empty() {
@@ -1029,6 +1051,9 @@ impl nos_north::tls::Coeur for CoeurServeur {
     ) -> nos_north::tls::FuturCoeur<'_, ()> {
         let identite = identite.clone();
         Box::pin(async move {
+            if datastore != nos_north::tls::Datastore::Candidate {
+                self.garder_ecriture_grappe()?;
+            }
             let resultat = if datastore == nos_north::tls::Datastore::Candidate {
                 let candidats = self
                     .candidate
@@ -1253,6 +1278,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
         let identite = identite.clone();
         let persist_id = persist_id.map(str::to_owned);
         Box::pin(async move {
+            self.garder_ecriture_grappe()?;
             self.serveur
                 .confirmer_transaction(
                     None,
@@ -1279,6 +1305,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
         let identite = identite.clone();
         let persist_id = persist_id.map(str::to_owned);
         Box::pin(async move {
+            self.garder_ecriture_grappe()?;
             self.serveur
                 .annuler_transaction_avec_message(
                     None,
@@ -1324,6 +1351,7 @@ impl nos_north::tls::Coeur for CoeurServeur {
             let id = equipement.or(id_chemin);
             match nom.as_str() {
                 "sync-from" => {
+                    self.garder_ecriture_grappe()?;
                     let id = id.ok_or_else(|| {
                         erreur_operation_non_raccordee("sync-from sans équipement")
                     })?;
@@ -1513,6 +1541,11 @@ impl FournisseurSchemasService for SchemaServices {
 }
 
 impl Serveur {
+    /// Rend une référence comptée au magasin pour le démarrage du transport Raft.
+    pub fn magasin_partage(&self) -> Arc<Magasin> {
+        Arc::clone(&self.magasin)
+    }
+
     /// Attache un chargeur de paquets pour les commandes exécutées hors démon.
     pub fn attacher_chargeur_j6(&self, chargeur: Arc<nos_compat::chargeur::Chargeur>) {
         *self
@@ -4922,9 +4955,147 @@ impl Serveur {
     }
 }
 
+/// Vérifie que la première partie d'une requête de contrôle appartient aux familles J8 permises.
+pub fn famille_controle_permise(arguments: &[String]) -> bool {
+    matches!(
+        arguments.first().map(String::as_str),
+        Some("grappe" | "mise-a-jour" | "file" | "aide")
+    )
+}
+
+/// Refuse une écriture si le nœud Raft local n'est pas meneur.
+pub fn refuser_si_suiveur(noeud: Option<&crate::cluster::NoeudGrappe>) -> Result<(), ErreurNord> {
+    let Some(noeud) = noeud else {
+        return Ok(());
+    };
+    adapter_resultat_garde_grappe(noeud.refuser_si_suiveur())
+}
+
+fn adapter_resultat_garde_grappe(
+    resultat: Result<(), crate::cluster::ErreurCluster>,
+) -> Result<(), ErreurNord> {
+    match resultat {
+        Ok(()) => Ok(()),
+        Err(crate::cluster::ErreurCluster::PasMeneur { meneur_connu }) => {
+            let meneur = meneur_connu.unwrap_or_else(|| "inconnu".to_owned());
+            Err(ErreurNord::Protocole {
+                type_erreur: nos_north::erreurs::TypeErreur::Application,
+                etiquette: nos_north::erreurs::EtiquetteErreur::OperationFailed,
+                chemin: None,
+                message: format!("opération impossible, ressource indisponible; meneur : {meneur}"),
+                app_tag: Some("pas-meneur".to_owned()),
+                info: vec![("meneur".to_owned(), meneur)],
+            })
+        }
+        Err(crate::cluster::ErreurCluster::Stockage(erreur)) => {
+            Err(ErreurNord::Stockage(Box::new(erreur)))
+        }
+        Err(_) => Err(ErreurNord::Protocole {
+            type_erreur: nos_north::erreurs::TypeErreur::Application,
+            etiquette: nos_north::erreurs::EtiquetteErreur::OperationFailed,
+            chemin: None,
+            message: "opération impossible, quorum de grappe indisponible".to_owned(),
+            app_tag: Some("pas-meneur".to_owned()),
+            info: Vec::new(),
+        }),
+    }
+}
+
+/// Lie une socket Unix de contrôle avec un dossier privé et des droits limités à l'utilisateur.
+#[cfg(unix)]
+pub fn ouvrir_socket_controle(chemin: &Path) -> Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let parent = chemin
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("création du dossier de contrôle {}", parent.display()))?;
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("protection du dossier de contrôle {}", parent.display()))?;
+    match std::fs::symlink_metadata(chemin) {
+        Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(chemin)
+            .with_context(|| format!("retrait de l'ancienne socket {}", chemin.display()))?,
+        Ok(_) => anyhow::bail!("le chemin de contrôle existe et n'est pas une socket"),
+        Err(erreur) if erreur.kind() == std::io::ErrorKind::NotFound => {}
+        Err(erreur) => {
+            return Err(erreur).with_context(|| format!("inspection de {}", chemin.display()));
+        }
+    }
+    let listener = tokio::net::UnixListener::bind(chemin)
+        .with_context(|| format!("création de la socket de contrôle {}", chemin.display()))?;
+    std::fs::set_permissions(chemin, std::fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("protection de la socket de contrôle {}", chemin.display()))?;
+    Ok(listener)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assemblage_points_d_ecriture_gardes_par_le_noeud() {
+        let resultat =
+            adapter_resultat_garde_grappe(Err(crate::cluster::ErreurCluster::PasMeneur {
+                meneur_connu: Some("127.0.0.1:4571".to_owned()),
+            }));
+        assert!(
+            matches!(resultat, Err(ErreurNord::Protocole { ref app_tag, ref info, .. })
+            if app_tag.as_deref() == Some("pas-meneur") && info.iter().any(|(cle, valeur)| cle == "meneur" && valeur == "127.0.0.1:4571"))
+        );
+    }
+
+    #[tokio::test]
+    async fn assemblage_demarrage_sans_connexion_equipement() {
+        let dossier = dossier_test("demarrage-paresseux-j8");
+        let configuration = Configuration {
+            donnees: dossier.join("data"),
+            cache_schemas: dossier.join("cache"),
+            profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let serveur = Serveur::ouvrir(&configuration).expect("serveur initialisé sans connecteur");
+        let equipements = serveur
+            .lister_equipements()
+            .await
+            .expect("inventaire local lu");
+        assert!(equipements.is_empty());
+        drop(serveur);
+        let _ = std::fs::remove_dir_all(dossier);
+    }
+
+    #[tokio::test]
+    async fn socket_controle_droits_0600_et_familles_permises() {
+        use std::os::unix::fs::PermissionsExt;
+        let dossier = std::env::temp_dir().join(format!("nos-controle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dossier);
+        let chemin = dossier.join("controle.sock");
+        let listener = ouvrir_socket_controle(&chemin).expect("socket privée ouverte");
+        assert_eq!(
+            std::fs::metadata(&chemin)
+                .expect("métadonnées")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&dossier)
+                .expect("dossier")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert!(famille_controle_permise(&[
+            "grappe".to_owned(),
+            "statut".to_owned()
+        ]));
+        assert!(famille_controle_permise(&["file".to_owned()]));
+        assert!(!famille_controle_permise(&["transaction".to_owned()]));
+        drop(listener);
+        let _ = std::fs::remove_dir_all(dossier);
+    }
     use nos_north::commandes::{CodeSortie, executer, executer_j2};
     use nos_store::moteur::NouveauCommit;
     use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur, ModuleYang, Simulateur};
