@@ -703,10 +703,11 @@ fn apply(a: &Args) -> Result<i32, (i32, String)> {
     for r in &g {
         map.insert(r.fields[0].clone(), r.fields[1].clone());
     }
+    // A target that is also a source key (`fichier` → `file` while `file` → `queue`) is allowed: every token is
+    // rewritten once, in a single pass, so the result does not depend on the order of the glossary.
     if map.len() != g.len()
-        || g.iter().any(|r| {
-            keyword(&r.fields[1]) || !ascii_ident(&r.fields[1]) || map.contains_key(&r.fields[1])
-        })
+        || g.iter()
+            .any(|r| keyword(&r.fields[1]) || !ascii_ident(&r.fields[1]))
     {
         return Ok(1);
     }
