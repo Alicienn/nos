@@ -776,7 +776,8 @@ async fn ceqa_erreur_de_liste_d_equipements_n_empeche_pas_la_saisie() {
     assert!(
         !aide.contains("inventaire indisponible")
             && !aide.contains("sros1")
-            && suite.contains("configuration"),
+            && suite.contains("configure")
+            && suite.contains("(config)#"),
         "une erreur d'inventaire reste silencieuse et la session accepte la suite : aide={aide:?}, suite={suite:?}"
     );
 }

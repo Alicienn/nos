@@ -1,0 +1,6 @@
+fn unchanged() {
+    // old comment
+    /// Old documentation.
+    /* old block comment */
+    let value = "same";
+}

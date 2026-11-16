@@ -1,0 +1,7 @@
+[package]
+name = "mini"
+version = "0.1.0"
+
+[[test]]
+name = "cli_equipements"
+path = "tests/cli_equipements.rs"
