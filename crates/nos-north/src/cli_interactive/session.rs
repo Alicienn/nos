@@ -47,6 +47,7 @@ use super::analyse::{
     CommandeCli, ContexteCli, FiltreSortie, ModeCli, SourceShow, analyser_ligne, completer,
     equipement_vise,
 };
+use super::equipements::{self, Attente, LigneEquipement};
 use crate::netconf_serveur::session::{
     FabriqueSessionCli, ParametresTerminal, SessionOctets, SortieSession,
 };
@@ -191,6 +192,7 @@ pub struct SessionCli {
     ouverte: bool,
     fermee: bool,
     candidate_modifiee: std::sync::atomic::AtomicBool,
+    inventaire_en_attente: std::sync::Mutex<Attente>,
     pagination: bool,
     pages_suivantes: std::collections::VecDeque<String>,
     sequence_terminal: Vec<u8>,
@@ -229,6 +231,7 @@ impl SessionCli {
             ouverte: false,
             fermee: false,
             candidate_modifiee: std::sync::atomic::AtomicBool::new(false),
+            inventaire_en_attente: std::sync::Mutex::new(Attente::default()),
             pagination: true,
             pages_suivantes: std::collections::VecDeque::new(),
             sequence_terminal: Vec::new(),
@@ -467,7 +470,8 @@ impl SessionCli {
                             ligne.trim().to_ascii_lowercase().as_str(),
                             "exit" | "top" | "up" | "end"
                         );
-                        let contient_secret = self.ligne_contient_secret(&ligne);
+                        let contient_secret = self.ligne_contient_secret(&ligne)
+                            || equipements::ligne_sensible(&ligne);
                         let historique = if self.contexte.mode == ModeCli::Operationnel {
                             &mut self.historique_operationnel
                         } else {
@@ -684,6 +688,9 @@ impl SessionCli {
         if changements {
             message.push_str("Des changements non commités restent dans candidate.\r\n");
         }
+        if !self.attente().est_vide() {
+            message.push_str("Des changements d'inventaire non commités sont perdus.\r\n");
+        }
         if let Err(e) = fin {
             message.push_str(&format!("Erreur lors de la fin de session : {e}\r\n"));
         }
@@ -696,6 +703,9 @@ impl SessionCli {
             return (String::new(), false);
         }
         let lower = ligne.to_ascii_lowercase();
+        if let Some(analyse) = equipements::analyser(ligne) {
+            return (self.ligne_equipement(analyse).await, false);
+        }
         if lower == "logout" || lower == "exit" && self.contexte.mode == ModeCli::Operationnel {
             let message = self.fermer().await;
             return (format!("{message}Session fermée.\r\n"), true);
@@ -787,6 +797,7 @@ impl SessionCli {
             );
         }
         if lower == "abort" {
+            self.attente().vider();
             let r = self
                 .contexte_portes
                 .coeur
@@ -804,6 +815,7 @@ impl SessionCli {
             );
         }
         if lower == "revert" {
+            self.attente().vider();
             let r = self
                 .contexte_portes
                 .coeur
@@ -999,6 +1011,7 @@ impl SessionCli {
                 )
             }
             Ok(CommandeCli::Abandonner) => {
+                self.attente().vider();
                 let r = self
                     .contexte_portes
                     .coeur
@@ -1433,7 +1446,119 @@ impl SessionCli {
         self.enregistrer_candidate(&avant, arbre, &cible).await
     }
 
+    fn attente(&self) -> std::sync::MutexGuard<'_, Attente> {
+        self.inventaire_en_attente
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Ligne de gestion d'équipement (module `equipements`) : champ ou retrait mis en attente jusqu'au
+    /// `commit`, ou action immédiate adressée au cœur.
+    async fn ligne_equipement(&mut self, analyse: Result<LigneEquipement, String>) -> String {
+        match analyse {
+            Err(message) => format!("Erreur : {message}\r\n"),
+            Ok(LigneEquipement::Action(demande)) => match self.demander_equipement(demande).await {
+                Ok(texte) | Err(texte) => texte,
+            },
+            Ok(_) if self.contexte.mode != ModeCli::Configuration => {
+                "Erreur : commande réservée au mode configuration\r\n".to_owned()
+            }
+            Ok(LigneEquipement::Champ { id, champ }) => {
+                self.attente().champ(id, champ);
+                String::new()
+            }
+            Ok(LigneEquipement::Retrait(id)) => {
+                self.attente().retrait(id);
+                String::new()
+            }
+        }
+    }
+
+    /// Droit puis appel du cœur. `Ok` : texte à écrire ; `Err` : texte d'erreur déjà mis en forme.
+    async fn demander_equipement(
+        &self,
+        demande: crate::tls::DemandeEquipement,
+    ) -> Result<String, String> {
+        let cible = crate::tls::CibleNord::Equipement {
+            id: demande.equipement().clone(),
+            chemin: nos_data::chemin::CheminDonnees::racine(),
+        };
+        let coeur = &self.contexte_portes.coeur;
+        if coeur
+            .autoriser(&self.info.identite, demande.action(), &cible)
+            .is_err()
+        {
+            return Err("Erreur : accès refusé\r\n".to_owned());
+        }
+        match coeur.gerer_equipement(&self.info.identite, demande).await {
+            Ok(resultat) => {
+                let texte = resultat.texte.replace("\r\n", "\n").replace('\n', "\r\n");
+                Ok(texte)
+            }
+            Err(e) => Err(format!("Erreur : {}\r\n", rendu_erreur(&e))),
+        }
+    }
+
+    /// Applique les équipements en attente, un par un, dans l'ordre de saisie. Au premier refus :
+    /// arrêt, les restants (et celui qui a échoué) restent en attente.
+    async fn appliquer_inventaire(&self) -> Result<String, String> {
+        let demandes = self.attente().demandes();
+        let mut sortie = String::new();
+        let mut faits = Vec::new();
+        for demande in demandes {
+            let id = demande.equipement().clone();
+            match self.demander_equipement(demande).await {
+                Ok(texte) => {
+                    sortie.push_str(&texte);
+                    faits.push(id);
+                }
+                Err(erreur) => {
+                    self.attente().retirer_faits(&faits);
+                    return Err(format!("{sortie}{erreur}"));
+                }
+            }
+        }
+        self.attente().retirer_faits(&faits);
+        Ok(sortie)
+    }
+
     async fn commit(
+        &self,
+        confirme: Option<u32>,
+        commentaire: Option<String>,
+        etiquette: Option<String>,
+        sans_effet: bool,
+    ) -> (String, bool) {
+        if self.attente().est_vide() {
+            return self
+                .commit_candidate(confirme, commentaire, etiquette, sans_effet)
+                .await;
+        }
+        let candidate_modifiee = self
+            .candidate_modifiee
+            .load(std::sync::atomic::Ordering::Acquire);
+        let mut sortie = if sans_effet {
+            self.attente().apercu()
+        } else {
+            match self.appliquer_inventaire().await {
+                Ok(texte) => texte,
+                Err(erreur) => return (erreur, false),
+            }
+        };
+        if !candidate_modifiee && confirme.is_none() {
+            if !sans_effet {
+                sortie.push_str("Commit terminé.\r\n");
+            }
+            return (sortie, false);
+        }
+        let (suite, fermer) = self
+            .commit_candidate(confirme, commentaire, etiquette, sans_effet)
+            .await;
+        sortie.push_str(&suite);
+        (sortie, fermer)
+    }
+
+    async fn commit_candidate(
         &self,
         confirme: Option<u32>,
         commentaire: Option<String>,

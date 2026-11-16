@@ -1436,6 +1436,341 @@ impl nos_north::tls::Coeur for CoeurServeur {
         // J4 suit le contrat WP402 : tout compte authentifié est autorisé jusqu'à NACM en J7.
         Ok(())
     }
+
+    fn gerer_equipement(
+        &self,
+        identite: &nos_north::tls::Identite,
+        demande: nos_north::tls::DemandeEquipement,
+    ) -> nos_north::tls::FuturCoeur<'_, nos_north::tls::ResultatEquipement> {
+        let identite = identite.clone();
+        let debut = std::time::Instant::now();
+        Box::pin(async move {
+            let resultat = self.gerer_equipement_interne(&identite, demande).await;
+            observer_appel_porte(&identite, &resultat, debut, None);
+            resultat
+        })
+    }
+}
+
+/// Empreinte de clé d'hôte posée à la création d'un équipement par la CLI : bien formée, mais elle ne
+/// correspond à aucune clé. La connexion est refusée tant que `ssh fetch-host-keys` n'a pas enregistré
+/// la vraie empreinte.
+const EMPREINTE_A_RECUPERER: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+fn erreur_equipement_cli(message: String) -> ErreurNord {
+    ErreurNord::Protocole {
+        type_erreur: nos_north::erreurs::TypeErreur::Application,
+        etiquette: nos_north::erreurs::EtiquetteErreur::MissingElement,
+        chemin: None,
+        message,
+        app_tag: None,
+        info: Vec::new(),
+    }
+}
+
+/// Le serveur, avec l'utilisateur de la CLI pour auteur des commits (au lieu de `USER`).
+struct MoteurAuteur<'a> {
+    serveur: &'a Serveur,
+    auteur: String,
+}
+
+impl Moteur for MoteurAuteur<'_> {
+    fn auteur_par_defaut(&self) -> String {
+        self.auteur.clone()
+    }
+
+    fn lister_equipements(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<Equipement>, ErreurNord>> + Send {
+        Moteur::lister_equipements(self.serveur)
+    }
+
+    fn ajouter_equipement(
+        &self,
+        equipement: Equipement,
+        auteur: &str,
+    ) -> impl std::future::Future<Output = Result<NumeroCommit, ErreurNord>> + Send {
+        Moteur::ajouter_equipement(self.serveur, equipement, auteur)
+    }
+
+    fn retirer_equipement(
+        &self,
+        id: &IdEquipement,
+        auteur: &str,
+    ) -> impl std::future::Future<Output = Result<NumeroCommit, ErreurNord>> + Send {
+        Moteur::retirer_equipement(self.serveur, id, auteur)
+    }
+
+    fn charger_modeles(
+        &self,
+        id: &IdEquipement,
+        auteur: &str,
+    ) -> impl std::future::Future<Output = Result<Arc<ContexteYang>, ErreurNord>> + Send {
+        Moteur::charger_modeles(self.serveur, id, auteur)
+    }
+
+    fn modeles(
+        &self,
+        id: &IdEquipement,
+    ) -> impl std::future::Future<Output = Result<Arc<ContexteYang>, ErreurNord>> + Send {
+        Moteur::modeles(self.serveur, id)
+    }
+
+    fn synchroniser_depuis(
+        &self,
+        id: &IdEquipement,
+        auteur: &str,
+    ) -> impl std::future::Future<Output = Result<RapportSynchro, ErreurNord>> + Send {
+        Moteur::synchroniser_depuis(self.serveur, id, auteur)
+    }
+
+    fn cloturer_transactions(
+        &self,
+        id: &IdEquipement,
+        auteur: &str,
+        raison: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<NumeroCommit>, ErreurNord>> + Send {
+        Moteur::cloturer_transactions(self.serveur, id, auteur, raison)
+    }
+
+    fn transactions_a_resoudre(
+        &self,
+        id: &IdEquipement,
+    ) -> impl std::future::Future<Output = Result<Vec<TransactionInachevee>, ErreurNord>> + Send
+    {
+        Moteur::transactions_a_resoudre(self.serveur, id)
+    }
+
+    fn verifier_ecarts(
+        &self,
+        id: &IdEquipement,
+    ) -> impl std::future::Future<Output = Result<RapportEcarts, ErreurNord>> + Send {
+        Moteur::verifier_ecarts(self.serveur, id)
+    }
+
+    fn lire_config(
+        &self,
+        id: &IdEquipement,
+        version: Option<NumeroCommit>,
+    ) -> impl std::future::Future<Output = Result<Option<ArbreDonnees>, ErreurNord>> + Send {
+        Moteur::lire_config(self.serveur, id, version)
+    }
+
+    fn calculer_plan(
+        &self,
+        id: &IdEquipement,
+        cible: CibleModification,
+    ) -> impl std::future::Future<Output = Result<Plan, ErreurNord>> + Send {
+        Moteur::calculer_plan(self.serveur, id, cible)
+    }
+
+    fn appliquer_plan(
+        &self,
+        plan: &Plan,
+        empreinte: Option<EmpreintePlan>,
+        message: &str,
+        auteur: &str,
+    ) -> impl std::future::Future<Output = Result<RapportApplication, ErreurNord>> + Send {
+        Moteur::appliquer_plan(self.serveur, plan, empreinte, message, auteur)
+    }
+
+    fn journal(
+        &self,
+        equipement: Option<&IdEquipement>,
+    ) -> impl std::future::Future<Output = Result<Vec<ResumeCommit>, ErreurNord>> + Send {
+        Moteur::journal(self.serveur, equipement)
+    }
+
+    fn detail_commit(
+        &self,
+        numero: NumeroCommit,
+    ) -> impl std::future::Future<Output = Result<Option<DetailCommit>, ErreurNord>> + Send {
+        Moteur::detail_commit(self.serveur, numero)
+    }
+}
+
+impl CoeurServeur {
+    /// Gestion des équipements demandée par la CLI : même magasin et même processus que les portes
+    /// RESTCONF et NETCONF ; droit demandé avant tout, écritures refusées sur un suiveur de grappe.
+    async fn gerer_equipement_interne(
+        &self,
+        identite: &nos_north::tls::Identite,
+        demande: nos_north::tls::DemandeEquipement,
+    ) -> Result<nos_north::tls::ResultatEquipement, ErreurNord> {
+        use nos_north::tls::{ActionAcces, DemandeEquipement, ResultatEquipement};
+        let cible = nos_north::tls::CibleNord::Equipement {
+            id: demande.equipement().clone(),
+            chemin: nos_data::chemin::CheminDonnees::racine(),
+        };
+        nos_north::tls::Coeur::autoriser(self, identite, demande.action(), &cible)?;
+        if demande.action() == ActionAcces::Ecriture {
+            self.garder_ecriture_grappe()?;
+        }
+        let auteur = identite.nom.clone();
+        let moteur = MoteurAuteur {
+            serveur: &self.serveur,
+            auteur: auteur.clone(),
+        };
+        let simple = |texte: String| ResultatEquipement {
+            texte,
+            reussi: true,
+        };
+        match demande {
+            DemandeEquipement::Declarer(fiche) => self
+                .serveur
+                .declarer_equipement_cli(fiche, &auteur)
+                .map(simple),
+            DemandeEquipement::Retirer(id) => {
+                let numero = Moteur::retirer_equipement(&moteur, &id, &auteur).await?;
+                Ok(simple(format!("{id} : retiré (commit {numero})\n")))
+            }
+            DemandeEquipement::RecupererClesHote(id) => self
+                .serveur
+                .recuperer_cles_hote_cli(&id, &auteur)
+                .await
+                .map(simple),
+            DemandeEquipement::SyncFrom(id) => executer_texte(&moteur, &id, "sync-from").await,
+            DemandeEquipement::CheckSync(id) => executer_texte(&moteur, &id, "check-sync").await,
+            DemandeEquipement::CompareConfig(id) => {
+                executer_texte(&moteur, &id, "compare-config").await
+            }
+        }
+    }
+}
+
+/// Lance la commande hors ligne `equipement <id> <action>` sur le serveur en marche et rend son texte
+/// (erreurs puis résultat) ; « réussi » = code de sortie 0.
+async fn executer_texte(
+    moteur: &MoteurAuteur<'_>,
+    id: &IdEquipement,
+    action: &str,
+) -> Result<nos_north::tls::ResultatEquipement, ErreurNord> {
+    let args = vec!["equipement".to_owned(), id.to_string(), action.to_owned()];
+    let (mut sortie, mut erreurs) = (Vec::<u8>::new(), Vec::<u8>::new());
+    let code = nos_north::commandes::executer(&args, moteur, &mut sortie, &mut erreurs).await;
+    let mut texte = String::from_utf8_lossy(&erreurs).into_owned();
+    texte.push_str(&String::from_utf8_lossy(&sortie));
+    Ok(nos_north::tls::ResultatEquipement {
+        texte,
+        reussi: code == nos_north::commandes::CodeSortie::Succes,
+    })
+}
+
+impl Serveur {
+    fn noms_profils(&self) -> Vec<String> {
+        self.profils.noms().into_iter().map(str::to_owned).collect()
+    }
+
+    /// Ajoute l'équipement (adresse, profil et identifiants exigés ; clé d'hôte à récupérer ensuite) ou
+    /// modifie les seuls champs saisis d'un équipement connu.
+    fn declarer_equipement_cli(
+        &self,
+        fiche: nos_north::tls::FicheEquipementNord,
+        auteur: &str,
+    ) -> Result<String, ErreurNord> {
+        use nos_devices::inventaire::{ModificationEquipement, SourceIdentifiants};
+        let erreur = |e: ErreurEquipement| ErreurNord::Equipement(Box::new(e));
+        let inventaire = Inventaire::sur(&self.magasin);
+        let profils = self.noms_profils();
+        let source =
+            |(utilisateur, mot_de_passe): (String, String)| SourceIdentifiants::Environnement {
+                utilisateur,
+                mot_de_passe,
+            };
+        let id = fiche.id.clone();
+        if inventaire.obtenir(&id).map_err(erreur)?.is_none() {
+            let (Some(adresse), Some(profil), Some(identifiants)) =
+                (fiche.adresse, fiche.profil, fiche.identifiants)
+            else {
+                return Err(erreur_equipement_cli(format!(
+                    "{id} : adresse, profil et identifiants sont obligatoires pour un nouvel équipement"
+                )));
+            };
+            let mut equipement = Equipement::nouveau(
+                id.as_str(),
+                &adresse,
+                &profil,
+                source(identifiants),
+                EMPREINTE_A_RECUPERER,
+            )
+            .map_err(erreur)?;
+            if let Some(port) = fiche.port {
+                equipement = equipement.avec_port(port);
+            }
+            let numero = inventaire
+                .ajouter(equipement, &profils, auteur, maintenant())
+                .map_err(erreur)?;
+            return Ok(format!(
+                "{id} : ajouté (commit {numero}) ; étape suivante : devices device {id} ssh fetch-host-keys\n"
+            ));
+        }
+        let modification = ModificationEquipement {
+            hote: fiche.adresse,
+            port: fiche.port,
+            profil: fiche.profil,
+            empreinte_hote: None,
+            identifiants: fiche.identifiants.map(source),
+        };
+        match inventaire
+            .modifier(&id, modification, &profils, auteur, maintenant())
+            .map_err(erreur)?
+        {
+            Some(numero) => Ok(format!("{id} : modifié (commit {numero})\n")),
+            None => Ok(format!("{id} : inchangé\n")),
+        }
+    }
+
+    /// `ssh fetch-host-keys` : lit la clé d'hôte (la vérification a lieu **avant** toute authentification
+    /// et refuse l'empreinte factice : la clé reçue est dans l'erreur), puis enregistre son empreinte.
+    async fn recuperer_cles_hote_cli(
+        &self,
+        id: &IdEquipement,
+        auteur: &str,
+    ) -> Result<String, ErreurNord> {
+        use nos_connect::erreurs::ErreurConnexion;
+        use nos_connect::netconf_transport::{
+            Authentification, CibleSsh, DelaisTransport, Secret, TransportNetconf, VerificationHote,
+        };
+        use nos_devices::inventaire::ModificationEquipement;
+        let erreur = |e: ErreurEquipement| ErreurNord::Equipement(Box::new(e));
+        let inventaire = Inventaire::sur(&self.magasin);
+        let equipement = inventaire
+            .obtenir(id)
+            .map_err(erreur)?
+            .ok_or_else(|| erreur(ErreurEquipement::EquipementInconnu { id: id.clone() }))?;
+        let mut cible = CibleSsh::nouvelle(
+            &equipement.hote,
+            "nos-empreinte",
+            Authentification::MotDePasse(Secret::nouveau(String::new())),
+            VerificationHote::Empreinte(EMPREINTE_A_RECUPERER.to_owned()),
+        );
+        cible.port = equipement.port;
+        let recue = match TransportNetconf::connecter_ssh(&cible, DelaisTransport::default()).await
+        {
+            Err(e) => match e.cause() {
+                ErreurConnexion::CleHoteRefusee {
+                    empreinte_recue, ..
+                } => empreinte_recue.clone(),
+                _ => return Err(erreur(ErreurEquipement::depuis_connexion(id.clone(), e))),
+            },
+            Ok(_) => {
+                return Err(erreur_equipement_cli(format!(
+                    "{id} : la clé d'hôte n'a pas pu être lue"
+                )));
+            }
+        };
+        if recue == equipement.empreinte_hote {
+            return Ok(format!("{id} : clé d'hôte inchangée {recue}\n"));
+        }
+        let modification = ModificationEquipement {
+            empreinte_hote: Some(recue.clone()),
+            ..ModificationEquipement::default()
+        };
+        inventaire
+            .modifier(id, modification, &self.noms_profils(), auteur, maintenant())
+            .map_err(erreur)?;
+        Ok(format!("{id} : clé d'hôte enregistrée {recue}\n"))
+    }
 }
 
 fn observer_appel_porte<T>(
@@ -8239,5 +8574,175 @@ mod tests {
             drop(simulateurs);
             let _ = std::fs::remove_dir_all(dossier);
         }
+    }
+
+    fn identite_cli_test(nom: &str) -> nos_north::tls::Identite {
+        nos_north::tls::Identite::nouvelle(
+            nom,
+            nos_north::tls::Methode::MotDePasse,
+            std::net::IpAddr::from([127, 0, 0, 1]),
+            nos_north::tls::Porte::Cli,
+        )
+    }
+
+    fn fiche_cli_test(
+        nom: &str,
+        port: u16,
+        utilisateur: &str,
+        mot_de_passe: &str,
+    ) -> nos_north::tls::DemandeEquipement {
+        nos_north::tls::DemandeEquipement::Declarer(nos_north::tls::FicheEquipementNord {
+            id: IdEquipement::nouveau(nom).expect("nom valide"),
+            adresse: Some("127.0.0.1".to_owned()),
+            port: Some(port),
+            profil: Some("nokia-sros".to_owned()),
+            identifiants: Some((utilisateur.to_owned(), mot_de_passe.to_owned())),
+        })
+    }
+
+    // exigence: NSO-DEVICE-SCHEMAS-08
+    // exigence: NSO-DEVICE-HOSTKEY-01
+    // exigence: BRIEF-SEC-5
+    #[tokio::test]
+    async fn equipements_cli_declarer_cles_sync_check_compare_puis_retirer() {
+        use nos_north::tls::{Coeur, DemandeEquipement};
+        let var_utilisateur = "CARGO_PKG_NAME";
+        let var_mot_de_passe = "CARGO_MANIFEST_DIR";
+        let utilisateur = std::env::var(var_utilisateur).expect("variable de test définie");
+        let secret = std::env::var(var_mot_de_passe).expect("secret de test défini");
+        let simulateur = demarrer_simulateur_nokia_j2(&utilisateur, &secret).await;
+        let port = simulateur.adresse().port();
+        let dossier = dossier_test("equipements-cli");
+        let configuration = Configuration {
+            donnees: dossier.join("donnees"),
+            cache_schemas: dossier.join("cache-schemas"),
+            profils: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let serveur = Arc::new(Serveur::ouvrir(&configuration).expect("serveur de test ouvert"));
+        let schema_serveur = Arc::new(
+            ConstructeurContexte::nouveau()
+                .ajouter_module_texte(MODULE_NOKIA_CONF, nos_yang::contexte::FormatSource::Yang)
+                .expect("module ajouté")
+                .compiler()
+                .expect("schéma compilé"),
+        );
+        let coeur = CoeurServeur::nouveau(Arc::clone(&serveur), schema_serveur);
+        let alice = identite_cli_test("alice");
+        let id = IdEquipement::nouveau("sros1").expect("nom valide");
+
+        let ajout = coeur
+            .gerer_equipement(
+                &alice,
+                fiche_cli_test("sros1", port, var_utilisateur, var_mot_de_passe),
+            )
+            .await
+            .expect("équipement ajouté");
+        assert!(
+            ajout.reussi && ajout.texte.contains("sros1 : ajouté"),
+            "{ajout:?}"
+        );
+
+        // Une fiche incomplète pour un équipement nouveau est refusée.
+        let incomplet = coeur
+            .gerer_equipement(
+                &alice,
+                DemandeEquipement::Declarer(nos_north::tls::FicheEquipementNord {
+                    id: IdEquipement::nouveau("sros2").expect("nom valide"),
+                    adresse: Some("127.0.0.1".to_owned()),
+                    port: None,
+                    profil: None,
+                    identifiants: None,
+                }),
+            )
+            .await;
+        assert!(incomplet.is_err(), "fiche incomplète refusée");
+
+        // Avant la récupération de la clé d'hôte, la connexion est refusée.
+        let avant = coeur
+            .gerer_equipement(&alice, DemandeEquipement::SyncFrom(id.clone()))
+            .await
+            .expect("résultat rendu");
+        assert!(!avant.reussi, "clé d'hôte absente : {avant:?}");
+
+        let cles = coeur
+            .gerer_equipement(&alice, DemandeEquipement::RecupererClesHote(id.clone()))
+            .await
+            .expect("clé d'hôte lue");
+        assert!(
+            cles.texte.contains(&simulateur.empreinte_cle_hote()),
+            "empreinte du simulateur : {cles:?}"
+        );
+        let fiche = Inventaire::sur(&serveur.magasin)
+            .obtenir(&id)
+            .expect("fiche lue")
+            .expect("fiche présente");
+        assert_eq!(fiche.empreinte_hote, simulateur.empreinte_cle_hote());
+        let encore = coeur
+            .gerer_equipement(&alice, DemandeEquipement::RecupererClesHote(id.clone()))
+            .await
+            .expect("clé d'hôte relue");
+        assert!(encore.texte.contains("inchangée"), "{encore:?}");
+
+        let sync = coeur
+            .gerer_equipement(&alice, DemandeEquipement::SyncFrom(id.clone()))
+            .await
+            .expect("sync-from");
+        assert!(
+            sync.reussi && sync.texte.contains("synchronisé"),
+            "{sync:?}"
+        );
+        let check = coeur
+            .gerer_equipement(&alice, DemandeEquipement::CheckSync(id.clone()))
+            .await
+            .expect("check-sync");
+        assert!(check.reussi, "{check:?}");
+        let ecarts = coeur
+            .gerer_equipement(&alice, DemandeEquipement::CompareConfig(id.clone()))
+            .await
+            .expect("compare-config");
+        assert!(ecarts.reussi, "{ecarts:?}");
+        for texte in [&ajout.texte, &cles.texte, &sync.texte, &check.texte] {
+            assert!(!texte.contains(&secret), "aucun secret dans les sorties");
+        }
+
+        // Les commits d'inventaire portent l'utilisateur de la CLI pour auteur.
+        let journal = Moteur::journal(&*serveur, Some(&id))
+            .await
+            .expect("journal");
+        assert!(
+            journal.iter().any(|c| c.auteur == "alice"),
+            "auteur alice : {journal:?}"
+        );
+
+        // Modification partielle puis retrait.
+        let modif = coeur
+            .gerer_equipement(
+                &alice,
+                DemandeEquipement::Declarer(nos_north::tls::FicheEquipementNord {
+                    id: id.clone(),
+                    adresse: None,
+                    port: Some(port),
+                    profil: None,
+                    identifiants: None,
+                }),
+            )
+            .await
+            .expect("modification");
+        assert!(modif.texte.contains("inchangé"), "{modif:?}");
+        let retrait = coeur
+            .gerer_equipement(&alice, DemandeEquipement::Retirer(id.clone()))
+            .await
+            .expect("retrait");
+        assert!(retrait.texte.contains("sros1 : retiré"), "{retrait:?}");
+        assert!(
+            Inventaire::sur(&serveur.magasin)
+                .obtenir(&id)
+                .expect("fiche lue")
+                .is_none()
+        );
+        drop(coeur);
+        drop(serveur);
+        let _ = std::fs::remove_dir_all(dossier);
     }
 }
