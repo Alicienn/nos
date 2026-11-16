@@ -1,0 +1,1 @@
+fn sample() { let message = "A sample message"; }
