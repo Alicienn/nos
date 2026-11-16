@@ -1,0 +1,42 @@
+pub struct Equipement {
+    pub nom: String,
+    pub etat: EtatEquipement,
+}
+
+pub enum EtatEquipement {
+    Actif,
+    Arrete,
+}
+
+pub trait GestionEquipement {
+    fn demarrer(&self, cible: &str);
+}
+
+pub type AliasEquipement = Equipement;
+pub const NOMBRE_MAX: usize = 4;
+pub static COMPTEUR: usize = 1;
+
+pub mod equipement;
+
+pub fn creer_equipement(nom: String) -> Equipement {
+    let valeur_locale = nom;
+    Equipement { nom: valeur_locale, etat: EtatEquipement::Actif }
+}
+
+pub fn utilise_macro() -> Vec<Equipement> {
+    let items = vec![creer_equipement(String::new())];
+    println!("{}", items.len());
+    items
+}
+
+/// Référence [`Equipement`] et `creer_equipement`, mais pas mon_equipement.
+#[doc = "Voir [`EtatEquipement`] et `equipement::nouveau`. "]
+pub fn documentation() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn verifier_equipement() {
+        assert_eq!(1, 1);
+    }
+}

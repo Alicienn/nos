@@ -1,0 +1,14 @@
+---
+id: WP123
+statut: pret
+inputs: [old/file.rs]
+outputs: [new/file.rs]
+owns:
+  - old/file.rs
+locked_tests: [old_test]
+done_when:
+  - cargo test --test old_test
+---
+Verify: cargo test --test old_test
+
+Body text old/file.rs stays as written.
