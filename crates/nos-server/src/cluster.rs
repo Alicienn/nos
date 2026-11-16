@@ -176,22 +176,39 @@ impl fmt::Debug for NoeudGrappe {
 impl NoeudGrappe {
     /// Démarre le nœud, branche les écritures sur Raft et traite les changements de rôle.
     pub async fn demarrer(
-        config: ConfigNoeud,
+        mut config: ConfigNoeud,
         magasin: Arc<Magasin>,
         taches: Arc<dyn TachesMeneur>,
         alarmes: Arc<dyn SignalAlarmeGrappe>,
     ) -> Result<Self, ErreurCluster> {
         let delai = config.grappe.delais.delai_reseau;
+        // L'API du magasin décrit dans `pairs` les autres votants. Certains
+        // appelants fournissent la liste complète, nœud local inclus.
+        config.grappe.pairs.retain(|pair| {
+            pair.id != config.grappe.id_noeud && pair.adresse != config.grappe.adresse
+        });
         let moteur = if config.creer {
-            tokio::time::timeout(delai, Grappe::creer(config.grappe, Arc::clone(&magasin)))
+            match tokio::time::timeout(
+                delai,
+                Grappe::creer(config.grappe.clone(), Arc::clone(&magasin)),
+            )
+            .await
+            .map_err(|_| ErreurCluster::QuorumPerdu)?
+            {
+                Ok(grappe) => grappe,
+                Err(ErreurStockage::GrappeExistante) => tokio::time::timeout(
+                    delai,
+                    Grappe::demarrer(config.grappe, Arc::clone(&magasin)),
+                )
                 .await
-                .map_err(|_| ErreurCluster::QuorumPerdu)??
+                .map_err(|_| ErreurCluster::QuorumPerdu)??,
+                Err(erreur) => return Err(erreur.into()),
+            }
         } else {
             tokio::time::timeout(delai, Grappe::demarrer(config.grappe, Arc::clone(&magasin)))
                 .await
                 .map_err(|_| ErreurCluster::QuorumPerdu)??
         };
-        magasin.brancher_replication(moteur.passerelle())?;
         let etat = Arc::new(EtatNoeud {
             grappe: Mutex::new(Some(Arc::new(moteur))),
             magasin,
@@ -372,10 +389,10 @@ impl NoeudGrappe {
                 .await
                 .map_err(|_| ErreurCluster::QuorumPerdu)??;
         }
-        if let Ok(mut garde) = self.surveillant.lock() {
-            if let Some(tache) = garde.take() {
-                tache.abort();
-            }
+        if let Ok(mut garde) = self.surveillant.lock()
+            && let Some(tache) = garde.take()
+        {
+            tache.abort();
         }
         Ok(())
     }
@@ -469,17 +486,17 @@ fn alarme(etat: &EtatNoeud, nom: &'static str, noeud: Option<u64>, active: bool,
 }
 
 fn maj_alarmes_retard(etat: &EtatNoeud) {
-    if let Ok(garde) = etat.grappe.lock() {
-        if let Some(grappe) = garde.as_ref() {
-            for membre in grappe.statut().membres {
-                alarme(
-                    etat,
-                    ALARME_NOEUD_EN_RETARD,
-                    Some(membre.id),
-                    membre.etat_journal != nos_store::replication::EtatJournal::ASynchronise,
-                    "le journal du membre est en retard",
-                );
-            }
+    if let Ok(garde) = etat.grappe.lock()
+        && let Some(grappe) = garde.as_ref()
+    {
+        for membre in grappe.statut().membres {
+            alarme(
+                etat,
+                ALARME_NOEUD_EN_RETARD,
+                Some(membre.id),
+                membre.etat_journal != nos_store::replication::EtatJournal::ASynchronise,
+                "le journal du membre est en retard",
+            );
         }
     }
 }

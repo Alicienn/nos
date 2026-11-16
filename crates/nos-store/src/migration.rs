@@ -2,19 +2,16 @@
 
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use nos_data::{
-    arbre::ArbreDonnees,
-    chemin::CheminDonnees,
-    defauts::{forme_complete, forme_reduite},
-    diff::diff,
-    valeur::Valeur,
+    arbre::ArbreDonnees, chemin::CheminDonnees, defauts::forme_complete, diff::diff, valeur::Valeur,
 };
 use nos_yang::contexte::{ContexteYang, EmpreinteSchema};
-use nos_yang::schema::{GenreNoeud, GenreType};
+use nos_yang::schema::{GenreNoeud, GenreType, NoeudSchema};
 
 use crate::{
     erreurs::ErreurStockage,
@@ -86,17 +83,82 @@ fn renommer_chemin(
     texte: &str,
     renommages: &[Renommage],
 ) -> Result<Option<CheminDonnees>, ErreurStockage> {
+    if renommages.is_empty() {
+        return Ok(None);
+    }
+    let segments = segments_instance(texte);
+    let schema_segments = segments
+        .iter()
+        .map(|segment| segment_schema(segment).to_owned())
+        .collect::<Vec<_>>();
     for r in renommages {
-        let de = r.de.to_string();
-        if texte == de
-            || texte.starts_with(&(de.clone() + "["))
-            || texte.starts_with(&(de.clone() + "/"))
+        let de = segments_instance(&r.de.to_string());
+        let vers = segments_instance(&r.vers.to_string());
+        if schema_segments.len() < de.len()
+            || !schema_segments
+                .iter()
+                .zip(&de)
+                .all(|(instance, schema)| *instance == segment_schema(schema))
         {
-            let suffixe = &texte[de.len()..];
-            return Ok(Some(chemin(&format!("{}{suffixe}", r.vers))?));
+            continue;
         }
+        let mut sortie = vers
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| {
+                let selecteurs = segments
+                    .get(index)
+                    .map(|source| &source[segment_schema(source).len()..])
+                    .unwrap_or("");
+                format!("{}{selecteurs}", segment_schema(segment))
+            })
+            .collect::<Vec<_>>();
+        sortie.extend(segments.iter().skip(de.len()).cloned());
+        return Ok(Some(chemin(&format!("/{}", sortie.join("/")))?));
     }
     Ok(None)
+}
+
+fn segments_instance(texte: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut debut = usize::from(texte.starts_with('/'));
+    let mut crochets = 0_u32;
+    for (index, caractere) in texte.char_indices().skip(debut) {
+        match caractere {
+            '[' => crochets += 1,
+            ']' => crochets = crochets.saturating_sub(1),
+            '/' if crochets == 0 => {
+                if debut < index {
+                    segments.push(texte[debut..index].to_owned());
+                }
+                debut = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if debut < texte.len() {
+        segments.push(texte[debut..].to_owned());
+    }
+    segments
+}
+
+fn segment_schema(segment: &str) -> &str {
+    segment.split_once('[').map_or(segment, |(nom, _)| nom)
+}
+
+#[derive(Default)]
+struct CacheSchema<'a> {
+    cible: HashMap<String, Option<NoeudSchema<'a>>>,
+}
+
+fn noeud_cache<'a>(
+    cache: &mut HashMap<String, Option<NoeudSchema<'a>>>,
+    contexte: &'a ContexteYang,
+    chemin: &str,
+) -> Option<NoeudSchema<'a>> {
+    *cache
+        .entry(chemin.to_owned())
+        .or_insert_with(|| contexte.noeud(chemin).ok())
 }
 
 fn chemin_schema_instance(texte: &str) -> String {
@@ -117,30 +179,30 @@ fn chemin_schema_instance(texte: &str) -> String {
     sortie
 }
 
-fn convertir(
+fn convertir<'a>(
     arbre: &ArbreDonnees,
-    cible: Arc<ContexteYang>,
+    cible: &'a Arc<ContexteYang>,
     renommages: &[Renommage],
     equipement: &IdEquipement,
+    cache: &mut CacheSchema<'a>,
 ) -> Result<(ArbreDonnees, u64, Vec<ProblemeMigration>), ErreurStockage> {
-    let source = arbre.schema();
-    let reduite = forme_reduite(arbre);
     let complete = forme_complete(arbre);
-    let mut sortie = ArbreDonnees::nouveau(cible.clone());
+    let valeurs_explicites = arbre
+        .parcourir()
+        .map(|(p, _)| p.to_string())
+        .collect::<HashSet<_>>();
+    let mut sortie = ArbreDonnees::nouveau(Arc::clone(cible));
     let mut problemes = Vec::new();
     let mut retires = 0_u64;
-    let noeuds: Vec<(String, Option<String>)> = complete
-        .parcourir()
-        .map(|(p, v)| (p.to_string(), v.valeur().map(Valeur::canonique)))
-        .collect();
-    for (texte, valeur) in noeuds {
-        let original = chemin(&texte)?;
+    for (original, vue) in complete.parcourir() {
+        let texte = original.to_string();
+        let valeur = vue.valeur().map(Valeur::canonique);
         let cible_path = renommer_chemin(&texte, renommages)?.or_else(|| Some(original.clone()));
         let Some(cible_path) = cible_path else {
             continue;
         };
         let chemin_schema_cible = chemin_schema_instance(&cible_path.to_string());
-        let Ok(noeud_cible) = cible.noeud(&chemin_schema_cible) else {
+        let Some(noeud_cible) = noeud_cache(&mut cache.cible, cible, &chemin_schema_cible) else {
             retires = retires.saturating_add(1);
             continue;
         };
@@ -148,30 +210,38 @@ fn convertir(
             continue;
         }
         let Some(valeur) = valeur else { continue };
-        let schema_source = chemin_schema_instance(&original.to_string());
-        let Ok(noeud_source) = source.noeud(&schema_source) else {
-            continue;
-        };
+        let noeud_source = vue.schema();
         let defaut_source = noeud_source.defauts().first().cloned();
         let defaut_cible = noeud_cible.defauts().first().cloned();
-        let texte_valeur =
-            if defaut_source.as_deref() == Some(valeur.as_str()) && defaut_cible.is_some() {
-                defaut_cible.unwrap_or(valeur)
-            } else {
-                valeur
-            };
-        if Valeur::depuis_lexical(noeud_cible, &texte_valeur).is_err() {
-            problemes.push(ProblemeMigration {
-                equipement: equipement.clone(),
-                chemin: cible_path,
-                genre: GenreProbleme::ValeurHorsType {
-                    valeur: texte_valeur,
-                },
-            });
-            continue;
+        let est_explicite = valeurs_explicites.contains(&texte);
+        let texte_valeur = if !est_explicite
+            && defaut_source.as_deref() == Some(valeur.as_str())
+            && defaut_cible.is_some()
+        {
+            defaut_cible.unwrap_or(valeur)
+        } else {
+            valeur
+        };
+        match Valeur::depuis_lexical(noeud_cible, &texte_valeur) {
+            Ok(valeur) => {
+                if noeud_cible.type_feuille().is_some_and(|type_feuille| {
+                    type_feuille.genre() == GenreType::InstanceIdentifier
+                }) {
+                    sortie.definir_texte(&cible_path, &texte_valeur)?;
+                } else {
+                    sortie.definir_feuille(&cible_path, valeur)?;
+                }
+            }
+            Err(_) => {
+                problemes.push(ProblemeMigration {
+                    equipement: equipement.clone(),
+                    chemin: cible_path,
+                    genre: GenreProbleme::ValeurHorsType {
+                        valeur: texte_valeur,
+                    },
+                });
+            }
         }
-        let _defaut_reduit = reduite.parcourir().any(|(p, _)| p.to_string() == texte);
-        sortie.definir_texte(&cible_path, &texte_valeur)?;
     }
     // Toute feuille obligatoire absente et sans défaut bloque la migration.
     for racine in cible.racines() {
@@ -195,14 +265,7 @@ fn convertir(
     }
     let listes: Vec<String> = sortie
         .parcourir()
-        .filter_map(|(p, _)| {
-            let schema_path = chemin_schema_instance(&p.to_string());
-            cible
-                .noeud(&schema_path)
-                .ok()
-                .filter(|n| n.genre() == GenreNoeud::Liste)
-                .map(|_| p.to_string())
-        })
+        .filter_map(|(p, vue)| (vue.schema().genre() == GenreNoeud::Liste).then(|| p.to_string()))
         .collect();
     for racine in cible.racines() {
         let mut pile = vec![racine];
@@ -240,11 +303,25 @@ fn charger(magasin: &Magasin) -> Result<Persistance, ErreurStockage> {
             raison: "état de migration trop volumineux".into(),
         });
     }
-    serde_json::from_slice(&aux.octets).map_err(|_| ErreurStockage::Corrompu {
-        table: "annexes".into(),
-        cle: "migration/etat".into(),
-        raison: "état de migration invalide".into(),
-    })
+    let etat: Persistance =
+        serde_json::from_slice(&aux.octets).map_err(|_| ErreurStockage::Corrompu {
+            table: "annexes".into(),
+            cle: "migration/etat".into(),
+            raison: "état de migration invalide".into(),
+        })?;
+    if etat.version != 1
+        || etat.ids.len() > PLAFOND_EQUIPEMENTS
+        || etat.curseur > etat.ids.len()
+        || etat.taille_lot == 0
+        || etat.taille_lot > 1000
+    {
+        return Err(ErreurStockage::Corrompu {
+            table: "annexes".into(),
+            cle: "migration/etat".into(),
+            raison: "bornes de l'état de migration invalides".into(),
+        });
+    }
+    Ok(etat)
 }
 
 fn persister(
@@ -524,12 +601,13 @@ impl Migration {
         let mut problemes = Vec::new();
         let mut retraits = 0_u64;
         let mut presents = 0_u64;
+        let mut cache = CacheSchema::default();
         for id in &ids {
             match magasin.lire_config(id, &ancien) {
                 Ok(Some(c)) => {
                     presents += 1;
                     let (_, nb, ps) =
-                        convertir(&c.arbre, Arc::clone(&nouveau), &plan.renommages, id)?;
+                        convertir(&c.arbre, &nouveau, &plan.renommages, id, &mut cache)?;
                     retraits = retraits.saturating_add(nb);
                     problemes.extend(ps);
                 }
@@ -643,6 +721,52 @@ impl Migration {
         Ok(())
     }
 
+    fn changements_equipement<'a>(
+        &'a self,
+        id: &IdEquipement,
+        cache: &mut CacheSchema<'a>,
+    ) -> Result<Vec<ChangementEquipement>, ErreurStockage> {
+        let config = self.magasin.lire_config(id, &self.ancien).or_else(|e| {
+            if matches!(e, ErreurStockage::SchemaIncompatible { .. }) {
+                self.magasin.lire_config(id, &self.nouveau)
+            } else {
+                Err(e)
+            }
+        })?;
+        let Some(config) = config else {
+            return Ok(Vec::new());
+        };
+        let arbre = if config.empreinte_schema == self.nouveau.empreinte() {
+            config.arbre
+        } else {
+            convertir(
+                &config.arbre,
+                &self.nouveau,
+                &self.plan.renommages,
+                id,
+                cache,
+            )?
+            .0
+        };
+        let fiche = self.magasin.lire_fiche(id)?;
+        let vide = ArbreDonnees::nouveau(Arc::clone(&self.nouveau));
+        Ok(vec![
+            ChangementEquipement::Fiche {
+                equipement: id.clone(),
+                fiche: None,
+            },
+            ChangementEquipement::Fiche {
+                equipement: id.clone(),
+                fiche,
+            },
+            ChangementEquipement::Config {
+                equipement: id.clone(),
+                base: None,
+                difference: diff(&vide, &arbre)?,
+            },
+        ])
+    }
+
     /// Convertit et valide le prochain lot comme un commit atomique.
     pub fn executer_lot(&self) -> Result<EtatMigration, ErreurStockage> {
         if self.ids.is_empty() {
@@ -666,42 +790,10 @@ impl Migration {
             .ok_or_else(|| erreur("échéance de lot hors limites"))?;
         let mut changements = Vec::new();
         let mut traite = debut;
+        let mut cache = CacheSchema::default();
         while traite < fin && (traite == debut || Instant::now() < echeance) {
             let id = IdEquipement::nouveau(&p.ids[traite])?;
-            if let Some(c) = self.magasin.lire_config(&id, &self.ancien).or_else(|e| {
-                if matches!(e, ErreurStockage::SchemaIncompatible { .. }) {
-                    self.magasin.lire_config(&id, &self.nouveau)
-                } else {
-                    Err(e)
-                }
-            })? {
-                let arbre = if c.empreinte_schema == self.nouveau.empreinte() {
-                    c.arbre
-                } else {
-                    convertir(
-                        &c.arbre,
-                        Arc::clone(&self.nouveau),
-                        &self.plan.renommages,
-                        &id,
-                    )?
-                    .0
-                };
-                let fiche = self.magasin.lire_fiche(&id)?;
-                changements.push(ChangementEquipement::Fiche {
-                    equipement: id.clone(),
-                    fiche: None,
-                });
-                changements.push(ChangementEquipement::Fiche {
-                    equipement: id.clone(),
-                    fiche,
-                });
-                let vide = ArbreDonnees::nouveau(Arc::clone(&self.nouveau));
-                changements.push(ChangementEquipement::Config {
-                    equipement: id,
-                    base: None,
-                    difference: diff(&vide, &arbre)?,
-                });
-            }
+            changements.extend(self.changements_equipement(&id, &mut cache)?);
             traite += 1;
         }
         p.curseur = traite;
@@ -713,9 +805,15 @@ impl Migration {
             "cours"
         }
         .into();
-        match persister(&self.magasin, changements.clone(), &p, Some(aux.version)) {
+        match persister(&self.magasin, changements, &p, Some(aux.version)) {
             Err(ErreurStockage::BaseObsolete { .. }) => {
-                if persister(&self.magasin, changements, &p, Some(aux.version)).is_err() {
+                let mut rejoues = Vec::new();
+                let mut cache = CacheSchema::default();
+                for texte_id in &p.ids[debut..traite] {
+                    let id = IdEquipement::nouveau(texte_id)?;
+                    rejoues.extend(self.changements_equipement(&id, &mut cache)?);
+                }
+                if persister(&self.magasin, rejoues, &p, Some(aux.version)).is_err() {
                     return Err(ErreurStockage::MigrationInterrompue);
                 }
             }
@@ -789,46 +887,72 @@ impl Migration {
 
     /// Reconduit les lots déjà écrits vers l'ancien schéma, lot par lot.
     pub fn annuler(&self) -> Result<(), ErreurStockage> {
-        let mut p = charger(&self.magasin)?;
-        let aux = self
-            .magasin
-            .lire_aux(ESPACE, CLE)?
-            .ok_or(ErreurStockage::MigrationInconnue)?;
-        let mut changements = Vec::new();
-        for idtxt in p.ids[..p.curseur].iter().rev() {
-            let id = IdEquipement::nouveau(idtxt)?;
-            let Some(c) = self.magasin.lire_config(&id, &self.nouveau)? else {
-                continue;
-            };
-            let arbre = convertir(&c.arbre, Arc::clone(&self.ancien), &[], &id)?.0;
-            if !convertir(&c.arbre, Arc::clone(&self.ancien), &[], &id)?
-                .2
-                .is_empty()
-            {
-                return Err(ErreurStockage::MigrationIncompatible {
-                    problemes: convertir(&c.arbre, Arc::clone(&self.ancien), &[], &id)?.2,
-                });
+        loop {
+            let mut p = charger(&self.magasin)?;
+            if p.statut == "annulee" {
+                return Ok(());
             }
-            let vide = ArbreDonnees::nouveau(Arc::clone(&self.ancien));
-            let fiche = self.magasin.lire_fiche(&id)?;
-            changements.push(ChangementEquipement::Fiche {
-                equipement: id.clone(),
-                fiche: None,
-            });
-            changements.push(ChangementEquipement::Fiche {
-                equipement: id.clone(),
-                fiche,
-            });
-            changements.push(ChangementEquipement::Config {
-                equipement: id,
-                base: None,
-                difference: diff(&vide, &arbre)?,
-            });
+            if p.statut != "cours" && p.statut != "terminee" && p.statut != "annulation" {
+                return Err(ErreurStockage::MigrationInterrompue);
+            }
+            let aux = self
+                .magasin
+                .lire_aux(ESPACE, CLE)?
+                .ok_or(ErreurStockage::MigrationInconnue)?;
+            if p.statut != "annulation" {
+                p.statut = "annulation".into();
+                p.lots_faits = 0;
+                p.lots_total = p.curseur.div_ceil(p.taille_lot) as u64;
+                p.equipements_migres = 0;
+            }
+            if p.curseur == 0 {
+                p.statut = "annulee".into();
+                persister(&self.magasin, Vec::new(), &p, Some(aux.version))?;
+                return Ok(());
+            }
+
+            let debut = p.curseur.saturating_sub(p.taille_lot);
+            let mut changements = Vec::new();
+            let mut cache = CacheSchema::default();
+            let mut equipements_inverses = 0_u64;
+            for idtxt in p.ids[debut..p.curseur].iter().rev() {
+                let id = IdEquipement::nouveau(idtxt)?;
+                let Some(c) = self.magasin.lire_config(&id, &self.nouveau)? else {
+                    continue;
+                };
+                let (arbre, _, problemes) =
+                    convertir(&c.arbre, &self.ancien, &[], &id, &mut cache)?;
+                if !problemes.is_empty() {
+                    return Err(ErreurStockage::MigrationIncompatible { problemes });
+                }
+                let vide = ArbreDonnees::nouveau(Arc::clone(&self.ancien));
+                let fiche = self.magasin.lire_fiche(&id)?;
+                changements.push(ChangementEquipement::Fiche {
+                    equipement: id.clone(),
+                    fiche: None,
+                });
+                changements.push(ChangementEquipement::Fiche {
+                    equipement: id.clone(),
+                    fiche,
+                });
+                changements.push(ChangementEquipement::Config {
+                    equipement: id,
+                    base: None,
+                    difference: diff(&vide, &arbre)?,
+                });
+                equipements_inverses = equipements_inverses.saturating_add(1);
+            }
+            p.curseur = debut;
+            p.lots_faits = p.lots_faits.saturating_add(1);
+            p.equipements_migres = p.equipements_migres.saturating_add(equipements_inverses);
+            if p.curseur == 0 {
+                p.statut = "annulee".into();
+            }
+            persister(&self.magasin, changements, &p, Some(aux.version))?;
+            if p.curseur == 0 {
+                return Ok(());
+            }
         }
-        p.curseur = 0;
-        p.statut = "annulee".into();
-        persister(&self.magasin, changements, &p, Some(aux.version))?;
-        Ok(())
     }
 
     /// Lit une configuration convertie en mémoire dans le schéma cible.
@@ -846,12 +970,14 @@ impl Migration {
             if c.empreinte_schema == self.nouveau.empreinte() {
                 Ok(Some(c.arbre))
             } else {
+                let mut cache = CacheSchema::default();
                 Ok(Some(
                     convertir(
                         &c.arbre,
-                        Arc::clone(&self.nouveau),
+                        &self.nouveau,
                         &self.plan.renommages,
                         id,
+                        &mut cache,
                     )?
                     .0,
                 ))

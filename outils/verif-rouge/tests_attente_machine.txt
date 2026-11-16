@@ -10,3 +10,5 @@
 #
 crates/nos-testkit/tests/sim_flotte.rs::flotte_mille   # WSL2 en réseau miroir : ~10 ms par bind(), 1000 simulateurs > 10 s
 crates/nos-devices/tests/flotte.rs::fl_croissance_lineaire_cinq_cents_puis_mille   # rapport de deux durées faussé par la charge (agents qui compilent) ; seul : 30 s, rapport < 2,2
+crates/nos-store/tests/migration.rs::mig_un_million_de_noeuds_machine   # test machine (une seconde pour un million de nœuds) lancé en debug par tests_complets ; à mesurer en release
+crates/nos-store/tests/replication_reseau.rs::rr_rattrapage_par_instantane_cent_mille_entrees_machine   # test machine (rattrapage de 100 000 entrées) : plus de 30 min en debug au portail

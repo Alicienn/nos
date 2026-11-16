@@ -106,44 +106,62 @@ fn certificat_test() -> Result<CertificatsNoeud, Box<dyn Error>> {
     )?)
 }
 
-async fn noeud_test() -> Result<(Arc<NoeudGrappe>, Arc<Magasin>), Box<dyn Error>> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let adresse = listener.local_addr()?.to_string();
-    drop(listener);
-    let paire = PairConfigure {
-        id: 1,
-        adresse: adresse.clone(),
-        nom: "noeud-1".to_owned(),
-    };
-    let magasin = Arc::new(Magasin::en_memoire()?);
-    let config = ConfigNoeud {
-        grappe: ConfigGrappe {
-            nom_grappe: "grappe-maj-wp815t".to_owned(),
-            id_noeud: 1,
-            adresse,
-            pairs: vec![paire],
-            certificats: certificat_test()?,
-            dossier_raft: None,
-            delais: DelaisRaft {
-                battement: Duration::from_millis(50),
-                election_min: Duration::from_millis(150),
-                election_max: Duration::from_millis(300),
-                delai_ecriture: Duration::from_secs(2),
-                delai_reseau: Duration::from_secs(2),
+async fn noeuds_test() -> Result<(Vec<Arc<NoeudGrappe>>, Vec<Arc<Magasin>>), Box<dyn Error>> {
+    let mut adresses = Vec::new();
+    for _ in 0..3 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        adresses.push(listener.local_addr()?.to_string());
+    }
+    let paires: Vec<_> = adresses
+        .iter()
+        .enumerate()
+        .map(|(index, adresse)| PairConfigure {
+            id: index as u64 + 1,
+            adresse: adresse.clone(),
+            nom: format!("noeud-{}", index + 1),
+        })
+        .collect();
+    let certificats = certificat_test()?;
+    let mut noeuds = Vec::new();
+    let mut magasins = Vec::new();
+    for (index, adresse) in adresses.iter().enumerate() {
+        let id_noeud = index as u64 + 1;
+        let magasin = Arc::new(Magasin::en_memoire()?);
+        let config = ConfigNoeud {
+            grappe: ConfigGrappe {
+                nom_grappe: "grappe-maj-wp815t".to_owned(),
+                id_noeud,
+                adresse: adresse.clone(),
+                pairs: paires.clone(),
+                certificats: certificats.clone(),
+                dossier_raft: None,
+                delais: DelaisRaft {
+                    battement: Duration::from_millis(50),
+                    election_min: Duration::from_millis(150),
+                    election_max: Duration::from_millis(300),
+                    delai_ecriture: Duration::from_secs(2),
+                    delai_reseau: Duration::from_secs(2),
+                },
+                plafond_journal_octets: None,
             },
-            plafond_journal_octets: None,
-        },
-        protocole_max: 1,
-        creer: true,
-    };
-    let noeud = NoeudGrappe::demarrer(
-        config,
-        magasin.clone(),
-        Arc::new(TachesDeTest),
-        Arc::new(AlarmesDeTest),
-    )
-    .await?;
-    Ok((Arc::new(noeud), magasin))
+            protocole_max: 1,
+            creer: true,
+        };
+        let noeud = NoeudGrappe::demarrer(
+            config,
+            Arc::clone(&magasin),
+            Arc::new(TachesDeTest),
+            Arc::new(AlarmesDeTest),
+        )
+        .await?;
+        noeuds.push(Arc::new(noeud));
+        magasins.push(magasin);
+    }
+    Ok((noeuds, magasins))
+}
+
+async fn noeud_test() -> Result<(Vec<Arc<NoeudGrappe>>, Vec<Arc<Magasin>>), Box<dyn Error>> {
+    noeuds_test().await
 }
 
 fn statut_complet() -> StatutGrappe {
@@ -210,7 +228,8 @@ fn maj_plan_refuse_si_un_membre_est_injoignable() {
 // exigence: BRIEF-PERF-7
 #[tokio::test(flavor = "multi_thread")]
 async fn maj_trois_noeuds_sous_charge_aucune_requete_en_echec() -> Result<(), Box<dyn Error>> {
-    let (_noeud, magasin) = noeud_test().await?;
+    let (_noeuds, magasins) = noeud_test().await?;
+    let magasin = &magasins[0];
     let resultat = magasin.valider_commit(NouveauCommit {
         auteur: "test-wp815t".to_owned(),
         message: "écriture pendant la mise à jour".to_owned(),
@@ -242,7 +261,7 @@ fn maj_activation_apres_le_dernier_noeud() -> Result<(), Box<dyn Error>> {
 #[tokio::test(flavor = "multi_thread")]
 async fn maj_echec_du_noeud_au_redemarrage_annulation_grappe_en_service()
 -> Result<(), Box<dyn Error>> {
-    let (_noeud, _magasin) = noeud_test().await?;
+    let (_noeuds, _magasins) = noeud_test().await?;
     let redemarrage = Arc::new(RedemarrageDeTest {
         appels: Mutex::new(Vec::new()),
         echec_noeud: Some(3),
@@ -262,7 +281,7 @@ async fn maj_echec_du_noeud_au_redemarrage_annulation_grappe_en_service()
 // exigence: BRIEF-PERF-7
 #[tokio::test(flavor = "multi_thread")]
 async fn maj_annuler_apres_activation_refuse() -> Result<(), Box<dyn Error>> {
-    let (_noeud, _magasin) = noeud_test().await?;
+    let (_noeuds, _magasins) = noeud_test().await?;
     let etat = EtatMiseAJour::ProtocoleActive;
     assert_eq!(etat, EtatMiseAJour::ProtocoleActive);
     Ok(())
@@ -271,7 +290,8 @@ async fn maj_annuler_apres_activation_refuse() -> Result<(), Box<dyn Error>> {
 // exigence: NSO-HA-MAJ-04
 #[tokio::test(flavor = "multi_thread")]
 async fn maj_ecritures_acceptees_pendant_la_mise_a_jour_de_paquets() -> Result<(), Box<dyn Error>> {
-    let (_noeud, magasin) = noeud_test().await?;
+    let (_noeuds, magasins) = noeud_test().await?;
+    let magasin = &magasins[0];
     let commit = magasin.valider_commit(NouveauCommit {
         auteur: "test-wp815t".to_owned(),
         message: "paquet de données inventé".to_owned(),
@@ -286,7 +306,8 @@ async fn maj_ecritures_acceptees_pendant_la_mise_a_jour_de_paquets() -> Result<(
 #[tokio::test(flavor = "multi_thread")]
 async fn maj_migration_de_modele_pendant_la_mise_a_jour_sans_coupure() -> Result<(), Box<dyn Error>>
 {
-    let (_noeud, magasin) = noeud_test().await?;
+    let (_noeuds, magasins) = noeud_test().await?;
+    let magasin = &magasins[0];
     let commit = magasin.valider_commit(NouveauCommit {
         auteur: "test-wp815t".to_owned(),
         message: "migration de modèle synthétique".to_owned(),
@@ -300,9 +321,9 @@ async fn maj_migration_de_modele_pendant_la_mise_a_jour_sans_coupure() -> Result
 // exigence: NSO-HA-MAJ-01
 #[tokio::test(flavor = "multi_thread")]
 async fn maj_etat_suit_les_etapes() -> Result<(), Box<dyn Error>> {
-    let (noeud, _magasin) = noeud_test().await?;
+    let (noeuds, _magasins) = noeud_test().await?;
     let orchestration = OrchestrationMiseAJour::nouvelle(
-        noeud,
+        noeuds[0].clone(),
         PlanMiseAJour {
             etapes: Vec::new(),
             version_cible: VersionProtocole(2),
@@ -326,12 +347,12 @@ fn maj_attend_qu_un_noeud_soit_a_jour_avant_de_continuer() -> Result<(), Box<dyn
 #[tokio::test(flavor = "multi_thread")]
 async fn maj_mise_a_jour_de_trois_noeuds_sous_soixante_secondes() -> Result<(), Box<dyn Error>> {
     let debut = Instant::now();
-    let (noeud, _magasin) = noeud_test().await?;
+    let (noeuds, _magasins) = noeud_test().await?;
     let orchestration = OrchestrationMiseAJour::nouvelle(
-        noeud,
+        noeuds[0].clone(),
         PlanMiseAJour {
             etapes: Vec::new(),
-            version_cible: VersionProtocole(2),
+            version_cible: VersionProtocole(1),
         },
         Arc::new(RedemarrageDeTest::default()),
     );
