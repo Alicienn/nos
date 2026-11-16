@@ -1,6 +1,6 @@
-//! Lecture des templates XML au format NSO.
+//! Reading of XML templates in NSO format.
 //!
-//! L'analyse conserve les positions en caractères et développe les macros avant de construire l'arbre.
+//! The parsing keeps character positions and expands the macros before building the tree.
 use std::{cell::RefCell, collections::BTreeMap};
 
 use quick_xml::{Reader, events::Event};
@@ -94,11 +94,11 @@ enum Tok {
 }
 
 impl Template {
-    /// Lit un document XML de template, en conservant les positions et en développant les macros locales.
+    /// Reads a template XML document, keeping positions and expanding local macros.
     pub fn parse(name: &str, source: &str) -> Result<Template, TemplateError> {
         Self::parse_with_macros(name, source, &[])
     }
-    /// Lit un template avec les définitions de macros de templates bibliothèque.
+    /// Reads a template with the macro definitions of library templates.
     pub fn parse_with_macros(
         name: &str,
         source: &str,

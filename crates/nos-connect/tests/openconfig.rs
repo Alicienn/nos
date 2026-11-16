@@ -1,29 +1,29 @@
-//! Tests d'acceptation verrouillés (WP514T) : couche OpenConfig de `nos-connect` (interfaces, VLAN,
-//! BGP, routage statique), contrat WP501 section 2.3 et documentation du module `openconfig`.
+//! Locked acceptance tests (WP514T): OpenConfig layer of `nos-connect` (interfaces, VLAN,
+//! BGP, static routing), WP501 contract section 2.3 and documentation of module `openconfig`.
 //!
-//! Aucun réseau. Les modèles YANG OpenConfig ne sont pas chargés depuis leur dépôt (contrat WP501,
-//! section 8) : les schémas ci-dessous sont **inventés et minimaux**. Ils reprennent seulement la
-//! forme des chemins publics d'OpenConfig (`/interfaces/interface/config/mtu`, `/vlans/vlan`,
-//! `/network-instances/network-instance/protocols/protocol/bgp`...), sans copier aucun modèle. Les
-//! profils sont inventés (marque fictive `exemple`).
+//! No network. The OpenConfig YANG models are not loaded from their
+//! repository (WP501 contract, section 8): the schemas below are
+//! **invented and minimal**. They only reuse the shape of the public
+//! OpenConfig paths (`/interfaces/interface/config/mtu`, `/vlans/vlan`, `/network-instances/network-instance/protocols/protocol/bgp`...), without copying any model.
+//! The profiles are invented (fictitious brand `exemple`).
 //!
-//! Choix de lecture (les contrats sont parfois ambigus) :
-//! - Les modules racines du catalogue sont ceux du **code** du contrat (`OpenConfigCatalog::standard`) :
-//!   le routage statique a `openconfig-network-instance` seul (la spec du paquet cite aussi
-//!   `openconfig-local-routing` ; le code du contrat fait foi).
-//! - Les routes statiques suivent le nom public OpenConfig : liste `static` sous `static-routes`
-//!   (la prose du module dit « static-route »).
-//! - VLAN : emplacement standard `/vlans/vlan[vlan-id]` (module racine `openconfig-vlan`). Le schéma de
-//!   test permet aussi `network-instance/vlans`, et `switched-vlan` sous l'interface comme sous
-//!   `ethernet` : les tests des VLAN cherchent par suite de noms, pas par chemin entier.
-//! - Les chemins de déviation sont des chemins de schéma sans clés ; un `Relocate` de test garde un
-//!   ancêtre de liste commun avec sa cible (les clés se reportent) : le nœud
-//!   `hardware-port/config/mtu` du schéma de test existe pour cela.
-//! - Une déviation `Restrict` hors plage est un refus (jamais une valeur rognée en silence) ; le
-//!   contrat ne nomme pas la variante d'erreur, les tests exigent seulement `Err`.
-//! - Les tests `a01` à `a03` passent par l'édition de M4 (`Edition`), `PlanSet`, le codec XML et le
-//!   codec gNMI, sans simulateur : le simulateur gNMI (WP511) et la banque EOS/Junos (WP519T) ne
-//!   sont pas des dépendances de ce paquet.
+//! Reading choices (the contracts are sometimes ambiguous):
+//! - The root modules of the catalog are those of the **code** of the contract (`OpenConfigCatalog::standard`):
+//!   static routing has `openconfig-network-instance` alone (the package spec also cites
+//!   `openconfig-local-routing`; the contract's code prevails).
+//! - Static routes follow the public OpenConfig name: list `static` under `static-routes`
+//!   (the module's prose says "static-route").
+//! - VLAN: standard location `/vlans/vlan[vlan-id]` (root module `openconfig-vlan`). The test schema
+//!   also allows `network-instance/vlans`, and `switched-vlan` under the interface as well as under
+//!   `ethernet`: the VLAN tests look up by sequence of names, not by full path.
+//! - Deviation paths are schema paths without keys; a test `Relocate` keeps a
+//!   common list ancestor with its target (the keys carry over): the `hardware-port/config/mtu` node
+//!   of the test schema exists for this.
+//! - An out-of-range `Restrict` deviation is a refusal (never a value silently trimmed); the
+//!   contract does not name the error variant, the tests only require `Err`.
+//! - The `a01` to `a03` tests go through the M4 editing (`Edition`), `PlanSet`, the XML codec and the
+//!   gNMI codec, without a simulator: the gNMI simulator (WP511) and the EOS/Junos bank (WP519T) are
+//!   not dependencies of this package.
 
 #[cfg(test)]
 mod tests {
@@ -52,7 +52,7 @@ mod tests {
     use nos_data::validation::{OptionsValidation, validate};
     use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
-    // ------------------------------------------------------------------ schémas inventés
+    // ------------------------------------------------------------------ invented schemas
 
     const OC_INTERFACES: &str = r#"
 module openconfig-interfaces {
@@ -299,7 +299,7 @@ read_filters:
         Arc::new(c.compile().expect("compilation du schéma de test"))
     }
 
-    /// Schéma complet des quatre fonctions.
+    /// Complete schema of the four functions.
     fn context() -> Arc<YangContext> {
         static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
         CTX.get_or_init(|| {
@@ -336,7 +336,7 @@ read_filters:
         profile("exemple-dev", &ALL_MODULES, dev)
     }
 
-    /// Profil sans section `openconfig` (comme Nokia SR OS).
+    /// Profile without a `openconfig` section (like Nokia SR OS).
     fn profile_without_openconfig() -> DeviceProfile {
         let mut p = DeviceProfile::from_yaml(PROFILE_J1).expect("profil de test");
         p.name = "exemple-natif".to_owned();
@@ -363,8 +363,8 @@ read_filters:
         }
     }
 
-    /// Retire les préfixes de module (`module:name`) d'un chemin, sans toucher aux valeurs de clés
-    /// (qui peuvent contenir `:` ou `/`), et normalise les guillemets.
+    /// Removes the module prefixes (`module:name`) from a path, without touching key values
+    /// (which may contain `:` or `/`), and normalizes the quotes.
     fn simplify(path: &str) -> String {
         let c: Vec<char> = path.chars().collect();
         let mut output = String::new();
@@ -406,7 +406,7 @@ read_filters:
         output
     }
 
-    /// Toutes les feuilles de l'arbre : chemin simplifié vers valeur canonique.
+    /// All the leaves of the tree: simplified path to canonical value.
     fn leaves(tree: &DataTree) -> BTreeMap<String, String> {
         let mut m = BTreeMap::new();
         for (path, view) in tree.browse() {
@@ -497,8 +497,8 @@ read_filters:
         build_fragment(&context(), p, i).expect("fragment")
     }
 
-    /// Édition de fusion (aucune opération propre) des feuilles d'un fragment. Les clés d'entrée
-    /// existent déjà quand une entrée est créée : `DuplicatedItem` est attendu pour elles.
+    /// Merge edit (no operation of its own) of the leaves of a fragment. The input keys
+    /// already exist when an entry is created: `DuplicatedItem` is expected for them.
     fn revision_from(tree: &DataTree) -> Edition {
         let mut edition = Edition::new_value(tree.schema().clone());
         for (path, view) in tree.browse() {
@@ -512,7 +512,7 @@ read_filters:
         edition
     }
 
-    // ================================================================== catalogue et prise en charge
+    // ================================================================== catalog and support
 
     // exigence: BRIEF-PROD-5
     #[test]
@@ -545,8 +545,8 @@ read_filters:
             ["openconfig-network-instance"]
         );
         assert!(d.iter().all(|x| !x.summary.is_empty()));
-        // Le catalogue et la prise en charge disent la même chose : un profil qui déclare exactement
-        // les modules racines d'une fonction la prend en charge.
+        // The catalog and the support say the same thing: a profile that declares exactly
+        // the root modules of a function supports it.
         for x in d {
             let p = profile("exemple-un", x.root_modules, Vec::new());
             let socket = ProfileSupport::from_profile(&p);
@@ -564,13 +564,13 @@ read_filters:
             assert!(complete.takes_charge(f), "{f:?}");
             assert_eq!(complete.require(f), Ok(()));
         }
-        // Profil sans section `openconfig` (SR OS) : rien, pour les quatre fonctions.
+        // Profile without a `openconfig` section (SR OS): nothing, for the four functions.
         let native = ProfileSupport::from_profile(&profile_without_openconfig());
         assert!(native.functions().is_empty());
         for f in CurrentFunction::all_of_them() {
             assert!(!native.takes_charge(f), "{f:?}");
         }
-        // Section présente mais sans module : rien non plus.
+        // Section present but without a module: nothing either.
         let empty = ProfileSupport::from_profile(&profile("exemple-vide", &[], Vec::new()));
         assert!(empty.functions().is_empty());
     }
@@ -602,7 +602,7 @@ read_filters:
                 CurrentFunction::StaticRouting,
             ]
         );
-        // Les intentions types des tests sont toutes valides.
+        // The typical test intents are all valid.
         for i in four() {
             assert_eq!(i.validate(), Ok(()), "{:?}", i.function());
         }
@@ -624,7 +624,7 @@ read_filters:
                 .collect::<Vec<_>>(),
             vec![CurrentFunction::Interfaces]
         );
-        // `openconfig-network-instance` donne BGP et routage statique, pas les VLAN ni les interfaces.
+        // `openconfig-network-instance` gives BGP and static routing, not the VLANs or the interfaces.
         let nor = ProfileSupport::from_profile(&profile(
             "exemple-ni",
             &["openconfig-network-instance"],
@@ -634,14 +634,14 @@ read_filters:
         assert!(nor.takes_charge(CurrentFunction::StaticRouting));
         assert!(!nor.takes_charge(CurrentFunction::Vlan));
         assert!(!nor.takes_charge(CurrentFunction::Interfaces));
-        // Un module hors catalogue ne donne aucune fonction.
+        // A module outside the catalog gives no function.
         let out = ProfileSupport::from_profile(&profile(
             "exemple-h",
             &["openconfig-mpls"],
             Vec::new(),
         ));
         assert!(out.functions().is_empty());
-        // Déviations : filtrées par fonction, dans l'ordre du profil.
+        // Deviations: filtered per function, in the order of the profile.
         let d1 = deviation(
             CurrentFunction::Vlan,
             "/vlans/vlan/config/name",
@@ -714,10 +714,10 @@ read_filters:
         ]);
         assert_eq!(value_of(&f, &[&adr, "/config/prefix-length"]), Some("24"));
         assert_eq!(value_of(&f, &[&adr, "/ip"]), Some("10.0.0.1"));
-        // Rien d'une autre fonction n'est écrit.
+        // Nothing from another function is written.
         assert!(f.keys().all(|k| k.starts_with("/interfaces/")), "{f:?}");
-        // La valeur de `enabled` est toujours écrite, même fausse ; description et MTU absents s'ils
-        // ne sont pas dans l'intention.
+        // The value of `enabled` is always written, even a wrong one; description and MTU are absent
+        // if they are not in the intent.
         let mut i = interface();
         i.active = false;
         i.description = None;
@@ -734,7 +734,7 @@ read_filters:
         let p = profile_complete("exemple-a");
         let fragment = build(&p, &Intention::Vlan(vlan()));
         let f = leaves(&fragment);
-        // Le VLAN : clé `vlan-id` = 100, nom DMZ (emplacement standard `/vlans/vlan`, voir l'en-tête).
+        // The VLAN: key `vlan-id` = 100, name DMZ (standard location `/vlans/vlan`, see the header).
         assert_eq!(
             f.get("/vlans/vlan[vlan-id='100']/vlan-id")
                 .map(String::as_str),
@@ -745,7 +745,7 @@ read_filters:
                 .map(String::as_str),
             Some("DMZ")
         );
-        // Le port d'accès : sous l'interface, `switched-vlan` en mode ACCESS sur le VLAN 100.
+        // The access port: under the interface, `switched-vlan` in ACCESS mode on VLAN 100.
         let port = "/interfaces/interface[name='Ethernet2']";
         let mode = with_suffix(&f, "/switched-vlan/config/interface-mode");
         assert_eq!(mode.len(), 1, "{f:?}");
@@ -754,7 +754,7 @@ read_filters:
         let access = with_suffix(&f, "/switched-vlan/config/access-vlan");
         assert_eq!(access.len(), 1, "{f:?}");
         assert_eq!(access[0].1, "100");
-        // Rien d'autre que le VLAN et son port : pas d'adresse, pas de BGP.
+        // Nothing other than the VLAN and its port: no address, no BGP.
         assert!(
             f.keys()
                 .all(|k| k.starts_with("/vlans/") || k.starts_with(port)),
@@ -768,7 +768,7 @@ read_filters:
         let p = profile_complete("exemple-a");
         let fragment = build(&p, &Intention::Bgp(bgp()));
         let f = leaves(&fragment);
-        // Instance de réseau DEFAULT de type DEFAULT_INSTANCE ; protocole BGP / BGP.
+        // DEFAULT network instance of type DEFAULT_INSTANCE; protocol BGP / BGP.
         assert_eq!(
             value_of(&f, &[NOR, "/config/type"]),
             Some("DEFAULT_INSTANCE")
@@ -786,7 +786,7 @@ read_filters:
             value_of(&f, &[&neighbor, "/config/neighbor-address"]),
             Some("10.0.0.2")
         );
-        // `afi-safi` IPV4_UNICAST activé pour un voisin IPv4.
+        // `afi-safi` IPV4_UNICAST enabled for an IPv4 neighbor.
         assert_eq!(
             value_of(
                 &f,
@@ -798,9 +798,9 @@ read_filters:
             Some("true")
         );
         assert!(!f.keys().any(|k| k.contains("IPV6_UNICAST")));
-        // Un seul voisin.
+        // A single neighbor.
         assert_eq!(with_suffix(&f, "/config/peer-as").len(), 1);
-        // Une description de voisin n'est écrite que si l'intention en donne une.
+        // A neighbor description is written only if the intent gives one.
         assert!(!f.keys().any(|k| k.ends_with("/config/description")));
         let mut i = bgp();
         i.neighbors[0].description = Some("transit A".to_owned());
@@ -835,9 +835,9 @@ read_filters:
             value_of(&f, &[&hop, "/config/next-hop"]),
             Some("10.0.0.254")
         );
-        // Pas de BGP dans un fragment de routes statiques.
+        // No BGP in a static-routes fragment.
         assert!(!f.keys().any(|k| k.contains("/bgp/")));
-        // IPv6 : préfixe et saut de la même famille, clé `prefix` en `a:b::/n`.
+        // IPv6: prefix and next hop of the same family, key `prefix` in `a:b::/n`.
         let v6 = StaticRoutingIntent {
             path_prefix: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 0)),
             length: 48,
@@ -861,15 +861,15 @@ read_filters:
     // exigence: BRIEF-PROD-5
     #[test]
     fn f05_comparison_deviations_vendors() {
-        // Deux profils sans déviation : le nom (et la « marque ») ne changent rien.
+        // Two profiles without deviation: the name (and the "brand") change nothing.
         let a = profile_complete("exemple-alpha");
         let mut b = profile_complete("exemple-beta");
         b.brand = "autre".to_owned();
         for i in four() {
             assert_eq!(build(&a, &i), build(&b, &i), "{:?}", i.function());
         }
-        // Un profil dont une seule déviation retire la description : les deux fragments ne diffèrent
-        // que par cette feuille.
+        // A profile where a single deviation removes the description: the two fragments differ
+        // only by this leaf.
         let c = profile_dev(vec![deviation(
             CurrentFunction::Interfaces,
             DESCRIPTION,
@@ -882,7 +882,7 @@ read_filters:
         let removes = expected.remove(&join(&[IF1, "/config/description"]));
         assert_eq!(removes.as_deref(), Some("lien vers le coeur"));
         assert_eq!(fc, expected);
-        // Les trois autres fonctions ne bougent pas pour ce profil.
+        // The other three functions do not change for this profile.
         for other in [
             Intention::Vlan(vlan()),
             Intention::Bgp(bgp()),
@@ -911,7 +911,7 @@ read_filters:
                 }
             );
         }
-        // Un profil qui ne déclare que les interfaces refuse le VLAN, sans repli.
+        // A profile that declares only the interfaces refuses the VLAN, without fallback.
         let partial = profile("exemple-i", &["openconfig-interfaces"], Vec::new());
         assert!(
             build_fragment(&context(), &partial, &Intention::Interface(interface())).is_ok()
@@ -930,7 +930,7 @@ read_filters:
     #[test]
     fn f07_rejection_value_out_of_limits() {
         let p = profile_complete("exemple-a");
-        // VLAN 4096 : refusé avec la valeur reçue et la plage permise.
+        // VLAN 4096: refused, with the received value and the allowed range.
         let mut v = vlan();
         v.id = 4096;
         let e = error_of(build_fragment(&context(), &p, &Intention::Vlan(v)));
@@ -968,7 +968,7 @@ read_filters:
             }
             other => panic!("autre erreur : {other:?}"),
         }
-        // Les bornes elles-mêmes passent.
+        // The bounds themselves pass.
         for id in [1u16, 4094] {
             let mut v = vlan();
             v.id = id;
@@ -1046,10 +1046,10 @@ read_filters:
         let mut two_neighbors = bgp();
         two_neighbors.neighbors.push(neighbor(10, 0, 0, 3, 65003));
         let two = leaves(&build(&p, &Intention::Bgp(two_neighbors)));
-        // Le fragment à deux voisins contient tout le fragment à un voisin, plus des feuilles.
+        // The fragment with two neighbors contains the whole fragment with one neighbor, plus leaves.
         assert!(one.iter().all(|(k, v)| two.get(k) == Some(v)));
         assert!(two.len() > one.len());
-        // Sans voisin : la configuration globale seule, aucune feuille de voisin.
+        // Without a neighbor: the global configuration only, no neighbor leaf.
         let mut without = bgp();
         without.neighbors.clear();
         let f0 = leaves(&build(&p, &Intention::Bgp(without)));
@@ -1058,7 +1058,7 @@ read_filters:
             value_of(&f0, &[NOR, BGP_P, "/bgp/global/config/as"]),
             Some("65001")
         );
-        // Les sous-interfaces : même règle (seulement ce qui est voulu).
+        // Sub-interfaces: same rule (only what is wanted).
         let mut without_sub = interface();
         without_sub.sub_interfaces.clear();
         let fi = leaves(&build(&p, &Intention::Interface(without_sub)));
@@ -1111,7 +1111,7 @@ read_filters:
             assert_eq!(one, two, "{:?}", i.function());
             assert!(one.size() > 0);
         }
-        // Le fragment porte le schéma du contexte reçu.
+        // The fragment carries the schema of the received context.
         let ctx = context();
         let a = build_fragment(&ctx, &p, &Intention::Vlan(vlan())).expect("fragment");
         assert_eq!(a.fingerprint_schema(), ctx.fingerprint());
@@ -1134,7 +1134,7 @@ read_filters:
     // exigence: BRIEF-PROD-6
     #[test]
     fn f13_invalid_intent_before_support() {
-        // L'ordre du contrat : l'intention est validée d'abord, puis le profil.
+        // The contract's order: the intent is validated first, then the profile.
         let native = profile_without_openconfig();
         let mut v = vlan();
         v.id = 0;
@@ -1152,7 +1152,7 @@ read_filters:
     // exigence: BRIEF-PROD-5
     #[test]
     fn f14_module_absent_from_context_gives_data_error() {
-        // Contexte sans `openconfig-vlan` : le schéma refuse le fragment VLAN, l'erreur est typée.
+        // Context without `openconfig-vlan`: the schema refuses the VLAN fragment, the error is typed.
         let without_vlan = compile(&[OC_INTERFACES, OC_IF_IP, OC_NETWORK_INSTANCE]);
         let p = profile_complete("exemple-a");
         let e = error_of(build_fragment(
@@ -1161,11 +1161,11 @@ read_filters:
             &Intention::Vlan(vlan()),
         ));
         assert!(matches!(e, ConnectionError::Data(_)), "{e:?}");
-        // Les interfaces, elles, se construisent dans ce contexte.
+        // Interfaces, on the other hand, are built in this context.
         assert!(build_fragment(&without_vlan, &p, &Intention::Interface(interface())).is_ok());
     }
 
-    // ================================================================== validation des intentions
+    // ================================================================== intent validation
 
     // exigence: BRIEF-PROD-5
     #[test]
@@ -1212,7 +1212,7 @@ read_filters:
                 other => panic!("attendu IntentionInvalide({field}) : {other:?}"),
             }
         }
-        // Les bornes valides.
+        // The valid bounds.
         let mut limit = interface();
         limit.name = "e".repeat(255);
         limit.description = Some("d".repeat(255));
@@ -1344,7 +1344,7 @@ read_filters:
             Intention::StaticRoute(v6(129)).validate(),
             Err(ConnectionError::IntentInvalid { .. })
         ));
-        // Familles différentes : refusé, dans les deux sens.
+        // Different families: refused, in both directions.
         let mixed = StaticRoutingIntent {
             next_hop: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
             ..route()
@@ -1367,7 +1367,7 @@ read_filters:
     // exigence: BRIEF-PROD-5
     #[test]
     fn i05_first_faulty_field_in_declaration_order() {
-        // `name` (premier champ) et `mtu` fautifs ensemble : l'erreur nomme `name`.
+        // `name` (first field) and `mtu` both faulty: the error names `name`.
         let mut i = interface();
         i.name = String::new();
         i.mtu = Some(100_000);
@@ -1377,7 +1377,7 @@ read_filters:
             }
             other => panic!("{other:?}"),
         }
-        // `id` et `name` fautifs ensemble : `id` d'abord.
+        // `id` and `name` both faulty: `id` first.
         let mut v = vlan();
         v.id = 5000;
         v.name = Some("n".repeat(200));
@@ -1387,7 +1387,7 @@ read_filters:
             }
             other => panic!("{other:?}"),
         }
-        // BGP : `as_local` avant les voisins.
+        // BGP: `as_local` before the neighbors.
         let mut b = bgp();
         b.as_local = 0;
         b.neighbors[0].as_remote = 0;
@@ -1399,7 +1399,7 @@ read_filters:
         }
     }
 
-    // ================================================================== déviations du profil
+    // ================================================================== profile deviations
 
     // exigence: BRIEF-PROD-5
     #[test]
@@ -1419,7 +1419,7 @@ read_filters:
                 .is_some()
         );
         assert_eq!(with, expected);
-        // Nœud absent du fragment : rien à omettre, le reste est inchangé.
+        // Node absent from the fragment: nothing to omit, the rest is unchanged.
         let mut without_description = interface();
         without_description.description = None;
         let i2 = Intention::Interface(without_description);
@@ -1479,20 +1479,20 @@ read_filters:
                 max: 1600,
             },
         )]);
-        // Dans la plage : le fragment est celui du profil standard.
+        // Within range: the fragment is that of the standard profile.
         let inside = Intention::Interface(interface());
         assert_eq!(
             build(&p, &inside),
             build(&profile_complete("exemple-a"), &inside)
         );
-        // Hors plage : refus, jamais une valeur rognée en silence.
+        // Out of range: refusal, never a value silently trimmed.
         let mut high = interface();
         high.mtu = Some(9000);
         assert!(build_fragment(&context(), &p, &Intention::Interface(high)).is_err());
         let mut low = interface();
         low.mtu = Some(100);
         assert!(build_fragment(&context(), &p, &Intention::Interface(low)).is_err());
-        // Les bornes de la restriction passent.
+        // The bounds of the restriction pass.
         for mtu in [576u32, 1600] {
             let mut i = interface();
             i.mtu = Some(mtu);
@@ -1520,11 +1520,11 @@ read_filters:
             },
         );
         let i = Intention::Interface(interface());
-        // Restreindre (1500 est dans la plage) puis Fixer 9000 : 9000 gagne.
+        // Restrict (1500 is in range) then Fix 9000: 9000 wins.
         let p1 = profile_dev(vec![restrict.clone(), fix.clone()]);
         let f1 = leaves(&build(&p1, &i));
         assert_eq!(value_of(&f1, &[IF1, "/config/mtu"]), Some("9000"));
-        // Fixer 9000 puis Restreindre à 1600 : la plage voit 9000 et refuse.
+        // Fix 9000 then Restrict to 1600: the range sees 9000 and refuses.
         let p2 = profile_dev(vec![fix, restrict]);
         assert!(build_fragment(&context(), &p2, &i).is_err());
     }
@@ -1543,7 +1543,7 @@ read_filters:
             &Intention::Interface(interface()),
         ));
         assert!(matches!(e, ConnectionError::Data(_)), "{e:?}");
-        // Un Deplacer vers un chemin absent du schéma : même erreur.
+        // A Move to a path absent from the schema: same error.
         let q = profile_dev(vec![deviation(
             CurrentFunction::Interfaces,
             MTU,
@@ -1562,8 +1562,8 @@ read_filters:
     // exigence: BRIEF-PROD-6
     #[test]
     fn d07_deviation_of_another_function_no_effect() {
-        // La déviation est déclarée pour BGP : un fragment d'interface n'est pas touché, même si le
-        // chemin désigne une feuille d'interface.
+        // The deviation is declared for BGP: an interface fragment is not touched, even if the
+        // path designates an interface leaf.
         let p = profile_dev(vec![deviation(
             CurrentFunction::Bgp,
             DESCRIPTION,
@@ -1601,7 +1601,7 @@ read_filters:
         let step =
             apply_deviations(&p, CurrentFunction::Interfaces, standard).expect("déviations");
         assert_eq!(step, build(&p, &i));
-        // Sans déviation : identité.
+        // Without deviation: identity.
         let without = profile_complete("exemple-b");
         let fragment = build(&without, &i);
         assert_eq!(
@@ -1610,7 +1610,7 @@ read_filters:
         );
     }
 
-    // ================================================================== inverse à la relecture
+    // ================================================================== inverse on re-read
 
     // exigence: BRIEF-PROD-5
     #[test]
@@ -1644,7 +1644,7 @@ read_filters:
         let inverse = invert_deviations(&p, CurrentFunction::Interfaces, reread).expect("inverse");
         let f = leaves(&inverse);
         assert!(!f.contains_key(&join(&[IF1, "/config/mtu"])), "{f:?}");
-        // Le reste de l'interface est intact.
+        // The rest of the interface is intact.
         assert_eq!(value_of(&f, &[IF1, "/config/enabled"]), Some("true"));
         assert_eq!(
             value_of(&f, &[IF1, "/config/description"]),
@@ -1702,13 +1702,13 @@ read_filters:
                 to: HARDWARE_MTU.to_owned(),
             },
         )]);
-        // Un arbre relu pour la fonction VLAN : la déviation d'interface ne s'y applique pas.
+        // A tree re-read for the VLAN function: the interface deviation does not apply to it.
         let reread = build(&profile_complete("exemple-a"), &Intention::Vlan(vlan()));
         let inverse = invert_deviations(&p, CurrentFunction::Vlan, reread.clone());
         assert_eq!(inverse, Ok(reread));
     }
 
-    // ================================================================== chaîne vers les équipements
+    // ================================================================== chain to the devices
 
     // exigence: BRIEF-PROD-5
     #[test]
@@ -1716,12 +1716,12 @@ read_filters:
         let p = profile_complete("exemple-a");
         for i in four() {
             let fragment = build(&p, &i);
-            // NETCONF : le fragment passe par XML (contenu de `<config>`) et se relit à l'identique.
+            // NETCONF: the fragment goes through XML (content of `<config>`) and is re-read identically.
             let xml = encoder_xml(&fragment, &EncodingOptions::default());
             let reread = decoder_xml(&context(), xml.as_bytes(), &DecodingOptions::default())
                 .expect("XML relu");
             assert_eq!(reread, fragment, "{:?}", i.function());
-            // gNMI : la même donnée devient des `update`, rien d'autre, tous en origine `openconfig`.
+            // gNMI: the same data becomes `update`, nothing else, all with origin `openconfig`.
             let plan = PlanSet::from_edition(
                 &revision_from(&fragment),
                 &OptionsProjection::new_items(GnmiOrigin::Openconfig),
@@ -1748,18 +1748,18 @@ read_filters:
             &OptionsProjection::new_items(GnmiOrigin::Openconfig),
         )
         .expect("plan gNMI");
-        // Le `SetRequest` encodé se décode en un plan égal : ce qui est affiché est ce qui part.
+        // The encoded `SetRequest` decodes into an equal plan: what is displayed is what is sent.
         let bytes =
             encoder_message_gnmi(&MessageGnmi::WriteRequest(plan.clone())).expect("encodage");
         let decode =
             decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest).expect("décodage");
         assert_eq!(decode, MessageGnmi::WriteRequest(plan.clone()));
-        // Le texte du plan : une ligne par opération, dans l'ordre d'envoi.
+        // The text of the plan: one line per operation, in send order.
         let text = plan.describe(Some(&context()), &MaskedValues::by_default());
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), plan.operation_count());
         assert!(lines.iter().all(|l| l.starts_with("update ")), "{text}");
-        // NETCONF : le XML envoyé se relit en l'arbre du plan (même fragment).
+        // NETCONF: the XML sent is re-read as the tree of the plan (same fragment).
         let xml = encoder_xml(&fragment, &EncodingOptions::default());
         let reread = decoder_xml(&context(), xml.as_bytes(), &DecodingOptions::default())
             .expect("XML relu");
@@ -1771,7 +1771,7 @@ read_filters:
     fn a03_deletion_fragment() {
         let p = profile_complete("exemple-a");
         let ctx = context();
-        // Configuration de départ : une autre interface.
+        // Starting configuration: a different interface.
         let other = IntentionInterface {
             name: "Ethernet9".to_owned(),
             ..interface()
@@ -1786,7 +1786,7 @@ read_filters:
         )
         .expect("ajout");
         assert_ne!(departure, reference);
-        // Suppression de l'entrée d'interface du fragment : retour à la configuration de départ.
+        // Removal of the interface entry from the fragment: back to the starting configuration.
         let entry = DataPath::parse(
             "/openconfig-interfaces:interfaces/interface[name='Ethernet1']",
         )
@@ -1797,7 +1797,7 @@ read_filters:
             .expect("retrait");
         apply_edition(&mut departure, &removal, DefaultOperation::Merge).expect("suppression");
         assert_eq!(departure, reference);
-        // gNMI : le même retrait est un `delete` du chemin de l'entrée, rien d'autre.
+        // gNMI: the same removal is a `delete` of the entry's path, nothing else.
         let plan = PlanSet::from_edition(
             &removal,
             &OptionsProjection::new_items(GnmiOrigin::Openconfig),

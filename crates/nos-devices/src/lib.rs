@@ -1,4 +1,4 @@
-//! Inventaire, identifiants chiffrés, synchronisation, détection d'écarts, alarmes, flotte.
+//! Inventory, encrypted credentials, synchronization, drift detection, alarms, fleet.
 
 pub mod alarms;
 pub mod drifts;

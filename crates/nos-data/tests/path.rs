@@ -1,6 +1,6 @@
-//! Tests d'acceptation (WP112T) : chemins d'instance de `nos_data::path`.
+//! Acceptance tests (WP112T): instance paths of `nos_data::path`.
 //!
-//! Les propriétés (P09, P10) sont dans `prop_arbre.rs`. Le module YANG est inventé pour ces tests.
+//! The properties (P09, P10) are in `prop_arbre.rs`. The YANG module is invented for these tests.
 
 use std::sync::{Arc, OnceLock};
 
@@ -87,7 +87,7 @@ fn cur_path(text: &str) -> DataPath {
     succeeded(DataPath::parse(text), text)
 }
 
-/// Résout `text` et rend le texte normalisé.
+/// Resolves `text` and returns the normalized text.
 fn normalized(text: &str) -> String {
     let c = ctx();
     let (n, _) = succeeded(cur_path(text).resolve(&c), text);
@@ -118,7 +118,7 @@ fn p01_round_trip_canonical_forms() {
         cur_path("/t-donnees:racine"),
         DataPath::from_steps(vec![Step::simple(Some("t-donnees"), "racine")])
     );
-    // Le module est hérité du pas précédent tant qu'il ne change pas.
+    // The module is inherited from the previous step as long as it does not change.
     let c = cur_path("/t-donnees:racine/interface[nom='a']/t-aug:cout");
     assert_eq!(c.depth(), 3);
     assert_eq!(
@@ -154,8 +154,8 @@ fn p02_normalization_text() {
 // exigence: RFC7950-9.13-MUST-1
 #[test]
 fn p03_errors_syntax() {
-    // (texte, position exacte en octets). `None` : le contrat ne tranche pas la position
-    // (début du pas ou fin du texte) ; elle est alors seulement bornée par la longueur du texte.
+    // (text, exact position in bytes). `None`: the contract does not decide the position
+    // (start of the step or end of the text); it is then only bounded by the length of the text.
     let case: [(&str, Option<usize>); 6] = [
         ("", Some(0)),
         ("racine", Some(0)),
@@ -199,7 +199,7 @@ fn p04_resolve_node() {
     // Idempotence.
     let (norm2, _) = succeeded(norm.resolve(&c), "idempotence");
     assert_eq!(norm2, norm);
-    // Choix et cas sont transparents ; un nœud d'augmentation se résout.
+    // Choice and case are transparent; an augment node resolves.
     let (_, vlan) = succeeded(
         cur_path("/t-donnees:racine/interface[nom='a']/vlan").resolve(&c),
         "vlan",
@@ -230,12 +230,12 @@ fn p05_resolve_unknown_node() {
 // exigence: RFC7950-7.8.2-MUST-4, RFC7950-9.13-MUST-1
 #[test]
 fn p06_resolve_keys() {
-    // Clés remises dans l'ordre de `key`.
+    // Keys put back in the order of `key`.
     assert_eq!(
         normalized("/t-donnees:racine/voisin[vrf='r'][adresse='1']"),
         "/t-donnees:racine/voisin[adresse='1'][vrf='r']"
     );
-    // Valeur de clé canonisée.
+    // Canonicalized key value.
     assert_eq!(
         normalized("/t-donnees:racine/regle[seq='+07']"),
         "/t-donnees:racine/regle[seq='7']"
@@ -255,7 +255,7 @@ fn p06_resolve_keys() {
         }
         other => panic!("clés manquantes attendues, obtenu {other:?}"),
     }
-    // Valeur de clé invalide pour son type.
+    // Invalid key value for its type.
     match cur_path("/t-donnees:racine/regle[seq='x']").resolve(&c) {
         Err(DataError::InvalidValue { value, .. }) => assert_eq!(value, "x"),
         other => panic!("ValeurInvalide attendue, obtenu {other:?}"),

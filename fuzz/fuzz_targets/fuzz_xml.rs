@@ -49,7 +49,7 @@ fn verify_edition(
         return;
     };
     let Ok(xml) = encoder_edition_xml(&edition, &EncodingOptions::default()) else {
-        // L'encodage peut refuser des valeurs impossibles à citer dans les attributs XPath.
+        // The encoding may refuse values that cannot be quoted in XPath attributes.
         return;
     };
     let returned = decoder_edition_xml(context, xml.as_bytes(), options);

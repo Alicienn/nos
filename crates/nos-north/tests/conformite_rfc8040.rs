@@ -1,42 +1,42 @@
-//! Tests de conformité verrouillés (WP422T) : RFC 8040 (RESTCONF), par les portes RESTCONF
-//! (`data::process`, `operations::process`, `discovery::process` du contrat WP402) et, pour TLS et
-//! l'authentification, par un serveur HTTPS de test monté avec `config_server`.
+//! Locked conformance tests (WP422T): RFC 8040 (RESTCONF), through the RESTCONF listeners
+//! (`data::process`, `operations::process`, `discovery::process` of the WP402 contract) and, for TLS and
+//! authentication, through a test HTTPS server set up with `config_server`.
 //!
-//! Banc en mémoire : un `Core` de test (`running`, `candidate`, état, verrous, commit confirmé,
-//! historique, RPC d'exemple) derrière les portes ; le routeur de WP427 n'existe pas encore : la
-//! répartition des URI (opérations, découverte, données) est faite par le banc. Le serveur HTTPS de test
-//! écrit lui-même la lecture HTTP/1.1 et la vérification d'identité (certificat client, sinon `Basic`) :
-//! ce que prouvent les tests de TLS et d'authentification est `config_server`, `name_from_certificate`
-//! et l'`Authenticator` ; le `401` des portes, lui, est prouvé par WP427T.
+//! In-memory testbench: a test `Core` (`running`, `candidate`, state, locks, confirmed commit,
+//! history, example RPC) behind the listeners; the WP427 router does not exist yet: the
+//! dispatch of URIs (operations, discovery, data) is done by the testbench. The test HTTPS server
+//! itself implements HTTP/1.1 reading and identity verification (client certificate, otherwise `Basic`):
+//! what the TLS and authentication tests prove is `config_server`, `name_from_certificate`
+//! and the `Authenticator`; the `401` of the listeners, for its part, is proven by WP427T.
 //!
-//! Modèles YANG d'exemple écrits par le projet (module `example` : clés simples et composées, listes ordonnées
-//! par l'utilisateur, `identityref`, RPC avec et sans entrée ou sortie). Plusieurs MUST d'une même phrase
-//! partagent un scénario (`verif_*`) ; les scénarios de données viennent des cas des tests de WP412T.
+//! Example YANG models written by the project (module `example`: simple and composite keys, user-ordered lists,
+//! `identityref`, RPCs with and without input or output). Several MUSTs of the same sentence
+//! share a scenario (`verif_*`); the data scenarios come from the WP412T test cases.
 
-// exigence-na: RFC8040-1.4-MUST-3 Mise à jour de startup si :startup (:startup non annoncé)
-// exigence-na: RFC8040-2.3-MUST-1 Validation du certificat du serveur par le client (règle client)
-// exigence-na: RFC8040-2.3-MUST-2 Validation du certificat du serveur par le client (règle client)
-// exigence-na: RFC8040-2.4-MUST-1 Le client vérifie l'identité du serveur (règle client)
-// exigence-na: RFC8040-3.1-MUST-1 Le client découvre et réutilise la racine (règle client)
-// exigence-na: RFC8040-3.1-MUST-3 Le client découvre et réutilise la racine (règle client)
-// exigence-na: RFC8040-4.3-MUST-3 reporté à WP710T (J7) : Pas de données sans droit de lecture
-// exigence-na: RFC8040-4.8.7-MUST-1 reporté à WP716T (J7) : start-time (flux, rejeu)
-// exigence-na: RFC8040-4.8.7-MUST-2 reporté à WP716T (J7) : start-time (flux, rejeu)
-// exigence-na: RFC8040-4.8.7-MUST-3 reporté à WP716T (J7) : start-time (flux, rejeu)
-// exigence-na: RFC8040-4.8.7-MUST-4 reporté à WP716T (J7) : start-time (flux, rejeu)
-// exigence-na: RFC8040-4.8.8-MUST-1 reporté à WP716T (J7) : stop-time (flux, rejeu)
-// exigence-na: RFC8040-4.8.8-MUST-2 reporté à WP716T (J7) : stop-time (flux, rejeu)
-// exigence-na: RFC8040-4.8.8-MUST-3 reporté à WP716T (J7) : stop-time (flux, rejeu)
-// exigence-na: RFC8040-4.8.8-MUST-4 reporté à WP716T (J7) : stop-time (flux, rejeu)
-// exigence-na: RFC8040-6.4-MUST-1 reporté à WP716T (J7) : Format des notifications
-// exigence-na: RFC8040-8-MUST-1 Règles pour les auteurs de modules utilisant yang-data (règle de spécification)
-// exigence-na: RFC8040-8-MUST-2 Règles pour les auteurs de modules utilisant yang-data (règle de spécification)
-// exigence-na: RFC8040-8-MUST-3 Règles pour les auteurs de modules utilisant yang-data (règle de spécification)
-// exigence-na: RFC8040-8-MUST-4 Règles pour les auteurs de modules utilisant yang-data (règle de spécification)
-// exigence-na: RFC8040-9.1.2-MUST-4 Mode report-all (mode de base = explicit)
-// exigence-na: RFC8040-9.1.2-MUST-5 Mode trim (mode de base = explicit)
-// exigence-na: RFC8040-9.3-MUST-1 reporté à WP716T (J7) : Rejeu si replay-support
-// exigence-na: RFC8040-11.5-MUST-1 Sous-paramètres d'URN en UTF-8 (règle IANA)
+// exigence-na: RFC8040-1.4-MUST-3 Startup update if :startup (:startup not announced)
+// exigence-na: RFC8040-2.3-MUST-1 Client validation of the server certificate (client rule)
+// exigence-na: RFC8040-2.3-MUST-2 Client validation of the server certificate (client rule)
+// exigence-na: RFC8040-2.4-MUST-1 The client verifies the server identity (client rule)
+// exigence-na: RFC8040-3.1-MUST-1 The client discovers and reuses the root (client rule)
+// exigence-na: RFC8040-3.1-MUST-3 The client discovers and reuses the root (client rule)
+// exigence-na: RFC8040-4.3-MUST-3 deferred to WP710T (J7): No data without read permission
+// exigence-na: RFC8040-4.8.7-MUST-1 deferred to WP716T (J7): start-time (stream, replay)
+// exigence-na: RFC8040-4.8.7-MUST-2 deferred to WP716T (J7): start-time (stream, replay)
+// exigence-na: RFC8040-4.8.7-MUST-3 deferred to WP716T (J7): start-time (stream, replay)
+// exigence-na: RFC8040-4.8.7-MUST-4 deferred to WP716T (J7): start-time (stream, replay)
+// exigence-na: RFC8040-4.8.8-MUST-1 deferred to WP716T (J7): stop-time (stream, replay)
+// exigence-na: RFC8040-4.8.8-MUST-2 deferred to WP716T (J7): stop-time (stream, replay)
+// exigence-na: RFC8040-4.8.8-MUST-3 deferred to WP716T (J7): stop-time (stream, replay)
+// exigence-na: RFC8040-4.8.8-MUST-4 deferred to WP716T (J7): stop-time (stream, replay)
+// exigence-na: RFC8040-6.4-MUST-1 deferred to WP716T (J7): Notification format
+// exigence-na: RFC8040-8-MUST-1 Rules for module authors using yang-data (specification rule)
+// exigence-na: RFC8040-8-MUST-2 Rules for module authors using yang-data (specification rule)
+// exigence-na: RFC8040-8-MUST-3 Rules for module authors using yang-data (specification rule)
+// exigence-na: RFC8040-8-MUST-4 Rules for module authors using yang-data (specification rule)
+// exigence-na: RFC8040-9.1.2-MUST-4 report-all mode (base mode = explicit)
+// exigence-na: RFC8040-9.1.2-MUST-5 trim mode (base mode = explicit)
+// exigence-na: RFC8040-9.3-MUST-1 deferred to WP716T (J7): Replay if replay-support
+// exigence-na: RFC8040-11.5-MUST-1 URN sub-parameters in UTF-8 (IANA rule)
 
 #[cfg(test)]
 mod tests {
@@ -91,11 +91,11 @@ mod tests {
     const JSON: &str = "application/yang-data+json";
     const XML: &str = "application/yang-data+xml";
 
-    // ------------------------------------------------------------------ modèles YANG d'exemple (écrits par le projet)
+    // ------------------------------------------------------------------ example YANG models (written by the project)
 
-    /// Module du « serveur » : container, leaf à `default` et à plage, leaf-list et list `ordered-by user`,
-    /// clé composée, `identityref`, `union`, `anyxml`, `must` avec `error-app-tag`, nœuds `config false`,
-    /// RPC avec et sans entrée ou sortie.
+    /// Module of the "server": container, leaf with `default` and with range, leaf-list and list `ordered-by user`,
+    /// composite key, `identityref`, `union`, `anyxml`, `must` with `error-app-tag`, nodes `config false`,
+    /// RPCs with and without input or output.
     const EXAMPLE_YANG: &str = r#"module ex {
   yang-version 1.1;
   namespace "urn:nos:ex422";
@@ -188,7 +188,7 @@ mod tests {
 }
 "#;
 
-    /// Deuxième module : `augment` (préfixe de module au changement de module) et identité d'un autre
+    /// Second module: `augment` (module prefix on module change) and identity from another
     /// module (RFC 7951 §6.8).
     const EXAMPLE_AUG_YANG: &str = r#"module ex-aug {
   yang-version 1.1;
@@ -203,7 +203,7 @@ mod tests {
 }
 "#;
 
-    /// Module de déviation (RFC 8525 §4, RFC 7895 §2.2) : il ne désigne pas le module dévié lui-même.
+    /// Deviation module (RFC 8525 §4, RFC 7895 §2.2): it does not designate the deviated module itself.
     const EXAMPLE_DEV_YANG: &str = r#"module ex-dev {
   yang-version 1.1;
   namespace "urn:nos:ex422-dev";
@@ -216,7 +216,7 @@ mod tests {
 }
 "#;
 
-    /// Mini-modèle `ncs` : les équipements sont montés sous `devices/device/config`.
+    /// Mini-model `ncs`: devices are mounted under `devices/device/config`.
     const NCS_YANG: &str = r#"module ncs {
   yang-version 1.1;
   namespace "urn:nos:ncs422";
@@ -232,7 +232,7 @@ mod tests {
 }
 "#;
 
-    /// Schéma d'un équipement.
+    /// Schema of a device.
     const DEVICE_YANG: &str = r#"module eq {
   yang-version 1.1;
   namespace "urn:nos:eq422";
@@ -291,7 +291,7 @@ mod tests {
         })
     }
 
-    // ------------------------------------------------------------------ aides : arbres de données
+    // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
         DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
@@ -315,7 +315,7 @@ mod tests {
             .and_then(|v| v.value().map(|x| x.canonical_form()))
     }
 
-    /// Contenu initial de `running` du serveur.
+    /// Initial content of `running` on the server.
     fn populate_server(a: &mut DataTree) {
         set(a, "/ex:top/nom", "coeur");
         create_node(a, "/ex:top/tags[.='rouge']");
@@ -355,7 +355,7 @@ mod tests {
         set(a, "/eq:interfaces/interface[name='eth0']/mtu", "1500");
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
     type Res<T> = Result<T, NorthError>;
 
@@ -402,14 +402,14 @@ mod tests {
         vec![("session-id".to_owned(), session.to_string())]
     }
 
-    /// La configuration d'un datastore : arbre du serveur et copie de chaque équipement.
+    /// The configuration of a datastore: the server tree and a copy for each device.
     #[derive(Clone)]
     struct Set {
         server: DataTree,
         devices: BTreeMap<DeviceId, DataTree>,
     }
 
-    /// Un commit confirmé en attente.
+    /// A confirmed commit pending.
     struct Confirmation {
         persist: Option<String>,
         deadline: u64,
@@ -418,14 +418,14 @@ mod tests {
         prior: Set,
     }
 
-    /// Un plan préparé par la porte (ce que `apply_plan` doit retrouver).
+    /// A plan prepared by the listener (what `apply_plan` must find again).
     struct Prepare {
         fingerprint: PlanFingerprint,
         desired: Set,
         from_candidate: bool,
     }
 
-    /// Un commit appliqué (ce que `apply_plan` a reçu).
+    /// An applied commit (what `apply_plan` received).
     #[derive(Clone)]
     struct Applied {
         message: String,
@@ -454,7 +454,7 @@ mod tests {
         candidate: Set,
         version_running: u64,
         base_candidate: u64,
-        /// Session qui a modifié `candidate` depuis la dernière synchronisation.
+        /// Session that changed `candidate` since the last sync.
         candidate_modified_by: Option<u32>,
         state: DataTree,
         locks: BTreeMap<&'static str, NorthboundLock>,
@@ -469,7 +469,7 @@ mod tests {
         history_log: Vec<CommitSummary>,
     }
 
-    /// Un commit de plus dans l'historique (numéro = version de `running`).
+    /// One more commit in the history (number = version of `running`).
     fn note_commit(state: &mut CoreState, author: &str, message: &str) {
         let number_value = state.version_running;
         state.history_log.push(CommitSummary {
@@ -486,7 +486,7 @@ mod tests {
         state: Mutex<CoreState>,
     }
 
-    /// Extrait du `path` de `tree` (ancêtres compris). `None` : le nœud n'existe pas.
+    /// Extract of the `path` of `tree` (ancestors included). `None`: the node does not exist.
     fn extract_path(tree: &DataTree, path: &DataPath) -> Option<DataTree> {
         if path.is_root() {
             return Some(tree.clone());
@@ -515,8 +515,8 @@ mod tests {
         has_entries.then_some(extracted)
     }
 
-    /// Validation complète (`must`, plages) ; `All` parce que `full_form` ajoute les défauts
-    /// `config false` de l'arbre.
+    /// Full validation (`must`, ranges); `All` because `full_form` adds the defaults
+    /// `config false` of the tree.
     fn options_validation() -> OptionsValidationComplete {
         OptionsValidationComplete {
             scope: Scope::All,
@@ -537,7 +537,7 @@ mod tests {
         Ok(())
     }
 
-    /// Applique des modifications à un jeu (sans valider).
+    /// Applies changes to a set (without validating).
     fn apply_modifications(set: &mut Set, modifications: Vec<NorthboundModification>) -> Res<()> {
         for m in modifications {
             let tree = match &m.device {
@@ -579,8 +579,8 @@ mod tests {
             .map_err(|e| NorthError::Transaction(Box::new(e)))
     }
 
-    /// Les écritures sont refusées si une **autre** session tient le verrou de `running` (et de
-    /// `candidate` si `candidate_also`).
+    /// Writes are refused if an **other** session holds the lock on `running` (and of
+    /// `candidate` if `candidate_also`).
     fn verify_write(state: &CoreState, identity: &Identity, candidate_also: bool) -> Res<()> {
         let mut names = vec!["running"];
         if candidate_also {
@@ -665,7 +665,7 @@ mod tests {
             self.state.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        // ---- ce que les tests inspectent ou provoquent, hors du trait
+        // ---- what the tests inspect or trigger, outside the trait
 
         fn value_running(&self, path: &str) -> Option<String> {
             text_of(&self.acquire_lock().running.server, path)
@@ -675,7 +675,7 @@ mod tests {
             self.acquire_lock().locks.get(datastore.name()).cloned()
         }
 
-        /// Un client a écrit `value` dans `running` (hors NETCONF) : un commit de plus.
+        /// A client wrote `value` in `running` (outside NETCONF): one more commit.
         fn set_running(&self, path: &str, value: &str) {
             let mut state = self.acquire_lock();
             set(&mut state.running.server, path, value);
@@ -687,7 +687,7 @@ mod tests {
             }
         }
 
-        /// Les données d'état changent : aucun commit, aucune configuration modifiée.
+        /// State data changes: no commit, no configuration changed.
         fn modify_state(&self, modify: impl FnOnce(&mut DataTree)) {
             modify(&mut self.acquire_lock().state);
         }
@@ -700,7 +700,7 @@ mod tests {
             self.acquire_lock().calls.clone()
         }
 
-        /// Un autre client modifie `running` : un commit de plus (auteur `other`).
+        /// Another client modifies `running`: one more commit (author `other`).
         fn write_direct(&self, modify: impl FnOnce(&mut DataTree)) {
             let mut state = self.acquire_lock();
             modify(&mut state.running.server);
@@ -712,7 +712,7 @@ mod tests {
             }
         }
 
-        /// Pose directement le verrou de `running` pour la session `session`.
+        /// Directly sets the lock on `running` for session `session`.
         fn set_lock_direct(&self, session: u32) {
             self.acquire_lock().locks.insert(
                 "running",
@@ -724,7 +724,7 @@ mod tests {
             );
         }
 
-        /// Un commit confirmé est (ou n'est plus) en attente, lancé par une autre porte.
+        /// A confirmed commit is (or is no longer) pending, started by another listener.
         fn fix_confirmation(&self, confirmation: Option<NorthConfirmationState>) {
             let mut state = self.acquire_lock();
             let prior = state.running.clone();
@@ -742,7 +742,7 @@ mod tests {
             self.acquire_lock().history_log.len()
         }
 
-        // ---- écriture
+        // ---- write
 
         fn prepare_set(
             state: &mut CoreState,
@@ -962,7 +962,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ le trait Coeur
+    // ------------------------------------------------------------------ the Coeur trait
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
@@ -1321,7 +1321,7 @@ mod tests {
         }
     }
 
-    /// Authentificateur de test : un seul mot de passe pour tous les noms.
+    /// Test authenticator: a single password for all names.
     struct TestAuthenticator;
 
     impl Authenticator for TestAuthenticator {
@@ -1365,10 +1365,10 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ lecture du XML des réponses
+    // ------------------------------------------------------------------ reading the XML of responses
 
-    /// Un élément XML lu : nom local, espace de noms résolu, attributs (espace, nom local, valeur), texte
-    /// direct et enfants.
+    /// A read XML element: local name, resolved namespace, attributes (namespace, local name, value), direct text
+    /// and children.
     #[derive(Clone, Default)]
     struct Node {
         name: String,
@@ -1460,7 +1460,7 @@ mod tests {
         String::new()
     }
 
-    /// Fin (`>`) de la balise qui commence à `remains[0]`, hors guillemets.
+    /// End (`>`) of the tag starting at `remains[0]`, outside quotes.
     fn end_of_tag(remains: &str) -> Option<usize> {
         let mut quote: Option<char> = None;
         for (i, c) in remains.char_indices() {
@@ -1475,7 +1475,7 @@ mod tests {
         None
     }
 
-    /// Lit les attributs d'une balise : `(name qualifié, value)`.
+    /// Reads the attributes of a tag: `(name qualifié, value)`.
     fn read_attributes(mut s: &str) -> Result<Vec<(String, String)>, String> {
         let mut attrs = Vec::new();
         loop {
@@ -1502,7 +1502,7 @@ mod tests {
         }
     }
 
-    /// Un lecteur XML minimal (les réponses du serveur sont du XML bien formé).
+    /// A minimal XML reader (server responses are well-formed XML).
     fn parse_xml(text: &str) -> Result<Node, String> {
         let mut stack: Vec<Node> = Vec::new();
         let mut scopes: Vec<Vec<(String, String)>> = Vec::new();
@@ -1601,7 +1601,7 @@ mod tests {
         root.ok_or_else(|| "aucun élément".to_owned())
     }
 
-    /// Une réponse du serveur lue.
+    /// A server response read.
     struct Rep {
         raw: String,
         root: Node,
@@ -1632,7 +1632,7 @@ mod tests {
         assert!(r.is_ok(), "réponse <ok/> attendue : {}", r.raw);
     }
 
-    // ------------------------------------------------------------------ le banc
+    // ------------------------------------------------------------------ the testbench
 
     struct Bench {
         core: Arc<TestCore>,
@@ -1675,7 +1675,7 @@ mod tests {
             }
         }
 
-        /// Une session fabriquée (hors registre) : numéro `id`.
+        /// A fabricated session (outside the registry): number `id`.
         fn session(&self, id: u32, name: &str) -> InfoSession {
             InfoSession {
                 id,
@@ -1692,7 +1692,7 @@ mod tests {
             }
         }
 
-        /// Envoie `<rpc>` avec `content` et lit la réponse.
+        /// Sends `<rpc>` with `content` and reads the response.
         async fn rpc(&self, session: &InfoSession, content: &str) -> Rep {
             let id = MESSAGES.fetch_add(1, Ordering::SeqCst);
             let message = format!("<rpc xmlns=\"{NS_BASE}\" message-id=\"{id}\">{content}</rpc>");
@@ -1708,7 +1708,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ constructeurs de requêtes
+    // ------------------------------------------------------------------ request builders
 
     fn edit_config(target: &str, options: &str, content: &str) -> String {
         format!(
@@ -1724,7 +1724,7 @@ mod tests {
         )
     }
 
-    // ------------------------------------------------------------------ RESTCONF : requêtes et réponses
+    // ------------------------------------------------------------------ RESTCONF: requests and responses
 
     fn identity() -> Identity {
         Identity::new_value(
@@ -1806,8 +1806,8 @@ mod tests {
         }
     }
 
-    /// Répartit la requête comme le routeur de WP427 : opérations, découverte (YANG library et
-    /// monitoring), sinon données.
+    /// Dispatches the request as the WP427 router does: operations, discovery (YANG library and
+    /// monitoring), otherwise data.
     async fn send_via(context: &ListenersContext, request: RestconfRequest) -> RestconfResponse {
         let path = request.uri.split('?').next().unwrap_or_default().to_owned();
         if path.starts_with("/restconf/operations") {
@@ -1845,7 +1845,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
     }
 
-    /// Le membre de `v` nommé `name`, avec ou sans préfixe de module.
+    /// The member of `v` named `name`, with or without module prefix.
     fn member<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
         v.as_object()?
             .iter()
@@ -1862,7 +1862,7 @@ mod tests {
         }
     }
 
-    /// Toutes les chaînes JSON du corps de la réponse.
+    /// All JSON strings of the response body.
     fn contains_chain(r: &RestconfResponse, desired: &str) -> bool {
         let mut all_of_them = Vec::new();
         chains(&value_json(r), &mut all_of_them);
@@ -1912,7 +1912,7 @@ mod tests {
 
     const BASE: &str = "/restconf/data";
 
-    /// Nombre d'entrées `simple` du contenu initial.
+    /// Number of `simple` entries in the initial content.
     const SIMPLE_ENTRIES: usize = 5;
 
     fn exists(tree: &DataTree, path: &str) -> bool {
@@ -1932,7 +1932,7 @@ mod tests {
 
     // ------------------------------------------------------------------ YANG library (RFC 8525, RFC 7895)
 
-    /// Le contenu de `ietf-yang-library:modules-state` et ses entrées `module`.
+    /// The content of `ietf-yang-library:modules-state` and its entries `module`.
     async fn modules_state(bench: &Bench) -> (Value, Vec<Value>) {
         let r = bench
             .send(get("/restconf/data/ietf-yang-library:modules-state"))
@@ -1962,11 +1962,11 @@ mod tests {
             .unwrap_or_else(|| panic!("membre {name} : {v}"))
     }
 
-    // ------------------------------------------------------------------ TLS et authentification (banc HTTPS)
+    // ------------------------------------------------------------------ TLS and authentication (HTTPS testbench)
 
     static TLS_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    /// Dossier temporaire unique, supprimé à la fin du test.
+    /// Unique temporary directory, deleted at the end of the test.
     struct Folder(PathBuf);
 
     impl Folder {
@@ -2017,7 +2017,7 @@ mod tests {
         }
     }
 
-    /// Un certificat feuille et sa clé privée.
+    /// A leaf certificate and its private key.
     struct Leaf {
         pem: String,
         der: Vec<u8>,
@@ -2057,7 +2057,7 @@ mod tests {
         }
     }
 
-    /// Environnement d'un serveur : fichiers de configuration et ce qu'il faut au client.
+    /// Environment of a server: configuration files and what the client needs.
     struct Env {
         _folder: Folder,
         config: nos_north::tls::ConfigTls,
@@ -2079,7 +2079,7 @@ mod tests {
         }
     }
 
-    /// Serveur qui accepte les certificats clients d'une autorité propre à ce test (nom = nom commun).
+    /// Server that accepts client certificates from an authority specific to this test (name = common name).
     fn env_with_clients() -> Env {
         let mut env = env_server();
         let ca_clients = new_authority("Autorite des clients");
@@ -2120,7 +2120,7 @@ mod tests {
         Arc::new(config)
     }
 
-    /// `ClientHello` d'une vieille version (1.0 ou 1.1) que `rustls` ne sait pas parler.
+    /// `ClientHello` of an old version (1.0 or 1.1) that `rustls` does not know how to speak.
     fn client_hello(version: u16) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(&version.to_be_bytes());
@@ -2159,8 +2159,8 @@ mod tests {
         recording
     }
 
-    /// Authentificateur en mémoire : un utilisateur à mot de passe ; le nom d'un certificat est tiré
-    /// par le vrai `name_from_certificate`.
+    /// In-memory authenticator: one user with password; the name of a certificate is taken
+    /// by the real `name_from_certificate`.
     struct AuthTls {
         rules: Vec<nos_north::tls::CertificateNameRule>,
     }
@@ -2271,9 +2271,9 @@ mod tests {
         Some(output)
     }
 
-    /// Le serveur HTTPS de test : `config_server` (code sous test), puis un HTTP/1.1 minimal qui
-    /// authentifie (certificat client, sinon schéma `Basic`) par l'`Authenticator` et passe la requête
-    /// aux portes RESTCONF avec l'identité obtenue. Sans identité : `401`.
+    /// The test HTTPS server: `config_server` (code under test), then a minimal HTTP/1.1 that
+    /// authenticates (client certificate, otherwise `Basic` scheme) through the `Authenticator` and passes the request
+    /// to the RESTCONF listeners with the obtained identity. Without identity: `401`.
     struct HttpsServer {
         address: std::net::SocketAddr,
         task: tokio::task::JoinHandle<()>,
@@ -2371,7 +2371,7 @@ mod tests {
                 Ok(n) => body.extend_from_slice(&buffer[..n]),
             }
         }
-        // Authentification : certificat client d'abord, sinon schéma HTTP `Basic`.
+        // Authentication: client certificate first, otherwise HTTP scheme `Basic`.
         let identity = if let Some(der) = certificate {
             auth.identity_from_certificate(&der, ip, Listener::Restconf)
                 .ok()
@@ -2421,14 +2421,14 @@ mod tests {
         let _ = flow.shutdown().await;
     }
 
-    /// Réponse HTTPS lue : statut, en-têtes (texte), corps (texte).
+    /// HTTPS response read: status, headers (text), body (text).
     struct HttpResponse {
         status: u16,
         in_headers: String,
         body: String,
     }
 
-    /// Une requête HTTPS (`Connection: close`) sur `address` avec la configuration cliente `config`.
+    /// An HTTPS request (`Connection: close`) to `address` with the client configuration `config`.
     async fn https_request(
         address: std::net::SocketAddr,
         config: Arc<rustls::ClientConfig>,
@@ -2487,9 +2487,9 @@ mod tests {
         )
     }
 
-    // ------------------------------------------------------------------ inventaire des exigences
+    // ------------------------------------------------------------------ requirements inventory
 
-    /// Identifiants `MUST` du fichier d'exigences de la RFC.
+    /// `MUST` identifiers from the RFC requirements file.
     fn must_rfc(number_value: &str) -> Vec<String> {
         let path = format!(
             "{}/../../connaissances/exigences/rfc/RFC{number_value}.md",
@@ -2510,7 +2510,7 @@ mod tests {
         ids
     }
 
-    /// Identifiants cités dans le fichier de test par les commentaires de citation.
+    /// Identifiers cited in the test file by citation comments.
     fn file_quotes(name: &str) -> BTreeSet<String> {
         let path = format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"));
         let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path} : {e}"));
@@ -2535,7 +2535,7 @@ mod tests {
         cites
     }
 
-    /// Chaque `MUST` de la RFC est cité par un test ou classé `exigence-na`.
+    /// Each `MUST` of the RFC is cited by a test or classified `exigence-na`.
     fn require_inventory(number_value: &str) {
         let cites = file_quotes(&format!("conformite_rfc{number_value}.rs"));
         let missing_list: Vec<String> = must_rfc(number_value)
@@ -2545,7 +2545,7 @@ mod tests {
         assert!(missing_list.is_empty(), "MUST non cités : {missing_list:?}");
     }
 
-    // ================================================================== RFC 8040 : scénarios communs (données)
+    // ================================================================== RFC 8040: common scenarios (data)
 
     async fn verify_accept_xml_then_406() -> RestconfResponse {
         let bench = Bench::new();
@@ -2692,7 +2692,7 @@ mod tests {
         );
         let r = bench.send(get("/restconf/data/ex:top/simple=b")).await;
         require_error(&r, 404, "invalid-value");
-        // Une entrée de leaf-list.
+        // A leaf-list entry.
         let r = bench
             .send(request(
                 HttpMethod::Delete,
@@ -2758,13 +2758,13 @@ mod tests {
             "entrée « a/b » : {}",
             text(&r)
         );
-        // Décodage unique : `x%2541` est la clé littérale « x%41 » ...
+        // Single decoding: `x%2541` is the literal key "x%41" ...
         let r = bench
             .send(get("/restconf/data/ex:top/simple=x%2541"))
             .await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "pct"), "clé « x%41 » : {}", text(&r));
-        // ... et `x%41` est la clé « xA », qui n'existe pas.
+        // ... and `x%41` is the key "xA", which does not exist.
         let r = bench.send(get("/restconf/data/ex:top/simple=x%41")).await;
         require_error(&r, 404, "invalid-value");
         r
@@ -2780,7 +2780,7 @@ mod tests {
             "pas l'entrée (b,a) : {}",
             text(&r)
         );
-        // L'ordre des clés est celui de `key` : (b,a) est une autre entrée.
+        // The key order is that of `key`: (b,a) is another entry.
         let r = bench.send(get("/restconf/data/ex:top/paire=b,a")).await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "ba"), "entrée (b,a) : {}", text(&r));
@@ -2789,7 +2789,7 @@ mod tests {
             "pas l'entrée (a,b) : {}",
             text(&r)
         );
-        // Une entrée qui n'existe pas.
+        // An entry that does not exist.
         let r = bench.send(get("/restconf/data/ex:top/paire=a,a")).await;
         require_error(&r, 404, "invalid-value");
         r
@@ -2816,11 +2816,11 @@ mod tests {
         let r = bench.send(get("/restconf/data/ex:top/tags=rouge")).await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "rouge"), "{}", text(&r));
-        // Caractère réservé codé en %xx.
+        // Reserved character encoded as %xx.
         let r = bench.send(get("/restconf/data/ex:top/tags=a%2Fb")).await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "a/b"), "{}", text(&r));
-        // Une entrée absente (`vert` existe dans le contenu initial du banc : `populate_server`).
+        // A missing entry (`vert` exists in the testbench initial content: `populate_server`).
         let r = bench.send(get("/restconf/data/ex:top/tags=jaune")).await;
         require_error(&r, 404, "invalid-value");
         r
@@ -2828,7 +2828,7 @@ mod tests {
 
     async fn verify_data_uri_module_without_prefix() -> RestconfResponse {
         let bench = Bench::new();
-        // `bonus` vient du module `example-aug` : le préfixe est obligatoire au changement de module.
+        // `bonus` comes from module `example-aug`: the prefix is mandatory on module change.
         let r = bench.send(get("/restconf/data/ex:top/bonus")).await;
         require_error(&r, 400, "unknown-element");
         let r = bench
@@ -2861,7 +2861,7 @@ mod tests {
 
     async fn verify_data_uri_encoded_comma() -> RestconfResponse {
         let bench = Bench::new();
-        // `a%2Cb` est UNE clé « a,b ».
+        // `a%2Cb` is ONE key "a,b".
         let r = bench
             .send(get("/restconf/data/ex:top/simple=a%2Cb"))
             .await;
@@ -2872,7 +2872,7 @@ mod tests {
             text(&r)
         );
         assert!(contains_chain(&r, "a,b"), "clé décodée : {}", text(&r));
-        // `a,b` non encodée dans une liste à clé simple : deux valeurs de clé pour une clé.
+        // `a,b` not encoded in a list with a simple key: two key values for one key.
         let r = bench.send(get("/restconf/data/ex:top/simple=a,b")).await;
         require_error(&r, 400, "invalid-value");
         r
@@ -2905,7 +2905,7 @@ mod tests {
             text_of(&bench.core.running(), "/ex:top/nom").as_deref(),
             Some("coeur")
         );
-        // Le commit est confirmé : l'écriture est de nouveau permise.
+        // The commit is confirmed: writing is allowed again.
         bench.core.fix_confirmation(None);
         let r = bench
             .send(
@@ -2914,7 +2914,7 @@ mod tests {
             )
             .await;
         require_status(&r, 204);
-        // Cet état n'existe pas pour une confirmation sans `persist` de la même identité : voir NETCONF.
+        // This state does not exist for a confirmation without `persist` from the same identity: see NETCONF.
         let _ = ConfirmedNorthbound {
             timeout: Duration::from_secs(1),
             persist: None,
@@ -2944,7 +2944,7 @@ mod tests {
         let running = bench.core.running();
         assert_eq!(text_of(&running, "/ex:top/nom").as_deref(), Some("coeur"));
         assert!(exists(&running, "/ex:top/simple[id='b']"));
-        // La lecture reste possible.
+        // Reading remains possible.
         let r = bench.send(get("/restconf/data/ex:top/nom")).await;
         require_status(&r, 200);
         r
@@ -2959,14 +2959,14 @@ mod tests {
             )
             .await;
         require_status(&r, 201);
-        // Validée et committée aussitôt dans `running`.
+        // Validated and committed immediately in `running`.
         assert_eq!(
             text_of(&bench.core.running(), "/ex:top/simple[id='n1']/valeur").as_deref(),
             Some("v")
         );
         let r = bench.send(get("/restconf/data/ex:top/simple=n1")).await;
         require_status(&r, 200);
-        // Un plan, puis son application, sans jamais passer par `candidate`.
+        // A plan, then its application, never going through `candidate`.
         let calls: Vec<String> = bench
             .core
             .calls()
@@ -3014,7 +3014,7 @@ mod tests {
             ["transport", "rpc", "protocol", "application"].contains(&kind),
             "error-type : {kind}"
         );
-        // Tous les champs d'une erreur riche.
+        // All fields of a rich error.
         let rich = NorthError::Protocol {
             error_type: ErrorType::Application,
             label: ErrorLabel::LockDenied,
@@ -3055,7 +3055,7 @@ mod tests {
             info.contains("session-id") && info.contains('7'),
             "error-info : {info}"
         );
-        // Le même au format XML.
+        // The same in XML format.
         let r = data::error_response(&rich, SituationHttp::General, BodyFormat::Xml);
         require_status(&r, 409);
         assert_eq!(header(&r, "Content-Type"), Some(XML));
@@ -3097,7 +3097,7 @@ mod tests {
         let top0 = bench.send(get("/restconf/data/ex:top")).await;
         let etag_top0 = header(&top0, "ETag").unwrap_or_default().to_owned();
         assert!(!etag0.is_empty() && !etag_top0.is_empty());
-        // Écriture de configuration par RESTCONF : l'ETag du datastore change.
+        // Configuration write via RESTCONF: the datastore ETag changes.
         let r = bench
             .send(
                 request(HttpMethod::Put, "/restconf/data/ex:top/nom")
@@ -3117,7 +3117,7 @@ mod tests {
         let top1 = bench.send(get("/restconf/data/ex:top")).await;
         let etag_top1 = header(&top1, "ETag").unwrap_or_default().to_owned();
         assert_ne!(etag_top1, etag_top0);
-        // Seules les données d'état changent : ni ETag ni horodatage ne bougent, mais la donnée est lue.
+        // Only state data changes: neither ETag nor timestamp moves, but the data is read.
         bench.core
             .modify_state(|a| set(a, "/ex:top/etat/compteur", "42"));
         let state = bench.send(get(BASE)).await;
@@ -3153,11 +3153,11 @@ mod tests {
         );
         let modified = header(&r1, "Last-Modified").unwrap_or_default().to_owned();
         assert!(modified.ends_with(" GMT"), "date HTTP : {modified}");
-        // Rien n'a changé : mêmes valeurs.
+        // Nothing changed: same values.
         let r2 = bench.send(get(BASE)).await;
         assert_eq!(header(&r2, "ETag"), Some(etag.as_str()));
         assert_eq!(header(&r2, "Last-Modified"), Some(modified.as_str()));
-        // Une écriture de configuration : l'ETag est tenu à jour et rendu dans la réponse de lecture.
+        // A configuration write: the ETag is kept up to date and returned in the read response.
         bench.core
             .write_direct(|a| set(a, "/ex:top/nom", "autre-nom"));
         let r3 = bench.send(get(BASE)).await;
@@ -3167,7 +3167,7 @@ mod tests {
             "ETag changé : {etag} -> {etag3}"
         );
         assert_ne!(header(&r3, "Last-Modified"), Some(modified.as_str()));
-        // Le `ETag` d'une ressource est servi aussi.
+        // The `ETag` of a resource is served too.
         let r = bench.send(get("/restconf/data/ex:top/simple=a")).await;
         assert!(
             header(&r, "ETag").is_some_and(|e| !e.is_empty()),
@@ -3185,7 +3185,7 @@ mod tests {
             .unwrap_or_default()
             .to_owned();
         assert!(!e0.is_empty() && !d0.is_empty());
-        // Un descendant de configuration change : l'ETag de l'ancêtre change (et celui du datastore).
+        // A configuration descendant changes: the ancestor's ETag changes (and that of the datastore).
         bench.core
             .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "autre"));
         let e1 = header(&bench.send(get("/restconf/data/ex:top")).await, "ETag")
@@ -3203,7 +3203,7 @@ mod tests {
         assert_ne!(e1, e0, "ETag de l'ancêtre");
         assert_ne!(d1, d0, "ETag du datastore");
         assert!(!f1.is_empty(), "ETag de la ressource modifiée");
-        // Un descendant plus profond encore.
+        // An even deeper descendant.
         bench.core
             .write_direct(|a| set(a, "/ex:top/paire[k1='a'][k2='b']/val", "profond"));
         let e2 = header(&bench.send(get("/restconf/data/ex:top")).await, "ETag")
@@ -3230,16 +3230,16 @@ mod tests {
         assert_eq!(member(top, "nom").and_then(Value::as_str), Some("coeur"));
         let simples = member(top, "simple").and_then(Value::as_array);
         assert_eq!(simples.map(Vec::len), Some(SIMPLE_ENTRIES), "{}", text(&r));
-        // Le contenu par défaut est `all` : les données d'état sont servies avec la configuration.
+        // The default content is `all`: state data is served with the configuration.
         let counter = member(top, "etat").and_then(|e| member(e, "compteur"));
-        // Valeur posée par `populate_state`.
+        // Value set by `populate_state`.
         assert_eq!(counter.and_then(Value::as_u64), Some(42), "{}", text(&r));
         r
     }
 
     async fn verify_get_default_leaf_not_written() -> RestconfResponse {
         let bench = Bench::new();
-        // `level` n'a jamais été écrite : `GET` direct rend le défaut (5).
+        // `level` was never written: direct `GET` returns the default (5).
         let r = bench.send(get("/restconf/data/ex:top/niveau")).await;
         require_status(&r, 200);
         let v = value_json(&r);
@@ -3249,7 +3249,7 @@ mod tests {
             "{}",
             text(&r)
         );
-        // Même en mode `trim` : la règle de la feuille cible prime sur le mode de base.
+        // Even in `trim` mode: the target leaf's rule takes precedence over the base mode.
         let r = bench
             .send(get("/restconf/data/ex:top/niveau?with-defaults=trim"))
             .await;
@@ -3261,7 +3261,7 @@ mod tests {
             "{}",
             text(&r)
         );
-        // Le mode de base est `explicit` : le défaut non écrit n'est pas dans le conteneur parent.
+        // The base mode is `explicit`: the unwritten default is not in the parent container.
         let r = bench.send(get("/restconf/data/ex:top")).await;
         require_status(&r, 200);
         assert!(!text(&r).contains("niveau"), "{}", text(&r));
@@ -3313,7 +3313,7 @@ mod tests {
             )
             .await;
         require_status(&r, 400);
-        // Une seule entrée : le XML sait la servir.
+        // A single entry: the XML can serve it.
         bench.core.write_direct(|a| {
             for key in ["b", "a,b", "a/b", "x%41"] {
                 a.delete(&cur_path(&format!("/ex:top/simple[id='{key}']")))
@@ -3381,7 +3381,7 @@ mod tests {
         let date = |r: &RestconfResponse| header(r, "Last-Modified").unwrap_or_default().to_owned();
         let ds0 = date(&bench.send(get(BASE)).await);
         assert!(ds0.ends_with(" GMT"), "date du datastore : {ds0}");
-        // Un descendant de configuration change (commit suivant, une heure plus tard).
+        // A configuration descendant changes (next commit, one hour later).
         bench.core
             .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "autre"));
         let ds1 = date(&bench.send(get(BASE)).await);
@@ -3390,10 +3390,10 @@ mod tests {
         let entree1 = date(&bench.send(get("/restconf/data/ex:top/simple=a")).await);
         assert_eq!(top1, ds1, "ex:top : un descendant a changé");
         assert_eq!(entree1, ds1, "simple=a : sa feuille a changé");
-        // Une ressource intacte : son propre horodatage ou celui du datastore.
+        // An unchanged resource: its own timestamp or that of the datastore.
         let name = date(&bench.send(get("/restconf/data/ex:top/nom")).await);
         assert!(name == ds0 || name == ds1, "ex:top/nom : {name}");
-        // Seule une donnée d'état change : aucun horodatage ne bouge.
+        // Only a state data item changes: no timestamp moves.
         bench.core
             .modify_state(|a| set(a, "/ex:top/etat/compteur", "9"));
         assert_eq!(date(&bench.send(get(BASE)).await), ds1);
@@ -3427,7 +3427,7 @@ mod tests {
         let accept_patch = header(&r, "Accept-Patch").unwrap_or_default();
         assert!(accept_patch.contains(JSON), "Accept-Patch : {accept_patch}");
         assert!(accept_patch.contains(XML), "Accept-Patch : {accept_patch}");
-        // Le datastore aussi.
+        // The datastore too.
         let r = bench.send(request(HttpMethod::Options, BASE)).await;
         require_status(&r, 200);
         let permitted_items = permitted_methods(&r);
@@ -3552,7 +3552,7 @@ mod tests {
 
     async fn verify_post_creation_201_location() -> RestconfResponse {
         let bench = Bench::new();
-        // Enfant d'un conteneur : une entrée de liste à clé simple.
+        // Child of a container: a list entry with a simple key.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top")
@@ -3574,7 +3574,7 @@ mod tests {
             text_of(&bench.core.running(), "/ex:top/simple[id='nouveau']/valeur").as_deref(),
             Some("vn")
         );
-        // Clé composée : une seule clé dans l'URI, séparée par une virgule.
+        // Composite key: a single key in the URI, separated by a comma.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top")
@@ -3587,7 +3587,7 @@ mod tests {
             place.ends_with("/restconf/data/ex:top/paire=c,d"),
             "Location : {place}"
         );
-        // Caractères réservés de la clé : codés en %xx dans le `Location`.
+        // Reserved characters of the key: encoded as %xx in the `Location`.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top")
@@ -3601,7 +3601,7 @@ mod tests {
             "Location : {place}"
         );
         assert!(exists(&bench.core.running(), "/ex:top/simple[id='p,q/r']"));
-        // Enfant d'une entrée de liste : une feuille.
+        // Child of a list entry: a leaf.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top/simple=b")
@@ -3636,7 +3636,7 @@ mod tests {
             text_of(&bench.core.running(), "/ex:autre/x").as_deref(),
             Some("1")
         );
-        // Le conteneur existe maintenant : un second `POST` échoue.
+        // The container now exists: a second `POST` fails.
         let r = bench
             .send(request(HttpMethod::Post, BASE).with_json(r#"{"ex:autre":{"x":"2"}}"#))
             .await;
@@ -3647,7 +3647,7 @@ mod tests {
     async fn verify_post_two_instances_400() -> RestconfResponse {
         let bench = Bench::new();
         let prior = bench.core.commit_count();
-        // Deux entrées d'une liste dans un seul corps.
+        // Two entries of a list in a single body.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top")
@@ -3655,7 +3655,7 @@ mod tests {
             )
             .await;
         require_error(&r, 400, "malformed-message");
-        // Deux membres de premier niveau.
+        // Two first-level members.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top")
@@ -3684,7 +3684,7 @@ mod tests {
             "l'entrée existante n'est pas modifiée"
         );
         assert_eq!(bench.core.commit_count(), prior, "aucun commit");
-        // Une feuille existante aussi.
+        // An existing leaf too.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top")
@@ -3715,7 +3715,7 @@ mod tests {
             Some("vb")
         );
         assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
-        // Clé composée : un seul des deux composants change.
+        // Composite key: only one of the two components changes.
         let r = bench
             .send(
                 request(HttpMethod::Put, "/restconf/data/ex:top/paire=a,b")
@@ -3741,7 +3741,7 @@ mod tests {
             text_of(&bench.core.running(), "/ex:top/simple[id='n1']/note").as_deref(),
             Some("n")
         );
-        // La ressource existe : remplacement, `204` sans corps ; la feuille absente du corps disparaît.
+        // The resource exists: replacement, `204` without body; the leaf absent from the body disappears.
         let r = bench
             .send(
                 request(HttpMethod::Put, uri)
@@ -3759,7 +3759,7 @@ mod tests {
             !exists(&running, "/ex:top/simple[id='n1']/note"),
             "remplacement, pas fusion"
         );
-        // Une feuille existante.
+        // An existing leaf.
         let r = bench
             .send(
                 request(HttpMethod::Put, "/restconf/data/ex:top/nom")
@@ -4254,9 +4254,9 @@ mod tests {
         let r = verify_error_without_fixed_accept_type().await;
         assert!(!r.is_empty() && r.windows(2).all(|p| p[0] == p[1]));
     }
-    // ================================================================== RFC 8040 : écrits pour ce fichier
+    // ================================================================== RFC 8040: written for this file
 
-    /// `GET /restconf/data/example:top<request>` en JSON : le contenu du membre `top`.
+    /// `GET /restconf/data/example:top<request>` in JSON: the content of member `top`.
     async fn top_json(bench: &Bench, request: &str) -> Value {
         let r = bench
             .send(get(&format!("/restconf/data/ex:top{request}")))
@@ -4271,7 +4271,7 @@ mod tests {
         top.get(name).is_some()
     }
 
-    /// Les identifiants de `order`, dans l'ordre de la réponse.
+    /// The identifiers of `order`, in response order.
     async fn order_ids(bench: &Bench) -> Vec<String> {
         let r = bench.send(get("/restconf/data/ex:top/ordre")).await;
         require_status(&r, 200);
@@ -4289,7 +4289,7 @@ mod tests {
     const POINT_X: &str = "/restconf/data/ex:top/ordre=x";
     const POINT_Y: &str = "/restconf/data/ex:top/ordre=y";
 
-    /// `insert` et `point` avec `POST` : première, dernière, avant, après.
+    /// `insert` and `point` with `POST`: first, last, before, after.
     async fn verify_insert_post_and_point() -> bool {
         let case: [(&str, &[&str]); 4] = [
             ("insert=first", &["n", "x", "y"]),
@@ -4314,7 +4314,7 @@ mod tests {
             require_status(&r, 201);
             assert_eq!(order_ids(&bench).await, expected, "{request}");
         }
-        // Sans `insert`, l'entrée est ajoutée à la fin d'une liste ordonnée par l'utilisateur.
+        // Without `insert`, the entry is appended to the end of a user-ordered list.
         let bench = Bench::new();
         require_status(
             &bench
@@ -4326,7 +4326,7 @@ mod tests {
         order_ids(&bench).await == ["x", "y", "n"]
     }
 
-    /// `insert` et `point` avec `PUT` (création d'une entrée).
+    /// `insert` and `point` with `PUT` (entry creation).
     async fn verify_insert_put_and_point() -> RestconfResponse {
         let case: [(&str, &[&str]); 3] = [
             ("insert=first", &["n", "x", "y"]),
@@ -4409,7 +4409,7 @@ mod tests {
             "{}",
             text(&r)
         );
-        // La YANG library (RFC 8525) est servie aussi.
+        // The YANG library (RFC 8525) is served too.
         let r = bench
             .send(get("/restconf/data/ietf-yang-library:yang-library"))
             .await;
@@ -4459,7 +4459,7 @@ mod tests {
         assert_eq!(read_items, expected_values, "une entrée par module utilisé");
     }
 
-    // ------------------------------------------------------------------ TLS et authentification
+    // ------------------------------------------------------------------ TLS and authentication
 
     // exigence: RFC8040-2.1-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4468,7 +4468,7 @@ mod tests {
         let env = env_server();
         let bench = Bench::new();
         let server = serve_https(&env, &bench).await;
-        // TLS 1.3 et TLS 1.2 : poignée de main réussie.
+        // TLS 1.3 and TLS 1.2: handshake succeeds.
         for (versions, expected_value) in [
             (
                 vec![&rustls::version::TLS13],
@@ -4490,7 +4490,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("poignée {expected_value:?} : {e}"));
             assert_eq!(flow.get_ref().1.protocol_version(), Some(expected_value));
         }
-        // TLS 1.0 et 1.1 : alerte fatale `protocol_version`.
+        // TLS 1.0 and 1.1: fatal alert `protocol_version`.
         for (version, name) in [(0x0301u16, "TLS 1.0"), (0x0302, "TLS 1.1")] {
             let mut tcp = tokio::net::TcpStream::connect(server.address)
                 .await
@@ -4523,7 +4523,7 @@ mod tests {
         let env = env_server();
         let bench = Bench::new();
         let server = serve_https(&env, &bench).await;
-        // HTTP en clair sur le port : aucune donnée n'est servie.
+        // Plain HTTP on the port: no data is served.
         let mut tcp = tokio::net::TcpStream::connect(server.address)
             .await
             .unwrap_or_else(|e| panic!("connexion : {e}"));
@@ -4545,7 +4545,7 @@ mod tests {
         );
         assert!(!text.contains("coeur"), "aucune donnée : {text:?}");
         assert_eq!(bench.core.commit_count(), 1);
-        // Témoin : la même requête en TLS est servie.
+        // Control: the same request over TLS is served.
         let r = https_request(
             server.address,
             client_tls(&env, rustls::ALL_VERSIONS, None),
@@ -4562,7 +4562,7 @@ mod tests {
         let env = env_server();
         let bench = Bench::new();
         let server = serve_https(&env, &bench).await;
-        // Une URL `https://localhost:<port>/restconf/...` est servie ; il n'y a pas d'autre schéma.
+        // A `https://localhost:<port>/restconf/...` URL is served; there is no other scheme.
         let r = https_request(
             server.address,
             client_tls(&env, rustls::ALL_VERSIONS, None),
@@ -4607,7 +4607,7 @@ mod tests {
         let bench = Bench::new();
         let server = serve_https(&env, &bench).await;
         let client = client_tls(&env, rustls::ALL_VERSIONS, None);
-        // Sans authentification, ou avec un mauvais mot de passe : `401`, aucune donnée.
+        // Without authentication, or with a wrong password: `401`, no data.
         for authorization in [
             None,
             Some(basic("alice", "faux")),
@@ -4623,7 +4623,7 @@ mod tests {
             assert_eq!(r.status, 401, "{authorization:?} : {}", r.body);
             assert!(!r.body.contains("coeur"), "{}", r.body);
         }
-        // Avec les bons identifiants : `200`.
+        // With the correct credentials: `200`.
         let r = https_request(
             server.address,
             client,
@@ -4649,7 +4649,7 @@ mod tests {
         .await
         .unwrap_or_else(|e| panic!("HTTPS : {e}"));
         assert_eq!(r.status, 200, "schéma Basic accepté : {}", r.body);
-        // Un schéma inconnu n'authentifie pas ; la réponse `401` annonce `Basic`.
+        // An unknown scheme does not authenticate; the response `401` announces `Basic`.
         let r = https_request(
             server.address,
             client,
@@ -4665,7 +4665,7 @@ mod tests {
         );
     }
 
-    /// Dernier auteur de commit connu du cœur.
+    /// Last commit author known to the core.
     async fn last_author(bench: &Bench) -> String {
         let identity = Identity::new_value(
             "controle",
@@ -4692,7 +4692,7 @@ mod tests {
         let ca = env.clients.as_ref().unwrap_or_else(|| panic!("autorité"));
         let cert_client = leaf(ca, "cert-carole", true);
         let client = client_tls(&env, rustls::ALL_VERSIONS, Some(&cert_client));
-        // Sans aucun en-tête d'authentification : l'identité est le nom associé au certificat.
+        // Without any authentication header: the identity is the name associated with the certificate.
         let r = https_request(
             server.address,
             client,
@@ -4726,7 +4726,7 @@ mod tests {
         .await
         .unwrap_or_else(|e| panic!("HTTPS : {e}"));
         assert_eq!(r.status, 204, "{}", r.body);
-        // Sans certificat client : le nom vient du schéma HTTP.
+        // Without client certificate: the name comes from the HTTP scheme.
         assert_eq!(last_author(&bench).await, "alice");
     }
 
@@ -4738,7 +4738,7 @@ mod tests {
         let server = serve_https(&env, &bench).await;
         let client = client_tls(&env, rustls::ALL_VERSIONS, None);
         let prior = bench.core.commit_count();
-        // Aucune opération (lecture, écriture, suppression) sans être authentifié.
+        // No operation (read, write, delete) without being authenticated.
         for request in [
             get_http("/restconf/data/ex:top", None),
             put_http("/restconf/data/ex:top/nom", r#"{"ex:nom":"pirate"}"#, None),
@@ -4763,7 +4763,7 @@ mod tests {
         let env = env_server();
         let bench = Bench::new();
         let server = serve_https(&env, &bench).await;
-        // Un seul accès : par TLS. Le texte de la RFC rappelle §2.1 : TLS 1.2 au moins, jamais de clair.
+        // A single access: over TLS. The RFC text recalls §2.1: TLS 1.2 at least, never plain text.
         let r = https_request(
             server.address,
             client_tls(&env, &[&rustls::version::TLS12], None),
@@ -4795,7 +4795,7 @@ mod tests {
         assert!(r.in_headers.contains("WWW-Authenticate"), "{}", r.in_headers);
     }
 
-    // ------------------------------------------------------------------ découverte
+    // ------------------------------------------------------------------ discovery
 
     // exigence: RFC8040-3.1-MUST-2
     #[tokio::test]
@@ -4841,7 +4841,7 @@ mod tests {
             api.get("yang-library-version"),
             Some(&Value::from(discovery::VERSION_YANG_LIBRARY))
         );
-        // En XML : élément `restconf` dans l'espace de noms de `ietf-restconf`.
+        // In XML: element `restconf` in the namespace of `ietf-restconf`.
         let r = bench
             .send(get("/restconf").without_header("Accept").header("Accept", XML))
             .await;
@@ -4882,7 +4882,7 @@ mod tests {
                 .any(|a| a.starts_with("operation")),
             "lister n'exécute rien"
         );
-        // Chaque opération listée existe (aucune opération fantôme).
+        // Each listed operation exists (no phantom operation).
         for rpc in &operations {
             let r = bench
                 .send(get(&format!("/restconf/operations/{rpc}")))
@@ -4939,7 +4939,7 @@ mod tests {
     #[tokio::test]
     async fn rfc8040_3_6_1_must_1() {
         let bench = Bench::new();
-        // L'entrée a un nœud obligatoire : le corps est exigé.
+        // The input has a mandatory node: the body is required.
         let r = bench
             .send(request(
                 HttpMethod::Post,
@@ -4975,7 +4975,7 @@ mod tests {
     #[tokio::test]
     async fn rfc8040_3_6_1_must_2() {
         let bench = Bench::new();
-        // Pas d'entrée : aucun corps n'est permis.
+        // No input: no body is allowed.
         let r = bench
             .send(post(
                 "/restconf/operations/ex:redemarrer",
@@ -5005,7 +5005,7 @@ mod tests {
         assert_eq!(header(&r, "Content-Type"), Some(JSON));
         let v = value_json(&r);
         assert_eq!(v["ex:output"]["resultat"], serde_json::json!(42), "{v}");
-        // En XML : `<output>` dans l'espace de noms du module.
+        // In XML: `<output>` in the module's namespace.
         let r = bench
             .send(
                 post("/restconf/operations/ex:calculer", body)
@@ -5048,7 +5048,7 @@ mod tests {
                 .is_some_and(|m| m.contains("panne")),
             "{error}"
         );
-        // En XML aussi : un corps `errors`.
+        // In XML too: a `errors` body.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/operations/ex:echouer")
@@ -5061,7 +5061,7 @@ mod tests {
         assert!(text(&r).contains("operation-failed"), "{}", text(&r));
     }
 
-    /// Chemin d'une URL de la feuille `schema` (relative ou absolue).
+    /// Path of a URL of the leaf `schema` (relative or absolute).
     fn url_path(url: &str) -> String {
         match url.split_once("://") {
             Some((_, remains)) => remains
@@ -5077,7 +5077,7 @@ mod tests {
         let bench = Bench::new();
         let (_, modules) = modules_state(&bench).await;
         let example = named_entry(&modules, "ex").unwrap_or_else(|| panic!("module ex listé"));
-        // Le cœur sert le texte du module : la feuille `schema` est présente et l'URL est valide.
+        // The core serves the module text: the leaf `schema` is present and the URL is valid.
         let url = member_text(example, "schema");
         let r = bench
             .send(
@@ -5095,7 +5095,7 @@ mod tests {
         );
     }
 
-    // ------------------------------------------------------------------ validateurs et NETCONF
+    // ------------------------------------------------------------------ validators and NETCONF
 
     async fn verify_headers_after_netconf_write() -> bool {
         let bench = Bench::new();
@@ -5111,7 +5111,7 @@ mod tests {
             !etag0.is_empty() && modifie0.ends_with(" GMT"),
             "{etag0} {modifie0}"
         );
-        // Une écriture par NETCONF dans `running` : l'ETag et l'horodatage du datastore suivent.
+        // A write via NETCONF into `running`: the datastore ETag and timestamp follow.
         wait_ok(
             &bench
                 .rpc(&a, &edit_top("running", "", "<nom>par-netconf</nom>"))
@@ -5127,7 +5127,7 @@ mod tests {
             lu(&bench.send(get(BASE)).await),
             (etag1.clone(), modifie1.clone())
         );
-        // Une deuxième écriture, un autre ETag.
+        // A second write, a different ETag.
         wait_ok(
             &bench
                 .rpc(&a, &edit_top("running", "", "<nom>encore</nom>"))
@@ -5157,11 +5157,11 @@ mod tests {
     #[tokio::test]
     async fn rfc8040_3_5_4_must_1() {
         let bench = Bench::new();
-        // `level` n'est pas écrit : sa valeur par défaut YANG est utilisée à la lecture `report-all`.
+        // `level` is not written: its YANG default value is used on the `report-all` read.
         assert_eq!(bench.core.value_running("/ex:top/niveau"), None);
         let top = top_json(&bench, "?with-defaults=report-all").await;
         assert_eq!(top["niveau"], serde_json::json!(5), "{top}");
-        // Le mode de base ne la rapporte pas.
+        // The base mode does not report it.
         assert!(!has_member(&top_json(&bench, "").await, "niveau"));
     }
 
@@ -5169,7 +5169,7 @@ mod tests {
     #[tokio::test]
     async fn rfc8040_4_3_must_7() {
         let bench = Bench::new();
-        // Plusieurs instances : ETag et horodatage de la première instance.
+        // Several instances: ETag and timestamp of the first instance.
         let list = bench.send(get("/restconf/data/ex:top/ordre")).await;
         let first_one = bench.send(get("/restconf/data/ex:top/ordre=x")).await;
         require_status(&list, 200);
@@ -5196,7 +5196,7 @@ mod tests {
         assert_eq!(r.status, 201);
     }
 
-    // ------------------------------------------------------------------ paramètres de requête
+    // ------------------------------------------------------------------ request parameters
 
     // exigence: RFC8040-4.8-MUST-1
     #[tokio::test]
@@ -5240,7 +5240,7 @@ mod tests {
                 .await;
             require_error(&r, 400, "invalid-value");
         }
-        // Un paramètre qui n'est pas permis pour la méthode : `DELETE ?depth=1`.
+        // A parameter not allowed for the method: `DELETE ?depth=1`.
         let r = bench
             .send(delete("/restconf/data/ex:top/simple=b?depth=1"))
             .await;
@@ -5252,14 +5252,14 @@ mod tests {
     #[tokio::test]
     async fn rfc8040_4_8_1_must_1() {
         let bench = Bench::new();
-        // `config` : sans les nœuds d'état.
+        // `config`: without the state nodes.
         let top = top_json(&bench, "?content=config").await;
         assert!(has_member(&top, "nom") && !has_member(&top, "etat"), "{top}");
-        // `nonconfig` : l'état seulement.
+        // `nonconfig`: state only.
         let top = top_json(&bench, "?content=nonconfig").await;
         assert!(has_member(&top, "etat"), "{top}");
         assert!(!has_member(&top, "nom") && !has_member(&top, "simple"), "{top}");
-        // `all` et sans paramètre : les deux.
+        // `all` and without parameter: both.
         for request in ["?content=all", ""] {
             let top = top_json(&bench, request).await;
             assert!(
@@ -5274,7 +5274,7 @@ mod tests {
     async fn rfc8040_4_8_5_must_1() {
         let bench = Bench::new();
         let prior = bench.core.commit_count();
-        // `before` et `after` exigent `point` ; `point` exige `insert`.
+        // `before` and `after` require `point`; `point` requires `insert`.
         for request in [
             "insert=before",
             "insert=after",
@@ -5288,7 +5288,7 @@ mod tests {
                 .await;
             require_error(&r, 400, "invalid-value");
         }
-        // Un point qui n'existe pas.
+        // An endpoint that does not exist.
         let r = bench
             .send(post(
                 "/restconf/data/ex:top?insert=after&point=/restconf/data/ex:top/ordre=zzz",
@@ -5338,13 +5338,13 @@ mod tests {
 
     async fn verify_with_defaults_trim() -> Value {
         let bench = Bench::new();
-        // Écrit par le client à sa valeur par défaut : retiré en `trim`.
+        // Written by the client with its default value: removed in `trim`.
         bench.core.set_running("/ex:top/niveau", "5");
         let top = top_json(&bench, "").await;
         assert_eq!(top["niveau"], serde_json::json!(5), "mode de base : {top}");
         let top = top_json(&bench, "?with-defaults=trim").await;
         assert!(!has_member(&top, "niveau"), "{top}");
-        // Donnée d'état à sa valeur par défaut : retirée aussi.
+        // State data at its default value: removed too.
         assert!(top["etat"].get("mode").is_none(), "{top}");
         assert_eq!(top["etat"]["compteur"], serde_json::json!(42), "{top}");
         assert_eq!(top["nom"], serde_json::json!("coeur"));
@@ -5353,7 +5353,7 @@ mod tests {
 
     async fn verify_with_defaults_explicit() -> Value {
         let bench = Bench::new();
-        // Pas écrit : absent. Écrit par le client : présent. État : présent.
+        // Not written: absent. Written by the client: present. State: present.
         let top = top_json(&bench, "?with-defaults=explicit").await;
         assert!(!has_member(&top, "niveau"), "{top}");
         assert_eq!(top["etat"]["mode"], serde_json::json!("auto"), "{top}");
@@ -5365,7 +5365,7 @@ mod tests {
 
     async fn verify_with_defaults_tagged() -> RestconfResponse {
         let bench = Bench::new();
-        // JSON : métadonnée `ietf-netconf-with-defaults:default` (RFC 7952).
+        // JSON: metadata `ietf-netconf-with-defaults:default` (RFC 7952).
         let top = top_json(&bench, "?with-defaults=report-all-tagged").await;
         assert_eq!(top["niveau"], serde_json::json!(5), "{top}");
         assert_eq!(
@@ -5378,7 +5378,7 @@ mod tests {
                 .is_none_or(|m| m.get("ietf-netconf-with-defaults:default").is_none()),
             "un nœud qui n'est pas un défaut n'est pas marqué : {top}"
         );
-        // XML : attribut `default="true"` dans l'espace de noms de la RFC 6243.
+        // XML: attribute `default="true"` in the RFC 6243 namespace.
         let r = bench
             .send(
                 get("/restconf/data/ex:top?with-defaults=report-all-tagged")
@@ -5433,12 +5433,12 @@ mod tests {
 
     async fn verify_basic_mode_explicit() -> RestconfResponse {
         let bench = Bench::new();
-        // Sans paramètre : le mode de base `explicit`, comme `?with-defaults=explicit`.
+        // Without parameter: the base mode `explicit`, like `?with-defaults=explicit`.
         let without = top_json(&bench, "").await;
         let explicit = top_json(&bench, "?with-defaults=explicit").await;
         assert_eq!(without, explicit);
         assert!(!has_member(&without, "niveau"), "{without}");
-        // La capacité `defaults` l'annonce.
+        // The capability `defaults` announces it.
         let r = bench
             .send(get(
                 "/restconf/data/ietf-restconf-monitoring:restconf-state/capabilities",
@@ -5467,7 +5467,7 @@ mod tests {
     #[tokio::test]
     async fn rfc8040_4_8_9_must_9() {
         let bench = Bench::new();
-        // Le paramètre est annoncé (capacité `with-defaults`) : il est pris en charge.
+        // The parameter is announced (capability `with-defaults`): it is supported.
         let r = bench
             .send(get(
                 "/restconf/data/ietf-restconf-monitoring:restconf-state/capabilities",
@@ -5504,7 +5504,7 @@ mod tests {
         assert_eq!(r.status, 400);
     }
 
-    // ------------------------------------------------------------------ capacités et paramètres (§5.1, §9)
+    // ------------------------------------------------------------------ capabilities and parameters (§5.1, §9)
 
     async fn capabilities_restconf_announced(bench: &Bench) -> Vec<String> {
         let r = bench
@@ -5540,7 +5540,7 @@ mod tests {
             announced_items, expected_values,
             "liste exacte, pas de capacité de flux avant J7"
         );
-        // Tout paramètre annoncé est accepté, tout paramètre non annoncé est refusé.
+        // Every announced parameter is accepted, every non-announced parameter is refused.
         for request in ["?depth=1", "?fields=nom", "?with-defaults=trim"] {
             let r = bench
                 .send(get(&format!("/restconf/data/ex:top{request}")))
@@ -5559,7 +5559,7 @@ mod tests {
     #[tokio::test]
     async fn rfc8040_5_1_must_2() {
         let bench = Bench::new();
-        // Valeurs encodées en `%xx` : décodées une fois.
+        // Values encoded in `%xx`: decoded once.
         let top = top_json(&bench, "?fields=n%6Fm").await;
         assert_eq!(top["nom"], serde_json::json!("coeur"), "{top}");
         assert!(!has_member(&top, "simple"), "seul `nom` est demandé : {top}");
@@ -5567,7 +5567,7 @@ mod tests {
         assert!(has_member(&top, "nom"), "{top}");
         let top = top_json(&bench, "?with-defaults=tr%69m").await;
         assert!(has_member(&top, "nom"), "{top}");
-        // Un encodage invalide est refusé.
+        // An invalid encoding is refused.
         for request in ["?depth=%zz", "?fields=%", "?with-defaults=%4"] {
             let r = bench
                 .send(get(&format!("/restconf/data/ex:top{request}")))

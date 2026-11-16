@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-# Banc de mesure de J2 : RocksDB comme moteur de comparaison.
+# J2 measurement testbed: RocksDB as the comparison engine.
 rocksdb = ["dep:rocksdb"]
 
 [dependencies]

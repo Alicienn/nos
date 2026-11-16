@@ -1,4 +1,4 @@
-# Mesure chaque Set gNMI tracked d'un Get qui relit les mêmes feuilles, simulateur TLS local compris.
+# Measures each gNMI Set followed by a Get that reads back the same leaves, including the local TLS simulator.
 mesures:
   - id: j5_aller_retour_gnmi_200
     type: aller_retour_gnmi

@@ -1,5 +1,5 @@
-//! Propriétés (WP325T) : annexes de transaction (`nos-txn`), `failure_persistence: None`, peu de cas
-//! (chaque cas démarre des simulateurs SSH réels).
+//! Properties (WP325T): transaction annexes (`nos-txn`), `failure_persistence: None`, few cases
+//! (each case starts real SSH simulators).
 
 use proptest::prelude::{ProptestConfig, Strategy, any, prop, prop_assert};
 use proptest::test_runner::TestRunner;
@@ -67,7 +67,7 @@ const MODULE_YANG: &str = r#"module nos-wp325t {
 "#;
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (no unwrap or expect)
 // ---------------------------------------------------------------------------------------
 
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
@@ -78,7 +78,7 @@ fn present<T>(value: Option<T>, context: &str) -> T {
     value.unwrap_or_else(|| panic!("{context} : absent"))
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `path_prefix`.
+/// Random hexadecimal string prefixed with `path_prefix`.
 fn random(path_prefix: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -95,23 +95,23 @@ fn random(path_prefix: &str) -> String {
     output
 }
 
-/// Garde la valeur pour toute la durée du processus (test seulement : les poignées sont partagées
-/// avec des tâches).
+/// Keeps the value for the whole process lifetime (test only: the handles are shared
+/// with tasks).
 fn leak<T>(value: T) -> &'static T {
     Box::leak(Box::new(value))
 }
 
-/// Identifiants posés par le parent dans l'environnement de l'enfant.
+/// Credentials set by the parent in the child's environment.
 #[derive(Clone)]
 struct Credentials {
     user: String,
     password: String,
 }
 
-/// Les équipements lisent leurs identifiants dans l'environnement et l'édition 2024 interdit
-/// `set_var` sans `unsafe` : le test relance son propre binaire (`--exact`) avec des variables posées
-/// par `Command::env`. Dans l'enfant : rend les identifiants. Dans le parent : lance l'enfant, vérifie
-/// qu'il a réussi, rend `None`.
+/// Devices read their credentials from the environment, and edition 2024 forbids
+/// `set_var` without `unsafe`: the test re-runs its own binary (`--exact`) with variables set
+/// by `Command::env`. In the child: returns the credentials. In the parent: runs the child, checks
+/// that it succeeded, returns `None`.
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
@@ -142,7 +142,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Données de test
+// Test data
 // ---------------------------------------------------------------------------------------
 
 fn element(name: &str) -> NodeXml {
@@ -172,7 +172,7 @@ fn data(children: Vec<NodeXml>) -> NodeXml {
     d
 }
 
-/// Config de départ de chaque équipement.
+/// Starting config of each device.
 fn config_departure() -> NodeXml {
     data(vec![conf(
         "routeur",
@@ -180,7 +180,7 @@ fn config_departure() -> NodeXml {
     )])
 }
 
-/// Config voulue : la description d'`eth0` change.
+/// Target config: the description of `eth0` changes.
 fn config_of(description: &str) -> NodeXml {
     data(vec![conf(
         "routeur",
@@ -196,7 +196,7 @@ fn schema() -> Arc<YangContext> {
     Arc::new(ok(builder.compile(), "compilation du module"))
 }
 
-/// Arbre de données des racines `conf` d'un `<data>`.
+/// Data tree of the roots `conf` of a `<data>`.
 fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     let xml: String = root
         .children
@@ -214,10 +214,10 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
 }
 
 // ---------------------------------------------------------------------------------------
-// Horloge, fournisseur d'équipements, connecteur du banc
+// Clock, device provider, testbed connector
 // ---------------------------------------------------------------------------------------
 
-/// Horloge de test : chaque lecture avance d'une seconde (heures de commit strictement croissantes).
+/// Test clock: each read advances by one second (commit times strictly increasing).
 struct TestClock(AtomicU64);
 
 impl TestClock {
@@ -232,8 +232,8 @@ impl Clock for TestClock {
     }
 }
 
-/// Un seul module de test ; les réglages viennent du profil de chaque équipement et de ses
-/// capacités mémorisées (pas de connexion).
+/// A single test module; the settings come from each device's profile and its
+/// stored capabilities (no connection).
 struct BenchProvider {
     schema: Arc<YangContext>,
     profile: DeviceProfile,
@@ -260,8 +260,8 @@ impl DeviceProvider for BenchProvider {
 
 type Condition = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// Attend (au plus 10 s) qu'une condition devienne vraie ; sert à imposer un ordre aux équipements
-/// (par exemple « `r2` ne se connecte qu'une fois `r1` prêt »).
+/// Waits (at most 10 s) for a condition to become true; used to impose an order on devices
+/// (for example "`r2` only connects once `r1` is ready").
 async fn wait(condition: &Condition) {
     for _ in 0..5000 {
         if condition() {
@@ -271,8 +271,8 @@ async fn wait(condition: &Condition) {
     }
 }
 
-/// Connecteur du banc : une session réelle (simulateur) par équipement, plus des commandes de test :
-/// compter les connexions, retenir une connexion jusqu'à une condition.
+/// Testbed connector: one real session (simulator) per device, plus test commands:
+/// count connections, hold a connection until a condition.
 struct BenchConnector {
     by_port: BTreeMap<u16, NetconfConnector>,
     openings: AtomicUsize,
@@ -307,7 +307,7 @@ impl Connector for BenchConnector {
 }
 
 // ---------------------------------------------------------------------------------------
-// Banc : simulateurs, magasin, inventaire (équipements de type A : `candidate`, commit confirmé 1.1,
+// Testbed: simulators, store, inventory (type A devices: `candidate`, confirmed commit 1.1,
 // `validate`)
 // ---------------------------------------------------------------------------------------
 
@@ -324,7 +324,7 @@ fn profile_yaml() -> String {
     )
 }
 
-/// Un équipement simulé à créer.
+/// A simulated device to create.
 struct Spec {
     name: String,
     outages: Vec<Failure>,
@@ -344,7 +344,7 @@ impl Spec {
     }
 }
 
-/// `r1`, `r2`... sans panne.
+/// `r1`, `r2`... without failure.
 fn specs(n: usize) -> Vec<Spec> {
     (1..=n).map(|i| Spec::new(&format!("r{i}"))).collect()
 }
@@ -370,7 +370,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
     ok(Simulator::start(cfg).await, "démarrage du simulateur")
 }
 
-/// Le magasin vu du test : dernier numéro de commit et commits écrits depuis le début du banc.
+/// The store as seen by the test: last commit number and commits written since the start of the testbed.
 struct Bench {
     sims: BTreeMap<String, SimulatorHandle>,
     store: Store,
@@ -382,7 +382,7 @@ struct Bench {
 }
 
 impl Bench {
-    /// Démarre les simulateurs, déclare les équipements et les synchronise.
+    /// Starts the simulators, declares the devices and syncs them.
     async fn create(ids: Credentials, specs: Vec<Spec>) -> &'static Bench {
         let store = ok(Store::in_memory(), "magasin");
         let schema = schema();
@@ -473,7 +473,7 @@ impl Bench {
         }
     }
 
-    /// Contexte de transaction avec les réglages par défaut.
+    /// Transaction context with default settings.
     fn ctx(&self) -> TransactionContext<'_, BenchConnector> {
         TransactionContext::new(
             &self.store,
@@ -488,8 +488,8 @@ impl Bench {
         tree_of(&self.schema, root)
     }
 
-    /// Transaction qui change une description par équipement (config voulue complète), avec des
-    /// annexes (`Some` : écrite, `None` : retirée).
+    /// Transaction that changes one description per device (complete target config), with
+    /// annexes (`Some`: written, `None`: removed).
     fn transaction(
         &self,
         requested: &[(&str, NodeXml)],
@@ -515,17 +515,17 @@ impl Bench {
         OptionsTransaction::new_items("alice", "deploy 1")
     }
 
-    /// Annexe lue dans le magasin.
+    /// Annex read from the store.
     fn annex(&self, key: &str) -> Option<Vec<u8>> {
         ok(self.store.read_annex(key), "lecture de l'annexe")
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Journal des simulateurs : ce que chaque équipement a reçu
+// Simulator log: what each device received
 // ---------------------------------------------------------------------------------------
 
-/// Nom de l'opération d'un message reçu, avec son datastore : `hello`, `lock:candidate`,
+/// Operation name of a received message, with its datastore: `hello`, `lock:candidate`,
 /// `get-config:running`, `edit-config:candidate`, `validate:candidate`, `commit-confirmed`, etc.
 fn operation_name(xml: &str) -> String {
     let Ok(root) = NodeXml::parse(xml) else {
@@ -556,7 +556,7 @@ fn operation_name(xml: &str) -> String {
     }
 }
 
-/// Opérations reçues par le simulateur, dans l'ordre (le `<hello>` en premier).
+/// Operations received by the simulator, in order (the `<hello>` first).
 fn ops_of(sim: &SimulatorHandle) -> Vec<String> {
     sim.log()
         .into_iter()
@@ -569,7 +569,7 @@ fn in_strings(ops: &[&str]) -> Vec<String> {
     ops.iter().map(|o| (*o).to_owned()).collect()
 }
 
-/// Journal complet d'un équipement de type A (contrat WP203 §2.3) : 13 messages.
+/// Full log of a type A device (contract WP203 §2.3): 13 messages.
 fn ops_type_a() -> Vec<String> {
     in_strings(&[
         "hello",
@@ -588,7 +588,7 @@ fn ops_type_a() -> Vec<String> {
     ])
 }
 
-/// L'application doit réussir : rend le rapport.
+/// The application must succeed: returns the report.
 fn succeeded(outcome: Result<TransactionReport, TxnError>) -> TransactionReport {
     match outcome {
         Ok(report) => report,
@@ -596,7 +596,7 @@ fn succeeded(outcome: Result<TransactionReport, TxnError>) -> TransactionReport 
     }
 }
 
-/// Un cas de propriété : un moteur `tokio` à un seul fil par cas.
+/// A property case: a `tokio` engine with a single thread per case.
 fn do_block<F: std::future::Future>(future: F) -> F::Output {
     ok(
         tokio::runtime::Builder::new_current_thread()
@@ -607,7 +607,7 @@ fn do_block<F: std::future::Future>(future: F) -> F::Output {
     .block_on(future)
 }
 
-/// Peu de cas : chaque cas démarre des simulateurs SSH réels.
+/// Few cases: each case starts real SSH simulators.
 fn setting() -> ProptestConfig {
     ProptestConfig {
         cases: 4,
@@ -619,7 +619,7 @@ fn setting() -> ProptestConfig {
 
 const KEYS: [&str; 3] = ["a", "service_memoire//l3vpn:vpn[name='v1']", "é x"];
 
-/// Une demande d'annexe : clé (indice dans `KEYS`), octets (`None` : retrait).
+/// An annex request: key (index in `KEYS`), bytes (`None`: removal).
 fn request_generated() -> impl Strategy<Value = (usize, Option<Vec<u8>>)> {
     (
         0usize..KEYS.len(),
@@ -627,7 +627,7 @@ fn request_generated() -> impl Strategy<Value = (usize, Option<Vec<u8>>)> {
     )
 }
 
-/// Applique au modèle (dernier appel gagne, retrait d'une absente sans effet).
+/// Applies to the model (last call wins, removing an absent one has no effect).
 fn apply_model(model: &mut BTreeMap<String, Vec<u8>>, requests: &[(usize, Option<Vec<u8>>)]) {
     for (c, o) in requests {
         match o {
@@ -674,11 +674,11 @@ fn prop_annex_all_or_nothing_with_config() {
         prop::collection::vec(request_generated(), 0..3),
     );
     let outcome = runner.run(&strategy, |(n, denial, first_one, others)| {
-        // la première demande est toujours une écriture : le cas n'est jamais vide
+        // the first request is always a write: the case is never empty
         let mut requests = vec![(first_one.0, Some(first_one.1.unwrap_or_default()))];
         requests.extend(others);
         let verdict = do_block(async {
-            // l'équipement d'indice `denial - 1` refuse l'édition (0 : aucun refus)
+            // the device at index `denial - 1` refuses the edit (0: no refusal)
             let specs: Vec<Spec> = (1..=n)
                 .map(|i| {
                     let spec = Spec::new(&format!("r{i}"));
@@ -709,7 +709,7 @@ fn prop_annex_all_or_nothing_with_config() {
             let issue = txn.apply(&ctx, &plan, &options).await;
             let mut expected = BTreeMap::new();
             let seen = reading(bench);
-            // un refus ne compte que s'il désigne un équipement de la transaction (1..=n)
+            // a refusal only counts if it designates a device of the transaction (1..=n)
             let effective_denial = denial != 0 && denial <= n;
             match issue {
                 Ok(_) => {
@@ -788,7 +788,7 @@ fn prop_annex_does_not_change_messages_to_devices() {
         prop::collection::vec((0usize..KEYS.len(), prop::option::of(1u16..500)), 1..4),
     );
     let outcome = runner.run(&strategy, |(n, raw_values)| {
-        // octets reconnaissables : un préfixe fixe et un numéro, jamais dans un message
+        // recognizable bytes: a fixed prefix and a number, never in a message
         let requests: Vec<(usize, Option<Vec<u8>>)> = raw_values
             .iter()
             .map(|(c, o)| (*c, o.map(|x| format!("ANNEXE-PROP-{x}-FIN").into_bytes())))

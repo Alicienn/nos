@@ -1,5 +1,5 @@
-//! Tests de propriétés (WP112T) : arbre, chemins et valeurs de `nos_data` (V15, V16, P09, P10,
-//! A27, A28, A29). Le module YANG est inventé pour ces tests.
+//! Property tests (WP112T): tree, paths and values of `nos_data` (V15, V16, P09, P10,
+//! A27, A28, A29). The YANG module is invented for these tests.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -86,7 +86,7 @@ fn ctx() -> Arc<YangContext> {
     }))
 }
 
-// ---------------------------------------------------------------- chemins
+// ---------------------------------------------------------------- paths
 
 fn root() -> DataPath {
     DataPath::root().join(Step::simple(Some("t-donnees"), "racine"))
@@ -145,7 +145,7 @@ fn value_key_arbitrary() -> BoxedStrategy<String> {
     .boxed()
 }
 
-// ---------------------------------------------------------------- valeurs
+// ---------------------------------------------------------------- values
 
 const LEAVES: &[&str] = &[
     "/t-donnees:racine/nom-hote",
@@ -224,7 +224,7 @@ fn integer_drawn() -> BoxedStrategy<i128> {
     .boxed()
 }
 
-// ---------------------------------------------------------------- arbres
+// ---------------------------------------------------------------- trees
 
 #[derive(Debug, Clone)]
 enum Mode {
@@ -534,7 +534,7 @@ fn build(m: &Model) -> DataTree {
     a
 }
 
-/// Rejoue chaque nœud de `a` (ordre préfixe) dans un arbre neuf.
+/// Replays each node of `a` (prefix order) in a fresh tree.
 fn replay(a: &DataTree) -> DataTree {
     let mut b = DataTree::new(Arc::clone(a.schema()));
     for (path, v) in a.browse() {
@@ -622,7 +622,7 @@ proptest! {
         prop_assert!(a <= b || b <= a);
         prop_assert_eq!(a.cmp(&b) == Ordering::Equal, a == b);
         prop_assert_eq!(a.cmp(&b), b.cmp(&a).reverse());
-        // L'ordre ne change pas après un aller-retour par le texte.
+        // The order does not change after a round trip through text.
         let a2 = DataPath::parse(&a.to_string());
         let b2 = DataPath::parse(&b.to_string());
         match (a2, b2) {
@@ -655,7 +655,7 @@ proptest! {
         let b = build(&mix);
         prop_assert!(a == b);
         prop_assert_eq!(content(&a), content(&b));
-        // Listes `ordered-by user` : un autre ordre donne un autre arbre.
+        // Lists `ordered-by user`: a different order gives a different tree.
         if m.rules.len() >= 2 {
             let mut rules = m.rules.clone();
             rules.reverse();

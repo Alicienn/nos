@@ -1,20 +1,20 @@
-//! Tests verrouillés (WP316T) : cycle de vie d'un service (`CycleServices::compute`, `schedule`,
-//! `apply`) sur de vrais simulateurs d'équipements, pannes comprises (contrat WP302 §5).
+//! Locked tests (WP316T): lifecycle of a service (`CycleServices::compute`, `schedule`,
+//! `apply`) on protocol simulators, failures included (contract WP302 §5).
 //!
-//! Montage : celui de `crates/nos-txn/tests/pannes_annexe.rs` (WP325T). Chaque test qui a besoin des
-//! simulateurs relance le binaire sur lui seul (identifiants posés par `Command::env`). Les tests de
-//! calcul pur (`compute`) n'ouvrent aucun simulateur.
+//! Setup: that of `crates/nos-txn/tests/pannes_annexe.rs` (WP325T). Each test that needs the
+//! simulators re-runs the binary on its own (credentials set by
+//! `Command::env`). The pure-calculation tests (`compute`) open no simulator.
 //!
-//! Les déclencheurs de panne du simulateur ne regardent que leur propre étape et se consomment au premier
-//! passage : pour viser la confirmation (2e `commit`), un premier déclencheur consomme le commit
-//! provisoire.
+//! The fault triggers of the simulator look only at their own step and are consumed at the
+//! first pass: to target the confirmation (2nd `commit`), a first trigger consumes the provisional
+//! commit.
 //!
-//! Le module `tailf-ncs` ci-dessous est une **écriture minimale inventée** (il ne définit que
-//! l'extension `servicepoint`) ; aucun modèle de Cisco n'est lu ni versionné.
+//! The module `tailf-ncs` below is a **minimal invented writing** (it only defines the extension
+//! `servicepoint`); no Cisco model is read or versioned.
 //!
-//! Ces tests dépendent de WP316 (corps du cycle), de WP315 (mémoire), de WP313 / WP314 (templates), de
-//! WP319 (registre), de WP310 (`service_point` de `nos-yang`) et de WP325 (annexes de transaction) :
-//! ils échouent tant qu'un de ces corps est en `unimplemented!`.
+//! These tests depend on WP316 (cycle body), WP315 (memory), WP313 / WP314 (templates), WP319
+//! (registry), WP310 (`service_point` of `nos-yang`) and WP325 (transaction annexes): they fail as long as one of
+//! these bodies is in `unimplemented!`.
 
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,7 +81,7 @@ const LIGHT_SCHEMA: &str =
 const DEPARTURE_MS: u64 = 1_700_000_000_000;
 const PROFILE: &str = "p-candidate-valide";
 
-/// Modèle des équipements : `mtu` ne dépasse pas 9000 (règle `must` vérifiée par `validate_complete`).
+/// Device model: `mtu` does not exceed 9000 (rule `must` checked by `validate_complete`).
 const MODULE_YANG: &str = r#"module nos-wp316t {
   yang-version 1.1;
   namespace "urn:nos:wp316t";
@@ -101,7 +101,7 @@ const MODULE_YANG: &str = r#"module nos-wp316t {
 }
 "#;
 
-/// Écriture minimale inventée du module qui définit `servicepoint` (aucun modèle de Cisco).
+/// Minimal invented writing of the module that defines `servicepoint` (no Cisco model).
 const MODULE_NCS: &str = r#"module tailf-ncs {
   yang-version 1.1;
   namespace "http://tail-f.com/ns/ncs";
@@ -110,7 +110,7 @@ const MODULE_NCS: &str = r#"module tailf-ncs {
 }
 "#;
 
-/// Modèle de service : `vpn` (template) et `cb` (rappel Rust).
+/// Service model: `vpn` (template) and `cb` (Rust callback).
 const MODULE_SVC: &str = r#"module svc-wp316t {
   yang-version 1.1;
   namespace "urn:nos:wp316t:svc";
@@ -136,7 +136,7 @@ const MODULE_SVC: &str = r#"module svc-wp316t {
 }
 "#;
 
-/// Template du point `vpn-p1` : une interface par terminaison.
+/// Template of point `vpn-p1`: one interface per termination.
 const TEMPLATE_VPN: &str = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="vpn-p1">
   <devices xmlns="http://tail-f.com/ns/ncs">
     <?foreach {ep}?>
@@ -157,11 +157,11 @@ const TEMPLATE_VPN: &str = r#"<config-template xmlns="http://tail-f.com/ns/confi
 </config-template>
 "#;
 
-/// Config de départ de chaque équipement : (interface, description, mtu).
+/// Starting config of each device: (interface, description, mtu).
 const DEPARTURE: [(&str, &str, u32); 2] = [("eth0", "ancienne", 1500), ("eth1", "fibre", 1500)];
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (without unwrap or expect)
 // ---------------------------------------------------------------------------------------
 
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
@@ -172,7 +172,7 @@ fn present<T>(value: Option<T>, context: &str) -> T {
     value.unwrap_or_else(|| panic!("{context} : absent"))
 }
 
-/// L'opération doit échouer : rend l'erreur.
+/// The operation must fail: returns the error.
 fn failure<T: std::fmt::Debug>(outcome: Result<T, ServiceError>) -> ServiceError {
     match outcome {
         Err(e) => e,
@@ -180,7 +180,7 @@ fn failure<T: std::fmt::Debug>(outcome: Result<T, ServiceError>) -> ServiceError
     }
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `path_prefix`.
+/// Hexadecimal random string preceded by `path_prefix`.
 fn random(path_prefix: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -197,22 +197,22 @@ fn random(path_prefix: &str) -> String {
     output
 }
 
-/// Garde la valeur pour toute la durée du processus (test seulement).
+/// Keeps the value for the whole process lifetime (test only).
 fn leak<T>(value: T) -> &'static T {
     Box::leak(Box::new(value))
 }
 
-/// Identifiants posés par le parent dans l'environnement de l'enfant.
+/// Credentials set by the parent in the child's environment.
 #[derive(Clone)]
 struct Credentials {
     user: String,
     password: String,
 }
 
-/// Les équipements lisent leurs identifiants dans l'environnement et l'édition 2024 interdit `set_var`
-/// sans `unsafe` : le test relance son propre binaire (`--exact`) avec des variables posées par
-/// `Command::env`. Dans l'enfant : rend les identifiants. Dans le parent : lance l'enfant, vérifie qu'il a
-/// réussi, rend `None`.
+/// The devices read their credentials from the environment and edition 2024 forbids `set_var`
+/// without `unsafe`: the test re-runs its own binary (`--exact`) with variables set by
+/// `Command::env`. In the child: returns the credentials. In the parent: runs the child, checks that it
+/// succeeded, returns `None`.
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
@@ -247,7 +247,7 @@ fn contains_bytes(millstone: &[u8], needle: &[u8]) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------
-// Modèles, données de service, configs d'équipements
+// Models, service data, device configs
 // ---------------------------------------------------------------------------------------
 
 fn compile(modules: &[&str]) -> Arc<YangContext> {
@@ -279,7 +279,7 @@ fn decoder(schema: &Arc<YangContext>, xml: &str) -> DataTree {
     )
 }
 
-/// Config d'un équipement (texte XML) : une entrée par (interface, description, mtu).
+/// Config of a device (XML text): one entry per (interface, description, mtu).
 fn tree_conf(schema: &Arc<YangContext>, interfaces: &[(&str, &str, u32)]) -> DataTree {
     let mut xml = format!("<conf xmlns=\"{NS}\">");
     for (n, d, m) in interfaces {
@@ -291,7 +291,7 @@ fn tree_conf(schema: &Arc<YangContext>, interfaces: &[(&str, &str, u32)]) -> Dat
     decoder(schema, &xml)
 }
 
-/// Une instance de service `vpn` : nom, description, terminaisons (équipement, interface, mtu).
+/// A service instance `vpn`: name, description, terminations (device, interface, mtu).
 struct Vpn {
     name: String,
     desc: String,
@@ -309,7 +309,7 @@ fn vpn(name: &str, desc: &str, eps: &[(&str, &str, u32)]) -> Vpn {
     }
 }
 
-/// Vue de données de NSO qui contient ces instances.
+/// NSO data view that contains these instances.
 fn data_vpn(schema: &Arc<YangContext>, vpns: &[Vpn]) -> DataTree {
     let mut xml = String::new();
     for v in vpns {
@@ -327,7 +327,7 @@ fn data_vpn(schema: &Arc<YangContext>, vpns: &[Vpn]) -> DataTree {
     decoder(schema, &xml)
 }
 
-/// Vue de données qui contient ces instances `cb` (point de service à rappel Rust).
+/// Data view that contains these instances `cb` (service point with Rust callback).
 fn data_cb(schema: &Arc<YangContext>, names: &[&str]) -> DataTree {
     let xml: String = names
         .iter()
@@ -374,7 +374,7 @@ fn data_key(name: &str) -> String {
     format!("{DATA_ANNEX_PREFIX}{}", id(name).text())
 }
 
-/// Chemin d'une interface dans la config d'un équipement.
+/// Path of an interface in a device's config.
 fn interface_path(name: &str) -> DataPath {
     path(&format!("/nos-wp316t:conf/interface[nom='{name}']"))
 }
@@ -383,7 +383,7 @@ fn names(list: &[&str]) -> BTreeSet<String> {
     list.iter().map(|n| (*n).to_owned()).collect()
 }
 
-/// Appliquer le plan à des configs, comme le ferait l'équipement : les cibles remplacent les copies.
+/// Apply the plan to configs, as the device would: the targets replace the copies.
 fn with_targets(configs: &DevicesState, plan: &PlanService) -> DevicesState {
     let mut sequence = configs.clone();
     for (device, target) in plan.targets() {
@@ -393,7 +393,7 @@ fn with_targets(configs: &DevicesState, plan: &PlanService) -> DevicesState {
 }
 
 // ---------------------------------------------------------------------------------------
-// Schémas, registre, cycle
+// Schemas, registry, cycle
 // ---------------------------------------------------------------------------------------
 
 struct SchemasTest {
@@ -440,7 +440,7 @@ fn vpn_registry() -> Arc<ServicePointRegistry> {
     Arc::new(registry)
 }
 
-/// Rappel Rust de test : compte ses appels, note l'instance reçue, peut échouer.
+/// Rust test callback: counts its calls, notes the received instance, may fail.
 struct TestCallback {
     calls: AtomicUsize,
     instances: Mutex<Vec<String>>,
@@ -469,7 +469,7 @@ impl ServiceCallback for TestCallback {
     }
 }
 
-/// Montage de calcul pur : aucun simulateur.
+/// Pure-calculation setup: no simulator.
 struct Pure {
     cycle: CycleServices,
     eq: Arc<YangContext>,
@@ -488,7 +488,7 @@ fn pure(devices: &[&str], registry: Arc<ServicePointRegistry>) -> Pure {
 }
 
 impl Pure {
-    /// Config de départ de chaque équipement.
+    /// Starting config of each device.
     fn configs(&self) -> DevicesState {
         self.names
             .iter()
@@ -517,10 +517,10 @@ impl Pure {
 }
 
 // ---------------------------------------------------------------------------------------
-// Horloge, fournisseur d'équipements, connecteur du banc
+// Clock, device provider, testbed connector
 // ---------------------------------------------------------------------------------------
 
-/// Horloge de test : chaque lecture avance d'une seconde.
+/// Test clock: each read advances by one second.
 struct TestClock(AtomicU64);
 
 impl Clock for TestClock {
@@ -529,7 +529,7 @@ impl Clock for TestClock {
     }
 }
 
-/// Un seul module d'équipement ; réglages tirés du profil et des capacités mémorisées.
+/// A single device module; settings taken from the profile and the stored capabilities.
 struct BenchProvider {
     schema: Arc<YangContext>,
     profile: DeviceProfile,
@@ -556,7 +556,7 @@ impl DeviceProvider for BenchProvider {
 
 type Condition = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// Attend (au plus 10 s) qu'une condition devienne vraie.
+/// Waits (at most 10 s) for a condition to become true.
 async fn wait(condition: &Condition) {
     for _ in 0..5000 {
         if condition() {
@@ -566,8 +566,8 @@ async fn wait(condition: &Condition) {
     }
 }
 
-/// Connecteur du banc : une session réelle (simulateur) par équipement, plus des commandes de test :
-/// compter les connexions, retenir une connexion jusqu'à une condition.
+/// Testbed connector: a real session (simulator) per device, plus test commands: counting
+/// connections, holding a connection until a condition.
 struct BenchConnector {
     by_port: BTreeMap<u16, NetconfConnector>,
     openings: AtomicUsize,
@@ -602,7 +602,7 @@ impl Connector for BenchConnector {
 }
 
 // ---------------------------------------------------------------------------------------
-// Banc : simulateurs, magasin, inventaire (équipements de type A : `candidate`, commit confirmé 1.1,
+// Testbed: simulators, store, inventory (type A devices: `candidate`, confirmed commit 1.1,
 // `validate`)
 // ---------------------------------------------------------------------------------------
 
@@ -617,7 +617,7 @@ fn profile_yaml() -> String {
     )
 }
 
-/// Un équipement simulé à créer.
+/// A simulated device to create.
 struct Spec {
     name: String,
     outages: Vec<Failure>,
@@ -637,7 +637,7 @@ impl Spec {
     }
 }
 
-/// `r1`, `r2`... sans panne.
+/// `r1`, `r2`... without fault.
 fn specs(n: usize) -> Vec<Spec> {
     (1..=n).map(|i| Spec::new(&format!("r{i}"))).collect()
 }
@@ -659,7 +659,7 @@ fn config_departure_xml() -> NodeXml {
     NodeXml::element(Some(NS_NETCONF_BASE), "data").with_child(c)
 }
 
-/// Arbre de données des racines `conf` d'un `<data>`.
+/// Data tree of the roots `conf` of a `<data>`.
 fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     let xml: String = root
         .children
@@ -691,8 +691,8 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
     ok(Simulator::start(cfg).await, "démarrage du simulateur")
 }
 
-/// Une panne à une étape précise, une seule fois. Le déclencheur ne regarde que **son** étape et se
-/// consomme au premier passage.
+/// A fault at a precise step, only once. The trigger only looks at **its** step and is
+/// consumed at the first pass.
 fn failing_step(operation: &str, step: OperationStep, effect: Effect) -> Failure {
     Failure {
         trigger: Trigger::Step {
@@ -718,7 +718,7 @@ struct Bench {
 }
 
 impl Bench {
-    /// Démarre les simulateurs, déclare les équipements et les synchronise.
+    /// Starts the simulators, declares the devices and synchronizes them.
     async fn create(ids: Credentials, specs: Vec<Spec>) -> &'static Bench {
         let store = ok(Store::in_memory(), "magasin");
         let schema = schema_device();
@@ -849,12 +849,12 @@ impl Bench {
         )
     }
 
-    /// Config actuelle (`running`) de l'équipement simulé, décodée.
+    /// Current config (`running`) of the simulated device, decoded.
     fn running(&self, name: &str) -> DataTree {
         tree_of(&self.schema, &self.sim(name).config(Datastore::Running))
     }
 
-    /// Copies gardées de tous les équipements.
+    /// Kept copies of all devices.
     fn configs(&self) -> DevicesState {
         self.sims
             .keys()
@@ -862,8 +862,8 @@ impl Bench {
             .collect()
     }
 
-    /// Fraîcheur vue par `compute` : copies des équipements touchés, annexes de mémoire des instances
-    /// connues ou visées.
+    /// Freshness seen by `compute`: copies of the touched devices, memory annexes of the known or
+    /// targeted instances.
     fn freshness(
         &self,
         memory: &ServiceMemory,
@@ -886,7 +886,7 @@ impl Bench {
         f
     }
 
-    /// Commits écrits depuis le début du banc, du plus ancien au plus récent.
+    /// Commits written since the start of the testbed, from oldest to newest.
     fn commits(&self) -> Vec<CommitSummary> {
         let mut commits: Vec<CommitSummary> =
             ok(self.store.log(&LogFilter::default()), "journal")
@@ -897,7 +897,7 @@ impl Bench {
         commits
     }
 
-    /// Commits de **configuration** (ceux qui touchent un équipement).
+    /// **Configuration** commits (those that touch a device).
     fn commits_config(&self) -> Vec<CommitSummary> {
         self.commits()
             .into_iter()
@@ -909,7 +909,7 @@ impl Bench {
         ok(self.store.read_annex(key), "lecture de l'annexe")
     }
 
-    /// Aucune annexe dans le magasin (toutes clés confondues).
+    /// No annex in the store (all keys combined).
     fn no_annex(&self) -> bool {
         ok(self.store.annex_keys(""), "clés des annexes").is_empty()
     }
@@ -918,7 +918,7 @@ impl Bench {
         self.connector.openings.load(Ordering::SeqCst)
     }
 
-    /// `true` si aucun simulateur n'a reçu le moindre message.
+    /// `true` if no simulator has received any message.
     fn no_message(&self) -> bool {
         self.sims.values().all(|s| s.log().is_empty())
     }
@@ -937,9 +937,9 @@ impl Bench {
         }
     }
 
-    /// Condition « l'équipement a fini sa préparation » : le contrôle de synchro est fait (une
-    /// lecture `get-config` de `running` ; le journal est vidé après la synchronisation initiale,
-    /// et la transaction attend tous les équipements avant d'écrire).
+    /// Condition "the device has finished its preparation": the sync check is done (a read `get-config`
+    /// of `running`; the log is emptied after the initial synchronization, and the transaction waits
+    /// for all devices before writing).
     fn condition_prepare(&'static self, name: &str) -> Condition {
         let sim = self.sim(name);
         Arc::new(move || {
@@ -949,8 +949,8 @@ impl Bench {
         })
     }
 
-    /// Un autre auteur (hors service) change la description de `eth1` sur `name` : la copie de
-    /// l'équipement avance, sans passer par le cycle de service.
+    /// Another author (outside the service) changes the description of `eth1` on `name`: the device's
+    /// copy moves on, without going through the service cycle.
     async fn writing_out_of_service(&self, name: &str, desired: &[(&str, &str, u32)]) {
         let mut t = Transaction::new_value();
         ok(
@@ -969,10 +969,10 @@ impl Bench {
 }
 
 // ---------------------------------------------------------------------------------------
-// Journal des simulateurs : ce que chaque équipement a reçu
+// Simulator log: what each device has received
 // ---------------------------------------------------------------------------------------
 
-/// Nom de l'opération d'un message reçu, avec son datastore.
+/// Name of the operation of a received message, with its datastore.
 fn operation_name(xml: &str) -> String {
     let Ok(root) = NodeXml::parse(xml) else {
         return "illisible".to_owned();
@@ -1002,7 +1002,7 @@ fn operation_name(xml: &str) -> String {
     }
 }
 
-/// Opérations reçues par le simulateur, dans l'ordre (le `<hello>` en premier).
+/// Operations received by the simulator, in order (the `<hello>` first).
 fn ops_of(sim: &SimulatorHandle) -> Vec<String> {
     sim.log()
         .into_iter()
@@ -1011,7 +1011,7 @@ fn ops_of(sim: &SimulatorHandle) -> Vec<String> {
         .collect()
 }
 
-/// Octets de chaque `edit-config` reçu par le simulateur.
+/// Bytes of each `edit-config` received by the simulator.
 fn revisions_of(sim: &SimulatorHandle) -> Vec<Vec<u8>> {
     sim.log()
         .into_iter()
@@ -1021,11 +1021,11 @@ fn revisions_of(sim: &SimulatorHandle) -> Vec<Vec<u8>> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Atelier : le cycle, un exécuteur et un stockage au-dessus du banc
+// Workshop: the cycle, an executor and a store on top of the testbed
 // ---------------------------------------------------------------------------------------
 
-/// Stockage de la mémoire : les annexes du magasin. `record` prépare les annexes du plan
-/// (`plan_annexes`) et note l'identifiant de transaction reçu ; un refus peut être demandé.
+/// Memory store: the store's annexes. `record` prepares the annexes of the plan (`plan_annexes`) and notes
+/// the received transaction identifier; a refusal may be requested.
 struct BenchStorage {
     bench: &'static Bench,
     denial: AtomicBool,
@@ -1108,9 +1108,9 @@ impl MemoryStorage for BenchStorage {
     }
 }
 
-/// Exécuteur au-dessus du banc (ce que `nos-server` réalise) : verrous d'instances (un verrou par clé,
-/// pris dans l'ordre), planification, contrôle de fraîcheur puis application, annexe seule. Il note ce
-/// qu'il reçoit.
+/// Executor on top of the testbed (what `nos-server` performs): instance locks (one lock per key, taken
+/// in order), scheduling, freshness check then application, annex only. It notes what it
+/// receives.
 struct ExecBench {
     bench: &'static Bench,
     settings: TransactionSettings,
@@ -1150,7 +1150,7 @@ impl ExecBench {
         self.bench.ctx().with_settings(self.settings.clone())
     }
 
-    /// Fraîcheur sous les verrous : copies des équipements et annexes lues par `compute`.
+    /// Freshness under the locks: copies of devices and annexes read by `compute`.
     fn check(&self, freshness: &ServiceFreshness) -> Result<(), ServiceError> {
         for (device, seen) in &freshness.copies {
             let id = DeviceId::new(device).map_err(|e| {
@@ -1302,8 +1302,8 @@ impl Workshop {
         ok(self.storage.do_load().await, "chargement").memory
     }
 
-    /// Une opération complète, comme le ferait `nos-server` : verrous d'instances, chargement de la
-    /// mémoire, copies, `compute`, fraîcheur, `apply`. Les verrous restent tenus jusqu'à la fin.
+    /// A complete operation, as `nos-server` would do it: instance locks, memory loading, copies, `compute`,
+    /// freshness, `apply`. The locks remain held until the end.
     async fn operate(
         &self,
         operations: &[OperationService],
@@ -1333,7 +1333,7 @@ impl Workshop {
         Ok((plan, outcome))
     }
 
-    /// Calcule seulement (copies et mémoire lues maintenant) : plan et fraîcheur vue.
+    /// Calculates only (copies and memory read now): plan and freshness seen.
     async fn compute(
         &self,
         operations: &[OperationService],
@@ -1352,7 +1352,7 @@ impl Workshop {
     }
 }
 
-/// Un service `v1` sur `r1` et `r2`, interface `svc1`.
+/// A service `v1` on `r1` and `r2`, interface `svc1`.
 fn vpn_v1(mtu_r1: u32, mtu_r2: u32) -> Vpn {
     vpn(
         "v1",
@@ -1366,7 +1366,7 @@ fn departure_with_svc1(mtu: u32) -> Vec<(&'static str, &'static str, u32)> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Création, modification, suppression
+// Creation, modification, deletion
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-SERVICE-CREATE-01
@@ -1380,7 +1380,7 @@ async fn cycle_creation_two_devices() {
     let at = Workshop::new(bench);
     let data = bench.data(&[vpn_v1(1400, 1400)]);
     let (plan, res) = ok(at.operate(&[create("v1")], &data).await, "création");
-    // deux différences, une seule transaction
+    // two differences, a single transaction
     assert_eq!(plan.touched_devices(), names(&["r1", "r2"]));
     assert_eq!(plan.differences().len(), 2);
     assert!(matches!(
@@ -1396,13 +1396,13 @@ async fn cycle_creation_two_devices() {
             .count(),
         1
     );
-    // les deux équipements et leur copie ont la config
+    // both devices and their copy have the config
     let expected = bench.conf(&departure_with_svc1(1400));
     for name in ["r1", "r2"] {
         assert!(bench.running(name) == expected, "{name} : running");
         assert!(bench.copy(name).tree == expected, "{name} : copie");
     }
-    // la mémoire contient l'instance, dans le magasin et dans le résultat
+    // memory contains the instance, in the store and in the result
     assert!(res.memory.contains(&id("v1")));
     let reread_entry = at.memory().await;
     assert!(
@@ -1410,7 +1410,7 @@ async fn cycle_creation_two_devices() {
         "la mémoire relue est celle du résultat"
     );
     assert_eq!(reread_entry.instances(), vec![id("v1")]);
-    // les deux annexes de l'instance sont dans le magasin
+    // both annexes of the instance are in the store
     assert!(bench.annex(&memory_key("v1")).is_some());
     assert!(bench.annex(&data_key("v1")).is_some());
     assert!(bench.locks.state().is_empty());
@@ -1432,7 +1432,7 @@ async fn cycle_modification_delta_minimal() {
         "création",
     );
     bench.clear_logs();
-    // le paramètre ne change que la terminaison de r2
+    // the parameter only changes the termination of r2
     let after = bench.data(&[vpn_v1(1400, 1450)]);
     let (plan, res) = ok(at.operate(&[modify("v1")], &after).await, "modification");
     assert_eq!(plan.touched_devices(), names(&["r2"]));
@@ -1440,10 +1440,10 @@ async fn cycle_modification_delta_minimal() {
         res.transaction,
         TransactionResult::WasApplied { .. }
     ));
-    // r1 : aucun message, aucun verrou, aucune connexion
+    // r1: no message, no lock, no connection
     assert!(bench.sim("r1").log().is_empty(), "r1 n'a rien reçu");
     assert_eq!(bench.openings(), 1, "une seule connexion (r2)");
-    // r2 : un seul edit-config, qui ne porte que la différence
+    // r2: a single edit-config, carrying only the difference
     let editions = revisions_of(bench.sim("r2"));
     assert_eq!(editions.len(), 1);
     assert!(contains_bytes(&editions[0], b"1450"));
@@ -1453,7 +1453,7 @@ async fn cycle_modification_delta_minimal() {
             "l'edit-config ne doit pas contenir {absent}"
         );
     }
-    // état final
+    // final state
     let expected_r2 = bench.conf(&departure_with_svc1(1450));
     assert!(bench.running("r2") == expected_r2);
     assert!(bench.running("r1") == bench.conf(&departure_with_svc1(1400)));
@@ -1472,13 +1472,13 @@ async fn cycle_modification_without_change_nothing_to_do() {
     bench.clear_logs();
     let events_before = at.exec.events().len();
     let commit_count = bench.commits().len();
-    // mêmes données : plan vide, mémoire inchangée
+    // same data: empty plan, memory unchanged
     let (plan, res) = ok(at.operate(&[modify("v1")], &data).await, "modification");
     assert!(plan.is_empty());
     assert!(!plan.memory_modified());
     assert_eq!(res.transaction, TransactionResult::NothingToDo);
     assert!(res.report.is_none());
-    // aucun appel à l'exécuteur après les verrous, aucun commit, rien envoyé
+    // no call to the executor after the locks, no commit, nothing sent
     assert_eq!(
         at.exec.events().len(),
         events_before + 1,
@@ -1514,12 +1514,12 @@ async fn cycle_deletion_reset_state() {
         res.transaction,
         TransactionResult::WasApplied { .. }
     ));
-    // exactement les configs d'avant la création
+    // exactly the configs from before the creation
     for name in ["r1", "r2"] {
         assert!(bench.running(name) == bench.departure(), "{name} : running");
         assert!(bench.copy(name).tree == bench.departure(), "{name} : copie");
     }
-    // la mémoire et les deux annexes de l'instance ont disparu
+    // the memory and the two annexes of the instance have disappeared
     assert!(!res.memory.contains(&id("v1")));
     assert!(at.memory().await == ServiceMemory::new_value());
     assert!(
@@ -1544,7 +1544,7 @@ fn cycle_deletion_instance_still_present_accepted() {
         "création",
     );
     let after_creation = with_targets(&configs, &creation);
-    // la donnée est encore dans la vue : Supprimer l'accepte quand même (la vue n'est pas consultée)
+    // the data is still in the view: Delete accepts it anyway (the view is not consulted)
     let deletion = ok(
         p.compute(
             &data,
@@ -1575,20 +1575,20 @@ async fn cycle_creation_identical_plan_empty() {
     let commits_before = bench.commits().len();
     let config_before = bench.commits_config().len();
     let ids_service_before = at.storage.identifiers().len();
-    // v2 : mêmes effets que v1
+    // v2: same effects as v1
     let v1 = vpn("v1", "vpn-a", &[("r1", "svc1", 1400), ("r2", "svc1", 1400)]);
     let v2 = vpn("v2", "vpn-a", &[("r1", "svc1", 1400), ("r2", "svc1", 1400)]);
     let data = bench.data(&[v1, v2]);
     let (plan, res) = ok(at.operate(&[create("v2")], &data).await, "création de v2");
-    // plan vide d'équipements, mémoire modifiée
+    // empty device plan, memory modified
     assert!(plan.is_empty());
     assert!(plan.touched_devices().is_empty());
     assert!(plan.memory_modified());
-    // aucune transaction vers un équipement : ni connexion, ni message, ni commit de config
+    // no transaction to a device: no connection, no message, no config commit
     assert_eq!(bench.openings(), 0);
     assert!(bench.no_message());
     assert_eq!(bench.commits_config().len(), config_before);
-    // un seul commit de plus, qui ne contient que les annexes de v2
+    // one more commit only, containing only the annexes of v2
     let commits = bench.commits();
     assert_eq!(commits.len(), commits_before + 1);
     assert!(commits[commits.len() - 1].devices.is_empty());
@@ -1599,7 +1599,7 @@ async fn cycle_creation_identical_plan_empty() {
     assert!(res.report.is_some());
     assert!(bench.annex(&memory_key("v2")).is_some());
     assert!(bench.annex(&data_key("v2")).is_some());
-    // identifiant de transaction neuf : celui du stockage, celui de l'exécuteur, celui du rapport
+    // new transaction identifier: that of the store, that of the executor, that of the report
     let ids_storage = at.storage.identifiers();
     assert_eq!(ids_storage.len(), ids_service_before + 1);
     let new = ids_storage[ids_storage.len() - 1];
@@ -1608,7 +1608,7 @@ async fn cycle_creation_identical_plan_empty() {
         !at.exec.ids().contains(&new),
         "ce n'est l'identifiant d'aucune Transaction construite"
     );
-    // la mémoire contient les deux instances, le nœud partagé est compté deux fois
+    // memory contains both instances, the shared node is counted twice
     let reread_entry = at.memory().await;
     assert!(reread_entry == res.memory);
     assert_eq!(reread_entry.instances(), vec![id("v1"), id("v2")]);
@@ -1643,7 +1643,7 @@ fn cycle_conflict_modify_and_delete() {
             "{e:?}"
         );
     }
-    // rien n'a été calculé ni modifié
+    // nothing was calculated or modified
     assert!(memory == *creation.memory_after());
     assert_eq!(configs_after, with_targets(&configs, &creation));
 }
@@ -1658,7 +1658,7 @@ async fn cycle_local_commit_refused_nothing_sent() {
     let bench = Bench::create(ids, specs(2)).await;
     let at = Workshop::new(bench);
     let last = ok(bench.store.last_commit(), "dernier commit");
-    // mtu 9100 de r2 viole le `must` du modèle d'équipement
+    // r2's mtu 9100 violates the `must` of the device model
     let data = bench.data(&[vpn_v1(1400, 9100)]);
     let e = failure(at.operate(&[create("v1")], &data).await);
     match e {
@@ -1674,7 +1674,7 @@ async fn cycle_local_commit_refused_nothing_sent() {
         },
         other => panic!("Transaction attendue, obtenu {other:?}"),
     }
-    // aucune connexion, aucun message, aucun commit, aucune annexe, mémoire inchangée
+    // no connection, no message, no commit, no annex, memory unchanged
     assert_eq!(bench.openings(), 0);
     assert!(bench.no_message());
     assert_eq!(ok(bench.store.last_commit(), "dernier commit"), last);
@@ -1688,7 +1688,7 @@ async fn cycle_local_commit_refused_nothing_sent() {
 fn cycle_commutativity_creations() {
     let p = pure(&["r1", "r2"], vpn_registry());
     let configs = p.configs();
-    // deux instances qui posent `mtu` différemment sur le même nœud
+    // two instances that set `mtu` differently on the same node
     let data = p.data(&[
         vpn("va", "d", &[("r1", "eth0", 1400)]),
         vpn("vb", "d", &[("r1", "eth0", 9000), ("r2", "svc1", 1300)]),
@@ -1712,7 +1712,7 @@ fn cycle_commutativity_creations() {
         let other = present(inverse.differences().get(device), "différence");
         assert_eq!(difference.changes(), other.changes());
     }
-    // la dernière instance (ordre des identifiants) l'emporte
+    // the last instance (identifier order) wins
     let expected = tree_conf(&p.eq, &[("eth0", "d", 9000), DEPARTURE[1]]);
     assert_eq!(direct.targets().get("r1"), Some(&expected));
 }
@@ -1729,7 +1729,7 @@ async fn cycle_preview_equal_send() {
     let data = bench.data(&[vpn_v1(1400, 1400)]);
     let (plan, freshness) = ok(at.compute(&[create("v1")], &data).await, "calcul");
     let annexes = ok(plan_annexes(&plan), "annexes du plan");
-    // l'aperçu : planifier deux fois donne la même empreinte et les mêmes charges
+    // the preview: planning twice gives the same fingerprint and the same loads
     let preview = ok(
         at.cycle.schedule(&plan, &at.exec, &at.options(), &annexes),
         "aperçu",
@@ -1744,14 +1744,14 @@ async fn cycle_preview_equal_send() {
         assert!(!a.plan.load.is_empty());
         assert_eq!(a.plan.load, b.plan.load);
     }
-    // les annexes sont portées dès la planification
+    // annexes are carried from planning
     let mut keys: Vec<String> = annexes.writes.iter().map(|a| a.key.clone()).collect();
     keys.sort();
     let scopes: Vec<String> = preview.annexes().into_iter().map(|(c, _)| c).collect();
     assert_eq!(scopes, keys);
     assert_eq!(bench.openings(), 0, "planifier ne se connecte à rien");
     assert!(bench.no_message());
-    // une empreinte attendue différente est refusée avant toute connexion
+    // an expected fingerprint that differs is refused before any connection
     let (plan_other, _) = ok(
         at.compute(&[create("v1")], &bench.data(&[vpn_v1(1500, 1500)]))
             .await,
@@ -1780,7 +1780,7 @@ async fn cycle_preview_equal_send() {
     );
     assert_eq!(bench.openings(), 0);
     assert!(bench.no_message());
-    // l'empreinte vue est acceptée ; ce qui part est exactement ce qui a été annoncé
+    // the seen fingerprint is accepted; what leaves is exactly what was announced
     let mut options = at.options();
     options.fingerprint_expected = Some(preview.fingerprint);
     let res = ok(
@@ -1822,10 +1822,10 @@ fn cycle_concurrent_write_warning() {
         ),
         "calcul",
     );
-    // la dernière (ordre des identifiants) l'emporte
+    // the last (identifier order) wins
     let expected = tree_conf(&p.eq, &[("eth0", "d", 9000), DEPARTURE[1]]);
     assert_eq!(plan.targets().get("r1"), Some(&expected));
-    // un avertissement par nœud en conflit, avec les deux instances
+    // one warning per conflicting node, with both instances
     match plan.warnings() {
         [
             ServiceWarning::ConcurrentWrite {
@@ -1867,7 +1867,7 @@ async fn cycle_pure_calculation_without_entry_output() {
         "calcul",
     );
     assert_eq!(plan.touched_devices(), names(&["r1", "r2"]));
-    // ni connexion, ni message, ni écriture au magasin, entrées inchangées
+    // neither connection, nor message, nor store write, inputs unchanged
     assert_eq!(bench.openings(), 0);
     assert!(bench.no_message());
     assert_eq!(ok(bench.store.last_commit(), "dernier commit"), last);
@@ -1881,7 +1881,7 @@ async fn cycle_pure_calculation_without_entry_output() {
 // exigence: NSO-SERVICE-MULTI-01
 #[test]
 fn cycle_unknown_device() {
-    // le template vise r9, absent de la vue des équipements
+    // the template targets r9, absent from the device view
     let p = pure(&["r1"], vpn_registry());
     let configs = p.configs();
     let prior = configs.clone();
@@ -1896,7 +1896,7 @@ fn cycle_unknown_device() {
         matches!(&e, ServiceError::AbsentDeviceSchema { device } if device == "r9"),
         "{e:?}"
     );
-    // rien n'est gardé
+    // nothing is kept
     assert_eq!(configs, prior);
     assert!(memory == ServiceMemory::new_value());
 }
@@ -1923,7 +1923,7 @@ fn cycle_callback_rust_used() {
         point: "cb-p1".to_owned(),
     };
     let memory = ServiceMemory::new_value();
-    // appelé une fois, avec le contexte de l'instance ; ses effets sont appliqués
+    // called once, with the instance's context; its effects are applied
     let plan = ok(
         p.compute(
             &data,
@@ -1946,7 +1946,7 @@ fn cycle_callback_rust_used() {
         .obtain(&path("/nos-wp316t:conf/interface[nom='cb1']/mtu"))
         .and_then(|v| v.value().cloned());
     assert_eq!(mtu, Some(DataValue::Uint32(1234)));
-    // un rappel qui échoue : RappelEchoue, aucun effet, aucun plan
+    // a callback that fails: RappelEchoue, no effect, no plan
     callback.failure.store(true, Ordering::SeqCst);
     let e = failure(p.compute(&data, &configs, &memory, &[operation]));
     assert!(
@@ -1963,7 +1963,7 @@ fn cycle_callback_rust_used() {
 fn cycle_service_point_and_lock_keys() {
     let p = pure(&["r1"], vpn_registry());
     let data = p.data(&[vpn("va", "d", &[("r1", "svc1", 1400)])]);
-    // clés triées, sans doublon, `service:<point>/<instance>` ; le point est celui du schéma
+    // sorted keys, no duplicates, `service:<point>/<instance>`; the point is the one of the schema
     let keys = ok(
         p.cycle.lock_keys(
             &data,
@@ -1976,7 +1976,7 @@ fn cycle_service_point_and_lock_keys() {
         .map(|n| format!("service:vpn-p1/{}", id(n).text()))
         .collect();
     assert_eq!(keys, expected);
-    // un point d'opération différent de celui du schéma : PointServiceInconnu, au verrou comme au calcul
+    // an operation point different from the schema's: PointServiceInconnu, at the lock as at the calculation
     let other_point = OperationService::Create {
         instance: id("va"),
         point: "cb-p1".to_owned(),
@@ -2002,7 +2002,7 @@ fn cycle_service_point_and_lock_keys() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Refus d'un équipement, copie périmée, opérations concurrentes
+// Device refusal, stale copy, concurrent operations
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-ATOMIQUE-01
@@ -2042,7 +2042,7 @@ async fn cycle_one_device_refused_all_restored() {
         },
         other => panic!("Transaction attendue, obtenu {other:?}"),
     }
-    // r1 est revenu à sa config d'avant, r2 n'a rien gardé ; mémoire non enregistrée ; pas de commit
+    // r1 returned to its previous config, r2 kept nothing; memory not recorded; no commit
     for name in ["r1", "r2"] {
         assert!(bench.running(name) == bench.departure(), "{name} : running");
         assert!(bench.copy(name).tree == bench.departure(), "{name} : copie");
@@ -2067,14 +2067,14 @@ async fn cycle_expired_copy_conflict_nothing_written() {
             .await,
         "création",
     );
-    // le plan de la modification est calculé sur les copies d'aujourd'hui
+    // the modification's plan is calculated on today's copies
     let (plan, freshness) = ok(
         at.compute(&[modify("v1")], &bench.data(&[vpn_v1(1450, 1450)]))
             .await,
         "calcul",
     );
     assert_eq!(plan.touched_devices(), names(&["r1", "r2"]));
-    // puis la copie de r1 change hors du cycle de service (synchronisation, retour en arrière...)
+    // then r1's copy changes outside the service cycle (sync, rollback...)
     bench.writing_out_of_service(
         "r1",
         &[
@@ -2100,7 +2100,7 @@ async fn cycle_expired_copy_conflict_nothing_written() {
         matches!(&e, ServiceError::ServiceConflict { element } if element.contains("r1")),
         "{e:?}"
     );
-    // rien n'est écrit ni envoyé : ni commit, ni annexe, ni message
+    // nothing is written or sent: no commit, no annex, no message
     assert_eq!(bench.commits().len(), commits_before);
     assert!(bench.no_message());
     assert_eq!(bench.openings(), 0);
@@ -2130,7 +2130,7 @@ async fn cycle_two_calculations_without_lock_second_is_refused() {
             .await,
         "création",
     );
-    // deux opérations sur la même instance calculées sur le même état, sans se sérialiser
+    // two operations on the same instance computed on the same state, without serializing
     let (plan_a, fraicheur_a) = ok(
         at.compute(&[modify("v1")], &bench.data(&[vpn_v1(1450, 1450)]))
             .await,
@@ -2155,7 +2155,7 @@ async fn cycle_two_calculations_without_lock_second_is_refused() {
             .await,
     );
     assert!(matches!(e, ServiceError::ServiceConflict { .. }), "{e:?}");
-    // l'état est celui de A, en entier
+    // the state is that of A, entirely
     assert_eq!(bench.commits().len(), commits_after_a);
     assert!(at.memory().await == memory_after_a);
     for name in ["r1", "r2"] {
@@ -2186,8 +2186,8 @@ async fn cycle_two_concurrent_operations_same_instance_serialized() {
             .await,
         "création",
     );
-    // deux modifications de la même instance en même temps : le verrou de l'instance les sérialise,
-    // la seconde recalcule sur l'état de la première (pas de conflit de fraîcheur)
+    // two modifications of the same instance at the same time: the instance lock serializes them,
+    // the second recalculates on the state of the first (no freshness conflict)
     let data_a = bench.data(&[vpn_v1(1450, 1450)]);
     let data_b = bench.data(&[vpn_v1(1480, 1480)]);
     let operations = [modify("v1")];
@@ -2197,9 +2197,9 @@ async fn cycle_two_concurrent_operations_same_instance_serialized() {
     );
     ok(a, "opération A");
     ok(b, "opération B");
-    // création + deux modifications, chacune en un commit de config
+    // creation + two modifications, each in one config commit
     assert_eq!(bench.commits_config().len(), 3);
-    // l'état final est celui d'une des deux opérations, en entier, partout, mémoire cohérente
+    // the final state is that of one of the two operations, entirely, everywhere, memory consistent
     let ultimate_a = bench.conf(&departure_with_svc1(1450));
     let ultimate_b = bench.conf(&departure_with_svc1(1480));
     let r1 = bench.running("r1");
@@ -2210,7 +2210,7 @@ async fn cycle_two_concurrent_operations_same_instance_serialized() {
     let memory = at.memory().await;
     assert_eq!(memory.instances(), vec![id("v1")]);
     assert_eq!(memory.counter("r1", &interface_path("svc1")), Some(1));
-    // les deux opérations ont pris le même verrou fin d'instance
+    // both operations took the same end-of-instance lock
     let key = format!("service:vpn-p1/{}", id("v1").text());
     let locks: Vec<String> = at
         .exec
@@ -2224,10 +2224,10 @@ async fn cycle_two_concurrent_operations_same_instance_serialized() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Pannes
+// Failures
 // ---------------------------------------------------------------------------------------
 
-/// Équipements encore « à résoudre » (marqueur de début sans fin), triés.
+/// Devices still "to be resolved" (start marker without end), sorted.
 fn unfinished_names(bench: &Bench) -> Vec<String> {
     let mut names: Vec<String> = ok(
         multiple_unfinished_transactions(&bench.store),
@@ -2241,8 +2241,8 @@ fn unfinished_names(bench: &Bench) -> Vec<String> {
     names
 }
 
-/// Lance la création de `v1` (r1 et r2) dans une tâche, attend la condition, puis l'abandonne
-/// brutalement (sans fin propre, comme un processus qui meurt).
+/// Starts the creation of `v1` (r1 and r2) in a task, waits for the condition, then abandons it
+/// abruptly (without a clean end, like a process that dies).
 async fn abrupt_stop_creation(bench: &'static Bench, condition: Condition) {
     let data = bench.data(&[vpn_v1(1400, 1400)]);
     let task = tokio::spawn(async move {
@@ -2258,7 +2258,7 @@ async fn abrupt_stop_creation(bench: &'static Bench, condition: Condition) {
     let _ = task.await;
 }
 
-/// Nouveau contexte sur le même magasin (le processus a redémarré) : reprise des transactions.
+/// New context on the same store (the process restarted): resumption of transactions.
 async fn resumption(bench: &'static Bench) {
     let ctx = TransactionContext::new(
         &bench.store,
@@ -2273,7 +2273,7 @@ async fn resumption(bench: &'static Bench) {
     );
 }
 
-/// Les équipements sont-ils « en phase » avec leur copie ?
+/// Are the devices "in phase" with their copy?
 async fn in_phase(bench: &'static Bench, name: &str) -> bool {
     let eq = present(
         ok(
@@ -2289,7 +2289,7 @@ async fn in_phase(bench: &'static Bench, name: &str) -> bool {
     report.state == SyncState::InPhase
 }
 
-/// L'équipement et sa copie sont à la config de départ.
+/// The device and its copy are at the starting config.
 fn has_copied(bench: &Bench, name: &str) -> bool {
     bench.running(name) == bench.departure() && bench.copy(name).tree == bench.departure()
 }
@@ -2305,7 +2305,7 @@ async fn failure_abrupt_stop_during_creation_then_resumption() {
         ids,
         vec![
             Spec::new("r1"),
-            // le commit provisoire de r2 reste sans réponse : la tâche est abandonnée à cet instant
+            // r2's provisional commit remains unanswered: the task is abandoned at this moment
             Spec::new("r2").with_failures(vec![failing_step(
                 "commit",
                 OperationStep::Received,
@@ -2322,12 +2322,12 @@ async fn failure_abrupt_stop_during_creation_then_resumption() {
         })
     };
     abrupt_stop_creation(bench, received).await;
-    // verrous fins rendus, marqueurs encore ouverts, rien en config, aucune mémoire
+    // end locks released, markers still open, nothing in config, no memory
     assert!(bench.locks.state().is_empty(), "verrous rendus au drop");
     assert_eq!(unfinished_names(bench), ["r1", "r2"]);
     assert!(bench.commits_config().is_empty());
     assert!(bench.no_annex());
-    // nouveau contexte sur le même magasin, puis reprise : revenir à la copie
+    // new context on the same store, then resumption: return to the copy
     resumption(bench).await;
     for name in ["r1", "r2"] {
         assert!(has_copied(bench, name), "{name} : revenu à la copie");
@@ -2349,9 +2349,9 @@ async fn failure_abrupt_stop_during_confirmation_then_resumption() {
     let Some(ids) = parent_or_child("failure_abrupt_stop_during_confirmation_then_resumption") else {
         return;
     };
-    // les confirmations sont appliquées, mais leurs réponses n'arrivent jamais : le serveur meurt avant
-    // d'avoir pu écrire le commit final (le premier déclencheur consomme le commit provisoire, le
-    // second frappe la confirmation)
+    // the confirmations are applied, but their replies never arrive: the server dies before having
+    // been able to write the final commit (the first trigger consumes the provisional commit, the
+    // second hits the confirmation)
     let late = || {
         vec![
             failing_step(
@@ -2380,7 +2380,7 @@ async fn failure_abrupt_stop_during_confirmation_then_resumption() {
         })
     };
     abrupt_stop_creation(bench, applied_all).await;
-    // les deux équipements ont la config voulue, la copie ne l'a pas : pas de commit final, pas d'annexe
+    // both devices have the desired config, the copy does not: no final commit, no annex
     assert!(bench.commits_config().is_empty());
     assert!(bench.no_annex());
     for name in ["r1", "r2"] {
@@ -2413,7 +2413,7 @@ async fn failure_abrupt_stop_during_preparation_then_resumption() {
         return;
     };
     let bench = Bench::create(ids, specs(2)).await;
-    // r2 n'est pas encore connecté quand r1 a fini sa préparation : l'arrêt tombe entre les deux
+    // r2 is not yet connected when r1 has finished its preparation: the stop falls between the two
     bench.retain("r2", Arc::new(|| false));
     abrupt_stop_creation(bench, bench.condition_prepare("r1")).await;
     assert!(bench.commits_config().is_empty());
@@ -2439,7 +2439,7 @@ async fn failure_outage_network_during_commit() {
         ids,
         vec![
             Spec::new("r1"),
-            // le commit provisoire de r2 est appliqué, la réponse n'arrive jamais
+            // r2's provisional commit is applied, the reply never arrives
             Spec::new("r2").with_failures(vec![failing_step(
                 "commit",
                 OperationStep::Applied,
@@ -2458,7 +2458,7 @@ async fn failure_outage_network_during_commit() {
         matches!(&e, ServiceError::Transaction(t) if matches!(**t, TxnError::DeviceFailure { .. })),
         "{e:?}"
     );
-    // abandon : tout est revenu, la copie est celle d'avant, aucune mémoire
+    // abandonment: everything has come back, the copy is the earlier one, no memory
     for name in ["r1", "r2"] {
         assert!(has_copied(bench, name), "{name} : revenu à la copie");
     }
@@ -2541,7 +2541,7 @@ async fn failure_storage_memory_refused_abandoned_all() {
             .await,
     );
     assert!(matches!(e, ServiceError::MemoryStorage { .. }), "{e:?}");
-    // le refus est rendu avant toute connexion : tous les équipements sont intacts, aucun commit
+    // the refusal is returned before any connection: all devices are intact, no commit
     assert_eq!(bench.openings(), 0);
     assert!(bench.no_message());
     for name in ["r1", "r2"] {
@@ -2549,7 +2549,7 @@ async fn failure_storage_memory_refused_abandoned_all() {
     }
     assert!(bench.commits_config().is_empty());
     assert!(bench.commits().is_empty());
-    // la mémoire du stockage est celle d'avant
+    // the store's memory is the earlier one
     assert!(bench.no_annex());
     assert!(at.memory().await == ServiceMemory::new_value());
     assert!(bench.locks.state().is_empty());

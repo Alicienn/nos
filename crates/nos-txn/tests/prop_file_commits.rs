@@ -1,4 +1,4 @@
-//! Propriétés génératives pour la file persistante des commits (contrat WP802).
+//! Generative properties for the persistent commit queue (contract WP802).
 
 use nos_store::engine::Store;
 use nos_txn::errors::CommitQueueError;

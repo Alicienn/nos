@@ -1,4 +1,4 @@
-//! Stockage transactionnel (redb), historique, empreintes, audit, export Git, réplication Raft.
+//! Transactional storage (redb), history, fingerprints, audit, Git export, Raft replication.
 
 pub mod audit;
 pub mod fingerprints;

@@ -1,151 +1,151 @@
-//! Application d'un plan à un équipement (contrat de WP106, réalisation WP124).
+//! Application of a plan to a device (contract of WP106, implementation WP124).
 //!
-//! [`apply_plan`] contrôle l'équipement, envoie **exactement** les octets du plan, vérifie par
-//! relecture, puis enregistre la nouvelle config. La copie de config n'est écrite qu'**après** la
-//! confirmation de l'équipement : le magasin ne contient jamais un état que l'équipement n'a pas
-//! accepté (`NSO-TXN-ATOMIQUE-02`). Un marqueur d'intention écrit avant la connexion permet de
-//! retrouver une transaction interrompue.
+//! [`apply_plan`] controls the device, sends **exactly** the bytes of the plan, verifies by
+//! re-reading, then records the new config. The config copy is written only **after**
+//! the device's confirmation: the store never holds a state the device has not
+//! accepted (`NSO-TXN-ATOMIQUE-02`). An intent marker written before the connection makes it possible to
+//! find an interrupted transaction.
 //!
-//! # Ordre exact
+//! # Exact order
 //!
-//! Sans connexion (étendue `controle_plan`), dans cet ordre :
+//! Without connection (scope `controle_plan`), in this order:
 //!
-//! 1. `plan.device == eq.id`, sinon [`TxnError::DifferentDevice`] ;
-//! 2. `options.author` non vide (sinon `Storage(InvalidIdentifier)`, la même erreur que le magasin
-//!    donnerait à la fin, mais avant tout envoi) ; `options.schema.fingerprint()` égale à
-//!    `plan.fingerprint_schema` (sinon `Data(SchemaDifferent)`) ;
-//! 3. `fingerprint_expected` (si donnée) égale à `plan.fingerprint`, sinon `DifferentFingerprint` ;
-//! 4. `store.read_config(&plan.device, &options.schema)` : copie absente ou version
-//!    différente de `plan.version_base` → `ExpiredPlan` ; erreur du magasin → `Storage` ; la copie lue
-//!    (A) est gardée pour le contrôle de synchro et le commit final ;
-//! 5. plan vide → `ApplicationReport { outcome: NothingToDo, .. }` ; aucune connexion, aucun commit ;
-//! 6. `unfinished_transactions(store, Some(&eq.id))` non vide (début sans fin, ou échec
-//!    `uncertain` / `modified` non clos) → `UnfinishedTransaction` ;
-//! 7. `Inventory::ssh_target(eq)` (variable d'identifiants absente → `Device`) : local, sans
-//!    étendue propre, dans `controle_plan` ;
-//! 8. **marqueur de début** : commit du magasin **sans changement**, message
-//!    [`crate::tracked::start_message`], auteur et horodatage des options. Échec →
-//!    `Storage` (effet `Unchanged`, rien n'a été envoyé) ;
+//! 1. `plan.device == eq.id`, otherwise [`TxnError::DifferentDevice`];
+//! 2. `options.author` non-empty (otherwise `Storage(InvalidIdentifier)`, the same error the store would give at the end,
+//!    but before any sending); `options.schema.fingerprint()` equal to
+//!    `plan.fingerprint_schema` (otherwise `Data(SchemaDifferent)`);
+//! 3. `fingerprint_expected` (if data) equal to `plan.fingerprint`, otherwise `DifferentFingerprint`;
+//! 4. `store.read_config(&plan.device, &options.schema)`: copy absent or version
+//!    different from `plan.version_base` → `ExpiredPlan`; store error → `Storage`; the copy read
+//!    (A) is kept for the sync check and the final commit;
+//! 5. empty plan → `ApplicationReport { outcome: NothingToDo, .. }`; no connection, no commit;
+//! 6. `unfinished_transactions(store, Some(&eq.id))` non-empty (start without end, or failure
+//!    `uncertain` / `modified` not closed) → `UnfinishedTransaction`;
+//! 7. `Inventory::ssh_target(eq)` (credentials variable absent → `Device`): local, without its own
+//!    scope, within `controle_plan`;
+//! 8. **start marker**: commit of the store **without change**, message
+//!    [`crate::tracked::start_message`], author and timestamp from the options. Failure →
+//!    `Storage` (effect `Unchanged`, nothing was sent);
 //!
-//! puis, avec connexion :
+//! then, with connection:
 //!
-//! 9. `connector.open(&target, Some(observer))`, **un seul** span `connection` par application ;
-//!    échec → `EchecEquipement { etape:
-//!    "connexion", effet: Inchange }` ;
-//! 10. les `steps` du plan, une à une, dans l'ordre :
-//!     - `CheckSync` : `lire_config_equipement(&plan.equipement, &mut session,
-//!       &options.reglages, &options.schema)` (même décodage que M5, racines du profil), puis
-//!       `compare(&copy A, &read_data, plan.defaults_mode)` (WP105). Différence non vide → `OutOfSync`.
-//!       Erreur de lecture : `Connection { source }` → `EchecEquipement { etape: "controle_synchro",
-//!       effet: Inchange }` ; `Donnees { source }` → `EchecEquipement` avec
-//!       `ConnectionError::Data(source)` ; autre → `Device` ; toujours `Unchanged` ;
-//!     - `Edit` envoie `plan.load` tel quel avec `OptionsEdition { operation_defaut:
-//!       Some(plan.operation_defaut), test: None, erreur: None }` ;
-//! 11. **relecture** juste après l'étape du point d'effet ([`crate::plan::effect_point_index`]) et **avant** tout
-//!     `Unlock` du plan : `read_device_config` (mêmes arguments), puis
-//!     `compare(&plan.desired, &read_data, plan.defaults_mode)`. Les étapes restantes (`Unlock`)
-//!     suivent. Une erreur de la relecture, **y compris `DataError`**, devient
-//!     `UnverifiedApplication { source: DeviceError }` (une `DataError` est rangée dans
-//!     `DeviceError::Data`) ; jamais une variante « avant contact » ;
-//! 12. fermeture de la session (`close-session`, une seule fois, sur tous les chemins ; une erreur de
-//!     fermeture est un `WARN` sans effet) ;
-//! 13. différence de la comparaison non vide → `VerificationFailed { difference }` (de la config
-//!     voulue vers la relecture) ;
-//! 14. différence vide → commit du magasin : `NouveauCommit { auteur, message:
+//! 9. `connector.open(&target, Some(observer))`, **a single** span `connection` per application;
+//!    failure → `EchecEquipement { etape:
+//!    "connexion", effet: Inchange }`;
+//! 10. the `steps` of the plan, one by one, in order:
+//!     - `CheckSync`: `lire_config_equipement(&plan.equipement, &mut session,
+//!       &options.reglages, &options.schema)` (same decoding as M5, roots of the profile), then
+//!       `compare(&copy A, &read_data, plan.defaults_mode)` (WP105). Non-empty difference → `OutOfSync`.
+//!       Read error: `Connection { source }` → `EchecEquipement { etape: "controle_synchro",
+//!       effet: Inchange }` ; `Donnees { source }` → `EchecEquipement` with
+//!       `ConnectionError::Data(source)`; other → `Device`; always `Unchanged`;
+//!     - `Edit` sends `plan.load` as is with `OptionsEdition { operation_defaut:
+//!       Some(plan.operation_defaut), test: None, erreur: None }`;
+//! 11. **re-read** right after the step of the effect point ([`crate::plan::effect_point_index`]) and **before** any
+//!     `Unlock` of the plan: `read_device_config` (same arguments), then
+//!     `compare(&plan.desired, &read_data, plan.defaults_mode)`. The remaining steps (`Unlock`)
+//!     follow. An error of the re-read, **including `DataError`**, becomes
+//!     `UnverifiedApplication { source: DeviceError }` (a `DataError` is stored in
+//!     `DeviceError::Data`); never a "before contact" variant;
+//! 12. closing of the session (`close-session`, once only, on all
+//!     paths; a closing error is a `WARN` without effect);
+//! 13. non-empty difference of the comparison →
+//!     `VerificationFailed { difference }` (from the desired config to the re-read);
+//! 14. empty difference → commit of the store: `NouveauCommit { auteur, message:
 //!     message_de_commit(&options.message, plan.id), horodatage, changements: [Config { equipement,
-//!     base: Some(plan.version_base), difference: diff(A, lue) }] }`. Copie et version sont écrites
-//!     ensemble par le magasin (M1). Succès → `Applied(number_value)` ; ce commit clôt aussi le marqueur.
-//!     Échec → `UnrecordedCopy`.
+//!     base: Some(plan.version_base), difference: diff(A, lue) }] }`. Copy and version are written
+//!     together by the store (M1). Success → `Applied(number_value)`; this commit also closes the marker.
+//!     Failure → `UnrecordedCopy`.
 //!
-//! Sur **chaque** échec après l'étape 8, un commit de clôture ([`crate::tracked::failure_message`],
-//! sans changement) est écrit **au mieux** (une erreur d'écriture est un `WARN`, elle ne remplace
-//! pas l'erreur d'origine). Un échec rendu à l'appelant est donc toujours enregistré avec son effet ;
-//! une transaction dont le début n'a aucune fin est inachevée (arrêt brutal ou futur abandonné). Une
-//! transaction inachevée, ou terminée par un échec `uncertain` / `modified`, reste à résoudre jusqu'à
-//! une clôture **explicite** (`close_transactions_unfinished`, appelée par `sync-from` et par
+//! On **each** failure after step 8, a closing failure commit ([`crate::tracked::failure_message`],
+//! without change) is written **on a best-effort basis** (a write error is a `WARN`; it does not replace
+//! the original error). A failure returned to the caller is thus always recorded with its effect;
+//! a transaction whose start has no end is unfinished (abrupt stop or abandoned future). An
+//! unfinished transaction, or one ended by a failure `uncertain` / `modified`, remains to be resolved until
+//! an **explicit** closing (`close_transactions_unfinished`, called by `sync-from` and by
 //! `device <id> acknowledge`).
 //!
-//! Le commit final se fait avec `diff(A, read_data)` et **non** `plan.difference` : cette dernière est
-//! calculée entre formes normalisées (sans valeurs par défaut) et ne s'applique pas toujours,
-//! strictement, à une copie qui contient des valeurs par défaut ; `diff(A, read_data)` s'applique par
-//! construction. Conséquence (invariant P7) : après `Applied`, la copie est **égale à la relecture**,
-//! c'est-à-dire à ce que `sync_from` aurait écrit, et `check-sync` répond `InPhase`.
+//! The final commit is made with `diff(A, read_data)` and **not** `plan.difference`: the latter is
+//! computed between normalized forms (without default values) and does not always apply,
+//! strictly, to a copy that contains default values; `diff(A, read_data)` applies by
+//! construction. Consequence (invariant P7): after `Applied`, the copy is **equal to the re-read**,
+//! that is to what `sync_from` would have written, and `check-sync` answers `InPhase`.
 //!
-//! # Séquences par type de datastore
+//! # Sequences by datastore type
 //!
-//! Cible `candidate` (toujours avec verrou), avec `validate` (messages de `nos-connect` §2.3) :
+//! Target `candidate` (always with lock), with `validate` (messages of `nos-connect` §2.3):
 //!
 //! ```text
 //! (hello)  lock(candidate)  get-config(running)  edit-config(candidate, charge)  validate(candidate)
 //!          commit  get-config(running)  unlock(candidate)  close-session
 //! ```
 //!
-//! Target `running` without lock : `(hello) get-config edit-config(running, load) get-config
+//! Target `running` without lock: `(hello) get-config edit-config(running, charge) get-config
 //! close-session`. Avec lock : `lock(running)` prior le first `get-config`, `unlock(running)`
-//! après current rereading.
+//! after the re-read.
 //!
-//! # Point d'effect and cleanup
+//! # Effect point and cleanup
 //!
-//! Le **point d'effect** est l'send de `commit` (target `candidate`) or de `edit-config` (target
-//! `running`) : [`crate::plan::effect_point_index`]. Before lui, one échec laisse `running` intact ; après lui,
-//! more nothing n'est annulé.
+//! The **effect point** is the sending of `commit` (target `candidate`) or of `edit-config` (target
+//! `running`): [`crate::plan::effect_point_index`]. Before it, a failure leaves `running` intact; after it,
+//! nothing is rolled back anymore.
 //!
-//! - échec **prior** le point d'effect : [`cleanup_after_failure`] (`discard-changes` si `candidate`
-//!   a été touché, puis `unlock`), solely si `session.is_usable()` ; otherwise current closing rend
-//!   le lock and, `candidate` étant always verrouillé, les changes non validés sont abandonnés
-//!   (RFC 6241 §8.3.5.2) ;
-//! - échec **du** point d'effect : voir [`crate::errors::EffectOnDevice::on_failure`] : `<rpc-error>` on
-//!   `commit` → `running` inchangé (`RFC6241-8.3.4.1-MUST-1`), cleanup ; otherwise `Uncertain`,
-//!   none cleanup possible (session unusable), session fermée ;
-//! - échec d'one `unlock` du plan **après** current rereading, or d'one `unlock` / `discard-changes` de
-//!   cleanup : warning (`WARN`, [`ApplicationReport::warnings`] on one succès) ; current
-//!   closing de current session rend le lock ;
-//! - never de new_value attempt automatique d'item étape who modified l'équipement.
+//! - failure **before** the effect point: [`cleanup_after_failure`] (`discard-changes` if `candidate`
+//!   was touched, then `unlock`), only if `session.is_usable()`; otherwise closing the session releases
+//!   the lock and, `candidate` always being locked, the uncommitted changes are abandoned
+//!   (RFC 6241 §8.3.5.2);
+//! - failure **of** the effect point: see [`crate::errors::EffectOnDevice::on_failure`]: `<rpc-error>` on
+//!   `commit` → `running` unchanged (`RFC6241-8.3.4.1-MUST-1`), cleanup; otherwise `Uncertain`,
+//!   no cleanup possible (session unusable), session closed;
+//! - failure of a `unlock` of the plan **after** the re-read, or of a `unlock` / `discard-changes` of
+//!   cleanup: warning (`WARN`, [`ApplicationReport::warnings`] on success); the
+//!   closing of the session releases the lock;
+//! - never an automatic new attempt of a step that modifies the device.
 //!
-//! Dans all les case d'échec current copy de config est **inchangée** and l'error rendue dit si
-//! l'équipement l'est ([`TxnError::effect_on_device`]).
+//! In all failure cases the config copy is **unchanged** and the error returned says whether
+//! the device is ([`TxnError::effect_on_device`]).
 //!
-//! # Pannes
+//! # Failures
 //!
-//! | Failure | Équipement | Copie | Issue | Remède |
+//! | Failure | Device | Copy | Outcome | Remedy |
 //! |---|---|---|---|---|
-//! | marker de début refusé by le store | inchangé (nothing d'envoyé) | inchangée | `Storage` | reopen le store |
-//! | connection impossible, clé d'hôte, authentication | inchangé | inchangée | `DeviceFailure(connection)`, `Unchanged` | corriger, relancer |
-//! | délai or denial on `lock` | inchangé | inchangée | `DeviceFailure(lock)`, `Unchanged` ; session fermée (délai) or `<rpc-error>` without cleanup de lock | relancer |
-//! | reading de contrôle différente de current copy | inchangé | inchangée | `OutOfSync` ; `unlock` | `sync-from`, new plan |
-//! | reading de contrôle unreadable (outage, XML, out schéma) | inchangé | inchangée | `DeviceFailure(sync_control)`, `Unchanged` | relancer |
-//! | `<rpc-error>` à `edit-config` or `validate` | inchangé | inchangée | `DeviceFailure`, `Unchanged` ; `discard-changes` puis `unlock` | corriger |
-//! | outage or délai à `edit-config` or `validate` | inchangé (lock rendered à current closing, `candidate` abandonné) | inchangée | `DeviceFailure`, `Unchanged` | relancer |
-//! | `discard-changes` de cleanup échoue | inchangé | inchangée | l'error d'origin ; `WARN` ; `unlock` tenté puis closing (le lock rendered abandonne `candidate`) | relancer |
-//! | `unlock` de cleanup échoue | inchangé | inchangée | l'error d'origin ; `WARN` ; closing | relancer |
-//! | `commit` refusé (`<rpc-error>`) | inchangé | inchangée | `DeviceFailure(commit)`, `Unchanged` | corriger |
-//! | `commit` without réponse exploitable (délai, outage) | **peut-être modifié** | inchangée | `DeviceFailure(commit)`, `Uncertain` ; clôture « effect uncertain » | `check-sync`, puis `sync-from` si écart |
-//! | `commit` confirmé, rereading impossible | modifié | inchangée | `UnverifiedApplication` | `sync-from` |
-//! | `commit` confirmé, rereading décodable mais `DataError` | modifié | inchangée | `UnverifiedApplication` (`DeviceError::Data`) | `sync-from` |
-//! | rereading différente de current config desired | modifié | inchangée | `VerificationFailed` | `compare-config`, `sync-from` |
-//! | `unlock` du plan échoue après current rereading | modifié and vérifié | écrite | succès with warning | none |
-//! | store : `BaseObsolete`, `Data`, `SchemaIncompatible` | modifié, vérifié | **certainement** inchangée | `UnrecordedCopy` | `sync-from` |
-//! | store : disk full, `Engine` « à reopen », `Io` | modifié, vérifié | **à relire** après réouverture (former or new_value, never intermédiaire) | `UnrecordedCopy` | reopen, `check-sync` |
-//! | arrêt brutal between current confirmation and le commit final | modifié | inchangée | nothing d'envoyé à l'appelant ; marker de début without end | `unfinished_transactions`, `check-sync`, `sync-from` (who clôt) ; `apply_plan` refused (`UnfinishedTransaction`) |
-//! | two `apply_plan` simultanés on le même équipement | le second : `lock` refusé (`LockDenied`) | inchangée by le second | `DeviceFailure(lock)` ; or, inside current fenêtre prior le marker, `UnfinishedTransaction` purpose le second ; or `UnrecordedCopy(BaseObsolete)` si le lock n'a step joué (target `running` without lock) | relancer |
+//! | start marker refused by the store | unchanged (nothing sent) | unchanged | `Storage` | reopen the store |
+//! | connection impossible, host key, authentication | unchanged | unchanged | `DeviceFailure(connection)`, `Unchanged` | correct, retry |
+//! | timeout or refusal on `lock` | unchanged | unchanged | `DeviceFailure(lock)`, `Unchanged`; session closed (timeout) or `<rpc-error>` without lock cleanup | retry |
+//! | control read different from the copy | unchanged | unchanged | `OutOfSync`; `unlock` | `sync-from`, new plan |
+//! | control read unreadable (cut, XML, out of schema) | unchanged | unchanged | `DeviceFailure(sync_control)`, `Unchanged` | retry |
+//! | `<rpc-error>` to `edit-config` or `validate` | unchanged | unchanged | `DeviceFailure`, `Unchanged`; `discard-changes` then `unlock` | correct |
+//! | cut or timeout at `edit-config` or `validate` | unchanged (lock released on closing, `candidate` abandoned) | unchanged | `DeviceFailure`, `Unchanged` | retry |
+//! | `discard-changes` of cleanup fails | unchanged | unchanged | the original error; `WARN`; `unlock` attempted then closing (the released lock abandons `candidate`) | retry |
+//! | `unlock` of cleanup fails | unchanged | unchanged | the original error; `WARN`; closing | retry |
+//! | `commit` refused (`<rpc-error>`) | unchanged | unchanged | `DeviceFailure(commit)`, `Unchanged` | correct |
+//! | `commit` without usable response (timeout, cut) | **possibly modified** | unchanged | `DeviceFailure(commit)`, `Uncertain`; closing "effect uncertain" | `check-sync`, then `sync-from` if drift |
+//! | `commit` confirmed, re-read impossible | modified | unchanged | `UnverifiedApplication` | `sync-from` |
+//! | `commit` confirmed, re-read decodable but `DataError` | modified | unchanged | `UnverifiedApplication` (`DeviceError::Data`) | `sync-from` |
+//! | re-read different from the desired config | modified | unchanged | `VerificationFailed` | `compare-config`, `sync-from` |
+//! | `unlock` of the plan fails after the re-read | modified and verified | written | success with warning | none |
+//! | store: `BaseObsolete`, `Data`, `SchemaIncompatible` | modified, verified | **certainly** unchanged | `UnrecordedCopy` | `sync-from` |
+//! | store: disk full, `Engine` "to reopen", `Io` | modified, verified | **to be re-read** after reopening (old or new, never intermediate) | `UnrecordedCopy` | reopen, `check-sync` |
+//! | abrupt stop between confirmation and final commit | modified | unchanged | nothing sent to the caller; start marker without end | `unfinished_transactions`, `check-sync`, `sync-from` (which closes it); `apply_plan` refuses (`UnfinishedTransaction`) |
+//! | two simultaneous `apply_plan` on the same device | the second: `lock` refused (`LockDenied`) | unchanged by the second | `DeviceFailure(lock)`; or, in the window before the marker, `UnfinishedTransaction` for the second; or `UnrecordedCopy(BaseObsolete)` if the lock did not apply (target `running` without lock) | retry |
 //!
-//! `NSO-TXN-ATOMIQUE-03` (« réponse d'error and absence de réponse traitées de current même façon ») n'est
-//! is_held que **partiellement** : current copy de config n'est never écrite inside les two case, and l'error est
-//! typée ; le returned en arrière **de l'équipement** on silence n'exists step en J1 (il request le commit
-//! confirmé, J2, WP217) : l'error le dit (`Uncertain`) at place de le taire.
+//! `NSO-TXN-ATOMIQUE-03` ("error response and absence of response handled the same way") is
+//! held only **partially**: the config copy is never written in both cases, and the error is
+//! typed; the **device** rollback on silence does not exist in J1 (it requires the confirmed
+//! commit, J2, WP217): the error states it (`Uncertain`) instead of hiding it.
 //!
-//! # Annulation du future
+//! # Cancellation of the future
 //!
-//! Dès le point d'effect, `apply_plan` arme item **guard `Drop`** : si le future est abandonné prior
-//! current end de current rereading, current guard émet one événement `ERROR` (`effect = uncertain`, `step` = étape
-//! en cours, `device`) and n'écrit **step** de clôture (le marker de début remains without clôture :
-//! current transaction est inachevée, visible by `unfinished_transactions`). La session est détruite (le
-//! transport se closed, le lock est rendered). Le commit du store est one call blocking without point
-//! d'waiting : item cancellation ne peut step le do_cut en two. NoneEntry tâche détachée n'est lancée.
+//! As soon as the effect point is reached, `apply_plan` arms a **guard `Drop`**: if the future is
+//! abandoned before the end of the re-read, the guard emits a `ERROR` event (`effect = uncertain`, `step` = current
+//! step, `device`) and does **not** write a closing (the start marker remains without closing:
+//! the transaction is unfinished, visible through `unfinished_transactions`). The session is destroyed (the
+//! transport closes, the lock is released). The store commit is a blocking call with no wait point:
+//! a cancellation cannot cut it in two. No detached task is launched.
 //!
-//! # Réutilisation and délais
+//! # Reuse and timeouts
 //!
-//! Single connection by application (J1). NoneValue délai global : chaque opération a le délai `response` du
+//! One connection per application (J1). No global timeout: each operation has the timeout `response` of the
 //! profile (`TimeoutExceeded`).
 //!
 //! ```no_run
@@ -198,7 +198,7 @@ use crate::tracked::{
     commit_message, start_message, failure_message, unfinished_transactions,
 };
 
-/// Paramètres d'une application.
+/// Parameters of an application.
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -220,24 +220,24 @@ use crate::tracked::{
 /// ```
 #[derive(Debug, Clone)]
 pub struct OptionsApplication {
-    /// Empreinte que l'utilisateur a vue ; si elle est donnée et diffère de celle du plan,
-    /// `DifferentFingerprint` sans connexion (« j'applique ce que j'ai vu »).
+    /// Fingerprint that the user has seen; if it is given and differs from that of the plan,
+    /// `DifferentFingerprint` without connection ("I apply what I have seen").
     pub fingerprint_expected: Option<PlanFingerprint>,
-    /// Heure du commit du magasin (fournie par l'appelant, jamais lue dans l'horloge ici).
+    /// Time of the store commit (provided by the caller, never read from the clock here).
     pub timestamp: Timestamp,
-    /// Auteur du commit ; non vide.
+    /// Author of the commit; non-empty.
     pub author: String,
-    /// Message du commit ; l'identifiant de transaction y est ajouté (`commit_message`).
+    /// Commit message; the transaction identifier is appended to it (`commit_message`).
     pub message: String,
-    /// Modèles de l'équipement : lecture de la copie, décodage de la relecture.
+    /// Device models: reading of the copy, decoding of the re-read.
     pub schema: Arc<YangContext>,
-    /// Réglages effectifs : `read_filters` et `defaults_mode` de la relecture et de la comparaison.
-    /// L'envoi, lui, ne dépend que du plan.
+    /// Effective settings: `read_filters` and `defaults_mode` of the re-read and of the comparison.
+    /// The sending, for its part, depends only on the plan.
     pub settings: EffectiveSettings,
 }
 
 impl OptionsApplication {
-    /// Options sans empreinte attendue.
+    /// Options without expected fingerprint.
     ///
     /// ```no_run
     /// # use std::sync::Arc;
@@ -268,7 +268,7 @@ impl OptionsApplication {
     }
 }
 
-/// Issue d'une application réussie.
+/// Outcome of a successful application.
 ///
 /// ```
 /// use nos_store::engine::CommitNumber;
@@ -278,13 +278,13 @@ impl OptionsApplication {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplicationResult {
-    /// Appliqué, vérifié et enregistré : numéro du commit du magasin.
+    /// Applied, verified and recorded: number of the store commit.
     Applied(CommitNumber),
-    /// Plan vide : rien envoyé, rien enregistré.
+    /// Empty plan: nothing sent, nothing recorded.
     NothingToDo,
 }
 
-/// Un message envoyé à l'équipement, tel que passé au client (avant découpage), capturé par un
+/// A message sent to the device, as passed to the client (before splitting), captured by a
 /// `ExchangeObserver`.
 ///
 /// ```
@@ -295,17 +295,17 @@ pub enum ApplicationResult {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct SentMessage {
-    /// Étape du plan qui a produit ce message (`CheckSync` compris) ; `None` pour le `<hello>`,
-    /// la relecture finale et `close-session`.
+    /// Step of the plan that produced this message (`CheckSync` included); `None` for the `<hello>`,
+    /// the final re-read and `close-session`.
     pub step: Option<PlanStep>,
-    /// Message complet (enveloppe `<rpc>` comprise). Contient la configuration envoyée : ne jamais
-    /// le journaliser.
+    /// Complete message (`<rpc>` envelope included). Contains the configuration sent: never
+    /// log it.
     pub bytes: Vec<u8>,
 }
 
 impl std::fmt::Debug for SentMessage {
-    /// L'étape et la **taille** seulement : les octets contiennent la configuration et ne sont jamais
-    /// affichés.
+    /// The step and the **size** only: the bytes contain the configuration and are never
+    /// displayed.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MessageEnvoye")
             .field("etape", &self.step)
@@ -314,12 +314,12 @@ impl std::fmt::Debug for SentMessage {
     }
 }
 
-/// Rapport d'une application réussie ou sans objet. Un échec est une [`TxnError`], sans rapport (sa
-/// chronologie se lit dans les étendues `tracing`).
+/// Report of a successful or not-applicable application. A failure is a [`TxnError`], without report (its
+/// chronology is read in the spans `tracing`).
 ///
-/// Sur `Applied`, `sent` est, dans l'ordre : le `<hello>` (`None`), un message par étape du plan
-/// (`Some(étape)`), avec la relecture (`None`) insérée juste après l'étape du point d'effet et avant
-/// les `Unlock`, puis `close-session` (`None`). Sur `NothingToDo` : vide.
+/// On `Applied`, `sent` is, in order: the `<hello>` (`None`), one message per step of the plan
+/// (`Some(étape)`), with the re-read (`None`) inserted right after the effect-point step and before
+/// the `Unlock`, then `close-session` (`None`). On `NothingToDo`: empty.
 ///
 /// ```no_run
 /// # fn exemple(report: nos_txn::application::ApplicationReport) {
@@ -331,22 +331,22 @@ impl std::fmt::Debug for SentMessage {
 /// ```
 #[derive(Clone)]
 pub struct ApplicationReport {
-    /// Identifiant de la transaction (celui du plan).
+    /// Identifier of the transaction (that of the plan).
     pub id: IdTransaction,
     /// Issue.
     pub outcome: ApplicationResult,
-    /// Messages envoyés (voir ci-dessus).
+    /// Messages sent (see above).
     pub sent: Vec<SentMessage>,
-    /// Étapes exécutées, avec durées.
+    /// Steps executed, with durations.
     pub chronology: Chronology,
-    /// Avertissements sans conséquence sur le résultat (par exemple un `unlock` refusé après un
-    /// `commit` réussi). Textes sans contenu de configuration. Ajout du contrat WP106.
+    /// Warnings with no consequence on the result (for example a `unlock` refused after a
+    /// `commit` succeeded). Texts without configuration content. Added by the WP106 contract.
     pub warnings: Vec<String>,
 }
 
 impl std::fmt::Debug for ApplicationReport {
-    /// Identifiant, résultat et **tailles** (nombre et total d'octets des messages, nombre
-    /// d'événements et d'avertissements) : jamais le contenu des messages.
+    /// Identifier, result and **sizes** (number and total of bytes of the messages, number
+    /// of events and of warnings): never the content of the messages.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RapportApplication")
             .field("id", &self.id)
@@ -362,7 +362,7 @@ impl std::fmt::Debug for ApplicationReport {
     }
 }
 
-/// Une opération de nettoyage après un échec.
+/// A cleanup operation after a failure.
 ///
 /// ```
 /// use nos_data::tree::IdDatastore;
@@ -372,20 +372,20 @@ impl std::fmt::Debug for ApplicationReport {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cleanup {
-    /// `discard-changes` (étendue `abandon`).
+    /// `discard-changes` (scope `abandon`).
     Abandon,
-    /// `unlock` du datastore (étendue `deverrouillage`).
+    /// `unlock` of the datastore (scope `deverrouillage`).
     Unlock(IdDatastore),
 }
 
-/// Nettoyage à tenter quand l'étape d'indice `failure` de `steps` a échoué **avant** le point d'effet
-/// (fonction pure ; l'application ne l'exécute que si la session est encore utilisable) :
+/// Cleanup to attempt when the step at index `failure` of `steps` failed **before** the effect
+/// point (pure function; the application executes it only if the session is still usable):
 ///
-/// - `[Abandon]` d'abord si une étape `Edit(Candidate)` figure à l'indice `failure` ou avant
-///   (l'`edit-config` en échec a pu laisser `candidate` à moitié modifié) ;
-/// - puis `Unlock(d)` pour chaque `LockAction(d)` d'indice **strictement inférieur** à `failure`
-///   (le verrou dont le `lock` a échoué n'a pas été pris), dans l'ordre inverse des verrous ;
-/// - rien si `failure` est hors de `steps`.
+/// - `[Abandon]` first if a step `Edit(Candidate)` is at index `failure` or before
+///   (the `edit-config` in failure may have left `candidate` half-modified);
+/// - then `Unlock(d)` for each `LockAction(d)` of index **strictly lower** than `failure`
+///   (the lock whose `lock` failed was not taken), in reverse order of the locks;
+/// - nothing if `failure` is outside `steps`.
 ///
 /// ```no_run
 /// use nos_data::tree::IdDatastore::Candidate;
@@ -418,7 +418,7 @@ pub fn cleanup_after_failure(steps: &[PlanStep], failure: usize) -> Vec<Cleanup>
     cleanups
 }
 
-/// Extrait l'erreur sous-jacente si l'erreur est enveloppée dans `ConnectionError::Operation`.
+/// Extracts the underlying error if the error is wrapped in `ConnectionError::Operation`.
 fn extract_connection_cause(e: ConnectionError) -> ConnectionError {
     match e {
         ConnectionError::Operation { source, .. } => extract_connection_cause(*source),
@@ -426,7 +426,7 @@ fn extract_connection_cause(e: ConnectionError) -> ConnectionError {
     }
 }
 
-/// Crée un span d'étape enfant du span racine `transaction`.
+/// Creates a step span child of the root span `transaction`.
 fn create_step_span(parent: &tracing::Span, name: &'static str) -> tracing::Span {
     match name {
         PLAN_CONTROL_SCOPE => tracing::info_span!(parent: parent, "controle_plan"),
@@ -444,7 +444,7 @@ fn create_step_span(parent: &tracing::Span, name: &'static str) -> tracing::Span
     }
 }
 
-/// Émet un événement `ERROR` de suivi au niveau de l'étape.
+/// Emits a `ERROR` tracing event at the step level.
 fn emit_error_tracked(
     device: &DeviceId,
     step: &'static str,
@@ -469,7 +469,7 @@ fn emit_error_tracked(
     }
 }
 
-/// Écrit au mieux un commit de clôture d'échec dans le magasin.
+/// Writes a failure closing commit to the store on a best-effort basis.
 fn write_closure_failure(
     store: &Store,
     id: IdTransaction,
@@ -487,7 +487,7 @@ fn write_closure_failure(
     }
 }
 
-/// Observateur de session capturant les messages échangés.
+/// Session observer capturing the messages exchanged.
 struct TxnObserver {
     current_step: std::sync::Mutex<Option<PlanStep>>,
     messages: std::sync::Mutex<Vec<SentMessage>>,
@@ -526,7 +526,7 @@ impl ExchangeObserver for TxnObserver {
     fn received(&self, _message: &[u8]) {}
 }
 
-/// Garde `Drop` armée dès le point d'effet.
+/// Guard `Drop` armed as soon as the effect point is reached.
 struct DropGuard {
     armed: bool,
     device: String,
@@ -565,7 +565,7 @@ impl Drop for DropGuard {
     }
 }
 
-/// Exécute les nettoyages prescrits si la session est utilisable.
+/// Executes the prescribed cleanups if the session is usable.
 async fn execute_cleanup<S: DeviceSession>(
     session: &mut S,
     observer: &TxnObserver,
@@ -620,25 +620,25 @@ async fn execute_cleanup<S: DeviceSession>(
     }
 }
 
-/// Applique `plan` à l'équipement `eq` : l'ordre exact, les nettoyages, les pannes et les garanties
-/// sont décrits dans la documentation du module. Résumé :
+/// Applies `plan` to the device `eq`: the exact order, the cleanups, the failures and the guarantees
+/// are described in the module documentation. Summary:
 ///
-/// - contrôles sans connexion (équipement, options, empreinte, version de base, plan vide) ;
-/// - marqueur de début, puis ouverture de la session avec un `ExchangeObserver` ; exécution des
-///   `steps` (contrôle de synchro avant l'envoi) ; relecture avant les `unlock` ; fermeture ;
-///   comparaison ; commit du magasin **en dernier** ;
-/// - la copie de config ne change que si le résultat est `Applied` ; les commits de marqueur
-///   (début, clôture) ne portent aucun changement de config.
+/// - checks without connection (device, options, fingerprint, base version, empty plan);
+/// - start marker, then opening of the session with a `ExchangeObserver`; execution of the
+///   `steps` (sync check before sending); re-read before the `unlock`; closing; comparison;
+///   store commit **last**;
+/// - the config copy changes only if the result is `Applied`; the marker commits
+///   (start, closing) carry no config change.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Toutes les variantes de [`TxnError`] d'application ; chacune dit quel équipement, quelle étape
-/// et pourquoi, et [`TxnError::effect_on_device`] dit ce que l'équipement est devenu.
+/// All the variants of the [`TxnError`] application; each says which device, which step and
+/// why, and [`TxnError::effect_on_device`] says what the device has become.
 ///
-/// # Suivi
+/// # Tracing
 ///
-/// Étendue racine `transaction` (`transaction_id`, `device`, `fingerprint_plan`) et une étendue par
-/// étape exécutée (module `tracked`) ; événement `ERROR` à l'échec ; aucun secret ni contenu de config.
+/// Root span `transaction` (`transaction_id`, `device`, `fingerprint_plan`) and one span per
+/// step executed (module `tracked`); `ERROR` event on failure; no secret nor config content.
 ///
 /// ```no_run
 /// use nos_connect::netconf_client::Connector;
@@ -683,7 +683,7 @@ pub async fn apply_plan<C: Connector>(
     .await
 }
 
-/// Applique et vérifie un plan en liant atomiquement le commit de copie à son entrée d'audit.
+/// Applies and verifies a plan by atomically linking the copy commit to its audit entry.
 pub async fn apply_plan_audited<C: Connector>(
     plan: &Plan,
     connector: &C,
@@ -719,7 +719,7 @@ async fn apply_plan_internal<C: Connector>(
     let mut chronology = Vec::new();
     let mut warnings = Vec::new();
 
-    // 1 à 7 : controle_plan
+    // 1 to 7: controle_plan
     let (target, copy_to) = {
         let span_ctrl = create_step_span(&span_root, PLAN_CONTROL_SCOPE);
         let _enter_ctrl = span_ctrl.enter();
@@ -744,7 +744,7 @@ async fn apply_plan_internal<C: Connector>(
             return Err(err);
         }
 
-        // 2a. options.auteur non vide
+        // 2a. options.auteur non-empty
         if options.author.is_empty() {
             let err = TxnError::Storage(StorageError::InvalidIdentifier {
                 value: String::new(),
@@ -781,7 +781,7 @@ async fn apply_plan_internal<C: Connector>(
             return Err(err);
         }
 
-        // 3. empreinte_attendue (si donnée) == plan.empreinte
+        // 3. empreinte_attendue (if given) == plan.empreinte
         if let Some(expected_value) = options.fingerprint_expected
             && expected_value != plan.fingerprint
         {
@@ -856,7 +856,7 @@ async fn apply_plan_internal<C: Connector>(
             return Err(err);
         }
 
-        // 5. plan vide
+        // 5. empty plan
         if plan.is_empty() {
             let duration_ctrl = t0_ctrl.elapsed();
             drop(_enter_ctrl);
@@ -877,7 +877,7 @@ async fn apply_plan_internal<C: Connector>(
             });
         }
 
-        // 6. transactions inachevees
+        // 6. unfinished transactions
         let unfinished = match unfinished_transactions(store, Some(&plan.device)) {
             Ok(inach) => inach,
             Err(e) => {
@@ -942,7 +942,7 @@ async fn apply_plan_internal<C: Connector>(
         (target, copy)
     };
 
-    // 8. Marqueur de début
+    // 8. Start marker
     {
         let span_recording = create_step_span(&span_root, RECORDING_SCOPE);
         let _whole_recording = span_recording.enter();
@@ -991,7 +991,7 @@ async fn apply_plan_internal<C: Connector>(
         }
     }
 
-    // 9. Connexion
+    // 9. Connection
     let observer = Arc::new(TxnObserver::new());
     let mut session = {
         let span_conn = create_step_span(&span_root, CONNECTION_SCOPE);
@@ -1046,7 +1046,7 @@ async fn apply_plan_internal<C: Connector>(
         }
     };
 
-    // 10 & 11 : Étapes et relecture
+    // 10 & 11: Steps and re-read
     let point_effect = effect_point_index(&plan.steps);
     let mut guard = DropGuard::new_value(plan.device.to_string());
     let mut rereading_read: Option<DataTree> = None;
@@ -1055,7 +1055,7 @@ async fn apply_plan_internal<C: Connector>(
         if let Some(point) = point_effect
             && i > point
         {
-            // Étape postérieure au point d'effet et à la relecture (Deverrouiller)
+            // Step after the effect point and the re-read (Deverrouiller)
             observer.define_step(Some(*step));
             let step_name = step.scope();
             let span = create_step_span(&span_root, step_name);
@@ -1098,7 +1098,7 @@ async fn apply_plan_internal<C: Connector>(
             continue;
         }
 
-        // Étapes avant ou au point d'effet
+        // Steps before or at the effect point
         observer.define_step(Some(*step));
         let is_effect_point = point_effect == Some(i);
         if is_effect_point {
@@ -1239,7 +1239,7 @@ async fn apply_plan_internal<C: Connector>(
                 outcome: Err(err_txn.to_string()),
             });
 
-            // Nettoyage éventuel
+            // Possible cleanup
             let cleanups = cleanup_after_failure(&plan.steps, i);
             execute_cleanup(
                 &mut session,
@@ -1258,7 +1258,7 @@ async fn apply_plan_internal<C: Connector>(
             return Err(err_txn);
         }
 
-        // Étape réussie
+        // Successful step
         drop(span);
         chronology.push(TrackedEvent {
             step: step_name,
@@ -1267,7 +1267,7 @@ async fn apply_plan_internal<C: Connector>(
             outcome: Ok(()),
         });
 
-        // Relecture immédiate si point d'effet
+        // Immediate re-read if effect point
         if is_effect_point {
             guard.arm(REREAD_SCOPE);
             observer.define_step(None);
@@ -1330,13 +1330,13 @@ async fn apply_plan_internal<C: Connector>(
         }
     }
 
-    // 12. Fermeture session
+    // 12. Session closing
     observer.define_step(None);
     if let Err(e) = session.close().await {
         tracing::warn!("impossible de fermer la session NETCONF : {e}");
     }
 
-    // 13. Comparaison avec la config voulue
+    // 13. Comparison with the desired config
     let read_data = match rereading_read {
         Some(l) => l,
         None => {
@@ -1393,7 +1393,7 @@ async fn apply_plan_internal<C: Connector>(
         return Err(err_txn);
     }
 
-    // 14. Commit final dans le magasin
+    // 14. Final commit in the store
     let span_recording = create_step_span(&span_root, RECORDING_SCOPE);
     let t0_recording = Instant::now();
     let recording_start = t0_recording.duration_since(t_start);
@@ -1545,11 +1545,11 @@ async fn apply_plan_internal<C: Connector>(
 }
 
 // ================================================================================================
-// Extensions J2 (contrat WP203, corps de WP216 et WP217) : une opération par équipement, appelées
-// par `transaction.rs` et `confirmed.rs`. `apply_plan` de J1 ne change pas.
+// J2 extensions (WP203 contract, body of WP216 and WP217): one operation per device, called
+// by `transaction.rs` and `confirmed.rs`. `apply_plan` of J1 does not change.
 // ================================================================================================
 
-/// Jusqu'où un équipement est allé dans la transaction : décide de ce qu'il faut défaire.
+/// How far a device went in the transaction: decides what must be undone.
 ///
 /// ```
 /// use nos_txn::application::DeviceState;
@@ -1558,47 +1558,47 @@ async fn apply_plan_internal<C: Connector>(
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DeviceState {
-    /// Rien d'envoyé qui modifie quoi que ce soit (connexion, verrou, lecture de contrôle).
+    /// Nothing sent that modifies anything (connection, lock, control read).
     Intact,
-    /// `candidate` modifiée (`edit-config` envoyé), `running` intact : `discard-changes` suffit.
+    /// `candidate` modified (`edit-config` sent), `running` intact: `discard-changes` is enough.
     EditedCandidate,
-    /// Commit confirmé provisoire fait : `running` a la nouvelle config, retour par `cancel-commit`
-    /// (ou par le minuteur de l'équipement).
+    /// Provisional confirmed commit done: `running` has the new config, rollback by `cancel-commit`
+    /// (or by the device's timer).
     ProvisionalCommit,
-    /// `commit` simple ou `edit-config` sur `running` fait : retour par `restore_copy` seulement.
+    /// `commit` simple or `edit-config` on `running` done: rollback by `restore_copy` only.
     Applied,
-    /// Confirmé : retour par `restore_copy` seulement.
+    /// Confirmed: rollback by `restore_copy` only.
     Confirmed,
 }
 
-/// Ce dont une opération d'équipement a besoin. Toutes les références vivent le temps de la
+/// What a device operation needs. All the references live for the duration of the
 /// transaction.
 pub struct DeviceParameters<'a> {
-    /// Fiche de l'équipement.
+    /// Device record.
     pub device: &'a nos_devices::inventory::Device,
-    /// Cible SSH déjà construite (`ssh_target` ou `ssh_target_with`, avant tout marqueur).
+    /// SSH target already built (`ssh_target` or `ssh_target_with`, before any marker).
     pub target: &'a nos_connect::netconf_transport::SshTarget,
-    /// Plan de J1 de cet équipement (charge, voulue, mode des défauts).
+    /// J1 plan of this device (payload, desired, defaults mode).
     pub plan: &'a Plan,
-    /// Séquence J2 de cet équipement.
+    /// J2 sequence of this device.
     pub sequence: &'a crate::transaction::DeviceSequence,
-    /// Copie A lue sous verrou (version = `plan.version_base`). Pour la **restauration** après un refus
-    /// `BaseObsolete` du commit final, l'appelant fournit la copie **courante** du magasin (relue : elle contient
-    /// l'écriture concurrente), pas la copie A.
+    /// Copy A read under lock (version = `plan.version_base`). For the **restoration** after a refusal
+    /// `BaseObsolete` of the final commit, the caller provides the **current** copy of the store (re-read: it contains the
+    /// concurrent write), not copy A.
     pub copy: &'a nos_store::engine::ConfigStored,
-    /// Modèles de l'équipement.
+    /// Device models.
     pub schema: &'a Arc<YangContext>,
-    /// Réglages effectifs (filtres de lecture, `rollback-on-error`…).
+    /// Effective settings (read filters, `rollback-on-error`…).
     pub settings: &'a EffectiveSettings,
-    /// Jeton `persist` / `persist-id`.
+    /// Token `persist` / `persist-id`.
     pub token: &'a str,
-    /// Délai maximal de la préparation de cet équipement (connexion jusqu'à « prêt »).
+    /// Maximum timeout of the preparation of this device (connection until "ready").
     pub prepare_timeout: std::time::Duration,
-    /// Synchronise la fin des contrôles de synchro entre les équipements de la transaction.
+    /// Synchronizes the end of the sync checks between the devices of the transaction.
     pub sync_control: Option<Arc<TransactionSyncControl>>,
 }
 
-/// Barrière qui empêche toute édition tant que chaque équipement n'a pas passé son contrôle de synchro.
+/// Barrier that prevents any edit until each device has passed its sync check.
 pub struct TransactionSyncControl {
     expected_all: usize,
     semaphore: Arc<tokio::sync::Semaphore>,
@@ -1609,7 +1609,7 @@ pub struct TransactionSyncControl {
 }
 
 impl TransactionSyncControl {
-    /// Crée une barrière pour le nombre d'équipements préparés.
+    /// Creates a barrier for the count of prepared devices.
     pub fn new_value(expected_all: usize) -> Self {
         Self::with_parallelism(expected_all, expected_all.max(1))
     }
@@ -1625,7 +1625,7 @@ impl TransactionSyncControl {
         }
     }
 
-    /// Réveille tous les équipements si un contrôle préalable échoue.
+    /// Wakes up all devices if a preliminary check fails.
     pub fn fail(&self) {
         self.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
         self.notification.notify_waiters();
@@ -1652,45 +1652,45 @@ impl TransactionSyncControl {
     }
 }
 
-/// Un équipement préparé : la session reste **ouverte** jusqu'à la décision (verrou NETCONF tenu).
+/// A prepared device: the session stays **open** until the decision (NETCONF lock held).
 pub struct DeviceReady<S> {
-    /// Équipement.
+    /// Device.
     pub device: DeviceId,
-    /// Session ouverte (utilisable tant que `is_usable()`).
+    /// Open session (usable as long as `is_usable()`).
     pub session: S,
-    /// Où en est l'équipement.
+    /// Where the device stands.
     pub state: DeviceState,
-    /// Config relue (quand la séquence l'a déjà relue), pour le commit final du magasin.
+    /// Config re-read (when the sequence has already re-read it), for the store's final commit.
     pub reread_entry: Option<DataTree>,
-    /// Messages envoyés (`<hello>` compris).
+    /// Messages sent (`<hello>` included).
     pub sent: Vec<SentMessage>,
-    /// Étapes exécutées.
+    /// Steps executed.
     pub chronology: Vec<TrackedEvent>,
 }
 
-/// Échec d'une opération d'équipement, avec la session si elle existe encore (pour l'abandon).
+/// Failure of a device operation, with the session if it still exists (for abort).
 pub struct DeviceOperationFailure<S> {
-    /// Erreur (typée, avec l'effet).
+    /// Error (typed, with its effect).
     pub error: TxnError,
-    /// Où en était l'équipement.
+    /// Where the device was.
     pub state: DeviceState,
-    /// La session, si elle est encore utilisable (sinon `None` : l'abandon reconnecte).
+    /// The session, if it is still usable (otherwise `None`: the abort reconnects).
     pub session: Option<S>,
-    /// Messages envoyés avant l'échec.
+    /// Messages sent before the failure.
     pub sent: Vec<SentMessage>,
-    /// Vrai si l'équipement a été arrêté à la barrière après le contrôle d'un autre équipement.
+    /// True if the device was stopped at the barrier after another device's check.
     pub cancelled_by_control: bool,
 }
 
-/// **Préparation** d'un équipement (temps 5 du déroulé) : ouvre la session (un seul span `connection`),
-/// exécute `sequence.preparation` dans l'ordre (verrou NETCONF, contrôle de synchro → `OutOfSync`,
-/// `edit-config` avec **exactement** `plan.load`, `validate`, commit confirmé provisoire, relecture),
-/// le tout sous `prepare_timeout`. Aucun marqueur n'est écrit ici (c'est `transaction.rs`).
+/// **Preparation** of a device (step 5 of the sequence): opens the session (a single span `connection`),
+/// executes `sequence.preparation` in order (NETCONF lock, sync check → `OutOfSync`,
+/// `edit-config` with **exactly** `plan.load`, `validate`, provisional confirmed commit, re-read),
+/// all under `prepare_timeout`. No marker is written here (that is `transaction.rs`).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `DeviceFailure` (étape et effet), `OutOfSync`, `VerificationFailed` (relecture ≠ voulue),
-/// `UnverifiedApplication`. L'échec rend la session pour que l'appelant abandonne.
+/// `DeviceFailure` (step and effect), `OutOfSync`, `VerificationFailed` (re-read ≠ wanted),
+/// `UnverifiedApplication`. The failure returns the session so that the caller can abort.
 ///
 /// ```no_run
 /// # async fn exemple<C: nos_connect::netconf_client::Connector>(c: &C, p: &nos_txn::application::DeviceParameters<'_>) {
@@ -2034,14 +2034,14 @@ pub async fn prepare_device<C: Connector>(
     })
 }
 
-/// **Décision** d'un équipement prêt (temps 7) : exécute `sequence.decision` (`CommitSimple` puis
-/// relecture, ou confirmation avec `persist-id`), met `state` à `Applied` ou `Confirmed`, renseigne
-/// `reread_entry`. Pas de déverrouillage (c'est `sequence.end`, exécutée par `transaction.rs` après le commit
-/// final).
+/// **Decision** for a ready device (step 7): executes `sequence.decision` (`CommitSimple` then
+/// re-read, or confirmation with `persist-id`), sets `state` to `Applied` or `Confirmed`, fills in
+/// `reread_entry`. No unlocking (that is `sequence.end`, executed by `transaction.rs` after the final
+/// commit).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `DeviceFailure` (avec effet), `VerificationFailed`, `UnverifiedApplication`.
+/// `DeviceFailure` (with effect), `VerificationFailed`, `UnverifiedApplication`.
 ///
 /// ```no_run
 /// # async fn exemple<S: nos_connect::netconf_client::DeviceSession>(ready: &mut nos_txn::application::DeviceReady<S>, p: &nos_txn::application::DeviceParameters<'_>) -> Result<(), nos_txn::errors::TxnError> {
@@ -2105,17 +2105,17 @@ pub async fn confirm_device<S: DeviceSession>(
     Ok(())
 }
 
-/// **Annulation** d'un équipement selon `state` (fonction par table, proposition §2.6) : `Intact` : rien ;
-/// `EditedCandidate` : `discard-changes` ; `ProvisionalCommit` : **1.1** : `cancel-commit` avec `persist-id`,
-/// puis relecture de vérification ; **1.0 (repli)** : **fermeture de la session** (retour immédiat de
-/// l'équipement, `RFC6241-8.4.1-MUST-4`), réouverture, relecture, [`restore_copy`] si `running` ≠ copie
-/// (**jamais** de `cancel-commit` vers un équipement sans `1.1` : M6 le refuse par `AbsentCapability`) ;
-/// `Applied` ou `Confirmed` : relecture puis [`restore_copy`]. Termine par `unlock` (`running` puis
-/// `candidate`) si les verrous sont tenus. Met `state` à `Intact` si le retour est vérifié.
+/// **Cancellation** of a device according to `state` (table-driven function, proposal §2.6): `Intact`: nothing;
+/// `EditedCandidate`: `discard-changes`; `ProvisionalCommit`: **1.1**: `cancel-commit` with `persist-id`,
+/// then verification re-read; **1.0 (fallback)**: **closing the session** (immediate return of
+/// the device, `RFC6241-8.4.1-MUST-4`), reopening, re-read, [`restore_copy`] if `running` ≠ copy
+/// (**never** `cancel-commit` to a device without `1.1`: M6 refuses it with `AbsentCapability`);
+/// `Applied` or `Confirmed`: re-read then [`restore_copy`]. Ends with `unlock` (`running` then
+/// `candidate`) if the locks are held. Sets `state` to `Intact` if the return is verified.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `DeviceFailure` (l'équipement n'a pas pu être ramené : l'appelant le déclare `IncompleteAbandon`).
+/// `DeviceFailure` (the device could not be brought back: the caller declares it `IncompleteAbandon`).
 ///
 /// ```no_run
 /// # async fn exemple<S: nos_connect::netconf_client::DeviceSession>(ready: &mut nos_txn::application::DeviceReady<S>, p: &nos_txn::application::DeviceParameters<'_>) -> Result<(), nos_txn::errors::TxnError> {
@@ -2182,14 +2182,14 @@ pub async fn cancel_device<S: DeviceSession>(
     Ok(())
 }
 
-/// **Restauration de la copie** (`NSO-TXN-CONFIRME-04`) : lit `running` (`reread_device`), calcule
-/// `diff(reread_entry, copy)` (la copie A de `parameters`), l'envoie par `edit-config` (cible du profil,
-/// avec commit si `candidate`) puis relit et compare à la copie. Rend `Ok(())` seulement si, après,
-/// `compare(copy, reread_entry, plan.defaults_mode)` est vide. Aucune différence au départ : aucun envoi.
+/// **Restoration of the copy** (`NSO-TXN-CONFIRME-04`): reads `running` (`reread_device`), computes
+/// `diff(reread_entry, copy)` (the copy A of `parameters`), sends it via `edit-config` (profile target,
+/// with commit if `candidate`), then re-reads and compares to the copy. Returns `Ok(())` only if, afterwards,
+/// `compare(copy, reread_entry, plan.defaults_mode)` is empty. No difference at the start: no sending.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `DeviceFailure`, `VerificationFailed` (la restauration n'a pas suffi), `UnverifiedApplication`.
+/// `DeviceFailure`, `VerificationFailed` (the restoration was not enough), `UnverifiedApplication`.
 ///
 /// ```no_run
 /// # async fn exemple<S: nos_connect::netconf_client::DeviceSession>(s: &mut S, p: &nos_txn::application::DeviceParameters<'_>) -> Result<(), nos_txn::errors::TxnError> {
@@ -2261,9 +2261,9 @@ pub async fn restore_copy<S: DeviceSession>(
     Ok(())
 }
 
-/// **Relecture** : `read_device_config` (racines du profil) décodée avec `schema`. Une erreur,
-/// `DataError` comprise, devient `UnverifiedApplication` (effet `Modified` : jamais une variante
-/// « avant contact »).
+/// **Re-read**: `read_device_config` (profile roots) decoded with `schema`. An error,
+/// `DataError` included, becomes `UnverifiedApplication` (effect `Modified`: never a
+/// "before contact" variant).
 ///
 /// ```no_run
 /// # async fn exemple<S: nos_connect::netconf_client::DeviceSession>(s: &mut S, p: &nos_txn::application::DeviceParameters<'_>) -> Result<(), nos_txn::errors::TxnError> {
@@ -2287,58 +2287,58 @@ pub async fn reread_device<S: DeviceSession>(
     })
 }
 
-/// Ce dont les opérations « hors transaction » (reprise, confirmation, annulation, prolongation
-/// dans un nouveau processus) ont besoin : pas de plan, la copie suffit.
+/// What the "out-of-transaction" operations (resume, confirmation, cancellation, extension
+/// in a new process) need: no plan, the copy is enough.
 pub struct ResumptionParameters<'a> {
-    /// Fiche de l'équipement.
+    /// Device record.
     pub device: &'a nos_devices::inventory::Device,
-    /// Cible SSH.
+    /// SSH target.
     pub target: &'a nos_connect::netconf_transport::SshTarget,
-    /// Copie gardée **actuelle** (la copie A de la transaction : elle n'a pas changé).
+    /// **Current** guarded copy (copy A of the transaction: it has not changed).
     pub copy: &'a nos_store::engine::ConfigStored,
-    /// Modèles.
+    /// Models.
     pub schema: &'a Arc<YangContext>,
-    /// Réglages effectifs.
+    /// Effective settings.
     pub settings: &'a EffectiveSettings,
-    /// Jeton `persist-id` de la transaction (`nos-<id>` ou celui de l'utilisateur).
+    /// Token `persist-id` of the transaction (`nos-<id>` or the user's).
     pub token: &'a str,
-    /// Mode de protection de l'équipement (`transaction::mode_protection`) : décide si `cancel-commit` est
-    /// permis (**seulement** avec `with_persist`, jamais vers un équipement sans `1.1`).
+    /// Device protection mode (`transaction::mode_protection`): decides whether `cancel-commit` is
+    /// allowed (**only** with `with_persist`, never towards a device without `1.1`).
     pub mode: crate::transaction::ModeProtection,
-    /// Hachage `target` du marqueur de début (`transaction::message_target`) ; `None` pour un début de J1 :
-    /// aucune détection de changement manuel possible, seule la comparaison à la copie compte.
+    /// Hash `target` of the start marker (`transaction::message_target`); `None` for a J1 start:
+    /// no manual change detection is possible, only the comparison to the copy counts.
     pub hash_target: Option<PlanFingerprint>,
-    /// `--overwrite` : revenir à la copie même si la config relue diffère de la copie **et** de la cible.
+    /// `--overwrite`: revert to the copy even if the re-read config differs from the copy **and** from the target.
     pub overwrite: bool,
-    /// Délai maximal de l'opération entière (connexion comprise).
+    /// Maximum delay of the whole operation (connection included).
     pub timeout: std::time::Duration,
 }
 
-/// Résultat d'une opération hors transaction sur un équipement.
+/// Result of an out-of-transaction operation on a device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueDevice {
-    /// `running` était déjà égal à la copie.
+    /// `running` was already equal to the copy.
     AlreadyCopied,
-    /// `cancel-commit` avec `persist-id` a ramené l'équipement à la copie.
+    /// `cancel-commit` with `persist-id` brought the device back to the copy.
     WasCancelled,
-    /// Plan inverse envoyé et vérifié.
+    /// Inverse plan sent and verified.
     Restored,
-    /// Confirmation envoyée (`commit` avec `persist-id`) et vérifiée par relecture.
+    /// Confirmation sent (`commit` with `persist-id`) and verified by re-read.
     Committed,
-    /// Nouveau commit confirmé envoyé (prolongation).
+    /// New confirmed commit sent (extension).
     Extended,
 }
 
-/// **Retour à la copie** par un nouveau processus : connexion, `lock candidate` puis `lock running` (échec :
-/// `DeviceFailure`), `cancel-commit` avec `persist-id` (erreur « aucune opération en attente » ignorée)
-/// **seulement si `mode.guard_after_session()`** (équipement `1.0` ou sans commit confirmé : rien à
-/// annuler, une session fermée l'a déjà fait), `discard-changes` si `candidate`, relecture, puis :
-/// égale à la copie → `AlreadyCopied` ou `WasCancelled` ; égale à la cible (hachage `target`) →
-/// [`restore_copy`] ; **ni l'une ni l'autre** (changement manuel) → `ManualChangeDetected` avec la
-/// différence, **sauf** `overwrite` (alors restauration) ; puis `unlock`, fermeture. Idempotente. Sert à
-/// `cancel`, à `resume` et à l'abandon après reconnexion.
+/// **Return to the copy** by a new process: connection, `lock candidate` then `lock running` (failure:
+/// `DeviceFailure`), `cancel-commit` with `persist-id` (the "no pending operation" error ignored)
+/// **only if `mode.guard_after_session()`** (device `1.0` or without confirmed commit: nothing to
+/// cancel, a closed session has already done it), `discard-changes` if `candidate`, re-read, then:
+/// equal to the copy → `AlreadyCopied` or `WasCancelled`; equal to the target (hash `target`) →
+/// [`restore_copy`]; **neither** (manual change) → `ManualChangeDetected` with the
+/// difference, **except** `overwrite` (then restoration); then `unlock`, closing. Idempotent. Used for
+/// `cancel`, for `resume` and for the abort after reconnection.
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// `DeviceFailure`, `UnverifiedApplication`, `VerificationFailed`, `ManualChangeDetected`.
 ///
@@ -2581,14 +2581,14 @@ async fn return_to_copy_with_target<C: Connector>(
     Ok(issue)
 }
 
-/// **Confirmation** par un nouveau processus : connexion, `lock candidate` puis `lock running`, `commit`
-/// avec `persist-id` (équipement déjà confirmé : « aucune opération en attente » accepté **si** la
-/// relecture a le hachage `target`), relecture (rendue pour le commit final, qui vérifie le hachage),
-/// `unlock`, fermeture. Équipement qui a oublié le commit (redémarré,
-/// expiré) : l'erreur `<rpc-error>` du `commit` ou la relecture ≠ voulue (`VerificationFailed`) le
-/// disent.
+/// **Confirmation** by a new process: connection, `lock candidate` then `lock running`, `commit`
+/// with `persist-id` (device already confirmed: "no pending operation"
+/// accepted **if** the re-read has hash `target`), re-read (returned for
+/// the final commit, which checks the hash), `unlock`, closing. Device
+/// that forgot the commit (restarted, expired): the error `<rpc-error>` of
+/// the `commit` or the re-read ≠ wanted (`VerificationFailed`) say so.
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// `DeviceFailure`, `UnverifiedApplication`.
 ///
@@ -2689,10 +2689,10 @@ async fn confirm_by_token_with_target<C: Connector>(
     tree
 }
 
-/// **Prolongation** par un nouveau processus : connexion, `lock`, nouveau commit confirmé avec
-/// `persist-id` et le délai (demande à M6), `unlock`, fermeture.
+/// **Extension** by a new process: connection, `lock`, new confirmed commit with
+/// `persist-id` and the delay (request to M6), `unlock`, closing.
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// `DeviceFailure`.
 ///
@@ -3604,7 +3604,7 @@ mod tests {
     fn cleanup_after_failure_combinations_table() {
         use Cleanup::{Abandon, Unlock as Rendre};
 
-        // 1. Candidate avec lock et validate
+        // 1. Candidate with lock and validate
         let candidate_steps = [
             LockAction(Candidate),
             CheckSync,
@@ -3632,7 +3632,7 @@ mod tests {
         );
         assert_eq!(cleanup_after_failure(&candidate_steps, 6), vec![]);
 
-        // 2. Candidate avec lock sans validate
+        // 2. Candidate with lock without validate
         let steps_without_value = [
             LockAction(Candidate),
             CheckSync,
@@ -3653,7 +3653,7 @@ mod tests {
             vec![Abandon, Rendre(Candidate)]
         );
 
-        // 3. Running avec lock
+        // 3. Running with lock
         let running_steps_lock = [
             LockAction(Running),
             CheckSync,
@@ -3671,7 +3671,7 @@ mod tests {
         );
         assert_eq!(cleanup_after_failure(&running_steps_lock, 4), vec![]);
 
-        // 4. Running sans lock
+        // 4. Running without lock
         let running_steps_without_lock = [CheckSync, Edit(Running)];
         for i in 0..3 {
             assert_eq!(
@@ -3687,12 +3687,12 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let r1 = DeviceId::new("r1").unwrap();
 
-        // Appel sur magasin vide : aucun commit
+        // Call on empty store: no commit
         let closed = close_transactions_unfinished(&store, &r1, "alice", Timestamp(1), "test")
             .unwrap();
         assert!(closed.is_empty());
 
-        // Inscription d'une transaction inachevée (marqueur de début sans fin)
+        // Recording of an unfinished transaction (start marker without end)
         let id = IdTransaction::new();
         let fp = PlanFingerprint::from_bytes([0x42; 32]);
         store
@@ -3704,13 +3704,13 @@ mod tests {
             })
             .unwrap();
 
-        // Clôture explicite : 1 commit créé
+        // Explicit closing: 1 commit created
         let closed =
             close_transactions_unfinished(&store, &r1, "alice", Timestamp(3), "nettoyage")
                 .unwrap();
         assert_eq!(closed.len(), 1);
 
-        // Appel suivant : idempotent, 0 commit
+        // Next call: idempotent, 0 commit
         let clos2 =
             close_transactions_unfinished(&store, &r1, "alice", Timestamp(4), "re-nettoyage")
                 .unwrap();
@@ -3725,13 +3725,13 @@ mod tests {
         let step_edit = PlanStep::Edit(nos_data::tree::IdDatastore::Candidate);
         observation.define_step(Some(step_edit));
 
-        // Enveloppe NETCONF telle que construite lors d'un edit-config
+        // NETCONF envelope as built during an edit-config
         let mut msg_vec = Vec::new();
         msg_vec.extend_from_slice(b"<rpc message-id=\"101\" xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><edit-config><target><candidate/></target><config>");
         msg_vec.extend_from_slice(load);
         msg_vec.extend_from_slice(b"</config></edit-config></rpc>");
 
-        // L'observateur de production capture le message envoyé
+        // The production observer captures the sent message
         observation.sent(&msg_vec);
 
         let captures = observation.recover_messages();
@@ -3739,7 +3739,7 @@ mod tests {
         let m = &captures[0];
         assert_eq!(m.step, Some(step_edit));
 
-        // Extraction et vérification de la charge verbatim avec espaces et retours à la ligne exacts
+        // Extraction and verification of the verbatim payload with exact spaces and line breaks
         let tag_start = b"<config>";
         let tag_end = b"</config>";
         let pos_start = m
@@ -3792,9 +3792,9 @@ mod tests {
     }
 
     // exigence: BRIEF-SIG-3
-    // Vérification faite à la compilation (pas un `#[test]` : rien à affirmer à l'exécution) :
-    // le futur rendu par `apply_plan` est `Send` pour tout connecteur. S'il cesse de l'être,
-    // le module de tests ne compile plus. (Nom en `_` : jamais appelée, sans avertissement.)
+    // Verification done at compile time (not a `#[test]`: nothing to assert at runtime):
+    // the future rendering by `apply_plan` is `Send` for every connector. If it ceases to be so,
+    // the test module no longer compiles. (Name in `_`: never called, without warning.)
     fn _application_future_is_send<C: Connector>(
         plan: &Plan,
         connector: &C,
@@ -3815,7 +3815,7 @@ mod tests {
         let eq = device_template();
         let store = Store::in_memory().unwrap();
         let options = OptionsApplication::new_items(
-            "", // auteur vide
+            "", // empty author
             "msg",
             Timestamp(1),
             schema,

@@ -1,34 +1,34 @@
-//! Journal d'audit des changements (J7 ; contrat WP701 §2, corps WP711).
+//! Audit log of changes (J7; WP701 contract §2, WP711 body).
 //!
-//! Le journal garde, pour chaque opération, **qui** (utilisateur, porte d'entrée, adresse source,
-//! session), **quand** (horodatage UTC en millisecondes, fourni par l'appelant), **quoi** (genre,
-//! chemins touchés, résultat), et l'identifiant de transaction et de trace (`BRIEF-SIG-3`,
+//! The log keeps, for each operation, **who** (user, entry gate, source address,
+//! session), **when** (UTC timestamp in milliseconds, supplied by the caller), **what** (kind,
+//! paths touched, result), and the transaction and trace identifiers (`BRIEF-SIG-3`,
 //! `BRIEF-SIG-4`, `NSO-OPS-AUDIT-02`, `NSO-OPS-AUDIT-07`).
 //!
-//! # Rangement
+//! # Layout
 //!
-//! Les entrées sont des **annexes** du [`Store`] (préfixe `audit/`) : c'est ce qui permet
-//! d'écrire un commit de config et ses entrées d'audit dans **une seule** transaction `redb`
-//! ([`AuditLog::validate_commit_audited`]). Clés publiques : [`annex_entry_key`],
-//! [`ANNEX_HEADER_KEY`], [`ANNEX_ANCHOR_KEY`]. Les index secondaires (sous `audit/index/`) sont
-//! libres pour WP711 et toujours dérivés des entrées.
+//! The entries are **annexes** of the [`Store`] (prefix `audit/`): this is what makes it possible to
+//! write a config commit and its audit entries in **a single** transaction `redb`
+//! ([`AuditLog::validate_commit_audited`]). Public keys: [`annex_entry_key`],
+//! [`ANNEX_HEADER_KEY`], [`ANNEX_ANCHOR_KEY`]. The secondary indexes (under `audit/index/`) are
+//! free for WP711 and always derived from the entries.
 //!
-//! # Chaînage
+//! # Chaining
 //!
-//! `empreinte(N) = SHA-256("nos-audit-v1" | empreinte(N-1) | octets de l'entrée N sans ses deux
-//! champs d'empreinte)`, with `empreinte(0) =` [`Empreinte::ZERO`]. L'encodage d'une entrée est
-//! déterministe ([`AuditEntry::fingerprint_expected`]).
+//! `fingerprint(N) = SHA-256("nos-audit-v1" | fingerprint(N-1) | bytes of entry N without its two
+//! fingerprint fields)`, with `fingerprint(0) =` [`Empreinte::ZERO`]. The encoding of an entry is
+//! deterministic ([`AuditEntry::fingerprint_expected`]).
 //!
-//! # Masquage
+//! # Masking
 //!
-//! Fait **avant** l'encodage et le chaînage : aucun secret n'est jamais écrit
-//! ([`MaskingRules`], [`mask_text`] ; `NSO-OPS-AUDIT-06` pour les traces NED brutes).
-//! Les rendus `Debug` expurgent identités, chemins, valeurs, causes et textes libres ; les erreurs
-//! d'audit n'incluent pas les chaînes brutes reçues.
+//! Done **before** encoding and chaining: no secret is ever written
+//! ([`MaskingRules`], [`mask_text`]; `NSO-OPS-AUDIT-06` for raw NED traces).
+//! The `Debug` renderings redact identities, paths, values, causes and free texts; audit errors
+//! do not include the raw strings received.
 //!
-//! # Échec fermé
+//! # Fail closed
 //!
-//! Si l'audit ne peut pas être écrit, l'opération auditée est refusée.
+//! If the audit cannot be written, the audited operation is refused.
 //!
 //! ```
 //! use nos_store::audit::{annex_entry_key, ANNEX_HEADER_KEY};
@@ -46,30 +46,30 @@ use sha2::{Digest, Sha256};
 use crate::errors::AuditError;
 use crate::engine::{Timestamp, DeviceId, Store, NewCommit, CommitNumber};
 
-/// Clé d'annexe de la tête de chaîne (dernier index, empreinte de tête, octets utilisés).
+/// Annex key of the chain head (last index, head fingerprint, bytes used).
 pub const ANNEX_HEADER_KEY: &str = "audit/tete";
 
-/// Clé d'annexe de l'ancre laissée par la dernière purge.
+/// Annex key of the anchor left by the last purge.
 pub const ANNEX_ANCHOR_KEY: &str = "audit/ancre";
 
-/// Préfixe de toutes les annexes d'audit.
+/// Prefix of all audit annexes.
 pub const AUDIT_ANNEX_PREFIX: &str = "audit/";
 
-/// Étiquette de domaine du hachage d'une entrée.
+/// Domain label of an entry's hash.
 pub const CHAIN_LABEL: &str = "nos-audit-v1";
 
-/// Taille maximale par défaut d'un événement encodé (1 Mio).
+/// Default maximum size of an encoded event (1 MiB).
 pub const EVENT_SIZE_MAX: usize = 1024 * 1024;
 
-/// Nombre maximal d'entrées par page de [`AuditLog::list_entries`] (défaut de [`ConfigAudit`]).
+/// Default maximum number of entries per page of [`AuditLog::list_entries`] (default of [`ConfigAudit`]).
 pub const PAGE_MAX: usize = 1000;
 
-/// Plafond absolu pour les pages d'audit et d'utilisateurs.
+/// Absolute ceiling for audit and user pages.
 pub const ABSOLUTE_PAGE_MAX: usize = 1000;
 
-/// Nombre maximal d'événements dans un lot.
+/// Maximum number of events in a batch.
 pub const BATCH_MAX: usize = 10_000;
-/// Taille maximale totale, en octets encodés, d'un lot d'audit.
+/// Maximum total size, in encoded bytes, of an audit batch.
 pub const AUDIT_BATCH_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 fn format_error(reason: &str) -> AuditError {
@@ -625,17 +625,17 @@ fn load_anchor(m: &Store) -> Result<Option<IntegrityAnchor>, AuditError> {
     }))
 }
 
-/// Nombre maximal de chemins touchés par événement, vérifié avant copie ou encodage.
+/// Maximum number of paths touched per event, checked before copy or encoding.
 pub const EVENT_PATHS_MAX: usize = 10_000;
 
-/// Nombre maximal de détails par événement, vérifié avant copie ou encodage.
+/// Maximum number of details per event, checked before copy or encoding.
 pub const EVENT_DETAILS_MAX: usize = 256;
 
-/// Taille maximale d'un champ texte d'événement, en octets UTF-8.
+/// Maximum size of an event text field, in UTF-8 bytes.
 pub const EVENT_TEXT_MAX: usize = 16 * 1024;
 
-/// Clé d'annexe de l'entrée `index` : `audit/entry/` suivi de l'index sur 20 chiffres (l'ordre des
-/// clés est donc l'ordre des index).
+/// Annex key of entry `index`: `audit/entry/` followed by the index
+/// on 20 digits (key order is therefore index order).
 ///
 /// ```
 /// assert_eq!(nos_store::audit::annex_entry_key(1), "audit/entree/00000000000000000001");
@@ -644,7 +644,7 @@ pub fn annex_entry_key(index: u64) -> String {
     format!("audit/entree/{index:020}")
 }
 
-/// Porte d'entrée par laquelle l'acteur est arrivé.
+/// Entry gate through which the actor arrived.
 ///
 /// ```
 /// use nos_store::audit::EntryListener;
@@ -652,17 +652,17 @@ pub fn annex_entry_key(index: u64) -> String {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EntryListener {
-    /// Serveur NETCONF.
+    /// NETCONF server.
     Netconf,
     /// RESTCONF.
     Restconf,
-    /// CLI interactive ou commande.
+    /// Interactive CLI or command.
     Cli,
     /// JSON-RPC.
     JsonRpc,
-    /// API Python (processus séparé).
+    /// Python API (separate process).
     Python,
-    /// Le serveur lui-même (reprise, retour automatique, purge planifiée).
+    /// The server itself (resume, automatic rollback, scheduled purge).
     Internal,
 }
 
@@ -679,10 +679,10 @@ impl fmt::Display for EntryListener {
     }
 }
 
-/// Qui agit. **Aucun secret** : ni jeton, ni mot de passe.
+/// Who acts. **No secret**: neither token nor password.
 ///
-/// `user` : 1 à 256 octets UTF-8 sans caractère de contrôle ; `session` : au plus 128 octets
-/// sans caractère de contrôle (contrôlés par [`ActorIdentity::new_value`] et
+/// `user`: 1 to 256 UTF-8 bytes with no control character; `session`: at most 128 bytes
+/// with no control character (checked by [`ActorIdentity::new_value`] and
 /// [`ActorIdentity::with_session`]).
 ///
 /// ```no_run
@@ -694,13 +694,13 @@ impl fmt::Display for EntryListener {
 /// ```
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ActorIdentity {
-    /// Nom de l'utilisateur authentifié.
+    /// Name of the authenticated user.
     pub user: String,
-    /// Porte d'entrée.
+    /// Entry gate.
     pub listener: EntryListener,
-    /// Adresse IP source, si connue (`NSO-OPS-AUDIT-07`).
+    /// Source IP address, if known (`NSO-OPS-AUDIT-07`).
     pub source_address: Option<IpAddr>,
-    /// Identifiant de session, si connu.
+    /// Session identifier, if known.
     pub session: Option<String>,
 }
 
@@ -716,12 +716,12 @@ impl fmt::Debug for ActorIdentity {
 }
 
 impl ActorIdentity {
-    /// Valide et construit une identité sans adresse ni session.
+    /// Validates and builds an identity without address or session.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`AuditError::InvalidFormat`] : utilisateur vide, de plus de 256 octets, ou avec un
-    /// caractère de contrôle.
+    /// [`AuditError::InvalidFormat`]: user empty, more than 256 bytes,
+    /// or with a control character.
     ///
     /// ```no_run
     /// use nos_store::audit::{ActorIdentity, EntryListener};
@@ -744,7 +744,7 @@ impl ActorIdentity {
         })
     }
 
-    /// Ajoute l'adresse source.
+    /// Adds the source address.
     ///
     /// ```no_run
     /// # use nos_store::audit::ActorIdentity;
@@ -757,11 +757,11 @@ impl ActorIdentity {
         self
     }
 
-    /// Ajoute l'identifiant de session.
+    /// Adds the session identifier.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`AuditError::InvalidFormat`] : plus de 128 octets ou caractère de contrôle.
+    /// [`AuditError::InvalidFormat`]: more than 128 bytes or a control character.
     ///
     /// ```no_run
     /// # use nos_store::audit::ActorIdentity;
@@ -780,55 +780,55 @@ impl ActorIdentity {
     }
 }
 
-/// Genre d'un événement d'audit.
+/// Kind of an audit event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EventKind {
-    /// Commit de configuration.
+    /// Configuration commit.
     Commit,
-    /// Connexion réussie.
+    /// Successful login.
     Connection,
-    /// Déconnexion.
+    /// Logout.
     Disconnection,
-    /// Échec d'authentification.
+    /// Authentication failure.
     AuthenticationFailure,
-    /// Action (RPC, commande sans écriture de config).
+    /// Action (RPC, command without config write).
     Action,
-    /// Dérogation à une règle de sécurité.
+    /// Exception to a security rule.
     Waiver,
-    /// Étape d'une proposition (création, commentaire, avis, déploiement, péremption).
+    /// Step of a proposal (creation, comment, review, deployment, expiry).
     Proposal,
-    /// Étape d'un déploiement par vagues.
+    /// Step of a staged (wave) deployment.
     Wave,
-    /// Retour en arrière.
+    /// Rollback.
     Rollback,
-    /// Purge de l'audit.
+    /// Audit purge.
     Purge,
 }
 
-/// Opération sur un chemin.
+/// Operation on a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OperationPath {
-    /// Création.
+    /// Creation.
     Create,
-    /// Modification d'une valeur ou d'un déplacement.
+    /// Modification of a value or a move.
     Modify,
-    /// Suppression.
+    /// Deletion.
     Delete,
     /// Action YANG.
     Action,
 }
 
-/// Un chemin touché par l'opération auditée.
+/// A path touched by the audited operation.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TouchPath {
-    /// Équipement, ou `None` pour une donnée de service.
+    /// Device, or `None` for service data.
     pub device: Option<DeviceId>,
-    /// Forme texte du chemin (`DataPath`).
+    /// Text form of the path (`DataPath`).
     pub path: String,
-    /// Opération.
+    /// Operation.
     pub operation: OperationPath,
-    /// Nouvelle valeur d'une feuille, **masquée** si sensible ; `None` si
-    /// `ConfigAudit::record_values` est faux ou s'il n'y a pas de valeur.
+    /// New value of a leaf, **masked** if sensitive; `None` if
+    /// `ConfigAudit::record_values` is false or if there is no value.
     pub value: Option<String>,
 }
 
@@ -843,14 +843,14 @@ impl fmt::Debug for TouchPath {
     }
 }
 
-/// Résultat de l'opération auditée.
+/// Result of the audited operation.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// Réussite.
+    /// Success.
     Success,
-    /// Échec ; `cause` est masquée et bornée à 1 024 octets à l'écriture.
+    /// Failure; `cause` is masked and bounded to 1,024 bytes on write.
     Failure {
-        /// Cause avant masquage ; elle n'est jamais rendue par `Debug` ou `Display`.
+        /// Cause before masking; it is never returned by `Debug` or `Display`.
         cause: String,
     },
 }
@@ -864,27 +864,27 @@ impl fmt::Debug for Outcome {
     }
 }
 
-/// Ce que l'appelant demande d'auditer.
+/// What the caller asks to audit.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AuditEvent {
-    /// Heure UTC, millisecondes (fournie par l'appelant ; le journal ne lit pas l'horloge).
+    /// UTC time, milliseconds (supplied by the caller; the log does not read the clock).
     pub timestamp: Timestamp,
-    /// Qui.
+    /// Who.
     pub actor: ActorIdentity,
-    /// Genre.
+    /// Kind.
     pub kind: EventKind,
-    /// Identifiant de transaction (texte de `IdTransaction`), si l'opération en a un.
+    /// Transaction identifier (text of `IdTransaction`), if the operation has one.
     pub transaction: Option<String>,
-    /// Identifiant de trace OpenTelemetry (32 chiffres hexadécimaux), si connu.
+    /// OpenTelemetry trace identifier (32 hexadecimal digits), if known.
     pub trace: Option<String>,
-    /// Commit du magasin lié ; remplacé par le numéro du commit dans
+    /// Linked store commit; replaced by the commit number in
     /// [`AuditLog::validate_commit_audited`].
     pub commit: Option<CommitNumber>,
-    /// Chemins touchés, dans l'ordre du plan.
+    /// Paths touched, in plan order.
     pub paths: Vec<TouchPath>,
-    /// Résultat.
+    /// Result.
     pub outcome: Outcome,
-    /// Textes libres (messages, trace NED) ; au plus 256 éléments de 1 Kio, masqués avant écriture.
+    /// Free texts (messages, NED trace); at most 256 items of 1 KiB, masked before write.
     pub details: Vec<String>,
 }
 
@@ -905,7 +905,7 @@ impl fmt::Debug for AuditEvent {
 }
 
 impl AuditEvent {
-    /// Événement minimal : aucun chemin, aucun détail, succès.
+    /// Minimal event: no path, no detail, success.
     ///
     /// ```no_run
     /// # use nos_store::audit::*;
@@ -934,7 +934,7 @@ impl AuditEvent {
     }
 }
 
-/// Empreinte SHA-256 d'une entrée (32 octets). `Display` : 64 chiffres hexadécimaux minuscules.
+/// SHA-256 fingerprint of an entry (32 bytes). `Display`: 64 lowercase hexadecimal digits.
 ///
 /// ```
 /// use nos_store::audit::Fingerprint;
@@ -945,15 +945,15 @@ impl AuditEvent {
 pub struct Fingerprint([u8; 32]);
 
 impl Fingerprint {
-    /// Empreinte « précédente » de la toute première entrée.
+    /// "Previous" fingerprint of the very first entry.
     pub const ZERO: Fingerprint = Fingerprint([0; 32]);
 
-    /// Construit depuis 32 octets.
+    /// Built from 32 bytes.
     pub fn from_bytes(bytes: [u8; 32]) -> Fingerprint {
         Fingerprint(bytes)
     }
 
-    /// Les 32 octets.
+    /// The 32 bytes.
     pub fn bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -968,26 +968,26 @@ impl fmt::Display for Fingerprint {
     }
 }
 
-/// Une entrée relue : l'événement **masqué**, son index et ses empreintes.
+/// A re-read entry: the **masked** event, its index and its fingerprints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEntry {
-    /// Index (1, 2, 3… sans trou dans l'ordre d'écriture).
+    /// Index (1, 2, 3… with no gaps in write order).
     pub index: u64,
-    /// Événement tel qu'écrit (masqué, `commit` rempli pour une écriture atomique).
+    /// Event as written (masked, `commit` filled in for an atomic write).
     pub event: AuditEvent,
-    /// Empreinte de l'entrée précédente (ou de l'ancre, ou [`Fingerprint::ZERO`]).
+    /// Fingerprint of the previous entry (or of the anchor, or [`Fingerprint::ZERO`]).
     pub fingerprint_previous: Fingerprint,
-    /// Empreinte de cette entrée.
+    /// Fingerprint of this entry.
     pub fingerprint: Fingerprint,
 }
 
 impl AuditEntry {
-    /// Recalcule l'empreinte que cette entrée doit avoir derrière `previous_entry` (fonction pure,
-    /// formule du module).
+    /// Recomputes the fingerprint this entry must have behind `previous_entry` (pure function,
+    /// formula of the module).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`AuditError::Encoding`] : un champ dépasse la taille encodable.
+    /// [`AuditError::Encoding`]: a field exceeds the encodable size.
     ///
     /// ```no_run
     /// # fn exemple(e: &nos_store::audit::AuditEntry) -> Result<(), nos_store::errors::AuditError> {
@@ -999,33 +999,33 @@ impl AuditEntry {
     }
 }
 
-/// Ce qui reste d'un segment purgé.
+/// What remains of a purged segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IntegrityAnchor {
-    /// Dernier index purgé.
+    /// Last purged index.
     pub index_purge: u64,
-    /// Horodatage de cette entrée.
+    /// Timestamp of this entry.
     pub timestamp: Timestamp,
-    /// Empreinte de cette entrée : l'entrée suivante doit la porter comme précédente.
+    /// Fingerprint of this entry: the next entry must carry it as its previous one.
     pub fingerprint_last_purged: Fingerprint,
 }
 
-/// Preuve d'un segment de chaîne (une entrée écrite, ou un segment vérifié).
+/// Proof of a chain segment (one written entry, or a verified segment).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IntegrityProof {
-    /// Premier index du segment.
+    /// First index of the segment.
     pub first_index: u64,
-    /// Dernier index du segment.
+    /// Last index of the segment.
     pub last_index: u64,
-    /// Nombre d'entrées du segment.
+    /// Number of entries in the segment.
     pub count: u64,
-    /// Empreinte de la dernière entrée du segment.
+    /// Fingerprint of the last entry of the segment.
     pub fingerprint_head: Fingerprint,
-    /// Ancre de départ, si le journal a été purgé.
+    /// Starting anchor, if the log has been purged.
     pub anchor: Option<IntegrityAnchor>,
 }
 
-/// Critères de recherche, combinés par **ET** ; sortie en ordre chronologique (index croissant).
+/// Search criteria, combined with **AND**; output in chronological order (ascending index).
 ///
 /// ```
 /// use nos_store::audit::AuditFilter;
@@ -1035,32 +1035,32 @@ pub struct IntegrityProof {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditFilter {
-    /// Horodatage minimal (inclus).
+    /// Minimum timestamp (inclusive).
     pub since: Option<Timestamp>,
-    /// Horodatage maximal (inclus).
+    /// Maximum timestamp (inclusive).
     pub until: Option<Timestamp>,
-    /// Utilisateur exact.
+    /// Exact user.
     pub user: Option<String>,
-    /// Équipement touché.
+    /// Device affected.
     pub device: Option<DeviceId>,
-    /// Préfixe de chemin (texte) d'au moins un chemin touché.
+    /// Path prefix (text) of at least one affected path.
     pub path_prefix: Option<String>,
-    /// Porte d'entrée.
+    /// Entry listener.
     pub listener: Option<EntryListener>,
-    /// Genre.
+    /// Kind.
     pub kind: Option<EventKind>,
-    /// `Some(true)` : succès seulement ; `Some(false)` : échecs seulement.
+    /// `Some(true)`: successes only; `Some(false)`: failures only.
     pub success_result: Option<bool>,
-    /// Identifiant de transaction exact.
+    /// Exact transaction identifier.
     pub transaction: Option<String>,
-    /// Curseur : entrées d'index **strictement** supérieur.
+    /// Cursor: entries with an index **strictly** greater.
     pub after_index: Option<u64>,
-    /// Nombre maximal d'entrées rendues (1 à `ConfigAudit::page_max`).
+    /// Maximum number of entries returned (1 to `ConfigAudit::page_max`).
     pub limit: usize,
 }
 
 impl AuditFilter {
-    /// Filtre sans critère, limité à `limit` entrées.
+    /// Filter with no criteria, limited to `limit` entries.
     pub fn page(limit: usize) -> AuditFilter {
         AuditFilter {
             since: None,
@@ -1078,11 +1078,11 @@ impl AuditFilter {
     }
 }
 
-/// Règles de masquage des valeurs sensibles.
+/// Masking rules for sensitive values.
 ///
-/// Une valeur est remplacée par `***` si le nom local d'une étape de son chemin contient un mot-clé
-/// (casse ignorée), ou si son chemin correspond à un motif (`*` : une étape, `**` : zéro ou
-/// plusieurs étapes).
+/// A value is replaced by `***` if the local name of a step in
+/// its path contains a keyword (case ignored), or if its path
+/// matches a pattern (`*`: one step, `**`: zero or more steps).
 ///
 /// ```
 /// use nos_store::audit::MaskingRules;
@@ -1091,15 +1091,15 @@ impl AuditFilter {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MaskingRules {
-    /// Mots-clés (minuscules).
+    /// Keywords (lowercase).
     pub keywords: Vec<String>,
-    /// Motifs de chemins supplémentaires.
+    /// Additional path patterns.
     pub path_patterns: Vec<String>,
 }
 
 impl MaskingRules {
-    /// Mots-clés `password`, `passwd`, `secret`, `key`, `community`, `token`, `psk`, `private`,
-    /// `credential`, `word-de-password` ; aucun motif.
+    /// Keywords `password`, `passwd`, `secret`, `key`, `community`, `token`, `psk`, `private`,
+    /// `credential`, `word-de-password`; no pattern.
     pub fn by_default() -> MaskingRules {
         MaskingRules {
             keywords: [
@@ -1121,7 +1121,7 @@ impl MaskingRules {
         }
     }
 
-    /// `true` si la valeur au chemin `path` (forme texte) doit être masquée.
+    /// `true` if the value at path `path` (text form) must be masked.
     ///
     /// ```no_run
     /// use nos_store::audit::MaskingRules;
@@ -1153,8 +1153,8 @@ impl MaskingRules {
     }
 }
 
-/// Masque un texte libre : sur chaque ligne, tout ce qui suit un mot-clé (casse ignorée) jusqu'à la
-/// fin de la ligne devient ` ***`. Pure et déterministe.
+/// Masks free text: on each line, everything after a keyword (case ignored)
+/// up to the end of the line becomes ` ***`. Pure and deterministic.
 ///
 /// ```no_run
 /// use nos_store::audit::{mask_text, MaskingRules};
@@ -1193,7 +1193,7 @@ fn pattern_matches(pattern: &[&str], path: &[&str]) -> bool {
         && pattern_matches(&pattern[1..], &path[1..])
 }
 
-/// Réglages du journal.
+/// Log settings.
 ///
 /// ```
 /// use nos_store::audit::ConfigAudit;
@@ -1203,15 +1203,15 @@ fn pattern_matches(pattern: &[&str], path: &[&str]) -> bool {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigAudit {
-    /// Règles de masquage.
+    /// Masking rules.
     pub masking: MaskingRules,
-    /// Volume maximal des annexes d'audit, en octets ; dépassé : `FullDisk` sans écriture.
+    /// Maximum volume of audit attachments, in bytes; exceeded: `FullDisk` without write.
     pub quota_bytes: Option<u64>,
-    /// Garder les valeurs (masquées) des chemins touchés (`NSO-OPS-AUDIT-04`).
+    /// Keep the (masked) values of the affected paths (`NSO-OPS-AUDIT-04`).
     pub record_values: bool,
-    /// Limite maximale d'une page de `list_entries`.
+    /// Maximum limit of a page of `list_entries`.
     pub page_max: usize,
-    /// Taille maximale d'un événement encodé.
+    /// Maximum size of an encoded event.
     pub max_event_size: usize,
 }
 
@@ -1227,7 +1227,7 @@ impl Default for ConfigAudit {
     }
 }
 
-/// Le journal d'audit. `Send + Sync` ; toutes les méthodes prennent `&self`.
+/// The audit log. `Send + Sync`; all methods take `&self`.
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -1254,14 +1254,14 @@ const _: fn() = || {
 };
 
 impl AuditLog {
-    /// Ouvre le journal rangé dans `store` (tête absente : journal vide). Ne modifie rien.
-    /// Refuse `config.page_max` hors de `[1, ABSOLUTE_PAGE_MAX]` par `InvalidFilter` avant toute
-    /// allocation dépendant de la configuration.
+    /// Opens the log stored in `store` (absent head: empty log).
+    /// Modifies nothing. Refuses `config.page_max` outside `[1, ABSOLUTE_PAGE_MAX]` by `InvalidFilter` before
+    /// any allocation that depends on the configuration.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `Opening` (lecture refusée), `InvalidFormat` (tête illisible), `InvalidFilter` (page
-    /// configurée hors bornes).
+    /// `Opening` (read refused), `InvalidFormat` (unreadable head),
+    /// `InvalidFilter` (page configured out of bounds).
     ///
     /// ```no_run
     /// # use std::sync::Arc;
@@ -1290,7 +1290,7 @@ impl AuditLog {
         })
     }
 
-    /// Les réglages.
+    /// The settings.
     ///
     /// ```no_run
     /// # fn exemple(j: &nos_store::audit::AuditLog) {
@@ -1301,11 +1301,11 @@ impl AuditLog {
         &self._config
     }
 
-    /// Masque, chaîne et écrit un événement dans **un** commit du magasin (annexes seules).
+    /// Masks, chains and writes an event in **one** store commit (attachments only).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `Write`, `FullDisk` (disque ou quota), `Locked`, `InvalidFormat`, `Encoding`.
+    /// `Write`, `FullDisk` (disk or quota), `Locked`, `InvalidFormat`, `Encoding`.
     ///
     /// ```no_run
     /// # fn exemple(j: &nos_store::audit::AuditLog, e: &nos_store::audit::AuditEvent) -> Result<(), nos_store::errors::AuditError> {
@@ -1318,13 +1318,13 @@ impl AuditLog {
         r.pop().ok_or_else(|| format_error("preuve absente"))
     }
 
-    /// Comme [`AuditLog::record`], un seul commit pour tout le lot (chaîné dans l'ordre) ;
-    /// lot vide : aucun commit ; plus de [`BATCH_MAX`] événements ou de [`AUDIT_BATCH_MAX_BYTES`]
-    /// octets encodés : `LimitExceeded`. Le total est vérifié avant copie, sérialisation et écriture.
+    /// As [`AuditLog::record`], a single commit for the whole batch (chained in order);
+    /// empty batch: no commit; more than [`BATCH_MAX`] events or [`AUDIT_BATCH_MAX_BYTES`] encoded bytes: `LimitExceeded`.
+    /// The total is checked before copying, serialization and writing.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Celles d'`record`.
+    /// Those of `record`.
     ///
     /// ```no_run
     /// # fn exemple(j: &nos_store::audit::AuditLog, e: Vec<nos_store::audit::AuditEvent>) -> Result<(), nos_store::errors::AuditError> {
@@ -1434,14 +1434,14 @@ impl AuditLog {
         Ok(proofs)
     }
 
-    /// Écrit `commit` **et** les entrées d'audit dans une seule transaction du magasin : tout ou
-    /// rien. Le champ `commit` de chaque entrée reçoit le numéro du commit.
+    /// Writes `commit` **and** the audit entries in a single store transaction: all or nothing.
+    /// The `commit` field of each entry receives the commit number.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `EmptyBatch` si aucun événement n'est fourni ; `Storage` (un changement du commit est refusé :
-    /// rien n'est écrit), puis celles d'`record` (le commit n'est pas écrit). Le total du lot
-    /// est vérifié avant toute copie/sérialisation ou ouverture d'écriture.
+    /// `EmptyBatch` if no event is provided; `Storage` (a change of the commit is refused: nothing is written),
+    /// then those of `record` (the commit is not written). The batch total is checked before any copy,
+    /// serialization or write opening.
     ///
     /// ```no_run
     /// # fn exemple(j: &nos_store::audit::AuditLog, c: nos_store::engine::NewCommit, e: &[nos_store::audit::AuditEvent]) -> Result<(), nos_store::errors::AuditError> {
@@ -1555,9 +1555,9 @@ impl AuditLog {
         Ok((number, proofs))
     }
 
-    /// Une page d'entrées, ordre chronologique, mémoire bornée par `filter.limit`.
+    /// A page of entries, chronological order, memory bounded by `filter.limit`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Read`, `InvalidFilter`.
     ///
@@ -1645,12 +1645,12 @@ impl AuditLog {
         Ok(out)
     }
 
-    /// Vérifie la chaîne depuis `since` (sinon depuis l'ancre ou la première entrée) jusqu'à la
-    /// tête, par pages bornées.
+    /// Verifies the chain from `since` (otherwise from the anchor or the first entry) to the head,
+    /// by bounded pages.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `Read`, `AlteredChain { index }` (première entrée compromise), `AbsentEntry`.
+    /// `Read`, `AlteredChain { index }` (first entry compromised), `AbsentEntry`.
     ///
     /// ```no_run
     /// # fn exemple(j: &nos_store::audit::AuditLog) -> Result<(), nos_store::errors::AuditError> {
@@ -1732,9 +1732,9 @@ impl AuditLog {
         })
     }
 
-    /// Vérifie une entrée contre sa précédente.
+    /// Verifies an entry against its previous one.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Read`, `AlteredChain`, `AbsentEntry`.
     ///
@@ -1775,11 +1775,11 @@ impl AuditLog {
         })
     }
 
-    /// Retire les entrées plus anciennes que `instant` (préfixe continu), écrit l'ancre, puis une
-    /// entrée `Purge`. Rend le nombre d'entrées retirées. Les octets restent dans le journal du
-    /// magasin (en ajout seul) ; seul l'état consultable est purgé.
+    /// Removes the entries older than `instant` (continuous prefix), writes the anchor, then
+    /// an `Purge` entry. Returns the number of entries removed. The bytes remain in the store log
+    /// (append-only); only the queryable state is purged.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Write`, `FullDisk`, `Locked`, `Read`.
     ///
@@ -1887,12 +1887,12 @@ impl AuditLog {
         Ok(count)
     }
 
-    /// Page d'utilisateurs distincts présents dans le journal, triés lexicalement.
+    /// Page of distinct users present in the log, sorted lexically.
     ///
-    /// `after` est un curseur exclusif. `limit` doit être dans `[1, ABSOLUTE_PAGE_MAX]` ;
-    /// cette vérification précède la construction de la page.
+    /// `after` is an exclusive cursor. `limit` must be within `[1, ABSOLUTE_PAGE_MAX]`;
+    /// this check precedes building the page.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Read`, `InvalidFilter`.
     ///

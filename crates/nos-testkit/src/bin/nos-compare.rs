@@ -1,9 +1,9 @@
-//! Compare les résultats avec ceux de NSO.
+//! Compares the results with those of NSO.
 //!
 //! `nos-compare <capture A> <capture B> [--regles <fichier.yaml>] [--aspects config,echanges,plan]
 //! [--rapport <fichier.yaml>]`
 //!
-//! Codes de sortie : 0 identique, 1 différences (hors ignorées), 2 erreur.
+//! Exit codes: 0 identical, 1 differences (excluding ignored ones), 2 error.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -87,7 +87,7 @@ fn execute(arguments: &[String]) -> Result<bool, String> {
     let b = Capture::do_load(Path::new(&arguments.b)).map_err(|e| e.to_string())?;
     let report = compare_captures(&a, &b, &rules, &arguments.aspects);
     print!("{}", report.text());
-    // Les décisions qui justifient les règles appliquées sont rappelées dans le rapport.
+    // The decisions that justify the rules applied are recalled in the report.
     let applied_all: Vec<_> = rules
         .ignore
         .iter()

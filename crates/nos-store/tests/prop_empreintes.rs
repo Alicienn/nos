@@ -1,8 +1,8 @@
-//! Propriétés (WP212T, `proptest`) : empreintes de branche et `branches_different` de `nos-store`.
+//! Properties (WP212T, `proptest`): branch fingerprints and `branches_different` of `nos-store`.
 //!
-//! Un petit modèle en mémoire (`Content` : interfaces, étiquettes, règles) sert à construire des
-//! arbres du module de test `example-st` dans des ordres d'insertion variés. Chaque propriété tourne
-//! sur 256 cas ; l'empreinte de 256 bits ne donne pas de collision en test.
+//! A small in-memory model (`Content`: interfaces, labels, rules) is used to build
+//! trees of the test module `example-st` in varied insertion orders. Each property runs
+//! on 256 cases; the 256-bit fingerprint gives no collision in tests.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -60,13 +60,13 @@ fn root(a: &DataTree) -> Option<BranchFingerprint> {
     fingerprint_tree(a, &DataPath::root())
 }
 
-/// Contenu d'une config de test.
+/// Content of a test config.
 #[derive(Debug, Clone, PartialEq)]
 struct Content {
     /// Interface -> (description, mtu).
     interfaces: BTreeMap<String, (Option<String>, Option<u16>)>,
     tags: BTreeSet<String>,
-    /// Règles, dans l'ordre de l'utilisateur (liste `ordered-by user`).
+    /// Rules, in the user's order (list `ordered-by user`).
     rules: Vec<String>,
 }
 
@@ -94,7 +94,7 @@ fn content() -> impl Strategy<Value = Content> {
         })
 }
 
-/// Une modification d'un contenu.
+/// A modification of a content.
 #[derive(Debug, Clone)]
 struct Mutation {
     kind: u8,
@@ -134,8 +134,8 @@ fn mix(seed: u64, text: &str) -> u64 {
     h
 }
 
-/// Construit l'arbre d'un contenu ; `seed` change l'ordre d'insertion (interfaces, feuilles,
-/// étiquettes, place des règles), jamais le contenu.
+/// Builds the tree of a content; `seed` changes the insertion order (interfaces, leaves,
+/// labels, placement of rules), never the content.
 fn build(c: &Content, seed: u64) -> DataTree {
     let mut a = DataTree::new(ctx());
     let rules = |a: &mut DataTree| {
@@ -183,14 +183,14 @@ fn build(c: &Content, seed: u64) -> DataTree {
     a
 }
 
-/// Chemins de tous les nœuds de l'arbre (la racine en plus).
+/// Paths of all nodes of the tree (the root included).
 fn paths(a: &DataTree) -> Vec<DataPath> {
     let mut v = vec![DataPath::root()];
     v.extend(a.browse().map(|(c, _)| c));
     v
 }
 
-/// Deuxième contenu d'une paire : indépendant, identique, ou légèrement modifié.
+/// Second content of a pair: independent, identical, or slightly modified.
 fn pair() -> impl Strategy<Value = (Content, Content)> {
     (content(), content(), 0u8..3, mutation()).prop_map(|(a, other, mode, m)| {
         let b = match mode {
@@ -233,10 +233,10 @@ proptest! {
         let a = build(&ca, g1);
         let b = build(&cb, g2);
         let d = succeeded(diff(&a, &b), "différence");
-        // Égales si et seulement si la différence est vide.
+        // Equal if and only if the diff is empty.
         prop_assert_eq!(root(&a) == root(&b), d.is_empty());
         prop_assert!(root(&a).is_some() && root(&b).is_some());
-        // Et un contenu égal donne les mêmes empreintes partout.
+        // And an equal content gives the same fingerprints everywhere.
         if d.is_empty() {
             for path in paths(&a) {
                 prop_assert_eq!(fingerprint_tree(&a, &path), fingerprint_tree(&b, &path));
@@ -276,7 +276,7 @@ proptest! {
         let b = build(&modified, g2);
         let d = succeeded(diff(&a, &b), "différence");
         prop_assert_eq!(root(&a) != root(&b), !d.is_empty());
-        // Une modification qui ne change pas le contenu laisse la racine telle quelle.
+        // A modification that does not change the content leaves the root as is.
         prop_assert_eq!(c == modified, root(&a) == root(&b));
     }
 
@@ -288,7 +288,7 @@ proptest! {
         g2 in any::<u64>(),
         new_value in "[x-z]{1,2}",
     ) {
-        // Une interface « k » avec une description ; on change cette description.
+        // An interface "k" with a description; we change this description.
         c.interfaces.insert("k".to_owned(), (Some("d".to_owned()), Some(7)));
         let mut c2 = c.clone();
         c2.interfaces.insert("k".to_owned(), (Some(new_value), Some(7)));
@@ -300,13 +300,13 @@ proptest! {
             let eb = fingerprint_tree(&b, &path);
             prop_assert!(ea.is_some() && eb.is_some(), "absente à {}", path);
             if path.is_prefix_of(&modified) {
-                // Le nœud modifié, ses ancêtres et la racine changent.
+                // The modified node, its ancestors and the root change.
                 prop_assert_ne!(ea, eb, "{} aurait dû changer", path);
             } else if modified.is_prefix_of(&path) {
-                // Descendants du nœud modifié : une feuille n'en a pas.
+                // Descendants of the modified node: a leaf has none.
                 prop_assert!(false, "descendant inattendu {}", path);
             } else {
-                // Toute autre branche : inchangée.
+                // Any other branch: unchanged.
                 prop_assert_eq!(ea, eb, "{} n'aurait pas dû changer", path);
             }
         }

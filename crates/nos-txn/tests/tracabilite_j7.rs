@@ -1,4 +1,4 @@
-//! Tests et justifications de traçabilité du périmètre J7 de `nos-txn`.
+//! Tests and traceability justifications for the J7 scope of `nos-txn`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -121,6 +121,6 @@ fn plan_standard_blocks_management_interface_outage() {
     ));
 }
 
-// WP702 §6 spécifie les alarmes de source d'équipement, mais pas le raccordement de cette alarme
-// à l'erreur de commit nommant simultanément l'équipement et la cause de connexion refusée.
-// exigence-na: NSO-TXN-ATOMIQUE-04 WP702 §6 ne spécifie que le signalement d'alarme, pas l'erreur de commit nommée.
+// WP702 §6 specifies device-source alarms, but not the connection of this alarm
+// to the commit error naming at once the device and the cause of the refused connection.
+// exigence-na: NSO-TXN-ATOMIQUE-04 WP702 §6 only specifies alarm reporting, not the named commit error.

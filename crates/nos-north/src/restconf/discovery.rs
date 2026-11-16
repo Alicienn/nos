@@ -1,4 +1,4 @@
-//! Ressources de découverte RESTCONF et YANG library du serveur.
+//! RESTCONF discovery resources and the server's YANG library.
 
 use std::time::Duration;
 
@@ -11,12 +11,12 @@ use super::request::HttpMethod;
 use crate::errors::{NorthError, ErrorLabel, SituationHttp, ErrorType};
 use crate::tls::{AccessAction, NorthboundTarget, ListenersContext};
 
-/// Version de la YANG library exposée par RESTCONF.
+/// YANG library version exposed by RESTCONF.
 pub const VERSION_YANG_LIBRARY: &str = "2019-01-04";
-/// Racine RESTCONF annoncée par host-meta.
+/// RESTCONF root announced by host-meta.
 pub const RESTCONF_ROOT: &str = "/restconf";
 
-/// Traite les ressources host-meta, API RESTCONF, monitoring, YANG library et schémas.
+/// Handles the host-meta, RESTCONF API, monitoring, YANG library and schema resources.
 pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> RestconfResponse {
     let path = request.uri.split('?').next().unwrap_or_default();
     if path == "/.well-known/host-meta" {
@@ -195,14 +195,14 @@ fn parameters_discovery_valid(query: &str) -> bool {
     true
 }
 
-/// Construit le document XRD avec son unique lien RESTCONF.
+/// Builds the XRD document with its single RESTCONF link.
 pub fn host_meta() -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><XRD xmlns=\"http://docs.oasis-open.org/ns/xri/xrd-1.0\"><Link rel=\"restconf\" href=\"{RESTCONF_ROOT}\" type=\"application/yang-data+json\"/></XRD>"
     )
 }
 
-/// Capacités RESTCONF annoncées. Les paramètres `depth` et `fields` sont pris en charge par WP413.
+/// Announced RESTCONF capabilities. The parameters `depth` and `fields` are supported by WP413.
 pub fn capabilities_restconf() -> Vec<String> {
     [
         "urn:ietf:params:restconf:capability:depth:1.0",

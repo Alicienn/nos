@@ -1,12 +1,12 @@
-//! Lance les mesures de performance et détecte les reculs de plus de 5 %.
+//! Runs the performance measurements and detects regressions of more than 5%.
 //!
 //! ```text
 //! nos-bench (--petit|--gros) [--scenarios <fichier>] [--sortie <fichier>]
 //!           [--reference <fichier>] [--machine <nom>] [--commit <sha>]
 //! ```
 //!
-//! Codes de output : 0 none recul (or none_one référence), 1 recul de more de 5 %, 2 usage or
-//! error d'exécution, 3 référence incompatible (other machine, other profile or unités différentes).
+//! Exit codes: 0 no regression (or no reference), 1 regression of more than 5%, 2 usage or
+//! runtime error, 3 incompatible reference (other machine, other profile or different units).
 
 use std::process::ExitCode;
 

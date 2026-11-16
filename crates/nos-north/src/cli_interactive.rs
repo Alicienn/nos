@@ -11,12 +11,12 @@ use crate::errors::NorthError;
 use crate::netconf_server::session::{ConfigSsh, SshServer, Subsystem};
 use crate::tls::ListenersContext;
 
-/// Démarre la porte CLI : même pile SSH que NETCONF, avec une `session::SessionCli` par terminal.
-/// Corps : WP427.
+/// Starts the CLI listener: same SSH stack as NETCONF, with one `session::SessionCli` per terminal.
+/// Body: WP427.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`NorthError::Tls`] : clé d'hôte absente ou illisible, adresse occupée (le message nomme la porte
+/// [`NorthError::Tls`]: host key missing or unreadable, address in use (the message names the listener
 /// `cli`).
 ///
 /// ```no_run

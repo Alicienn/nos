@@ -1,4 +1,4 @@
-//! Tests d'intégration du chargement de la configuration RESTCONF de nos-server.
+//! Integration tests for loading the RESTCONF configuration of nos-server.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

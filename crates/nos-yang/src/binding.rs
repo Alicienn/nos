@@ -1,25 +1,25 @@
-//! Liaison avec libyang 3 : **seul fichier de la crate où `unsafe` est permis** (proposition WP101
-//! §2 bis ; contrôlé par `outils/ci/surete_unsafe.py`, relecture dédiée et validation humaine).
+//! Binding to libyang 3: **only file of the crate where `unsafe` is allowed** (proposal WP101
+//! §2 bis; controlled by `outils/ci/surete_unsafe.py`, dedicated review and human validation).
 //!
-//! # Principe
+//! # Principle
 //!
-//! `compile()` crée un contexte libyang, charge les modules demandés (textes fournis par un
-//! rappel d'import, fichiers des chemins de recherche), puis **fige** le contexte : plus de
-//! rappel, plus de chemin de recherche, option `LY_CTX_DISABLE_SEARCHDIRS`. Ensuite le schéma est
-//! **copié** dans une arène de données Rust ([`crate::schema::Schema`]) : aucun pointeur libyang
-//! n'est conservé hors de ce fichier, sauf l'adresse (opaque) des motifs compilés, utilisée pour
-//! la seule vérification des `pattern` (PCRE2 de libyang).
+//! `compile()` creates a libyang context, loads the requested modules (texts supplied
+//! by an import callback, files from the search paths), then **freezes** the
+//! context: no more callback, no more search path, option `LY_CTX_DISABLE_SEARCHDIRS`. Then the
+//! schema is **copied** into a Rust data arena ([`crate::schema::Schema`]): no libyang pointer is
+//! kept outside this file, except the (opaque) address of the compiled
+//! patterns, used only for the check of the `pattern` (libyang's PCRE2).
 //!
-//! # Invariants communs (référencés par les commentaires `// SÛRETÉ :`)
+//! # Shared invariants (referenced by the `// SÛRETÉ :` comments)
 //!
-//! - **I-ctx** : tout pointeur C manipulé ici provient du contexte libyang détenu par une valeur
-//!   [`Link`] encore vivante dans l'appelant ; le contexte n'est détruit que par `Drop`.
-//! - **I-fige** : après [`freeze`], aucun appel ne charge, ne parse, n'implémente ni ne modifie un
-//!   module. Les lectures du schéma figé n'écrivent que dans le dictionnaire de chaînes et le
-//!   journal d'erreurs du contexte, protégés par ses verrous internes.
-//! - **I-copie** : les chaînes C sont copiées en `String` immédiatement ; aucune référence C ne
-//!   survit à la fonction d'extraction.
-//! - **I-fil** : les erreurs libyang sont lues sur le fil qui a fait l'appel, juste après lui.
+//! - **I-ctx**: every C pointer handled here comes from the libyang context owned
+//!   by a [`Link`] value still alive in the caller; the context is destroyed only by `Drop`.
+//! - **I-fige**: after [`freeze`], no call loads, parses, implements or modifies
+//!   a module. Reads of the frozen schema only write to the context's string
+//!   dictionary and error log, protected by its internal locks.
+//! - **I-copie**: C strings are copied into `String` immediately;
+//!   no C reference outlives the extraction function.
+//! - **I-fil**: libyang errors are read on the thread that made the call, right after it.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -47,45 +47,45 @@ use crate::schema::{
 };
 
 // ---------------------------------------------------------------------------------------------
-// Enveloppes minces des appels C
+// Thin wrappers around the C calls
 // ---------------------------------------------------------------------------------------------
 
-/// Référence vers une structure C, ou `None` si le pointeur est nul.
+/// Reference to a C structure, or `None` if the pointer is null.
 ///
-/// **Invariant d'appel** (fonction privée, non marquée `unsafe` pour alléger les appelants) : `p`
-/// est nul ou vient du contexte libyang vivant (I-ctx), et la référence rendue n'est pas gardée
-/// au-delà de l'extraction ou de la fonction appelante. Ne jamais l'appeler avec un pointeur qui
-/// ne vient pas de libyang.
+/// **Call invariant** (private function, not marked `unsafe` to lighten the
+/// callers): `p` is null or comes from the live libyang context (I-ctx), and
+/// the returned reference is not kept beyond the extraction or the calling
+/// function. Never call it with a pointer that does not come from libyang.
 ///
-/// L'étendue `'a` est libre : l'appelant ne garde la référence que tant que le contexte (I-ctx)
-/// vit, c'est-à-dire pendant la fonction d'extraction.
+/// The lifetime `'a` is free: the caller keeps the reference only as long
+/// as the context (I-ctx) lives, that is, during the extraction function.
 fn reference<'a, T>(p: *const T) -> Option<&'a T> {
-    // SÛRETÉ : p est nul (traité par `as_ref`) ou pointe vers une structure libyang valide, alignée
-    // et vivante tant que le contexte l'est (I-ctx) ; elle n'est pas modifiée pendant l'extraction
-    // (I-fige).
+    // Safety: p is null (handled by `as_ref`) or points to a valid
+    // libyang structure, aligned and alive as long as the context is
+    // (I-ctx); it is not modified during extraction (I-fige).
     unsafe { p.as_ref() }
 }
 
-/// Tableau dimensionné de libyang (`LY_ARRAY`) : le nombre d'éléments (`u64`) précède le premier
-/// élément. Pointeur nul : tranche vide.
+/// Sized libyang array (`LY_ARRAY`): the number of elements (`u64`)
+/// precedes the first element. Null pointer: empty slice.
 ///
-/// **Invariant d'appel** : `array` est nul ou le premier élément d'un `LY_ARRAY` du contexte
-/// vivant (I-ctx) ; jamais un pointeur de tableau ordinaire. La tranche n'est pas gardée au-delà de
-/// l'extraction.
+/// **Call invariant**: `array` is null or the first element of a
+/// `LY_ARRAY` of the live context (I-ctx); never an ordinary array
+/// pointer. The slice is not kept beyond the extraction.
 fn slice<'a, T>(array: *const T) -> &'a [T] {
     if array.is_null() {
         return &[];
     }
-    // SÛRETÉ : un pointeur non nul de type LY_ARRAY est précédé d'un compteur u64 aligné alloué
-    // avec le tableau (macros LY_ARRAY_COUNT de libyang) ; les `n` éléments qui suivent sont
-    // initialisés et vivent autant que le contexte (I-ctx) sans être modifiés (I-fige).
+    // Safety: a non-null pointer of type LY_ARRAY is preceded by an aligned u64 counter
+    // allocated with the array (libyang's LY_ARRAY_COUNT macros); the `n` elements that follow
+    // are initialized and live as long as the context (I-ctx) without being modified (I-fige).
     unsafe {
         let n = *(array.cast::<u64>()).sub(1);
         std::slice::from_raw_parts(array, usize::try_from(n).unwrap_or(0))
     }
 }
 
-/// Les nœuds d'une liste chaînée par `next` (premier nœud nul : liste vide).
+/// The nodes of a list linked by `next` (null first node: empty list).
 fn chain_up(first: *const ffi::lysc_node) -> Vec<*const ffi::lysc_node> {
     let mut v = Vec::new();
     let mut current = first;
@@ -96,29 +96,29 @@ fn chain_up(first: *const ffi::lysc_node) -> Vec<*const ffi::lysc_node> {
     v
 }
 
-/// Copie une chaîne C (nulle : chaîne vide).
+/// Copies a C string (null: empty string).
 fn chain(p: *const c_char) -> String {
     chain_opt(p).unwrap_or_default()
 }
 
-/// Copie une chaîne C (nulle : `None`).
+/// Copies a C string (null: `None`).
 ///
-/// **Invariant d'appel** : `p` est nul ou une chaîne C terminée par NUL du contexte vivant (I-ctx).
+/// **Call invariant**: `p` is null or a NUL-terminated C string of the live context (I-ctx).
 fn chain_opt(p: *const c_char) -> Option<String> {
     if p.is_null() {
         return None;
     }
-    // SÛRETÉ : p est non nul et désigne une chaîne C terminée par NUL appartenant au dictionnaire
-    // du contexte ou à une structure libyang vivante (I-ctx) ; elle est copiée tout de suite
-    // (I-copie).
+    // Safety: p is non-null and designates a NUL-terminated C string
+    // belonging to the context's dictionary or to a live libyang
+    // structure (I-ctx); it is copied right away (I-copie).
     let c = unsafe { CStr::from_ptr(p) };
     Some(c.to_string_lossy().into_owned())
 }
 
 fn call_ctx_new(options: u16) -> Result<*mut ffi::ly_ctx, u32> {
     let mut ctx: *mut ffi::ly_ctx = ptr::null_mut();
-    // SÛRETÉ : `ctx` est une variable locale valide pour l'écriture ; le chemin de recherche nul
-    // est permis ; libyang n'accède à rien d'autre.
+    // Safety: `ctx` is a valid local variable for writing; the null
+    // search path is allowed; libyang accesses nothing else.
     let r = unsafe { ffi::ly_ctx_new(ptr::null(), options, &mut ctx) };
     if r == ffi::LY_ERR::LY_SUCCESS && !ctx.is_null() {
         Ok(ctx)
@@ -128,38 +128,38 @@ fn call_ctx_new(options: u16) -> Result<*mut ffi::ly_ctx, u32> {
 }
 
 fn call_ctx_destroy(ctx: *mut ffi::ly_ctx) {
-    // SÛRETÉ : appelé une seule fois, par `Drop` de `Link`, avec le pointeur obtenu de
-    // `ly_ctx_new` ; plus aucun pointeur issu du contexte n'est utilisé après (I-ctx).
+    // Safety: called only once, by `Drop` of `Link`, with the pointer obtained
+    // from `ly_ctx_new`; no pointer from the context is used afterwards (I-ctx).
     unsafe { ffi::ly_ctx_destroy(ctx) }
 }
 
 fn call_set_searchdir(ctx: *mut ffi::ly_ctx, path: &CStr) -> u32 {
-    // SÛRETÉ : ctx est valide (I-ctx), `path` est une chaîne C valide pendant l'appel (libyang
-    // copie le chemin). Appelé avant `freeze` seulement (I-fige).
+    // Safety: ctx is valid (I-ctx), `path` is a valid C string during the
+    // call (libyang copies the path). Called before `freeze` only (I-fige).
     unsafe { ffi::ly_ctx_set_searchdir(ctx, path.as_ptr()) }
 }
 
 fn call_unset_searchdirs(ctx: *mut ffi::ly_ctx) -> u32 {
-    // SÛRETÉ : ctx est valide (I-ctx) ; un argument nul retire tous les chemins (documentation de
-    // `ly_ctx_unset_searchdir`). Ne charge rien.
+    // Safety: ctx is valid (I-ctx); a null argument removes
+    // all paths (documentation of `ly_ctx_unset_searchdir`). Loads nothing.
     unsafe { ffi::ly_ctx_unset_searchdir(ctx, ptr::null()) }
 }
 
 fn call_set_options(ctx: *mut ffi::ly_ctx, options: u16) -> u32 {
-    // SÛRETÉ : ctx est valide (I-ctx) ; les options passées ne touchent ni PRIV_PARSED ni les
-    // options d'implémentation, donc aucune recompilation n'est déclenchée.
+    // Safety: ctx is valid (I-ctx); the options passed touch neither PRIV_PARSED
+    // nor the implementation options, so no recompilation is triggered.
     unsafe { ffi::ly_ctx_set_options(ctx, options) }
 }
 
 fn call_set_callback(ctx: *mut ffi::ly_ctx, callback: ffi::ly_module_imp_clb, data: *mut c_void) {
-    // SÛRETÉ : ctx est valide (I-ctx) ; `data` est nul ou pointe vers le `Store` qui vit
-    // jusqu'au retrait du rappel (voir `compile`), toujours fait avant sa destruction.
+    // Safety: ctx is valid (I-ctx); `data` is null or points to the `Store` which lives
+    // until the callback is removed (see `compile`), always done before its destruction.
     unsafe { ffi::ly_ctx_set_module_imp_clb(ctx, callback, data) }
 }
 
 fn call_log_options() {
-    // SÛRETÉ : ne fait que fixer l'option globale « mémoriser les erreurs, ne rien afficher » ;
-    // appelé une seule fois par `Once`.
+    // Safety: only sets the global option "store the
+    // errors, print nothing"; called only once, by `Once`.
     unsafe { ffi::ly_log_options(ffi::LY_LOSTORE) };
 }
 
@@ -171,92 +171,92 @@ fn call_load_module(
 ) -> *mut ffi::lys_module {
     let rev = revision.map_or(ptr::null(), CStr::as_ptr);
     let feat = features.map_or(ptr::null_mut(), |v| v.as_mut_ptr());
-    // SÛRETÉ : ctx est valide (I-ctx), `name` et `revision` sont des chaînes C valides pendant
-    // l'appel, `features` est nul ou un tableau de chaînes C terminé par un pointeur nul
-    // (construit par l'appelant et vivant pendant l'appel). Appelé avant `freeze` seulement.
+    // Safety: ctx is valid (I-ctx), `name` and `revision` are valid C strings during
+    // the call, `features` is null or a NULL-terminated array of C strings (built
+    // by the caller and living during the call). Called before `freeze` only.
     unsafe { ffi::ly_ctx_load_module(ctx, name.as_ptr(), rev, feat) }
 }
 
 fn call_set_implemented(m: *mut ffi::lys_module, features: &mut Vec<*const c_char>) -> u32 {
-    // SÛRETÉ : m est un module du contexte vivant (I-ctx) ; le tableau de fonctionnalités est
-    // terminé par un pointeur nul et vit pendant l'appel. Appelé avant `freeze` seulement.
+    // Safety: m is a module of the live context (I-ctx); the features array
+    // is NULL-terminated and lives during the call. Called before `freeze` only.
     unsafe { ffi::lys_set_implemented(m, features.as_mut_ptr()) }
 }
 
 fn call_module_implemented(ctx: *const ffi::ly_ctx, name: &CStr) -> *mut ffi::lys_module {
-    // SÛRETÉ : ctx est valide (I-ctx), `name` est une chaîne C valide ; lecture seule.
+    // Safety: ctx is valid (I-ctx), `name` is a valid C string; read only.
     unsafe { ffi::ly_ctx_get_module_implemented(ctx, name.as_ptr()) }
 }
 
 fn call_recent_module(ctx: *const ffi::ly_ctx, name: &CStr) -> *mut ffi::lys_module {
-    // SÛRETÉ : ctx est valide (I-ctx), `name` est une chaîne C valide ; lecture seule.
+    // Safety: ctx is valid (I-ctx), `name` is a valid C string; read only.
     unsafe { ffi::ly_ctx_get_module_latest(ctx, name.as_ptr()) }
 }
 
 fn call_next_module(ctx: *const ffi::ly_ctx, index: &mut u32) -> *mut ffi::lys_module {
-    // SÛRETÉ : ctx est valide (I-ctx), `index` est une variable locale valide ; lecture seule.
+    // Safety: ctx is valid (I-ctx), `index` is a valid local variable; read only.
     unsafe { ffi::ly_ctx_get_module_iter(ctx, index) }
 }
 
 fn call_internal_modules(ctx: *const ffi::ly_ctx) -> u32 {
-    // SÛRETÉ : ctx est valide (I-ctx) ; lecture seule.
+    // Safety: ctx is valid (I-ctx); read only.
     unsafe { ffi::ly_ctx_internal_modules_count(ctx) }
 }
 
 fn call_err_first(ctx: *const ffi::ly_ctx) -> *const ffi::ly_err_item {
-    // SÛRETÉ : ctx est valide (I-ctx) ; lit la liste d'erreurs du fil courant (I-fil).
+    // Safety: ctx is valid (I-ctx); reads the error list of the current thread (I-fil).
     unsafe { ffi::ly_err_first(ctx) }
 }
 
 fn call_err_clean(ctx: *mut ffi::ly_ctx) {
-    // SÛRETÉ : ctx est valide (I-ctx) ; un second argument nul efface toutes les erreurs du fil
-    // courant ; plus aucune référence vers ces erreurs n'existe (elles sont copiées, I-copie).
+    // Safety: ctx is valid (I-ctx); a second null argument clears all errors of the
+    // current thread; no reference to these errors remains (they are copied, I-copie).
     unsafe { ffi::ly_err_clean(ctx, ptr::null_mut()) }
 }
 
 fn call_children(n: *const ffi::lysc_node) -> *const ffi::lysc_node {
-    // SÛRETÉ : n est un nœud compilé du contexte vivant (I-ctx) ; lecture seule.
+    // Safety: n is a compiled node of the live context (I-ctx); read only.
     unsafe { ffi::lysc_node_child(n) }
 }
 
 fn call_actions(n: *const ffi::lysc_node) -> *const ffi::lysc_node_action {
-    // SÛRETÉ : n est un nœud compilé du contexte vivant (I-ctx) ; lecture seule, nul si le genre
-    // n'a pas d'actions.
+    // Safety: n is a compiled node of the live context
+    // (I-ctx); read only, null if the kind has no actions.
     unsafe { ffi::lysc_node_actions(n) }
 }
 
 fn call_notifications(n: *const ffi::lysc_node) -> *const ffi::lysc_node_notif {
-    // SÛRETÉ : n est un nœud compilé du contexte vivant (I-ctx) ; lecture seule, nul si le genre
-    // n'a pas de notifications.
+    // Safety: n is a compiled node of the live context (I-ctx);
+    // read only, null if the kind has no notifications.
     unsafe { ffi::lysc_node_notifs(n) }
 }
 
 fn call_when(n: *const ffi::lysc_node) -> *mut *mut ffi::lysc_when {
-    // SÛRETÉ : n est un nœud compilé du contexte vivant (I-ctx) ; lecture seule.
+    // Safety: n is a compiled node of the live context (I-ctx); read only.
     unsafe { ffi::lysc_node_when(n) }
 }
 
 fn call_musts(n: *const ffi::lysc_node) -> *mut ffi::lysc_must {
-    // SÛRETÉ : n est un nœud compilé du contexte vivant (I-ctx) ; lecture seule.
+    // Safety: n is a compiled node of the live context (I-ctx); read only.
     unsafe { ffi::lysc_node_musts(n) }
 }
 
 fn call_leafref_target(n: *const ffi::lysc_node) -> *const ffi::lysc_node {
-    // SÛRETÉ : n est une feuille compilée du contexte vivant (I-ctx) ; la fonction résout le
-    // chemin du leafref dans le schéma déjà compilé sans charger de module (I-fige) ; elle ne
-    // renvoie qu'un pointeur vers un nœud existant.
+    // Safety: n is a compiled leaf of the live context (I-ctx); the function
+    // resolves the leafref path in the already compiled schema without loading
+    // any module (I-fige); it only returns a pointer to an existing node.
     unsafe { ffi::lysc_node_lref_target(n) }
 }
 
 fn call_expression(e: *const ffi::lyxp_expr) -> *const c_char {
-    // SÛRETÉ : e est l'expression d'un type leafref compilé du contexte vivant (I-ctx) ; la
-    // chaîne renvoyée appartient à l'expression et est copiée tout de suite (I-copie).
+    // Safety: e is the expression of a compiled leafref type of the live context (I-ctx);
+    // the returned string belongs to the expression and is copied right away (I-copie).
     unsafe { ffi::lyxp_get_expr(e) }
 }
 
 fn canonical_call(ctx: *const ffi::ly_ctx, v: *const ffi::lyd_value) -> *const c_char {
-    // SÛRETÉ : ctx est valide (I-ctx), v est une valeur par défaut compilée du contexte vivant ;
-    // la chaîne renvoyée appartient au dictionnaire du contexte et est copiée (I-copie).
+    // Safety: ctx is valid (I-ctx), v is a compiled default value of the live context; the
+    // returned string belongs to the dictionary of the context and is copied (I-copie).
     unsafe { ffi::lyd_value_get_canonical(ctx, v) }
 }
 
@@ -266,9 +266,9 @@ fn call_pattern(
     text: &CStr,
     length: u32,
 ) -> u32 {
-    // SÛRETÉ : ctx est valide (I-ctx), `code` est le motif précompilé par libyang (non nul, vérifié
-    // par l'appelant), `text` est une chaîne C valide terminée par NUL de `length` octets ;
-    // avec un motif précompilé libyang ne compile rien et n'écrit pas dans le schéma (I-fige).
+    // Safety: ctx is valid (I-ctx), `code` is the pattern precompiled by libyang (non-null, checked
+    // by the caller), `text` is a valid NUL-terminated C string of `length` bytes; with a precompiled
+    // libyang pattern nothing is compiled and nothing is written to the schema (I-fige).
     unsafe { ffi::ly_pattern_match(ctx, ptr::null(), text.as_ptr(), length, code) }
 }
 
@@ -277,11 +277,11 @@ fn call_compile_pattern(
     expression: &CStr,
     code: &mut *mut ffi::pcre2_code_8,
 ) -> u32 {
-    // SÛRETÉ : ctx est valide (I-ctx) ; `expression` est une chaîne C valide terminée par NUL ;
-    // `code` est une variable locale valide pour l'écriture. libyang la met à nul avant de
-    // compiler et ne la remplit qu'en cas de succès : après une erreur il n'y a rien à libérer.
-    // Rien n'est écrit dans le schéma (I-fige) ; le journal d'erreurs n'est touché que sous le
-    // verrou de `Link` (I-fil).
+    // Safety: ctx is valid (I-ctx); `expression` is a valid NUL-terminated C string;
+    // `code` is a valid local variable for writing. libyang sets it to null
+    // before compiling and fills it only on success: after an error there
+    // is nothing to free. Nothing is written to the schema (I-fige); the
+    // error log is touched only under the lock of `Link` (I-fil).
     unsafe { ffi::ly_pattern_compile(ctx, expression.as_ptr(), code) }
 }
 
@@ -289,17 +289,17 @@ fn call_pattern_release(code: *mut ffi::pcre2_code_8) {
     if code.is_null() {
         return;
     }
-    // SÛRETÉ : `code` est non nul et vient de `ly_pattern_compile` appelé par cette crate ; il
-    // n'appartient à aucun schéma, n'a pas déjà été libéré (l'appelant le libère une seule fois,
-    // après le dernier usage) et personne d'autre ne le détient.
+    // Safety: `code` is non-null and comes from `ly_pattern_compile` called by this crate; it
+    // belongs to no schema, has not already been freed (the caller frees it
+    // only once, after the last use), and nobody else holds it.
     unsafe { ffi::pcre2_code_free_8(code) }
 }
 
-// Lectures de champs d'unions C (les unions n'ont pas de lecture sûre).
+// Reads of C union fields (unions have no safe read).
 
 fn bound_signed(part: &ffi::lysc_range_lysc_range_part) -> (i64, i64) {
-    // SÛRETÉ : pour les types signés (entiers signés, decimal64), libyang remplit les deux champs
-    // `min_64` et `max_64` de l'union ; toute valeur de 64 bits est un `i64` valide.
+    // Safety: for signed types (signed integers, decimal64), libyang fills
+    // both fields `min_64` and `max_64` of the union; any 64-bit value is a valid `i64`.
     unsafe {
         (
             part.__bindgen_anon_1.min_64,
@@ -309,8 +309,8 @@ fn bound_signed(part: &ffi::lysc_range_lysc_range_part) -> (i64, i64) {
 }
 
 fn bound_unsigned(part: &ffi::lysc_range_lysc_range_part) -> (u64, u64) {
-    // SÛRETÉ : pour les types non signés et les longueurs, libyang remplit `min_u64` et `max_u64` ;
-    // toute valeur de 64 bits est un `u64` valide.
+    // Safety: for unsigned types and lengths, libyang fills
+    // `min_u64` and `max_u64`; any 64-bit value is a valid `u64`.
     unsafe {
         (
             part.__bindgen_anon_1.min_u64,
@@ -320,42 +320,42 @@ fn bound_unsigned(part: &ffi::lysc_range_lysc_range_part) -> (u64, u64) {
 }
 
 fn value_enum(item: &ffi::lysc_type_bitenum_item) -> i32 {
-    // SÛRETÉ : pour une énumération, libyang remplit le champ `value` de l'union ; toute valeur de
-    // 32 bits est un `i32` valide.
+    // Safety: for an enumeration, libyang fills the `value` field
+    // of the union; any 32-bit value is a valid `i32`.
     unsafe { item.__bindgen_anon_1.value }
 }
 
 fn position_bit(item: &ffi::lysc_type_bitenum_item) -> u32 {
-    // SÛRETÉ : pour un type `bits`, libyang remplit le champ `position` de l'union ; toute valeur
-    // de 32 bits est un `u32` valide.
+    // Safety: for a `bits` type, libyang fills the `position` field
+    // of the union; any 32-bit value is a valid `u32`.
     unsafe { item.__bindgen_anon_1.position }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Le contexte libyang
+// The libyang context
 // ---------------------------------------------------------------------------------------------
 
-/// Options de création : jamais le répertoire courant, pas de module YANG library, pointeurs vers
-/// les nœuds parsés (pour retrouver l'ordre du texte et les noms de `typedef`).
+/// Creation options: never the current directory, no YANG library module, pointers
+/// to the parsed nodes (to recover the text order and the names of `typedef`).
 const CONTEXT_OPTIONS: u16 = (ffi::LY_CTX_DISABLE_SEARCHDIR_CWD
     | ffi::LY_CTX_NO_YANGLIBRARY
     | ffi::LY_CTX_SET_PRIV_PARSED) as u16;
 
-/// Propriétaire du contexte libyang. `Drop` le détruit.
+/// Owner of the libyang context. `Drop` destroys it.
 pub(crate) struct Link {
     ctx: *mut ffi::ly_ctx,
-    /// Sérialise les vérifications de motifs (I-ctx).
+    /// Serializes the pattern checks (I-ctx).
     lock: Mutex<()>,
 }
 
-// SÛRETÉ : `Link` ne contient qu'un pointeur vers le contexte, détruit seulement par `Drop`.
-// Après `compile()` le contexte est figé (I-fige) : on n'y lit que le schéma compilé (avec
-// `yang3::Context`, `Send + Sync` côté yang3, le même argument vaut) ; l'unique appel libyang qui
-// reste possible, `ly_pattern_match`, est sérialisé par `lock`.
+// Safety: `Link` contains only a pointer to the context, destroyed only by `Drop`.
+// After `compile()` the context is frozen (I-fige): only the compiled schema is read
+// there (with `yang3::Context`, `Send + Sync` on the yang3 side, the same argument applies); the only
+// libyang call that remains possible, `ly_pattern_match`, is serialized by `lock`.
 unsafe impl Send for Link {}
 
-// SÛRETÉ : voir ci-dessus ; les accès partagés après `compile()` sont en lecture seule ou
-// sérialisés par `lock`.
+// Safety: see above; the shared accesses after
+// `compile()` are read-only or serialized by `lock`.
 unsafe impl Sync for Link {}
 
 impl Drop for Link {
@@ -379,12 +379,12 @@ impl Link {
         }
     }
 
-    /// Vérifie `text` contre les motifs compilés à l'adresse `token` (tableau de motifs d'un type
-    /// `string`). `patterns` donne le texte des expressions, dans le même ordre.
+    /// Checks `text` against the patterns compiled at address `token` (array of patterns
+    /// of a `string` type). `patterns` gives the text of the expressions, in the same order.
     ///
-    /// **Le `token` vient du `Schema` (`TypeData::token_patterns`) du même `YangContext` que cette
-    /// `Link`** : il n'est valable que tant que ce contexte vit, et ne doit jamais provenir d'un
-    /// autre contexte ni d'une valeur fabriquée.
+    /// **The `token` comes from the `Schema` (`TypeData::token_patterns`) of the same `YangContext` as this `Link`**:
+    /// it is valid only as long as this context lives, and must never
+    /// come from another context or from a fabricated value.
     pub(crate) fn verify_patterns(
         &self,
         token: usize,
@@ -415,8 +415,8 @@ impl Link {
             let corresponds = r == ffi::LY_ERR::LY_SUCCESS;
             let refused = r == ffi::LY_ERR::LY_ENOT;
             if !corresponds && !refused {
-                // libyang a pu journaliser une erreur : on l'efface (sous le verrou) pour ne pas
-                // la laisser s'accumuler dans le contexte partagé.
+                // libyang may have logged an error: it is cleared (under the
+                // lock) so it does not accumulate in the shared context.
                 call_err_clean(self.ctx);
                 return Err(format!(
                     "évaluation du motif « {expression} » impossible (limite de PCRE2 atteinte, code {r})"
@@ -439,9 +439,9 @@ impl Link {
 }
 
 impl Link {
-    /// `text` correspond-il en entier à l'expression régulière XSD `expression` ? libyang ancre
-    /// le motif aux deux bouts. Une expression invalide, un NUL ou une limite de PCRE2 donnent une
-    /// erreur typée.
+    /// Does `text` fully match the XSD regular expression `expression`?
+    /// libyang anchors the pattern at both ends. An invalid
+    /// expression, a NUL, or a PCRE2 limit gives a typed error.
     pub(crate) fn pattern_matches(
         &self,
         expression: &str,
@@ -458,12 +458,12 @@ impl Link {
             .lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Le journal d'erreurs est vidé d'abord : celle qu'on lit ensuite est bien la nôtre.
+        // The error log is cleared first: the one read afterwards is indeed ours.
         call_err_clean(self.ctx);
         let mut code: *mut ffi::pcre2_code_8 = ptr::null_mut();
         let r = call_compile_pattern(self.ctx, &e, &mut code);
         let r = if r == ffi::LY_ERR::LY_SUCCESS {
-            // Motif précompilé : libyang ne le libère pas, même en cas d'erreur de PCRE2.
+            // Precompiled pattern: libyang does not free it, even on a PCRE2 error.
             let outcome = call_pattern(self.ctx, &mut code, &t, length);
             call_pattern_release(code);
             outcome
@@ -486,10 +486,10 @@ impl Link {
 
 #[cfg(test)]
 impl Link {
-    /// État du contexte : `(options, count de paths de search, callback d'import présent)`.
+    /// Context state: `(options, count de paths de search, callback d'import présent)`.
     pub(crate) fn state(&self) -> (u16, usize, bool) {
-        // SÛRETÉ : ctx est valide (I-ctx) ; lectures seules des options, de la liste des chemins
-        // (tableau terminé par un pointeur nul, ou pointeur nul) et du rappel d'import.
+        // Safety: ctx is valid (I-ctx); read-only accesses to the options, to the path
+        // list (NULL-terminated array, or NULL pointer) and to the import callback.
         let (options, dirs, callback) = unsafe {
             let mut data: *mut c_void = ptr::null_mut();
             (
@@ -500,7 +500,7 @@ impl Link {
         };
         let mut n = 0;
         if !dirs.is_null() {
-            // SÛRETÉ : le tableau renvoyé est terminé par un pointeur nul ; on s'arrête dessus.
+            // Safety: the returned array is NULL-terminated; we stop at it.
             while unsafe { !(*dirs.add(n)).is_null() } {
                 n += 1;
             }
@@ -509,7 +509,7 @@ impl Link {
     }
 }
 
-/// Résultat de la compilation.
+/// Result of the compilation.
 pub(crate) struct Compile {
     pub modules: Vec<InfoModule>,
     pub schema: Schema,
@@ -517,10 +517,10 @@ pub(crate) struct Compile {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Rappel d'import : fournit les textes donnés au constructeur
+// Import callback: supplies the texts given to the constructor
 // ---------------------------------------------------------------------------------------------
 
-/// Texte prêt à être donné à libyang.
+/// Text ready to be given to libyang.
 struct StoreEntry {
     name: String,
     revision: Option<String>,
@@ -528,12 +528,12 @@ struct StoreEntry {
     format: ffi::LYS_INFORMAT::Type,
 }
 
-/// Textes disponibles pour les `import` / `include`, avec la trace des demandes.
+/// Texts available for the `import` / `include`, with a trace of the requests.
 struct Store {
     entries: Vec<StoreEntry>,
-    /// Demandes sans réponse : `(name, révision demandée)`.
+    /// Unanswered requests: `(name, révision demandée)`.
     denial: RefCell<Vec<(String, Option<String>)>>,
-    /// Dernier module livré depuis le chargement en cours.
+    /// Last module delivered since the current load.
     delivered: RefCell<Option<String>>,
 }
 
@@ -567,7 +567,7 @@ impl Store {
         self.delivered.borrow_mut().take();
     }
 
-    /// L'entrée demandée : révision exacte, ou la plus récente sans révision demandée.
+    /// The requested entry: exact revision, or the most recent one if no revision is requested.
     fn find_it(&self, name: &str, revision: Option<&str>) -> Option<&StoreEntry> {
         self.entries
             .iter()
@@ -575,7 +575,7 @@ impl Store {
             .max_by(|a, b| a.revision.cmp(&b.revision))
     }
 
-    /// Répond à une demande de libyang ; `Some((text, format))` ou `None` si inconnue.
+    /// Answers a libyang request; `Some((text, format))` or `None` if unknown.
     fn respond(
         &self,
         name: &str,
@@ -596,9 +596,9 @@ impl Store {
     }
 }
 
-/// Rappel appelé par libyang pour un module ou un sous-module absent du contexte.
+/// Callback called by libyang for a module or submodule absent from the context.
 ///
-/// Aucune panique ne traverse la frontière C : le corps est dans `catch_unwind`.
+/// No panic crosses the C boundary: the body is in `catch_unwind`.
 extern "C" fn callback_import(
     module_name: *const c_char,
     revision_module: *const c_char,
@@ -613,8 +613,8 @@ extern "C" fn callback_import(
         if data.is_null() || format.is_null() || text.is_null() || release.is_null() {
             return ffi::LY_ERR::LY_EINVAL;
         }
-        // SÛRETÉ : `data` est le pointeur vers le `Store` posé par `compile` et retiré avant
-        // sa destruction ; il est non nul (vérifié) et le magasin n'est accédé que par ce fil.
+        // Safety: `data` is the pointer to the `Store` set by `compile` and removed before its destruction;
+        // it is non-null (checked) and the store is accessed only by this thread.
         let store: &Store = unsafe { &*data.cast::<Store>() };
         let (name, revision) = if submodule_name.is_null() {
             (chain_opt(module_name), chain_opt(revision_module))
@@ -629,10 +629,10 @@ extern "C" fn callback_import(
         };
         match store.respond(&name, revision.as_deref()) {
             Some((content, fmt)) => {
-                // SÛRETÉ : les trois pointeurs de sortie sont non nuls (vérifié) et fournis par
-                // libyang pour y écrire ; `content` pointe vers le texte du magasin, qui vit
-                // jusqu'au retrait du rappel ; aucune fonction de libération n'est donnée
-                // (libyang ne libère donc rien).
+                // Safety: the three output pointers are non-null (checked) and
+                // supplied by libyang to write into; `content` points to the text of
+                // the store, which lives until the callback is removed; no
+                // release function is given (libyang frees nothing).
                 unsafe {
                     *format = fmt;
                     *text = content;
@@ -647,10 +647,10 @@ extern "C" fn callback_import(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Traduction des erreurs libyang
+// Translation of libyang errors
 // ---------------------------------------------------------------------------------------------
 
-/// Une erreur libyang copiée.
+/// A copied libyang error.
 #[derive(Debug, Clone)]
 struct ErrorItem {
     vecode: u32,
@@ -659,7 +659,7 @@ struct ErrorItem {
     line: u64,
 }
 
-/// Lit (puis efface) la liste d'erreurs du contexte, la plus ancienne d'abord.
+/// Reads (then clears) the context's error list, oldest first.
 fn read_errors(ctx: *mut ffi::ly_ctx) -> Vec<ErrorItem> {
     let mut v = Vec::new();
     let mut current = call_err_first(ctx);
@@ -679,18 +679,18 @@ fn read_errors(ctx: *mut ffi::ly_ctx) -> Vec<ErrorItem> {
     v
 }
 
-/// Segments entre guillemets d'un message.
+/// Quoted segments of a message.
 fn between_quotes(message: &str) -> Vec<&str> {
     message.split('"').skip(1).step_by(2).collect()
 }
 
-/// Ce qu'on sait du chargement en cours, pour attribuer l'erreur.
+/// What is known about the current load, to attribute the error.
 struct ErrorContext<'a> {
-    /// Module dont le chargement a été demandé.
+    /// Module whose load was requested.
     module: &'a str,
-    /// Dernier texte livré à libyang pendant ce chargement.
+    /// Last text delivered to libyang during this load.
     delivered: Option<&'a str>,
-    /// Demandes de modules restées sans réponse.
+    /// Module requests left unanswered.
     denial: &'a [(String, Option<String>)],
 }
 
@@ -704,7 +704,7 @@ fn vecode_syntax(code: u32) -> bool {
     )
 }
 
-/// Traduit les erreurs d'un échec libyang en [`YangError`] (cause racine d'abord).
+/// Translates the errors of a libyang failure into [`YangError`] (root cause first).
 fn translate(elements: &[ErrorItem], c: &ErrorContext<'_>) -> YangError {
     for e in elements {
         let m = &e.message;
@@ -731,7 +731,7 @@ fn translate(elements: &[ErrorItem], c: &ErrorContext<'_>) -> YangError {
             };
         }
         if m.contains("belongs-to") && m.contains("does not match") {
-            // Un sous-module inclus par un autre module que le sien (RFC 7950 §7.2.2).
+            // A submodule included by a module other than its own (RFC 7950 §7.2.2).
             return YangError::Compilation {
                 module: c.module.to_owned(),
                 path: None,
@@ -774,7 +774,7 @@ fn translate(elements: &[ErrorItem], c: &ErrorContext<'_>) -> YangError {
 // Compilation
 // ---------------------------------------------------------------------------------------------
 
-/// Chaînes C d'une liste de fonctionnalités, terminée par un pointeur nul.
+/// C strings of a feature list, terminated by a null pointer.
 struct FeatureList {
     _strings: Vec<CString>,
     pointers: Vec<*const c_char>,
@@ -795,7 +795,7 @@ impl FeatureList {
     }
 }
 
-/// Noms de fonctionnalités à passer à libyang pour un module : `None` si rien n'est demandé.
+/// Feature names to pass to libyang for a module: `None` if nothing is requested.
 fn requested_features(f: Option<&Functions>) -> Option<Vec<&str>> {
     let f = f?;
     if f.all_of_them {
@@ -814,7 +814,7 @@ fn name_c(name: &str) -> Result<CString, YangError> {
     })
 }
 
-/// Vérifie, avant tout appel C, les noms de modules et de fonctionnalités demandés.
+/// Checks, before any C call, the requested module and feature names.
 fn validate_functions(b: &ContextBuilder) -> Result<(), YangError> {
     for (module, f) in b.functions() {
         if !identifier_valid(module) {
@@ -906,7 +906,7 @@ fn load_module(
     Ok(())
 }
 
-/// Active des fonctionnalités d'un module qui n'a pas été demandé explicitement.
+/// Enables features of a module that was not explicitly requested.
 fn apply_functions(
     binding: &Link,
     store: &Store,
@@ -942,7 +942,7 @@ fn apply_functions(
         })?;
     call_err_clean(ctx);
     let r = call_set_implemented(m, &mut list.pointers);
-    // LY_EEXIST : les fonctionnalités étaient déjà exactement celles demandées.
+    // LY_EEXIST: the features were already exactly those requested.
     if r != ffi::LY_ERR::LY_SUCCESS && r != ffi::LY_ERR::LY_EEXIST {
         let elements = read_errors(ctx);
         let denial = store.denial.borrow().clone();
@@ -965,8 +965,8 @@ fn load_all(
 ) -> Result<(), YangError> {
     let functions_of = |name: &str| b.functions().iter().find(|(m, _)| m == name).map(|(_, f)| f);
     let mut requests: Vec<&Request> = b.requests().iter().collect();
-    // Les modules dont on active des fonctionnalités sont chargés d'abord : un module déjà
-    // implémenté par un `augment` ne peut plus recevoir ses fonctionnalités à la création.
+    // Modules whose features are enabled are loaded first: a module already
+    // implemented by a `augment` can no longer receive its features at creation.
     requests.sort_by_key(|d| requested_features(functions_of(&d.name)).is_none());
     for d in requests {
         load_module(binding, store, d, functions_of(&d.name))?;
@@ -980,7 +980,7 @@ fn load_all(
     Ok(())
 }
 
-/// Fige le contexte : plus de rappel, plus de chemin de recherche, plus de recherche paresseuse.
+/// Freezes the context: no more callback, no more search path, no more lazy lookup.
 fn freeze(ctx: *mut ffi::ly_ctx) -> Result<(), YangError> {
     call_set_callback(ctx, None, ptr::null_mut());
     let a = call_unset_searchdirs(ctx);
@@ -993,7 +993,7 @@ fn freeze(ctx: *mut ffi::ly_ctx) -> Result<(), YangError> {
     Ok(())
 }
 
-/// Compile les demandes du constructeur et copie le schéma.
+/// Compiles the constructor's requests and copies the schema.
 pub(crate) fn compile(b: &ContextBuilder) -> Result<Compile, YangError> {
     validate_functions(b)?;
     let binding = Link::new_value()?;
@@ -1008,11 +1008,11 @@ pub(crate) fn compile(b: &ContextBuilder) -> Result<Compile, YangError> {
         ptr::from_ref(&store).cast_mut().cast::<c_void>(),
     );
     let loading = load_all(&binding, b, &store);
-    // Le rappel est retiré avant toute autre chose : le magasin ne doit jamais survivre à son
-    // pointeur dans libyang.
+    // The callback is removed before anything else: the
+    // store must never outlive its pointer in libyang.
     call_set_callback(ctx, None, ptr::null_mut());
     if let Err(e) = loading {
-        // `InvalidExtension` passe avant `Compilation` (contrat WP301, §2.4).
+        // `InvalidExtension` comes before `Compilation` (contract WP301, §2.4).
         if matches!(e, YangError::Compilation { .. })
             && let Some(invalid) = control_extensions(b)
         {
@@ -1036,7 +1036,7 @@ pub(crate) fn compile(b: &ContextBuilder) -> Result<Compile, YangError> {
 // Extraction : modules
 // ---------------------------------------------------------------------------------------------
 
-/// Tous les modules du contexte (pointeurs), dans l'ordre de libyang.
+/// All modules of the context (pointers), in libyang order.
 fn all_modules(ctx: *const ffi::ly_ctx) -> Vec<*const ffi::lys_module> {
     let mut v = Vec::new();
     let mut index = 0u32;
@@ -1050,7 +1050,7 @@ fn all_modules(ctx: *const ffi::ly_ctx) -> Vec<*const ffi::lys_module> {
     v
 }
 
-/// Modules importés directement (module et sous-modules) par `m`.
+/// Modules directly imported (module and submodules) by `m`.
 fn imports_of(m: &ffi::lys_module) -> Vec<*const ffi::lys_module> {
     let mut v = Vec::new();
     let Some(p) = reference(m.parsed) else {
@@ -1069,7 +1069,7 @@ fn imports_of(m: &ffi::lys_module) -> Vec<*const ffi::lys_module> {
     v
 }
 
-/// Fonctionnalités actives (module et sous-modules), triées.
+/// Active features (module and submodules), sorted.
 fn active_features(p: &ffi::lysp_module) -> Vec<String> {
     let mut v: Vec<String> = slice(p.features)
         .iter()
@@ -1091,7 +1091,7 @@ fn active_features(p: &ffi::lysp_module) -> Vec<String> {
     v
 }
 
-/// Révision la plus récente d'un tableau de révisions parsées.
+/// Most recent revision of an array of parsed revisions.
 fn last_revision(revs: *const ffi::lysp_revision) -> Option<String> {
     slice(revs)
         .iter()
@@ -1144,7 +1144,7 @@ fn info_module(m: &ffi::lys_module) -> InfoModule {
     }
 }
 
-/// Modules à lister : tous sauf les modules internes de libyang non importés par un module listé.
+/// Modules to list: all except libyang's internal modules not imported by a listed module.
 fn listed_modules(ctx: *const ffi::ly_ctx) -> Vec<*const ffi::lys_module> {
     let all = all_modules(ctx);
     let internal_items = usize::try_from(call_internal_modules(ctx)).unwrap_or(0);
@@ -1231,27 +1231,27 @@ fn extract(binding: &Link) -> Result<(Vec<InfoModule>, Schema), YangError> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Extensions YANG : copie de l'arbre parsé, textes imprimés, contrôle de forme (WP310)
+// YANG extensions: copy of the parsed tree, printed texts, form checking (WP310)
 // ---------------------------------------------------------------------------------------------
 //
-// Tout ce qui suit lit l'arbre parsé de libyang **pendant `compile()`** (invariants I-ctx,
-// I-fige, I-copie) et le copie dans des structures Rust ([`RawTree`]). Les clés `usize`
-// (adresses de structures libyang) ne servent que d'identité pendant `compile()` : elles ne sont
-// jamais déréférencées, et rien n'en survit. Le seul `unsafe` ajouté est l'impression des modules
-// parsés en texte YANG (quatre appels C, plus bas) ; la lecture des champs passe par les
-// enveloppes `reference`, `slice` et `chain_opt` déjà justifiées.
+// Everything below reads libyang's parsed tree **during `compile()`** (invariants
+// I-ctx, I-fige, I-copie) and copies it into Rust structures ([`RawTree`]). The `usize`
+// keys (addresses of libyang structures) serve only as identity during `compile()`:
+// they are never dereferenced, and nothing survives them. The only `unsafe` added
+// is printing parsed modules as YANG text (four C calls, below); field reads
+// go through the wrappers `reference`, `slice` and `chain_opt` already justified.
 
-/// Copie d'un énoncé de l'arbre parsé : sa famille de listes d'enfants.
+/// Copy of a statement from the parsed tree: its family of child lists.
 struct NodeLists {
-    /// Groupements déclarés sous l'énoncé.
+    /// Groupings declared under the statement.
     groupings: *const ffi::lysp_node,
-    /// Enfants directs (données, actions, notifications, augments), chaque liste chaînée par `next`.
+    /// Direct children (data, actions, notifications, augments), each list linked by `next`.
     lists: Vec<*const ffi::lysp_node>,
-    /// Énoncés isolés (entrée et sortie d'une action).
+    /// Standalone statements (input and output of an action).
     isolated: Vec<*const ffi::lysp_node>,
 }
 
-/// Les énoncés d'une liste chaînée par `next` (premier nul : liste vide).
+/// Statements of a list linked by `next` (null first: empty list).
 fn chain_up_parse(first: *const ffi::lysp_node) -> Vec<*const ffi::lysp_node> {
     let mut v = Vec::new();
     let mut current = first;
@@ -1265,7 +1265,7 @@ fn chain_up_parse(first: *const ffi::lysp_node) -> Vec<*const ffi::lysp_node> {
     v
 }
 
-/// Ce qu'un module (ou sous-module) parsé donne à copier.
+/// What a parsed module (or submodule) provides to copy.
 struct ModuleView {
     imports: *const ffi::lysp_import,
     includes: *const ffi::lysp_include,
@@ -1312,10 +1312,10 @@ impl ModuleView {
     }
 }
 
-/// Profondeur maximale des sous-instructions d'une instance d'extension copiées.
+/// Maximum depth of the sub-statements of a copied extension instance.
 const STMT_DEPTH: usize = 64;
 
-/// Copie de l'arbre parsé de tous les modules du contexte.
+/// Copy of the parsed tree of all modules of the context.
 struct Copier {
     tree: RawTree,
     depth: usize,
@@ -1323,7 +1323,7 @@ struct Copier {
 }
 
 impl Copier {
-    /// Sous-instructions génériques d'une instance d'extension.
+    /// Generic sub-statements of an extension instance.
     fn copy_statements(
         first: *const ffi::lysp_stmt,
         module: usize,
@@ -1345,10 +1345,10 @@ impl Copier {
         v
     }
 
-    /// Instances d'extension d'un tableau `lysp_ext_instance`, écrites dans le module `module`.
-    /// Les sous-instructions d'une instance sont les instances imbriquées (libyang les range à
-    /// part, dans `exts`) puis les instructions génériques (`child`) ; l'ordre entre ces deux
-    /// familles n'est pas conservé, seul l'ordre à l'intérieur de chacune l'est.
+    /// Extension instances of an array `lysp_ext_instance`, written into module `module`. The
+    /// sub-statements of an instance are the nested instances (libyang keeps
+    /// them apart, in `exts`) then the generic statements (`child`); the order between
+    /// these two families is not kept, only the order within each is.
     fn copy_extensions(
         tab: *const ffi::lysp_ext_instance,
         module: usize,
@@ -1372,7 +1372,7 @@ impl Copier {
             .collect()
     }
 
-    /// Les listes d'enfants de l'énoncé `p` selon son genre.
+    /// The child lists of statement `p` according to its kind.
     fn lists_of(p: *const ffi::lysp_node, nodetype: u32) -> NodeLists {
         let mut r = NodeLists {
             groupings: ptr::null(),
@@ -1460,7 +1460,7 @@ impl Copier {
         r
     }
 
-    /// Copie l'énoncé `p` et tout ce qu'il contient.
+    /// Copies statement `p` and everything it contains.
     fn copy_node(&mut self, p: *const ffi::lysp_node, parent: Option<usize>, module: usize) {
         if self.depth >= MAX_DEPTH {
             return;
@@ -1495,7 +1495,7 @@ impl Copier {
             key,
             RawNode {
                 kind,
-                // Le nom ne sert que pour résoudre un `uses` ou retrouver un `augment`.
+                // The name is only used to resolve a `uses` or find a `augment`.
                 name: if kind == RawKind::Other {
                     String::new()
                 } else {
@@ -1523,7 +1523,7 @@ impl Copier {
         self.depth -= 1;
     }
 
-    /// Copie un module (ou sous-module) et ses sous-modules.
+    /// Copies a module (or submodule) and its submodules.
     fn copy_module(&mut self, key: usize, principal: usize, view: &ModuleView, ns: &str) {
         if !self.visits.insert(key) {
             return;
@@ -1575,7 +1575,7 @@ impl Copier {
     }
 }
 
-/// Copie l'arbre parsé de tous les modules du contexte (modules internes de libyang compris).
+/// Copies the parsed tree of all modules of the context (including libyang's internal modules).
 fn copy_of_tree(ctx: *const ffi::ly_ctx) -> RawTree {
     let mut copy_writer = Copier {
         tree: RawTree::default(),
@@ -1595,7 +1595,7 @@ fn copy_of_tree(ctx: *const ffi::ly_ctx) -> RawTree {
     copy_writer.tree
 }
 
-/// Instances d'extension venues d'un `augment`, lues sur le nœud compilé.
+/// Extension instances coming from a `augment`, read from the compiled node.
 fn augments_compiled(n: &ffi::lysc_node) -> Vec<CompiledExtension> {
     slice(n.exts.cast_const())
         .iter()
@@ -1615,13 +1615,13 @@ fn augments_compiled(n: &ffi::lysc_node) -> Vec<CompiledExtension> {
         .collect()
 }
 
-// --- Contrôle de forme --------------------------------------------------------------------------
+// --- Form checking --------------------------------------------------------------------------
 
-/// Textes d'après la demande : textes fournis au constructeur, puis fichiers des chemins de recherche.
+/// Texts according to the request: texts supplied to the constructor, then files from the search paths.
 struct DiskSource<'a> {
     texts: &'a [ModuleText],
     paths: &'a [std::path::PathBuf],
-    /// Fichiers `.yang` des chemins de recherche : `(name, révision, path)`, listés une seule fois.
+    /// `.yang` files of the search paths: `(name, révision, path)`, listed only once.
     files: std::cell::OnceCell<Vec<(String, Option<String>, std::path::PathBuf)>>,
 }
 
@@ -1673,11 +1673,11 @@ impl TextSource for DiskSource<'_> {
     }
 }
 
-/// Contrôle de forme des extensions, sur le texte de l'auteur : les textes des modules demandés et
-/// de leurs imports sont relus (textes fournis, puis chemins de recherche). libyang ne donne ni le
-/// sous-module ni l'instance entière dans ses messages, et il laisse passer un argument en trop ;
-/// ce contrôle rend `InvalidExtension` après un chargement réussi comme après un échec de
-/// libyang (il passe alors avant `Compilation`). `None` si rien n'est trouvé.
+/// Form check of the extensions, on the author's text: the texts of the requested
+/// modules and of their imports are re-read (supplied texts, then search paths).
+/// libyang gives neither the submodule nor the whole instance in its messages, and it
+/// lets an extra argument pass; this check returns `InvalidExtension` after a successful load as well
+/// as after a libyang failure (it then comes before `Compilation`). `None` if nothing is found.
 fn control_extensions(b: &ContextBuilder) -> Option<YangError> {
     let source = DiskSource {
         texts: b.texts(),
@@ -1693,10 +1693,10 @@ fn control_extensions(b: &ContextBuilder) -> Option<YangError> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Extraction : nœuds et types
+// Extraction: nodes and types
 // ---------------------------------------------------------------------------------------------
 
-/// Genre YANG du nœud compilé.
+/// YANG kind of the compiled node.
 fn node_kind(n: &ffi::lysc_node) -> Option<NodeKind> {
     let flags = u32::from(n.flags);
     Some(match u32::from(n.nodetype) {
@@ -1751,15 +1751,15 @@ fn type_kind(base: &ffi::lysc_type) -> Option<TypeKind> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Expressions du modèle (`must`, `when`, `unique`, préfixes) : copiées pendant l'extraction
+// Model expressions (`must`, `when`, `unique`, prefixes): copied during extraction
 // ---------------------------------------------------------------------------------------------
 
-/// Module d'écriture d'une expression et table `(préfixed, module)` de ce module.
+/// Writing module of an expression and `(préfixed, module)` table of this module.
 ///
-/// libyang ne garde, dans le tableau `prefixes` d'une expression, que le module d'écriture (entrée
-/// sans préfixe, toujours la première) et les préfixes **utilisés**. La table rendue ajoute le
-/// préfixe propre du module et tous ses `import` (sous-modules compris), puis les préfixes utilisés
-/// qui manquent. `fallback` sert de module d'écriture si libyang n'en donne pas.
+/// libyang keeps, in the `prefixes` array of an expression, only the writing module (unprefixed
+/// entry, always first) and the **used** prefixes. The returned table adds the module's own
+/// prefix and all its `import` (submodules included), then the used prefixes that are missing.
+/// `fallback` serves as writing module if libyang does not give one.
 fn table_prefixes(
     prefixes: *const ffi::lysc_prefix,
     fallback: &str,
@@ -1770,7 +1770,7 @@ fn table_prefixes(
         .find(|e| e.prefix.is_null())
         .and_then(|e| reference(e.mod_));
     let mut table: Vec<(String, String)> = Vec::new();
-    // Les préfixes résolus par libyang d'abord : ils sont justes, sous-modules compris.
+    // The prefixes resolved by libyang first: they are correct, submodules included.
     for e in entries {
         if let (Some(path_prefix), Some(m)) = (chain_opt(e.prefix), reference(e.mod_)) {
             table.push((path_prefix, chain(m.name)));
@@ -1791,7 +1791,7 @@ fn table_prefixes(
                 }
             }
         }
-        // Un préfixe déjà connu garde son module : la déduplication se fait sur le nom.
+        // A prefix already known keeps its module: deduplication is done on the name.
         for (path_prefix, name) in others {
             if !table.iter().any(|(p, _)| *p == path_prefix) {
                 table.push((path_prefix, name));
@@ -1802,7 +1802,7 @@ fn table_prefixes(
     (name, table)
 }
 
-/// Copie une expression XPath de libyang (`cond`, `prefixes`) avec sa table de préfixes.
+/// Copies an XPath expression from libyang (`cond`, `prefixes`) with its prefix table.
 fn xpath_constraint(
     cond: *const ffi::lyxp_expr,
     prefixes: *const ffi::lysc_prefix,
@@ -1823,7 +1823,7 @@ fn xpath_constraint(
     }
 }
 
-/// Les `must` d'un nœud, dans l'ordre de déclaration (déviations comprises).
+/// The `must` of a node, in declaration order (deviations included).
 fn read_musts(n: *const ffi::lysc_node, fallback: &str) -> Vec<XPathConstraint> {
     slice(call_musts(n).cast_const())
         .iter()
@@ -1836,15 +1836,15 @@ fn read_musts(n: *const ffi::lysc_node, fallback: &str) -> Vec<XPathConstraint> 
         .collect()
 }
 
-/// Nœud de données (`container`, `list`, `leaf`, `leaf-list`, `anydata`, `anyxml`).
+/// Data node (`container`, `list`, `leaf`, `leaf-list`, `anydata`, `anyxml`).
 fn is_data_document(n: &ffi::lysc_node) -> bool {
     node_kind(n).is_some_and(|g| {
         g.is_data_node() && !matches!(g, NodeKind::Rpc | NodeKind::Action)
     })
 }
 
-/// Nœuds de données de premier niveau portés par `n` : lui-même, ou, pour un `choice` / `case`,
-/// ceux de ses cas (ordre de déclaration). `remains` borne l'imbrication.
+/// First-level data nodes carried by `n`: itself, or, for a `choice` / `case`,
+/// those of its cases (declaration order). `remains` bounds the nesting.
 fn data_top_level(n: *const ffi::lysc_node, remains: usize, output: &mut Vec<usize>) {
     let Some(r) = reference(n) else { return };
     if is_data_document(r) {
@@ -1856,8 +1856,8 @@ fn data_top_level(n: *const ffi::lysc_node, remains: usize, output: &mut Vec<usi
     }
 }
 
-/// Premier nœud de la liste chaînée qui contient `n` (le `prev` du premier pointe sur le dernier,
-/// dont `next` est nul).
+/// First node of the linked list that contains `n` (the `prev` of
+/// the first points to the last, whose `next` is null).
 fn first_sibling(n: *const ffi::lysc_node) -> *const ffi::lysc_node {
     let mut current = n;
     while let Some(r) = reference(current) {
@@ -1869,8 +1869,8 @@ fn first_sibling(n: *const ffi::lysc_node) -> *const ffi::lysc_node {
     current
 }
 
-/// Chemin relatif de `leaf` sous `list` : noms des nœuds de données séparés par `/`, sans
-/// préfixe, sans `choice` ni `case` (l'arbre de données n'en a pas).
+/// Relative path of `leaf` under `list`: names of the data nodes separated by
+/// `/`, without prefix, without `choice` or `case` (the data tree has none).
 fn relative_path(leaf: *const ffi::lysc_node, list: *const ffi::lysc_node) -> String {
     let mut names = Vec::new();
     let mut current = leaf;
@@ -1888,9 +1888,9 @@ fn relative_path(leaf: *const ffi::lysc_node, list: *const ffi::lysc_node) -> St
     names.join("/")
 }
 
-/// Les clauses `unique` d'une liste, lues sur les feuilles **compilées** (les déviations sont déjà
-/// appliquées ; le texte parsé que libyang garde est celui d'avant elles). Chaque chemin est rendu
-/// sous la forme de [`relative_path`], donc sans préfixe.
+/// The `unique` clauses of a list, read from the **compiled** leaves (deviations are
+/// already applied; the parsed text that libyang keeps is the one from before
+/// them). Each path is returned in the form of [`relative_path`], hence without prefix.
 fn read_unique(list: *const ffi::lysc_node) -> Vec<Vec<String>> {
     let Some(l) = reference(list.cast::<ffi::lysc_node_list>()) else {
         return Vec::new();
@@ -1911,7 +1911,7 @@ fn identity_of(i: &ffi::lysc_ident) -> Identity {
     Identity::new_value(&module, &chain(i.name))
 }
 
-/// Plages `(min, max)` entières d'une restriction `range` / `length` compilée.
+/// Integer `(min, max)` ranges of a compiled `range` / `length` restriction.
 fn whole_ranges(range: *const ffi::lysc_range, signed: bool) -> Vec<Range> {
     let Some(r) = reference(range) else {
         return Vec::new();
@@ -1952,8 +1952,8 @@ fn decimal_ranges(range: *const ffi::lysc_range, digits: u8) -> Vec<Range> {
         .collect()
 }
 
-/// Un enfant à ordonner : pointeur, groupe (0 : module du parent), nom de groupe, genre de liste
-/// (0 données, 1 actions, 2 notifications) et rang d'origine.
+/// A child to order: pointer, group (0: parent's module), group name,
+/// list kind (0 data, 1 actions, 2 notifications) and original rank.
 #[derive(Clone)]
 struct Child {
     pointer: *const ffi::lysc_node,
@@ -1964,32 +1964,32 @@ struct Child {
 
 struct Extractor {
     ctx: *const ffi::ly_ctx,
-    /// Arbre parsé copié (instances d'extension).
+    /// Copied parsed tree (extension instances).
     tree: RawTree,
-    /// Instances d'extension `(rank, instances)` des seuls nœuds qui en portent, par rang croissant.
+    /// Extension instances `(rank, instances)` of only those nodes that carry them, in ascending rank.
     extensions: Vec<(u32, Box<[UsageExtension]>)>,
-    /// Chaîne des nœuds compilés, de la racine au nœud en cours.
+    /// Chain of compiled nodes, from the root to the current node.
     stack: Vec<CompiledFrame>,
     nodes: Vec<NodeData>,
     types: Vec<TypeData>,
     types_by_ptr: HashMap<usize, u32>,
     node_by_ptr: HashMap<usize, u32>,
-    /// `(nœud, target du leafref)` à résoudre à la fin.
+    /// `(nœud, target du leafref)` to resolve at the end.
     targets: Vec<(u32, usize)>,
-    /// `(choice, case by défaut)` à résoudre à la fin.
+    /// `(choice, case by défaut)` to resolve at the end.
     case_default: Vec<(u32, usize)>,
-    /// `(nœud, rank du when, nœuds de données additionés)` à résoudre à la fin.
+    /// `(nœud, rank du when, nœuds de données additionés)` to resolve at the end.
     added_items: Vec<(u32, usize, Vec<usize>)>,
-    /// Nœuds de données ajoutés par un `when` partagé, calculés une fois par `when`.
+    /// Data nodes added by a shared `when`, computed once per `when`.
     added_by_when: HashMap<usize, Vec<usize>>,
-    /// Profondeur courante de nœuds et de types imbriqués.
+    /// Current depth of nested nodes and types.
     node_depth: usize,
     type_depth: usize,
-    /// Première erreur de profondeur rencontrée.
+    /// First depth error encountered.
     error: Option<YangError>,
 }
 
-/// Imbrication maximale acceptée (nœuds de schéma, types de membres d'union ou de leafref).
+/// Maximum accepted nesting (schema nodes, union or leafref member types).
 const MAX_DEPTH: usize = 256;
 
 impl Extractor {
@@ -2013,7 +2013,7 @@ impl Extractor {
         }
     }
 
-    /// Identités des modules listés et leurs dérivées directes.
+    /// Identities of the listed modules and their direct derivations.
     fn identities(&self, lists: &HashSet<&str>) -> BTreeMap<Identity, Vec<Identity>> {
         let mut table: BTreeMap<Identity, Vec<Identity>> = BTreeMap::new();
         for m in all_modules(self.ctx) {
@@ -2058,8 +2058,8 @@ impl Extractor {
         }
     }
 
-    /// Enfants d'un nœud dans l'ordre canonique (voir `schema.rs`) : groupes, puis données,
-    /// actions et notifications ; clés de liste remises à leur place dans le texte.
+    /// Children of a node in canonical order (see `schema.rs`): groups, then data, actions
+    /// and notifications; list keys put back in their place in the text.
     fn ordered_children(
         &self,
         p: *const ffi::lysc_node,
@@ -2126,9 +2126,9 @@ impl Extractor {
         }
     }
 
-    /// libyang range les clés d'une liste en tête ; le contrat veut l'ordre du texte. Chaque clé
-    /// retrouve sa place d'après la position de son nœud parsé parmi les enfants parsés de la
-    /// liste. Rien n'est changé si une position manque.
+    /// libyang puts a list's keys first; the contract wants the text order. Each
+    /// key finds its place from the position of its parsed node among the parsed
+    /// children of the list. Nothing is changed if a position is missing.
     fn restore_keys(list: *const ffi::lysc_node, children: &mut [Child]) {
         let Some(l) = reference(list) else { return };
         let Some(pl) = reference(l.priv_.cast::<ffi::lysp_node>()) else {
@@ -2155,7 +2155,7 @@ impl Extractor {
                 u32::from(n.nodetype) == ffi::LYS_LEAF && u32::from(n.flags) & ffi::LYS_KEY != 0
             })
         };
-        // Emplacements des enfants de données du groupe du module.
+        // Slots for the data children of the module's group.
         let locations: Vec<usize> = (0..children.len())
             .filter(|&i| children[i].group.0 == 0 && children[i].list == 0)
             .collect();
@@ -2186,7 +2186,7 @@ impl Extractor {
         }
     }
 
-    /// Ajoute le nœud `p` et son sous-arbre (parcours préfixe : le rang est l'indice).
+    /// Adds node `p` and its subtree (prefix traversal: the rank is the index).
     fn add(&mut self, p: *const ffi::lysc_node, parent: Option<u32>) -> Option<u32> {
         if self.node_depth >= MAX_DEPTH {
             if self.error.is_none() {
@@ -2340,9 +2340,9 @@ impl Extractor {
         Some(idx)
     }
 
-    /// Les `when` qui s'appliquent à `p` : le sien, puis ceux de ses ancêtres `choice` / `case`
-    /// (jamais ceux d'un autre ancêtre). Avec, pour chacun, les nœuds de données ajoutés par
-    /// l'énoncé (vides quand le `when` est écrit sur `p` lui-même).
+    /// The `when` that apply to `p`: its own, then those of its ancestors `choice` /
+    /// `case` (never those of another ancestor). With, for each, the data nodes
+    /// added by the statement (empty when the `when` is written on `p` itself).
     fn read_whens(&mut self, p: *const ffi::lysc_node) -> (Vec<WhenData>, Vec<Vec<usize>>) {
         let mut sources = vec![p];
         let mut current = p;
@@ -2383,8 +2383,8 @@ impl Extractor {
         (whens, lists)
     }
 
-    /// Nœuds de données de premier niveau que le `when` partagé `w` (porté par `source`) ajoute :
-    /// ceux de tous les frères de `source` qui portent le même `when`.
+    /// First-level data nodes that the shared `when` `w` (carried by `source`)
+    /// adds: those of all siblings of `source` that carry the same `when`.
     fn added_nodes(
         &mut self,
         w: *const ffi::lysc_when,
@@ -2406,7 +2406,7 @@ impl Extractor {
         v
     }
 
-    /// Type écrit dans le texte (nœud parsé) d'une feuille, si le pointeur parsé est cohérent.
+    /// Type written in the text (parsed node) of a leaf, if the parsed pointer is consistent.
     fn type_parse(&self, n: &ffi::lysc_node) -> *const ffi::lysp_type {
         let Some(pn) = reference(n.priv_.cast::<ffi::lysp_node>()) else {
             return ptr::null();
@@ -2423,7 +2423,7 @@ impl Extractor {
         }
     }
 
-    /// Nom `module:typedef` du type, d'après le type parsé (préfixe résolu par les imports).
+    /// `module:typedef` name of the type, from the parsed type (prefix resolved through the imports).
     fn typedef_name(
         simple: Option<String>,
         parse: *const ffi::lysp_type,
@@ -2457,7 +2457,7 @@ impl Extractor {
         Some(format!("{module}:{simple}"))
     }
 
-    /// Rang du type compilé `t` (créé au besoin).
+    /// Rank of compiled type `t` (created if needed).
     fn type_idx(
         &mut self,
         t: *const ffi::lysc_type,
@@ -2779,7 +2779,7 @@ mod tests {
             translate(&[], &context(&[])),
             YangError::Compilation { .. }
         ));
-        // Une ligne 0 n'est pas une ligne.
+        // A line 0 is not a line.
         let e = element(ffi::LY_VECODE::LYVE_SYNTAX_YIN, "x", 0);
         assert!(matches!(
             translate(&[e], &context(&[])),
@@ -2868,7 +2868,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------------------------
-    // Tests de bout en bout sur des modules en ligne (libyang réel).
+    // End-to-end tests on inline modules (real libyang).
     // -----------------------------------------------------------------------------------------
 
     use crate::context::{YangContext, Identity};
@@ -3096,25 +3096,25 @@ module m {
             node(&ctx, "/m:c/act/output/o").schema_path(),
             "/m:c/act/output/o"
         );
-        // Actions et notifications viennent après les données.
+        // Actions and notifications come after the data.
         let children = names(&c.children());
         let pos = |name: &str| children.iter().position(|e| e == name).unwrap();
         assert!(pos("n") > pos("cond"));
         assert!(pos("act") > pos("cond"));
         assert!(pos("act") < pos("n"));
-        // rpc sans entrée ni sortie, rpc avec entrée seule, notification de premier niveau.
+        // rpc without input or output, rpc with input only, first-level notification.
         assert!(node(&ctx, "/m:r").children().is_empty());
         assert_eq!(node(&ctx, "/m:r").kind(), NodeKind::Rpc);
         assert_eq!(names(&node(&ctx, "/m:r2").children()), ["input"]);
         assert_eq!(node(&ctx, "/m:top-n").kind(), NodeKind::Notification);
         assert!(node(&ctx, "/m:top-n").children().is_empty());
-        // Les racines ne contiennent ni rpc ni notification.
+        // The roots contain neither rpc nor notification.
         let roots: Vec<String> = ctx.roots().iter().map(|r| r.schema_path()).collect();
         assert_eq!(roots, ["/m:c"]);
-        // Les rpc de premier niveau sont listés à part (pas les notifications ni les actions).
+        // First-level rpcs are listed separately (not the notifications or the actions).
         let rpcs: Vec<String> = ctx.rpcs().iter().map(|r| r.schema_path()).collect();
         assert_eq!(rpcs, ["/m:r", "/m:r2"]);
-        // Rangs : parcours préfixe, données puis rpc puis notifications.
+        // Ranks: prefix traversal, data then rpc then notifications.
         let mut seen_items = Vec::new();
         for r in ctx.roots() {
             browse(r, &mut seen_items);
@@ -3128,7 +3128,7 @@ module m {
         }
         let out = crate::context::SchemaNodeId::new(u32::try_from(seen_items.len()).unwrap() + 1);
         assert_eq!(ctx.node_by_id(out), None);
-        // Identités.
+        // Identities.
         let base = Identity::new_value("m", "base-id");
         assert_eq!(ctx.identities_derived(&base).len(), 2);
     }
@@ -3211,7 +3211,7 @@ module m {
                 .add_module_text(fb, FormatSource::Yang)
                 .unwrap()
         };
-        // fa est implémenté par la référence du leafref ; ses fonctionnalités s'activent.
+        // fa is implemented by the leafref's reference; its features get enabled.
         let ctx = base()
             .activate_features("fa", &["y"])
             .compile()
@@ -3220,7 +3220,7 @@ module m {
         assert!(m.implemented);
         assert_eq!(m.active_features, ["y"]);
         assert!(ctx.node("/fa:ly").is_ok());
-        // Nom inconnu.
+        // Unknown name.
         assert_eq!(
             base()
                 .activate_features("fa", &["zz"])
@@ -3242,7 +3242,7 @@ module m {
                 revision: None
             })
         );
-        // Module seulement importé : rien ne le force à être implémenté.
+        // Module only imported: nothing forces it to be implemented.
         let only =
             "module fc { namespace \"urn:fc\"; prefix c; feature x; leaf l { type string; } }";
         let fd = "module fd { namespace \"urn:fd\"; prefix d; import fc { prefix c; } leaf l { type string; } }";
@@ -3254,7 +3254,7 @@ module m {
             .activate_features("fc", &["x"])
             .compile();
         assert!(matches!(r, Err(YangError::Compilation { .. })), "{r:?}");
-        // Noms invalides.
+        // Invalid names.
         let r = base().activate_features("fa", &["a\0b"]).compile();
         assert!(matches!(r, Err(YangError::UnknownFeature { .. })));
         let r = base().activate_features("fa", &[""]).compile();
@@ -3352,12 +3352,12 @@ module m {
 
     #[test]
     fn counter_libyang_arrays() {
-        // Tableau synthétique : [compteur u64][éléments].
+        // Synthetic array: [u64 counter][éléments].
         let buffer: Vec<u64> = vec![3, 10, 20, 30];
         assert_eq!(slice(buffer[1..].as_ptr()), [10, 20, 30]);
         let empty: Vec<u64> = vec![0, 99];
         assert!(slice(empty[1..].as_ptr()).is_empty());
-        // Tableau réel : trois identités compilées dans le module.
+        // Real array: three identities compiled into the module.
         let ctx = compile_text(
             "module ids { namespace \"urn:ids\"; prefix i; identity a; identity b; identity c; leaf f { type string; } }",
         );
@@ -3399,14 +3399,14 @@ module m {
             }
             other => panic!("{:?}", other.map(|_| ())),
         }
-        // Juste sous la limite : accepté.
+        // Just under the limit: accepted.
         let text = nested_module("prof2", MAX_DEPTH - 5);
         assert!(compile_text(&text).node("/prof2:c0").is_ok());
     }
 
     #[test]
     fn revision_already_implemented_by_libyang() {
-        // `load_module` d'une autre révision que le texte implémenté : libyang tranche.
+        // `load_module` of a different revision from the implemented text: libyang decides.
         let v1 = "module r { namespace \"urn:r\"; prefix r; revision 2023-01-01; leaf a { type string; } }";
         let v2 = "module r { namespace \"urn:r\"; prefix r; revision 2024-01-01; leaf a { type string; } }";
         let r = ContextBuilder::new()
@@ -3463,8 +3463,8 @@ module edev {
     #[test]
     fn expressions_root_rpc_and_list_of_leaves() {
         let ctx = compile_text(MODEL_EXPR);
-        // `when` d'un `uses` de premier niveau : le contexte est la racine, les deux feuilles sont
-        // les nœuds ajoutés.
+        // `when` of a first-level `uses`: the context is the
+        // root, the two leaves are the added nodes.
         let w = node(&ctx, "/e:g1").conditions_when();
         assert_eq!(w.len(), 1);
         assert!(w[0].parent_context);
@@ -3472,14 +3472,14 @@ module edev {
         assert_eq!(w[0].constraint.module_definition, "e");
         assert_eq!(w[0].constraint.prefixes, [("e".to_owned(), "e".to_owned())]);
         assert!(node(&ctx, "/e:racine").conditions_when().is_empty());
-        // `must` d'une entrée de `rpc` (le nœud `input` porte la contrainte).
+        // `must` of an entry of `rpc` (node `input` carries the constraint).
         let entry = node(&ctx, "/e:r").children()[0];
         let m = entry.must_constraints();
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].text, "x > 1");
         assert_eq!(m[0].application_label.as_deref(), Some("petit"));
         assert!(entry.children()[0].must_constraints().is_empty());
-        // `leafref` d'une liste de feuilles.
+        // `leafref` of a leaf-list.
         let t = node(&ctx, "/e:ll").leaf_type().unwrap();
         assert_eq!(t.leafref_context().map(|c| c.0), Some("e".to_owned()));
     }
@@ -3518,7 +3518,7 @@ module edev {
         assert!(ctx.pattern_matches("a\0", false, "a").is_err());
         let e = ctx.pattern_matches("(", false, "a");
         assert!(matches!(e, Err(YangError::Libyang { .. })), "{e:?}");
-        // Une erreur n'empêche pas l'appel suivant.
+        // An error does not prevent the next call.
         assert_eq!(ctx.pattern_matches("[a-c]+", false, "abc"), Ok(true));
     }
 
@@ -3529,7 +3529,7 @@ module edev {
         for _ in 0..3 {
             let e = ctx.pattern_matches("(.*a){25}", false, &long);
             assert!(matches!(e, Err(YangError::Libyang { .. })), "{e:?}");
-            // L'appel suivant, correct, n'est pas gêné par l'erreur précédente.
+            // The next, correct call is not affected by the previous error.
             assert_eq!(ctx.pattern_matches("a+b", false, &long), Ok(true));
         }
     }
@@ -3609,7 +3609,7 @@ module udev {
             xs[0].1.clone()
         };
         assert_eq!(x_of("/prin:m"), "tie");
-        // Écrit dans le sous-module : son `x` désigne `aut`, pas le `x` du module principal.
+        // Written in the submodule: its `x` designates `aut`, not the `x` of the main module.
         assert_eq!(x_of("/prin:s"), "aut");
     }
 }
@@ -3660,19 +3660,19 @@ mod tests_extensions {
             paths: &paths,
             files: std::cell::OnceCell::new(),
         };
-        // Textes fournis d'abord : la révision demandée, sinon la plus récente.
+        // Supplied texts first: the requested revision, otherwise the most recent.
         assert_eq!(s.text("f", None).as_deref(), Some("f-2022"));
         assert_eq!(s.text("f", Some("2020-01-01")).as_deref(), Some("f-2020"));
         assert_eq!(s.text("f", Some("1999-01-01")), None);
-        // Un texte YIN n'est pas du YANG : ignoré.
+        // A YIN text is not YANG: ignored.
         assert_eq!(s.text("g", None), None);
-        // Fichiers ensuite : la révision demandée, sinon la plus récente.
+        // Files next: the requested revision, otherwise the most recent.
         assert_eq!(s.text("m", None).as_deref(), Some("rev-2021"));
         assert_eq!(
             s.text("m", Some("2020-01-01")).as_deref(),
             Some("rev-2020")
         );
-        // Révision demandée absente : le fichier sans révision dans son nom la remplace.
+        // Requested revision absent: the file without a revision in its name replaces it.
         assert_eq!(
             s.text("m", Some("1999-01-01")).as_deref(),
             Some("sans-revision")
@@ -3700,10 +3700,10 @@ mod tests_extensions {
     #[test]
     fn extension_invalid_passes_before_compilation() {
         let compilation = "leaf l { type leafref { path \"/absent\"; } }";
-        // Sans faute d'extension, l'erreur de compilation de libyang est rendue telle quelle.
+        // Without an extension fault, libyang's compilation error is returned as is.
         let e = compile(compilation).expect_err("compilation refusée");
         assert!(matches!(e, YangError::Compilation { .. }), "{e:?}");
-        // Avec un argument en trop (que libyang accepte), `InvalidExtension` passe avant.
+        // With an extra argument (which libyang accepts), `InvalidExtension` comes first.
         let e = compile(&format!("container c {{ p:sans \"x\"; }} {compilation}"))
             .expect_err("erreur");
         assert!(
@@ -3715,7 +3715,7 @@ mod tests_extensions {
             ),
             "{e:?}"
         );
-        // Une extension bien formée n'ajoute aucune erreur.
+        // A well-formed extension adds no error.
         assert!(compile("container c { p:sans; }").is_ok());
     }
 }

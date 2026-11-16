@@ -35,8 +35,8 @@ const SCHEMA: &str = r#"module fuzz_gnmi {
 
 static CONTEXT: OnceLock<Option<Arc<nos_yang::context::YangContext>>> = OnceLock::new();
 
-// Messages protobuf valides et JSON_IETF imbriqués, conservés dans le fichier pour amorcer la
-// couverture même lorsque le corpus de l'appelant est vide.
+// Valid protobuf messages and nested JSON_IETF, kept in the file to seed
+// coverage even when the caller's corpus is empty.
 const SEEDS_PROTOBUF: &[(&[u8], GnmiMessageKind)] = &[
     (&[], GnmiMessageKind::CapacitiesResponse),
     (&[], GnmiMessageKind::ReadResponse),

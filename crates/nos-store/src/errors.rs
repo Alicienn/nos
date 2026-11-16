@@ -1,16 +1,16 @@
-//! Erreurs typées de `nos-store` (J1, cinq variantes de J2 ajoutées par WP202, et en J7 `AuditError` et `GitError` ajoutées par WP701).
+//! Typed errors of `nos-store` (J1, five J2 variants added by WP202, and in J7 `AuditError` and `GitError` added by WP701).
 //!
-//! Toutes les fonctions faillibles du module M3 rendent une [`StorageError`]. Les messages disent
-//! quel équipement, quel commit et pourquoi (brief, « Rust »). Une erreur de `redb` n'est jamais
-//! convertie en `panic!` et aucun type de `redb` n'apparaît ici : elle devient
-//! [`StorageError::Engine`], [`StorageError::Io`] ou [`StorageError::InsufficientSpace`]. Un
-//! octet lu sur disque qui n'a pas le format attendu devient [`StorageError::Corrupted`], jamais
-//! un `panic!`.
+//! All fallible functions of module M3 return a [`StorageError`]. The messages state
+//! which device, which commit and why (brief, « Rust »). An error of `redb` is never
+//! converted into `panic!` and no type of `redb` appears here: it becomes
+//! [`StorageError::Engine`], [`StorageError::Io`] or [`StorageError::InsufficientSpace`]. A
+//! byte read from disk that does not have the expected format becomes [`StorageError::Corrupted`], never
+//! a `panic!`.
 //!
-//! Les variantes portent des champs publics pour que les appelants (et les tests) puissent les
-//! reconnaître avec `matches!`. L'énumération n'est volontairement pas `#[non_exhaustive]` : toute
-//! variante ajoutée plus tard (WP202, WP801) est une modification de contrat relue par un humain.
-//! Elle ne dérive que `Debug` : `DataError` (WP102) n'est pas forcément comparable.
+//! The variants carry public fields so that callers (and tests) can
+//! recognize them with `matches!`. The enum is deliberately not `#[non_exhaustive]`: any variant
+//! added later (WP202, WP801) is a contract change reviewed by a human. It
+//! derives only `Debug`: `DataError` (WP102) is not necessarily comparable.
 //!
 //! ```
 //! use nos_store::errors::StorageError;
@@ -32,7 +32,7 @@ use thiserror::Error;
 use crate::migration::MigrationProblem;
 use crate::engine::{Timestamp, DeviceId, CommitNumber};
 
-/// Écrit `none_one` quand il n'y a pas de version, le numéro sinon (aide de formatage des messages).
+/// Written `none_one` when there is no version, the number otherwise (helper for formatting messages).
 fn version_text(version: &Option<CommitNumber>) -> String {
     match version {
         Some(n) => format!("{n}"),
@@ -40,7 +40,7 @@ fn version_text(version: &Option<CommitNumber>) -> String {
     }
 }
 
-/// Écrit les chemins séparés par une virgule (aide de formatage des messages de conflit).
+/// Writes the paths separated by a comma (helper for formatting conflict messages).
 fn paths_text(paths: &[DataPath]) -> String {
     paths
         .iter()
@@ -49,31 +49,31 @@ fn paths_text(paths: &[DataPath]) -> String {
         .join(", ")
 }
 
-/// Erreur du module M3 (`nos-store`).
+/// Error of module M3 (`nos-store`).
 ///
-/// Chaque variante dit **quel équipement ou quel commit**, et **pourquoi**. Le tableau donne, pour
-/// chaque variante, quand elle est rendue (la proposition de contrat WP103 le détaille fonction par
-/// fonction).
+/// Each variant says **which device or which commit**, and **why**.
+/// The table gives, for each variant, when it is returned (the WP103
+/// contract proposal details it function by function).
 ///
-/// | Variante | Rendue quand |
+/// | Variant | Returned when |
 /// |---|---|
-/// | `Io` | le fichier ne s'ouvre pas, ne se crée pas, ne se lit pas |
-/// | `Engine` | `redb` refuse une opération (verrou pris par un autre processus, transaction rompue…) |
-/// | `Corrupted` | des octets lus ne respectent pas le format (somme de contrôle, longueur, index) |
-/// | `UnknownFormat` | la version de format du fichier n'est pas `VERSION_FORMAT` |
-/// | `BaseObsolete` | la config a changé depuis la version sur laquelle le commit s'appuie |
-/// | `UnknownDevice` | un changement de config vise un équipement sans fiche |
-/// | `UnknownCommit` | un numéro de commit n'existe pas dans le journal |
-/// | `SchemaIncompatible` | la config enregistrée l'a été avec un autre jeu de modèles YANG |
-/// | `SchemaAbsent` | un schéma nécessaire pour relire le journal n'est pas fourni |
-/// | `InvalidIdentifier` | un identifiant d'équipement, un auteur… ne respecte pas les règles |
-/// | `InsufficientSpace` | le disque est plein, ou une entrée dépasse la taille permise par le format |
-/// | `Data` | une opération de `nos-data` (application d'une différence, décodage) échoue |
-/// | `VersionConflict` | (J2) un retour préparé n'est plus applicable : une branche qu'il touche a changé depuis |
-/// | `RollbackImpossible` | (J2) un équipement demandé explicitement ne peut pas être ramené à la version visée |
-/// | `InstantInvalid` | (J2) un intervalle de temps est à l'envers (`since` après `until`) |
-/// | `InvalidPath` | (J2) un chemin de données ne respecte pas le schéma, ou n'est pas normalisé |
-/// | `UnknownFingerprintFormat` | (J2) un texte n'est pas une empreinte de branche (64 chiffres hexadécimaux) |
+/// | `Io` | the file does not open, is not created, is not read |
+/// | `Engine` | `redb` refuses an operation (lock taken by another process, transaction broken…) |
+/// | `Corrupted` | bytes read do not respect the format (checksum, length, index) |
+/// | `UnknownFormat` | the file's format version is not `VERSION_FORMAT` |
+/// | `BaseObsolete` | the config has changed since the version the commit relies on |
+/// | `UnknownDevice` | a config change targets a device with no inventory record |
+/// | `UnknownCommit` | a commit number does not exist in the log |
+/// | `SchemaIncompatible` | the stored config was written with a different YANG model set |
+/// | `SchemaAbsent` | a schema needed to re-read the log is not provided |
+/// | `InvalidIdentifier` | a device identifier, an author… does not respect the rules |
+/// | `InsufficientSpace` | the disk is full, or an entry exceeds the size allowed by the format |
+/// | `Data` | an operation of `nos-data` (applying a diff, decoding) fails |
+/// | `VersionConflict` | (J2) a prepared rollback is no longer applicable: a branch it touches has changed since |
+/// | `RollbackImpossible` | (J2) an explicitly requested device cannot be brought back to the target version |
+/// | `InstantInvalid` | (J2) a time interval is reversed (`since` after `until`) |
+/// | `InvalidPath` | (J2) a data path does not respect the schema, or is not normalized |
+/// | `UnknownFingerprintFormat` | (J2) a text is not a branch fingerprint (64 hexadecimal digits) |
 ///
 /// ```
 /// use nos_store::errors::StorageError;
@@ -84,286 +84,286 @@ fn paths_text(paths: &[DataPath]) -> String {
 /// ```
 #[derive(Debug, Error)]
 pub enum StorageError {
-    /// Erreur du système de fichiers (ouverture, création, lecture). `path` est le chemin tel
-    /// que l'appelant l'a donné.
+    /// File-system error (open, create, read).
+    /// `path` is the path as the caller gave it.
     #[error("erreur d'entrée-sortie sur {} : {message}", .path.display())]
     Io {
-        /// Fichier concerné.
+        /// File concerned.
         path: PathBuf,
-        /// Message du système, en clair.
+        /// System message, in plain text.
         message: String,
     },
 
-    /// Erreur du moteur `redb`, traduite en texte (aucun type de `redb` ne sort du contrat).
+    /// Error of the `redb` engine, translated to text (no type of `redb` leaves the contract).
     #[error("erreur du moteur de stockage : {message}")]
     Engine {
-        /// Message du moteur, en clair.
+        /// Engine message, in plain text.
         message: String,
     },
 
-    /// Des octets lus sur disque ne respectent pas le format de stockage.
+    /// Bytes read from disk do not respect the storage format.
     #[error("stockage corrompu (table {table}, clé {key}) : {reason}")]
     Corrupted {
-        /// Nom de la table (`log`, `configs`, `records`, `meta`, `versions`).
+        /// Table name (`log`, `configs`, `records`, `meta`, `versions`).
         table: String,
-        /// Clé de l'enregistrement, en clair (index du journal, identifiant d'équipement…).
+        /// Record key, in plain text (log index, device identifier…).
         key: String,
-        /// Ce qui ne va pas (somme de contrôle fausse, longueur annoncée trop grande, index non
-        /// consécutif…).
+        /// What is wrong (wrong checksum, announced
+        /// length too large, non-consecutive index…).
         reason: String,
     },
 
-    /// La version de format du fichier n'est pas celle que ce code sait lire.
+    /// The file's format version is not the one this code knows how to read.
     #[error("format de stockage inconnu : version {found_entry} trouvée, version {expected_value} attendue")]
     UnknownFormat {
-        /// Version écrite dans le fichier.
+        /// Version written in the file.
         found_entry: u16,
-        /// Version que ce code sait lire (`VERSION_FORMAT`).
+        /// Version this code knows how to read (`VERSION_FORMAT`).
         expected_value: u16,
     },
 
-    /// Concurrence optimiste : la config de l'équipement n'est plus à la version sur laquelle le
-    /// commit s'appuyait.
+    /// Optimistic concurrency: the device's config is
+    /// no longer at the version the commit relied on.
     #[error(
         "équipement {device} : base obsolète (le commit s'appuie sur la version {}, la config est à la version {})",
         version_text(.expected_value),
         version_text(.present)
     )]
     BaseObsolete {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Version donnée par l'appelant (`None` : il croyait qu'il n'y avait pas de config).
+        /// Version given by the caller (`None`: it believed there was no config).
         expected_value: Option<CommitNumber>,
-        /// Version réellement courante (`None` : pas de config).
+        /// Version actually current (`None`: no config).
         present: Option<CommitNumber>,
     },
 
-    /// Un changement de config vise un équipement qui n'a pas de fiche d'inventaire.
+    /// A config change targets a device that has no inventory record.
     #[error("équipement {device} : inconnu du stockage (aucune fiche d'inventaire)")]
     UnknownDevice {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
     },
 
-    /// Le numéro de commit demandé n'existe pas dans le journal.
+    /// The requested commit number does not exist in the log.
     #[error("le commit {number_value} n'existe pas dans le journal")]
     UnknownCommit {
-        /// Numéro demandé.
+        /// Requested number.
         number_value: CommitNumber,
     },
 
-    /// La config enregistrée l'a été avec un autre jeu de modèles YANG que celui demandé.
-    /// L'appelant convertit avec `nos_data::validation::revalidate_in`.
+    /// The stored config was written with a different YANG model set than the one requested.
+    /// The caller converts with `nos_data::validation::revalidate_in`.
     #[error(
         "équipement {device} : schéma incompatible (config enregistrée avec l'empreinte {stored}, schéma demandé {requested})"
     )]
     SchemaIncompatible {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Empreinte du schéma avec lequel la config a été écrite.
+        /// Fingerprint of the schema the config was written with.
         stored: SchemaFingerprint,
-        /// Empreinte du schéma que l'appelant a fourni.
+        /// Fingerprint of the schema the caller provided.
         requested: SchemaFingerprint,
     },
 
-    /// Un schéma nécessaire pour décoder une entrée du journal n'a pas été fourni par le
+    /// A schema needed to decode a log entry was not provided by the
     /// `SchemasProvider`.
     #[error("schéma absent : aucun contexte YANG disponible pour l'empreinte {fingerprint}")]
     SchemaAbsent {
-        /// Empreinte demandée.
+        /// Requested fingerprint.
         fingerprint: SchemaFingerprint,
     },
 
-    /// Un identifiant (équipement, auteur d'un commit…) ne respecte pas les règles du contrat.
+    /// An identifier (device, commit author…) does not respect the contract rules.
     #[error("identifiant invalide {value:?} : {reason}")]
     InvalidIdentifier {
-        /// Valeur refusée, telle que reçue.
+        /// Refused value, as received.
         value: String,
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
 
-    /// Le disque est plein, ou une valeur à écrire dépasse la taille maximale du format (`u32::MAX` octets pour un corps d'enregistrement, un champ ou une fiche).
+    /// The disk is full, or a value to write exceeds the format's maximum size (`u32::MAX` bytes for a record body, a field or a record).
     #[error("espace insuffisant : {message}")]
     InsufficientSpace {
-        /// Explication en clair.
+        /// Explanation in plain text.
         message: String,
     },
 
-    /// Une opération de `nos-data` (application d'une différence, décodage d'un arbre) a échoué.
+    /// An operation of `nos-data` (applying a diff, decoding a tree) failed.
     #[error("erreur sur les données : {0}")]
     Data(#[from] DataError),
-    /// (J2) Un retour préparé n'est plus applicable : depuis la préparation, une branche que la
-    /// différence du retour touche a changé dans la config de l'équipement. Les écritures sur
-    /// d'autres branches ne provoquent **pas** ce conflit.
+    /// (J2) A prepared rollback is no longer applicable: since preparation, a
+    /// branch that the rollback's diff touches has changed in the device's
+    /// config. Writes to other branches do **not** cause this conflict.
     #[error(
         "équipement {device} : conflit de version (le retour a été préparé sur la version {expected_value}, la config est à la version {found_entry}) ; branches modifiées entre-temps : {}",
         paths_text(.branches)
     )]
     VersionConflict {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Version de la config au moment de la préparation du retour.
+        /// Config version at the time the rollback was prepared.
         expected_value: CommitNumber,
-        /// Version courante de la config.
+        /// Current config version.
         found_entry: CommitNumber,
-        /// Branches touchées par le retour dont le contenu a changé, triées (ordre de
-        /// `DataPath`), sans doublon, jamais vide.
+        /// Branches touched by the rollback whose content has changed,
+        /// sorted (`DataPath` order), without duplicates, never empty.
         branches: Vec<DataPath>,
     },
 
-    /// (J2) Un équipement nommé explicitement ne peut pas être ramené à la version visée (pas de
-    /// config à cette version, retiré depuis, ou plus de config aujourd'hui). Un équipement
-    /// choisi par la portée `All` n'est jamais une erreur : il est listé dans les ignorés.
+    /// (J2) A device named explicitly cannot be brought back to the target version (no
+    /// config at that version, removed since, or no config today). A device selected by
+    /// the scope `All` is never an error: it is listed under the ignored ones.
     #[error("équipement {device} : retour impossible ({reason})")]
     RollbackImpossible {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Pourquoi, en clair.
+        /// Why, in plain text.
         reason: String,
     },
 
-    /// (J2) Intervalle de temps à l'envers : `since` est strictement après `until`.
+    /// (J2) Time interval reversed: `since` is strictly after `until`.
     #[error("intervalle de temps invalide : depuis {since} est après jusqu'à {until}")]
     InstantInvalid {
-        /// Borne basse demandée.
+        /// Requested lower bound.
         since: Timestamp,
-        /// Borne haute demandée.
+        /// Requested upper bound.
         until: Timestamp,
     },
 
-    /// (J2) Un chemin de données ne se résout pas dans le schéma (nom inconnu, clés manquantes,
-    /// liste sans prédicat…), ou, pour l'historique d'un chemin, n'est pas normalisé (un pas sans
-    /// module).
+    /// (J2) A data path does not resolve in the schema (unknown
+    /// name, missing keys, list without predicate…), or, for a
+    /// path's history, is not normalized (a step without module).
     #[error("chemin invalide {path} : {reason}")]
     InvalidPath {
-        /// Chemin refusé, tel que reçu.
+        /// Path refused, as received.
         path: DataPath,
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
 
-    /// (J2) Le texte donné n'est pas une empreinte de branche : il faut exactement 64 chiffres
-    /// hexadécimaux.
+    /// (J2) The given text is not a branch fingerprint:
+    /// exactly 64 hexadecimal digits are required.
     #[error("empreinte de branche {text:?} invalide : {reason}")]
     UnknownFingerprintFormat {
-        /// Texte refusé, tel que reçu.
+        /// Text refused, as received.
         text: String,
-        /// Ce qui ne va pas (longueur, caractère interdit).
+        /// What is wrong (length, forbidden character).
         reason: String,
     },
 
-    /// Le nœud local n'est pas meneur; l'adresse connue est fournie si elle est disponible.
+    /// The local node is not the leader; the known address is provided if available.
     #[error("écriture refusée : ce nœud n'est pas meneur (meneur connu : {known_leader:?})")]
     LeaderStep {
-        /// Adresse du meneur connue localement, si elle est disponible.
+        /// Address of the leader known locally, if available.
         known_leader: Option<String>,
     },
-    /// La majorité nécessaire à une décision Raft n'est pas joignable avant l'échéance.
+    /// The majority required for a Raft decision is not reachable before the deadline.
     #[error("quorum Raft perdu : la majorité n'a pas répondu dans le délai prévu")]
     QuorumLost,
-    /// Le mandat local est plus ancien que celui annoncé par le pair.
+    /// The local term is older than the one announced by the peer.
     #[error("mandat Raft obsolète : mandat local {local_term}, mandat du pair {paired_term}")]
     ObsoleteTerm {
-        /// Mandat conservé localement.
+        /// Term kept locally.
         local_term: u64,
-        /// Mandat annoncé par le pair.
+        /// Term announced by the peer.
         paired_term: u64,
     },
-    /// Un instantané reçu ne correspond pas au flux journalier attendu.
+    /// A received snapshot does not match the expected daily stream.
     #[error("instantané Raft invalide : {reason}")]
     SnapshotInvalid {
-        /// Vérification qui a échoué.
+        /// Check that failed.
         reason: String,
     },
-    /// Un pair a été refusé avant son admission à la grappe.
+    /// A peer was refused before its admission to the cluster.
     #[error("pair {pair} refusé : {reason}")]
     PairRefused {
-        /// Adresse ou nom du pair refusé.
+        /// Address or name of the refused peer.
         pair: String,
-        /// Raison du refus, sans données secrètes.
+        /// Reason for refusal, without secret data.
         reason: String,
     },
-    /// Les pairs ne partagent aucune version de protocole prise en charge.
+    /// The peers share no supported protocol version.
     #[error("versions de protocole incompatibles : locale {local}, distante {remote}")]
     ProtocolVersion {
-        /// Version maximale locale annoncée.
+        /// Maximum local version announced.
         local: u16,
-        /// Version maximale annoncée par le pair.
+        /// Maximum version announced by the peer.
         remote: u16,
     },
-    /// Une création de grappe a été demandée alors qu'un journal existe déjà.
+    /// A cluster creation was requested while a log already exists.
     #[error("une grappe existe déjà dans le journal Raft local")]
     ExistingCluster,
-    /// Un démarrage a été demandé sans journal ni invitation d'un meneur.
+    /// A start was requested without a log nor a leader invitation.
     #[error("aucune grappe Raft connue pour ce nœud")]
     UnknownCluster,
-    /// L'identifiant de nœud demandé ne figure pas parmi les membres connus.
+    /// The requested node identifier is not among the known members.
     #[error("nœud Raft inconnu : {id}")]
     NodeUnknown {
-        /// Identifiant qui ne figure pas parmi les membres connus.
+        /// Identifier not among the known members.
         id: u64,
     },
-    /// L'opération d'adhésion ne respecte pas les règles de quorum ou d'état.
+    /// The membership operation does not respect quorum or state rules.
     #[error("adhésion à la grappe refusée : {reason}")]
     JoinRefused {
-        /// Règle d'admission qui n'est pas satisfaite.
+        /// Admission rule not satisfied.
         reason: String,
     },
-    /// Une écriture a été refusée pendant la lecture seule administrée.
+    /// A write was refused during administered read-only mode.
     #[error("écriture refusée : le magasin est en lecture seule")]
     ReadOnly,
-    /// La version auxiliaire courante ne correspond pas à la version attendue.
+    /// The current auxiliary version does not match the expected version.
     #[error(
         "conflit auxiliaire dans {space}/{key} : version attendue {expected_value:?}, trouvée {found_entry:?}"
     )]
     WithConflict {
-        /// Espace de clés concerné.
+        /// Key space concerned.
         space: String,
-        /// Clé dont la version diffère.
+        /// Key whose version differs.
         key: String,
-        /// Version demandée par l'appelant.
+        /// Version requested by the caller.
         expected_value: Option<u64>,
-        /// Version présente au moment de la comparaison.
+        /// Version present at the time of comparison.
         found_entry: Option<u64>,
     },
-    /// Le nouveau schéma ne permet pas la migration de toutes les configurations visées.
+    /// The new schema does not allow the migration of all targeted configurations.
     #[error("migration de schéma incompatible : {problems:?}")]
     MigrationIncompatible {
-        /// Problèmes de conversion qui bloquent le lancement.
+        /// Conversion problems that block startup.
         problems: Vec<MigrationProblem>,
     },
-    /// Une migration en cours a été interrompue par un échec de stockage.
+    /// A migration in progress was interrupted by a storage failure.
     #[error("migration interrompue pendant l'application d'un lot")]
     MigrationInterrupted,
-    /// Une seconde migration a été lancée alors qu'une autre est active.
+    /// A second migration was started while another is active.
     #[error("une migration est déjà en cours")]
     MigrationInProgress,
-    /// Aucun état persistant de migration n'a été trouvé.
+    /// No persistent migration state was found.
     #[error("aucune migration persistante n'est connue")]
     MigrationUnknown,
 }
 
-/// Erreur du journal d'audit (J7, contrat WP701 §2.7 ; corps : WP711).
+/// Audit log error (J7, contract WP701 §2.7; body: WP711).
 ///
-/// Aucun message ne contient une valeur auditée non masquée. Ne dérive que `Debug` (elle peut
-/// porter une [`StorageError`]).
+/// No message contains an unmasked audited value.
+/// It derives only `Debug` (it may carry a [`StorageError`]).
 ///
-/// | Variante | Rendue quand |
+/// | Variant | Returned when |
 /// |---|---|
-/// | `Opening` | le magasin refuse la lecture de la tête à l'ouverture |
-/// | `InvalidFormat` | tête illisible, identité ou événement mal formé, événement trop grand, lot trop grand |
-/// | `LimitExceeded` | taille totale encodée du lot supérieure au plafond, vérifiée avant écriture |
-/// | `EmptyBatch` | `validate_commit_audited` reçoit zéro événement |
-/// | `Write` | l'écriture du commit d'audit échoue (autre cause que la place) |
-/// | `FullDisk` | disque plein, ou quota d'audit dépassé (rien n'est écrit) |
-/// | `Locked` | une écriture du magasin est déjà ouverte dans ce fil |
-/// | `Read` | une lecture du magasin échoue |
-/// | `InvalidFilter` | filtre incohérent (`since` après `until`, limite 0 ou trop grande) |
-/// | `AlteredChain` | une empreinte, un index ou la tête ne correspond pas |
-/// | `AbsentEntry` | l'entrée demandée n'existe pas |
-/// | `Encoding` | une entrée ne peut pas être encodée (taille hors borne) |
-/// | `Storage` | le commit audité est refusé par le magasin (`BaseObsolete`…) |
+/// | `Opening` | the store refuses reading the head at opening |
+/// | `InvalidFormat` | head unreadable, identity or event malformed, event too large, batch too large |
+/// | `LimitExceeded` | total encoded size of the batch greater than the cap, checked before writing |
+/// | `EmptyBatch` | `validate_commit_audited` receives zero events |
+/// | `Write` | writing the audit commit fails (cause other than space) |
+/// | `FullDisk` | disk full, or audit quota exceeded (nothing is written) |
+/// | `Locked` | a store write is already open in this thread |
+/// | `Read` | a store read fails |
+/// | `InvalidFilter` | inconsistent filter (`since` after `until`, limit 0 or too large) |
+/// | `AlteredChain` | a fingerprint, an index or the head does not match |
+/// | `AbsentEntry` | the requested entry does not exist |
+/// | `Encoding` | an entry cannot be encoded (size out of bounds) |
+/// | `Storage` | the audited commit is refused by the store (`BaseObsolete`…) |
 ///
 /// ```
 /// use nos_store::errors::AuditError;
@@ -373,77 +373,77 @@ pub enum StorageError {
 /// ```
 #[derive(Error)]
 pub enum AuditError {
-    /// Le journal ne peut pas être ouvert.
+    /// The log cannot be opened.
     #[error("ouverture du journal d'audit impossible")]
     Opening {
-        /// Explication en clair.
+        /// Explanation in plain text.
         message: String,
     },
-    /// Donnée mal formée (tête, identité, événement, lot).
+    /// Malformed data (head, identity, event, batch).
     #[error("audit : format invalide")]
     InvalidFormat {
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
-    /// Écriture refusée par le magasin (hors manque de place).
+    /// Write refused by the store (other than lack of space).
     #[error("écriture de l'audit impossible")]
     Write {
-        /// Explication en clair.
+        /// Explanation in plain text.
         message: String,
     },
-    /// Disque plein ou quota d'audit dépassé ; rien n'est écrit.
+    /// Disk full or audit quota exceeded; nothing is written.
     #[error("audit : place insuffisante")]
     FullDisk {
-        /// Explication en clair.
+        /// Explanation in plain text.
         message: String,
     },
-    /// Une écriture du magasin est déjà ouverte dans ce fil.
+    /// A store write is already open in this thread.
     #[error("audit : écriture déjà ouverte dans ce fil")]
     Locked,
-    /// Lecture refusée par le magasin.
+    /// Read refused by the store.
     #[error("lecture de l'audit impossible")]
     Read {
-        /// Explication en clair.
+        /// Explanation in plain text.
         message: String,
     },
-    /// Filtre incohérent.
+    /// Inconsistent filter.
     #[error("filtre d'audit invalide")]
     InvalidFilter {
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
-    /// La chaîne est rompue ; `index` est la première entrée compromise.
+    /// The chain is broken; `index` is the first compromised entry.
     #[error("chaîne d'audit altérée à l'entrée {index}")]
     AlteredChain {
-        /// Première entrée compromise.
+        /// First compromised entry.
         index: u64,
-        /// Ce qui ne correspond pas.
+        /// What does not match.
         reason: String,
     },
-    /// L'entrée n'existe pas (ou a été purgée).
+    /// The entry does not exist (or has been purged).
     #[error("entrée d'audit {index} absente")]
     AbsentEntry {
-        /// Index demandé.
+        /// Requested index.
         index: u64,
     },
-    /// Encodage impossible.
+    /// Encoding impossible.
     #[error("encodage de l'entrée d'audit impossible")]
     Encoding {
-        /// Explication en clair.
+        /// Explanation in plain text.
         reason: String,
     },
-    /// Une limite de taille encodée est dépassée ; la taille est vérifiée avant allocation/écriture.
+    /// An encoded size limit is exceeded; the size is checked before allocation/writing.
     #[error("limite d'audit dépassée pour {field} (maximum {maximum} octets)")]
     LimitExceeded {
-        /// Donnée concernée, sans inclure son contenu.
+        /// Data concerned, without including its content.
         field: String,
-        /// Limite contractuelle en octets.
+        /// Contractual limit in bytes.
         maximum: usize,
     },
-    /// Un commit atomique doit contenir au moins un événement d'audit.
+    /// An atomic commit must contain at least one audit event.
     #[error("commit audité refusé : aucun événement d'audit")]
     EmptyBatch,
-    /// Le commit audité est refusé par le magasin ; rien n'est écrit.
+    /// The audited commit is refused by the store; nothing is written.
     #[error("commit audité refusé")]
     Storage(StorageError),
 }
@@ -482,9 +482,9 @@ impl std::fmt::Debug for AuditError {
     }
 }
 
-/// Erreur de l'export Git (J7, contrat WP701 §3.4 ; corps : WP719).
+/// Git export error (J7, contract WP701 §3.4; body: WP719).
 ///
-/// Aucun message ne contient une valeur de configuration.
+/// No message contains a configuration value.
 ///
 /// ```
 /// use std::path::PathBuf;
@@ -495,87 +495,87 @@ impl std::fmt::Debug for AuditError {
 /// ```
 #[derive(Clone, PartialEq, Eq, Error)]
 pub enum GitError {
-    /// Le dossier n'est pas un dépôt Git utilisable.
+    /// The directory is not a usable Git repository.
     #[error("dépôt Git invalide")]
     InvalidRepository {
-        /// Dossier du dépôt.
+        /// Repository directory.
         path: PathBuf,
-        /// Explication en clair.
+        /// Explanation in plain text.
         reason: String,
     },
-    /// La branche d'export n'existe pas dans un dépôt non vide.
+    /// The export branch does not exist in a non-empty repository.
     #[error("branche Git absente")]
     AbsentBranch {
-        /// Nom de la branche.
+        /// Branch name.
         branch: String,
     },
-    /// Erreur du dépôt (objets, références).
+    /// Repository error (objects, references).
     #[error("opération du dépôt Git impossible")]
     Repository {
-        /// Explication en clair.
+        /// Explanation in plain text.
         message: String,
     },
-    /// La tête de la branche n'est pas le dernier commit écrit par l'export.
+    /// The branch head is not the last commit written by the export.
     #[error("conflit sur la branche d'export")]
     Conflict {
-        /// Nom de la branche.
+        /// Branch name.
         branch: String,
     },
-    /// Écriture d'un objet ou d'une référence impossible.
+    /// Writing an object or a reference is impossible.
     #[error("écriture Git impossible")]
     Write {
-        /// Explication en clair.
+        /// Explanation in plain text.
         message: String,
     },
-    /// Une valeur sensible n'est pas masquée après masquage ; rien n'est écrit.
+    /// A sensitive value is not masked after masking; nothing is written.
     #[error("secret détecté : export refusé")]
     SecretDetected {
-        /// Fichier relatif concerné (jamais la valeur).
+        /// Related file concerned (never the value).
         file: String,
     },
-    /// Lecture du dépôt impossible.
+    /// Repository read impossible.
     #[error("lecture Git impossible")]
     Read {
-        /// Explication en clair.
+        /// Explanation in plain text.
         message: String,
     },
-    /// Nom de fichier impossible (composant vide, `.`, `..`, trop long, hors arborescence).
+    /// Impossible file name (empty component, `.`, `..`, too long, outside the tree).
     #[error("chemin invalide")]
     InvalidPath {
-        /// Chemin refusé.
+        /// Path refused.
         path: String,
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
-    /// Encodage XML impossible.
+    /// XML encoding impossible.
     #[error("encodage Git impossible")]
     Encoding {
-        /// Fichier relatif concerné.
+        /// Related file concerned.
         file: String,
-        /// Explication en clair.
+        /// Explanation in plain text.
         reason: String,
     },
-    /// Un verrou Git (`index.lock`, verrou de référence) est présent ; rien n'est écrit.
+    /// A Git lock (`index.lock`, reference lock) is present; nothing is written.
     #[error("dépôt Git verrouillé")]
     Locked {
-        /// Fichier de verrou trouvé.
+        /// Lock file found.
         path: PathBuf,
     },
-    /// La file d'export est arrêtée.
+    /// The export queue is stopped.
     #[error("file d'export Git arrêtée")]
     QueueStopped,
-    /// La source des instantanés (magasin) a échoué.
+    /// The snapshot source (store) failed.
     #[error("source des instantanés : {message}")]
     Source {
-        /// Explication en clair.
+        /// Explanation in plain text.
         message: String,
     },
-    /// Une limite de taille ou de nombre a été dépassée avant allocation ou décodage.
+    /// A size or count limit was exceeded before allocation or decoding.
     #[error("limite Git dépassée pour {field} (maximum {maximum})")]
     LimitExceeded {
-        /// Donnée concernée, sans inclure son contenu.
+        /// Data concerned, without including its content.
         field: String,
-        /// Limite contractuelle.
+        /// Contractual limit.
         maximum: usize,
     },
 }

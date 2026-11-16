@@ -1,37 +1,37 @@
-//! Tests d'acceptation verrouillés (WP412T) : RESTCONF, ressources de données (`GET`, `HEAD`,
-//! `OPTIONS`, `POST`, `PUT`, `PATCH`, `DELETE`) de `nos-north`, J4.
+//! Locked acceptance tests (WP412T): RESTCONF, data
+//! resources (`GET`, `HEAD`, `OPTIONS`, `POST`, `PUT`, `PATCH`, `DELETE`) of `nos-north`, J4.
 //!
-//! Écrits contre le CONTRAT WP402 (§3 RESTCONF, §8 erreurs, §10 choix) et la spec WP412T, sans lire
-//! d'implémentation. Les requêtes vont **directement** à `data::process` (et à
-//! `data::error_response`), sans routeur ni TLS : l'identité est fournie dans la requête.
+//! Written against the WP402 CONTRACT (§3 RESTCONF, §8 errors, §10 choices) and the
+//! WP412T spec, without reading any implementation. The requests go **directly** to `data::process`
+//! (and to `data::error_response`), without router or TLS: the identity is supplied in the request.
 //!
-//! # Banc
+//! # Bench
 //!
-//! - Le cœur des tests (`TestCore`) implémente `Core` en mémoire : arbre `running` et arbre d'état
-//!   (`config false`) du serveur, instantanés par commit (pour `read_config` à une version), historique,
-//!   verrous, commit confirmé, deux équipements (`sim1` synchronisé, `sim2` jamais synchronisé).
-//!   Le plan est celui de `nos_txn::plan::compute_plan` (le même calcul que M4) ; `apply_plan`
-//!   écrit dans `running` (ou dans la copie de l'équipement) et enregistre un commit
-//!   `<message> [transaction <id>]` dont l'auteur est l'identité. Pour `sim1`, `apply_plan` envoie
-//!   en plus la charge du plan au simulateur de `nos-testkit` (D-104, `BRIEF-SIG-1`).
-//! - `candidate` n'est jamais touché par une écriture RESTCONF : le cœur de test compte les appels
-//!   (`calls`) et le test D-100 vérifie qu'aucun appel `candidate` n'a lieu.
-//! - Le cœur de test ne se sert d'aucun codec JSON : seul l'implémenté sous test (WP412, WP414) lit et
-//!   écrit les corps. Les tests lisent les réponses avec `serde_json` et inspectent les arbres du cœur
-//!   par `DataTree::obtain`.
+//! - The core of the tests (`TestCore`) implements `Core` in memory: `running` tree and
+//!   state tree (`config false`) of the server, snapshots per commit (for `read_config` at a
+//!   version), history, locks, confirmed commit, two devices (`sim1` synchronized,
+//!   `sim2` never synchronized). The plan is that of `nos_txn::plan::compute_plan` (the same computation as
+//!   M4); `apply_plan` writes into `running` (or into the copy of the device) and records a
+//!   commit `<message> [transaction <id>]` whose author is the identity. For `sim1`, `apply_plan` also sends the
+//!   payload of the plan to the simulator of `nos-testkit` (D-104, `BRIEF-SIG-1`).
+//! - `candidate` is never touched by a RESTCONF write: the core of the tests counts
+//!   the calls (`calls`) and test D-100 checks that no `candidate` call takes place.
+//! - The core of the tests uses no JSON codec: only the one under test
+//!   (WP412, WP414) reads and writes the bodies. The tests read the
+//!   responses with `serde_json` and inspect the trees of the core via `DataTree::obtain`.
 //!
-//! # Choix d'interprétation (détail dans `agentwork/reports/wp412t.md`)
+//! # Interpretation choices (detail in `agentwork/reports/wp412t.md`)
 //!
-//! - Le modèle `ncs` des tests est écrit par le projet (module `ncs`, `devices/device/config`) : les
-//!   vrais modèles viennent d'un dossier extérieur et ne sont pas dans le dépôt.
-//! - D-32 (deux instances dans un `POST`) exige `malformed-message`, comme la spec WP412T ; le codec
-//!   JSON, lui, range ce cas sous `bad-element` : la porte doit convertir.
-//! - D-105 (équipement jamais synchronisé) exige `409` avec `operation-failed`, comme la spec.
-//! - D-101 et D-102 posent le verrou et le commit confirmé **directement dans le cœur de test**
-//!   (contrat M4), pas par un serveur NETCONF qui n'existe pas encore.
-//! - Les cas D-95 (horodatage d'une ressource) ne comparent à la date du datastore que quand la
-//!   spec l'impose (descendant modifié, rien de changé) : un horodatage propre à la ressource ou celui
-//!   du datastore sont tous deux permis pour une ressource intacte.
+//! - The `ncs` test model is written by the project (module `ncs`, `devices/device/config`): the
+//!   operator-supplied models are loaded from a configured external folder.
+//! - D-32 (two instances in a `POST`) requires `malformed-message`, like the WP412T spec; the JSON
+//!   codec, for its part, files this case under `bad-element`: the gate must convert.
+//! - D-105 (device never synchronized) requires `409` with `operation-failed`, like the spec.
+//! - D-101 and D-102 set the lock and the confirmed commit **directly in the core of
+//!   the tests** (contract M4), not through a NETCONF server that does not exist yet.
+//! - The D-95 cases (timestamp of a resource) compare with the date of the datastore only
+//!   when the spec requires it (modified descendant, nothing changed): a timestamp specific to
+//!   the resource or that of the datastore are both allowed for an intact resource.
 
 #[cfg(test)]
 mod tests {
@@ -72,10 +72,10 @@ mod tests {
     use proptest::prelude::{Just, ProptestConfig, Strategy, prop_assert, prop_oneof, proptest};
     use serde_json::Value;
 
-    // ------------------------------------------------------------------ modèles YANG d'exemple
+    // ------------------------------------------------------------------ example YANG models
 
-    /// Module `example` : container, list à clé composée, list à clé simple, leaf-list `ordered-by user`,
-    /// leaf à `default` et à plage, nœud `config false`, choix, RPC. Écrit par le projet.
+    /// Module `example`: container, list with composite key, list with simple key, leaf-list `ordered-by user`,
+    /// leaf of `default` and of range, node `config false`, choice, RPC. Written by the project.
     const EXAMPLE_YANG: &str = r#"module ex {
   yang-version 1.1;
   namespace "urn:nos:ex412";
@@ -122,7 +122,7 @@ mod tests {
 }
 "#;
 
-    /// Module qui enrichit `example:top` par `augment` (feuille d'un autre module).
+    /// Module that augments `example:top` with `augment` (a leaf of another module).
     const EXAMPLE_AUG_YANG: &str = r#"module ex-aug {
   yang-version 1.1;
   namespace "urn:nos:ex412-aug";
@@ -135,7 +135,7 @@ mod tests {
 }
 "#;
 
-    /// Mini-modèle `ncs` : équipements montés sous `devices/device/config` (point n° 1 de WP402).
+    /// Mini `ncs` model: devices mounted under `devices/device/config` (point no. 1 of WP402).
     const NCS_YANG: &str = r#"module ncs {
   yang-version 1.1;
   namespace "urn:nos:ncs412";
@@ -159,7 +159,7 @@ mod tests {
     const USER_SIM: &str = "admin";
     const PASSWORD_SIM: &str = "mdp-test-wp412t";
 
-    /// Instant du premier commit : 2027-01-15 08:00:00 UTC (millisecondes) ; un commit par heure.
+    /// Instant of the first commit: 2027-01-15 08:00:00 UTC (milliseconds); one commit per hour.
     const BASE_MS: u64 = 1_800_000_000_000;
     const STEP_MS: u64 = 3_600_000;
 
@@ -192,7 +192,7 @@ mod tests {
         })
     }
 
-    // ------------------------------------------------------------------ aides : arbres de données
+    // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
         DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
@@ -220,7 +220,7 @@ mod tests {
         tree.obtain(&cur_path(path)).is_some()
     }
 
-    /// Contenu initial de `running` du serveur : cinq entrées `simple`, deux `item`, deux `tags`.
+    /// Initial content of the server `running`: five `simple` entries, two `item`, two `tags`.
     fn populate_server(a: &mut DataTree) {
         set(a, "/ex:top/nom", "coeur");
         set(a, "/ex:top/item[k1='a'][k2='b']/val", "ab");
@@ -236,7 +236,7 @@ mod tests {
         set(a, "/ex:top/ex-aug:bonus", "valeur-bonus");
     }
 
-    /// Nombre d'entrées `simple` de `populate_server`.
+    /// Number of `simple` entries of `populate_server`.
     const SIMPLE_ENTRIES: usize = 5;
 
     fn populate_state(a: &mut DataTree) {
@@ -249,7 +249,7 @@ mod tests {
         set(a, "/ex:top/simple[id='a']/valeur", "copie-sim1");
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
     type Res<T> = Result<T, NorthError>;
 
@@ -293,7 +293,7 @@ mod tests {
         desired: DataTree,
     }
 
-    /// Un commit appliqué par la porte (ce que `apply_plan` a reçu).
+    /// One commit applied by the listener (what `apply_plan` received).
     #[derive(Clone)]
     struct Applied {
         identity: Identity,
@@ -307,7 +307,7 @@ mod tests {
     struct CoreState {
         running: DataTree,
         state: DataTree,
-        /// Instantané après chaque commit ; l'indice `n - 1` est le commit `n`.
+        /// Snapshot after each commit; index `n - 1` is commit `n`.
         snapshots: Vec<Snapshot>,
         history_log: Vec<CommitSummary>,
         locks: BTreeMap<&'static str, NorthboundLock>,
@@ -345,8 +345,8 @@ mod tests {
         CommitNumber(number_value)
     }
 
-    /// Extrait du `path` de `tree` (ancêtres compris). Une liste ou liste de feuilles désignée sans
-    /// clé rend l'extrait du parent si elle a au moins une entrée. `None` : le nœud n'existe pas.
+    /// Extract of the `path` of `tree` (ancestors included). A list or leaf-list designated without
+    /// key returns the extract of the parent if it has at least one entry. `None`: the node does not exist.
     fn extract_path(tree: &DataTree, path: &DataPath) -> Option<DataTree> {
         if path.is_root() {
             return Some(tree.clone());
@@ -500,7 +500,7 @@ mod tests {
             self.state.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        // ---- ce que les tests inspectent ou provoquent, hors du trait
+        // ---- what the tests inspect or trigger, outside the trait
 
         fn running(&self) -> DataTree {
             self.acquire_lock().running.clone()
@@ -546,7 +546,7 @@ mod tests {
             state.history_log.iter().rev().take(n).cloned().collect()
         }
 
-        /// Un autre client modifie la configuration : un commit de plus (auteur `other`).
+        /// Another client modifies the configuration: one more commit (author `other`).
         fn write_direct(&self, modify: impl FnOnce(&mut DataTree)) {
             let mut state = self.acquire_lock();
             modify(&mut state.running);
@@ -558,7 +558,7 @@ mod tests {
             );
         }
 
-        /// Les données d'état changent : aucun commit, aucune configuration modifiée.
+        /// The state data changes: no commit, no configuration modified.
         fn modify_state(&self, modify: impl FnOnce(&mut DataTree)) {
             let mut state = self.acquire_lock();
             modify(&mut state.state);
@@ -585,7 +585,7 @@ mod tests {
             }
         }
 
-        // ---- lecture
+        // ---- read
 
         fn read(&self, target: &NorthboundTarget, version: ReadVersion) -> Res<Option<DataTree>> {
             let state = self.acquire_lock();
@@ -631,7 +631,7 @@ mod tests {
             }
         }
 
-        // ---- écriture
+        // ---- write
 
         fn prepare(
             &self,
@@ -705,7 +705,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ le trait Coeur
+    // ------------------------------------------------------------------ the Coeur trait
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
@@ -961,7 +961,7 @@ mod tests {
         }
     }
 
-    /// Authentificateur de test : aucune authentification n'a lieu ici (l'identité est dans la requête).
+    /// Test authenticator: no authentication takes place here (the identity is in the request).
     struct TestAuthenticator;
 
     impl Authenticator for TestAuthenticator {
@@ -1001,7 +1001,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ le banc
+    // ------------------------------------------------------------------ the testbed
 
     struct Bench {
         core: Arc<TestCore>,
@@ -1024,7 +1024,7 @@ mod tests {
             }
         }
 
-        /// Banc avec un simulateur NETCONF de `nos-testkit` derrière `sim1`.
+        /// Testbed with a NETCONF simulator of `nos-testkit` behind `sim1`.
         async fn with_simulator() -> Bench {
             let mut bench = Bench::new();
             let mut config = ConfigSimulator::new_value(
@@ -1055,7 +1055,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ requêtes et réponses
+    // ------------------------------------------------------------------ requests and responses
 
     fn identity() -> Identity {
         Identity::new_value(
@@ -1126,7 +1126,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
     }
 
-    /// Le membre de `v` nommé `name`, avec ou sans préfixe de module.
+    /// The member of `v` named `name`, with or without module prefix.
     fn member<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
         v.as_object()?
             .iter()
@@ -1143,7 +1143,7 @@ mod tests {
         }
     }
 
-    /// Toutes les chaînes JSON du corps de la réponse.
+    /// All JSON strings of the response body.
     fn all_strings(r: &RestconfResponse) -> Vec<String> {
         let mut output = Vec::new();
         chains(&value_json(r), &mut output);
@@ -1222,7 +1222,7 @@ mod tests {
             "pas l'entrée (b,a) : {}",
             text(&r)
         );
-        // L'ordre des clés est celui de `key` : (b,a) est une autre entrée.
+        // The key order is that of `key`: (b,a) is another entry.
         let r = bench.send(get("/restconf/data/ex:top/item=b,a")).await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "ba"), "entrée (b,a) : {}", text(&r));
@@ -1231,7 +1231,7 @@ mod tests {
             "pas l'entrée (a,b) : {}",
             text(&r)
         );
-        // Une entrée qui n'existe pas.
+        // An entry that does not exist.
         let r = bench.send(get("/restconf/data/ex:top/item=a,a")).await;
         require_error(&r, 404, "invalid-value");
     }
@@ -1240,7 +1240,7 @@ mod tests {
     #[tokio::test]
     async fn data_uri_comma_encoded() {
         let bench = Bench::new();
-        // `a%2Cb` est UNE clé « a,b ».
+        // `a%2Cb` is ONE key "a,b".
         let r = bench
             .send(get("/restconf/data/ex:top/simple=a%2Cb"))
             .await;
@@ -1251,7 +1251,7 @@ mod tests {
             text(&r)
         );
         assert!(contains_chain(&r, "a,b"), "clé décodée : {}", text(&r));
-        // `a,b` non encodée dans une liste à clé simple : deux valeurs de clé pour une clé.
+        // `a,b` not encoded in a list with a simple key: two key values for one key.
         let r = bench.send(get("/restconf/data/ex:top/simple=a,b")).await;
         require_error(&r, 400, "invalid-value");
     }
@@ -1269,13 +1269,13 @@ mod tests {
             "entrée « a/b » : {}",
             text(&r)
         );
-        // Décodage unique : `x%2541` est la clé littérale « x%41 » ...
+        // Single decoding: `x%2541` is the literal key "x%41" ...
         let r = bench
             .send(get("/restconf/data/ex:top/simple=x%2541"))
             .await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "pct"), "clé « x%41 » : {}", text(&r));
-        // ... et `x%41` est la clé « xA », qui n'existe pas.
+        // ... and `x%41` is the key "xA", which does not exist.
         let r = bench.send(get("/restconf/data/ex:top/simple=x%41")).await;
         require_error(&r, 404, "invalid-value");
     }
@@ -1295,7 +1295,7 @@ mod tests {
     #[tokio::test]
     async fn data_uri_module_without_prefix() {
         let bench = Bench::new();
-        // `bonus` vient du module `example-aug` : le préfixe est obligatoire au changement de module.
+        // `bonus` comes from the module `example-aug`: the prefix is mandatory at a module change.
         let r = bench.send(get("/restconf/data/ex:top/bonus")).await;
         require_error(&r, 400, "unknown-element");
         let r = bench
@@ -1325,11 +1325,11 @@ mod tests {
         let r = bench.send(get("/restconf/data/ex:top/tags=rouge")).await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "rouge"), "{}", text(&r));
-        // Caractère réservé codé en %xx.
+        // Reserved character encoded as %xx.
         let r = bench.send(get("/restconf/data/ex:top/tags=a%2Fb")).await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "a/b"), "{}", text(&r));
-        // Une entrée absente.
+        // An absent entry.
         let r = bench.send(get("/restconf/data/ex:top/tags=vert")).await;
         require_error(&r, 404, "invalid-value");
     }
@@ -1366,7 +1366,7 @@ mod tests {
         assert_eq!(r.status, 400);
     }
 
-    // ================================================================== GET et HEAD (§4.3, §4.2)
+    // ================================================================== GET and HEAD (§4.3, §4.2)
 
     // exigence: RFC8040-4.3-MUST-1, RFC8040-4.3-MUST-4
     #[tokio::test]
@@ -1387,7 +1387,7 @@ mod tests {
         assert_eq!(member(top, "nom").and_then(Value::as_str), Some("coeur"));
         let simples = member(top, "simple").and_then(Value::as_array);
         assert_eq!(simples.map(Vec::len), Some(SIMPLE_ENTRIES), "{}", text(&r));
-        // Le contenu par défaut est `all` : les données d'état sont servies avec la configuration.
+        // The default content is `all`: state data is served along with the configuration.
         let counter = member(top, "etat").and_then(|e| member(e, "compteur"));
         assert_eq!(counter.and_then(Value::as_u64), Some(1), "{}", text(&r));
     }
@@ -1419,7 +1419,7 @@ mod tests {
             )
             .await;
         require_status(&r, 400);
-        // Une seule entrée : le XML sait la servir.
+        // A single entry: the XML can serve it.
         bench.core.write_direct(|a| {
             for key in ["b", "a,b", "a/b", "x%41"] {
                 a.delete(&cur_path(&format!("/ex:top/simple[id='{key}']")))
@@ -1478,7 +1478,7 @@ mod tests {
     #[tokio::test]
     async fn get_leaf_default_not_written() {
         let bench = Bench::new();
-        // `level` n'a jamais été écrite : `GET` direct rend le défaut (5).
+        // `level` was never written: direct `GET` returns the default (5).
         let r = bench.send(get("/restconf/data/ex:top/niveau")).await;
         require_status(&r, 200);
         let v = value_json(&r);
@@ -1488,7 +1488,7 @@ mod tests {
             "{}",
             text(&r)
         );
-        // Même en mode `trim` : la règle de la feuille cible prime sur le mode de base.
+        // Even in `trim` mode: the rule of the target leaf takes precedence over the base mode.
         let r = bench
             .send(get("/restconf/data/ex:top/niveau?with-defaults=trim"))
             .await;
@@ -1500,7 +1500,7 @@ mod tests {
             "{}",
             text(&r)
         );
-        // Le mode de base est `explicit` : le défaut non écrit n'est pas dans le conteneur parent.
+        // The base mode is `explicit`: the unwritten default is not in the parent container.
         let r = bench.send(get("/restconf/data/ex:top")).await;
         require_status(&r, 200);
         assert!(!text(&r).contains("niveau"), "{}", text(&r));
@@ -1583,7 +1583,7 @@ mod tests {
         let accept_patch = header(&r, "Accept-Patch").unwrap_or_default();
         assert!(accept_patch.contains(JSON), "Accept-Patch : {accept_patch}");
         assert!(accept_patch.contains(XML), "Accept-Patch : {accept_patch}");
-        // Le datastore aussi.
+        // The datastore too.
         let r = bench.send(request(HttpMethod::Options, BASE)).await;
         require_status(&r, 200);
         let permitted_items = permitted_methods(&r);
@@ -1621,7 +1621,7 @@ mod tests {
     #[tokio::test]
     async fn post_creation_201_location() {
         let bench = Bench::new();
-        // Enfant d'un conteneur : une entrée de liste à clé simple.
+        // Child of a container: a list entry with a simple key.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top")
@@ -1643,7 +1643,7 @@ mod tests {
             text_of(&bench.core.running(), "/ex:top/simple[id='nouveau']/valeur").as_deref(),
             Some("vn")
         );
-        // Clé composée : une seule clé dans l'URI, séparée par une virgule.
+        // Composite key: a single key in the URI, separated by a comma.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top")
@@ -1656,7 +1656,7 @@ mod tests {
             place.ends_with("/restconf/data/ex:top/item=c,d"),
             "Location : {place}"
         );
-        // Caractères réservés de la clé : codés en %xx dans le `Location`.
+        // Reserved characters of the key: encoded as %xx in the `Location`.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top")
@@ -1670,7 +1670,7 @@ mod tests {
             "Location : {place}"
         );
         assert!(exists(&bench.core.running(), "/ex:top/simple[id='p,q/r']"));
-        // Enfant d'une entrée de liste : une feuille.
+        // Child of a list entry: a leaf.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top/simple=b")
@@ -1707,7 +1707,7 @@ mod tests {
             "l'entrée existante n'est pas modifiée"
         );
         assert_eq!(bench.core.commit_count(), prior, "aucun commit");
-        // Une feuille existante aussi.
+        // An existing leaf too.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top")
@@ -1722,7 +1722,7 @@ mod tests {
     async fn post_two_instances_400() {
         let bench = Bench::new();
         let prior = bench.core.commit_count();
-        // Deux entrées d'une liste dans un seul corps.
+        // Two entries of a list in a single body.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top")
@@ -1730,7 +1730,7 @@ mod tests {
             )
             .await;
         require_error(&r, 400, "malformed-message");
-        // Deux membres de premier niveau.
+        // Two top-level members.
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top")
@@ -1759,7 +1759,7 @@ mod tests {
             text_of(&bench.core.running(), "/ex:autre/x").as_deref(),
             Some("1")
         );
-        // Le conteneur existe maintenant : un second `POST` échoue.
+        // The container now exists: a second `POST` fails.
         let r = bench
             .send(request(HttpMethod::Post, BASE).with_json(r#"{"ex:autre":{"x":"2"}}"#))
             .await;
@@ -1784,7 +1784,7 @@ mod tests {
             text_of(&bench.core.running(), "/ex:top/simple[id='n1']/note").as_deref(),
             Some("n")
         );
-        // La ressource existe : remplacement, `204` sans corps ; la feuille absente du corps disparaît.
+        // The resource exists: replacement, `204` without body; the leaf absent from the body disappears.
         let r = bench
             .send(
                 request(HttpMethod::Put, uri)
@@ -1802,7 +1802,7 @@ mod tests {
             !exists(&running, "/ex:top/simple[id='n1']/note"),
             "remplacement, pas fusion"
         );
-        // Une feuille existante.
+        // An existing leaf.
         let r = bench
             .send(
                 request(HttpMethod::Put, "/restconf/data/ex:top/nom")
@@ -1878,7 +1878,7 @@ mod tests {
             Some("vb")
         );
         assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
-        // Clé composée : un seul des deux composants change.
+        // Composite key: only one of the two components changes.
         let r = bench
             .send(
                 request(HttpMethod::Put, "/restconf/data/ex:top/item=a,b")
@@ -2048,7 +2048,7 @@ mod tests {
         );
         let r = bench.send(get("/restconf/data/ex:top/simple=b")).await;
         require_error(&r, 404, "invalid-value");
-        // Une entrée de leaf-list.
+        // An entry of a leaf-list.
         let r = bench
             .send(request(
                 HttpMethod::Delete,
@@ -2104,7 +2104,7 @@ mod tests {
         assert_eq!(bench.core.commit_count(), prior, "rien n'est supprimé");
     }
 
-    // ================================================================== encodage et en-têtes (§5)
+    // ================================================================== encoding and headers (§5)
 
     // exigence: RFC8040-5.2-MUST-1, RFC8040-5.2-MUST-3, RFC8040-5.2-MUST-5
     #[tokio::test]
@@ -2128,8 +2128,8 @@ mod tests {
         require_arbitrary_error_type(&r, 406, "invalid-value");
     }
 
-    /// Comme `require_error`, sans exiger le type de contenu JSON (le client n'a accepté aucun type
-    /// servi : le serveur choisit entre les deux types `yang-data`).
+    /// As `require_error`, without requiring the JSON content type (the client accepted no served
+    /// type: the server chooses between the two types `yang-data`).
     fn require_arbitrary_error_type(r: &RestconfResponse, status: u16, tag: &str) {
         require_status(r, status);
         let content_type = header(r, "Content-Type").unwrap_or_default();
@@ -2291,7 +2291,7 @@ mod tests {
         }
     }
 
-    // ================================================================== erreurs (§7)
+    // ================================================================== errors (§7)
 
     // exigence: RFC8040-7.1-MUST-1
     #[tokio::test]
@@ -2323,7 +2323,7 @@ mod tests {
             ["transport", "rpc", "protocol", "application"].contains(&kind),
             "error-type : {kind}"
         );
-        // Tous les champs d'une erreur riche.
+        // All fields of a rich error.
         let rich = NorthError::Protocol {
             error_type: ErrorType::Application,
             label: ErrorLabel::LockDenied,
@@ -2364,7 +2364,7 @@ mod tests {
             info.contains("session-id") && info.contains('7'),
             "error-info : {info}"
         );
-        // Le même au format XML.
+        // The same in XML format.
         let r = error_response(&rich, SituationHttp::General, BodyFormat::Xml);
         require_status(&r, 409);
         assert_eq!(header(&r, "Content-Type"), Some(XML));
@@ -2433,10 +2433,10 @@ mod tests {
             assert_eq!(header(&r, "Content-Type"), Some(JSON));
             assert_eq!(label(&r), tag.text());
         }
-        // `partial-operation` (obsolète) se replie sur `operation-failed`.
+        // `partial-operation` (obsolete) falls back to `operation-failed`.
         let fallback = ErrorLabel::from_text("partial-operation");
         assert_eq!(fallback, Some(ErrorLabel::OperationFailed));
-        // Les autres cas du tableau du contrat.
+        // The other cases of the contract table.
         let case: [(ErrorLabel, SituationHttp, u16); 8] = [
             (
                 ErrorLabel::InvalidValue,
@@ -2519,7 +2519,7 @@ mod tests {
             "rien n'est écrit"
         );
         assert_eq!(bench.core.commit_count(), prior, "aucun commit");
-        // Valeur dans la plage : acceptée (la plage n'est pas refusée en bloc).
+        // Value within range: accepted (the range is not rejected as a whole).
         let r = bench
             .send(
                 request(HttpMethod::Put, "/restconf/data/ex:top/niveau")
@@ -2538,7 +2538,7 @@ mod tests {
         );
     }
 
-    // ================================================================== horodatage et ETag
+    // ================================================================== timestamp and ETag
 
     // exigence: RFC8040-3.4.1.2-MUST-1, RFC8040-3.4.1.2-MUST-2, RFC8040-3.4.1.2-MUST-3
     #[tokio::test]
@@ -2553,11 +2553,11 @@ mod tests {
         );
         let modified = header(&r1, "Last-Modified").unwrap_or_default().to_owned();
         assert!(modified.ends_with(" GMT"), "date HTTP : {modified}");
-        // Rien n'a changé : mêmes valeurs.
+        // Nothing changed: same values.
         let r2 = bench.send(get(BASE)).await;
         assert_eq!(header(&r2, "ETag"), Some(etag.as_str()));
         assert_eq!(header(&r2, "Last-Modified"), Some(modified.as_str()));
-        // Une écriture de configuration : l'ETag est tenu à jour et rendu dans la réponse de lecture.
+        // A configuration write: the ETag is kept up to date and returned in the read response.
         bench.core
             .write_direct(|a| set(a, "/ex:top/nom", "autre-nom"));
         let r3 = bench.send(get(BASE)).await;
@@ -2567,7 +2567,7 @@ mod tests {
             "ETag changé : {etag} -> {etag3}"
         );
         assert_ne!(header(&r3, "Last-Modified"), Some(modified.as_str()));
-        // Le `ETag` d'une ressource est servi aussi.
+        // The `ETag` of a resource is served too.
         let r = bench.send(get("/restconf/data/ex:top/simple=a")).await;
         assert!(
             header(&r, "ETag").is_some_and(|e| !e.is_empty()),
@@ -2584,7 +2584,7 @@ mod tests {
         let top0 = bench.send(get("/restconf/data/ex:top")).await;
         let etag_top0 = header(&top0, "ETag").unwrap_or_default().to_owned();
         assert!(!etag0.is_empty() && !etag_top0.is_empty());
-        // Écriture de configuration par RESTCONF : l'ETag du datastore change.
+        // Configuration write via RESTCONF: the ETag of the datastore changes.
         let r = bench
             .send(
                 request(HttpMethod::Put, "/restconf/data/ex:top/nom")
@@ -2604,7 +2604,7 @@ mod tests {
         let top1 = bench.send(get("/restconf/data/ex:top")).await;
         let etag_top1 = header(&top1, "ETag").unwrap_or_default().to_owned();
         assert_ne!(etag_top1, etag_top0);
-        // Seules les données d'état changent : ni ETag ni horodatage ne bougent, mais la donnée est lue.
+        // Only state data changes: neither ETag nor timestamp moves, but the data is read.
         bench.core
             .modify_state(|a| set(a, "/ex:top/etat/compteur", "42"));
         let state = bench.send(get(BASE)).await;
@@ -2636,7 +2636,7 @@ mod tests {
         let lu = bench.send(get(uri)).await;
         let old = header(&lu, "ETag").unwrap_or_default().to_owned();
         assert!(!old.is_empty());
-        // Un autre client modifie la ressource : l'ETag lu est périmé.
+        // Another client modifies the resource: the ETag read is stale.
         bench.core
             .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "changee-ailleurs"));
         let prior = bench.core.commit_count();
@@ -2654,7 +2654,7 @@ mod tests {
             "rien n'est écrit"
         );
         assert_eq!(bench.core.commit_count(), prior);
-        // Avec l'ETag courant, l'écriture passe.
+        // With the current ETag, the write goes through.
         let lu = bench.send(get(uri)).await;
         let current = header(&lu, "ETag").unwrap_or_default().to_owned();
         assert_ne!(current, old);
@@ -2678,7 +2678,7 @@ mod tests {
         let bench = Bench::new();
         let prior = bench.core.commit_count();
         let uri = "/restconf/data/ex:top/simple=a";
-        // Modifié après le 1er janvier 2000.
+        // Modified after January 1, 2000.
         for method in [HttpMethod::Put, HttpMethod::Patch, HttpMethod::Delete] {
             let mut r = request(method, uri)
                 .header("If-Unmodified-Since", "Sat, 01 Jan 2000 00:00:00 GMT");
@@ -2693,7 +2693,7 @@ mod tests {
             text_of(&bench.core.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("va")
         );
-        // Pas modifié depuis le 1er janvier 2100 : la précondition est vraie.
+        // Not modified since January 1, 2100: the precondition is true.
         let r = bench
             .send(
                 request(HttpMethod::Put, uri)
@@ -2715,7 +2715,7 @@ mod tests {
             .unwrap_or_default()
             .to_owned();
         assert!(!e0.is_empty() && !d0.is_empty());
-        // Un descendant de configuration change : l'ETag de l'ancêtre change (et celui du datastore).
+        // A configuration descendant changes: the ETag of the ancestor changes (and that of the datastore).
         bench.core
             .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "autre"));
         let e1 = header(&bench.send(get("/restconf/data/ex:top")).await, "ETag")
@@ -2733,7 +2733,7 @@ mod tests {
         assert_ne!(e1, e0, "ETag de l'ancêtre");
         assert_ne!(d1, d0, "ETag du datastore");
         assert!(!f1.is_empty(), "ETag de la ressource modifiée");
-        // Un descendant plus profond encore.
+        // A descendant deeper still.
         bench.core
             .write_direct(|a| set(a, "/ex:top/item[k1='a'][k2='b']/val", "profond"));
         let e2 = header(&bench.send(get("/restconf/data/ex:top")).await, "ETag")
@@ -2749,7 +2749,7 @@ mod tests {
         let date = |r: &RestconfResponse| header(r, "Last-Modified").unwrap_or_default().to_owned();
         let ds0 = date(&bench.send(get(BASE)).await);
         assert!(ds0.ends_with(" GMT"), "date du datastore : {ds0}");
-        // Un descendant de configuration change (commit suivant, une heure plus tard).
+        // A configuration descendant changes (next commit, one hour later).
         bench.core
             .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "autre"));
         let ds1 = date(&bench.send(get(BASE)).await);
@@ -2758,10 +2758,10 @@ mod tests {
         let entree1 = date(&bench.send(get("/restconf/data/ex:top/simple=a")).await);
         assert_eq!(top1, ds1, "ex:top : un descendant a changé");
         assert_eq!(entree1, ds1, "simple=a : sa feuille a changé");
-        // Une ressource intacte : son propre horodatage ou celui du datastore.
+        // An unchanged resource: its own timestamp or that of the datastore.
         let name = date(&bench.send(get("/restconf/data/ex:top/nom")).await);
         assert!(name == ds0 || name == ds1, "ex:top/nom : {name}");
-        // Seule une donnée d'état change : aucun horodatage ne bouge.
+        // Only a state data changes: no timestamp moves.
         bench.core
             .modify_state(|a| set(a, "/ex:top/etat/compteur", "9"));
         assert_eq!(date(&bench.send(get(BASE)).await), ds1);
@@ -2775,7 +2775,7 @@ mod tests {
         );
     }
 
-    // ================================================================== coexistence avec NETCONF
+    // ================================================================== coexistence with NETCONF
 
     // exigence: RFC8040-1.4-MUST-1
     #[tokio::test]
@@ -2788,14 +2788,14 @@ mod tests {
             )
             .await;
         require_status(&r, 201);
-        // Validée et committée aussitôt dans `running`.
+        // Validated and committed immediately in `running`.
         assert_eq!(
             text_of(&bench.core.running(), "/ex:top/simple[id='n1']/valeur").as_deref(),
             Some("v")
         );
         let r = bench.send(get("/restconf/data/ex:top/simple=n1")).await;
         require_status(&r, 200);
-        // Un plan, puis son application, sans jamais passer par `candidate`.
+        // A plan, then its application, without ever going through `candidate`.
         let calls: Vec<String> = bench
             .core
             .calls()
@@ -2838,7 +2838,7 @@ mod tests {
         let running = bench.core.running();
         assert_eq!(text_of(&running, "/ex:top/nom").as_deref(), Some("coeur"));
         assert!(exists(&running, "/ex:top/simple[id='b']"));
-        // La lecture reste possible.
+        // Reading remains possible.
         let r = bench.send(get("/restconf/data/ex:top/nom")).await;
         require_status(&r, 200);
     }
@@ -2872,7 +2872,7 @@ mod tests {
             text_of(&bench.core.running(), "/ex:top/nom").as_deref(),
             Some("coeur")
         );
-        // Le commit est confirmé : l'écriture est de nouveau permise.
+        // The commit is confirmed: writing is allowed again.
         bench.core.fix_confirmation(None);
         let r = bench
             .send(
@@ -2881,7 +2881,7 @@ mod tests {
             )
             .await;
         require_status(&r, 204);
-        // Cet état n'existe pas pour une confirmation sans `persist` de la même identité : voir NETCONF.
+        // This state does not exist for a confirmation without `persist` by the same identity: see NETCONF.
         let _ = ConfirmedNorthbound {
             timeout: Duration::from_secs(1),
             persist: None,
@@ -2899,13 +2899,13 @@ mod tests {
             )
             .await;
         require_status(&r, 201);
-        // Une transaction M4, avec l'identité de l'utilisateur.
+        // An M4 transaction, with the identity of the user.
         assert_eq!(bench.core.call_count("apply_plan"), 1);
         let applied_list = bench.core.applied_list();
         assert_eq!(applied_list.len(), 1);
         assert_eq!(applied_list[0].identity.name, "alice");
         assert_eq!(applied_list[0].identity.listener, Listener::Restconf);
-        // L'historique (M3) contient l'auteur et la transaction.
+        // The history (M3) contains the author and the transaction.
         let history_log = bench
             .context
             .core
@@ -2924,7 +2924,7 @@ mod tests {
         assert_eq!(history_log[1].author, "systeme");
     }
 
-    // ================================================================== équipements sous ncs:devices
+    // ================================================================== devices under ncs:devices
 
     // exigence: BRIEF-SIG-1
     #[tokio::test]
@@ -2944,7 +2944,7 @@ mod tests {
             )
             .await;
         require_status(&r, 201);
-        // Le plan que `plan` aurait montré pour la même modification, calculé à part.
+        // The plan that `plan` would have shown for the same change, computed separately.
         let mut desired = prior.clone();
         set(&mut desired, "/ex:top/item[k1='a'][k2='b']/val", "v1");
         let stored = ConfigStored {
@@ -2955,7 +2955,7 @@ mod tests {
         let expected: Plan = compute_plan(&sim1, &stored, &desired, &test_settings())
             .unwrap_or_else(|e| panic!("plan attendu : {e}"));
         assert!(!expected.load.is_empty());
-        // Une seule transaction M4, pour `sim1` seul, avec le plan préparé tel quel.
+        // A single M4 transaction, for `sim1` only, with the plan prepared as is.
         assert_eq!(bench.core.call_count("apply_plan"), 1);
         let applied_list = bench.core.applied_list();
         assert_eq!(applied_list.len(), 1);
@@ -2965,7 +2965,7 @@ mod tests {
             applied_list[0].fingerprint, expected.fingerprint,
             "l'empreinte du plan"
         );
-        // Les octets reçus par le simulateur sont ceux du plan.
+        // The bytes received by the simulator are those of the plan.
         let load = String::from_utf8_lossy(&expected.load).into_owned();
         let sim = bench
             .sim
@@ -2982,7 +2982,7 @@ mod tests {
             "charge {load} absente de {}",
             received_list[0].xml
         );
-        // Seul l'équipement est touché.
+        // Only the device is touched.
         assert_eq!(
             bench.core.running().size(),
             running_before.size(),
@@ -3000,7 +3000,7 @@ mod tests {
     async fn device_read_copy_and_errors() {
         let bench = Bench::new();
         let base = "/restconf/data/ncs:devices/device=sim1/config";
-        // La copie enregistrée de sim1, lue avec le schéma de sim1.
+        // The recorded copy of sim1, read with the schema of sim1.
         let r = bench.send(get(&format!("{base}/ex:top/simple=a"))).await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "copie-sim1"), "{}", text(&r));
@@ -3012,14 +3012,14 @@ mod tests {
         let r = bench.send(get(&format!("{base}/ex:top/materiel"))).await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "routeur"), "{}", text(&r));
-        // Équipement inconnu.
+        // Unknown device.
         let r = bench
             .send(get(
                 "/restconf/data/ncs:devices/device=inconnu/config/ex:top/simple=a",
             ))
             .await;
         require_error(&r, 404, "invalid-value");
-        // Équipement jamais synchronisé.
+        // Device never synchronized.
         let r = bench
             .send(get(
                 "/restconf/data/ncs:devices/device=sim2/config/ex:top/simple=a",
@@ -3114,7 +3114,7 @@ mod tests {
                 last.message,
                 format!("restconf {method:?} {uri}").to_uppercase_method()
             );
-            // Le même identifiant dans le message du commit de l'historique.
+            // The same identifier in the commit message of the history.
             let commit = bench.core.history_recent(1);
             assert_eq!(commit[0].author, "alice");
             assert!(
@@ -3130,8 +3130,8 @@ mod tests {
         }
     }
 
-    /// `restconf Post /restconf/...` -> `restconf POST /restconf/...` (le message de commit porte la
-    /// méthode en majuscules).
+    /// `restconf Post /restconf/...` -> `restconf POST /restconf/...` (the commit message carries the
+    /// method in upper case).
     trait MethodUppercase {
         fn to_uppercase_method(&self) -> String;
     }
@@ -3146,7 +3146,7 @@ mod tests {
         }
     }
 
-    // ================================================================== robustesse (BRIEF-TEST-7)
+    // ================================================================== robustness (BRIEF-TEST-7)
 
     fn segment_arbitrary() -> impl Strategy<Value = String> {
         prop_oneof![
@@ -3160,8 +3160,8 @@ mod tests {
         ]
     }
 
-    /// Un segment qui ne peut jamais être un identifiant YANG (commence par un chiffre, `-`, `.`, `=`
-    /// ou `,`).
+    /// A segment that can never be a YANG identifier (starts with a digit, `-`, `.`, `=`
+    /// or `,`).
     fn segment_invalid() -> impl Strategy<Value = String> {
         ("[0-9=,.-]", "[a-z0-9%=,._-]{0,12}").prop_map(|(a, b)| format!("{a}{b}"))
     }
@@ -3204,7 +3204,7 @@ mod tests {
             xml in proptest::prelude::any::<bool>(),
             method in prop_oneof![Just(HttpMethod::Put), Just(HttpMethod::Post), Just(HttpMethod::Patch)],
         ) {
-            // Un octet de contrôle en tête : jamais du JSON ni du XML valide.
+            // A control byte at the start: never valid JSON or XML.
             let mut body = vec![0x01u8];
             body.extend(bytes);
             let content_type = if xml { XML } else { JSON };

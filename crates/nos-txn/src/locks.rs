@@ -1,36 +1,36 @@
-//! Verrous fins par équipement (contrat J2 de WP203, corps de WP214).
+//! Fine-grained per-device locks (contract J2 of WP203, body of WP214).
 //!
-//! Une transaction qui touche les équipements `{A, B}` prend le verrou de `A` et celui de `B`, et de
-//! **rien d'autre**. Deux transactions sur des ensembles **disjoints** ne s'attendent donc jamais
-//! (écart voulu avec NSO, qui sérialise par un verrou global court : `NSO-TXN-LOCK-05`,
-//! `NSO-TXN-CONCURRENCE-06`). Ce verrou est interne au processus ; il protège l'usage du verrou
-//! NETCONF des équipements (`RFC6241-7.5-MUST-1`) et la fenêtre « contrôle de version, marqueurs,
-//! commit final du magasin ».
+//! A transaction touching the devices `{A, B}` takes the lock of `A` and that of
+//! `B`, and of **nothing else**. Two transactions on **disjoint** sets
+//! therefore never wait for each other (deliberate deviation from NSO, which
+//! serializes through a short global lock: `NSO-TXN-LOCK-05`, `NSO-TXN-CONCURRENCE-06`). This lock is internal
+//! to the process; it protects the use of the device NETCONF lock (`RFC6241-7.5-MUST-1`) and
+//! the window "version check, markers, final commit of the store".
 //!
-//! # Règles (invariants `V1` à `V9` de la proposition)
+//! # Rules (invariants `V1` to `V9` of the proposal)
 //!
-//! 1. **Acquisition atomique** de l'ensemble : une demande obtient **toutes** ses clés d'un coup, ou
-//!    aucune. Jamais un sous-ensemble tenu pendant l'attente (pas d'interblocage par attente
-//!    circulaire).
-//! 2. **File FIFO par clé** (équité, pas de famine) : une demande qui arrive après une demande en
-//!    attente sur une même clé passe **après** elle, même si cette demande ne tient encore aucune
-//!    clé. Une demande n'est servie que si, pour chacune de ses clés, la clé est libre **et** aucune
-//!    demande plus ancienne n'attend cette clé.
-//! 3. **Libération sur tous les chemins** : [`LockGuard`] libère tout dans `Drop`, y compris quand
-//!    la tâche `tokio` qui la tient est annulée (`abort`) ou panique. Une demande **en attente** dont
-//!    le futur est abandonné sort de la file et réveille les suivantes.
-//! 4. **Ensemble vide** : garde valide immédiatement, sans effet. **Clés en double** : le type
-//!    `BTreeSet` les confond déjà (une clé).
-//! 5. **Délai** : `None` attend sans limite ; `Some(d)` abandonne au bout de `d` (horloge de `tokio`,
-//!    donc contrôlable par `start_paused`) avec [`TxnError::LockNotObtained`] qui nomme
-//!    l'équipement, le détenteur et la transaction devant dans la file. `Some(0)` : un seul essai,
-//!    sans attente.
-//! 6. **Pas de ré-entrance** : un propriétaire qui demande une clé qu'il tient déjà reçoit
-//!    [`TxnError::LockAlreadyHeld`] tout de suite.
-//! 7. **Empoisonnement ignoré** : l'état interne est protégé par un `std::sync::Mutex` jamais tenu
-//!    pendant un `.await` ; un empoisonnement (panique d'un autre fil) est ignoré
-//!    (`PoisonError::into_inner`) : le gestionnaire reste utilisable.
-//! 8. `Send + Sync` : le gestionnaire se partage entre tâches (`Clone` = même état).
+//! 1. **Atomic acquisition** of the set: a request gets
+//!    **all** of its keys at once, or none. Never a subset
+//!    held while waiting (no deadlock by circular wait).
+//! 2. **FIFO queue per key** (fairness, no starvation): a request that arrives after a pending request
+//!    on the same key goes **after** it, even if that request does not yet hold any
+//!    key. A request is served only if, for each of its keys, the key is free **and** no
+//!    older request is waiting on that key.
+//! 3. **Release on all paths**: [`LockGuard`] releases everything in `Drop`, including when
+//!    the task `tokio` holding it is cancelled (`abort`) or panics. A **pending** request whose
+//!    future is abandoned leaves the queue and wakes the following ones.
+//! 4. **Empty set**: valid guard immediately, with no effect. **Duplicate keys**: the type
+//!    `BTreeSet` already merges them (one key).
+//! 5. **Timeout**: `None` waits without limit; `Some(d)` gives up after `d` (clock of `tokio`,
+//!    so controllable by `start_paused`) with [`TxnError::LockNotObtained`] naming
+//!    the device, the holder and the transaction ahead in the queue. `Some(0)`: a single attempt,
+//!    no wait.
+//! 6. **No re-entrance**: an owner that requests a key it already holds receives
+//!    [`TxnError::LockAlreadyHeld`] immediately.
+//! 7. **Poisoning ignored**: the internal state is protected by a `std::sync::Mutex` never held
+//!    during a `.await`; a poisoning (panic of another thread) is ignored
+//!    (`PoisonError::into_inner`): the manager remains usable.
+//! 8. `Send + Sync`: the manager is shared between tasks (`Clone` = same state).
 //!
 //! ```no_run
 //! use std::collections::BTreeSet;
@@ -61,7 +61,7 @@ use tokio::time::Instant;
 use crate::errors::TxnError;
 use crate::tracked::IdTransaction;
 
-/// Une demande en attente, telle que la voit [`LocksState`].
+/// A pending request, as seen by [`LocksState`].
 ///
 /// ```
 /// use std::collections::BTreeSet;
@@ -73,17 +73,17 @@ use crate::tracked::IdTransaction;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockWaiting {
-    /// Transaction qui attend.
+    /// Transaction that waits.
     pub owner: IdTransaction,
-    /// **Toutes** les clés demandées (même celles qui sont libres : la demande est atomique).
+    /// **All** requested keys (even those that are free: the request is atomic).
     pub keys: BTreeSet<DeviceId>,
 }
 
-/// Photo du gestionnaire, pour le suivi et les tests : qui tient quoi, qui attend.
+/// Snapshot of the manager, for tracking and tests: who holds what, who waits.
 ///
-/// - `holders` : une entrée par clé **tenue** (jamais une clé que seule une demande en attente
-///   voudrait : une demande n'est détenteur de rien tant qu'elle n'est pas servie) ;
-/// - `waits` : les demandes en attente, **dans l'ordre d'arrivée**.
+/// - `holders`: one entry per **held** key (never a key that only a pending request
+///   would want: a request holds nothing until it is served);
+/// - `waits`: the pending requests, **in arrival order**.
 ///
 /// ```
 /// use nos_txn::locks::LocksState;
@@ -92,14 +92,14 @@ pub struct LockWaiting {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LocksState {
-    /// Détenteur de chaque clé tenue.
+    /// Holder of each held key.
     pub holders: BTreeMap<DeviceId, IdTransaction>,
-    /// Demandes en attente, de la plus ancienne à la plus récente.
+    /// Pending requests, from oldest to newest.
     pub waits: Vec<LockWaiting>,
 }
 
 impl LocksState {
-    /// `true` s'il n'y a ni clé tenue ni demande en attente (état au repos).
+    /// `true` if there is neither a held key nor a pending request (idle state).
     ///
     /// ```
     /// use nos_txn::locks::LocksState;
@@ -111,7 +111,7 @@ impl LocksState {
     }
 }
 
-/// État interne partagé (réservé à WP214 : la forme est libre).
+/// Shared internal state (reserved for WP214: the form is free).
 #[derive(Debug, Default)]
 struct InternalState {
     holders: BTreeMap<DeviceId, Holder>,
@@ -138,7 +138,7 @@ fn acquire_lock(internal: &Mutex<InternalState>) -> MutexGuard<'_, InternalState
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Accorde, sous le verrou d'état, toutes les demandes actuellement admissibles.
+/// Grants, under the state lock, all currently eligible requests.
 fn schedule(state: &mut InternalState) -> Vec<Arc<Notify>> {
     let mut wakeups = Vec::new();
     let mut blocked_set: BTreeSet<DeviceId> = state.holders.keys().cloned().collect();
@@ -175,7 +175,7 @@ fn wake(wakeups: Vec<Arc<Notify>>) {
     }
 }
 
-/// Retire une demande encore en attente et laisse progresser la file.
+/// Removes a request still pending and lets the queue progress.
 fn remove_request(internal: &Arc<Mutex<InternalState>>, id: u64) {
     let wakeups = {
         let mut state = acquire_lock(internal);
@@ -201,8 +201,8 @@ impl Drop for RegistrationWait {
     }
 }
 
-/// Gestionnaire des verrous fins. Se partage par `Clone` (même état). Voir la documentation du
-/// module pour les règles.
+/// Fine-grained lock manager. Shared by `Clone` (same
+/// state). See the module documentation for the rules.
 ///
 /// ```
 /// use nos_txn::locks::LockManager;
@@ -217,7 +217,7 @@ pub struct LockManager {
 }
 
 impl LockManager {
-    /// Gestionnaire vide (aucun verrou tenu, aucune attente).
+    /// Empty manager (no lock held, no waiting).
     ///
     /// ```
     /// use nos_txn::locks::LockManager;
@@ -228,19 +228,19 @@ impl LockManager {
         LockManager::default()
     }
 
-    /// Acquiert **atomiquement** les verrous de `keys` pour la transaction `owner`.
+    /// Acquires **atomically** the locks of `keys` for the transaction `owner`.
     ///
-    /// Déroulé : `keys` vide → garde immédiate ; `owner` tient déjà une des clés →
-    /// [`TxnError::LockAlreadyHeld`] ; sinon la demande entre dans la file de **chacune** de ses
-    /// clés (ordre d'arrivée) et attend d'être la première partout et que toutes soient libres, puis
-    /// prend tout d'un coup. Le futur est annulable à tout moment : la demande sort alors de la file
-    /// (et réveille les suivantes).
+    /// Flow: `keys` empty → immediate guard; `owner` already holds one of the keys →
+    /// [`TxnError::LockAlreadyHeld`]; otherwise the request enters the queue of **each** of its keys
+    /// (arrival order) and waits until it is first everywhere and all keys are
+    /// free, then takes everything at once. The future can be cancelled at any
+    /// time: the request then leaves the queue (and wakes the following ones).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// - [`TxnError::LockNotObtained`] : `timeout` écoulé (horloge `tokio`) ; nomme la première clé (ordre
-    ///   des noms) qui bloque, son détenteur et la demande devant dans la file ;
-    /// - [`TxnError::LockAlreadyHeld`] : ré-entrance.
+    /// - [`TxnError::LockNotObtained`]: `timeout` elapsed (clock `tokio`); names the first key (name order)
+    ///   that blocks, its holder and the request ahead in the queue;
+    /// - [`TxnError::LockAlreadyHeld`]: re-entrance.
     ///
     /// ```no_run
     /// use std::collections::BTreeSet;
@@ -324,7 +324,7 @@ impl LockManager {
 
         let mut event_wait = false;
         loop {
-            // `enable` avant l'inspection empêche de perdre un notify_waiters entre le contrôle et l'attente.
+            // `enable` before inspection prevents losing a notify_waiters between the check and the wait.
             let notification = wakeup.notified();
             tokio::pin!(notification);
             notification.as_mut().enable();
@@ -414,7 +414,7 @@ impl LockManager {
         }
     }
 
-    /// Photo de l'état (détenteurs, attentes dans l'ordre d'arrivée). Ne bloque jamais.
+    /// Snapshot of the state (holders, waits in arrival order). Never blocks.
     ///
     /// ```no_run
     /// # fn exemple(v: &nos_txn::locks::LockManager) {
@@ -443,8 +443,8 @@ impl LockManager {
     }
 }
 
-/// Les verrous obtenus. **Libère tout dans `Drop`**, sur tous les chemins (fin de portée, annulation
-/// de la tâche, panique).
+/// The locks obtained. **Releases everything in `Drop`**, on
+/// all paths (end of scope, task cancellation, panic).
 ///
 /// ```no_run
 /// # async fn exemple(v: &nos_txn::locks::LockManager, c: std::collections::BTreeSet<nos_store::engine::DeviceId>)
@@ -461,7 +461,7 @@ pub struct LockGuard {
 }
 
 impl LockGuard {
-    /// Les clés tenues (ensemble vide pour la garde d'un ensemble vide).
+    /// The held keys (empty set for the guard of an empty set).
     ///
     /// ```no_run
     /// # fn exemple(g: &nos_txn::locks::LockGuard) {
@@ -472,7 +472,7 @@ impl LockGuard {
         &self.keys
     }
 
-    /// La transaction propriétaire.
+    /// The owning transaction.
     ///
     /// ```no_run
     /// # fn exemple(g: &nos_txn::locks::LockGuard) {
@@ -485,8 +485,8 @@ impl LockGuard {
 }
 
 impl Drop for LockGuard {
-    /// Rend toutes les clés et réveille les demandes suivantes qui peuvent maintenant être servies.
-    /// Ne panique jamais, même si l'état interne est empoisonné.
+    /// Releases all keys and wakes the following requests that can now
+    /// be served. Never panics, even if the internal state is poisoned.
     fn drop(&mut self) {
         let released_items = {
             let mut state = acquire_lock(&self.internal);

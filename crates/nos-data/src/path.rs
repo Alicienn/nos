@@ -1,30 +1,30 @@
-//! Chemins d'instance dans l'arbre de données (contrat de WP102).
+//! Instance paths in the data tree (contract of WP102).
 //!
-//! Un [`DataPath`] désigne une **instance** (un nœud précis de l'arbre) : une suite d'[`Step`]s
-//! depuis la racine, avec les valeurs des clés des listes (RFC 7950 §9.13).
+//! An [`DataPath`] designates an **instance** (one specific node of the tree): a sequence of [`Step`]s
+//! from the root, with the values of the list keys (RFC 7950 §9.13).
 //!
-//! # Forme texte
+//! # Text form
 //!
 //! `/module:node/list[key='v']/leaf`
 //!
-//! - les préfixes sont des **noms de modules** (pas des préfixes XML) ;
-//! - le premier pas porte toujours son module ; les suivants ne le portent que si le module change ;
-//! - un pas sans préfixe hérite du module du pas précédent ;
-//! - une liste avec plusieurs clés : `[k1='a'][k2='b']`, dans l'ordre de `key` ;
-//! - une entrée de liste de feuilles : `[.='v']` ;
-//! - la valeur est entre apostrophes ; si elle contient une apostrophe, entre guillemets avec `\\`
-//!   et `\"` comme seules échappes obligatoires (en entrée, `\n` et `\t` sont aussi acceptés) ;
-//! - en entrée, des espaces ASCII sont tolérés autour de `=` et à l'intérieur des crochets ; la
-//!   sortie n'en contient jamais ;
-//! - la racine s'écrit `/`.
+//! - prefixes are **module names** (not XML prefixes);
+//! - the first step always carries its module; the following ones carry it only if the module changes;
+//! - a step without a prefix inherits the module of the previous step;
+//! - a list with several keys: `[k1='a'][k2='b']`, in the order of `key`;
+//! - a leaf-list entry: `[.='v']`;
+//! - the value is between single quotes; if it contains a single quote, between double quotes with `\\`
+//!   and `\"` as the only mandatory escapes (on input, `\n` and `\t` are also accepted);
+//! - on input, ASCII spaces are tolerated around `=`
+//!   and inside brackets; the output never contains any;
+//! - the root is written `/`.
 //!
-//! # Forme normalisée
+//! # Normalized form
 //!
-//! Tout chemin **produit** par la bibliothèque (`NodeView::path`, `Change::path`,
-//! `browse`, résultat de [`DataPath::resolve`]) est normalisé : chaque pas a
-//! `module: Some(..)`, les clés d'une liste sont dans l'ordre de `key`, leurs valeurs sont en forme
-//! canonique. `Eq`, `Hash` et `Ord` comparent des chemins tels quels : deux chemins équivalents mais
-//! non normalisés sont différents.
+//! Any path **produced** by the library (`NodeView::path`, `Change::path`, `browse`, result
+//! of [`DataPath::resolve`]) is normalized: each step has `module: Some(..)`, the keys of a list
+//! are in the order of `key`, their values are in canonical form.
+//! `Eq`, `Hash` and `Ord` compare paths as they are: two equivalent
+//! but non-normalized paths are different.
 
 use std::fmt;
 use std::str::FromStr;
@@ -35,11 +35,11 @@ use nos_yang::schema::{NodeKind, NodeSchema};
 use crate::errors::DataError;
 use crate::value::DataValue;
 
-/// Prédicat d'un pas de chemin.
+/// Predicate of a path step.
 ///
-/// L'ordre `Ord` est celui de la déclaration (`NoneValue` < `Keys` < `DataValue`), puis celui du contenu :
-/// pour `Keys`, les couples sont comparés dans l'ordre du vecteur (donc dans l'ordre de `key`), chaque
-/// couple par nom puis par valeur **textuelle**.
+/// The order `Ord` is that of the declaration (`NoneValue` < `Keys` < `DataValue`), then that of
+/// the content: for `Keys`, the pairs are compared in the order of the vector
+/// (thus in the order of `key`), each pair by name then by **textual** value.
 ///
 /// ```
 /// use nos_data::path::Predicate;
@@ -49,17 +49,17 @@ use crate::value::DataValue;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Predicate {
-    /// Pas sans prédicat (conteneur, feuille).
+    /// Step without predicate (container, leaf).
     NoneValue,
-    /// Entrée de liste : couples `(name de current clusteré, value canonical_form)`, dans l'ordre de `key`.
+    /// List entry: pairs `(name de current clusteré, value canonical_form)`, in the order of `key`.
     Keys(Vec<(String, String)>),
-    /// Entrée de liste de feuilles : valeur canonique (`[.='v']`).
+    /// Leaf-list entry: canonical value (`[.='v']`).
     DataValue(String),
 }
 
-/// Un pas d'un chemin.
+/// One step of a path.
 ///
-/// L'ordre `Ord` compare `module` (`None` avant `Some`), puis `name`, puis `predicate`.
+/// The order `Ord` compares `module` (`None` before `Some`), then `name`, then `predicate`.
 ///
 /// ```
 /// use nos_data::path::{Step, Predicate};
@@ -69,17 +69,17 @@ pub enum Predicate {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Step {
-    /// Nom du module qui définit le nœud ; `None` seulement dans un chemin non normalisé construit
-    /// à la main (`resolve` le renseigne).
+    /// Name of the module that defines the node; `None` only in
+    /// a non-normalized path built by hand (`resolve` fills it in).
     pub module: Option<String>,
-    /// Nom local du nœud.
+    /// Local name of the node.
     pub name: String,
-    /// Prédicat du pas.
+    /// Predicate of the step.
     pub predicate: Predicate,
 }
 
 impl Step {
-    /// Construit un pas.
+    /// Builds a step.
     ///
     /// ```
     /// use nos_data::path::{Step, Predicate};
@@ -95,7 +95,7 @@ impl Step {
         }
     }
 
-    /// Pas sans prédicat.
+    /// Step without predicate.
     ///
     /// ```
     /// use nos_data::path::{Step, Predicate};
@@ -107,11 +107,11 @@ impl Step {
     }
 }
 
-/// Chemin d'instance : suite de pas depuis la racine. Le chemin vide est la racine (`/`).
+/// Instance path: sequence of steps from the root. The empty path is the root (`/`).
 ///
-/// `Eq + Hash + Ord` : ordre pas à pas (voir [`Step`]). Cet ordre est **textuel** sur les valeurs
-/// de clés (`'10'` < `'9'`) ; il ne sert qu'à trier de façon déterministe (`touched_paths`,
-/// rapports). L'ordre des entrées dans l'arbre, lui, est celui de `DataValue`.
+/// `Eq + Hash + Ord`: step-by-step order (see [`Step`]). This order is **textual** on key
+/// values (`'10'` < `'9'`); it is only used to sort deterministically (`touched_paths`,
+/// reports). The order of entries in the tree, however, is that of `DataValue`.
 ///
 /// ```no_run
 /// use nos_data::path::DataPath;
@@ -127,7 +127,7 @@ pub struct DataPath {
 }
 
 impl DataPath {
-    /// Le chemin vide : la racine de l'arbre (ce n'est pas un nœud).
+    /// The empty path: the root of the tree (this is not a node).
     ///
     /// ```
     /// use nos_data::path::DataPath;
@@ -138,7 +138,7 @@ impl DataPath {
         DataPath { steps: Vec::new() }
     }
 
-    /// Construit un chemin à partir de pas, sans aucune vérification.
+    /// Builds a path from steps, without any verification.
     ///
     /// ```
     /// use nos_data::path::{DataPath, Step};
@@ -150,15 +150,15 @@ impl DataPath {
         DataPath { steps }
     }
 
-    /// Analyse la forme texte (voir la documentation du module). Ne connaît pas le schéma : aucune
-    /// vérification des noms, des clés ni des valeurs.
+    /// Parses the text form (see the module documentation). Does not
+    /// know the schema: no verification of names, keys or values.
     ///
-    /// Le résultat a `module: Some(..)` à chaque pas (héritage du pas précédent) ; les prédicats
-    /// sont gardés tels qu'écrits (ordre et valeurs non normalisés).
+    /// The result has `module: Some(..)` at each step (inherited from the previous step);
+    /// the predicates are kept as written (order and non-normalized values).
     ///
-    /// Erreurs : `SyntaxPath` (texte vide, pas de `/` initial, premier pas sans préfixe de module,
-    /// nom ou prédicat mal formé, guillemet non fermé, prédicat de position `[1]`, caractère après
-    /// le dernier pas...).
+    /// Errors: `SyntaxPath` (empty text, no initial `/`, first step without a
+    /// module prefix, malformed name or predicate, unclosed quote,
+    /// positional predicate `[1]`, character after the last step...).
     ///
     /// ```no_run
     /// use nos_data::path::DataPath;
@@ -177,20 +177,20 @@ impl DataPath {
         parser.path().map(DataPath::from_steps)
     }
 
-    /// Vérifie le chemin contre le schéma et rend sa **forme normalisée** avec le nœud de schéma du
-    /// dernier pas (`NodeSchema` de la racine : erreur, la racine n'est pas un nœud).
+    /// Checks the path against the schema and returns its **normalized form** with the
+    /// schema node of the last step (`NodeSchema` for the root: error, the root is not a node).
     ///
-    /// Règles : un pas sans module (`None`) prend le module du pas précédent (le premier : erreur
-    /// `UnknownPath`) ; chaque nœud doit exister (`UnknownPath` avec le chemin jusqu'au pas
-    /// fautif) ; `Choice` et `Case` sont transparents ; les nœuds qui ne sont pas des données
-    /// (`anydata`, `anyxml`, `rpc`, `action`, `notification`, `input`, `output`) et les listes sans
-    /// clé donnent `IncompatibleKind` ; une `List` exige **toutes** ses clés (RFC 7950 §9.13) :
-    /// `MissingKeys` (prédicat absent ou incomplet), `InvalidPredicate` (nom inconnu, clé
-    /// répétée, prédicat `DataValue`) ; une `LeavesList` exige `DataValue` (`MissingKeys` avec
-    /// `["."]` si absent, `InvalidPredicate` pour `Keys`) ; conteneur et feuille n'acceptent pas de
-    /// prédicat (`InvalidPredicate`). Les clés sont remises dans l'ordre de `key` ; leurs valeurs
-    /// sont canonisées par `NodeSchema::canonize` (`InvalidValue`, `path` = chemin déjà
-    /// normalisé du pas). Idempotent : `resolve` d'un chemin normalisé le rend inchangé.
+    /// Rules: a step without a module (`None`) takes the module of the previous
+    /// step (the first one: error `UnknownPath`); each node must exist (`UnknownPath` with the path
+    /// up to the faulty step); `Choice` and `Case` are transparent; the nodes that are
+    /// not data (`anydata`, `anyxml`, `rpc`, `action`, `notification`, `input`, `output`) and the lists without
+    /// key give `IncompatibleKind`; a `List` requires **all** its keys (RFC 7950 §9.13): `MissingKeys`
+    /// (predicate absent or incomplete), `InvalidPredicate` (unknown name, repeated key,
+    /// predicate `DataValue`); a `LeavesList` requires `DataValue` (`MissingKeys` with `["."]` if absent, `InvalidPredicate`
+    /// for `Keys`); container and leaf do not accept a predicate (`InvalidPredicate`). The keys
+    /// are put back in the order of `key`; their values are canonicalized by
+    /// `NodeSchema::canonize` (`InvalidValue`, `path` = already normalized path of the step). Idempotent:
+    /// `resolve` of a normalized path returns it unchanged.
     ///
     /// ```no_run
     /// use nos_data::path::DataPath;
@@ -218,7 +218,7 @@ impl DataPath {
         }
     }
 
-    /// Les pas, de la racine vers le nœud.
+    /// The steps, from the root to the node.
     ///
     /// ```
     /// use nos_data::path::DataPath;
@@ -229,7 +229,7 @@ impl DataPath {
         &self.steps
     }
 
-    /// Nombre de pas.
+    /// Number of steps.
     ///
     /// ```
     /// use nos_data::path::DataPath;
@@ -240,7 +240,7 @@ impl DataPath {
         self.steps.len()
     }
 
-    /// `true` pour le chemin vide.
+    /// `true` for the empty path.
     ///
     /// ```
     /// use nos_data::path::DataPath;
@@ -251,8 +251,8 @@ impl DataPath {
         self.steps.is_empty()
     }
 
-    /// Le chemin sans son dernier pas ; `None` pour la racine. Le parent d'un chemin d'un pas est la
-    /// racine.
+    /// The path without its last step; `None` for the root.
+    /// The parent of a one-step path is the root.
     ///
     /// ```
     /// use nos_data::path::{DataPath, Step};
@@ -268,7 +268,7 @@ impl DataPath {
         })
     }
 
-    /// Le chemin prolongé d'un pas (sans vérification).
+    /// The path extended by a step (without verification).
     ///
     /// ```
     /// use nos_data::path::{DataPath, Step};
@@ -282,7 +282,7 @@ impl DataPath {
         DataPath { steps }
     }
 
-    /// Dernier pas ; `None` pour la racine.
+    /// Last step; `None` for the root.
     ///
     /// ```
     /// use nos_data::path::DataPath;
@@ -293,8 +293,8 @@ impl DataPath {
         self.steps.last()
     }
 
-    /// `true` si `self` est un préfixe de `other` au sens des pas (égal compris : un chemin est
-    /// préfixe de lui-même ; la racine est préfixe de tout).
+    /// `true` if `self` is a prefix of `other` in the sense of steps (equal included:
+    /// a path is a prefix of itself; the root is a prefix of everything).
     ///
     /// ```
     /// use nos_data::path::{DataPath, Step};
@@ -310,11 +310,11 @@ impl DataPath {
 }
 
 impl fmt::Display for DataPath {
-    /// Forme texte du module : la racine s'écrit `/`. Le module n'est écrit qu'au premier pas et
-    /// quand il change d'un pas à l'autre ; un pas dont `module` est `None` est écrit sans préfixe
-    /// (l'aller-retour avec `parse` n'est garanti que pour les chemins normalisés). Les valeurs
-    /// des prédicats sont entre apostrophes, ou entre guillemets (avec `\\` et `\"` échappés) si
-    /// elles contiennent une apostrophe.
+    /// Text form of the module: the root is written `/`. The module is written only at
+    /// the first step and when it changes from one step to the next; a step whose `module` is
+    /// `None` is written without a prefix (the round trip with `parse` is only guaranteed for
+    /// normalized paths). The predicate values are between single quotes, or between
+    /// double quotes (with `\\` and `\"` escaped) if they contain a single quote.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.steps.is_empty() {
             return f.write_str("/");
@@ -338,14 +338,14 @@ impl fmt::Display for DataPath {
 impl FromStr for DataPath {
     type Err = DataError;
 
-    /// Identique à [`DataPath::parse`].
+    /// Identical to [`DataPath::parse`].
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         DataPath::parse(s)
     }
 }
 
-/// Écrit une valeur de prédicat : entre apostrophes, ou entre guillemets (`\\` et `\"` échappés) si
-/// elle contient une apostrophe.
+/// Writes a predicate value: between single quotes, or between double
+/// quotes (`\\` and `\"` escaped) if it contains a single quote.
 fn write_literal(output: &mut impl fmt::Write, value: &str) -> fmt::Result {
     if value.contains('\'') {
         output.write_char('"')?;
@@ -363,7 +363,7 @@ fn write_literal(output: &mut impl fmt::Write, value: &str) -> fmt::Result {
     }
 }
 
-/// Écrit les crochets d'un prédicat (rien pour `NoneValue`).
+/// Writes the brackets of a predicate (nothing for `NoneValue`).
 fn write_predicate(output: &mut impl fmt::Write, predicate: &Predicate) -> fmt::Result {
     match predicate {
         Predicate::NoneValue => Ok(()),
@@ -383,11 +383,11 @@ fn write_predicate(output: &mut impl fmt::Write, predicate: &Predicate) -> fmt::
     }
 }
 
-/// Forme texte d'un prédicat (`[k='v'][k2='v2']`, `[.='v']`, ou vide pour `NoneValue`), la même que
-/// celle des chemins.
+/// Text form of a predicate (`[k='v'][k2='v2']`, `[.='v']`, or empty
+/// for `NoneValue`), the same as that of paths.
 pub(crate) fn predicate_text(predicate: &Predicate) -> String {
     let mut text = String::new();
-    // L'écriture dans une `String` n'échoue jamais.
+    // Writing to a `String` never fails.
     let _ = write_predicate(&mut text, predicate);
     text
 }
@@ -400,7 +400,7 @@ fn is_identifier_sequence(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.')
 }
 
-/// `true` si `text` est un identifiant YANG (`[A-Za-z_][A-Za-z0-9_.-]*`).
+/// `true` if `text` is a YANG identifier (`[A-Za-z_][A-Za-z0-9_.-]*`).
 fn is_identifier(text: &str) -> bool {
     match text.as_bytes().split_first() {
         Some((first, sequence)) => {
@@ -410,7 +410,7 @@ fn is_identifier(text: &str) -> bool {
     }
 }
 
-/// Analyseur de la forme texte (voir la documentation du module).
+/// Parser of the text form (see the module documentation).
 struct Parser<'t> {
     text: &'t str,
     bytes: &'t [u8],
@@ -460,7 +460,7 @@ impl<'t> Parser<'t> {
         Ok(self.slice(start, self.pos))
     }
 
-    /// `/` seul (la racine) ou `/step/step...`.
+    /// `/` alone (the root) or `/step/step...`.
     fn path(&mut self) -> Result<Vec<Step>, DataError> {
         if self.current() != Some(b'/') {
             return Err(self.error(0, "le chemin doit commencer par « / »"));
@@ -481,7 +481,7 @@ impl<'t> Parser<'t> {
         }
     }
 
-    /// `[module:]name` suivi de zéro ou plusieurs prédicats.
+    /// `[module:]name` followed by zero or more predicates.
     fn step(&mut self, current_module: &mut Option<String>) -> Result<Step, DataError> {
         let start = self.pos;
         let first = self.identifier()?;
@@ -511,7 +511,7 @@ impl<'t> Parser<'t> {
         })
     }
 
-    /// Suite de `[key='v']` (clés d'une liste) ou un seul `[.='v']` (liste de feuilles).
+    /// Sequence of `[key='v']` (keys of a list) or a single `[.='v']` (leaf-list).
     fn predicates(&mut self) -> Result<Predicate, DataError> {
         let mut keys: Vec<(String, String)> = Vec::new();
         let mut value: Option<String> = None;
@@ -549,8 +549,8 @@ impl<'t> Parser<'t> {
         })
     }
 
-    /// Nom d'une clé, avec un préfixe de module facultatif (RFC 7950 §9.13), ignoré : les clés sont
-    /// désignées par leur nom local.
+    /// Name of a key, with an optional module prefix (RFC 7950 §9.13),
+    /// ignored: the keys are designated by their local name.
     fn name_of_key(&mut self) -> Result<&'t str, DataError> {
         let first = self.identifier()?;
         if self.current() == Some(b':') {
@@ -561,7 +561,7 @@ impl<'t> Parser<'t> {
         }
     }
 
-    /// Valeur entre apostrophes (sans échappement) ou entre guillemets (`\\`, `\"`, `\n`, `\t`).
+    /// Value between single quotes (without escaping) or between double quotes (`\\`, `\"`, `\n`, `\t`).
     fn literal(&mut self) -> Result<String, DataError> {
         let start = self.pos + 1;
         match self.current() {
@@ -607,16 +607,16 @@ impl<'t> Parser<'t> {
     }
 }
 
-/// Un pas résolu contre le schéma : le nœud, le pas normalisé et les valeurs d'identification
-/// (valeurs des clés dans l'ordre de `key` pour une entrée de liste, valeur de l'entrée pour une
-/// liste de feuilles, vide sinon).
+/// A step resolved against the schema: the node, the normalized step and
+/// the identification values (values of the keys in the order of `key` for
+/// a list entry, value of the entry for a leaf-list, empty otherwise).
 pub(crate) struct ResolvedStep<'c> {
     pub(crate) node: NodeSchema<'c>,
     pub(crate) step: Step,
     pub(crate) keys: Vec<DataValue>,
 }
 
-/// Résout les pas contre le schéma du contexte (le premier pas est cherché par `YangContext::node`).
+/// Resolves the steps against the schema of the context (the first step is looked up by `YangContext::node`).
 pub(crate) fn resolve_from_context<'c>(
     steps: &[Step],
     context: &'c YangContext,
@@ -625,7 +625,7 @@ pub(crate) fn resolve_from_context<'c>(
     resolve_steps(steps, &root)
 }
 
-/// Résout les pas ; `root` retrouve un nœud de premier niveau par (module, nom).
+/// Resolves the steps; `root` finds a top-level node by (module, name).
 pub(crate) fn resolve_steps<'c>(
     steps: &[Step],
     root: &dyn Fn(&str, &str) -> Option<NodeSchema<'c>>,
@@ -647,7 +647,7 @@ pub(crate) fn resolve_steps<'c>(
     Ok(resolved_items)
 }
 
-/// Chemin d'erreur : les pas déjà normalisés puis le pas fautif tel qu'écrit (module renseigné).
+/// Error path: the already normalized steps, then the faulty step as written (module filled in).
 fn error_path(
     path_prefix: &dyn Fn() -> Vec<Step>,
     module: Option<&str>,
@@ -663,8 +663,8 @@ fn error_path(
     DataPath::from_steps(steps)
 }
 
-/// Résout un pas sous `parent` (`None` : premier niveau). Ordre des contrôles : nœud, genre,
-/// prédicat, valeurs (voir `DataPath::resolve`).
+/// Resolves a step under `parent` (`None`: top level). Order
+/// of checks: node, kind, predicate, values (see `DataPath::resolve`).
 pub(crate) fn resolve_step<'c>(
     parent: Option<NodeSchema<'c>>,
     step: &Step,
@@ -729,7 +729,7 @@ pub(crate) fn resolve_step<'c>(
     })
 }
 
-/// Remplace le chemin d'une `InvalidValue` de `DataValue::from_lexical` par `path`.
+/// Replaces the path of a `InvalidValue` of `DataValue::from_lexical` with `path`.
 pub(crate) fn with_path(error: DataError, path: DataPath) -> DataError {
     match error {
         DataError::InvalidValue {
@@ -920,7 +920,7 @@ mod tests {
     // exigence: RFC7950-9.13.2-MUST-1
     #[test]
     fn display_module() {
-        // Le module n'est écrit qu'au premier pas et quand il change.
+        // The module is written only at the first step and when it changes.
         let c = DataPath::from_steps(vec![
             Step::simple(Some("a"), "x"),
             Step::simple(Some("a"), "y"),
@@ -929,7 +929,7 @@ mod tests {
             Step::simple(Some("a"), "u"),
         ]);
         assert_eq!(c.to_string(), "/a:x/y/b:z/t/a:u");
-        // Un pas sans module est écrit sans préfixe et n'efface pas le module courant.
+        // A step without a module is written without a prefix and does not erase the current module.
         let c = DataPath::from_steps(vec![
             Step::simple(None, "x"),
             Step::simple(Some("a"), "y"),
@@ -945,10 +945,10 @@ mod tests {
     fn parse_values_between_quotes() {
         let c = cur_path("/m:r/l[k=\"a\\\\b\\\"c\\nd\\te\"]");
         assert_eq!(c.steps()[1].predicate, key("k", "a\\b\"c\nd\te"));
-        // Entre apostrophes, rien n'est échappé.
+        // Between single quotes, nothing is escaped.
         let c = cur_path("/m:r/l[k='a\\nb\"c']");
         assert_eq!(c.steps()[1].predicate, key("k", "a\\nb\"c"));
-        // Espaces tolérés autour de « = » et dans les crochets, y compris retours à la ligne.
+        // Spaces tolerated around "=" and inside brackets, including line breaks.
         let c = cur_path("/m:r/l[ \t\nk\n=\t'v' ][ j = \"w\" ]");
         assert_eq!(
             c.steps()[1].predicate,
@@ -959,15 +959,15 @@ mod tests {
         );
         let c = cur_path("/m:r/f[ . = 'v' ]");
         assert_eq!(c.steps()[1].predicate, Predicate::DataValue("v".to_owned()));
-        // Préfixe de module sur un nom de clé : ignoré.
+        // Module prefix on a key name: ignored.
         let c = cur_path("/m:r/l[m:k='v']");
         assert_eq!(c.steps()[1].predicate, key("k", "v"));
-        // Noms avec tiret, point, souligné et chiffres.
+        // Names with hyphen, dot, underscore and digits.
         let c = cur_path("/m-1:_r.x/l-2[k_3.4='v']");
         assert_eq!(c.steps()[0].module.as_deref(), Some("m-1"));
         assert_eq!(c.steps()[0].name, "_r.x");
         assert_eq!(c.steps()[1].predicate, key("k_3.4", "v"));
-        // Plusieurs prédicats de clé et une valeur répétée restent tels qu'écrits.
+        // Several key predicates and a repeated value remain as written.
         let c = cur_path("/m:r/l[k='1'][k='2']");
         assert_eq!(
             c.steps()[1].predicate.clone(),
@@ -1037,12 +1037,12 @@ mod tests {
             Predicate::Keys(vec![("a".to_owned(), "9".to_owned())])
                 < Predicate::Keys(vec![("b".to_owned(), "1".to_owned())])
         );
-        // Étapes : module (None avant Some), nom, prédicat.
+        // Steps: module (None before Some), name, predicate.
         assert!(Step::simple(None, "z") < Step::simple(Some("a"), "a"));
         assert!(Step::simple(Some("a"), "b") < Step::simple(Some("b"), "a"));
         assert!(Step::simple(Some("a"), "a") < Step::simple(Some("a"), "b"));
         assert!(Step::simple(Some("a"), "a") < Step::new_value(Some("a"), "a", key("k", "1")));
-        // Chemins : pas à pas ; un préfixe est plus petit.
+        // Paths: step by step; a prefix is smaller.
         assert!(cur_path("/m:a") < cur_path("/m:a/b"));
         assert!(cur_path("/m:a/b") < cur_path("/m:a/c"));
         assert!(cur_path("/m:a[k='10']") < cur_path("/m:a[k='9']"));
@@ -1052,7 +1052,7 @@ mod tests {
     #[test]
     fn resolve_kind_and_predicate_errors() {
         let c = context();
-        // Nœuds qui ne sont pas des données représentables, liste sans clé.
+        // Nodes that are not representable data, list without key.
         for t in [
             "/t-unite:racine/donnees",
             "/t-unite:action-x",
@@ -1066,13 +1066,13 @@ mod tests {
                 other => panic!("{t} devait donner GenreIncompatible, obtenu {other:?}"),
             }
         }
-        // Racine : pas un nœud.
+        // Root: not a node.
         assert!(matches!(
             DataPath::root().resolve(&c),
             Err(DataError::IncompatibleKind { path, .. }) if path.is_root()
         ));
-        // Prédicats invalides : feuille, clé inconnue, clé répétée, [.] sur une liste, clés sur une
-        // liste de feuilles.
+        // Invalid predicates: leaf, unknown key, repeated
+        // key, [.] on a list, keys on a leaf-list.
         for t in [
             "/t-unite:racine/nom-hote[x='1']",
             "/t-unite:racine/interface[x='a']",
@@ -1088,7 +1088,7 @@ mod tests {
                 "{t}"
             );
         }
-        // Liste de feuilles sans valeur, liste sans clés.
+        // Leaf-list without value, list without keys.
         assert!(matches!(
             cur_path("/t-unite:racine/libres").resolve(&c),
             Err(DataError::MissingKeys { keys, .. }) if keys == vec![".".to_owned()]
@@ -1097,12 +1097,12 @@ mod tests {
             cur_path("/t-unite:racine/interface").resolve(&c),
             Err(DataError::MissingKeys { keys, .. }) if keys == vec!["nom".to_owned()]
         ));
-        // Une clé inconnue l'emporte sur une clé manquante.
+        // An unknown key takes precedence over a missing key.
         assert!(matches!(
             cur_path("/t-unite:racine/voisin[adresse='1'][x='2']").resolve(&c),
             Err(DataError::InvalidPredicate { .. })
         ));
-        // Valeur de liste de feuilles invalide.
+        // Invalid leaf-list value.
         match cur_path("/t-unite:racine/libres[.='x']").resolve(&c) {
             Err(DataError::InvalidValue { path, value, .. }) => {
                 assert_eq!(value, "x");
@@ -1110,8 +1110,8 @@ mod tests {
             }
             other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
         }
-        // Valeur invalide pour la seconde clé : le chemin d'erreur garde les clés dans l'ordre de
-        // `key`, la première canonique, la seconde telle qu'écrite.
+        // Invalid value for the second key: the error path keeps the keys
+        // in the order of `key`, the first canonical, the second as written.
         match cur_path("/t-unite:racine/voisin[vrf='r'][adresse='+7x']").resolve(&c) {
             Err(DataError::InvalidValue { path, value, .. }) => {
                 assert_eq!(value, "+7x");
@@ -1144,13 +1144,13 @@ mod tests {
     #[test]
     fn resolve_unknown_nodes_and_invalid_names() {
         let c = context();
-        // Premier pas sans module : inconnu (le chemin construit à la main n'est pas normalisé).
+        // First step without a module: unknown (a hand-built path is not normalized).
         let without_module = DataPath::from_steps(vec![Step::simple(None, "racine")]);
         assert!(matches!(
             without_module.resolve(&c),
             Err(DataError::UnknownPath { .. })
         ));
-        // Module hérité du pas précédent.
+        // Module inherited from the previous step.
         let inherits = DataPath::from_steps(vec![
             Step::simple(Some("t-unite"), "racine"),
             Step::simple(None, "nom-hote"),
@@ -1158,7 +1158,7 @@ mod tests {
         let (normalized, node) = inherits.resolve(&c).expect("module hérité");
         assert_eq!(node.name(), "nom-hote");
         assert_eq!(normalized, cur_path("/t-unite:racine/nom-hote"));
-        // Noms qui ne sont pas des identifiants : jamais interprétés comme un chemin de schéma.
+        // Names that are not identifiers: never interpreted as a schema path.
         for (module, name) in [
             ("t-unite", "racine/nom-hote"),
             ("t-unite", ""),
@@ -1173,12 +1173,12 @@ mod tests {
                 "{module}:{name}"
             );
         }
-        // Module inconnu, nœud inconnu sous un nœud connu.
+        // Unknown module, unknown node under a known node.
         assert!(matches!(
             cur_path("/inconnu:racine").resolve(&c),
             Err(DataError::UnknownPath { .. })
         ));
-        // Choix transparent au premier niveau.
+        // Transparent choice at the top level.
         let (_, h1) = cur_path("/t-unite:h1").resolve(&c).expect("h1");
         assert_eq!(h1.name(), "h1");
         assert_eq!(predicate_text(&Predicate::NoneValue), "");

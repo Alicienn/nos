@@ -1,6 +1,6 @@
-//! Propriétés du codec XML de `nos-data` (WP113T) : aller-retour, stabilité des octets, éditions,
-//! robustesse face à des octets hostiles. Les modules YANG viennent de
-//! `tests/fixtures/codec_xml/schema/`.
+//! Properties of the XML codec of `nos-data` (WP113T): round
+//! trip, byte stability, edits, robustness against
+//! hostile bytes. The YANG modules come from `tests/fixtures/codec_xml/schema/`.
 
 #[cfg(test)]
 mod tests {
@@ -56,7 +56,7 @@ mod tests {
         }
     }
 
-    /// Décodage avec les nœuds `config false` (I12).
+    /// Decoding with the nodes `config false` (I12).
     fn everything() -> DecodingOptions {
         DecodingOptions {
             scope: Scope::All,
@@ -115,9 +115,9 @@ mod tests {
         a.create(c).unwrap();
     }
 
-    // ------------------------------------------------------------ générateurs
+    // ------------------------------------------------------------ generators
 
-    /// Texte libre : caractères spéciaux du XML, retours chariot, tabulations, accents.
+    /// Free text: special XML characters, carriage returns, tabs, accents.
     fn text() -> impl Strategy<Value = String> {
         "[a-zA-Z0-9 <>&\"'é\r\n\t]{0,20}"
     }
@@ -126,7 +126,7 @@ mod tests {
         "[a-zA-Z0-9 <>&\"'é\r\n\t]{1,20}"
     }
 
-    /// Texte sûr pour une valeur d'attribut (pas de `\n` ni de tabulation).
+    /// Text safe for an attribute value (no `\n` or tab).
     fn attribute_text() -> impl Strategy<Value = String> {
         "[a-zA-Z0-9 <>&\"'é]{1,10}"
     }
@@ -342,8 +342,8 @@ mod tests {
         }
     }
 
-    /// Construit l'arbre de `s`. Avec `inverse`, les listes `ordered-by system` sont insérées
-    /// dans l'ordre inverse (l'arbre obtenu doit être le même).
+    /// Builds the tree of `s`. With `inverse`, the lists `ordered-by system` are inserted
+    /// in reverse order (the resulting tree must be the same).
     fn build(s: &Spec, inverse: bool) -> DataTree {
         let mut a = DataTree::new(ctx());
         let r = root_child();
@@ -413,7 +413,7 @@ mod tests {
         a
     }
 
-    // ------------------------------------------------------- éditions tirées
+    // ------------------------------------------------------- drawn edits
 
     #[derive(Debug, Clone)]
     struct EdIface {
@@ -567,7 +567,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------- octets hostiles
+    // ------------------------------------------------------- hostile bytes
 
     fn random_bytes() -> impl Strategy<Value = Vec<u8>> {
         proptest::collection::vec(any::<u8>(), 0..2048)
@@ -657,7 +657,7 @@ mod tests {
         Ok(())
     }
 
-    // ------------------------------------------------------------- propriétés
+    // ------------------------------------------------------------- properties
 
     proptest! {
         #![proptest_config(config())]

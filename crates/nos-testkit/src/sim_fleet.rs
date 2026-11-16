@@ -1,6 +1,6 @@
-//! Flotte de simulateurs NETCONF dans un seul processus.
+//! Fleet of NETCONF simulators in a single process.
 //!
-//! Contrat de WP016. Tous les corps sont `unimplemented!()` ici.
+//! Contract of WP016. All the bodies are `unimplemented!()` here.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
@@ -14,51 +14,51 @@ use crate::sim_netconf::{
     HostKey, SharedHostKey, ConfigSimulator, SimulatorError, SimulatorHandle, Simulator,
 };
 
-/// Nombre maximal de simulateurs en cours de démarrage au même instant.
+/// Maximum number of simulators starting at the same time.
 const PARALLEL_STARTUPS: usize = 64;
 
-/// Configuration d'une flotte.
+/// Configuration of a fleet.
 ///
-/// Les équipements s'appellent `<prefix_name><index on 5 digits>`, l'index commençant à 1
-/// (`sim-00001`). Avec `port_base` à 0, le système choisit les ports ; sinon l'équipement
-/// d'index `i` écoute sur `port_base + i - 1`.
+/// The devices are named `<prefix_name><index on 5 digits>`, with the index starting at 1
+/// (`sim-00001`). With `port_base` at 0, the system chooses the ports; otherwise the device
+/// of index `i` listens on `port_base + i - 1`.
 ///
-/// Pas de `PartialEq` : le gabarit contient une clé d'hôte opaque.
+/// No `PartialEq`: the template contains an opaque host key.
 #[derive(Debug, Clone)]
 pub struct ConfigFleet {
-    /// Début du nom de chaque équipement.
+    /// Start of each device's name.
     pub prefix_name: String,
-    /// Nombre d'équipements.
+    /// Number of devices.
     pub count: usize,
-    /// Configuration commune ; `name`, `listen` et les comportements sont réglés par équipement.
+    /// Common configuration; `name`, `listen` and the behaviors are set per device.
     pub template: ConfigSimulator,
-    /// Adresse IP d'écoute commune.
+    /// Common listening IP address.
     pub ip: IpAddr,
-    /// Premier port (0 : ports choisis par le système).
+    /// First port (0: ports chosen by the system).
     pub port_base: u16,
-    /// Comportements propres à certains équipements, par index (à partir de 1) ; ils
-    /// remplacent ceux du gabarit.
+    /// Behaviors specific to certain devices, by index (starting at 1); they
+    /// replace those of the template.
     pub overloads: BTreeMap<usize, Behaviors>,
 }
 
-/// Point d'entrée des flottes.
+/// Entry point of the fleets.
 #[derive(Debug)]
 pub struct Fleet;
 
 impl Fleet {
-    /// Démarre tous les équipements d'une flotte.
+    /// Starts all devices of a fleet.
     ///
-    /// Règle de mémoire : une seule clé d'hôte (`HostKey::Shared`, générée ou chargée une
-    /// fois si le gabarit dit `Generated` ou `File`) et une seule configuration initiale
-    /// (`Arc<NodeXml>` du gabarit, partagée par tous les magasins) sont communes à toute la
-    /// flotte ; la configuration n'est copiée que lorsqu'un équipement la modifie.
+    /// Memory rule: a single host key (`HostKey::Shared`, generated or loaded once
+    /// if the template says `Generated` or `File`) and a single initial configuration
+    /// (`Arc<NodeXml>` of the template, shared by all stores) are common to the whole
+    /// fleet; the configuration is copied only when a device modifies it.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// - [`SimulatorError::Configuration`] si `count == 0` ou si `port_base != 0` et que
-    ///   `port_base + count - 1` dépasse 65535 (rien n'est démarré) ;
-    /// - l'[`SimulatorError`] du premier équipement qui ne démarre pas (port occupé...) ;
-    ///   ceux déjà démarrés sont arrêtés.
+    /// - [`SimulatorError::Configuration`] if `count == 0` or if `port_base != 0` and that
+    ///   `port_base + count - 1` exceeds 65535 (nothing is started);
+    /// - the [`SimulatorError`] of the first device that does not start (port in use...);
+    ///   those already started are stopped.
     ///
     /// ```no_run
     /// use std::collections::BTreeMap;
@@ -110,7 +110,7 @@ impl Fleet {
                 });
             }
         }
-        // Une seule clé d'hôte pour toute la flotte.
+        // A single host key for the whole fleet.
         let key = match &template.host_key {
             HostKey::File(path) => Arc::new(SharedHostKey::do_load(path)?),
             HostKey::Generated => Arc::new(SharedHostKey::generate()?),
@@ -126,7 +126,7 @@ impl Fleet {
             let port = if port_base == 0 {
                 0
             } else {
-                // Borne vérifiée plus haut : `port_base + index - 1 <= 65535`.
+                // Bound checked above: `port_base + index - 1 <= 65535`.
                 u16::try_from(usize::from(port_base) + index - 1).unwrap_or(u16::MAX)
             };
             device.listen = SocketAddr::new(ip, port);
@@ -135,7 +135,7 @@ impl Fleet {
             }
             let limit = Arc::clone(&limit);
             tasks.spawn(async move {
-                // Le sémaphore n'est jamais fermé.
+                // The semaphore is never closed.
                 let _permitted = limit.acquire().await;
                 (index, Simulator::start(device).await)
             });
@@ -177,7 +177,7 @@ impl Fleet {
     }
 }
 
-/// Poignée d'une flotte démarrée.
+/// Handle of a started fleet.
 #[derive(Debug)]
 pub struct FleetHandle {
     simulators: Vec<SimulatorHandle>,
@@ -185,7 +185,7 @@ pub struct FleetHandle {
 }
 
 impl FleetHandle {
-    /// Nombre d'équipements démarrés.
+    /// Number of started devices.
     ///
     /// ```no_run
     /// # fn f(fleet: &nos_testkit::sim_fleet::FleetHandle) {
@@ -196,7 +196,7 @@ impl FleetHandle {
         self.simulators.len()
     }
 
-    /// Nom et adresse de chaque équipement, dans l'ordre des index.
+    /// Name and address of each device, in index order.
     ///
     /// ```no_run
     /// # fn f(fleet: &nos_testkit::sim_fleet::FleetHandle) {
@@ -210,7 +210,7 @@ impl FleetHandle {
             .collect()
     }
 
-    /// Poignée d'un équipement, par son nom.
+    /// Handle of a device, by its name.
     ///
     /// ```no_run
     /// # fn f(fleet: &nos_testkit::sim_fleet::FleetHandle) {
@@ -221,7 +221,7 @@ impl FleetHandle {
         self.index.get(name).and_then(|i| self.simulators.get(*i))
     }
 
-    /// Arrête tous les équipements.
+    /// Stops all devices.
     ///
     /// ```no_run
     /// # async fn f(fleet: nos_testkit::sim_fleet::FleetHandle) {
@@ -233,9 +233,9 @@ impl FleetHandle {
     }
 }
 
-/// Mémoire résidente du processus courant, en octets.
+/// Resident memory of the current process, in bytes.
 ///
-/// Sous Linux, la valeur lue dans le système ; ailleurs, `None`.
+/// On Linux, the value read from the system; elsewhere, `None`.
 ///
 /// ```no_run
 /// use nos_testkit::sim_fleet::resident_memory_bytes;
@@ -252,10 +252,10 @@ pub fn resident_memory_bytes() -> Option<u64> {
     pages.checked_mul(PAGE_SIZE)
 }
 
-/// Taille de page supposée pour `/proc/self/statm`.
+/// Assumed page size for `/proc/self/statm`.
 const PAGE_SIZE: u64 = 4096;
 
-/// Arrête tous les simulateurs en parallèle (chacun attend jusqu'à 2 s ses connexions).
+/// Stops all simulators in parallel (each waits up to 2 s for its connections).
 async fn stop_all(simulators: Vec<SimulatorHandle>) {
     let mut tasks = JoinSet::new();
     for sim in simulators {
@@ -300,8 +300,8 @@ mod tests {
 
     #[tokio::test]
     async fn last_permitted_port_is_not_configuration_error() {
-        // La borne 65535 est incluse. Le port peut être occupé sur la machine : seule une
-        // erreur de configuration serait un défaut.
+        // The bound 65535 is included. The port may be in use on the machine: only a
+        // configuration error would be a defect.
         match Fleet::start(fleet(1, 65535)).await {
             Ok(f) => {
                 assert_eq!(f.count(), 1);

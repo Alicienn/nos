@@ -1,17 +1,17 @@
-//! Tests d'acceptation verrouillés (WP319T) : le bac à sable de `nos-services` (tester un service sans
-//! équipement, `BRIEF-SIG-2`), selon le contrat WP302 §8 (version finale).
+//! Locked acceptance tests (WP319T): the sandbox of `nos-services` (testing a service without a device,
+//! `BRIEF-SIG-2`), according to the WP302 §8 contract (final version).
 //!
-//! Le bac à sable fait tourner **le même** `CycleServices::compute` que la production, en mémoire :
-//! aucun réseau, aucun magasin, aucun fichier, aucune `async`. Ce fichier n'ouvre aucune socket et
-//! n'utilise aucune connexion : chaque test est une fonction ordinaire.
+//! The sandbox runs **the same** `CycleServices::compute` as production, in memory: no
+//! network, no store, no file, no `async`. This file opens no socket and
+//! uses no connection: each test is an ordinary function.
 //!
-//! Les modèles et les templates sont inventés et écrits ici ; seuls les noms imposés par
-//! l'interopérabilité (module `tailf-ncs` réduit à `servicepoint`, racine `config-template`, noms
-//! `devices`, `device`, `name`, `config`) sont repris. Aucun fichier de fixture.
+//! The models and templates are invented and written here; only the names imposed by
+//! interoperability (module `tailf-ncs` reduced to `servicepoint`, root `config-template`, names
+//! `devices`, `device`, `name`, `config`) are taken over. No fixture file.
 //!
-//! Points laissés libres (le contrat ne les fixe pas) : le texte des messages d'erreur ; la forme
-//! exacte du chemin dans une erreur de validation au-delà de « il nomme la feuille fautive » ; les
-//! avertissements du plan ; le contenu de `Debug`.
+//! Points left free (the contract does not fix them): the text of error messages; the exact
+//! form of the path in a validation error beyond "it names the faulty leaf"; the plan's
+//! warnings; the content of `Debug`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -32,7 +32,7 @@ use nos_services::template::evaluation::SchemasProvider;
 use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 use proptest::prelude::*;
 
-/// Module minimal de test (inventé) : il ne déclare que l'extension `servicepoint`.
+/// Minimal test module (invented): it only declares the extension `servicepoint`.
 const T_NCS: &str = r#"
 module tailf-ncs {
   yang-version 1.1;
@@ -42,7 +42,7 @@ module tailf-ncs {
 }
 "#;
 
-/// Modèle de service (inventé) : trois listes, chacune liée à un point de service.
+/// Service model (invented): three lists, each linked to a service point.
 const T_SVC: &str = r#"
 module t-svc {
   yang-version 1.1; namespace "urn:nos:test:svc"; prefix ts;
@@ -71,7 +71,7 @@ module t-svc {
 }
 "#;
 
-/// Modèle d'équipement (inventé) : `vrf` est une référence vers la liste `vrf` de l'équipement.
+/// Device model (invented): `vrf` is a reference to the device's list `vrf`.
 const T_DEVICE: &str = r#"
 module t-equip {
   yang-version 1.1; namespace "urn:nos:test:equip"; prefix te;
@@ -144,7 +144,7 @@ const TPL_ACL: &str = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0
 </config-template>
 "#;
 
-// --- Aides (aucune assertion ici : elles sont toutes dans les tests) ---
+// --- Helpers (no assertion here: they are all in the tests) ---
 
 trait Expected<T> {
     fn expected(self) -> T;
@@ -159,7 +159,7 @@ impl<T, E: Debug> Expected<T> for Result<T, E> {
     }
 }
 
-/// Contextes de service et d'équipement, compilés à neuf.
+/// Service and device contexts, compiled fresh.
 fn build_models() -> (Arc<YangContext>, Arc<YangContext>) {
     let svc = ContextBuilder::new()
         .add_module_text(T_NCS, FormatSource::Yang)
@@ -185,7 +185,7 @@ fn p(text: &str) -> DataPath {
     DataPath::parse(text).expected()
 }
 
-/// Registre avec les trois templates du modèle de service.
+/// Registry with the three templates of the service model.
 fn registry_complete() -> Arc<ServicePointRegistry> {
     let registry = ServicePointRegistry::new();
     for (name, source) in [
@@ -199,7 +199,7 @@ fn registry_complete() -> Arc<ServicePointRegistry> {
     Arc::new(registry)
 }
 
-/// Config d'un équipement : un nom d'hôte et la VRF « blanc ».
+/// Config of a device: a hostname and the VRF "blanc".
 fn config_initial(device_ref: &Arc<YangContext>, name: &str) -> DataTree {
     let mut a = DataTree::new(device_ref.clone());
     a.define_text(&p("/t-equip:systeme/nom-hote"), name)
@@ -234,7 +234,7 @@ fn create_vpn(name: &str) -> OperationService {
     }
 }
 
-/// Valeur d'une feuille d'un arbre, si elle existe.
+/// Value of a leaf of a tree, if it exists.
 fn value(a: &DataTree, path: &str) -> Option<DataValue> {
     a.obtain(&p(path)).and_then(|v| v.value().cloned())
 }
@@ -243,7 +243,7 @@ fn text(s: &str) -> Option<DataValue> {
     Some(DataValue::Chain(s.to_owned()))
 }
 
-/// Un bac avec les équipements donnés (config initiale de chaque) et les données de service.
+/// A sandbox with the given devices (initial config of each) and the service data.
 fn sandbox_with(
     registry: &Arc<ServicePointRegistry>,
     devices: &[&str],
@@ -264,7 +264,7 @@ fn sandbox_with(
     sandbox
 }
 
-/// Fournisseur de schémas de la production, bâti sur les mêmes équipements que le bac.
+/// Schema provider of production, built on the same devices as the sandbox.
 struct Provider(BTreeMap<String, Arc<YangContext>>);
 
 impl SchemasProvider for Provider {
@@ -283,7 +283,7 @@ impl SchemasProvider for Provider {
     }
 }
 
-/// Le plan de `CycleServices::compute` (celui de la production) pour les mêmes entrées que le bac.
+/// The plan of `CycleServices::compute` (the production one) for the same inputs as the sandbox.
 fn plan_of_cycle(
     registry: &Arc<ServicePointRegistry>,
     devices: &[&str],
@@ -313,7 +313,7 @@ fn plan_of_cycle(
         .expected()
 }
 
-/// Les entrées (noms) d'un dossier, pour comparer avant et après.
+/// The entries (names) of a folder, to compare before and after.
 fn list_entries(folder: &std::path::Path) -> BTreeSet<String> {
     match std::fs::read_dir(folder) {
         Ok(entries) => entries
@@ -335,7 +335,7 @@ fn sandbox_synchronous_execution_without_network() {
     write(&mut data, "/t-svc:vpn-double[nom='d1']/secours", "r2");
     let mut sandbox = sandbox_with(&registry_complete(), &["r1", "r2"], data);
 
-    // Appel depuis une fonction ordinaire : `execute` n'est pas asynchrone (sinon, ceci ne compile pas).
+    // Call from an ordinary function: `execute` is not asynchronous (otherwise, this does not compile).
     let outcome = sandbox.execute(&[OperationService::Create {
         instance: IdInstance::from_path(&p("/t-svc:vpn-double[nom='d1']")),
         point: "vpn-p2".to_owned(),
@@ -380,7 +380,7 @@ fn sandbox_parity_with_cycle() {
         outcome.plan.touched_devices(),
         BTreeSet::from(["r1".to_owned(), "r2".to_owned()])
     );
-    // Les configs du bac sont les cibles du plan.
+    // The sandbox configs are the plan's targets.
     for eq in ["r1", "r2"] {
         assert_eq!(
             sandbox.config(eq),
@@ -428,8 +428,8 @@ fn sandbox_disk_cleanup() {
     add_vpn(&mut data, "v1", "r1", 1500);
 
     if std::env::var_os(CHILD_VARIABLE).is_some() {
-        // Processus enfant : son dossier temporaire (TMPDIR) et son dossier courant sont le dossier
-        // réservé, vide au départ ; le bac à sable ne doit rien y laisser.
+        // Child process: its temporary folder (TMPDIR) and its current folder are the reserved
+        // folder, empty at the start; the sandbox must leave nothing there.
         let temporary = std::env::temp_dir();
         let current = std::env::current_dir().unwrap_or_else(|_| temporary.clone());
         let before_temp = list_entries(&temporary);
@@ -449,8 +449,8 @@ fn sandbox_disk_cleanup() {
         return;
     }
 
-    // Processus parent : dossier réservé à ce test, test relancé en enfant avec TMPDIR et le
-    // dossier courant pointant dessus (aucune interférence avec les autres tests en parallèle).
+    // Parent process: folder reserved for this test, test re-run as a child with TMPDIR and the
+    // current folder pointing to it (no interference with the other tests running in parallel).
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -506,10 +506,10 @@ fn sandbox_updates_configs_and_memory() {
         value(r1, "/t-equip:interface[nom='v1']/description"),
         text("vpn-v1")
     );
-    // La config d'origine est gardée.
+    // The original config is kept.
     assert_eq!(value(r1, "/t-equip:systeme/nom-hote"), text("r1"));
 
-    // L'autre équipement n'a pas bougé ; un équipement inconnu n'a pas de config.
+    // The other device did not move; an unknown device has no config.
     assert_eq!(sandbox.config("r2"), Some(&config_initial(device_ref, "r2")));
     assert!(sandbox.config("r9").is_none());
 
@@ -550,7 +550,7 @@ fn sandbox_modification_updates() {
     let mut sandbox = sandbox_with(&registry, &["r1"], data.clone());
     sandbox.execute(&[create_vpn("v1")]).expected();
 
-    // Les données changent : la modification recalcule l'instance.
+    // The data changes: the change recomputes the instance.
     write(&mut data, "/t-svc:vpn[nom='v1']/mtu", "9000");
     sandbox.load_data(data);
     let outcome = sandbox
@@ -584,7 +584,7 @@ fn sandbox_unknown_device() {
         matches!(&denial, Err(ServiceError::AbsentDeviceSchema { device }) if device == "r9"),
         "SchemaEquipementAbsent(r9) attendu, obtenu {denial:?}"
     );
-    // Bac inchangé.
+    // Sandbox unchanged.
     assert_eq!(sandbox.config("r1"), Some(&config_initial(device_ref, "r1")));
     assert!(sandbox.config("r9").is_none());
     assert!(sandbox.memory().instances().is_empty());
@@ -599,7 +599,7 @@ fn sandbox_atomic_failure() {
     add_vpn(&mut data, "v9", "r9", 1500);
     let mut sandbox = sandbox_with(&registry_complete(), &["r1"], data);
 
-    // v1 est calculable, v9 non : rien n'est gardé, pas même v1.
+    // v1 is computable, v9 is not: nothing is kept, not even v1.
     let denial = sandbox.execute(&[create_vpn("v1"), create_vpn("v9")]);
     assert!(
         matches!(&denial, Err(ServiceError::AbsentDeviceSchema { device }) if device == "r9"),
@@ -608,7 +608,7 @@ fn sandbox_atomic_failure() {
     assert_eq!(sandbox.config("r1"), Some(&config_initial(device_ref, "r1")));
     assert!(sandbox.memory().instances().is_empty());
 
-    // Le bac reste utilisable après l'erreur.
+    // The sandbox remains usable after the error.
     let outcome = sandbox.execute(&[create_vpn("v1")]).expected();
     assert!(!outcome.plan.is_empty());
     assert_eq!(sandbox.memory().instances(), vec![id_vpn("v1")]);
@@ -620,7 +620,7 @@ fn sandbox_empty_profile_refused() {
     let (_, device_ref) = models();
     let mut sandbox = Sandbox::new(registry_complete());
 
-    // Profil vide.
+    // Empty profile.
     let denial = sandbox.add_device("r1", "", device_ref.clone(), config_initial(device_ref, "r1"));
     assert!(
         matches!(&denial, Err(ServiceError::InvalidDevice { .. })),
@@ -628,7 +628,7 @@ fn sandbox_empty_profile_refused() {
     );
     assert!(sandbox.config("r1").is_none(), "bac inchangé");
 
-    // Identifiant vide.
+    // Empty identifier.
     let denial = sandbox.add_device(
         "",
         "profil-test",
@@ -640,7 +640,7 @@ fn sandbox_empty_profile_refused() {
         "identifiant vide : {denial:?}"
     );
 
-    // Premier ajout correct, puis identifiant déjà ajouté : la config d'origine reste.
+    // First correct addition, then identifier already added: the original config remains.
     let origin = config_initial(device_ref, "origine");
     sandbox.add_device("r1", "profil-test", device_ref.clone(), origin.clone())
         .expected();
@@ -663,7 +663,7 @@ fn sandbox_config_on_other_schema_refused() {
     let (svc, device_ref) = models();
     let mut sandbox = Sandbox::new(registry_complete());
 
-    // La config est bâtie sur le schéma du service, pas sur celui donné pour l'équipement.
+    // The config is built on the service's schema, not on the one given for the device.
     let denial = sandbox.add_device(
         "r1",
         "profil-test",
@@ -685,7 +685,7 @@ fn sandbox_instance_without_service_point() {
     add_vpn(&mut data, "v1", "r1", 1500);
     let mut sandbox = sandbox_with(&registry_complete(), &["r1"], data.clone());
 
-    // Point jamais enregistré.
+    // Point never registered.
     let denial = sandbox.execute(&[OperationService::Create {
         instance: id_vpn("v1"),
         point: "inconnu-p".to_owned(),
@@ -697,7 +697,7 @@ fn sandbox_instance_without_service_point() {
     assert_eq!(sandbox.config("r1"), Some(&config_initial(device_ref, "r1")));
     assert!(sandbox.memory().instances().is_empty());
 
-    // Registre vide : même le bon point est inconnu.
+    // Empty registry: even the right point is unknown.
     let empty = Arc::new(ServicePointRegistry::new());
     let mut sandbox = sandbox_with(&empty, &["r1"], data);
     let denial = sandbox.execute(&[create_vpn("v1")]);
@@ -721,7 +721,7 @@ fn sandbox_unknown_instance_without_data() {
     )
     .expected();
 
-    // Sans `load_data`, aucune instance n'existe.
+    // Without `load_data`, no instance exists.
     let denial = sandbox.execute(&[create_vpn("v1")]);
     assert!(
         matches!(&denial, Err(ServiceError::InstanceUnknown { .. })),
@@ -735,13 +735,13 @@ fn sandbox_unknown_instance_without_data() {
 fn sandbox_invalid_data() {
     let (svc, device_ref) = models();
 
-    // Une valeur du mauvais type est refusée dès la construction de l'arbre de données.
+    // A value of the wrong type is refused as soon as the data tree is built.
     let mut bad = data_empties(svc);
     let denial = bad.define_text(&p("/t-svc:vpn[nom='v1']/mtu"), "abc");
     assert!(denial.is_err(), "{denial:?}");
 
-    // Ce que `execute` détecte : la config obtenue viole le schéma de l'équipement (référence
-    // vers une VRF qui n'existe pas sur l'équipement).
+    // What `execute` detects: the obtained config violates the device's schema (reference to a VRF that
+    // does not exist on the device).
     let mut data = data_empties(svc);
     add_vpn(&mut data, "v1", "r1", 1500);
     write(&mut data, "/t-svc:vpn[nom='v1']/vrf", "inconnue");
@@ -762,7 +762,7 @@ fn sandbox_invalid_data() {
         named,
         "Donnees(Validation) qui nomme la feuille fautive attendu, obtenu {denial:?}"
     );
-    // Rien d'appliqué.
+    // Nothing applied.
     assert_eq!(sandbox.config("r1"), Some(&config_initial(device_ref, "r1")));
     assert!(sandbox.memory().instances().is_empty());
 }
@@ -796,7 +796,7 @@ proptest! {
         prop_assert_eq!(r1.plan.memory_after(), plan_cycle.memory_after());
         prop_assert_eq!(first.memory(), plan_cycle.memory_after());
 
-        // Deux exécutions sur les mêmes entrées donnent le même plan.
+        // Two executions on the same inputs give the same plan.
         let mut second = sandbox_with(&registry, &refs, data);
         let r2 = second.execute(&operations).expected();
         prop_assert_eq!(r1.plan.differences(), r2.plan.differences());

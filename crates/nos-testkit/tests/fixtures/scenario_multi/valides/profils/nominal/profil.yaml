@@ -1,4 +1,4 @@
-# Profil de test inventé (aucune marque réelle) : gNMI, OpenConfig, sans secret.
+# Invented test profile (no real brand): gNMI, OpenConfig, no secret.
 name: nominal
 brand: demo
 model: simulateur

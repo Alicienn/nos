@@ -1,6 +1,6 @@
-//! Propositions de plans soumises à validation (J7 ; contrat WP701 §6, corps WP720).
+//! Plan proposals submitted for validation (J7; contract WP701 §6, body WP720).
 //!
-//! Parcours « proposition → plan commenté → validation → déploiement » (`BRIEF-SIG-3`) :
+//! Path "proposal → commented plan → validation → deployment" (`BRIEF-SIG-3`):
 //!
 //! ```text
 //! Brouillon --calculer_plan--> PlanCalcule --commenter/soumettre--> EnRevue
@@ -9,12 +9,12 @@
 //! Approuvee --deployer, plan changé--> Perimee
 //! ```
 //!
-//! `RejectedProposal`, `Deployed`, `Unsuccessful` and `Stale` sont finales. L'author ne peut never approuver
-//! sa proposal (four yeux). L'approbation listener on l'**fingerprint de content** du plan
-//! ([`fingerprint_content`], without `version_base`) que le réviseur fournit since le plan montré ; item
-//! fingerprint différente de celle who est current_entry est refusée. Au déploiement, le plan est recalculé sub les
-//! locks ; s'il diffère, current proposal devient `Stale` and nothing n'est envoyé
-//! (`BRIEF-SIG-1`). Chaque transition est écrite with son entrée d'audit inside one only commit.
+//! `RejectedProposal`, `Deployed`, `Unsuccessful` and `Stale` are final. The author can never approve
+//! their own proposal (four eyes). The approval covers the **content fingerprint** of the plan
+//! ([`fingerprint_content`], without `version_base`) that the reviewer supplies from the plan shown; a
+//! fingerprint different from the current one is refused. At deployment, the plan is recomputed under the
+//! locks; if it differs, the proposal becomes `Stale` and nothing is sent
+//! (`BRIEF-SIG-1`). Each transition is written with its audit entry in a single commit.
 //!
 //! ```
 //! use nos_txn::propositions::StatutProposition;
@@ -621,24 +621,24 @@ fn verdicts_for_approval(
     Ok(outcome)
 }
 
-/// Droit NACM demandé pour approuver une proposition.
+/// NACM right required to approve a proposal.
 pub const PERMISSION_VALIDATION: &str = "nos:valider-proposition";
-/// Préfixe des annexes de propositions.
+/// Prefix of the proposal attachments.
 pub const PROPOSAL_ANNEX_PREFIX: &str = "propositions/";
-/// Étiquette de domaine de l'empreinte de contenu.
+/// Domain label of the content fingerprint.
 pub const CONTENT_LABEL: &str = "nos-proposition-v1";
-/// Taille maximale d'un titre (octets).
+/// Maximum size of a title (bytes).
 pub const TITLE_MAX: usize = 256;
-/// Taille maximale d'un commentaire (octets).
+/// Maximum size of a comment (bytes).
 pub const COMMENT_MAX: usize = 16 * 1024;
-/// Nombre maximal de commentaires par proposition.
+/// Maximum number of comments per proposal.
 pub const COMMENTS_MAX: usize = 10_000;
-/// Nombre maximal de propositions rendues par page.
+/// Maximum number of proposals returned per page.
 pub const PROPOSALS_PAGE_MAX: usize = 1000;
-/// Nombre maximal d'essais de déploiement quand la base bouge entre recalcul et verrous.
+/// Maximum number of deployment attempts when the database changes between recomputation and locks.
 pub const DEPLOYMENT_ATTEMPTS: usize = 3;
 
-/// Identifiant : `p-` suivi de 16 chiffres hexadécimaux minuscules.
+/// Identifier: `p-` followed by 16 lowercase hexadecimal digits.
 ///
 /// ```
 /// use nos_txn::proposals::ProposalIdentifier;
@@ -649,17 +649,17 @@ pub const DEPLOYMENT_ATTEMPTS: usize = 3;
 pub struct ProposalIdentifier(u64);
 
 impl ProposalIdentifier {
-    /// Identifiant depuis sa valeur (relecture, tests).
+    /// Identifier from its value (review, tests).
     pub fn from_value(value: u64) -> ProposalIdentifier {
         ProposalIdentifier(value)
     }
 
-    /// Identifiant neuf (même source que `IdTransaction::new`).
+    /// New identifier (same source as `IdTransaction::new`).
     pub fn new() -> ProposalIdentifier {
         ProposalIdentifier(crate::tracked::IdTransaction::new().value())
     }
 
-    /// La valeur.
+    /// The value.
     pub fn value(&self) -> u64 {
         self.0
     }
@@ -674,7 +674,7 @@ impl fmt::Display for ProposalIdentifier {
 impl FromStr for ProposalIdentifier {
     type Err = ProposalError;
 
-    /// Strict : `p-` puis exactement 16 chiffres hexadécimaux minuscules.
+    /// Strict: `p-` then exactly 16 lowercase hexadecimal digits.
     fn from_str(text: &str) -> Result<ProposalIdentifier, ProposalError> {
         let invalid = || ProposalError::InvalidPlan {
             reason: "identifiant de proposition invalide".to_owned(),
@@ -695,31 +695,31 @@ impl FromStr for ProposalIdentifier {
     }
 }
 
-/// État d'une proposition.
+/// State of a proposal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProposalStatus {
-    /// Créée, plan pas encore calculé.
+    /// Created, plan not yet computed.
     Draft,
-    /// Plan calculé.
+    /// Plan computed.
     ComputedPlan,
-    /// En revue (commentée ou soumise).
+    /// Under review (commented or submitted).
     InReview,
-    /// Approuvée par un validateur habilité, autre que l'auteur.
+    /// Approved by an authorized validator other than the author.
     Approved,
-    /// Rejetée (finale).
+    /// Rejected (final).
     RejectedProposal,
-    /// Déploiement en cours.
+    /// Deployment in progress.
     InDeployment,
-    /// Déployée (finale).
+    /// Deployed (final).
     Deployed,
-    /// Déploiement échoué (finale).
+    /// Deployment failed (final).
     Unsuccessful,
-    /// Plan changé depuis l'approbation (finale).
+    /// Plan changed since approval (final).
     Stale,
 }
 
 impl ProposalStatus {
-    /// `true` pour `RejectedProposal`, `Deployed`, `Unsuccessful`, `Stale`.
+    /// `true` for `RejectedProposal`, `Deployed`, `Unsuccessful`, `Stale`.
     pub fn is_final(&self) -> bool {
         matches!(
             self,
@@ -747,12 +747,12 @@ impl fmt::Display for ProposalStatus {
     }
 }
 
-/// Ce que propose l'auteur.
+/// What the author proposes.
 #[derive(Clone)]
 pub struct ProposalContent {
-    /// Modifications par équipement (non vide).
+    /// Changes per device (non-empty).
     pub modifications: BTreeMap<DeviceId, ModificationTarget>,
-    /// Déploiement par vagues (`None` : commit direct).
+    /// Wave-based deployment (`None`: direct commit).
     pub strategy: Option<WavesStrategy>,
 }
 
@@ -765,29 +765,29 @@ impl fmt::Debug for ProposalContent {
     }
 }
 
-/// Ligne visée par un commentaire.
+/// Line targeted by a comment.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LineRef {
-    /// Équipement.
+    /// Device.
     pub device: DeviceId,
-    /// Indice de la ligne du plan (changement de la différence).
+    /// Index of the plan line (change of the diff).
     pub index_value: usize,
 }
 
-/// Un commentaire de revue.
+/// A review comment.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlanComment {
-    /// Auteur.
+    /// Author.
     pub author: ActorIdentity,
-    /// Quand.
+    /// When.
     pub timestamp: Timestamp,
-    /// Ligne visée (`None` : la proposition entière).
+    /// Targeted line (`None`: the whole proposal).
     pub line: Option<LineRef>,
-    /// Vrai si un recalcul a changé l'empreinte du plan auquel cette ligne se référait.
-    /// Les commentaires généraux (`line == None`) ne deviennent pas obsolètes.
+    /// True if a recomputation changed the fingerprint of the plan this line referred to.
+    /// General comments (`line == None`) do not become stale.
     pub obsolete: bool,
-    /// Texte masqué avec les mêmes règles que l'audit avant persistance, audit ou restitution.
-    /// Le texte clair n'est jamais conservé.
+    /// Text masked with the same rules as the audit before persistence, audit or return.
+    /// Plain text is never kept.
     pub text: String,
 }
 
@@ -803,18 +803,18 @@ impl fmt::Debug for PlanComment {
     }
 }
 
-/// Une décision (approbation ou rejet).
+/// A decision (approval or rejection).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Notice {
-    /// Qui.
+    /// Who.
     pub actor: ActorIdentity,
-    /// Quand.
+    /// When.
     pub timestamp: Timestamp,
-    /// `true` : approbation ; `false` : rejet.
+    /// `true`: approval; `false`: rejection.
     pub approved: bool,
-    /// Motif (obligatoire pour un rejet).
+    /// Reason (mandatory for a rejection).
     pub pattern: Option<String>,
-    /// Empreinte de contenu approuvée.
+    /// Approved content fingerprint.
     pub fingerprint: Option<PlanFingerprint>,
 }
 
@@ -830,34 +830,34 @@ impl fmt::Debug for Notice {
     }
 }
 
-/// Une proposition. `Debug` : tailles et identifiants seulement.
+/// A proposal. `Debug`: sizes and identifiers only.
 #[derive(Clone)]
 pub struct Proposal {
-    /// Identifiant.
+    /// Identifier.
     pub id: ProposalIdentifier,
-    /// Titre.
+    /// Title.
     pub title: String,
-    /// Auteur.
+    /// Author.
     pub author: ActorIdentity,
-    /// Création.
+    /// Creation.
     pub created_on: Timestamp,
-    /// État.
+    /// State.
     pub status: ProposalStatus,
-    /// Contenu.
+    /// Content.
     pub content: ProposalContent,
-    /// Plan calculé (absent en `Draft`).
+    /// Computed plan (absent in `Draft`).
     pub plan: Option<PlanTransaction>,
-    /// Empreinte de contenu du plan calculé.
+    /// Content fingerprint of the computed plan.
     pub fingerprint_content: Option<PlanFingerprint>,
-    /// Verdicts des règles sur le plan calculé.
+    /// Rule verdicts on the computed plan.
     pub verdicts: Vec<RuleVerdict>,
-    /// Dérogations jointes.
+    /// Attached waivers.
     pub waivers: Vec<Waiver>,
-    /// Commentaires, dans l'ordre.
+    /// Comments, in order.
     pub comments: Vec<PlanComment>,
-    /// Avis, dans l'ordre.
+    /// Notices, in order.
     pub notice: Vec<Notice>,
-    /// Commit du magasin du déploiement, s'il a eu lieu.
+    /// Commit of the deployment store, if one took place.
     pub commit_deployment: Option<CommitNumber>,
 }
 
@@ -873,21 +873,21 @@ impl fmt::Debug for Proposal {
     }
 }
 
-/// Rapport d'un déploiement de proposition.
+/// Report of a proposal deployment.
 #[derive(Debug, Clone)]
 pub enum DeploymentReport {
-    /// Commit direct : numéro du commit final du magasin (`None` : rien à faire).
+    /// Direct commit: number of the final store commit (`None`: nothing to do).
     Direct {
         /// Commit final.
         commit: Option<CommitNumber>,
     },
-    /// Par vagues.
+    /// By waves.
     Waves(WavesReport),
 }
 
-/// Empreinte de contenu : SHA-256 de [`CONTENT_LABEL`] puis, par équipement trié, `lp(nom) |
-/// lp(charge) | lp(cible) | lp(operation_defaut) | empreinte_schema | lp(mode_defauts)`. Ne couvre
-/// pas `version_base` ni les identifiants. Pure.
+/// Content fingerprint: SHA-256 of [`CONTENT_LABEL`] then, per device sorted, `lp(nom)
+/// | lp(charge) | lp(cible) | lp(operation_defaut) | empreinte_schema |
+/// lp(mode_defauts)`. Does not cover `version_base` nor identifiers. Pure.
 pub fn fingerprint_content(plan: &PlanTransaction) -> PlanFingerprint {
     let mut h = Sha256::new();
     h.update(CONTENT_LABEL.as_bytes());
@@ -910,16 +910,16 @@ pub fn fingerprint_content(plan: &PlanTransaction) -> PlanFingerprint {
     PlanFingerprint::from_bytes(h.finalize().into())
 }
 
-/// Le gestionnaire de propositions. Les propositions sont des annexes
-/// `proposals/<id>` du magasin ; chaque transition est auditée dans le même commit.
+/// The proposal manager. Proposals are `proposals/<id>` attachments of the
+/// store; each transition is audited in the same commit.
 pub struct WorkflowProposal {
-    /// Magasin.
+    /// Store.
     pub store: Arc<Store>,
-    /// Journal d'audit (obligatoire : échec fermé).
+    /// Audit log (mandatory: fail closed).
     pub audit: Arc<AuditLog>,
-    /// Règles.
+    /// Rules.
     pub rules: Arc<RuleSet>,
-    /// Droits.
+    /// Permissions.
     pub permissions: Arc<dyn PermissionControl>,
 }
 
@@ -931,11 +931,11 @@ impl fmt::Debug for WorkflowProposal {
 }
 
 impl WorkflowProposal {
-    /// Crée un brouillon.
+    /// Creates a draft.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `InvalidPlan` (contenu vide), `InvalidText` (titre), `Audit`, `Storage`.
+    /// `InvalidPlan` (empty content), `InvalidText` (title), `Audit`, `Storage`.
     pub fn create(
         &self,
         content: ProposalContent,
@@ -972,11 +972,11 @@ impl WorkflowProposal {
         record_proposal(self, proposal, &author, now, "création")
     }
 
-    /// Crée un brouillon depuis une branche locale du dépôt d'export. `.nos-export` est validé puis
-    /// ignoré. Les fichiers d'équipement sont décodés avec leur schéma ; les fichiers de service
-    /// sont refusés avec `ServiceNotTakenOver`, car `ProposalContent` ne les représente pas.
+    /// Creates a draft from a local branch of the export repository. `.nos-export` is
+    /// validated then ignored. Device files are decoded with their schema;
+    /// service files are rejected with `ServiceNotTakenOver`, because `ProposalContent` does not represent them.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `FileOutOfTree`, `ServiceNotTakenOver`, `Git`, `InvalidPlan`, `InvalidText`,
     /// `Audit`, `Storage`.
@@ -1076,22 +1076,22 @@ impl WorkflowProposal {
         )
     }
 
-    /// Lit une proposition.
+    /// Reads a proposal.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Absent`, `Storage`.
     pub fn read(&self, id: ProposalIdentifier) -> Result<Proposal, ProposalError> {
         load_proposal(self, id)
     }
 
-    /// Page de propositions triées par identifiant, filtrées par état. `after` est un curseur
-    /// exclusif ; `limit` est comprise entre 1 et [`PROPOSALS_PAGE_MAX`]. Le plafond est
-    /// vérifié avant réservation ou construction du résultat.
+    /// Page of proposals sorted by identifier, filtered by state. `after`
+    /// is an exclusive cursor; `limit` is between 1 and [`PROPOSALS_PAGE_MAX`]. The cap is
+    /// checked before reservation or construction of the result.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `Storage`, `LimitExceeded` si la limite est hors bornes.
+    /// `Storage`, `LimitExceeded` if the limit is out of bounds.
     pub fn list_entries(
         &self,
         status: Option<ProposalStatus>,
@@ -1123,11 +1123,11 @@ impl WorkflowProposal {
         Ok(page)
     }
 
-    /// Calcule (ou recalcule) le plan sans connexion, son empreinte de contenu et les verdicts.
+    /// Computes (or recomputes) the plan without connection, its content fingerprint and the verdicts.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `InvalidState`, `Application` (planification refusée), `Rules`, `Audit`, `Storage`.
+    /// `InvalidState`, `Application` (planning refused), `Rules`, `Audit`, `Storage`.
     pub fn compute_plan<C: Connector>(
         &self,
         ctx: &TransactionContext<'_, C>,
@@ -1184,9 +1184,9 @@ impl WorkflowProposal {
         record_proposal(self, p, &actor, ctx.clock.now(), "plan-calculé")
     }
 
-    /// Passe en revue (`ComputedPlan` → `InReview`).
+    /// Reviews (`ComputedPlan` → `InReview`).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Absent`, `InvalidState`, `Audit`, `Storage`.
     pub fn submit(
@@ -1203,12 +1203,12 @@ impl WorkflowProposal {
         record_proposal(self, p, &actor, timestamp, "soumission")
     }
 
-    /// Ajoute un commentaire (sur la proposition ou une ligne du plan) ; `ComputedPlan` → `InReview`.
-    /// Après validation des bornes, masque d'abord le texte avec
-    /// [`nos_store::audit::mask_text`] et les règles de
-    /// `self.audit.config().masking`. Seul le texte masqué est persisté, audité et restitué.
+    /// Adds a comment (on the proposal or on a plan line);
+    /// `ComputedPlan` → `InReview`. After bounds validation, first masks the
+    /// text with [`nos_store::audit::mask_text`] and the rules of `self.audit.config().masking`. Only the masked
+    /// text is persisted, audited and returned.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Absent`, `InvalidState`, `AbsentActor`, `UnknownLine`, `InvalidText`, `Audit`,
     /// `Storage`.
@@ -1266,9 +1266,9 @@ impl WorkflowProposal {
         Ok(())
     }
 
-    /// Joint une dérogation (vérifiée par le moteur de règles).
+    /// Attaches a waiver (verified by the rules engine).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Absent`, `InvalidState`, `Rules`, `Audit`, `Storage`.
     pub fn waive(
@@ -1293,11 +1293,11 @@ impl WorkflowProposal {
         )
     }
 
-    /// Approuve le plan dont le réviseur a vu `fingerprint_view` : état `ComputedPlan` ou `InReview`,
-    /// empreinte égale à l'empreinte courante (`DifferentViewFingerprint` sinon), validateur ≠ auteur,
-    /// droit [`PERMISSION_VALIDATION`], aucun `Blocked` non dérogé.
+    /// Approves the plan whose reviewer saw `fingerprint_view`: state `ComputedPlan` or `InReview`,
+    /// fingerprint equal to the current fingerprint (`DifferentViewFingerprint` otherwise), validator ≠ author,
+    /// permission [`PERMISSION_VALIDATION`], no un-waived `Blocked`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Absent`, `InvalidState`, `SelfApprovalForbidden`, `InsufficientPermissions`,
     /// `BlockedByRule`, `DifferentViewFingerprint`, `Audit`, `Storage`.
@@ -1354,9 +1354,9 @@ impl WorkflowProposal {
         record_proposal(self, p.clone(), &validator, p.created_on, "approbation")
     }
 
-    /// Rejette avec un motif non vide.
+    /// Rejects with a non-empty reason.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Absent`, `InvalidState`, `InvalidText`, `Audit`, `Storage`.
     pub fn reject(
@@ -1395,11 +1395,11 @@ impl WorkflowProposal {
         record_proposal(self, p.clone(), &actor, p.created_on, "rejet")
     }
 
-    /// Déploie une proposition approuvée : recalcul sous les verrous, comparaison d'empreinte de
-    /// contenu (différente : `Stale`, `PlanChange`, rien n'est envoyé), puis application du plan
-    /// recalculé, directe ou par vagues.
+    /// Deploys an approved proposal: recomputation under locks, content
+    /// fingerprint comparison (different: `Stale`, `PlanChange`, nothing is sent), then
+    /// application of the recomputed plan, direct or by waves.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Absent`, `NotApproved`, `PlanChange`, `Concurrency`, `Application`, `Waves`, `Audit`,
     /// `Storage`.

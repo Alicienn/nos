@@ -1,13 +1,13 @@
-//! Tests d'acceptation (WP117T) : historique minimal de `nos-store` (journal des commits,
-//! lecture d'une version passée).
+//! WP117T acceptance tests: minimal history of `nos-store` (commit log,
+//! reading a past version).
 //!
-//! Les signatures et les règles viennent du contrat accepté `contrats/nos-store/store.md` (§2, §4.4,
-//! §5) ; là où la spec du paquet et le contrat divergent, le test suit le contrat (voir le rapport).
-//! Le module YANG est inventé pour ces tests. Les configurations sont décrites par un petit modèle
-//! en mémoire (`Model` : interface -> description) qui sert d'oracle.
+//! Signatures and rules come from the accepted contract `contrats/nos-store/store.md` (§2, §4.4,
+//! §5); where the package spec and the contract diverge, the test follows the contract (see the report).
+//! The YANG module is invented for these tests. Configurations are described by a small
+//! in-memory model (`Model`: interface -> description) that serves as the oracle.
 //!
-//! La formule exacte des instantanés (contrat §4.4) n'est pas testée ici : les tests par intervalle
-//! vérifient seulement par l'API publique que `read_version` reste juste pour chaque version.
+//! The exact snapshot formula (contract §4.4) is not tested here: the interval tests
+//! only verify through the public API that `read_version` remains correct for each version.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -41,8 +41,8 @@ module t-histo {
 }
 "#;
 
-/// Même module avec une feuille de plus et une révision : une empreinte de schéma différente
-/// (l'empreinte de nos-yang dépend du nom et de la révision des modules, pas de leur texte).
+/// Same module with one more leaf and a revision: a different schema fingerprint
+/// (the nos-yang fingerprint depends on the name and revision of the modules, not on their text).
 const T_HISTORY_OTHER: &str = r#"
 module t-histo {
   yang-version 1.1; namespace "urn:nos:test:histo"; prefix th;
@@ -98,7 +98,7 @@ fn n(x: u64) -> CommitNumber {
     CommitNumber(x)
 }
 
-/// Modèle d'une config : interface -> description.
+/// Model of a config: interface -> description.
 type Model = BTreeMap<String, String>;
 
 fn model(pairs: &[(&str, &str)]) -> Model {
@@ -121,7 +121,7 @@ fn number_list(j: &[CommitSummary]) -> Vec<u64> {
     j.iter().map(|r| r.number_value.0).collect()
 }
 
-/// Dossier temporaire unique, supprimé à la fin du test (même en cas d'échec).
+/// Unique temporary directory, deleted at the end of the test (even on failure).
 struct Folder(PathBuf);
 
 impl Folder {
@@ -147,16 +147,16 @@ impl Drop for Folder {
     }
 }
 
-/// Une opération d'un commit de test.
+/// One operation of a test commit.
 #[derive(Debug, Clone)]
 enum Op {
-    /// Écrit la config (crée la fiche si besoin).
+    /// Writes the config (creates the record if needed).
     Written(String, Model),
-    /// Remplace ou crée la fiche seule.
+    /// Replaces or creates the record only.
     RecordOnly(String),
-    /// `Record None` : retire la fiche et la config.
+    /// `Record None`: removes the record and the config.
     Removed(String),
-    /// `[Record None, Record Some, Config base None]` : retire puis recrée dans le même commit.
+    /// `[Record None, Record Some, Config base None]`: removes then recreates in the same commit.
     Recreated(String, Model),
 }
 
@@ -176,7 +176,7 @@ fn recreated(e: &str, m: Model) -> Op {
     Op::Recreated(e.to_owned(), m)
 }
 
-/// État du modèle après un commit.
+/// Model state after a commit.
 #[derive(Debug, Clone, Default)]
 struct State {
     versions: BTreeMap<String, u64>,
@@ -184,15 +184,15 @@ struct State {
     records: BTreeSet<String>,
 }
 
-/// Magasin et oracle : tout ce qui est écrit est aussi noté dans le modèle.
+/// Store and oracle: everything written is also recorded in the model.
 struct Bench {
     store: Store,
     folder: Option<Folder>,
     options: StoreOptions,
     state: State,
-    /// Par commit (indice = numéro - 1) : config écrite (`Some`) ou retirée (`None`) par équipement.
+    /// Per commit (index = number - 1): config written (`Some`) or removed (`None`) per device.
     writes_done: Vec<Vec<(String, Option<Model>)>>,
-    /// Par commit : les changements envoyés au magasin.
+    /// Per commit: the changes sent to the store.
     sent_all: Vec<Vec<DeviceChange>>,
 }
 
@@ -235,7 +235,7 @@ impl Bench {
         }
     }
 
-    /// Ferme le magasin (le fichier est alors libre) puis le rouvre avec les mêmes options.
+    /// Closes the store (the file is then free) then reopens it with the same options.
     fn reopen(&mut self) {
         self.close();
         let path = self.path();
@@ -245,7 +245,7 @@ impl Bench {
         );
     }
 
-    /// Ferme le magasin : il est remplacé par un magasin en mémoire sans rapport.
+    /// Closes the store: it is replaced by an unrelated in-memory store.
     fn close(&mut self) {
         let _old = std::mem::replace(
             &mut self.store,
@@ -257,7 +257,7 @@ impl Bench {
         self.writes_done.len() as u64 + 1
     }
 
-    /// Construit les changements d'un commit et l'état du modèle qui en résulte.
+    /// Builds the changes of a commit and the resulting model state.
     fn build(&self, ops: &[Op]) -> (Vec<DeviceChange>, State) {
         let mut state = self.state.clone();
         let mut changes = Vec::new();
@@ -341,7 +341,7 @@ impl Bench {
         }
     }
 
-    /// Tente un commit sans toucher au modèle (pour les cas d'erreur).
+    /// Attempts a commit without touching the model (for error cases).
     fn attempt(
         &self,
         author: &str,
@@ -358,7 +358,7 @@ impl Bench {
         ))
     }
 
-    /// Commit réussi : le numéro rendu doit être le suivant, sans trou.
+    /// Successful commit: the returned number must be the next one, with no gap.
     fn commit(
         &mut self,
         author: &str,
@@ -392,13 +392,13 @@ impl Bench {
         number_value
     }
 
-    /// Commit simple de l'auteur `test`.
+    /// Simple commit by author `test`.
     fn simple(&mut self, ops: Vec<Op>) -> CommitNumber {
         let h = 1_700_000_000_000 + self.next();
         self.commit("test", "commit de test", h, ops)
     }
 
-    /// Config attendue de `e` juste après le commit `i` : dernière écriture à ou avant `i`.
+    /// Expected config of `e` just after commit `i`: last write at or before `i`.
     fn expected(&self, e: &str, i: u64) -> Option<DataTree> {
         let mut current: Option<&Model> = None;
         for notes in self.writes_done.iter().take(i as usize) {
@@ -419,7 +419,7 @@ impl Bench {
             .collect()
     }
 
-    /// Écarts de `read_version` (magasin et instantané) avec l'oracle, pour tout équipement et tout commit.
+    /// Diffs of `read_version` (store and snapshot) against the oracle, for every device and every commit.
     fn drifts_reread(&self) -> Vec<String> {
         let view = succeeded(self.store.reading(), "lecture");
         let schema = ctx();
@@ -443,7 +443,7 @@ impl Bench {
         drifts
     }
 
-    /// Vérifie `read_version` pour tout équipement et tout commit.
+    /// Checks `read_version` for every device and every commit.
     fn verify_all_versions(&self) {
         assert_eq!(self.drifts_reread(), Vec::<String>::new());
     }
@@ -461,7 +461,7 @@ fn filter(device: Option<&str>, since: Option<u64>, limit: Option<usize>) -> Log
     }
 }
 
-/// Fournisseur de schémas qui ne connaît rien.
+/// Schema provider that knows nothing.
 struct WithoutSchema;
 
 impl SchemasProvider for WithoutSchema {
@@ -529,7 +529,7 @@ fn history_commit_order() {
     let n2 = b.simple(vec![written("r1", model(&[("e0", "b")]))]);
     let n3 = b.simple(vec![written("r1", model(&[("e0", "c")]))]);
     assert_eq!((n1, n2, n3), (n(1), n(2), n(3)));
-    // Du plus récent au plus ancien (contrat §5, `log`).
+    // From newest to oldest (contract §5, `log`).
     assert_eq!(number_list(&b.log()), vec![3, 2, 1]);
     assert_eq!(
         succeeded(b.store.last_commit(), "dernier_commit"),
@@ -580,7 +580,7 @@ fn history_author_and_message() {
 #[test]
 fn history_timestamp() {
     let mut b = Bench::in_memory();
-    // Horloge injectée par l'appelant : relue à l'identique, à la milliseconde.
+    // Clock injected by the caller: read back identically, to the millisecond.
     let instants = [1_700_000_000_000u64, 1_700_000_000_001, 1_700_086_400_999];
     for (i, instant) in instants.iter().enumerate() {
         b.commit(
@@ -590,8 +590,8 @@ fn history_timestamp() {
             vec![written("r1", model(&[("e0", &format!("v{i}"))]))],
         );
     }
-    // Un horodatage plus ancien que celui du commit précédent est permis (contrat §2) ; l'ordre est
-    // celui des numéros.
+    // An older timestamp than the previous commit's is allowed (contract §2); the order is
+    // that of the numbers.
     b.commit(
         "alice",
         "horloge arrière",
@@ -637,7 +637,7 @@ fn history_read_version() {
     assert_eq!(read(1), Some(tree_of(&a)));
     assert_eq!(read(2), Some(tree_of(&bb)));
     assert_eq!(read(3), Some(tree_of(&c)));
-    // La version du dernier commit est la config courante (contrat M7).
+    // The version of the last commit is the current config (contract M7).
     let current_entry = succeeded(b.store.read_config(&id("r1"), &schema), "lire_config");
     assert_eq!(current_entry.map(|c| c.tree), read(3));
     b.verify_all_versions();
@@ -669,7 +669,7 @@ fn history_read_version_before_creation() {
         ),
         Some(tree_of(&x))
     );
-    // Un équipement jamais vu : « absent », pas une erreur, tant que le commit existe.
+    // A never-seen device: "absent", not an error, as long as the commit exists.
     assert_eq!(
         succeeded(
             b.store.read_version(&id("jamais"), n(2), &schema),
@@ -688,7 +688,7 @@ fn history_unknown_version() {
     b.simple(vec![written("r1", model(&[("e0", "C")]))]);
     let schema = ctx();
     for unknown_entry in [99u64, 0, 4] {
-        // Équipement connu ou inconnu : le numéro est contrôlé en premier (contrat §5).
+        // Known or unknown device: the number is checked first (contract §5).
         for e in ["r1", "inconnu"] {
             match b.store.read_version(&id(e), n(unknown_entry), &schema) {
                 Err(error @ StorageError::UnknownCommit { number_value }) => {
@@ -704,7 +704,7 @@ fn history_unknown_version() {
             }
         }
     }
-    // Les commits existants restent lisibles.
+    // Existing commits remain readable.
     assert!(
         succeeded(
             b.store.read_version(&id("r1"), n(3), &schema),
@@ -712,7 +712,7 @@ fn history_unknown_version() {
         )
         .is_some()
     );
-    // Même règle sur l'instantané.
+    // Same rule for the snapshot.
     let view = succeeded(b.store.reading(), "lecture");
     assert!(matches!(
         view.read_version(&id("r1"), n(99), &schema),
@@ -748,7 +748,7 @@ fn history_persistence() {
         Some(n(2))
     );
     b.verify_all_versions();
-    // Le numéro suivant continue sans trou après la réouverture.
+    // The next number continues without gap after reopening.
     b.simple(vec![written("r1", model(&[("e0", "C")]))]);
     assert_eq!(number_list(&b.log()), vec![3, 2, 1]);
     b.verify_all_versions();
@@ -810,13 +810,13 @@ fn history_by_device() {
             "read_version",
         )
     };
-    // Aux versions 2, 4 et 5 seul r2 a changé : r1 garde sa dernière config.
+    // At versions 2, 4 and 5 only r2 changed: r1 keeps its last config.
     assert_eq!(read("r1", 2), Some(tree_of(&a)));
     assert_eq!(read("r1", 4), Some(tree_of(&bb)));
     assert_eq!(read("r1", 5), Some(tree_of(&bb)));
     assert_eq!(read("r2", 1), None);
     assert_eq!(read("r2", 3), Some(tree_of(&x)));
-    // Journal filtré par équipement : seulement les commits qui le touchent, du plus récent au plus ancien.
+    // Log filtered by device: only the commits that touch it, from newest to oldest.
     let j1 = succeeded(
         b.store.log(&filter(Some("r1"), None, None)),
         "journal r1",
@@ -837,7 +837,7 @@ fn history_by_device() {
 fn history_empty_author_refused() {
     let mut b = Bench::in_memory();
     let schema = ctx();
-    // Base neuve : aucun commit enregistré après le refus.
+    // Fresh base: no commit recorded after the refusal.
     let ops = vec![written("r1", model(&[("e0", "A")]))];
     assert!(matches!(
         b.attempt("", "sans auteur", 1_700_000_000_000, &ops),
@@ -847,7 +847,7 @@ fn history_empty_author_refused() {
     assert_eq!(succeeded(b.store.last_commit(), "dernier_commit"), None);
     assert!(succeeded(b.store.records(), "fiches").is_empty());
     assert!(succeeded(b.store.devices(), "equipements").is_empty());
-    // Base non vide : état inchangé, et le refus n'a pas consommé de numéro.
+    // Non-empty base: state unchanged, and the refusal did not consume a number.
     b.simple(ops);
     let log_before = b.log();
     let current_before = succeeded(b.store.read_config(&id("r1"), &schema), "lire_config");
@@ -871,7 +871,7 @@ fn history_empty_author_refused() {
     );
     assert!(succeeded(b.store.read_record(&id("r2")), "lire_fiche").is_none());
     assert_eq!(number_list(&b.log()), vec![1]);
-    // Le commit valide suivant reçoit le numéro 2.
+    // The next valid commit receives number 2.
     assert_eq!(b.simple(ops2), n(2));
     b.verify_all_versions();
 }
@@ -883,14 +883,14 @@ fn history_commit_without_change() {
     let schema = ctx();
     let a = model(&[("e0", "A"), ("e1", "A1")]);
     b.simple(vec![written("r1", a.clone())]);
-    // Commit sans aucun changement : enregistré, numéro suivant, aucun équipement touché.
+    // Commit with no changes at all: recorded, next number, no device touched.
     let number_value = b.commit("alice", "à vide", 1_700_000_001_000, vec![]);
     assert_eq!(number_value, n(2));
     let j = b.log();
     assert_eq!(number_list(&j), vec![2, 1]);
     assert!(j[0].devices.is_empty());
     assert_eq!(j[0].message, "à vide");
-    // Config identique à la précédente (différence vide) : acceptée, compte comme une écriture.
+    // Config identical to the previous one (empty diff): accepted, counts as a write.
     let number_value = b.simple(vec![written("r1", a.clone())]);
     assert_eq!(number_value, n(3));
     let j = b.log();
@@ -914,7 +914,7 @@ fn history_log_filters() {
     b.simple(vec![written("r1", model(&[("e0", "A")]))]);
     b.simple(vec![written("r2", model(&[("e0", "X")]))]);
     b.simple(vec![only_record("r1")]);
-    // Un commit qui touche deux équipements, cités dans l'ordre inverse : le résumé les trie.
+    // A commit touching two devices, listed in reverse order: the summary sorts them.
     b.simple(vec![
         written("r2", model(&[("e0", "Y")])),
         written("r1", model(&[("e0", "B")])),
@@ -923,27 +923,27 @@ fn history_log_filters() {
     let view = succeeded(b.store.reading(), "lecture");
     let case: Vec<(LogFilter, Vec<u64>)> = vec![
         (filter(None, None, None), vec![5, 4, 3, 2, 1]),
-        // Un commit qui ne touche que la fiche compte pour son équipement.
+        // A commit that only touches the record counts for its device.
         (filter(Some("r1"), None, None), vec![4, 3, 1]),
         (filter(Some("r2"), None, None), vec![5, 4, 2]),
-        // `since` : borne incluse ; 0 équivaut à 1 ; au-delà du dernier : liste vide, sans erreur.
+        // `since`: bound inclusive; 0 equals 1; beyond the last: empty list, no error.
         (filter(None, Some(0), None), vec![5, 4, 3, 2, 1]),
         (filter(None, Some(1), None), vec![5, 4, 3, 2, 1]),
         (filter(None, Some(3), None), vec![5, 4, 3]),
         (filter(None, Some(5), None), vec![5]),
         (filter(None, Some(6), None), vec![]),
         (filter(None, Some(1_000_000), None), vec![]),
-        // `limit` : les plus récents d'abord ; `Some(0)` : liste vide.
+        // `limit`: most recent first; `Some(0)`: empty list.
         (filter(None, None, Some(2)), vec![5, 4]),
         (filter(None, None, Some(0)), vec![]),
         (filter(None, None, Some(50)), vec![5, 4, 3, 2, 1]),
-        // Combinaisons : `limit` s'applique après les autres filtres.
+        // Combinations: `limit` applies after the other filters.
         (filter(Some("r1"), Some(2), Some(1)), vec![4]),
         (filter(Some("r2"), Some(3), None), vec![5, 4]),
         (filter(Some("r1"), Some(0), None), vec![4, 3, 1]),
         (filter(Some("r1"), None, Some(0)), vec![]),
         (filter(Some("r2"), Some(6), None), vec![]),
-        // Équipement inconnu : liste vide, sans erreur.
+        // Unknown device: empty list, no error.
         (filter(Some("inconnu"), None, None), vec![]),
         (filter(Some("inconnu"), Some(0), Some(3)), vec![]),
     ];
@@ -971,7 +971,7 @@ fn history_commit_detail() {
             model(&[("e0", "A"), ("e1", "A1"), ("e3", "A3")]),
         )],
     );
-    // Trois changements dans une même différence (modifié, supprimé, créé), plus un équipement neuf.
+    // Three changes in one diff (modified, deleted, created), plus a new device.
     b.commit(
         "bob",
         "évolution\nde plusieurs choses",
@@ -1022,7 +1022,7 @@ fn history_commit_detail() {
                         difference == d0,
                         "différence égale (ensemble) au commit {i}"
                     );
-                    // L'ordre des changements est écrit tel quel (contrat M5).
+                    // The order of the changes is written as is (contract M5).
                     assert_eq!(difference.changes(), d0.changes());
                     assert!(!d0.is_empty());
                 }
@@ -1040,7 +1040,7 @@ fn history_commit_detail() {
             }
         }
     }
-    // Numéro inexistant : `Ok(None)`.
+    // Non-existent number: `Ok(None)`.
     for nonexistent in [0u64, 4, 99] {
         assert_eq!(
             succeeded(
@@ -1050,7 +1050,7 @@ fn history_commit_detail() {
             None
         );
     }
-    // Sans le schéma d'un changement de config : `SchemaAbsent` avec l'empreinte demandée.
+    // Without the schema of a config change: `SchemaAbsent` with the requested fingerprint.
     assert!(matches!(
         b.store.detail_commit(n(2), &WithoutSchema),
         Err(StorageError::SchemaAbsent { fingerprint }) if fingerprint == schema.fingerprint()
@@ -1068,7 +1068,7 @@ fn history_device_removal() {
     b.simple(vec![written("r1", bb.clone())]);
     b.simple(vec![removes("r1")]);
     let schema = ctx();
-    // Avant le retrait la config se relit ; au commit du retrait et après : « absent ».
+    // Before the removal the config can be read back; at the removal commit and after: "absent".
     assert_eq!(
         succeeded(
             b.store.read_version(&id("r1"), n(2), &schema),
@@ -1084,7 +1084,7 @@ fn history_device_removal() {
         None
     );
     assert!(succeeded(b.store.read_config(&id("r1"), &schema), "lire_config").is_none());
-    // Recréation : l'historique garde tout.
+    // Recreation: the history keeps everything.
     b.simple(vec![written("r1", c.clone())]);
     assert_eq!(
         succeeded(
@@ -1105,7 +1105,7 @@ fn history_device_removal() {
         "journal r1",
     );
     assert_eq!(number_list(&j), vec![4, 3, 2, 1]);
-    // Retrait et recréation dans un seul commit : une seule version, la config neuve.
+    // Removal and recreation in a single commit: one version, the new config.
     b.simple(vec![recreated("r1", a.clone())]);
     assert_eq!(
         succeeded(
@@ -1129,8 +1129,8 @@ fn history_device_removal() {
 fn history_record_removed_without_record() {
     let mut b = Bench::file("fiche-sans-fiche", 16);
     b.simple(vec![written("r1", model(&[("e0", "A")]))]);
-    // `Record None` sur un équipement qui n'a pas de fiche : permis (contrat §2), sans effet sur l'état,
-    // mais écrit dans le journal.
+    // `Record None` on a device that has no record: allowed (contract §2), no effect on state,
+    // but written to the log.
     let number_value = b.simple(vec![removes("r9")]);
     assert_eq!(number_value, n(2));
     let j = b.log();
@@ -1179,7 +1179,7 @@ fn history_snapshot_frozen() {
         ),
         "commit 3",
     );
-    // L'instantané ouvert avant le commit 3 voit l'état d'avant.
+    // The snapshot opened before commit 3 sees the state from before.
     assert_eq!(
         number_list(&succeeded(view.log(&LogFilter::default()), "journal")),
         vec![2, 1]
@@ -1201,7 +1201,7 @@ fn history_snapshot_frozen() {
         None => panic!("le commit 1 existe"),
     };
     assert_eq!(detail.summary.number_value, n(1));
-    // Le magasin, lui, voit le commit 3.
+    // The store, however, sees commit 3.
     assert_eq!(number_list(&b.log()), vec![3, 2, 1]);
     assert!(succeeded(b.store.detail_commit(n(3), &schema), "detail_commit").is_some());
 }
@@ -1217,7 +1217,7 @@ fn history_read_version_check_order() {
     let correct = ctx();
     let other = ctx_other();
     assert_ne!(correct.fingerprint(), other.fingerprint());
-    // (1) Le numéro est contrôlé d'abord, même avec un autre schéma et un équipement inconnu.
+    // (1) The number is checked first, even with another schema and an unknown device.
     for e in ["r1", "r2", "inconnu"] {
         for unknown in [0u64, 5, 99] {
             assert!(
@@ -1229,7 +1229,7 @@ fn history_read_version_check_order() {
             );
         }
     }
-    // (2) Pas de config à ce moment : `Ok(None)`, sans contrôle de schéma.
+    // (2) No config at that moment: `Ok(None)`, without schema check.
     for (e, v) in [("r2", 1), ("r2", 2), ("inconnu", 3), ("r1", 4)] {
         assert_eq!(
             succeeded(b.store.read_version(&id(e), n(v), &other), "read_version"),
@@ -1237,7 +1237,7 @@ fn history_read_version_check_order() {
             "{e} à la version {v} avec un autre schéma"
         );
     }
-    // (3) Une config existe mais a été écrite avec une autre empreinte : `SchemaIncompatible`.
+    // (3) A config exists but was written with another fingerprint: `SchemaIncompatible`.
     for (e, v) in [("r1", 1), ("r1", 2), ("r1", 3), ("r2", 3), ("r2", 4)] {
         match b.store.read_version(&id(e), n(v), &other) {
             Err(StorageError::SchemaIncompatible {
@@ -1252,7 +1252,7 @@ fn history_read_version_check_order() {
             autre_resultat => panic!("{e} à la version {v} : {autre_resultat:?}"),
         }
     }
-    // Même ordre sur l'instantané.
+    // Same order on the snapshot.
     let view = succeeded(b.store.reading(), "lecture");
     assert!(matches!(
         view.read_version(&id("r1"), n(99), &other),
@@ -1276,13 +1276,13 @@ fn next(counter: &mut u32) -> Model {
     m
 }
 
-/// Scénario qui franchit plusieurs intervalles d'instantanés, avec fiche seule juste avant la limite
-/// et retrait au milieu. Rend (nombre de commits, écarts de relecture sur toutes les versions).
+/// Scenario crossing several snapshot intervals, with a record alone just before the limit
+/// and a removal in the middle. Returns (number of commits, replay diffs on all versions).
 fn scenario_interval(interval: u32) -> (u64, Vec<String>) {
     let m = interval.max(1);
     let mut b = Bench::file(&format!("instantanes-{interval}"), interval);
     let mut k = 0u32;
-    // Première vie : `m` écritures de r1 (la suivante tombe sur la limite), r2 intercalé.
+    // First life: `m` writes of r1 (the next one falls on the limit), r2 interleaved.
     for i in 0..m {
         let mut ops = vec![written("r1", next(&mut k))];
         if i % 4 == 0 {
@@ -1290,13 +1290,13 @@ fn scenario_interval(interval: u32) -> (u64, Vec<String>) {
         }
         b.simple(ops);
     }
-    // Fiche seule juste avant la limite : elle ne compte pas pour l'intervalle.
+    // Record alone just before the limit: it does not count for the interval.
     b.simple(vec![only_record("r1")]);
-    // Deux intervalles complets d'écritures, puis une de plus.
+    // Two full intervals of writes, then one more.
     for _ in 0..(2 * m + 1) {
         b.simple(vec![written("r1", next(&mut k))]);
     }
-    // Retrait au milieu (puis un second sans config), et seconde vie.
+    // Removal in the middle (then a second one without config), and second life.
     b.simple(vec![removes("r1")]);
     b.simple(vec![removes("r1")]);
     for _ in 0..(m + 2) {
@@ -1306,14 +1306,14 @@ fn scenario_interval(interval: u32) -> (u64, Vec<String>) {
         ]);
     }
     b.simple(vec![only_record("r1")]);
-    // Retrait puis recréation dans le même commit, et encore deux intervalles.
+    // Removal then recreation in the same commit, and again two intervals.
     b.simple(vec![recreated("r1", next(&mut k))]);
     for _ in 0..(2 * m + 1) {
         b.simple(vec![written("r1", next(&mut k))]);
     }
     let commits = b.writes_done.len() as u64;
     let drifts = b.drifts_reread();
-    // Même relecture après fermeture et réouverture du fichier.
+    // Same replay after closing and reopening the file.
     b.reopen();
     let mut after = b.drifts_reread();
     let mut all = drifts;
@@ -1357,7 +1357,7 @@ fn model_strategy() -> impl Strategy<Value = Model> {
     prop::collection::btree_map("[a-z][a-z0-9]{0,3}", "[a-z0-9]{1,6}", 1..=3)
 }
 
-/// Un commit : 1 à 3 écritures sur des équipements parmi `r0`, `r1`, `r2`.
+/// One commit: 1 to 3 writes on devices among `r0`, `r1`, `r2`.
 fn strat_commit() -> impl Strategy<Value = Vec<(usize, Model)>> {
     prop::collection::vec((0usize..3, model_strategy()), 1..=3)
 }
@@ -1390,7 +1390,7 @@ proptest! {
         for writes in commits {
             b.simple(ops_of(writes));
         }
-        // Pour chaque version et chaque équipement : la dernière config écrite à ou avant la version.
+        // For each version and each device: the last config written at or before the version.
         let drifts = b.drifts_reread();
         prop_assert_eq!(drifts, Vec::<String>::new());
     }
@@ -1434,7 +1434,7 @@ proptest! {
     fn prop_historique_relire_chaque_version_en_memoire(
         commits in prop::collection::vec(strat_commit(), 1..=40),
     ) {
-        // Magasin en mémoire (intervalle par défaut) : assez de commits pour franchir un instantané.
+        // In-memory store (default interval): enough commits to cross a snapshot.
         let mut b = Bench::in_memory();
         for writes in commits {
             b.simple(ops_of(writes));

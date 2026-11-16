@@ -1,14 +1,14 @@
-//! Commandes de l'interface en ligne de commande simple (J1) : contrat de WP107, corps de WP125.
+//! Commands of the simple command-line interface (J1): contract of WP107, body of WP125.
 //!
-//! Les commandes sont des sous-commandes du binaire `nos-server`. En J1 elles s'exécutent dans le
-//! processus (pas de démon) : [`execute`] est le point d'entrée unique (analyse, exécution par un
-//! [`Engine`], formatage). La grammaire exacte, un exemple de sortie par commande et la table des codes
-//! de sortie sont dans la proposition `agentwork/proposals/contrats/WP107-contrat-commands-j1.md`.
+//! Commands are subcommands of the `nos-server` binary. In J1 they run in-process
+//! (no daemon): [`execute`] is the single entry point (parsing, execution by a [`Engine`],
+//! formatting). The exact grammar, one output example per command and the
+//! table of exit codes are in the proposal `agentwork/proposals/contrats/WP107-contrat-commands-j1.md`.
 //!
-//! # Grammaire
+//! # Grammar
 //!
-//! Options globales **avant** la commande (`--config`, `--data`, `--cache-schemas`, `--profiles`,
-//! chacune une fois, valeur dans l'argument suivant) :
+//! Global options **before** the command (`--config`, `--data`, `--cache-schemas`, `--profiles`,
+//! each once, value in the next argument):
 //!
 //! ```text
 //! nos-server [globals] aide | --help | -h
@@ -31,20 +31,20 @@
 //! <modification> := --set <chemin>=<valeur> | --delete <chemin> | --fichier <edition.xml>
 //! ```
 //!
-//! # Règles communes
+//! # Common rules
 //!
-//! - La value d'item option est **always l'argument next**, what qu'il contienne (`--opt=value`
-//!   n'exists step). Single option donnée two times (sauf `--set`, `--delete`, `--file`) est item error
-//!   d'utilisation. Single option unknown_entry purpose current command, item value manquante, one argument en too_much :
-//!   error d'utilisation (code 2) who named current command and l'option.
-//! - **NoneEntry option ne takes one secret** (`BRIEF-SEC-1`) : `add` reçoit des **names** de variables
-//!   d'environment. Les values ne sont read_items que by `nos-devices`, à current connection.
-//! - Output : text stable, without color, en UTF-8. Les résultats vont on current output standard, les
-//!   errors and les warnings on current output d'error (`error : <text>`).
-//! - Le code de output est celui de [`ExitCode`] ; item error donne celui de
-//!   [`NorthError::exit_code`](crate::errors::NorthError::exit_code).
+//! - An option's value is **always the next argument**, whatever it contains
+//!   (`--opt=value` does not exist). An option given twice (except `--set`, `--delete`, `--file`) is a
+//!   usage error. An option unknown for the command, a missing value, or an extra
+//!   argument: usage error (exit code 2) naming the command and the option.
+//! - **No option takes a secret** (`BRIEF-SEC-1`): `add` receives **names** of
+//!   environment variables. Values are read only by `nos-devices`, at connection.
+//! - Output: stable text, without colour, UTF-8. Results go to
+//!   standard output, errors and warnings to standard error (`error : <text>`).
+//! - The exit code is that of [`ExitCode`]; an error gives that
+//!   of [`NorthError::exit_code`](crate::erreurs::ErreurNord::code_sortie).
 //!
-//! # Exemple
+//! # Example
 //!
 //! ```no_run
 //! use nos_north::commandes::{executer, Moteur};
@@ -124,22 +124,22 @@ const OPENING_NOT_BLOCKING: i32 = 0x4;
 ))]
 const OPENING_WITHOUT_LINK: i32 = 0x100;
 
-/// Code de sortie d'une commande. Les valeurs numériques sont **imposées** (`value`).
+/// Exit code of a command. The numeric values are **mandated** (`value`).
 ///
-/// | Code | Variante | Sens |
+/// | Code | Variant | Meaning |
 /// |---|---|---|
-/// | 0 | `Success` | succès, ou en phase |
-/// | 1 | `Drift` | écart détecté (`check-sync`, `compare-config`), jamais synchronisé, ou `OutOfSync` |
-/// | 2 | `Usage` | erreur d'utilisation |
-/// | 3 | `Device` | erreur de connexion ou de l'équipement, `running` inchangé |
-/// | 4 | `VerificationFailed` | vérification échouée après application : l'équipement a été modifié |
-/// | 5 | `ExpiredPlan` | plan périmé, empreinte différente, ou transaction à résoudre |
-/// | 6 | `Storage` | erreur de stockage |
-/// | 7 | `ValidationDenied` | validation refusée (données) |
-/// | 8 | `Models` | erreur de modèles YANG |
-/// | 9 | `UnknownDevice` | équipement inconnu, doublon, profil inconnu, copie absente, confirmation inconnue |
-/// | 10 | `UnknownEffect` | effet inconnu sur l'équipement : lancer `check-sync` |
-/// | 11 | `Packages` | **J6** : erreur de paquets ou de VM Python (chargement, rechargement refusé, VM) |
+/// | 0 | `Success` | success, or in sync |
+/// | 1 | `Drift` | drift detected (`check-sync`, `compare-config`), never synchronized, or `OutOfSync` |
+/// | 2 | `Usage` | usage error |
+/// | 3 | `Device` | connection or device error, `running` unchanged |
+/// | 4 | `VerificationFailed` | verification failed after apply: the device has been modified |
+/// | 5 | `ExpiredPlan` | stale plan, different fingerprint, or transaction to resolve |
+/// | 6 | `Storage` | storage error |
+/// | 7 | `ValidationDenied` | validation refused (data) |
+/// | 8 | `Models` | YANG model error |
+/// | 9 | `UnknownDevice` | unknown device, duplicate, unknown profile, missing copy, unknown confirmation |
+/// | 10 | `UnknownEffect` | unknown effect on the device: run `check-sync` |
+/// | 11 | `Packages` | **J6**: package or Python VM error (loading, reload refused, VM) |
 ///
 /// ```
 /// use nos_north::commands::ExitCode;
@@ -151,42 +151,42 @@ const OPENING_WITHOUT_LINK: i32 = 0x100;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum ExitCode {
-    /// 0 : succès, ou en phase.
+    /// 0: success, or in sync.
     Success = 0,
-    /// 1 : écart détecté.
+    /// 1: drift detected.
     Drift = 1,
-    /// 2 : erreur d'utilisation.
+    /// 2: usage error.
     Usage = 2,
-    /// 3 : erreur de connexion ou de l'équipement (`running` inchangé).
+    /// 3: connection or device error (`running` unchanged).
     Device = 3,
-    /// 4 : vérification échouée ou non faite après application (équipement modifié).
+    /// 4: verification failed or not performed after apply (device modified).
     VerificationFailed = 4,
-    /// 5 : plan périmé, empreinte différente, transaction à résoudre.
+    /// 5: stale plan, different fingerprint, transaction to resolve.
     ExpiredPlan = 5,
-    /// 6 : erreur de stockage.
+    /// 6: storage error.
     Storage = 6,
-    /// 7 : validation refusée.
+    /// 7: validation refused.
     ValidationDenied = 7,
-    /// 8 : erreur de modèles YANG.
+    /// 8: YANG model error.
     Models = 8,
-    /// 9 : équipement inconnu, doublon, profil inconnu, équipement sans copie, confirmation inconnue.
+    /// 9: unknown device, duplicate, unknown profile, device without copy, unknown confirmation.
     UnknownDevice = 9,
-    /// 10 : effet sur l'équipement inconnu (`commit` sans réponse) : lancer `check-sync`.
+    /// 10: effect on the device unknown (`commit` without response): run `check-sync`.
     UnknownEffect = 10,
-    /// 11 : **J6** (WP601), premier code libre après J2 à J5 : erreur de paquets ou de VM Python.
+    /// 11: **J6** (WP601), first free code after J2 to J5: package or Python VM error.
     Packages = 11,
-    /// 20 : écriture refusée sur un suiveur.
+    /// 20: write refused on a follower.
     LeaderStep = 20,
-    /// 21 : grappe indisponible ou action refusée.
+    /// 21: cluster unavailable or action refused.
     UnavailableCluster = 21,
-    /// 22 : erreur d'action sur un élément de file.
+    /// 22: action error on a queue item.
     QueueItem = 22,
-    /// 23 : délai d'attente d'un élément dépassé.
+    /// 23: timeout of an item exceeded.
     TimeoutExceeded = 23,
 }
 
 impl ExitCode {
-    /// La valeur numérique du code, celle que le processus rend.
+    /// The numeric value of the code, the one the process returns.
     ///
     /// ```
     /// assert_eq!(nos_north::commands::ExitCode::Storage.value(), 6);
@@ -196,151 +196,151 @@ impl ExitCode {
     }
 }
 
-// Types et ports réservés aux commandes d'échelle J8 (WP820).
+// Types and ports reserved for the J8 scale commands (WP820).
 pub use nos_txn::commit_queue::{ItemState, QueueFilter};
 
-/// Options transmises par `apply` à la file.
+/// Options passed by `apply` to the queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliQueueOptions {
-    /// Mode de dépôt dans la file.
+    /// Queue insertion mode.
     pub send: Option<nos_txn::commit_queue::Dispatch>,
-    /// Mode atomique demandé.
+    /// Requested atomic mode.
     pub mode: Option<nos_txn::commit_queue::Mode>,
-    /// Politique appliquée en cas d'erreur.
+    /// Policy applied on error.
     pub option_error: Option<nos_txn::commit_queue::ErrorOption>,
-    /// Demande le verrouillage des équipements.
+    /// Requests locking of the devices.
     pub lock: bool,
-    /// Bloque les éléments suivants.
+    /// Blocks the following items.
     pub block_the_others: bool,
 }
 
-/// Résumé local de l'état d'une mise à jour de protocole.
+/// Local summary of the state of a protocol update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SummaryState {
-    /// Mise à jour pas encore commencée.
+    /// Update not yet started.
     Waiting,
-    /// Mise à jour active sur un membre.
+    /// Update active on a member.
     NodeInProgress,
-    /// Le protocole cible est actif.
+    /// The target protocol is active.
     ActiveProtocol,
-    /// Mise à jour annulée.
+    /// Update cancelled.
     WasCancelled,
-    /// Mise à jour échouée.
+    /// Update failed.
     Failure,
 }
 
-/// État de la procédure de mise à jour exposé par la CLI.
+/// State of the update procedure exposed by the CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateSummary {
-    /// État agrégé.
+    /// Aggregated state.
     pub state: SummaryState,
-    /// Nœud concerné, si une étape est en cours.
+    /// Node concerned, if a step is in progress.
     pub node: Option<u64>,
-    /// Étape lisible, sans donnée sensible.
+    /// Readable step, without sensitive data.
     pub step: Option<String>,
 }
 
-/// Commandes de la file, de la grappe et de mise à jour de J8.
+/// Commands for the queue, cluster and update of J8.
 #[derive(Debug, Clone)]
 pub enum CommandJ8 {
-    /// Affiche les éléments filtrés de la file.
+    /// Shows the filtered queue items.
     QueueList(QueueFilter),
-    /// Affiche le détail d'un élément.
+    /// Shows the detail of an item.
     QueueDetail(IdElement),
-    /// Affiche les éléments terminés.
+    /// Shows the finished items.
     QueueTerminated(usize),
-    /// Supprime un élément.
+    /// Removes an item.
     QueueDelete(IdElement),
-    /// Verrouille un élément.
+    /// Locks an item.
     QueueLock(IdElement),
-    /// Déverrouille un élément.
+    /// Unlocks an item.
     QueueUnlock(IdElement),
-    /// Purge les éléments des équipements.
+    /// Purges the items of the devices.
     QueuePurge(Vec<DeviceId>),
-    /// Vide la file.
+    /// Empties the queue.
     QueueClear,
-    /// Relance un élément.
+    /// Restarts an item.
     QueueRetry(IdElement),
-    /// Modifie le mode atomique.
+    /// Changes the atomic mode.
     QueueAtomic(IdElement, Mode),
-    /// Dépose un élément de verrouillage.
+    /// Adds a lock item.
     QueueAddLock(Vec<DeviceId>, bool),
-    /// Attend un élément ou la file.
+    /// Waits for an item or the queue.
     QueueWait(Option<IdElement>, Option<Duration>),
-    /// Dépose le retour arrière d'un élément.
+    /// Enqueues the rollback of an item.
     QueueRollback(IdElement),
-    /// Affiche le statut de grappe.
+    /// Shows the cluster status.
     ClusterStatus,
-    /// Ajoute un membre.
+    /// Adds a member.
     ClusterAdd(u64, String),
-    /// Retire un membre.
+    /// Removes a member.
     ClusterRemove(u64),
-    /// Transfère ou abandonne le leadership.
+    /// Transfers or relinquishes leadership.
     ClusterTransfer(Option<u64>),
-    /// Réinitialise le nœud local.
+    /// Resets the local node.
     ClusterReset(bool),
-    /// Modifie l'état de lecture seule.
+    /// Changes the read-only state.
     ClusterReadOnly(bool),
-    /// Lance la mise à jour de protocole.
+    /// Starts the protocol upgrade.
     LaunchUpdate(u16),
-    /// Affiche la progression de mise à jour.
+    /// Shows the upgrade progress.
     UpdateStatus,
-    /// Annule la mise à jour.
+    /// Cancels the upgrade.
     CancelUpdate,
-    /// Applique les changements en utilisant les options de file.
+    /// Applies the changes using the queue options.
     Apply {
-        /// Arguments de modification.
+        /// Change arguments.
         arguments: Vec<String>,
-        /// Options de dépôt.
+        /// Submit options.
         options: CliQueueOptions,
     },
-    /// Affiche l'aide générale.
+    /// Shows the general help.
     Help,
 }
 
-/// Port des opérations de file sollicitées par les commandes J8.
+/// Port for the queue operations requested by the J8 commands.
 pub trait CommitQueueEngine {
-    /// Liste les éléments selon le filtre demandé.
+    /// Lists the items matching the requested filter.
     fn queue_list(&self, _filter: &QueueFilter) -> Result<Vec<ItemSummary>, NorthError> {
         Err(error_j8())
     }
-    /// Lit un élément de la file.
+    /// Reads an item from the queue.
     fn queue_detail(&self, _id: IdElement) -> Result<ElementDetail, NorthError> {
         Err(error_j8())
     }
-    /// Liste les éléments terminés.
+    /// Lists the finished items.
     fn queue_terminated(&self, _limit: usize) -> Result<Vec<TerminatedItem>, NorthError> {
         Err(error_j8())
     }
-    /// Supprime un élément.
+    /// Deletes an item.
     fn queue_delete(&self, _id: IdElement) -> Result<(), NorthError> {
         Err(error_j8())
     }
-    /// Verrouille un élément.
+    /// Locks an item.
     fn queue_lock(&self, _id: IdElement) -> Result<(), NorthError> {
         Err(error_j8())
     }
-    /// Déverrouille un élément.
+    /// Unlocks an item.
     fn queue_unlock(&self, _id: IdElement) -> Result<(), NorthError> {
         Err(error_j8())
     }
-    /// Purge les éléments des équipements donnés.
+    /// Purges the items of the given devices.
     fn queue_purge(&self, _devices: &[DeviceId]) -> Result<usize, NorthError> {
         Err(error_j8())
     }
-    /// Vide la file.
+    /// Empties the queue.
     fn queue_clear(&self) -> Result<usize, NorthError> {
         Err(error_j8())
     }
-    /// Relance un élément.
+    /// Retries an item.
     fn queue_retry(&self, _id: IdElement) -> Result<(), NorthError> {
         Err(error_j8())
     }
-    /// Définit le mode atomique d'un élément.
+    /// Sets the atomic mode of an item.
     fn queue_define_atomic(&self, _id: IdElement, _mode: Mode) -> Result<(), NorthError> {
         Err(error_j8())
     }
-    /// Ajoute un élément de verrouillage.
+    /// Adds a lock item.
     fn queue_add_lock(
         &self,
         _devices: &[DeviceId],
@@ -348,7 +348,7 @@ pub trait CommitQueueEngine {
     ) -> Result<IdElement, NorthError> {
         Err(error_j8())
     }
-    /// Attend un élément ou la file, avec délai facultatif.
+    /// Waits for an item or the queue, with an optional timeout.
     fn queue_wait(
         &self,
         _id: Option<IdElement>,
@@ -356,11 +356,11 @@ pub trait CommitQueueEngine {
     ) -> Result<WaitResult, NorthError> {
         Err(error_j8())
     }
-    /// Dépose un retour arrière dans la file.
+    /// Enqueues a rollback in the queue.
     fn queue_rollback(&self, _id: IdElement) -> Result<IdElement, NorthError> {
         Err(error_j8())
     }
-    /// Dépose une application dans la file (extension J8 du moteur transactions).
+    /// Enqueues an apply in the queue (J8 extension of the transaction engine).
     fn apply_queue(
         &self,
         _arguments: &[String],
@@ -370,25 +370,25 @@ pub trait CommitQueueEngine {
     }
 }
 
-/// Détail non sensible d'un élément de file.
+/// Non-sensitive detail of a queue item.
 #[derive(Clone)]
 pub struct ElementDetail {
-    /// Résumé non sensible de l'élément.
+    /// Non-sensitive summary of the item.
     pub summary: ItemSummary,
-    /// Politique d'erreur associée.
+    /// Associated error policy.
     pub option_error: ErrorOption,
-    /// Nombre de changements par équipement.
+    /// Number of changes per device.
     pub changes: Vec<(DeviceId, usize)>,
-    /// Erreurs passagères observées.
+    /// Transient errors observed.
     pub errors: Vec<TransientError>,
-    /// Configuration interne conservée pour les opérations métier, jamais affichée.
+    /// Internal configuration kept for the business operations, never displayed.
     pub configuration_content: String,
-    /// Emplacement interne éventuel, jamais affiché.
+    /// Optional internal location, never displayed.
     pub internal_path: Option<String>,
 }
 
 impl std::fmt::Debug for ElementDetail {
-    /// N'expose ni configuration, ni chemin interne.
+    /// Exposes neither configuration nor internal path.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ElementDetail")
             .field("resume", &self.summary)
@@ -404,47 +404,47 @@ impl std::fmt::Debug for ElementDetail {
     }
 }
 
-/// Port des actions de grappe et de mise à jour J8.
+/// Port for the J8 cluster and upgrade actions.
 pub trait ClusterEngine {
-    /// Lit l'état des membres.
+    /// Reads the member state.
     fn cluster_status(&self) -> Result<ClusterStatus, NorthError> {
         Err(error_j8())
     }
-    /// Ajoute un membre.
+    /// Adds a member.
     fn cluster_add(&self, _id: u64, _address: &str) -> Result<(), NorthError> {
         Err(error_j8())
     }
-    /// Retire un membre.
+    /// Removes a member.
     fn cluster_remove(&self, _id: u64) -> Result<(), NorthError> {
         Err(error_j8())
     }
-    /// Transfère le leadership.
+    /// Transfers leadership.
     fn cluster_transfer(&self, _to: Option<u64>) -> Result<(), NorthError> {
         Err(error_j8())
     }
-    /// Réinitialise un nœud.
+    /// Resets a node.
     fn cluster_reset(&self, _force: bool) -> Result<(), NorthError> {
         Err(error_j8())
     }
-    /// Active ou désactive le mode lecture seule.
+    /// Enables or disables read-only mode.
     fn cluster_read_only(&self, _active: bool) -> Result<(), NorthError> {
         Err(error_j8())
     }
-    /// Lance une mise à jour de protocole.
+    /// Starts a protocol upgrade.
     fn launch_update(&self, _version: u16) -> Result<(), NorthError> {
         Err(error_j8())
     }
-    /// Lit la progression de mise à jour.
+    /// Reads the upgrade progress.
     fn update_status(&self) -> Result<UpdateSummary, NorthError> {
         Err(error_j8())
     }
-    /// Annule la mise à jour.
+    /// Cancels the upgrade.
     fn cancel_update(&self) -> Result<(), NorthError> {
         Err(error_j8())
     }
 }
 
-/// Analyse les arguments des commandes d'échelle J8.
+/// Parses the arguments of the J8 scale commands.
 pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
     let usage = || NorthError::Usage {
         message: format!(
@@ -690,7 +690,7 @@ fn error_j8() -> NorthError {
     }
 }
 
-/// Exécute une commande J8 et rend son code de sortie.
+/// Runs a J8 command and returns its exit code.
 pub fn execute_j8(
     args: &[String],
     engine: &(impl CommitQueueEngine + ClusterEngine),
@@ -1048,7 +1048,7 @@ fn summary_text(e: &UpdateSummary) -> String {
 fn timestamp_age(h: Timestamp) -> u64 {
     1_700_000_000_000u64.saturating_sub(h.0) / 1000
 }
-/// Grammaire des commandes J8.
+/// J8 command grammar.
 pub fn help_j8() -> String {
     "Commandes J8 :\n  file lister|detail|termines|delete|verrouiller|deverrouiller|purger|vider|reessayer|atomique|ajouter-verrou|wait|retour-arriere\n  grappe statut|ajouter|retirer|transferer|reset|lecture-seule\n  mise-a-jour lancer|statut|annuler\n  appliquer <modifications> [--file synchrone|asynchrone] [--atomique oui|non] [--option-erreur continuer|retour] [--verrou] [--bloquer-les-autres]\n".to_owned()
 }
@@ -1060,16 +1060,16 @@ use nos_txn::commit_queue::{
 };
 
 impl From<ExitCode> for u8 {
-    /// Même valeur que [`ExitCode::value`].
+    /// Same value as [`ExitCode::value`].
     fn from(code: ExitCode) -> u8 {
         code.value()
     }
 }
 
-/// Format de sortie de `plan` (`NSO-TXN-DRYRUN-02`).
+/// Output format of `plan` (`NSO-TXN-DRYRUN-02`).
 ///
-/// `Text` : le texte de `Plan::display`. `Xml` : seulement le natif, les octets exacts de
-/// `Plan::load`, sans rien ajouter (pas même un saut de ligne).
+/// `Text`: the text of `Plan::display`. `Xml`: native only, the exact bytes of
+/// `Plan::load`, with nothing added (not even a newline).
 ///
 /// ```
 /// use nos_north::commands::OutputFormat;
@@ -1078,25 +1078,25 @@ impl From<ExitCode> for u8 {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat {
-    /// Texte lisible (défaut).
+    /// Human-readable text (default).
     Text,
-    /// Natif seul, octets exacts.
+    /// Native only, exact bytes.
     Xml,
 }
 
-/// Une modification demandée à `plan` ou `apply`, dans l'ordre de la ligne de commande.
+/// One change requested for `plan` or `apply`, in command-line order.
 ///
-/// - `--set <path>=<value>` : le chemin s'arrête au premier `=` situé hors d'un prédicat `[...]`
-///   et hors d'un littéral entre apostrophes ou guillemets ; le reste est la valeur (peut être vide,
-///   peut contenir `=`). Sans `=` : erreur d'utilisation. La valeur est analysée avec le type de la
-///   feuille (`DataTree::define_text`).
-/// - `--delete <path>` : opération `delete` (le nœud doit exister).
-/// - `--file <edition.xml>` : édition XML au format `edit-config`, lue par `decoder_edition_xml`.
+/// - `--set <path>=<value>`: the path stops at the first `=` outside a predicate `[...]`
+///   and outside a literal in single or double quotes; the rest is the
+///   value (may be empty, may contain `=`). Without `=`: usage error.
+///   The value is parsed with the type of the leaf (`DataTree::define_text`).
+/// - `--delete <path>`: `delete` operation (the node must exist).
+/// - `--file <edition.xml>`: XML edit in the `edit-config` format, read by `decoder_edition_xml`.
 ///
-/// Le chemin est analysé dès l'analyse des arguments (`DataPath::parse`).
+/// The path is parsed as soon as the arguments are parsed (`DataPath::parse`).
 ///
-/// `Debug` est **manuel** : il n'écrit que le genre et le chemin (ou le nom du fichier), jamais la
-/// valeur de `--set` (elle peut être un secret de configuration).
+/// `Debug` is **manual**: it only writes the kind and the path (or the file name), never the
+/// value of `--set` (it may be a configuration secret).
 ///
 /// ```
 /// use nos_data::path::DataPath;
@@ -1114,14 +1114,14 @@ pub enum OutputFormat {
 pub enum Modification {
     /// `--set <path>=<value>`.
     Define {
-        /// Chemin de la feuille.
+        /// Leaf path.
         path: DataPath,
-        /// Valeur en texte, à analyser avec le type de la feuille.
+        /// Value as text, to be parsed with the leaf's type.
         value: String,
     },
     /// `--delete <path>`.
     Delete {
-        /// Chemin du nœud à supprimer.
+        /// Path of the node to delete.
         path: DataPath,
     },
     /// `--file <edition.xml>`.
@@ -1129,7 +1129,7 @@ pub enum Modification {
 }
 
 impl std::fmt::Debug for Modification {
-    /// Genre et chemin seulement ; jamais la valeur.
+    /// Kind and path only; never the value.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Modification::Define { path, .. } => f
@@ -1145,10 +1145,10 @@ impl std::fmt::Debug for Modification {
     }
 }
 
-/// Options globales, placées avant la commande. Aucune n'est un secret.
+/// Global options, placed before the command. None is a secret.
 ///
-/// Leur **lecture** (défauts, variables d'environnement, fichier `--config`) est faite par `nos-server`
-/// (WP127, assemblage) ; `nos-north` ne fait que les reconnaître et les ignorer dans [`parse_arguments`].
+/// Their **reading** (defaults, environment variables, file `--config`) is done by `nos-server`
+/// (WP127, assembly); `nos-north` only recognizes them and skips them in [`parse_arguments`].
 ///
 /// ```
 /// use nos_north::commands::GlobalOptions;
@@ -1167,11 +1167,11 @@ pub struct GlobalOptions {
     pub profiles: Option<PathBuf>,
 }
 
-/// Une commande analysée : une variante par ligne de la grammaire.
+/// A parsed command: one variant per grammar line.
 ///
-/// `Debug` est **manuel** (`BRIEF-SEC-1`) : jamais la valeur d'un `--set`, jamais le texte de
-/// `--reason`, `--message` ou `--author` (seule leur présence), et `***` à la place des noms de
-/// variables d'environnement de `Add`.
+/// `Debug` is **manual** (`BRIEF-SEC-1`): never the value of a `--set`, never
+/// the text of `--reason`, `--message` or `--author` (only their presence), and `***`
+/// in place of the environment variable names of `Add`.
 ///
 /// ```
 /// use nos_north::commands::Command;
@@ -1182,114 +1182,114 @@ pub struct GlobalOptions {
 pub enum Command {
     /// `help`, `--help`, `-h`.
     Help,
-    /// `devices` (ou `device list_entries`).
+    /// `devices` (or `device list_entries`).
     Devices,
-    /// `device <id> add ...`. Aucun secret : seulement les noms des variables.
+    /// `device <id> add ...`. No secret: only the variable names.
     Add {
-        /// Nom unique de l'équipement.
+        /// Unique device name.
         id: DeviceId,
-        /// Adresse IP ou nom d'hôte.
+        /// IP address or host name.
         host: String,
         /// Port ; `None` : 830.
         port: Option<u16>,
-        /// Nom du profil `nos-connect`.
+        /// Name of the `nos-connect` profile.
         profile: String,
-        /// Empreinte attendue de la clé d'hôte SSH (`SHA256:...`).
+        /// Expected SSH host key fingerprint (`SHA256:...`).
         fingerprint_host: String,
-        /// Nom de la variable d'environnement qui porte l'utilisateur.
+        /// Name of the environment variable holding the user.
         var_user: String,
-        /// Nom de la variable d'environnement qui porte le mot de passe.
+        /// Name of the environment variable holding the password.
         var_password: String,
     },
     /// `device <id> remove`.
     Remove {
-        /// Équipement.
+        /// Device.
         id: DeviceId,
     },
     /// `device <id> do_load-models`.
     LoadModels {
-        /// Équipement.
+        /// Device.
         id: DeviceId,
     },
     /// `device <id> sync-from`.
     SyncFrom {
-        /// Équipement.
+        /// Device.
         id: DeviceId,
     },
     /// `device <id> check-sync`.
     CheckSync {
-        /// Équipement.
+        /// Device.
         id: DeviceId,
     },
     /// `device <id> acknowledge [--reason <text>] [--confirm] [--author <name>]`.
     ///
-    /// `--reason` est obligatoire et non vide **avec** `--confirm` ; sans `--confirm`, la commande
-    /// ne fait que lister (aperçu) et `--reason` est facultative.
+    /// `--reason` is mandatory and non-empty **with** `--confirm`; without `--confirm`, the command
+    /// only lists (preview) and `--reason` is optional.
     Acknowledge {
-        /// Équipement.
+        /// Device.
         id: DeviceId,
-        /// Raison de l'acquittement (`None` si absente).
+        /// Acknowledgement reason (`None` if absent).
         reason: Option<String>,
-        /// Confirmation explicite : sans elle, rien n'est clos.
+        /// Explicit confirmation: without it, nothing is closed.
         confirm: bool,
-        /// Auteur de la clôture ; `None` : `Engine::author_by_default`.
+        /// Author of the closing; `None`: `Engine::author_by_default`.
         author: Option<String>,
     },
     /// `device <id> compare-config`.
     CompareConfig {
-        /// Équipement.
+        /// Device.
         id: DeviceId,
     },
     /// `device <id> show-config [<path>]`.
     ShowConfig {
-        /// Équipement.
+        /// Device.
         id: DeviceId,
-        /// Sous-arbre à montrer ; `None` : toute la copie.
+        /// Subtree to show; `None`: the whole copy.
         path: Option<DataPath>,
     },
     /// `device <id> plan <modification>... [--format text|xml]`.
     Plan {
-        /// Équipement.
+        /// Device.
         id: DeviceId,
-        /// Au moins une modification, dans l'ordre de la ligne.
+        /// At least one change, in line order.
         modifications: Vec<Modification>,
-        /// Format de sortie ; `Text` par défaut.
+        /// Output format; `Text` by default.
         format: OutputFormat,
     },
     /// `device <id> apply <modification>... [--fingerprint <hex>] [--message <text>] [--author <name>]`.
     Apply {
-        /// Équipement.
+        /// Device.
         id: DeviceId,
-        /// Au moins une modification, dans l'ordre de la ligne.
+        /// At least one change, in line order.
         modifications: Vec<Modification>,
-        /// Empreinte vue par l'utilisateur (`BRIEF-SIG-1`).
+        /// Fingerprint as seen by the user (`BRIEF-SIG-1`).
         fingerprint: Option<PlanFingerprint>,
-        /// Message du commit ; `None` : message vide.
+        /// Commit message; `None`: empty message.
         message: Option<String>,
-        /// Auteur du commit ; `None` : `Engine::author_by_default`.
+        /// Commit author; `None`: `Engine::author_by_default`.
         author: Option<String>,
     },
     /// `history_log [--device <id>] [--limit <n>] [--markers]`.
     History {
-        /// Ne garde que les commits qui touchent cet équipement ; montre alors aussi les marqueurs.
+        /// Keeps only the commits touching this device; then also shows the markers.
         device: Option<DeviceId>,
-        /// Nombre maximal de lignes (≥ 1), **après** le masquage des marqueurs.
+        /// Maximum number of lines (≥ 1), **after** the markers are hidden.
         limit: Option<usize>,
-        /// Montre les commits-marqueurs de transaction.
+        /// Shows the transaction marker commits.
         markers: bool,
     },
     /// `history_log <number_value> [--device <id>]`.
     CommitHistory {
-        /// Numéro de commit (≥ 1).
+        /// Commit number (≥ 1).
         number_value: CommitNumber,
-        /// Restreint les changements à cet équipement et montre sa config après ce commit.
+        /// Restricts the changes to this device and shows its config after this commit.
         device: Option<DeviceId>,
     },
 }
 
 impl std::fmt::Debug for Command {
-    /// Sans valeur de `--set`, sans texte libre (`--reason`, `--message`, `--author` : présence
-    /// seulement), `***` pour les variables d'`Add`.
+    /// Without a value for `--set`, without free text (`--reason`, `--message`,
+    /// `--author`: presence only), `***` for the `Add` variables.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Command::Help => f.write_str("Aide"),
@@ -1380,16 +1380,16 @@ impl std::fmt::Debug for Command {
     }
 }
 
-/// Le moteur appelé par [`execute`] : une méthode par opération, qui rend les types des contrats M1
-/// à M6 et **convertit explicitement** leurs erreurs en [`NorthError`] (jamais de `?` implicite).
-/// Implémenté par `nos-server` (WP127, assemblage) ; remplacé par une doublure dans les tests de WP125.
+/// The engine called by [`execute`]: one method per operation, which returns the types of contracts M1
+/// to M6 and **explicitly converts** their errors into [`NorthError`] (never an implicit `?`).
+/// Implemented by `nos-server` (WP127, assembly); replaced by a test double in the WP125 tests.
 ///
-/// Règles communes à toutes les méthodes :
+/// Rules common to all methods:
 ///
-/// - les futures sont `Send` ; aucune méthode ne bloque le fil plus qu'un appel court au magasin ;
-/// - le moteur fournit l'horloge (`Timestamp`) ; l'auteur des écritures est passé par l'appelant ;
-/// - aucun secret dans les erreurs rendues (noms de variables seulement) ;
-/// - **aucune logique de présentation** : le formatage est dans [`execute`].
+/// - futures are `Send`; no method blocks the thread for longer than a short call to the store;
+/// - the engine provides the clock (`Timestamp`); the author of the writes is passed in by the caller;
+/// - no secret in the returned errors (variable names only);
+/// - **no presentation logic**: formatting is in [`execute`].
 ///
 /// ```no_run
 /// use nos_north::commands::Engine;
@@ -1401,50 +1401,50 @@ impl std::fmt::Debug for Command {
 /// # Ok(()) }
 /// ```
 pub trait Engine {
-    /// Auteur par défaut des écritures : la variable d'environnement `USER` si elle est définie et
-    /// non vide, sinon `unknown`.
+    /// Default author of writes: the environment variable
+    /// `USER` if it is set and non-empty, otherwise `unknown`.
     fn author_by_default(&self) -> String;
 
-    /// Les équipements de l'inventaire, triés par identifiant (`Inventory::list_entries`).
+    /// The inventory devices, sorted by identifier (`Inventory::list_entries`).
     fn list_devices(
         &self,
     ) -> impl Future<Output = Result<Vec<Device>, NorthError>> + Send;
 
-    /// Ajoute un équipement (`Inventory::add`, profils connus du registre, horloge du moteur) ;
-    /// rend le numéro du commit. Erreurs : `Device(Duplicate | UnknownProfile | InventoryInvalid)`.
+    /// Adds a device (`Inventory::add`, profiles known to the registry,
+    /// engine clock); returns the commit number. Errors: `Device(Duplicate | UnknownProfile | InventoryInvalid)`.
     fn add_device(
         &self,
         device: Device,
         author: &str,
     ) -> impl Future<Output = Result<CommitNumber, NorthError>> + Send;
 
-    /// Retire un équipement (`Inventory::remove`) ; rend le numéro du commit.
+    /// Removes a device (`Inventory::remove`); returns the commit number.
     fn remove_device(
         &self,
         id: &DeviceId,
         author: &str,
     ) -> impl Future<Output = Result<CommitNumber, NorthError>> + Send;
 
-    /// `do_load-models` : ouvre une session, charge et compile les modèles de l'équipement
-    /// (`load_models`, le cache évite les `get-schema`), mémorise les capacités du `<hello>`
-    /// (`Inventory::memorize_capabilities`), ferme la session. Rend le contexte compilé.
+    /// `do_load-models`: opens a session, loads and compiles the device models (`load_models`,
+    /// the cache avoids the `get-schema`), stores the capabilities of the `<hello>`
+    /// (`Inventory::memorize_capabilities`), closes the session. Returns the compiled context.
     fn load_models(
         &self,
         id: &DeviceId,
         author: &str,
     ) -> impl Future<Output = Result<Arc<YangContext>, NorthError>> + Send;
 
-    /// Contexte des modèles **déjà chargés** (cache), **sans connexion** : sert à construire les
-    /// modifications de `plan` et `apply`. Si les modèles ne sont pas disponibles :
-    /// `Models` ou `Device(IncompatibleProfile)` dont le texte dit de lancer `sync-from` ou
-    /// `do_load-models`.
+    /// Context of the models **already loaded** (cache),
+    /// **without connection**: used to build the changes of
+    /// `plan` and `apply`. If the models are not available: `Models` or
+    /// `Device(IncompatibleProfile)` whose text says to run `sync-from` or `do_load-models`.
     fn models(
         &self,
         id: &DeviceId,
     ) -> impl Future<Output = Result<Arc<YangContext>, NorthError>> + Send;
 
-    /// `sync_from` (une connexion ; charge les modèles au premier contact). **Ne clôt pas**
-    /// les transactions à résoudre : c'est `execute` qui appelle ensuite
+    /// `sync_from` (one connection; loads the models on first contact). **Does not close**
+    /// the transactions to resolve: it is `execute` that then calls
     /// [`Engine::close_transactions`].
     fn sync_from(
         &self,
@@ -1452,8 +1452,8 @@ pub trait Engine {
         author: &str,
     ) -> impl Future<Output = Result<SyncReport, NorthError>> + Send;
 
-    /// `close_transactions_unfinished(store, id, author, timestamp du engine, reason)` : rend les
-    /// numéros des commits de clôture écrits (vide : rien à clore). Aucune connexion.
+    /// `close_transactions_unfinished(store, id, author, timestamp du engine, reason)`: returns
+    /// the numbers of the closing commits written (empty: nothing to close). No connection.
     fn close_transactions(
         &self,
         id: &DeviceId,
@@ -1461,39 +1461,39 @@ pub trait Engine {
         reason: &str,
     ) -> impl Future<Output = Result<Vec<CommitNumber>, NorthError>> + Send;
 
-    /// `unfinished_transactions(store, Some(id))` : du plus récent au plus ancien. Aucune connexion.
+    /// `unfinished_transactions(store, Some(id))`: from newest to oldest. No connection.
     fn transactions_to_resolve(
         &self,
         id: &DeviceId,
     ) -> impl Future<Output = Result<Vec<UnfinishedTransaction>, NorthError>> + Send;
 
-    /// `verify_drifts` : une connexion (aucune si l'équipement n'a jamais été synchronisé). Sert à
-    /// `check-sync` et à `compare-config`. Ne modifie rien.
+    /// `verify_drifts`: one connection (none if the device has never been synchronized). Used for
+    /// `check-sync` and `compare-config`. Changes nothing.
     fn verify_drifts(
         &self,
         id: &DeviceId,
     ) -> impl Future<Output = Result<DriftReport, NorthError>> + Send;
 
-    /// La copie gardée de l'équipement (`version: None`) ou sa config juste après le commit `version`
-    /// (`Store::read_version`). `Ok(None)` : pas de config (jamais synchronisé, ou pas encore à
-    /// cette version). Aucune connexion.
+    /// The kept copy of the device (`version: None`) or its config just after
+    /// commit `version` (`Store::read_version`). `Ok(None)`: no config (never synchronized, or not
+    /// yet at this version). No connection.
     fn read_config(
         &self,
         id: &DeviceId,
         version: Option<CommitNumber>,
     ) -> impl Future<Output = Result<Option<DataTree>, NorthError>> + Send;
 
-    /// `prepare_plan` avec les réglages hors ligne. **Aucune connexion.** Erreurs de `nos-txn`
-    /// rangées dans `NorthError::Transaction`.
+    /// `prepare_plan` with the offline settings. **No connection.** Errors of `nos-txn`
+    /// stored in `NorthError::Transaction`.
     fn compute_plan(
         &self,
         id: &DeviceId,
         target: ModificationTarget,
     ) -> impl Future<Output = Result<Plan, NorthError>> + Send;
 
-    /// `apply_plan` : options construites par le moteur (auteur, message, empreinte attendue,
-    /// horloge, modèles, réglages). Les erreurs sont rangées **sans changement de variante** dans
-    /// `NorthError::Transaction` (l'effet `Uncertain` doit rester visible).
+    /// `apply_plan`: options built by the engine (author, message, expected fingerprint,
+    /// clock, models, settings). Errors are stored **without changing variant** in
+    /// `NorthError::Transaction` (the `Uncertain` effect must remain visible).
     fn apply_plan(
         &self,
         plan: &Plan,
@@ -1502,28 +1502,28 @@ pub trait Engine {
         author: &str,
     ) -> impl Future<Output = Result<ApplicationReport, NorthError>> + Send;
 
-    /// `Store::log` : du plus récent au plus ancien, **sans limite** (la limite est appliquée
-    /// par `execute`, après le masquage des marqueurs).
+    /// `Store::log`: from newest to oldest, **without limit** (the limit is applied
+    /// by `execute`, after the markers are hidden).
     fn log(
         &self,
         device: Option<&DeviceId>,
     ) -> impl Future<Output = Result<Vec<CommitSummary>, NorthError>> + Send;
 
-    /// `Store::detail_commit` ; `Ok(None)` si le numéro n'existe pas.
+    /// `Store::detail_commit`; `Ok(None)` if the number does not exist.
     fn detail_commit(
         &self,
         number_value: CommitNumber,
     ) -> impl Future<Output = Result<Option<DetailCommit>, NorthError>> + Send;
 }
 
-/// Sépare les options globales de la commande : lit, au début de `args`, `--config`, `--data`,
-/// `--cache-schemas`, `--profiles` (chacune au plus une fois, avec sa valeur) et rend le reste
-/// (qui commence par la commande). Fonction pure, utilisable par `nos-server` pour sa configuration.
+/// Splits the global options from the command: reads, at the start of `args`, `--config`, `--data`,
+/// `--cache-schemas`, `--profiles` (each at most once, with its value) and returns the rest (which starts with the
+/// command). Pure function, usable by `nos-server` for its configuration.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `NorthError::Usage` : valeur manquante (« l'option --donnees attend une valeur »), option globale
-/// donnée deux fois.
+/// `NorthError::Usage`: missing value (« option --donnees expects
+/// a value »), global option given twice.
 ///
 /// ```no_run
 /// use nos_north::commands::separate_globals;
@@ -1573,13 +1573,13 @@ fn read_opt_path(
     Ok(())
 }
 
-/// Extrait le nom seul d'une option (coupe au premier `=`), évitant de divulguer une valeur saisie
-/// sous forme `--option=value`.
+/// Extracts just the name of an option (cuts at the first
+/// `=`), avoiding leaking a value entered in `--option=value` form.
 fn option_name(opt: &str) -> &str {
     opt.split('=').next().unwrap_or(opt)
 }
 
-/// Découpe un argument `--set path=value` au premier `=` hors de crochets et de guillemets.
+/// Splits an `--set path=value` argument at the first `=` outside brackets and quotes.
 fn split_set(arg: &str) -> Result<(&str, &str), NorthError> {
     let mut in_brackets: usize = 0;
     let mut quote: Option<char> = None;
@@ -1607,7 +1607,7 @@ fn split_set(arg: &str) -> Result<(&str, &str), NorthError> {
     })
 }
 
-/// Lit la valeur d'une option en vérifiant qu'elle n'est pas déjà définie et qu'une valeur est fournie.
+/// Reads an option's value, checking that it is not already set and that a value is provided.
 fn read_value_option(
     args: &[String],
     i: &mut usize,
@@ -1629,7 +1629,7 @@ fn read_value_option(
     Ok(())
 }
 
-/// Analyse les modifications (`--set`, `--delete`, `--file`), partagé entre `plan` et `apply`.
+/// Parses the changes (`--set`, `--delete`, `--file`), shared between `plan` and `apply`.
 fn parse_modifications(
     args: &[String],
     i: &mut usize,
@@ -1680,7 +1680,7 @@ fn parse_modifications(
     }
 }
 
-/// Vérifie qu'aucun argument inattendu n'est fourni pour une sous-commande simple.
+/// Checks that no unexpected argument is given for a simple subcommand.
 fn verify_no_argument(sub_args: &[String], command: &str) -> Result<(), NorthError> {
     if let Some(a) = sub_args.first() {
         if a.starts_with("--") {
@@ -2083,30 +2083,30 @@ fn parse_cmd_history(sub_args: &[String]) -> Result<Command, NorthError> {
     }
 }
 
-/// Analyse les arguments (sans le nom du programme) : fonction **pure**, aucune entrée-sortie, aucune
-/// lecture de l'environnement. Ignore les options globales ([`separate_globals`]).
+/// Parses the arguments (without the program name): **pure** function, no I/O, no reading of the
+/// environment. Ignores the global options ([`separate_globals`]).
 ///
-/// Règles : voir la documentation du module et la proposition WP107. Cas tranchés :
+/// Rules: see the module documentation and proposal WP107. Settled cases:
 ///
-/// - aucun argument après les globales : `Usage` « commande manquante » ;
-/// - `help`, `--help`, `-h` : `Help` ; `device list_entries` (exactement) : `Devices` ; pour tout
-///   autre `device <id> ...`, `<id>` est un nom d'équipement (même `list_entries`) ;
-/// - commande inconnue : `Usage` dont le message nomme la commande (`command unknown_entry « bidule »`) ;
-/// - identifiant absent ou invalide (`DeviceId::new`) : `Usage` qui nomme l'argument `<id>` ;
-/// - option inconnue, répétée, sans valeur, argument en trop : `Usage` qui nomme l'option et la
-///   commande ; option obligatoire absente (`add` : `--host`, `--profile`, `--fingerprint-host`,
-///   `--var-user`, `--var-word-de-password`) : `Usage` qui la nomme ;
-/// - `--port` : entier de 1 à 65535 ; `--limit` : entier ≥ 1 ; numéro d'historique : entier ≥ 1 ;
-///   `--format` : `text` ou `xml` ; sinon `Usage` ;
-/// - `--set` sans `=`, chemin mal écrit (`DataPath::parse`) : `Usage` qui cite le chemin ;
-/// - `plan` / `apply` sans aucune modification : `Usage` ;
-/// - `--fingerprint` mal formée : `NorthError::Transaction(TxnError::InvalidFingerprint)` (code 2) ;
-/// - `acknowledge --confirm` sans `--reason` non vide : `Usage` ;
-/// - `history_log` : un seul argument positionnel possible, le numéro ; avec un numéro, `--limit` et
-///   `--markers` sont refusées.
+/// - no argument after the globals: `Usage` "missing command";
+/// - `help`, `--help`, `-h`: `Help`; `device list_entries` (exactly): `Devices`; for any
+///   other `device <id> ...`, `<id>` is a device name (even `list_entries`);
+/// - unknown command: `Usage` whose message names the command (`command unknown_entry « bidule »`);
+/// - missing or invalid identifier (`DeviceId::new`): `Usage` naming the argument `<id>`;
+/// - unknown, repeated, or valueless option, or extra argument:
+///   `Usage` naming the option and the command; missing mandatory
+///   option (`add`: `--host`, `--profile`, `--fingerprint-host`, `--var-user`, `--var-word-de-password`): `Usage` naming it;
+/// - `--port`: integer from 1 to 65535; `--limit`: integer ≥ 1; history number: integer ≥ 1;
+///   `--format`: `text` or `xml`; otherwise `Usage`;
+/// - `--set` without `=`, malformed path (`DataPath::parse`): `Usage` quoting the path;
+/// - `plan` / `apply` without any change: `Usage`;
+/// - malformed `--fingerprint`: `NorthError::Transaction(TxnError::InvalidFingerprint)` (code 2);
+/// - `acknowledge --confirm` without a non-empty `--reason`: `Usage`;
+/// - `history_log`: only one positional argument allowed, the number; with a number, `--limit` and
+///   `--markers` are rejected.
 ///
-/// Un argument qui ressemble à un mot de passe n'est jamais recopié dans un message d'erreur d'option
-/// inconnue : seul le **nom** de l'option est cité.
+/// An argument that looks like a password is never copied into an unknown-option error message:
+/// only the option's **name** is quoted.
 ///
 /// ```no_run
 /// use nos_north::commands::{parse_arguments, Command};
@@ -2213,9 +2213,9 @@ pub fn parse_arguments(args: &[String]) -> Result<Command, NorthError> {
     }
 }
 
-/// Texte de l'aide : la grammaire complète (toutes les commandes, les options globales), un exemple
-/// par famille. Contient le mot `device`. Texte fixe, décrit dans la proposition WP107. Écrit par
-/// `execute` sur la sortie standard pour `Command::Help` (code 0).
+/// Help text: the full grammar (all commands, global options), one
+/// example per family. Contains the word `device`. Fixed text, described in
+/// proposal WP107. Written by `execute` to standard output for `Command::Help` (code 0).
 ///
 /// ```no_run
 /// assert!(nos_north::commands::help().contains("equipement"));
@@ -2443,7 +2443,7 @@ fn format_commit_detail(
     out
 }
 
-/// Écrit l'erreur sur le flux d'erreur avec le préfixe standard et rend le code de sortie associé.
+/// Writes the error to the error stream with the standard prefix and returns the associated exit code.
 fn failure<W: Write + ?Sized>(errors: &mut W, e: NorthError) -> ExitCode {
     let _ = writeln!(errors, "erreur : {}", error_text(&e, &[]));
     e.exit_code()
@@ -2518,7 +2518,7 @@ fn escape_controls(text: &str) -> String {
     text.chars().flat_map(char::escape_default).collect()
 }
 
-/// Écrit l'erreur sur le flux d'erreur en consultant la liste des transactions à résoudre.
+/// Writes the error to the error stream after checking the list of transactions to resolve.
 fn failure_with_resolve<W: Write + ?Sized>(
     errors: &mut W,
     e: NorthError,
@@ -3144,38 +3144,38 @@ async fn exec_history_commit<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
     ExitCode::Success
 }
 
-/// Le point d'entrée unique : analyse `args` (sans le nom du programme, globales comprises), exécute
-/// la commande par `engine`, écrit les résultats sur `output` et les erreurs sur `errors`, rend le
-/// code de sortie.
+/// The single entry point: parses `args` (without the program name, globals included), runs the command
+/// via `engine`, writes the results to `output` and the errors to `errors`, returns the
+/// exit code.
 ///
-/// Comportement fixé par commande (textes exacts dans la proposition WP107) :
+/// Behavior fixed per command (exact texts in proposal WP107):
 ///
-/// - **`sync-from`** : `engine.sync_from`, affiche le résultat, **puis**, après chaque
-///   synchronisation réussie (y compris « inchangé »), `moteur.cloturer_transactions(id, auteur,
-///   "sync-from <id>")` ; si des clôtures sont écrites, une ligne les annonce. Une clôture en échec
-///   après une synchronisation réussie : erreur (code de l'erreur), le résultat de la synchronisation
-///   reste affiché.
-/// - **`check-sync`** : d'abord (sans connexion) les transactions à résoudre sur `errors` (toutes les
-///   `Opened`, et la première des `UncertainFailure` / `ModifiedFailure`), puis la connexion et l'état
-///   (`en phase`, `écart`, `never synchronisé`) sur `output`. Code 0 seulement si en phase **et**
-///   sans transaction à résoudre, sinon 1 ; si la connexion échoue, l'erreur et son code (les
-///   transactions ont déjà été signalées).
-/// - **`compare-config`** : `DriftReport::text` sur la sortie standard (vide si en phase), code 0 ;
-///   écart : code 1 ; jamais synchronisé : message sur `errors`, code 1.
-/// - **`plan`** : `engine.models`, construction de la cible (une seule `ModificationTarget::Edition` :
-///   voir la proposition), `engine.compute_plan`, affichage. **N'appelle jamais** `apply_plan`
-///   ni aucune méthode qui se connecte.
-/// - **`apply`** : même calcul, affichage du plan, puis `engine.apply_plan` avec l'empreinte
-///   donnée (vérifiée avant toute connexion par `nos-txn`).
-/// - **`acknowledge`** : sans `--confirm`, liste (sortie standard) et ne clôt rien, code 2 (message sur
-///   `errors`) ; avec `--confirm`, `moteur.cloturer_transactions(id, auteur, "acquittement manuel :
-///   <raison>")`, aucune connexion.
-/// - **`history_log`** : sans `--device`, masque les commits-marqueurs (`is_commit_marker`) sauf
-///   avec `--markers` ; avec `--device`, les montre ; `--limit` après masquage.
+/// - **`sync-from`**: `engine.sync_from`, shows the result, **then**, after each successful
+///   sync (including "unchanged"), `moteur.cloturer_transactions(id,
+///   auteur, "sync-from <id>")`; if closings are written, one line
+///   announces them. A failed closing after a successful sync: error
+///   (error code), the sync result stays displayed.
+/// - **`check-sync`**: first (without connection) the transactions to resolve on `errors` (all the
+///   `Opened`, and the first of the `UncertainFailure` / `ModifiedFailure`), then the connection and the state
+///   (`en phase`, `écart`, `never synchronisé`) on `output`. Code 0 only if in phase **and**
+///   with no transaction to resolve, otherwise 1; if the connection fails, the error and its code (the
+///   transactions have already been reported).
+/// - **`compare-config`**: `DriftReport::text` on standard output (empty if in phase), code 0;
+///   drift: code 1; never synchronized: message on `errors`, code 1.
+/// - **`plan`**: `engine.models`, building the target (a single `ModificationTarget::Edition`:
+///   see the proposal), `engine.compute_plan`, display. **Never calls** `apply_plan`
+///   nor any method that connects.
+/// - **`apply`**: same computation, display of the plan, then `engine.apply_plan` with the given fingerprint
+///   (checked before any connection by `nos-txn`).
+/// - **`acknowledge`**: without `--confirm`, lists (standard output) and closes nothing,
+///   code 2 (message on `errors`); with `--confirm`, `moteur.cloturer_transactions(id,
+///   auteur, "manual acknowledgement: <reason>")`, no connection.
+/// - **`history_log`**: without `--device`, hides the marker commits (`is_commit_marker`) unless
+///   `--markers` is given; with `--device`, shows them; `--limit` after hiding.
 ///
-/// Erreurs : texte de [`error_text`] sur `errors`, code de `NorthError::exit_code`. Une erreur
-/// d'écriture sur `output` ou `errors` est ignorée (tube fermé). Jamais de `panic!` sur un argument.
-/// Aucun secret sur aucune des deux sorties (`BRIEF-SEC-1`).
+/// Errors: text of [`error_text`] on `errors`, code of `NorthError::exit_code`. A write error
+/// on `output` or `errors` is ignored (closed pipe). Never `panic!` on an
+/// argument. No secret on either output (`BRIEF-SEC-1`).
 ///
 /// ```no_run
 /// use nos_north::commands::{execute, ExitCode, Engine};
@@ -3233,19 +3233,19 @@ pub async fn execute<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
     }
 }
 
-/// Texte d'une erreur pour la sortie d'erreur (sans le préfixe `error : `) : le `Display` de
-/// l'erreur, complété pour deux cas qui ont besoin de plus que leur `Display` :
+/// Text of an error for the error output (without the `error : ` prefix): the `Display` of
+/// the error, completed for two cases that need more than their `Display`:
 ///
-/// - `Transaction(OutOfSync)` et `Transaction(VerificationFailed)` : après le texte, les lignes de
-///   différence (`DriftReport::text` sur la différence : chemin, `-` / `+`) ;
-/// - `Transaction(UnfinishedTransaction)` : le texte dit l'équipement, l'**état** de la transaction
-///   (`arrêt brutal`, `effect uncertain`, `effect modifié`, pris dans `to_resolve` à l'identifiant de
-///   l'erreur ; `état unknown` si elle n'y est plus), son identifiant, son commit, que rien n'a été
-///   envoyé, et le remède : `check-sync`, puis `sync-from`, ou `equipement <id> acquitter --raison
+/// - `Transaction(OutOfSync)` and `Transaction(VerificationFailed)`: after the text, the lines of
+///   difference (`DriftReport::text` on the difference: path, `-` / `+`);
+/// - `Transaction(UnfinishedTransaction)`: the text names the device, the **state** of the transaction
+///   (`arrêt brutal`, `effect uncertain`, `effect modifié`, taken from `to_resolve` at the error's identifier;
+///   `état unknown` if it is no longer there), its identifier, its commit, that nothing was
+///   sent, and the remedy: `check-sync`, then `sync-from`, or `equipement <id> acquitter --raison
 ///   <texte> --confirmer`.
 ///
-/// Un `DeviceFailure` d'effet `Uncertain` ou `Modified` dit déjà de lancer `check-sync` (texte de
-/// `nos-txn`). Pour les erreurs d'utilisation (hors commit inconnu), une ligne finale `voir : nos-server help`.
+/// An `DeviceFailure` with effect `Uncertain` or `Modified` already says to run `check-sync` (text of
+/// `nos-txn`). For usage errors (other than unknown commit), a final line `voir : nos-server help`.
 ///
 /// ```no_run
 /// use nos_north::commands::error_text;
@@ -3299,7 +3299,7 @@ pub fn error_text(error: &NorthError, to_resolve: &[UnfinishedTransaction]) -> S
     }
 }
 
-/// Mot pour l'état d'une transaction à résoudre : `arrêt brutal` (`Opened`), `effect uncertain`
+/// Word for the state of a transaction to resolve: `arrêt brutal` (`Opened`), `effect uncertain`
 /// (`UncertainFailure`), `effect modifié` (`ModifiedFailure`).
 ///
 /// ```
@@ -3332,7 +3332,7 @@ fn days_to_ymd(days: u64) -> (u32, u32, u32) {
     (y as u32, m as u32, d as u32)
 }
 
-/// Horodatage en UTC au format `AAAA-MM-JJTHH:MM:SSZ` (les millisecondes sont tronquées).
+/// UTC timestamp in the `AAAA-MM-JJTHH:MM:SSZ` format (milliseconds are truncated).
 ///
 /// ```no_run
 /// use nos_north::commands::format_timestamp;
@@ -3352,9 +3352,9 @@ pub fn format_timestamp(timestamp: Timestamp) -> String {
     format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
-/// `true` si le message est celui d'un commit-marqueur de transaction : début, échec ou clôture
-/// (`parse_message` reconnaît un de ces trois genres). Un commit de succès (`<message>\n\ntransaction
-/// <id>`), one `sync-from` ou une fiche ne sont **pas** des marqueurs.
+/// `true` if the message is that of a transaction marker commit: start, failure or closing
+/// (`parse_message` recognizes one of these three kinds). A success commit (`<message>\n\ntransaction <id>`), one `sync-from`
+/// or a record are **not** markers.
 ///
 /// ```no_run
 /// use nos_north::commands::is_commit_marker;
@@ -3373,11 +3373,11 @@ pub fn is_commit_marker(message: &str) -> bool {
     }
 }
 
-/// Une ligne de `history_log` (sans saut de ligne final) :
-/// `<numberéro>  <timestamp>  <author>  <équipements>  <message>`, séparateurs de deux espaces ;
-/// `<équipements>` : identifiants séparés par `,`, ou `-` s'il n'y en a pas ; `<message>` : la
-/// **première ligne** du message ; si le message a d'autres lignes : ` [transaction <id>]` quand la
-/// dernière est un commit de succès reconnu (`parse_message`), sinon ` (+<n> line(s))`.
+/// One line of `history_log` (without a final newline):
+/// `<numberéro>  <timestamp>  <author>  <équipements>  <message>`, separated by two spaces;
+/// `<équipements>`: identifiers separated by `,`, or `-` if there are none; `<message>`: the **first line** of the
+/// message; if the message has other lines: ` [transaction <id>]` when the last one is a recognized success commit (`parse_message`),
+/// otherwise ` (+<n> line(s))`.
 ///
 /// ```no_run
 /// use nos_north::commands::line_history;
@@ -3425,9 +3425,9 @@ pub fn line_history(summary: &CommitSummary) -> String {
     )
 }
 
-/// Ligne d'une transaction à résoudre (sans saut de ligne final) :
-/// `<id>  commit <n>  <état>  <author>  <timestamp>` (séparateurs de deux espaces ; état de
-/// [`state_as_text`] ; auteur et heure du marqueur de début).
+/// Line for a transaction to resolve (without a final newline):
+/// `<id>  commit <n>  <état>  <author>  <timestamp>` (separated by two spaces; state of
+/// [`state_as_text`]; author and time of the start marker).
 ///
 /// ```no_run
 /// use nos_north::commands::line_transaction;
@@ -3449,12 +3449,12 @@ pub fn line_transaction(transaction: &UnfinishedTransaction) -> String {
 }
 
 // ================================================================================================
-// Commandes J2 (contrat WP203, corps de WP219) : transactions sur plusieurs équipements, commit
-// confirmé, inventaire modifiable, historique dans le temps, retour. J1 (`Command`, `Engine`,
-// `execute`, `parse_arguments`, `help`, `separate_globals`) ne change pas.
+// J2 commands (contract WP203, body WP219): transactions across several devices,
+// confirmed commit, editable inventory, history over time, rollback. J1 (`Command`,
+// `Engine`, `execute`, `parse_arguments`, `help`, `separate_globals`) does not change.
 // ================================================================================================
 //
-// Grammaire J2 (texte exact de `help_j2`, voir la proposition §7) :
+// J2 grammar (exact text of `help_j2`, see the proposal §7):
 //
 // ```text
 // nos-server [globals] transaction plan <bloc>... [--format texte|xml]
@@ -3472,11 +3472,11 @@ pub fn line_transaction(transaction: &UnfinishedTransaction) -> String {
 // [globales J2] --delai-preparation <s> --delai-decision <s> --delai-confirmation <s> --parallelisme <n> --delai-verrou <s> --metriques-fichier <chemin>
 // ```
 
-/// Un bloc `--device <id> <modification>...` d'une transaction : les modifications d'**un**
-/// équipement, dans l'ordre de la ligne. Un nouveau `--device` ouvre un nouveau bloc ; une
-/// modification avant tout `--device` est une erreur d'utilisation ; un bloc sans modification
-/// aussi ; le même équipement dans deux blocs : `Transaction::modify` le refuse
-/// (`DeviceAlreadyModified`).
+/// A `--device <id> <modification>...` block of a transaction: the changes to
+/// **one** device, in line order. A new `--device` opens a
+/// new block; a change before any `--device` is a usage
+/// error; a block without changes too; the same
+/// device in two blocks: `Transaction::modify` rejects it (`DeviceAlreadyModified`).
 ///
 /// ```
 /// use nos_north::commands::DeviceBlock;
@@ -3487,13 +3487,13 @@ pub fn line_transaction(transaction: &UnfinishedTransaction) -> String {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceBlock {
-    /// Équipement visé.
+    /// Targeted device.
     pub id: DeviceId,
-    /// Au moins une modification (`--set`, `--delete`, `--file`), dans l'ordre de la ligne.
+    /// At least one change (`--set`, `--delete`, `--file`), in line order.
     pub modifications: Vec<Modification>,
 }
 
-/// Valeur de `--confirmed [<seconds>]`.
+/// Value of `--confirmed [<seconds>]`.
 ///
 /// ```
 /// use nos_north::commands::ConfirmedTimeout;
@@ -3502,16 +3502,16 @@ pub struct DeviceBlock {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmedTimeout {
-    /// `--confirmed` seul : `TransactionSettings::confirmation_timeout` (600 s).
+    /// `--confirmed` alone: `TransactionSettings::confirmation_timeout` (600 s).
     DefaultValue,
-    /// `--confirmed <n>` : `n` secondes, entier ≥ 1 (0 : erreur d'utilisation).
+    /// `--confirmed <n>`: `n` seconds, integer ≥ 1 (0: usage error).
     Seconds(u64),
 }
 
-/// Options globales de J2 : celles de J1 plus les réglages de transaction. Aucune n'est un secret.
-/// Lues par [`separate_globals_j2`], avant la commande, chacune au plus une fois, valeur dans
-/// l'argument suivant. `--otlp` et `--metrics` n'existent pas en J2 (export OTLP repoussé à J7 ;
-/// aucun processus ne reste en vie pour exposer des métriques) ; `--metrics-file` reste.
+/// J2 global options: those of J1 plus the transaction settings. None is a
+/// secret. Read by [`separate_globals_j2`], before the command, each at most once, value in the
+/// following argument. `--otlp` and `--metrics` do not exist in J2 (OTLP export postponed
+/// to J7; no process stays alive to expose metrics); `--metrics-file` remains.
 ///
 /// ```
 /// use nos_north::commands::GlobalOptionsJ2;
@@ -3520,24 +3520,24 @@ pub enum ConfirmedTimeout {
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GlobalOptionsJ2 {
-    /// Options de J1 (`--config`, `--data`, `--cache-schemas`, `--profiles`).
+    /// J1 options (`--config`, `--data`, `--cache-schemas`, `--profiles`).
     pub base: GlobalOptions,
-    /// `--timeout-preparation <s>` (entier ≥ 1, secondes).
+    /// `--timeout-preparation <s>` (integer ≥ 1, seconds).
     pub prepare_timeout: Option<std::time::Duration>,
     /// `--timeout-decision <s>`.
     pub decision_timeout: Option<std::time::Duration>,
     /// `--timeout-confirmation <s>`.
     pub confirmation_timeout: Option<std::time::Duration>,
-    /// `--parallelism <n>` (1 à 1024).
+    /// `--parallelism <n>` (1 to 1024).
     pub parallelism: Option<usize>,
-    /// `--timeout-lock <s>` (`0` : un seul essai, sans attente).
+    /// `--timeout-lock <s>` (`0`: single attempt, no wait).
     pub lock_timeout: Option<std::time::Duration>,
-    /// `--metrics-file <path>` : fichier où les métriques sont écrites à la fin de la commande.
+    /// `--metrics-file <path>`: file where the metrics are written at the end of the command.
     pub file_metrics: Option<PathBuf>,
 }
 
-/// Filtre de `history_log` (J2). Tous les champs sont des conjonctions ; bornes **incluses**.
-/// `path` exige `device` (sinon `Usage`).
+/// Filter for `history_log` (J2). All fields are conjunctions; bounds are **inclusive**.
+/// `path` requires `device` (otherwise `Usage`).
 ///
 /// ```
 /// use nos_north::commands::HistoryFilter;
@@ -3554,32 +3554,32 @@ pub struct HistoryFilter {
     pub device: Option<DeviceId>,
     /// `--author <name>`.
     pub author: Option<String>,
-    /// `--path <path>` : seulement les commits où ce sous-arbre a changé.
+    /// `--path <path>`: only the commits where this subtree changed.
     pub path: Option<DataPath>,
-    /// `--limit <n>` (≥ 1), appliquée **après** le masquage des marqueurs.
+    /// `--limit <n>` (≥ 1), applied **after** marker masking.
     pub limit: Option<usize>,
-    /// `--markers` : montre les commits-marqueurs de transaction.
+    /// `--markers`: shows the transaction marker commits.
     pub markers: bool,
 }
 
-/// Une commande de J2 analysée. `Debug` est **manuel** (nom de la variante seulement : jamais un
-/// message, un auteur, une valeur de `--set` ni un nom de variable).
+/// A parsed J2 command. `Debug` is **manual** (variant name only: never a
+/// message, an author, a value of `--set` nor a variable name).
 #[derive(Clone, PartialEq, Eq)]
 pub enum CommandJ2 {
-    /// Une commande de J1 (grammaire de J1 seule, sans option J2), exécutée comme par `execute`.
+    /// A J1 command (J1 grammar only, without J2 options), executed as by `execute`.
     J1(Command),
-    /// `transaction plan <block>... [--format text|xml]` : aucune connexion.
+    /// `transaction plan <block>... [--format text|xml]`: no connection.
     TransactionPlan {
-        /// Blocs par équipement (au moins un).
+        /// Blocks per device (at least one).
         blocks: Vec<DeviceBlock>,
-        /// `Text` (défaut) ou `Xml` (voir §7.2 : un bloc XML par équipement, séparés par un saut de ligne).
+        /// `Text` (default) or `Xml` (see §7.2: one XML block per device, separated by a newline).
         format: OutputFormat,
     },
     /// `transaction apply <block>... [options]`.
     TransactionApply {
-        /// Blocs par équipement (au moins un).
+        /// Blocks per device (at least one).
         blocks: Vec<DeviceBlock>,
-        /// `--fingerprint` : empreinte du plan de transaction vue par l'utilisateur.
+        /// `--fingerprint`: fingerprint of the transaction plan as seen by the user.
         fingerprint: Option<PlanFingerprint>,
         /// `--message`.
         message: Option<String>,
@@ -3592,7 +3592,7 @@ pub enum CommandJ2 {
     },
     /// `transaction confirm [<id>] [--persist-id <token>] [--message <text>] [--author <name>]`.
     TransactionConfirm {
-        /// Identifiant ; `None` : la seule en attente.
+        /// Identifier; `None`: the only one pending.
         id: Option<nos_txn::tracked::IdTransaction>,
         /// `--persist-id`.
         persist_id: Option<String>,
@@ -3603,32 +3603,32 @@ pub enum CommandJ2 {
     },
     /// `transaction cancel [<id>] [--persist-id <token>] [--author <name>]`.
     TransactionCancel {
-        /// Identifiant ; `None` : la seule en attente.
+        /// Identifier; `None`: the only one pending.
         id: Option<nos_txn::tracked::IdTransaction>,
         /// `--persist-id`.
         persist_id: Option<String>,
         /// `--author`.
         author: Option<String>,
     },
-    /// `transaction state [<id>]` : aucune connexion.
+    /// `transaction state [<id>]`: no connection.
     TransactionState {
-        /// Filtre sur une transaction.
+        /// Filter on a transaction.
         id: Option<nos_txn::tracked::IdTransaction>,
     },
     /// `transaction resume [--author <name>] [--overwrite]`.
     TransactionResume {
         /// `--author`.
         author: Option<String>,
-        /// `--overwrite` : revenir à la copie même si un changement manuel est détecté.
+        /// `--overwrite`: revert to the copy even if a manual change is detected.
         overwrite: bool,
     },
-    /// `device <id> modify [...]` : au moins une option.
+    /// `device <id> modify [...]`: at least one option.
     ModifyDevice {
-        /// Équipement.
+        /// Device.
         id: DeviceId,
         /// `--host`.
         host: Option<String>,
-        /// `--port` (1 à 65535).
+        /// `--port` (1 to 65535).
         port: Option<u16>,
         /// `--profile`.
         profile: Option<String>,
@@ -3637,44 +3637,44 @@ pub enum CommandJ2 {
         /// `--author`.
         author: Option<String>,
     },
-    /// `device <id> identifiers --var-user <VAR> --var-word-de-password <VAR>` : lit les
-    /// variables **au moment de la commande**, chiffre, enregistre. Aucun secret en argument.
+    /// `device <id> identifiers --var-user <VAR> --var-word-de-password <VAR>`: reads the
+    /// variables **at command time**, encrypts, saves. No secret as argument.
     DeviceCredentials {
-        /// Équipement.
+        /// Device.
         id: DeviceId,
-        /// Nom de la variable qui porte l'utilisateur.
+        /// Name of the variable holding the user.
         var_user: String,
-        /// Nom de la variable qui porte le mot de passe.
+        /// Name of the variable holding the password.
         var_password: String,
         /// `--author`.
         author: Option<String>,
     },
-    /// `device <id> show-config [<path>] [--a <instant>] [--version <n>]` (au moins `--a` ou
-    /// `--version`, pas les deux) : aucune connexion.
+    /// `device <id> show-config [<path>] [--a <instant>] [--version <n>]` (at least `--a` or
+    /// `--version`, not both): no connection.
     ShowConfigJ2 {
-        /// Équipement.
+        /// Device.
         id: DeviceId,
-        /// Sous-arbre.
+        /// Subtree.
         path: Option<DataPath>,
-        /// `--a <instant>` : version active à cet instant.
+        /// `--a <instant>`: version active at this instant.
         a: Option<Timestamp>,
         /// `--version <n>`.
         version: Option<CommitNumber>,
     },
-    /// `history_log` avec au moins une option J2 (`--since`, `--jusqu-a`, `--author`, `--path`).
+    /// `history_log` with at least one J2 option (`--since`, `--jusqu-a`, `--author`, `--path`).
     HistoryJ2 {
-        /// Filtre.
+        /// Filter.
         filter: HistoryFilter,
     },
     /// `returned <number_value> [--device <id>]... [--plan] [--message <text>] [--author <name>]`.
     Back {
-        /// Version visée (≥ 1).
+        /// Target version (≥ 1).
         number_value: CommitNumber,
-        /// Équipements visés ; vide : tous ceux qui avaient une config à cette version.
+        /// Target devices; empty: all those that had a config at this version.
         devices: Vec<DeviceId>,
-        /// `--plan` : n'applique rien.
+        /// `--plan`: applies nothing.
         plan: bool,
-        /// `--message` ; défaut `returned to current version <n>`.
+        /// `--message`; default `returned to current version <n>`.
         message: Option<String>,
         /// `--author`.
         author: Option<String>,
@@ -3682,7 +3682,7 @@ pub enum CommandJ2 {
 }
 
 impl std::fmt::Debug for CommandJ2 {
-    /// Le nom de la variante seulement.
+    /// The variant name only.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
             CommandJ2::J1(_) => "J1",
@@ -3702,7 +3702,7 @@ impl std::fmt::Debug for CommandJ2 {
     }
 }
 
-/// Nature d'un changement d'un chemin dans l'historique (`history_log --path`).
+/// Nature of a change to a path in the history (`history_log --path`).
 ///
 /// ```
 /// use nos_north::commands::ChangeNature;
@@ -3711,44 +3711,44 @@ impl std::fmt::Debug for CommandJ2 {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeNature {
-    /// Le sous-arbre n'existait pas avant le commit.
+    /// The subtree did not exist before the commit.
     Creation,
-    /// Le sous-arbre existait avant et après, avec un contenu différent.
+    /// The subtree existed before and after, with different content.
     Modification,
-    /// Le sous-arbre n'existe plus après le commit.
+    /// The subtree no longer exists after the commit.
     Deletion,
 }
 
-/// Une ligne de `history_log --path` : un commit et ce qui est arrivé au sous-arbre.
+/// One line of `history_log --path`: a commit and what happened to the subtree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinePath {
-    /// Le commit.
+    /// The commit.
     pub commit: CommitSummary,
-    /// Ce qui est arrivé au sous-arbre.
+    /// What happened to the subtree.
     pub nature: ChangeNature,
 }
 
-/// Retour préparé par le moteur (lecture seule, aucune connexion) : pour chaque équipement qui avait
-/// une config à la version visée, cette config ; les autres sont **ignorés et listés**, jamais effacés.
+/// Rollback prepared by the engine (read-only, no connection): for each device that had
+/// a config at the target version, that config; the others are **skipped and listed**, never erased.
 #[derive(Debug, Clone)]
 pub struct PreparedRollback {
-    /// Version visée.
+    /// Target version.
     pub target: CommitNumber,
-    /// Config à la version visée et version vue, par équipement (triés) : entre dans
-    /// `Transaction::modify_rollback` ; `apply` vérifie la fraîcheur sous les verrous (WP202).
+    /// Config at the target version and version seen, per device (sorted): feeds into
+    /// `Transaction::modify_rollback`; `apply` checks freshness under the locks (WP202).
     pub blocks: Vec<nos_txn::transaction::ReturnTarget>,
-    /// Équipements ignorés avec la raison (`step de configuration à current version <n>`).
+    /// Devices skipped with the reason (`step de configuration à current version <n>`).
     pub ignored_fields: Vec<(DeviceId, String)>,
 }
 
-/// Ce que `execute_j2` demande en plus de [`Engine`]. **Supertrait** : tout moteur de J1 reste un
-/// moteur de J1 ; seuls les moteurs de J2 implémentent ces méthodes. Mêmes règles que `Engine` :
-/// futures `Send`, le moteur possède l'horloge, erreurs rangées explicitement dans `NorthError`
-/// (`Transaction`, `Device`, `Storage`), aucun secret dans les erreurs.
+/// What `execute_j2` requires on top of [`Engine`]. **Supertrait**: every J1 engine remains a
+/// J1 engine; only J2 engines implement these methods. Same rules as `Engine`:
+/// futures `Send`, the engine owns the clock, errors explicitly filed in `NorthError`
+/// (`Transaction`, `Device`, `Storage`), no secret in errors.
 pub trait TransactionsEngine: Engine {
-    /// `Transaction::schedule` pour les blocs (construits par `execute_j2` en `CibleModification::
-    /// Edition` with les modèles de `modeles(id)`, or `Voulue` purpose `retour`). **Aucune connexion.**
-    /// `confirmed` et `persist` sont lus par la planification.
+    /// `Transaction::schedule` for the blocks (built by `execute_j2` as `CibleModification::
+    /// Edition` with les modèles de `modeles(id)`, or `Voulue` purpose `retour`). **No connection.**
+    /// `confirmed` and `persist` are read by the scheduling.
     fn schedule_transaction(
         &self,
         targets: Vec<(DeviceId, ModificationTarget)>,
@@ -3756,8 +3756,8 @@ pub trait TransactionsEngine: Engine {
         persist: Option<String>,
     ) -> impl Future<Output = Result<nos_txn::transaction::PlanTransaction, NorthError>> + Send;
 
-    /// `Transaction::apply` avec le plan donné (le même que celui affiché). Les erreurs de
-    /// `nos-txn` sont rangées **sans changement de variante** dans `NorthError::Transaction`.
+    /// `Transaction::apply` with the given plan (the same as the one displayed). The errors of
+    /// `nos-txn` are filed **without variant change** in `NorthError::Transaction`.
     fn apply_transaction(
         &self,
         plan: &nos_txn::transaction::PlanTransaction,
@@ -3783,7 +3783,7 @@ pub trait TransactionsEngine: Engine {
         author: &str,
     ) -> impl Future<Output = Result<nos_txn::confirmed::ConfirmationReport, NorthError>> + Send;
 
-    /// `confirmed::confirmations_state` à l'heure du moteur : **aucune connexion**.
+    /// `confirmed::confirmations_state` at the engine's time: **no connection**.
     fn transaction_states(
         &self,
     ) -> impl Future<Output = Result<Vec<nos_txn::confirmed::ConfirmationInProgress>, NorthError>> + Send;
@@ -3795,8 +3795,8 @@ pub trait TransactionsEngine: Engine {
         overwrite: bool,
     ) -> impl Future<Output = Result<nos_txn::transaction::ResumptionReport, NorthError>> + Send;
 
-    /// `Inventory::modify` (profils connus du registre, horloge du moteur) ; `Ok(None)` : rien
-    /// changé, aucun commit.
+    /// `Inventory::modify` (profiles known to the registry, engine clock); `Ok(None)`: nothing
+    /// changed, no commit.
     fn modify_device(
         &self,
         id: &DeviceId,
@@ -3804,10 +3804,10 @@ pub trait TransactionsEngine: Engine {
         author: &str,
     ) -> impl Future<Output = Result<Option<CommitNumber>, NorthError>> + Send;
 
-    /// Lit `var_user` et `var_password` dans l'environnement **au moment de l'appel**, lit la
-    /// clé maîtresse (`MasterKey::from_environment`), chiffre, enregistre par
-    /// `Inventory::modify`. Rend le numéro du commit. Rien n'est écrit si une variable ou la clé
-    /// manque (`AbsentCredentials` nomme la variable ; `AbsentMasterKey` nomme `NOS_CLE_MAITRESSE`).
+    /// Reads `var_user` and `var_password` from the environment **at call time**, reads the
+    /// master key (`MasterKey::from_environment`), encrypts, saves via
+    /// `Inventory::modify`. Returns the commit number. Nothing is written if a variable or the key
+    /// is missing (`AbsentCredentials` names the variable; `AbsentMasterKey` names `NOS_CLE_MAITRESSE`).
     fn record_credentials(
         &self,
         id: &DeviceId,
@@ -3816,29 +3816,29 @@ pub trait TransactionsEngine: Engine {
         author: &str,
     ) -> impl Future<Output = Result<CommitNumber, NorthError>> + Send;
 
-    /// Version active d'un équipement à un instant (`version_for` puis `read_version`) : `Ok(None)`
-    /// si l'équipement n'avait pas de config à cet instant. Aucune connexion.
+    /// Active version of a device at an instant (`version_for` then `read_version`): `Ok(None)`
+    /// if the device had no config at that instant. No connection.
     fn read_config_a(
         &self,
         id: &DeviceId,
         instant: Timestamp,
     ) -> impl Future<Output = Result<Option<DataTree>, NorthError>> + Send;
 
-    /// `versions_between` : commits filtrés (instant, équipement, auteur), du plus récent au plus ancien,
-    /// **sans limite** ni masquage (appliqués par `execute_j2`).
+    /// `versions_between`: commits filtered (instant, device, author), from newest to oldest,
+    /// **without limit** or masking (applied by `execute_j2`).
     fn log_filter(
         &self,
         filter: &HistoryFilter,
     ) -> impl Future<Output = Result<Vec<CommitSummary>, NorthError>> + Send;
 
-    /// `history_path` : les commits où le sous-arbre du filtre a changé (exige `device` et
+    /// `history_path`: the commits where the filter's subtree changed (requires `device` and
     /// `path`).
     fn history_of_path(
         &self,
         filter: &HistoryFilter,
     ) -> impl Future<Output = Result<Vec<LinePath>, NorthError>> + Send;
 
-    /// `prepare_return` : lecture seule. `devices` vide : tous.
+    /// `prepare_return`: read-only. Empty `devices`: all.
     fn prepare_return(
         &self,
         target: CommitNumber,
@@ -4445,12 +4445,12 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
     }
 }
 
-/// Lit les options globales de J2 au début de `args` (celles de J1 aussi) et rend le reste.
+/// Reads the global J2 options at the start of `args` (J1 ones too) and returns the rest.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `NorthError::Usage` : valeur manquante ou mal écrite (entier ≥ 1), option donnée deux fois,
-/// `--parallelism` hors de 1 à 1024. Le message nomme l'option, jamais la valeur.
+/// `NorthError::Usage`: missing or malformed value (integer ≥ 1), option given twice,
+/// `--parallelism` outside 1 to 1024. The message names the option, never the value.
 ///
 /// ```no_run
 /// use nos_north::commands::separate_globals_j2;
@@ -4521,17 +4521,17 @@ pub fn separate_globals_j2(args: &[String]) -> Result<(GlobalOptionsJ2, &[String
     Ok((out, &args[i..]))
 }
 
-/// Analyse une ligne **sans** les options globales : la grammaire de J2 (ci-dessus) d'abord ; une
-/// commande de J1 sans option J2 est analysée par [`parse_arguments`] et rendue dans
-/// `CommandJ2::J1`. Fonction pure.
+/// Parses a line **without** the global options: the J2 grammar (above) first; a
+/// J1 command without J2 option is parsed by [`parse_arguments`] and returned in
+/// `CommandJ2::J1`. Pure function.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `NorthError::Usage` pour : bloc sans modification, modification avant tout `--device`,
-/// `--confirmed` suivi d'une valeur qui n'est pas un entier ≥ 1, option inconnue (citée par son nom),
-/// valeur manquante, `returned` sans numéro ou avec `0`, `history_log --path` sans `--device`,
-/// `transaction` seul, instant mal écrit (le message cite la forme attendue), `--persist` hors de
-/// `[A-Za-z0-9._-]{1,64}`. Aucune erreur ne recopie la valeur d'une option.
+/// `NorthError::Usage` for: block without modification, modification before any `--device`,
+/// `--confirmed` followed by a value that is not an integer ≥ 1, unknown option (named by its name),
+/// missing value, `returned` without number or with `0`, `history_log --path` without `--device`,
+/// `transaction` alone, malformed instant (the message quotes the expected form), `--persist` outside
+/// `[A-Za-z0-9._-]{1,64}`. No error copies the value of an option.
 ///
 /// ```no_run
 /// use nos_north::commands::{parse_arguments_j2, CommandJ2};
@@ -4573,14 +4573,14 @@ pub fn parse_arguments_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
     parse_arguments(args).map(CommandJ2::J1)
 }
 
-/// Lit un instant ISO 8601 **avec fuseau** : `2023-11-14T22:13:20Z`, `2023-11-14T23:13:20+01:00`,
-/// `2023-11-14T22:13:20.250Z` (fraction de seconde facultative, au plus 3 chiffres retenus). Rend des
-/// millisecondes Unix UTC. Refuse : date seule, forme `14/11/2023`, mois ou jour hors bornes,
-/// chaîne vide, fuseau absent.
+/// Reads an ISO 8601 instant **with time zone**: `2023-11-14T22:13:20Z`, `2023-11-14T23:13:20+01:00`,
+/// `2023-11-14T22:13:20.250Z` (optional fractional second, at most 3 digits kept). Returns
+/// Unix UTC milliseconds. Rejects: date only, form `14/11/2023`, month or day out of bounds,
+/// empty string, missing time zone.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `NorthError::Usage` : « instant invalide : attendu AAAA-MM-JJThh:mm:ss[.fff]Z ou ±hh:mm ».
+/// `NorthError::Usage`: "invalid instant: expected YYYY-MM-DDThh:mm:ss[.fff]Z or ±hh:mm".
 ///
 /// ```no_run
 /// use nos_north::commands::parse_instant;
@@ -4705,8 +4705,8 @@ fn days_since_1970(y: i64, m: u32, d: u32) -> i64 {
     era * 146097 + doe - 719468
 }
 
-/// Texte de l'aide de J2 : celui de [`help`] suivi des lignes de grammaire J2 **telles qu'écrites**
-/// dans la proposition (§7.1) et d'un exemple par famille.
+/// J2 help text: that of [`help`] followed by the J2 grammar lines **as written**
+/// in the proposal (§7.1) and one example per family.
 ///
 /// ```no_run
 /// assert!(nos_north::commands::help_j2().contains("transaction appliquer"));
@@ -4718,8 +4718,8 @@ pub fn help_j2() -> String {
     s
 }
 
-/// Ligne de `transaction state` : `<id>  en waiting  jusqu'à <instant>  r1,r2` ou
-/// `<id>  expirée  jusqu'à <instant>  r1,r2` (deux espaces entre colonnes, instant par
+/// Line of `transaction state`: `<id>  en waiting  jusqu'à <instant>  r1,r2` or
+/// `<id>  expirée  jusqu'à <instant>  r1,r2` (two spaces between columns, instant per
 /// [`format_timestamp`]).
 ///
 /// ```no_run
@@ -4749,11 +4749,11 @@ pub fn line_confirmation(_confirmation: &nos_txn::confirmed::ConfirmationInProgr
     )
 }
 
-/// Point d'entrée de J2 : comme [`execute`] (mêmes règles de sortie : résultats sur `output`, erreurs
-/// et avertissements sur `errors` préfixés `error : ` / `warning : `, code de
-/// [`NorthError::exit_code`]), pour la grammaire J2. Les commandes de J1 passent par
-/// `CommandJ2::J1` et donnent **exactement** les mêmes sorties et codes que `execute`. Sorties
-/// exactes de chaque commande : proposition §7.2 à §7.12.
+/// Entry point of J2: like [`execute`] (same output rules: results on `output`, errors
+/// and warnings on `errors` prefixed `error : ` / `warning : `, exit code of
+/// [`NorthError::exit_code`]), for the J2 grammar. J1 commands go through
+/// `CommandJ2::J1` and give **exactly** the same outputs and codes as `execute`. Exact outputs
+/// of each command: proposal §7.2 to §7.12.
 ///
 /// ```no_run
 /// use nos_north::commands::{execute_j2, TransactionsEngine};
@@ -5269,15 +5269,15 @@ async fn exec_history_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?S
 }
 
 // ---------------------------------------------------------------------------------------------
-// J3 (WP302) : commandes de service, implémentées dans ce paquet.
-// Sorties exactes : proposition WP302 §9.
+// J3 (WP302): service commands, implemented in this package.
+// Exact outputs: WP302 proposal §9.
 // ---------------------------------------------------------------------------------------------
 
-/// Ce que demande une commande de service qui calcule ou applique. Le moteur (WP323) lit le XML des
-/// données d'instance, trouve la clé, construit l'`IdInstance` et l'opération (`Create`, `Modify`,
-/// `Delete`), la vue de données et les configs gardées, puis appelle `CycleServices`.
+/// What a service command that computes or applies requires. The engine (WP323) reads the XML of
+/// instance data, finds the key, builds the `IdInstance` and the operation (`Create`, `Modify`,
+/// `Delete`), the data view and the guarded configs, then calls `CycleServices`.
 ///
-/// `Debug` est **manuel** : jamais le contenu du XML (il peut contenir des valeurs de config).
+/// `Debug` is **manual**: never the XML content (it may contain config values).
 ///
 /// ```
 /// use nos_north::commands::ServiceRequest;
@@ -5287,40 +5287,40 @@ async fn exec_history_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?S
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub enum ServiceRequest {
-    /// `service create` : `data_xml` est le XML d'**une** entrée de la liste du point de service.
+    /// `service create`: `data_xml` is the XML of **one** entry of the service point's list.
     Create {
-        /// Point de service.
+        /// Service point.
         point: String,
-        /// XML des données de l'instance (contenu du fichier `--file`).
+        /// XML of the instance data (content of the file `--file`).
         data_xml: String,
     },
-    /// `service modify` : `data_xml` **remplace** les données de l'instance (sa clé doit être `key`).
+    /// `service modify`: `data_xml` **replaces** the instance data (its key must be `key`).
     Modify {
-        /// Point de service.
+        /// Service point.
         point: String,
-        /// Valeur de la clé de l'instance.
+        /// Value of the instance key.
         key: String,
-        /// XML des nouvelles données de l'instance.
+        /// XML of the new instance data.
         data_xml: String,
     },
     /// `service delete`.
     Delete {
-        /// Point de service.
+        /// Service point.
         point: String,
-        /// Valeur de la clé de l'instance.
+        /// Value of the instance key.
         key: String,
     },
     /// `service re-deploy`.
     Redeploy {
-        /// Point de service.
+        /// Service point.
         point: String,
-        /// Valeur de la clé de l'instance.
+        /// Value of the instance key.
         key: String,
     },
 }
 
 impl std::fmt::Debug for ServiceRequest {
-    /// Genre, point et clé seulement.
+    /// Kind, point and key only.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ServiceRequest::Create { point, data_xml } => {
@@ -5337,7 +5337,7 @@ impl std::fmt::Debug for ServiceRequest {
     }
 }
 
-/// Un point de service et ses instances, pour `service list_entries`.
+/// A service point and its instances, for `service list_entries`.
 ///
 /// ```
 /// use nos_north::commands::ServicePointList;
@@ -5347,13 +5347,13 @@ impl std::fmt::Debug for ServiceRequest {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServicePointList {
-    /// Nom du point.
+    /// Name of the point.
     pub point: String,
-    /// Valeurs de clé des instances (la commande les trie).
+    /// Instance key values (the command sorts them).
     pub instances: Vec<String>,
 }
 
-/// État d'un paquet chargé au démarrage, pour `service list_entries` (WP323).
+/// State of a package loaded at startup, for `service list_entries` (WP323).
 ///
 /// ```
 /// use nos_north::commands::PackageState;
@@ -5363,13 +5363,13 @@ pub struct ServicePointList {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageState {
-    /// Nom du paquet.
+    /// Package name.
     pub name: String,
-    /// `None` : chargé ; `Some(reason)` : en erreur.
+    /// `None`: loaded; `Some(reason)`: in error.
     pub error: Option<String>,
 }
 
-/// Réponse de `list_services`.
+/// Response of `list_services`.
 ///
 /// ```
 /// use nos_north::commands::ServiceList;
@@ -5378,18 +5378,18 @@ pub struct PackageState {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ServiceList {
-    /// Points de service enregistrés.
+    /// Registered service points.
     pub points: Vec<ServicePointList>,
-    /// Paquets connus.
+    /// Known packages.
     pub packages: Vec<PackageState>,
 }
 
-/// Résultat d'un calcul de service (aucune application).
+/// Result of a service computation (no application).
 ///
-/// `text` est la prévisualisation déjà mise en forme par le moteur (`make_preview`, dans le format
-/// demandé) ; la commande l'écrit **telle quelle**. `fingerprint` : celle du `PlanTransaction`
-/// (`None` quand aucun équipement n'a de différence). `empty` : aucun équipement n'a de différence.
-/// `memory_modified` : la mémoire de service changerait malgré un plan vide.
+/// `text` is the preview already formatted by the engine (`make_preview`, in the requested
+/// format); the command writes it **as is**. `fingerprint`: that of the `PlanTransaction`
+/// (`None` when no device has a difference). `empty`: no device has a difference.
+/// `memory_modified`: the service memory would change despite an empty plan.
 ///
 /// ```
 /// use nos_north::commands::ServiceProject;
@@ -5399,18 +5399,18 @@ pub struct ServiceList {
 /// ```
 #[derive(Clone)]
 pub struct ServiceProject {
-    /// Texte de la prévisualisation.
+    /// Preview text.
     pub text: String,
-    /// Empreinte du plan de transaction.
+    /// Transaction plan fingerprint.
     pub fingerprint: Option<PlanFingerprint>,
-    /// Plan sans équipement touché.
+    /// Plan with no device touched.
     pub empty: bool,
-    /// La mémoire changerait.
+    /// The memory would change.
     pub memory_modified: bool,
 }
 
 impl std::fmt::Debug for ServiceProject {
-    /// Tailles et drapeaux seulement (le texte peut contenir de la config).
+    /// Sizes and flags only (the text may contain config).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProjetService")
             .field("texte", &self.text.len())
@@ -5421,9 +5421,9 @@ impl std::fmt::Debug for ServiceProject {
     }
 }
 
-/// Résultat d'une application de service.
+/// Result of a service application.
 ///
-/// `version` : numéro du commit final du magasin (`None` : rien n'a été écrit).
+/// `version`: number of the store's final commit (`None`: nothing was written).
 ///
 /// ```
 /// use nos_north::commands::ServiceReport;
@@ -5435,14 +5435,14 @@ impl std::fmt::Debug for ServiceProject {
 pub struct ServiceReport {
     /// Commit final.
     pub version: Option<CommitNumber>,
-    /// Équipements touchés, triés.
+    /// Devices touched, sorted.
     pub devices: Vec<DeviceId>,
 }
 
-/// Une commande `service ...`.
+/// A `service ...` command.
 ///
-/// `plan` / `format` / `meta_data` : `plan` vrai = calcul seul ; `format` vaut `Native` par défaut
-/// (aussi sans `--plan`) ; `--format` sans `--plan` est refusé à l'analyse.
+/// `plan` / `format` / `meta_data`: `plan` true = computation only; `format` defaults to `Native`
+/// (also without `--plan`); `--format` without `--plan` is rejected at parsing.
 ///
 /// ```
 /// use nos_north::commands::ServiceCommand;
@@ -5455,96 +5455,96 @@ pub enum ServiceCommand {
     Enumerate,
     /// `service create <point> --file <f> ...`.
     Create {
-        /// Point de service.
+        /// Service point.
         point: String,
-        /// Fichier XML des données de l'instance.
+        /// XML file of the instance data.
         file: PathBuf,
-        /// Calcul seul.
+        /// Computation only.
         plan: bool,
-        /// Format de la prévisualisation.
+        /// Preview format.
         format: nos_services::preview::PreviewFormat,
-        /// Compteurs et pointeurs arrière.
+        /// Counters and rollback pointers.
         meta_data: bool,
-        /// Empreinte vue par l'utilisateur.
+        /// Fingerprint as seen by the user.
         fingerprint: Option<PlanFingerprint>,
-        /// Message du commit.
+        /// Commit message.
         message: Option<String>,
-        /// Auteur ; `None` : `Engine::author_by_default`.
+        /// Author; `None`: `Engine::author_by_default`.
         author: Option<String>,
     },
     /// `service modify <point> <key> --file <f> ...`.
     Modify {
-        /// Point de service.
+        /// Service point.
         point: String,
-        /// Clé de l'instance.
+        /// Instance key.
         key: String,
-        /// Fichier XML des nouvelles données.
+        /// XML file of the new data.
         file: PathBuf,
-        /// Calcul seul.
+        /// Computation only.
         plan: bool,
-        /// Format de la prévisualisation.
+        /// Preview format.
         format: nos_services::preview::PreviewFormat,
-        /// Compteurs et pointeurs arrière.
+        /// Counters and rollback pointers.
         meta_data: bool,
-        /// Empreinte vue par l'utilisateur.
+        /// Fingerprint as seen by the user.
         fingerprint: Option<PlanFingerprint>,
-        /// Message du commit.
+        /// Commit message.
         message: Option<String>,
-        /// Auteur.
+        /// Author.
         author: Option<String>,
     },
     /// `service delete <point> <key> ...`.
     Delete {
-        /// Point de service.
+        /// Service point.
         point: String,
-        /// Clé de l'instance.
+        /// Instance key.
         key: String,
-        /// Calcul seul.
+        /// Computation only.
         plan: bool,
-        /// Format de la prévisualisation.
+        /// Preview format.
         format: nos_services::preview::PreviewFormat,
-        /// Compteurs et pointeurs arrière.
+        /// Counters and rollback pointers.
         meta_data: bool,
-        /// Empreinte vue par l'utilisateur.
+        /// Fingerprint as seen by the user.
         fingerprint: Option<PlanFingerprint>,
-        /// Message du commit.
+        /// Commit message.
         message: Option<String>,
-        /// Auteur.
+        /// Author.
         author: Option<String>,
     },
-    /// `service re-deploy <point> <key> ...` (pas d'`--fingerprint`).
+    /// `service re-deploy <point> <key> ...` (no `--fingerprint`).
     Redeploy {
-        /// Point de service.
+        /// Service point.
         point: String,
-        /// Clé de l'instance.
+        /// Instance key.
         key: String,
-        /// Calcul seul.
+        /// Computation only.
         plan: bool,
-        /// Format de la prévisualisation.
+        /// Preview format.
         format: nos_services::preview::PreviewFormat,
-        /// Compteurs et pointeurs arrière.
+        /// Counters and rollback pointers.
         meta_data: bool,
-        /// Message du commit.
+        /// Commit message.
         message: Option<String>,
-        /// Auteur.
+        /// Author.
         author: Option<String>,
     },
-    /// `service check-sync <point> <key>` (contrôle profond : relit les équipements).
+    /// `service check-sync <point> <key>` (deep check: re-reads the devices).
     VerifySync {
-        /// Point de service.
+        /// Service point.
         point: String,
-        /// Clé de l'instance.
+        /// Instance key.
         key: String,
     },
     /// `service get-modifications <point> <key> [--inverse] [--format cli|xml]`.
     Modifications {
-        /// Point de service.
+        /// Service point.
         point: String,
-        /// Clé de l'instance.
+        /// Instance key.
         key: String,
-        /// Vue inverse.
+        /// Reverse view.
         inverse: bool,
-        /// `cli` (défaut) ou `xml`.
+        /// `cli` (default) or `xml`.
         format: nos_services::preview::FormatModifications,
     },
 }
@@ -5559,10 +5559,10 @@ struct OptionsExecutionService {
     displayed_key: Option<String>,
 }
 
-/// Ce que les commandes `service ...` demandent en plus de [`Engine`] (supertrait : tout moteur de J1
-/// reste un moteur de J1). Mêmes règles que `Engine` : futures `Send`, le moteur possède l'horloge,
-/// aucun secret dans les erreurs, erreurs rangées explicitement dans `NorthError` (`Service`,
-/// `Transaction`, `Io`…). Rien d'autre n'est ajouté par WP322.
+/// What the `service ...` commands require on top of [`Engine`] (supertrait: every J1 engine
+/// remains a J1 engine). Same rules as `Engine`: futures `Send`, the engine owns the clock,
+/// no secret in errors, errors explicitly filed in `NorthError` (`Service`,
+/// `Transaction`, `Io`…). Nothing else is added by WP322.
 ///
 /// ```no_run
 /// use nos_north::commands::ServicesEngine;
@@ -5574,11 +5574,11 @@ struct OptionsExecutionService {
 /// # Ok(()) }
 /// ```
 pub trait ServicesEngine: Engine {
-    /// Points de service, instances (valeurs de clé) et paquets.
+    /// Service points, instances (key values) and packages.
     fn list_services(&self) -> impl Future<Output = Result<ServiceList, NorthError>> + Send;
 
-    /// Calcule la demande (`CycleServices::compute`, `schedule`, `make_preview` dans `format`).
-    /// **Aucune connexion, aucune écriture.** Le plan de `Redeploy` vide est une réussite.
+    /// Computes the request (`CycleServices::compute`, `schedule`, `make_preview` in `format`).
+    /// **No connection, no write.** The empty `Redeploy` plan is a success.
     fn compute_service(
         &self,
         request: &ServiceRequest,
@@ -5586,8 +5586,8 @@ pub trait ServicesEngine: Engine {
         meta_data: bool,
     ) -> impl Future<Output = Result<ServiceProject, NorthError>> + Send;
 
-    /// Recalcule la même demande puis l'applique avec `fingerprint` comme empreinte attendue
-    /// (`CycleServices::apply`) ; la mémoire de service est remplacée par celle du résultat.
+    /// Recomputes the same request then applies it with `fingerprint` as expected fingerprint
+    /// (`CycleServices::apply`); the service memory is replaced by that of the result.
     fn apply_service(
         &self,
         request: &ServiceRequest,
@@ -5596,14 +5596,14 @@ pub trait ServicesEngine: Engine {
         author: &str,
     ) -> impl Future<Output = Result<ServiceReport, NorthError>> + Send;
 
-    /// `verify_sync` avec les configs **relues** des équipements de l'instance (lecture seule).
+    /// `verify_sync` with the **re-read** configs of the instance's devices (read-only).
     fn verify_service_sync(
         &self,
         point: &str,
         key: &str,
     ) -> impl Future<Output = Result<nos_services::redeployment::ServiceSyncState, NorthError>> + Send;
 
-    /// `ServiceMemory::modifications` (ou `inverse_modifications`) mises en forme par
+    /// `ServiceMemory::modifications` (or `inverse_modifications`) formatted by
     /// `render_changes`.
     fn modifications_service(
         &self,
@@ -5614,10 +5614,10 @@ pub trait ServicesEngine: Engine {
     ) -> impl Future<Output = Result<String, NorthError>> + Send;
 }
 
-/// `true` si, après les options globales de J2, la première commande est `service`, **ou** `help`,
-/// `--help`, `-h` (l'aide de J3 est un sur-ensemble de celle de J2 : `help_services`). Sert au
-/// branchement de `nos-server` (vrai → [`execute_services`], le reste → `execute_j2`).
-/// Fonction écrite.
+/// `true` if, after the global J2 options, the first command is `service`, **or** `help`,
+/// `--help`, `-h` (the J3 help is a superset of the J2 one: `help_services`). Used for the
+/// branching of `nos-server` (true → [`execute_services`], otherwise → `execute_j2`).
+/// Written function.
 ///
 /// ```
 /// use nos_north::commands::is_service_command;
@@ -5637,8 +5637,8 @@ pub fn is_service_command(args: &[String]) -> bool {
     }
 }
 
-/// Texte de l'aide de J3 : celui de [`help_j2`] suivi des sept lignes de grammaire `service ...`
-/// **telles qu'écrites** dans la proposition (§9.1).
+/// J3 help text: that of [`help_j2`] followed by the seven `service ...` grammar lines
+/// **as written** in the proposal (§9.1).
 ///
 /// ```no_run
 /// assert!(nos_north::commands::help_services().contains("service re-deploy"));
@@ -5660,14 +5660,14 @@ pub fn help_services() -> String {
     )
 }
 
-/// Analyse une ligne `service ...` **sans** les options globales. Fonction pure. Règles : proposition
-/// §9.2 (celles de J1 : valeur d'option = argument suivant, option inconnue nommée sans sa valeur,
-/// option répétée, valeur manquante, argument en trop).
+/// Parses a `service ...` line **without** the global options. Pure function. Rules: proposal
+/// §9.2 (those of J1: option value = next argument, unknown option named without its value,
+/// repeated option, missing value, extra argument).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `NorthError::Usage` ; `--fingerprint` mal formée : `NorthError::Transaction(InvalidFingerprint)` (comme
-/// J1). Aucune erreur ne recopie la valeur d'une option.
+/// `NorthError::Usage`; malformed `--fingerprint`: `NorthError::Transaction(InvalidFingerprint)` (as
+/// J1). No error copies the value of an option.
 ///
 /// ```no_run
 /// use nos_north::commands::{parse_arguments_services, ServiceCommand};
@@ -5878,12 +5878,12 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
     })
 }
 
-/// Point d'entrée de J3 : comme [`execute_j2`] pour les commandes `service ...` (résultats sur
-/// `output`, erreurs préfixées `error : ` sur `errors`, code de `NorthError::exit_code`). Les
-/// commandes qui ne sont pas des commandes de service sont déléguées à [`execute`] (J1), sauf `help`
-/// qui rend [`help_services`]. Avec `--plan`, **uniquement** le calcul ; sans `--plan`, calcul,
-/// affichage du plan, puis application avec l'empreinte du plan affiché (ou `--fingerprint`).
-/// Sorties exactes : proposition §9.3.
+/// Entry point of J3: like [`execute_j2`] for the `service ...` commands (results on `output`,
+/// errors prefixed `error : ` on `errors`, exit code of `NorthError::exit_code`). Commands that are not
+/// service commands are delegated to [`execute`] (J1), except `help` which returns
+/// [`help_services`]. With `--plan`, **only** the computation; without `--plan`, computation,
+/// display of the plan, then application with the fingerprint of the
+/// displayed plan (or `--fingerprint`). Exact outputs: proposal §9.3.
 ///
 /// ```no_run
 /// use nos_north::commands::{execute_services, ServicesEngine};
@@ -6157,12 +6157,12 @@ pub async fn execute_services<M: ServicesEngine, S: Write + ?Sized, E: Write + ?
 }
 
 // ---------------------------------------------------------------------------------------------
-// J4 (WP402) : commandes `user ...`. Mêmes règles que J3 : enum séparée, supertrait de
-// `ServicesEngine`, branchement par `is_user_command`. Les corps sont écrits par WP425.
+// J4 (WP402): `user ...` commands. Same rules as J3: separate enum, supertrait of
+// `ServicesEngine`, branching by `is_user_command`. The bodies are written by WP425.
 // ---------------------------------------------------------------------------------------------
 
-/// D'où vient le mot de passe d'une commande `user`. **Jamais en argument** : un argument se
-/// voit dans la liste des processus (`BRIEF-SEC-5`).
+/// Where the password of a `user` command comes from. **Never as an argument**: an argument is
+/// visible in the process list (`BRIEF-SEC-5`).
 ///
 /// ```
 /// use nos_north::commands::PasswordSource;
@@ -6171,13 +6171,13 @@ pub async fn execute_services<M: ServicesEngine, S: Write + ?Sized, E: Write + ?
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasswordSource {
-    /// `--word-de-password-stdin` : première ligne de l'entrée standard (sans la fin de ligne).
+    /// `--word-de-password-stdin`: first line of standard input (without the line ending).
     Stdin,
-    /// `--word-de-password-file <f>` : première ligne du fichier (droits `0600` exigés).
+    /// `--word-de-password-file <f>`: first line of the file (`0600` rights required).
     File(PathBuf),
 }
 
-/// Une commande `user ...`. Ne contient aucun mot de passe : seulement sa source.
+/// A `user ...` command. Contains no password: only its source.
 ///
 /// ```
 /// use nos_north::commands::UserCommand;
@@ -6186,54 +6186,54 @@ pub enum PasswordSource {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UserCommand {
-    /// `user list_entries` : un nom par ligne, triés.
+    /// `user list_entries`: one name per line, sorted.
     Enumerate,
     /// `user add <name> (--word-de-password-stdin | --word-de-password-file <f>)`.
     Add {
-        /// Nom du nouvel utilisateur.
+        /// Name of the new user.
         name: String,
-        /// Source du mot de passe.
+        /// Password source.
         source: PasswordSource,
     },
     /// `user delete <name>`.
     Delete {
-        /// Nom à supprimer.
+        /// Name to remove.
         name: String,
     },
     /// `user word-de-password <name> (--word-de-password-stdin | --word-de-password-file <f>)`.
     Password {
-        /// Nom de l'utilisateur.
+        /// User name.
         name: String,
-        /// Source du nouveau mot de passe.
+        /// New password source.
         source: PasswordSource,
     },
-    /// `user add-key <name> --file <f>` : le fichier contient une ligne
-    /// `authorized_keys` (clé **publique**).
+    /// `user add-key <name> --file <f>`: the file contains one line
+    /// `authorized_keys` (**public** key).
     AddKey {
-        /// Nom de l'utilisateur.
+        /// User name.
         name: String,
-        /// Fichier de la clé publique.
+        /// Public key file.
         file: PathBuf,
     },
     /// `user delete-key <name> --fingerprint <SHA256:...>`.
     DeleteKey {
-        /// Nom de l'utilisateur.
+        /// User name.
         name: String,
-        /// Empreinte de la clé à retirer (comme `ssh-keygen -l`).
+        /// Fingerprint of the key to remove (as `ssh-keygen -l`).
         fingerprint: String,
     },
-    /// `user list_entries-keys <name>` : une empreinte par ligne, triées.
+    /// `user list_entries-keys <name>`: one fingerprint per line, sorted.
     EnumerateKeys {
-        /// Nom de l'utilisateur.
+        /// User name.
         name: String,
     },
 }
 
-/// Ce que les commandes `user ...` demandent en plus de [`ServicesEngine`] (supertrait : tout
-/// moteur de J3 reste un moteur de J3). Mêmes règles que `Engine` : futures `Send`, aucun secret dans
-/// les erreurs, erreurs rangées dans `NorthError` (`UnknownUser`, `ExistingUser`,
-/// `InvalidUserName`, `Io`). Le moteur invalide le cache de l'authentificateur après chaque
-/// changement.
+/// What the `user ...` commands require on top of [`ServicesEngine`] (supertrait: every
+/// J3 engine remains a J3 engine). Same rules as `Engine`: futures `Send`, no secret in
+/// errors, errors filed in `NorthError` (`UnknownUser`, `ExistingUser`,
+/// `InvalidUserName`, `Io`). The engine invalidates the authenticator cache after each
+/// change.
 ///
 /// ```no_run
 /// use nos_north::commands::UsersEngine;
@@ -6245,54 +6245,54 @@ pub enum UserCommand {
 /// # Ok(()) }
 /// ```
 pub trait UsersEngine: ServicesEngine {
-    /// Noms des utilisateurs, triés.
+    /// User names, sorted.
     fn list_users(&self) -> impl Future<Output = Result<Vec<String>, NorthError>> + Send;
 
-    /// Crée un utilisateur (`UserBase::create`).
+    /// Creates a user (`UserBase::create`).
     fn add_user(
         &self,
         name: &str,
         password: &str,
     ) -> impl Future<Output = Result<(), NorthError>> + Send;
 
-    /// Supprime un utilisateur (`UserBase::delete`).
+    /// Deletes a user (`UserBase::delete`).
     fn delete_user(
         &self,
         name: &str,
     ) -> impl Future<Output = Result<(), NorthError>> + Send;
 
-    /// Change le mot de passe (`UserBase::change_password`).
+    /// Changes the password (`UserBase::change_password`).
     fn change_user_password(
         &self,
         name: &str,
         password: &str,
     ) -> impl Future<Output = Result<(), NorthError>> + Send;
 
-    /// Ajoute une clé publique (`UserBase::add_public_key`) ; `openssh_key` est la
-    /// ligne lue dans le fichier.
+    /// Adds a public key (`UserBase::add_public_key`); `openssh_key` is the
+    /// line read from the file.
     fn add_user_key(
         &self,
         name: &str,
         openssh_key: &str,
     ) -> impl Future<Output = Result<(), NorthError>> + Send;
 
-    /// Retire une clé publique par son empreinte (`UserBase::delete_public_key`).
+    /// Removes a public key by its fingerprint (`UserBase::delete_public_key`).
     fn delete_user_key(
         &self,
         name: &str,
         fingerprint: &str,
     ) -> impl Future<Output = Result<(), NorthError>> + Send;
 
-    /// Empreintes des clés publiques de l'utilisateur, triées (`UserBase::public_keys`).
+    /// Fingerprints of the user's public keys, sorted (`UserBase::public_keys`).
     fn list_user_keys(
         &self,
         name: &str,
     ) -> impl Future<Output = Result<Vec<String>, NorthError>> + Send;
 }
 
-/// `true` si, après les options globales de J2, la première commande est `user`, **ou** `help`,
-/// `--help`, `-h` (l'aide de J4 est un sur-ensemble de celle de J3 : [`help_users`]). Vrai →
-/// [`execute_users`], le reste → `execute_services`. Fonction écrite.
+/// `true` if, after the global J2 options, the first command is `user`, **or** `help`,
+/// `--help`, `-h` (the J4 help is a superset of the J3 one: [`help_users`]). True →
+/// [`execute_users`], otherwise → `execute_services`. Written function.
 ///
 /// ```
 /// use nos_north::commands::is_user_command;
@@ -6310,8 +6310,8 @@ pub fn is_user_command(args: &[String]) -> bool {
     }
 }
 
-/// Texte de l'aide de J4 : celui de [`help_services`] suivi des lignes de grammaire `user ...`.
-/// Fonction écrite.
+/// J4 help text: that of [`help_services`] followed by the grammar lines `user ...`.
+/// Function written.
 ///
 /// ```
 /// assert!(nos_north::commands::help_users().contains("utilisateur ajouter"));
@@ -6333,16 +6333,16 @@ pub fn help_users() -> String {
     )
 }
 
-/// Analyse une ligne `user ...` **sans** les options globales. Fonction pure. Règles : celles de
-/// J1 (valeur d'option = argument suivant, option inconnue nommée sans sa valeur, option répétée,
-/// valeur manquante, argument en trop) ; exactement une source de mot de passe pour `add` et
-/// `word-de-password`, aucune pour `list_entries`, `delete` et les commandes de clés ; `--file` pour
-/// `add-key`, `--fingerprint` pour `delete-key`. La validité du nom est vérifiée à l'exécution
-/// (`validate_name`). Corps : WP425.
+/// Parses a line `user ...` **without** the global options. Pure function. Rules: those of
+/// J1 (option value = next argument; unknown option named without its value; repeated option;
+/// missing value; extra argument); exactly one password source for `add` and
+/// `word-de-password`, none for `list_entries`, `delete` and the key commands; `--file` for
+/// `add-key`, `--fingerprint` for `delete-key`. Name validity is checked at run time
+/// (`validate_name`). Body: WP425.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `NorthError::Usage`. Aucune erreur ne recopie la valeur d'une option.
+/// `NorthError::Usage`. No error copies the value of an option.
 ///
 /// ```no_run
 /// use nos_north::commands::{parse_arguments_users, UserCommand};
@@ -6453,7 +6453,7 @@ fn usage_option_user(option: &str) -> NorthError {
     }
 }
 
-/// Exécute les commandes J4 de gestion des comptes sans exposer leurs secrets.
+/// Runs the J4 account management commands without exposing their secrets.
 pub async fn execute_users<
     M: UsersEngine,
     I: Read + ?Sized,
@@ -6666,19 +6666,19 @@ fn first_line(bytes: &[u8]) -> &str {
 }
 
 // ---------------------------------------------------------------------------------------------
-// J6 (WP601) : commandes `packages ...` et `python state`. Mêmes règles que J3 et J4 : enum séparée,
-// supertrait de `UsersEngine`, branchement par `is_packages_command`. `nos-north` ne dépend
-// pas de `nos-compat` : le moteur n'échange que des résumés en
-// texte et en nombres, définis ici ; `nos-server` (WP618) fait l'adaptation.
+// J6 (WP601): commands `packages ...` and `python state`. Same rules as J3 and J4: separate
+// enum, supertrait of `UsersEngine`, dispatch by `is_packages_command`. `nos-north` does not depend on
+// `nos-compat`: the engine only exchanges summaries in text and numbers,
+// defined here; `nos-server` (WP618) does the adaptation.
 //
-// Sorties exactes : proposition WP601, § 4.
+// Exact outputs: WP601 proposal, § 4.
 // ---------------------------------------------------------------------------------------------
 
-/// Une commande J6.
+/// One J6 command.
 ///
-/// Grammaire exacte : `nos-server [globals] packages list_entries`, `packages reload [--force]`,
-/// `python state [--components]`. Mêmes règles d'options que J1 (la valeur d'une option est
-/// l'argument suivant ; une option inconnue, répétée ou en trop est une erreur d'utilisation, code 2).
+/// Exact grammar: `nos-server [globals] packages list_entries`, `packages reload [--force]`,
+/// `python state [--components]`. Same option rules as J1 (the value of an option is the next argument; an unknown, repeated or extra option is a
+/// usage error, code 2).
 ///
 /// ```
 /// use nos_north::commands::PackageCommand;
@@ -6688,25 +6688,25 @@ fn first_line(bytes: &[u8]) -> &str {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackageCommand {
-    /// `packages list_entries` : une ligne par paquet, ses composants dessous (équivalent de
+    /// `packages list_entries`: one line per package, its components below (equivalent of
     /// `show packages`, `NSO-PKG-META-08`, `NSO-DEVICE-NEDID-02`).
     ListPackages,
-    /// `packages reload [--force]` (équivalent de `packages reload`, `NSO-PKG-CHARGEMENT-03`,
-    /// `-04`). `--force` passe outre le refus de retrait d'un paquet qui a des instances
+    /// `packages reload [--force]` (equivalent of `packages reload`, `NSO-PKG-CHARGEMENT-03`,
+    /// `-04`). `--force` overrides the refusal to remove a package that has instances
     /// (`NSO-PKG-CHARGEMENT-06`).
     ReloadPackages {
         /// `--force`.
         force: bool,
     },
-    /// `python state [--components]` (équivalent de `show python-vm status`, `NSO-PYAPI-VM-08`).
+    /// `python state [--components]` (equivalent of `show python-vm status`, `NSO-PYAPI-VM-08`).
     PythonState {
-        /// `--components` : une ligne par composant sous chaque VM.
+        /// `--components`: one line per component under each VM.
         components: bool,
     },
 }
 
-/// Un composant d'un paquet, pour `packages list_entries`. Tout en texte : `nos-north` ne connaît pas les
-/// types de `nos-compat`.
+/// One component of a package, for `packages list_entries`. All text: `nos-north` does not know the types of
+/// `nos-compat`.
 ///
 /// ```
 /// use nos_north::commands::ComponentSummary;
@@ -6721,17 +6721,17 @@ pub enum PackageCommand {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentSummary {
-    /// Nom du composant.
+    /// Component name.
     pub name: String,
-    /// Genre : `application-python`, `ned-netconf`, `upgrade`, `non-supported`.
+    /// Kind: `application-python`, `ned-netconf`, `upgrade`, `non-supported`.
     pub kind: String,
-    /// Classe Python, ou nom du `ned-id` pour un NED NETCONF ; `None` s'écrit `-`.
+    /// Python class, or name of the `ned-id` for a NETCONF NED; `None` is written `-`.
     pub class_name: Option<String>,
-    /// Statut : `active`, `error`, `non-supported`, `ned-without-profile`.
+    /// Status: `active`, `error`, `non-supported`, `ned-without-profile`.
     pub status: String,
 }
 
-/// Un paquet, pour `packages list_entries`.
+/// One package, for `packages list_entries`.
 ///
 /// ```
 /// use nos_north::commands::PackageSummary;
@@ -6748,21 +6748,21 @@ pub struct ComponentSummary {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageSummary {
-    /// Nom du paquet.
+    /// Package name.
     pub name: String,
-    /// Version (`package-version`) ; vide si illisible.
+    /// Version (`package-version`); empty if unreadable.
     pub version: String,
     /// `true` : `active` ; `false` : `error`.
     pub active: bool,
-    /// Raison de l'erreur, quand `active` est faux (jamais de jeton ni de chemin secret).
+    /// Error reason, when `active` is false (never a secret token or path).
     pub error: Option<String>,
-    /// Avertissements, un texte chacun.
+    /// Warnings, one text each.
     pub warnings: Vec<String>,
-    /// Composants.
+    /// Components.
     pub components: Vec<ComponentSummary>,
 }
 
-/// Résultat d'un paquet dans `packages reload` : une ligne `<name> : true|false`.
+/// Result of a package in `packages reload`: one `<name> : true|false` line.
 ///
 /// ```
 /// use nos_north::commands::PackageReloadResult;
@@ -6772,15 +6772,15 @@ pub struct PackageSummary {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageReloadResult {
-    /// Nom du paquet.
+    /// Package name.
     pub name: String,
-    /// Vrai : chargé.
+    /// True: loaded.
     pub ok: bool,
-    /// Raison, quand `ok` est faux.
+    /// Reason, when `ok` is false.
     pub error: Option<String>,
 }
 
-/// Rapport de `reload_packages`.
+/// Report of `reload_packages`.
 ///
 /// ```
 /// use nos_north::commands::PackagesReport;
@@ -6789,19 +6789,19 @@ pub struct PackageReloadResult {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PackagesReport {
-    /// Un résultat par paquet, trié par nom par la commande.
+    /// One result per package, sorted by name by the command.
     pub results: Vec<PackageReloadResult>,
-    /// Nombre de paquets ajoutés.
+    /// Number of packages added.
     pub added_items: u32,
-    /// Nombre de paquets retirés.
+    /// Number of packages removed.
     pub removed_entries: u32,
-    /// Nombre de paquets modifiés.
+    /// Number of packages modified.
     pub modifies: u32,
-    /// Avertissements (retrait forcé...), un texte chacun.
+    /// Warnings (forced removal...), one text each.
     pub warnings: Vec<String>,
 }
 
-/// Un composant d'une VM Python, pour `python state --components`.
+/// One component of a Python VM, for `python state --components`.
 ///
 /// ```
 /// use nos_north::commands::VmComponentSummary;
@@ -6811,15 +6811,15 @@ pub struct PackagesReport {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmComponentSummary {
-    /// Paquet.
+    /// Package.
     pub package: String,
-    /// Classe Python.
+    /// Python class.
     pub class_name: String,
-    /// Statut : `active`, `error`, `stopped`.
+    /// Status: `active`, `error`, `stopped`.
     pub status: String,
 }
 
-/// Une VM Python, pour `python state`. **Jamais** le jeton ni l'adresse de la socket (`BRIEF-SEC-5`).
+/// One Python VM, for `python state`. **Never** the token nor the socket address (`BRIEF-SEC-5`).
 ///
 /// ```
 /// use nos_north::commands::VmSummary;
@@ -6836,29 +6836,29 @@ pub struct VmComponentSummary {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmSummary {
-    /// Nom de la VM.
+    /// VM name.
     pub name: String,
-    /// Statut : `startup`, `ready_flag`, `stopped`, `en-failure`.
+    /// Status: `startup`, `ready_flag`, `stopped`, `en-failure`.
     pub status: String,
-    /// Nombre de relances.
+    /// Number of restarts.
     pub relaunches: u32,
-    /// Paquets de la VM.
+    /// Packages of the VM.
     pub packages: Vec<String>,
-    /// `<class_name or type> (<détail>)`, déjà mis en forme, sans trace.
+    /// `<class_name or type> (<détail>)`, already formatted, without trace.
     pub last_error: Option<String>,
-    /// Composants.
+    /// Components.
     pub components: Vec<VmComponentSummary>,
 }
 
-/// Ce que les commandes J6 demandent en plus de [`UsersEngine`] (supertrait : tout moteur de J4
-/// reste un moteur de J4). Mêmes règles que `Engine` : futures `Send`, aucun secret dans les erreurs,
-/// erreurs **toujours** rangées dans `NorthError::Packages { reason }` (le moteur convertit les erreurs
-/// de `nos-compat` ; un rechargement refusé est une erreur, pas un rapport). `nos-server` (WP618)
-/// l'implémente.
+/// What the J6 commands require in addition to [`UsersEngine`] (supertrait:
+/// any J4 engine remains a J4 engine). Same rules as `Engine`: future
+/// `Send`, no secret in errors, errors **always** placed in `NorthError::Packages { reason }` (the
+/// engine converts the errors of `nos-compat`; a refused reload is an
+/// error, not a report). `nos-server` (WP618) implements it.
 ///
-/// Un moteur sans démon (processus isolé) répond `packages reload` et `python state` par
-/// `NorthError::Packages { reason: "server non démarré" }` (question « mode d'exécution » de la
-/// proposition WP601).
+/// An engine without a daemon (isolated process)
+/// answers `packages reload` and `python state` with `NorthError::Packages { reason: "server non démarré" }` (the "execution
+/// mode" question of the WP601 proposal).
 ///
 /// ```no_run
 /// use nos_north::commands::PackagesEngine;
@@ -6870,24 +6870,24 @@ pub struct VmSummary {
 /// # Ok(()) }
 /// ```
 pub trait PackagesEngine: UsersEngine {
-    /// Les paquets et leurs composants (`Loader::state`). Fonctionne hors ligne (lit le disque).
+    /// Packages and their components (`Loader::state`). Works offline (reads the disk).
     fn list_packages(&self) -> impl Future<Output = Result<Vec<PackageSummary>, NorthError>> + Send;
 
-    /// Recharge les paquets (`Loader::reload`) ; `force` passe outre le refus de retrait d'un
-    /// paquet qui a des instances. Un rechargement refusé (schéma modifié, retrait avec instances
-    /// sans `force`) est une erreur `NorthError::Packages`.
+    /// Reloads packages (`Loader::reload`); `force` overrides the refusal to remove a
+    /// package that has instances. A refused reload (schema changed,
+    /// removal with instances without `force`) is an error `NorthError::Packages`.
     fn reload_packages(
         &self,
         force: bool,
     ) -> impl Future<Output = Result<PackagesReport, NorthError>> + Send;
 
-    /// L'état des VM Python (`PythonBridge::vms_state`).
+    /// The state of the Python VMs (`PythonBridge::vms_state`).
     fn vms_state(&self) -> impl Future<Output = Result<Vec<VmSummary>, NorthError>> + Send;
 }
 
-/// `true` si, après les options globales de J2, la première commande est `packages` ou `python`, **ou**
-/// `help`, `--help`, `-h` (l'aide de J6 est un sur-ensemble de celle de J4 : [`help_packages`]). Vrai →
-/// [`execute_packages`], le reste → `execute_users`. Fonction écrite.
+/// `true` if, after the global options of J2, the first command is `packages`
+/// or `python`, **or** `help`, `--help`, `-h` (the J6 help is a superset of that of
+/// J4: [`help_packages`]). True → [`execute_packages`], the rest → `execute_users`. Function written.
 ///
 /// ```
 /// use nos_north::commands::is_packages_command;
@@ -6907,8 +6907,8 @@ pub fn is_packages_command(args: &[String]) -> bool {
     }
 }
 
-/// Texte de l'aide de J6 : celui de `help_users` suivi des trois lignes de grammaire
-/// `packages ...` et `python ...`, **telles qu'écrites** dans la proposition WP601 (§ 4).
+/// J6 help text: that of `help_users` followed by the three grammar lines
+/// `packages ...` and `python ...`, **as written** in the WP601 proposal (§ 4).
 ///
 /// ```no_run
 /// assert!(nos_north::commands::help_packages().contains("paquets recharger"));
@@ -6926,13 +6926,13 @@ pub fn help_packages() -> String {
     )
 }
 
-/// Analyse une ligne `packages ...` ou `python ...` **sans** les options globales. Fonction pure.
-/// Règles : proposition WP601, § 4 (celles de J1).
+/// Parses a line `packages ...` or `python ...` **without** the global options. Pure function.
+/// Rules: WP601 proposal, § 4 (those of J1).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `NorthError::Usage` : sous-commande manquante ou inconnue, option inconnue (nommée sans sa
-/// valeur), option répétée, argument en trop. Aucune erreur ne recopie la valeur d'une option.
+/// `NorthError::Usage`: missing or unknown subcommand, unknown option (named without its value), repeated option, extra argument. No error
+/// copies the value of an option.
 ///
 /// ```no_run
 /// use nos_north::commands::{parse_arguments_packages, PackageCommand};
@@ -7014,21 +7014,21 @@ fn option_unknown_packages(command: &str, option: &str) -> NorthError {
     }
 }
 
-/// Longueur maximale (en caractères) d'un texte venu d'un paquet ou d'une VM dans une sortie J6
-/// (nom, classe, raison d'erreur, avertissement, détail de la dernière erreur) : 200.
+/// Maximum length (in characters) of a text coming from a package or a VM in a J6 output (name, class, error reason, warning,
+/// last error detail): 200.
 pub const OUTPUT_TEXT_LENGTH_MAX: usize = 200;
 
-/// Exécute les commandes J6 ; toute autre commande est passée à `execute_users`. Sorties
-/// exactes et codes : proposition WP601, § 4 et § 8. Les résultats vont sur la sortie standard ; les
-/// erreurs et avertissements sur la sortie d'erreur, préfixés `error : ` ou `warning : `.
+/// Runs the J6 commands; any other command is passed to `execute_users`. Exact outputs
+/// and codes: WP601 proposal, § 4 and § 8. Results go to standard output;
+/// errors and warnings go to the error output, prefixed `error : ` or `warning : `.
 ///
-/// **Textes venus d'un paquet ou d'une VM** : chaque texte écrit (nom, version, classe, raison,
-/// avertissement, détail) est **assaini à l'affichage**, quelle que soit sa provenance : tout caractère
-/// de contrôle (dont saut de ligne et échappement) est remplacé par une espace, et le texte est tronqué
-/// à [`OUTPUT_TEXT_LENGTH_MAX`] caractères, `…` en fin s'il est coupé. Une ligne de sortie reste donc
-/// une ligne : un paquet ne peut ni fabriquer une fausse ligne `component ...`, ni injecter des séquences
-/// de contrôle du terminal. Les **raisons** sont aussi bornées côté moteur (même règle) : c'est une
-/// double garde.
+/// **Texts coming from a package or a VM**: each written text (name, version,
+/// class, reason, warning, detail) is **sanitized at display**, whatever its
+/// origin: any control character (including newline and escape) is replaced by
+/// a space, and the text is truncated to [`OUTPUT_TEXT_LENGTH_MAX`] characters, `…` at the end if cut.
+/// An output line thus remains a line: a package cannot fabricate a fake `component ...`
+/// line, nor inject terminal control sequences. The **reasons** are also
+/// bounded on the engine side (same rule): it is a double guard.
 ///
 /// ```no_run
 /// use nos_north::commands::{execute_packages, PackagesEngine};
@@ -7376,7 +7376,7 @@ mod tests {
                 .expect("ctx"),
         );
 
-        // HorsSynchro et VerificationEchouee avec diff
+        // OutOfSync and VerificationFailed with diff
         let err_hs = NorthError::Transaction(Box::new(TxnError::OutOfSync {
             device: id.clone(),
             difference: Difference::empty(Arc::clone(&ctx)),
@@ -7393,7 +7393,7 @@ mod tests {
         assert!(txt_verify.contains("vérification échouée"));
         assert!(txt_verify.contains("la relecture diffère de la config voulue"));
 
-        // EchecEquipement avec étape
+        // DeviceFailure with step
         let conn_err = Box::new(nos_connect::errors::ConnectionError::Network {
             host: "127.0.0.1:830".to_owned(),
             message: "délai dépassé".to_owned(),
@@ -8297,7 +8297,7 @@ mod tests {
             }),
             ExitCode::ValidationDenied,
         );
-        // 2. Donnees -> 7
+        // 2. Data -> 7
         verify(
             TxnError::Data(DataError::ImmutableKey {
                 path: DataPath::root(),
@@ -8356,7 +8356,7 @@ mod tests {
             },
             ExitCode::Drift,
         );
-        // 9. EchecEquipement Inchange -> 3
+        // 9. DeviceFailure Unchanged -> 3
         let conn_err = Box::new(nos_connect::errors::ConnectionError::Network {
             host: "127.0.0.1:830".to_owned(),
             message: "panne".to_owned(),
@@ -8370,7 +8370,7 @@ mod tests {
             },
             ExitCode::Device,
         );
-        // 10. EchecEquipement Incertain -> 10
+        // 10. DeviceFailure Uncertain -> 10
         verify(
             TxnError::DeviceFailure {
                 device: id.clone(),
@@ -8380,7 +8380,7 @@ mod tests {
             },
             ExitCode::UnknownEffect,
         );
-        // 11. EchecEquipement Modifie -> 4
+        // 11. DeviceFailure Modified -> 4
         verify(
             TxnError::DeviceFailure {
                 device: id.clone(),
@@ -8390,14 +8390,14 @@ mod tests {
             },
             ExitCode::VerificationFailed,
         );
-        // 12. Equipement -> 3
+        // 12. Device -> 3
         verify(
             TxnError::Device(Box::new(DeviceError::UnknownCapabilities {
                 device: id.clone(),
             })),
             ExitCode::Device,
         );
-        // 13. Stockage -> 6
+        // 13. Storage -> 6
         verify(
             TxnError::Storage(StorageError::BaseObsolete {
                 device: id.clone(),
@@ -9363,125 +9363,125 @@ mod tests {
     }
 }
 
-/// Commandes d'exploitation disponibles au jalon J7.
+/// Operations commands available at milestone J7.
 #[derive(Clone, PartialEq, Eq)]
 pub enum CommandJ7 {
-    /// Liste les alarmes après filtrage NACM.
+    /// Lists the alarms after NACM filtering.
     AlarmsList {
-        /// Filtres structurés et pagination validés avant délégation.
+        /// Structured filters and pagination validated before delegation.
         filter: AlarmFilterJ7,
-        /// Demande une sortie JSON stable.
+        /// Requests a stable JSON output.
         json: bool,
     },
-    /// Acquitte une alarme avec une justification bornée.
+    /// Acknowledges an alarm with a bounded justification.
     AlarmAcknowledge {
-        /// Clé opaque de l'alarme.
+        /// Opaque key of the alarm.
         key: String,
-        /// Justification, jamais recopiée dans un journal non masqué.
+        /// Justification, never copied into an unmasked log.
         reason: String,
     },
-    /// Ferme une alarme déjà traitée.
+    /// Closes an alarm already handled.
     AlarmClose {
-        /// Clé opaque de l'alarme.
+        /// Opaque key of the alarm.
         key: String,
     },
-    /// Purge les alarmes fermées antérieures à l'instant fourni.
+    /// Purges closed alarms prior to the given instant.
     AlarmPurge {
-        /// Date RFC 3339 analysée avant exécution.
+        /// RFC 3339 date parsed before execution.
         prior: String,
     },
-    /// Compacte les alarmes redondantes.
+    /// Compacts redundant alarms.
     AlarmsCompress,
-    /// Liste une page filtrée du journal d'audit.
+    /// Lists a filtered page of the audit log.
     AuditList {
-        /// Filtres structurés et pagination validés avant délégation.
+        /// Structured filters and pagination validated before delegation.
         filter: AuditFilterJ7,
     },
-    /// Vérifie la chaîne d'intégrité du journal d'audit.
+    /// Checks the integrity chain of the audit log.
     AuditVerify,
-    /// Lance un déploiement par vagues.
+    /// Starts a wave-based deployment.
     WaveLaunch {
-        /// Identifiant de proposition approuvée.
+        /// Identifier of the approved proposal.
         proposal: String,
     },
-    /// Affiche l'état courant d'une vague.
+    /// Shows the current state of a wave.
     WaveStatus {
-        /// Identifiant du déploiement.
+        /// Deployment identifier.
         identifier: String,
     },
-    /// Met en pause un déploiement par vagues.
+    /// Pauses a wave-based deployment.
     WavePause {
-        /// Identifiant du déploiement.
+        /// Deployment identifier.
         identifier: String,
     },
-    /// Reprend un déploiement par vagues.
+    /// Resumes a wave-based deployment.
     WaveResume {
-        /// Identifiant du déploiement.
+        /// Deployment identifier.
         identifier: String,
     },
-    /// Annule un déploiement et délègue le retour à `nos-txn`.
+    /// Cancels a deployment and delegates the rollback to `nos-txn`.
     WaveCancel {
-        /// Identifiant du déploiement.
+        /// Deployment identifier.
         identifier: String,
     },
-    /// Identifie l'auteur de la dernière modification d'un chemin.
+    /// Identifies the author of the last change to a path.
     HistoryWho {
-        /// Chemin YANG à rechercher.
+        /// YANG path to search.
         path: String,
-        /// Instant maximal RFC 3339.
+        /// Maximum RFC 3339 instant.
         a: String,
     },
-    /// Crée un brouillon de proposition.
+    /// Creates a proposal draft.
     ProposalCreate {
-        /// Fichier de modifications validé par le parseur.
+        /// Modifications file validated by the parser.
         file: String,
     },
-    /// Calcule et affiche le plan d'une proposition.
+    /// Computes and shows the plan of a proposal.
     ProposalPlan {
-        /// Identifiant de proposition.
+        /// Proposal identifier.
         identifier: String,
     },
-    /// Ajoute un commentaire à une proposition.
+    /// Adds a comment to a proposal.
     ProposalComment {
-        /// Identifiant de proposition.
+        /// Proposal identifier.
         identifier: String,
-        /// Numéro de ligne ou absence pour un commentaire général.
+        /// Line number, or absence for a general comment.
         line: Option<usize>,
-        /// Texte de commentaire borné.
+        /// Bounded comment text.
         text: String,
     },
-    /// Soumet une proposition à la revue.
+    /// Submits a proposal for review.
     ProposalSubmit {
-        /// Identifiant de proposition.
+        /// Proposal identifier.
         identifier: String,
     },
-    /// Approuve une proposition en respectant la règle des quatre yeux.
+    /// Approves a proposal while respecting the four-eyes rule.
     ProposalApprove {
-        /// Identifiant de proposition.
+        /// Proposal identifier.
         identifier: String,
     },
-    /// Rejette une proposition avec un motif.
+    /// Rejects a proposal with a reason.
     ProposalReject {
-        /// Identifiant de proposition.
+        /// Proposal identifier.
         identifier: String,
-        /// Motif borné du rejet.
+        /// Bounded reason for the rejection.
         pattern: String,
     },
-    /// Déploie une proposition déjà approuvée.
+    /// Deploys an already approved proposal.
     ProposalDeploy {
-        /// Identifiant de proposition.
+        /// Proposal identifier.
         identifier: String,
     },
-    /// Affiche une proposition sans ses secrets éventuels.
+    /// Shows a proposal without its possible secrets.
     ProposalDisplay {
-        /// Identifiant de proposition.
+        /// Proposal identifier.
         identifier: String,
     },
-    /// Liste les règles de sécurité de déploiement.
+    /// Lists the deployment security rules.
     ListRules,
-    /// Évalue un plan hors ligne sans le déployer.
+    /// Evaluates a plan offline without deploying it.
     TestRules {
-        /// Fichier de plan validé et limité avant lecture.
+        /// Plan file validated and bounded before reading.
         file: String,
     },
 }
@@ -9492,36 +9492,36 @@ impl std::fmt::Debug for CommandJ7 {
     }
 }
 
-/// Résultat stable d'une commande J7.
+/// Stable result of a J7 command.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CommandOutput {
-    /// Texte UTF-8 destiné à stdout.
+    /// UTF-8 text intended for stdout.
     pub text: String,
-    /// Représentation JSON optionnelle destinée aux scripts.
+    /// Optional JSON representation intended for scripts.
     pub json: Option<String>,
 }
 
-/// Pagination commune aux commandes de liste; les limites sont contrôlées avant l'accès au moteur.
+/// Pagination common to list commands; the limits are checked before accessing the engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaginationJ7 {
-    /// Décalage non signé dans le résultat filtré.
+    /// Unsigned offset into the filtered result.
     pub start: usize,
-    /// Nombre d'éléments demandé, entre 1 et 1 000.
+    /// Requested number of items, between 1 and 1 000.
     pub limit: usize,
 }
 
-/// Filtre structuré des alarmes pour les handlers J7.
+/// Structured alarm filter for the J7 handlers.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AlarmFilterJ7 {
-    /// Inclure seulement les alarmes actives si vrai.
+    /// Include only active alarms if true.
     pub active_set: Option<bool>,
-    /// Gravité textuelle bornée.
+    /// Bounded textual severity.
     pub severity: Option<String>,
-    /// Identifiant opaque d'équipement.
+    /// Opaque device identifier.
     pub device: Option<String>,
-    /// Type d'alarme.
+    /// Alarm type.
     pub alarm_type: Option<String>,
-    /// Page à rendre.
+    /// Page to render.
     pub page: PaginationJ7,
 }
 
@@ -9531,20 +9531,20 @@ impl std::fmt::Debug for AlarmFilterJ7 {
     }
 }
 
-/// Filtre structuré du journal d'audit pour les handlers J7.
+/// Structured audit log filter for the J7 handlers.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AuditFilterJ7 {
-    /// Bornes RFC 3339.
+    /// RFC 3339 bounds.
     pub since: Option<String>,
-    /// Borne RFC 3339 supérieure.
+    /// Upper RFC 3339 bound.
     pub up_to: Option<String>,
-    /// Utilisateur ciblé.
+    /// Targeted user.
     pub user: Option<String>,
-    /// Équipement ciblé.
+    /// Targeted device.
     pub device: Option<String>,
-    /// Porte nord ciblée.
+    /// Targeted northbound listener.
     pub listener: Option<String>,
-    /// Page demandée.
+    /// Requested page.
     pub page: PaginationJ7,
 }
 
@@ -9554,34 +9554,34 @@ impl std::fmt::Debug for AuditFilterJ7 {
     }
 }
 
-/// Points de délégation métier distincts pour les commandes J7.
+/// Distinct business delegation points for the J7 commands.
 pub trait CommandsDelegateJ7 {
-    /// Handler des alarmes.
+    /// Alarm handler.
     fn alarms(
         &self,
         command: &CommandJ7,
     ) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
-    /// Handler du journal d'audit.
+    /// Audit log handler.
     fn audit(
         &self,
         command: &CommandJ7,
     ) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
-    /// Handler d'historique.
+    /// History handler.
     fn history_log(
         &self,
         command: &CommandJ7,
     ) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
-    /// Handler des vagues de déploiement.
+    /// Deployment waves handler.
     fn waves(
         &self,
         command: &CommandJ7,
     ) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
-    /// Handler du cycle de vie des propositions.
+    /// Proposal lifecycle handler.
     fn proposals(
         &self,
         command: &CommandJ7,
     ) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
-    /// Handler des règles de sécurité.
+    /// Security rules handler.
     fn rules(
         &self,
         command: &CommandJ7,
@@ -9597,27 +9597,27 @@ impl std::fmt::Debug for CommandOutput {
     }
 }
 
-/// Contexte authentifié d'exécution d'une commande J7.
+/// Authenticated context for executing a J7 command.
 pub struct CommandContext<'a> {
-    /// Identité et permissions NACM figées pour la commande.
+    /// Identity and NACM permissions frozen for the command.
     pub session: &'a crate::nacm::SessionNacm,
-    /// Moteur raccordé à l'instantané NACM de début de commande.
+    /// Engine bound to the NACM snapshot taken at command start.
     pub nacm: &'a crate::nacm::NacmEngine,
 }
 
-/// Façade des commandes d'exploitation J7.
+/// Facade of the J7 operations commands.
 pub struct CommandsJ7;
 
 const ARGUMENT_J7_MAX: usize = 16 * 1024;
 const ARGUMENTS_COUNT_DAY7_MAX: usize = 64;
-/// Plafond strict d'éléments rendus par page J7.
+/// Strict limit of items rendered per J7 page.
 pub const PAGE_J7_MAX: usize = 1_000;
-/// Décalage maximal dans une liste J7, vérifié avant la requête au délégataire.
+/// Maximum offset in a J7 list, checked before the request to the delegate.
 pub const PAGE_J7_OFFSET_MAX: usize = 1_000_000;
-/// Plafond strict de sortie texte ou JSON d'une commande J7.
+/// Strict limit of the text or JSON output of a J7 command.
 pub const OUTPUT_J7_MAX: usize = 1024 * 1024;
 
-/// Normalise les alias CLI en forme canonique avant contrôle NACM; aucun argument n'est journalisé.
+/// Normalizes CLI aliases to canonical form before the NACM check; no argument is logged.
 pub fn normalize_alias_j7(
     arguments: &[String],
 ) -> Result<Vec<String>, crate::errors::CommandErrorJ7> {
@@ -9640,7 +9640,7 @@ pub fn normalize_alias_j7(
 }
 
 impl CommandsJ7 {
-    /// Autorise la commande par NACM et décrit la demande normalisée acceptée.
+    /// Authorizes the command by NACM and describes the accepted normalized request.
     pub fn execute(
         command: CommandJ7,
         context: &CommandContext<'_>,
@@ -9673,7 +9673,7 @@ impl CommandsJ7 {
         Ok(CommandOutput { text, json })
     }
 
-    /// Autorise puis délègue une commande J7 au moteur métier fourni par l'assembleur.
+    /// Authorizes then delegates a J7 command to the business engine provided by the assembler.
     pub fn execute_with_delegated(
         command: CommandJ7,
         context: &CommandContext<'_>,

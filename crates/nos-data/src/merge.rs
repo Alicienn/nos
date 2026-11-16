@@ -1,32 +1,32 @@
-//! Édition de configuration au sens de `<edit-config>` (contrat de WP102).
+//! Configuration edit in the sense of `<edit-config>` (contract of WP102).
 //!
-//! Une [`Edition`] est le contenu d'un `<config>` : un arbre de [`NodeEdition`] portant des
-//! opérations (RFC 6241 §7.2) et des attributs `insert` / `key` / `value` (RFC 7950 §7.7.9, §7.8.6).
-//! C'est ce que le codec XML lit et écrit, ce que `Difference::in_revision` produit, et ce que
-//! [`apply_edition`] applique à un [`DataTree`].
+//! An [`Edition`] is the content of a `<config>`: a tree of [`NodeEdition`] carrying
+//! operations (RFC 6241 §7.2) and `insert` / `key` / `value` attributes (RFC 7950 §7.7.9, §7.8.6).
+//! It is what the XML codec reads and writes, what `Difference::in_revision` produces, and what
+//! [`apply_edition`] applies to a [`DataTree`].
 //!
-//! # Forme canonique d'une édition
+//! # Canonical form of an edit
 //!
-//! Les types sont des **données simples à champs publics**. Pour que le codec, la différence et
-//! l'application s'accordent, une édition est dite *canonique* si :
+//! The types are **plain data with public fields**. For the codec, the diff and
+//! the application to agree, an edit is said to be *canonical* if:
 //!
-//! - **E1** le `path` d'un nœud est son chemin absolu normalisé ; le chemin de chaque enfant est
-//!   celui de son parent prolongé d'un pas ;
-//! - **E2** un nœud de liste a pour premiers enfants ses feuilles clés, dans l'ordre de `key`, chacune
-//!   avec `operation: None`, `insertion: None`, `value: Some(..)` et le même contenu que le prédicat
-//!   du chemin ; les autres enfants suivent, dans l'ordre de l'édition ;
-//! - **E3** `value` vaut `None` pour un conteneur et pour une liste ; pour une entrée de liste de
-//!   feuilles, `Some(v)` avec `v` égale à la valeur du prédicat du chemin ; pour une feuille, `Some(v)`,
-//!   sauf si l'opération portée par le nœud lui-même est `delete` ou `remove` : alors `None` est
-//!   permis (`None` signifie « quelle que soit sa valeur ») ;
-//! - **E4** les enfants d'un nœud ont des chemins deux à deux différents.
+//! - **E1** the `path` of a node is its normalized absolute path; the path of each child is
+//!   that of its parent extended by one step;
+//! - **E2** a list node has as its first children its key leaves, in the order of `key`, each
+//!   with `operation: None`, `insertion: None`, `value: Some(..)` and the same content as the predicate
+//!   of the path; the other children follow, in the order of the edit;
+//! - **E3** `value` is `None` for a container and for a list; for a leaf-list
+//!   entry, `Some(v)` with `v` equal to the value of the path's predicate; for a
+//!   leaf, `Some(v)`, unless the operation carried by the node itself is `delete` or
+//!   `remove`: then `None` is allowed (`None` means "whatever its value");
+//! - **E4** the children of a node have pairwise distinct paths.
 //!
-//! `Edition::add` et le décodeur XML produisent des éditions canoniques ; `apply_edition`
-//! refuse les autres (`IncompatibleKind`, `InvalidPredicate`, `DuplicatedItem`).
+//! `Edition::add` and the XML decoder produce canonical edits; `apply_edition`
+//! rejects the others (`IncompatibleKind`, `InvalidPredicate`, `DuplicatedItem`).
 //!
-//! # Règles de `apply_edition`
+//! # Rules of `apply_edition`
 //!
-//! Voir la documentation de la fonction.
+//! See the documentation of the function.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -42,7 +42,7 @@ use crate::path::{
 use crate::errors::DataError;
 use crate::value::DataValue;
 
-/// Opération portée par un nœud (`nc:operation`, RFC 6241 §7.2).
+/// Operation carried by a node (`nc:operation`, RFC 6241 §7.2).
 ///
 /// ```
 /// use nos_data::merge::OperationKind;
@@ -66,7 +66,7 @@ pub enum OperationKind {
 }
 
 impl OperationKind {
-    /// Valeur de l'attribut XML : `merge`, `replace`, `create`, `delete`, `remove`.
+    /// Value of the XML attribute: `merge`, `replace`, `create`, `delete`, `remove`.
     ///
     /// ```
     /// use nos_data::merge::OperationKind;
@@ -83,8 +83,8 @@ impl OperationKind {
         }
     }
 
-    /// Lit la valeur de l'attribut XML (sensible à la casse) ; `None` si ce n'est pas l'une des cinq
-    /// opérations (`none` n'est pas une opération de nœud).
+    /// Reads the value of the XML attribute (case-sensitive); `None` if it is not one of the five
+    /// operations (`none` is not a node operation).
     ///
     /// ```
     /// use nos_data::merge::OperationKind;
@@ -104,7 +104,7 @@ impl OperationKind {
     }
 }
 
-/// Opération par défaut d'un `<edit-config>` (`default-operation`, RFC 6241 §7.2).
+/// Default operation of a `<edit-config>` (`default-operation`, RFC 6241 §7.2).
 ///
 /// ```
 /// use nos_data::merge::DefaultOperation;
@@ -113,7 +113,7 @@ impl OperationKind {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DefaultOperation {
-    /// `merge` (valeur par défaut du protocole).
+    /// `merge` (protocol default value).
     #[default]
     Merge,
     /// `replace`.
@@ -123,7 +123,7 @@ pub enum DefaultOperation {
 }
 
 impl DefaultOperation {
-    /// Valeur du paramètre XML : `merge`, `replace`, `none`.
+    /// Value of the XML parameter: `merge`, `replace`, `none`.
     ///
     /// ```
     /// use nos_data::merge::DefaultOperation;
@@ -139,10 +139,10 @@ impl DefaultOperation {
     }
 }
 
-/// Opération utilisée pour les suppressions envoyées à un équipement.
+/// Operation used for deletions sent to a device.
 ///
-/// `Delete` (défaut) : un écart de l'équipement (nœud déjà absent) fait échouer l'envoi au lieu
-/// d'être masqué. `Remove` : tolère l'absence.
+/// `Delete` (default): a drift on the device (node already absent) makes the send fail instead
+/// of being masked. `Remove`: tolerates the absence.
 ///
 /// ```
 /// use nos_data::merge::{OperationKind, Deletion};
@@ -160,7 +160,7 @@ pub enum Deletion {
 }
 
 impl From<Deletion> for OperationKind {
-    /// `Delete` donne `Erasure`, `Remove` donne `Removal`.
+    /// `Delete` gives `Erasure`, `Remove` gives `Removal`.
     fn from(s: Deletion) -> OperationKind {
         match s {
             Deletion::Delete => OperationKind::Erasure,
@@ -169,11 +169,11 @@ impl From<Deletion> for OperationKind {
     }
 }
 
-/// Attributs `yang:insert` et `yang:key` / `yang:value` d'un nœud.
+/// Attributes `yang:insert` and `yang:key` / `yang:value` of a node.
 ///
-/// `Position::First` s'écrit `insert="first"`, `Last` `insert="last"`, `Before` `before`, `After`
-/// `after` ; `Before` et `After` portent `yang:key` (liste : `Predicate::Keys`) ou `yang:value` (liste
-/// de feuilles : `Predicate::DataValue`).
+/// `Position::First` is written `insert="first"`, `Last` `insert="last"`, `Before` `before`, `After`
+/// `after` ; `Before` and `After` carry `yang:key` (list: `Predicate::Keys`) or `yang:value` (leaf-list
+/// : `Predicate::DataValue`).
 ///
 /// ```
 /// use nos_data::tree::Position;
@@ -184,11 +184,11 @@ impl From<Deletion> for OperationKind {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Insertion {
-    /// Où placer l'entrée.
+    /// Where to place the entry.
     pub position: Position,
 }
 
-/// Un nœud d'une édition (voir la forme canonique dans la documentation du module).
+/// A node of an edit (see the canonical form in the module documentation).
 ///
 /// ```
 /// use nos_data::path::{DataPath, Step};
@@ -207,24 +207,24 @@ pub struct Insertion {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeEdition {
-    /// Chemin absolu normalisé du nœud (E1).
+    /// Normalized absolute path of the node (E1).
     pub path: DataPath,
-    /// Valeur d'une feuille ou d'une entrée de liste de feuilles (E3).
+    /// Value of a leaf or of a leaf-list entry (E3).
     pub value: Option<DataValue>,
-    /// Opération portée par ce nœud (`nc:operation`) ; `None` : hérite de l'ancêtre le plus proche
-    /// qui en porte une, sinon de l'opération par défaut.
+    /// Operation carried by this node (`nc:operation`); `None`: inherits from the nearest ancestor
+    /// that carries one, otherwise from the default operation.
     pub operation: Option<OperationKind>,
-    /// `yang:insert` et `yang:key` / `yang:value`, pour une entrée d'une liste ou d'une liste de
-    /// feuilles `ordered-by user` seulement.
+    /// `yang:insert` and `yang:key` / `yang:value`, for an entry of a list or of a leaf-list
+    /// `ordered-by user` only.
     pub insertion: Option<Insertion>,
-    /// Enfants, dans l'ordre des éléments XML (il compte pour les listes `ordered-by user`).
+    /// Children, in the order of the XML elements (it counts for lists `ordered-by user`).
     pub children: Vec<NodeEdition>,
 }
 
-/// Édition : le contenu d'un `<config>`.
+/// Edit: the content of a `<config>`.
 ///
-/// Deux éditions sont égales si leurs `roots` sont égales (le schéma n'entre pas dans la
-/// comparaison).
+/// Two edits are equal if their `roots` are equal (the schema is not part of the
+/// comparison).
 ///
 /// ```no_run
 /// use nos_data::merge::Edition;
@@ -235,14 +235,14 @@ pub struct NodeEdition {
 /// ```
 #[derive(Debug, Clone)]
 pub struct Edition {
-    /// Schéma contre lequel l'édition a été construite.
+    /// Schema against which the edit was built.
     pub schema: Arc<YangContext>,
-    /// Nœuds de premier niveau, dans l'ordre des éléments XML.
+    /// Top-level nodes, in the order of the XML elements.
     pub roots: Vec<NodeEdition>,
 }
 
 impl PartialEq for Edition {
-    /// Compare les champs `roots`.
+    /// Compares the `roots` fields.
     fn eq(&self, other: &Edition) -> bool {
         self.roots == other.roots
     }
@@ -251,7 +251,7 @@ impl PartialEq for Edition {
 impl Eq for Edition {}
 
 impl Edition {
-    /// Édition vide.
+    /// Empty edit.
     ///
     /// ```no_run
     /// # fn exemple(ctx: std::sync::Arc<nos_yang::context::YangContext>) {
@@ -266,7 +266,7 @@ impl Edition {
         }
     }
 
-    /// `true` s'il n'y a aucune racine.
+    /// `true` if there is no root.
     ///
     /// ```no_run
     /// # fn exemple(e: &nos_data::merge::Edition) { assert_eq!(e.is_empty(), e.roots.is_empty()); }
@@ -275,7 +275,7 @@ impl Edition {
         self.roots.is_empty()
     }
 
-    /// Empreinte du schéma de l'édition.
+    /// Fingerprint of the edit's schema.
     ///
     /// ```no_run
     /// # fn exemple(e: &nos_data::merge::Edition) { let _x = e.fingerprint_schema(); }
@@ -284,21 +284,21 @@ impl Edition {
         self.schema.fingerprint()
     }
 
-    /// Ajoute le nœud désigné par `path` avec l'opération, la valeur et l'insertion données.
+    /// Adds the node designated by `path` with the given operation, value and insertion.
     ///
-    /// `path` est résolu (`DataPath::resolve`) puis les nœuds intermédiaires manquants sont
-    /// créés **sans opération** ; les nœuds ancêtres déjà présents sont réutilisés. Chaque nœud de
-    /// liste créé reçoit ses feuilles clés en premiers enfants (E2). Le nouveau nœud est ajouté
-    /// **en dernier** parmi les enfants de son parent (après les clés). Si le nœud est une entrée de
-    /// liste, ses clés sont créées aussi (le nœud est alors canonique sans autre appel).
+    /// `path` is resolved (`DataPath::resolve`) then the missing intermediate nodes are
+    /// created **without operation**; the ancestor nodes already present are reused. Each list node
+    /// created receives its key leaves as first children (E2). The new node is added
+    /// **last** among its parent's children (after the keys). If the node is a list
+    /// entry, its keys are created too (the node is then canonical without any other call).
     ///
-    /// Erreurs : résolution du chemin ; `DuplicatedItem` si un nœud existe déjà à ce chemin ;
-    /// `InvalidValue` (valeur non conforme au type) ; `IncompatibleKind` (valeur sur un
-    /// conteneur ou une liste ; `value: None` sur une feuille avec une opération autre que
-    /// `Erasure` / `Removal` ; valeur différente du prédicat pour une entrée de liste de
-    /// feuilles) ; `UnknownAttribute { attribute: "insert" }` si le nœud n'est pas une entrée d'une
-    /// liste ou liste de feuilles `ordered-by user` ; `InvalidAttribute` pour une position dont le
-    /// prédicat ne convient pas. Atomique.
+    /// Errors: path resolution; `DuplicatedItem` if a node already exists at
+    /// this path; `InvalidValue` (value not conforming to the type); `IncompatibleKind`
+    /// (value on a container or a list; `value: None` on a leaf with an
+    /// operation other than `Erasure` / `Removal`; value different from the
+    /// predicate for a leaf-list entry); `UnknownAttribute { attribute: "insert" }` if the node is not
+    /// an entry of a list or leaf-list `ordered-by user`; `InvalidAttribute` for a position
+    /// whose predicate does not suit. Atomic.
     ///
     /// ```no_run
     /// # fn exemple(e: &mut nos_data::merge::Edition) -> Result<(), nos_data::errors::DataError> {
@@ -405,7 +405,7 @@ impl Edition {
     }
 }
 
-/// Cherche récursivement un nœud de même chemin dans un sous-arbre d'édition.
+/// Recursively searches for a node with the same path in an edit subtree.
 fn find_node_edition<'a>(
     nodes: &'a [NodeEdition],
     path: &DataPath,
@@ -423,7 +423,7 @@ fn find_node_edition<'a>(
     None
 }
 
-/// Insère les pas manquants dans les racines de l'édition.
+/// Inserts the missing steps into the roots of the edit.
 fn insert_into_roots(
     roots: &mut Vec<NodeEdition>,
     step: &[ResolvedStep<'_>],
@@ -481,7 +481,7 @@ fn insert_into_roots(
     }
 }
 
-/// Valide une position pour l'attribut `insert` et extrait ses clés de référence.
+/// Validates a position for the attribute `insert` and extracts its reference keys.
 fn keys_of_predicate(
     node: NodeSchema<'_>,
     predicate: &Predicate,
@@ -518,7 +518,7 @@ fn keys_of_predicate(
     }
 }
 
-/// Valide une position d'insertion pour une entrée de liste ou de liste de feuilles.
+/// Validates an insertion position for a list entry or leaf-list entry.
 fn validate_position(
     node: NodeSchema<'_>,
     position: &Position,
@@ -546,7 +546,7 @@ fn validate_position(
     }
 }
 
-/// Vérifie qu'une valeur `instance-identifier` est sous sa forme normalisée.
+/// Checks that a `instance-identifier` value is in its normalized form.
 fn verify_instance(
     schema: &YangContext,
     value: &DataValue,
@@ -574,45 +574,45 @@ fn verify_instance(
 }
 
 // -------------------------------------------------------------------------------------------------
-// Journal d'annulation (I11), partagé avec `diff::apply`.
+// Undo journal (I11), shared with `diff::apply`.
 //
-// Chaque écriture passe par `LoggedTree`, qui note de quoi la défaire **avant** de la faire :
+// Each write goes through `LoggedTree`, which records how to undo it **before** doing it:
 //
-// - contenu : le sous-arbre réel d'un nœud supprimé ou remplacé (marques « défaut » comprises), la
-//   valeur et la marque d'une feuille réécrite, le nœud le plus haut créé (à supprimer), les nœuds
-//   des autres cas d'un choix qu'une création va effacer (I3) ;
-// - ordre : pour chaque liste `ordered-by user` dont l'ordre peut changer (déplacement, suppression
-//   d'une entrée, entrée d'un autre cas effacée), l'ordre complet des entrées est relevé **une seule
-//   fois**, au premier contact. En cas d'échec, le contenu est d'abord rétabli (en ordre inverse),
-//   puis chaque liste relevée est remise dans son ordre d'origine.
+// - content: the actual subtree of a removed or replaced node (default marks included), the
+//   value and mark of a rewritten leaf, the highest node created (to remove), the nodes of the
+//   other cases of a choice that a creation is going to erase (I3);
+// - order: for each list `ordered-by user` whose order may change (move, removal of an entry,
+//   entry of another case erased), the complete order of the entries is recorded
+//   **only once**, at first contact. On failure, the content is restored first (in
+//   reverse order), then each recorded list is put back in its original order.
 //
-// Coût sans échec : O(profondeur × log largeur) par écriture, plus O(largeur) une fois par liste
-// utilisateur touchée et une fois par parent dont un choix change de cas actif. Coût de
-// l'annulation : O(taille du journal + largeur des listes relevées).
+// Cost without failure: O(depth × log width) per write, plus O(width) once per
+// user list touched and once per parent whose choice changes active case. Cost of
+// the undo: O(size of the journal + width of the recorded lists).
 // -------------------------------------------------------------------------------------------------
 
-/// Une écriture à défaire.
+/// A write to undo.
 enum OperationInverse {
-    /// Supprimer le nœud (le plus haut) qui a été créé.
+    /// Delete the (topmost) node that was created.
     Delete(DataPath),
-    /// Réécrire la valeur explicite d'une feuille.
+    /// Rewrite the explicit value of a leaf.
     RestoreLeaf {
         path: DataPath,
         value: DataValue,
     },
-    /// Rendre au nœud sa marque « défaut » (et sa valeur) : supprimer puis `define_default`.
+    /// Restore the node's "default" mark (and its value): delete then `define_default`.
     RestoreDefault {
         path: DataPath,
         value: DataValue,
     },
-    /// Regreffer le sous-arbre tel qu'il était (marques comprises).
+    /// Re-graft the subtree as it was (marks included).
     RestoreSubtree {
         path: DataPath,
         sub_tree: Subtree,
     },
 }
 
-/// Ordre d'origine d'une liste `ordered-by user`.
+/// Original order of list `ordered-by user`.
 struct ListOrder {
     parent: DataPath,
     module: String,
@@ -620,8 +620,8 @@ struct ListOrder {
     entries: Vec<Predicate>,
 }
 
-/// Signale (en profil de test) une annulation qui n'a pas pu se faire ; l'annulation ne peut pas
-/// rendre d'erreur (l'erreur rendue à l'appelant est celle qui a provoqué l'abandon).
+/// Reports (in test profile) a cancellation that could not be done; the cancellation cannot
+/// return an error (the error returned to the caller is the one that caused the abort).
 fn verify_cancel<T: std::fmt::Debug>(r: Result<T, DataError>) {
     debug_assert!(r.is_ok(), "annulation impossible : {r:?}");
 }
@@ -644,8 +644,8 @@ impl OperationInverse {
     }
 }
 
-/// Enfants du nœud `parent` (la racine de l'arbre comprise : ses enfants sont les nœuds de premier
-/// niveau). Vide si `parent` n'existe pas.
+/// Children of node `parent` (the tree root included: its children are the top-level nodes). Empty if
+/// `parent` does not exist.
 pub(crate) fn children_of<'a>(tree: &'a DataTree, parent: &DataPath) -> Vec<NodeView<'a>> {
     if parent.is_root() {
         tree.roots()
@@ -657,7 +657,7 @@ pub(crate) fn children_of<'a>(tree: &'a DataTree, parent: &DataPath) -> Vec<Node
     }
 }
 
-/// Le premier préfixe de `path` qui n'existe pas (le nœud le plus haut qu'une écriture créera).
+/// The first prefix of `path` that does not exist (the topmost node that a write will create).
 fn first_nonexistent(tree: &DataTree, path: &DataPath) -> DataPath {
     let steps = path.steps();
     for i in 1..=steps.len() {
@@ -669,7 +669,7 @@ fn first_nonexistent(tree: &DataTree, path: &DataPath) -> DataPath {
     path.clone()
 }
 
-/// Les `(choice, case)` qui contiennent `node`, du plus proche au plus lointain (choix imbriqués).
+/// The `(choice, case)` that contain `node`, from nearest to farthest (nested choices).
 pub(crate) fn chain_of_cases(node: NodeSchema<'_>) -> Vec<(u32, u32)> {
     let mut chain = Vec::new();
     let mut current = node;
@@ -686,21 +686,21 @@ pub(crate) fn chain_of_cases(node: NodeSchema<'_>) -> Vec<(u32, u32)> {
     chain
 }
 
-/// `true` si deux nœuds frères ne peuvent pas coexister : un même choix, deux cas différents.
+/// `true` if two sibling nodes cannot coexist: one same choice, two different cases.
 pub(crate) fn case_incompatible(a: &[(u32, u32)], b: &[(u32, u32)]) -> bool {
     a.iter()
         .any(|(choice, case)| b.iter().any(|(c2, k2)| c2 == choice && k2 != case))
 }
 
-/// Arbre dont chaque écriture est journalisée (voir l'en-tête de section).
+/// Tree in which every write is logged (see the section header).
 pub(crate) struct LoggedTree<'a> {
     tree: &'a mut DataTree,
     log: Vec<OperationInverse>,
     orders: Vec<ListOrder>,
     read_lists: HashSet<(DataPath, String, String)>,
-    /// Pour un parent : la chaîne de cas du dernier nœud créé sous lui dans un choix. Tant que les
-    /// créations suivantes sous ce parent ont la même chaîne, aucun nœud d'un autre cas ne peut y
-    /// être réapparu (il aurait fallu le créer, ce qui aurait changé la chaîne notée).
+    /// For a parent: the case chain of the last node created under it in a choice. As long as the
+    /// subsequent creations under this parent have the same chain, no node of another case can have
+    /// reappeared there (it would have had to be created, which would have changed the recorded chain).
     case_active: HashMap<DataPath, Vec<(u32, u32)>>,
 }
 
@@ -719,7 +719,7 @@ impl<'a> LoggedTree<'a> {
         self.tree.obtain(path)
     }
 
-    /// Relève (une fois) l'ordre de la liste `ordered-by user` dont `view` est une entrée.
+    /// Records (once) the order of list `ordered-by user` of which `view` is an entry.
     fn read_list(&mut self, path: &DataPath) {
         let Some(view) = self.tree.obtain(path) else {
             return;
@@ -751,8 +751,8 @@ impl<'a> LoggedTree<'a> {
         self.read_lists.insert(key);
     }
 
-    /// Note ce qu'il faut pour défaire la marque « défaut » du nœud existant `path`, si elle est
-    /// posée (toute écriture sur ce nœud la retire).
+    /// Notes what is needed to undo the "default" mark of the existing node `path`, if it is set
+    /// (any write on this node removes it).
     fn note_brand(&mut self, path: &DataPath) {
         if let Some(view) = self.tree.obtain(path)
             && view.is_default()
@@ -766,8 +766,8 @@ impl<'a> LoggedTree<'a> {
         }
     }
 
-    /// Avant une écriture qui crée `path` (absent) : rend le nœud le plus haut qui sera créé et
-    /// sauve les nœuds des autres cas qui seront effacés (I3).
+    /// Before a write that creates `path` (absent): returns the topmost node that will be created and
+    /// saves the nodes of the other cases that will be erased (I3).
     fn prepare_creation(
         &mut self,
         path: &DataPath,
@@ -805,9 +805,9 @@ impl<'a> LoggedTree<'a> {
         (nonexistent, saved_entries)
     }
 
-    /// Après une création réussie : note les nœuds sauvés puis la suppression du nœud créé (dans
-    /// l'annulation, en ordre inverse : le nœud créé disparaît d'abord, puis les autres cas
-    /// reviennent).
+    /// After a successful creation: notes the saved nodes, then the
+    /// deletion of the created node (in the undo, in reverse order: the
+    /// created node disappears first, then the other cases come back).
     fn note_creation(&mut self, nonexistent: DataPath, saved_entries: Vec<OperationInverse>) {
         self.log.extend(saved_entries);
         self.log.push(OperationInverse::Delete(nonexistent));
@@ -914,7 +914,7 @@ impl<'a> LoggedTree<'a> {
         Ok(())
     }
 
-    /// Défait toutes les écritures : contenu en ordre inverse, puis ordre des listes relevées.
+    /// Undoes all writes: content in reverse order, then the recorded list orders.
     pub(crate) fn abandon(self) {
         for op in self.log.into_iter().rev() {
             op.cancel(self.tree);
@@ -927,9 +927,9 @@ impl<'a> LoggedTree<'a> {
     pub(crate) fn validate(self) {}
 }
 
-/// Remet les entrées d'une liste `ordered-by user` dans l'ordre relevé. Sans effet si l'ordre est
-/// déjà le bon ; sinon chaque entrée est placée, de la dernière à la première, juste avant celle
-/// qui la suit (O(largeur)).
+/// Puts the entries of list `ordered-by user` back in the recorded order. No effect if the order is
+/// already correct; otherwise each entry is placed, from last to first, just before
+/// the one that follows it (O(width)).
 fn restore_order(tree: &mut DataTree, order: &ListOrder) {
     let current_items: Vec<Predicate> = children_of(tree, &order.parent)
         .into_iter()
@@ -959,7 +959,7 @@ fn restore_order(tree: &mut DataTree, order: &ListOrder) {
     }
 }
 
-/// Applique récursivement un nœud de l'édition à l'arbre.
+/// Recursively applies a node of the edit to the tree.
 fn apply_node_edition(
     tree: &mut LoggedTree<'_>,
     schema: &Arc<YangContext>,
@@ -1475,77 +1475,77 @@ fn apply_node_edition(
     Ok(())
 }
 
-/// Applique une édition à `tree` selon `<edit-config>` (RFC 6241 §7.2, RFC 7950 §7.5.8 à §7.9.5 et
-/// §8.3.2, mode de base **explicite** de RFC 6243 §2.3).
+/// Applies an edit to `tree` according to `<edit-config>` (RFC 6241 §7.2, RFC 7950 §7.5.8 to §7.9.5 and
+/// §8.3.2, **explicit** basic mode of RFC 6243 §2.3).
 ///
-/// # Règles
+/// # Rules
 ///
-/// **Opération effective** d'un nœud : sa propre `operation`, sinon celle de l'ancêtre le plus
-/// proche qui en porte une, sinon `default_value`. Les nœuds sont traités en profondeur, dans l'ordre de
-/// l'édition (racines puis enfants) ; les entrées d'une liste `ordered-by user` sont donc traitées
-/// une par une dans cet ordre. Les feuilles clés d'une entrée ne sont jamais traitées seules. Les
-/// enfants d'un nœud d'opération effective `delete` ou `remove` ne sont pas examinés.
+/// **Effective operation** of a node: its own `operation`, otherwise that of the nearest ancestor that
+/// carries one, otherwise `default_value`. Nodes are processed depth-first, in edit order (roots, then children);
+/// the entries of a list `ordered-by user` are therefore processed one by one in that order. The key leaves of an
+/// entry are never processed alone. The children of a node whose effective operation is `delete` or `remove`
+/// are not examined.
 ///
-/// | Opération | Nœud absent | Nœud présent |
+/// | Operation | Node absent | Node present |
 /// |---|---|---|
-/// | `merge` | créé (feuille : valeur écrite) | feuille : valeur remplacée ; conteneur, entrée : enfants fusionnés |
-/// | `replace` | créé | le sous-arbre est supprimé puis recréé avec le contenu de l'édition (voir ci-dessous pour les listes utilisateur et les conteneurs sans `presence`) |
-/// | `create` | créé | `ExistingData` |
-/// | `delete` | `MissingData` | supprimé (avec son sous-arbre) |
-/// | `remove` | rien | supprimé |
-/// | `none` (par défaut seulement) | `MissingData` | rien n'est modifié ; on descend dans les enfants |
+/// | `merge` | created (leaf: written value) | leaf: value replaced; container, entry: children merged |
+/// | `replace` | created | the subtree is deleted, then recreated with the content of the edit (see below for user lists and containers without `presence`) |
+/// | `create` | created | `ExistingData` |
+/// | `delete` | `MissingData` | deleted (with its subtree) |
+/// | `remove` | nothing | deleted |
+/// | `none` (default only) | `MissingData` | nothing is changed; descend into the children |
 ///
-/// - **Nœud marqué `is_default`** : traité comme **absent** (RFC 6243 §2.3.3) : `create` réussit,
-///   `delete` donne `MissingData`, `merge` / `replace` écrivent une valeur explicite (la marque
-///   disparaît).
-/// - **Feuille avec `value: Some(x)` et opération `delete` / `remove`** (comportement RFC 6241 le
-///   plus strict) : la donnée visée est « la feuille avec la valeur `x` ». Si la feuille existe avec
-///   une autre valeur : `delete` donne `MissingData`, `remove` ne fait rien (la feuille est
-///   gardée, aucune erreur). Avec `value: None` ou une valeur égale : suppression normale. Une
-///   entrée de liste de feuilles est toujours identifiée par sa valeur.
-/// - **Conteneur sans `presence`** : existe si et seulement s'il a des enfants (I4). `create` : si le
-///   conteneur a des enfants, `ExistingData`, sinon créé (il n'existe alors que si l'édition lui
-///   donne des enfants). `delete` : si le conteneur n'a aucun enfant, `MissingData`, sinon
-///   supprimé avec son contenu. `remove` : supprimé s'il a des enfants, sinon rien. `merge` : fusion
-///   des enfants. `replace` : le contenu actuel est supprimé, puis le contenu de l'édition est écrit
-///   (si l'édition n'a pas d'enfants, le conteneur disparaît). Un conteneur sans `presence` qui reste
-///   vide n'est jamais créé. **À vérifier au banc sur le SR OS** : beaucoup d'équipements voient ces
-///   conteneurs comme toujours présents (`create` en `data-exists`, `delete` sans erreur) ; l'écart ne
-///   concerne pas l'arbre de `nos-data`, qui suit I4.
-/// - **Héritage vers les enfants** : sans opération propre, un enfant hérite de l'opération effective de
-///   son parent, y compris `replace` (un enfant d'un `replace` agit donc comme `replace` sur un parent
-///   déjà vidé, ce qui revient à créer) et `create` (un enfant d'un `create` déjà fait ne peut pas
-///   exister : même résultat qu'une création).
-/// - **Opération `none` par défaut** : un nœud sans opération effective explicite doit exister
-///   (sinon `MissingData`) ; une feuille avec valeur n'est pas modifiée.
-/// - **Choix** (RFC 7950 §7.9.5, I3) : créer ou écrire un nœud d'un cas supprime les nœuds des autres
-///   cas du même choix. Aucune erreur n'est produite pour cette suppression implicite.
-/// - **Listes `ordered-by user`** (RFC 7950 §7.7.9, §7.8.6) : avec `merge` / `replace`, une entrée
-///   absente est créée à la position demandée, une entrée présente est déplacée si une insertion est
-///   donnée, sinon elle reste en place ; avec `create` sans insertion, l'entrée est ajoutée en
-///   dernier. **`replace` d'une entrée existante sans insertion : elle garde sa place** (son contenu
-///   est remplacé) ; avec insertion, elle est remplacée puis déplacée. Insertion sur une liste ou liste
-///   de feuilles `ordered-by system` :
-///   `UnknownAttribute { attribute: "insert" }`. Entrée de référence absente : `InstanceMissing`
-///   (étiquettes `bad-attribute` / `missing-instance`). Prédicat de référence qui ne convient pas :
-///   `InvalidAttribute`. Référence à l'entrée elle-même : `InvalidAttribute`.
-/// - **`replace` d'une liste complète** n'existe pas dans le modèle (une édition ne désigne que des
-///   entrées) ; pour remplacer toute une liste, l'appelant envoie `replace` sur le parent.
-/// - Les valeurs sont vérifiées (`DataValue::conforms_to`) : `InvalidValue`.
+/// - **Node marked `is_default`**: treated as **absent** (RFC
+///   6243 §2.3.3): `create` succeeds, `delete` gives `MissingData`, `merge` /
+///   `replace` write an explicit value (the mark disappears).
+/// - **Leaf with `value: Some(x)` and operation `delete` / `remove`** (the strictest RFC 6241
+///   behavior): the targeted data is "the leaf with value `x`". If the
+///   leaf exists with another value: `delete` gives `MissingData`, `remove` does nothing
+///   (the leaf is kept, no error). With `value: None` or an equal value: normal
+///   deletion. A leaf-list entry is always identified by its value.
+/// - **Container without `presence`**: exists if and only if it has children (I4). `create`: if the
+///   container has children, `ExistingData`, otherwise created (it then exists only if the edit
+///   gives it children). `delete`: if the container has no children, `MissingData`, otherwise
+///   deleted with its content. `remove`: deleted if it has children, otherwise nothing. `merge`: merge
+///   of the children. `replace`: the current content is deleted, then the content of the edit is written
+///   (if the edit has no children, the container disappears). A container without `presence` that stays
+///   empty is never created. **To be checked on the bench with the SR OS**: many devices see these
+///   containers as always present (`create` in `data-exists`, `delete` without error); the difference does not
+///   concern the tree of `nos-data`, which follows I4.
+/// - **Inheritance to children**: without its own operation, a child inherits the effective operation of
+///   its parent, including `replace` (a child of a `replace` therefore acts as `replace` on an already emptied
+///   parent, which amounts to creating) and `create` (a child of an already done `create` cannot
+///   exist: same result as a creation).
+/// - **Default `none` operation**: a node with no explicit effective operation must exist
+///   (otherwise `MissingData`); a leaf with a value is not modified.
+/// - **Choice** (RFC 7950 §7.9.5, I3): creating or writing a node of one case deletes the nodes of the
+///   other cases of the same choice. No error is produced for this implicit deletion.
+/// - **`ordered-by user` lists** (RFC 7950 §7.7.9, §7.8.6): with `merge` / `replace`, a
+///   missing entry is created at the requested position; a present entry
+///   is moved if an insertion is given, otherwise it stays in place;
+///   with `create` and no insertion, the entry is added last. **`replace` of an
+///   existing entry without insertion: it keeps its place** (its content
+///   is replaced); with insertion, it is replaced then moved. Insertion
+///   on a list or leaf-list `ordered-by system`: `UnknownAttribute { attribute: "insert" }`. Missing reference entry: `InstanceMissing`
+///   (labels `bad-attribute` / `missing-instance`). Reference predicate that does not match:
+///   `InvalidAttribute`. Reference to the entry itself: `InvalidAttribute`.
+/// - **`replace` of a whole list** does not exist in the model (an edit only designates entries); to replace
+///   a whole list, the caller sends `replace` on the parent.
+/// - Values are checked (`DataValue::conforms_to`): `InvalidValue`.
 ///
-/// # Validation de l'édition
+/// # Edit validation
 ///
-/// Avant tout changement : `SchemaDifferent` si les empreintes diffèrent ; édition non canonique
-/// (voir la documentation du module) : `IncompatibleKind` (valeur sur un conteneur, feuille sans
-/// valeur pour `merge` / `replace` / `create`, chemin d'enfant incohérent), `InvalidPredicate` (clé
-/// de l'édition différente du prédicat), `DuplicatedItem` (deux enfants de même chemin) ;
-/// `UnknownPath` pour un chemin hors schéma ; `NodeNotConfig` n'est **pas** contrôlé ici.
+/// Before any change: `SchemaDifferent` if the fingerprints differ; non-canonical edit
+/// (see the module documentation): `IncompatibleKind` (value on a container, leaf without a
+/// value for `merge` / `replace` / `create`, inconsistent child path), `InvalidPredicate` (key
+/// of the edit different from the predicate), `DuplicatedItem` (two children with the same path);
+/// `UnknownPath` for a path outside the schema; `NodeNotConfig` is **not** checked here.
 ///
-/// # Erreurs et atomicité
+/// # Errors and atomicity
 ///
-/// La première erreur rencontrée (parcours en profondeur, ordre de l'édition) est rendue, et
-/// `tree` est strictement inchangé (I11). Complexité : O(taille de l'édition × profondeur × log
-/// largeur) ; aucune copie complète de l'arbre.
+/// The first error encountered (depth-first, in edit order) is returned, and
+/// `tree` is strictly unchanged (I11). Complexity: O(edit size × depth × log
+/// width); no full copy of the tree.
 ///
 /// ```no_run
 /// use nos_data::merge::{apply_edition, DefaultOperation};
@@ -1738,7 +1738,7 @@ module t-heritage {
         )
         .expect("ajout");
 
-        // Element duplique
+        // Duplicate element
         let err = ed.add(
             &child_f1,
             Some(OperationKind::Creation),
@@ -1747,7 +1747,7 @@ module t-heritage {
         );
         assert!(matches!(err, Err(DataError::DuplicatedItem { .. })));
 
-        // Position sur feuille non liste
+        // Position on a non-list leaf
         let child_f2 = DataPath::parse("/t-heritage:racine/f2").expect("chemin");
         let err_pos = ed.add(
             &child_f2,
@@ -1762,7 +1762,7 @@ module t-heritage {
             Err(DataError::UnknownAttribute { .. })
         ));
 
-        // Feuille creation sans valeur
+        // Leaf creation without value
         let mut ed2 = Edition::new_value(Arc::clone(&c));
         let err_val = ed2.add(&child_f2, Some(OperationKind::Creation), None, None);
         assert!(matches!(
@@ -1785,7 +1785,7 @@ module t-heritage {
             Err(DataError::SchemaDifferent { .. })
         ));
 
-        // Delete sur noeud absent
+        // Delete on absent node
         let child_f1 = DataPath::parse("/t-heritage:racine/f1").unwrap();
         let mut ed_del = Edition::new_value(Arc::clone(&c));
         ed_del
@@ -1796,7 +1796,7 @@ module t-heritage {
             Err(DataError::MissingData { .. })
         ));
 
-        // Create sur noeud existant
+        // Create on existing node
         tree.define_text(&child_f1, "existant").unwrap();
         let mut ed_create = Edition::new_value(Arc::clone(&c));
         ed_create
@@ -1812,7 +1812,7 @@ module t-heritage {
             Err(DataError::ExistingData { .. })
         ));
 
-        // Remove silencieux avec mauvaise valeur
+        // Silent remove with wrong value
         let mut ed_rem = Edition::new_value(Arc::clone(&c));
         ed_rem
             .add(
@@ -1823,9 +1823,9 @@ module t-heritage {
             )
             .unwrap();
         assert!(apply_edition(&mut tree, &ed_rem, DefaultOperation::Merge).is_ok());
-        assert!(tree.obtain(&child_f1).is_some()); // Pas supprimé
+        assert!(tree.obtain(&child_f1).is_some()); // Not deleted
 
-        // Operation Aucune sans operation
+        // None operation without operation
         let mut ed_none = Edition::new_value(Arc::clone(&c));
         let child_f2 = DataPath::parse("/t-heritage:racine/f2").unwrap();
         tree.define_leaf(&child_f2, DataValue::Uint32(10)).unwrap();
@@ -1846,7 +1846,7 @@ module t-heritage {
         let c = ctx_test();
         let mut ed = Edition::new_value(Arc::clone(&c));
 
-        // 1. Conteneur avec valeur
+        // 1. Container with value
         let child_root = DataPath::parse("/t-heritage:racine").unwrap();
         let err_cont = ed.add(
             &child_root,
@@ -1859,7 +1859,7 @@ module t-heritage {
             Err(DataError::IncompatibleKind { .. })
         ));
 
-        // 2. Racine dupliquée dans edition.racines
+        // 2. Root duplicated in edition.racines
         let child_f1 = DataPath::parse("/t-heritage:racine/f1").unwrap();
         let mut ed_dup = Edition::new_value(Arc::clone(&c));
         ed_dup
@@ -1879,7 +1879,7 @@ module t-heritage {
             Err(DataError::DuplicatedItem { .. })
         ));
 
-        // 3. Clé avec opération
+        // 3. Key with operation
         let child_r = DataPath::parse("/t-heritage:racine/regle[seq='1']").unwrap();
         let mut edit_key = Edition::new_value(Arc::clone(&c));
         edit_key
@@ -1893,7 +1893,7 @@ module t-heritage {
             Err(DataError::IncompatibleKind { .. })
         ));
 
-        // 4. Clé manquante dans le nœud de liste
+        // 4. Key missing in the list node
         let mut edit_key_missing = Edition::new_value(Arc::clone(&c));
         edit_key_missing
             .add(&child_r, Some(OperationKind::Creation), None, None)
@@ -1916,9 +1916,9 @@ module t-heritage {
         tree.define_text(&child_f1, "original").unwrap();
         let copy_before = tree.clone();
 
-        // Édition avec:
-        // 1. merge de racine/f1 vers "modifie"
-        // 2. delete d'une règle inexistante (échoue avec DonneesManquantes)
+        // Edit with:
+        // 1. merge of root/f1 into "modifie"
+        // 2. delete of a nonexistent rule (fails with DonneesManquantes)
         let mut ed = Edition::new_value(Arc::clone(&c));
         ed.add(
             &child_f1,
@@ -1941,8 +1941,8 @@ module t-heritage {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Tests ajoutés à la deuxième relecture : marques « défaut » et ordre rendus après un échec,
-    // durée du journal sur une grande liste.
+    // Tests added during the second review: "default" marks and order restored after a failure,
+    // log duration on a large list.
     // ---------------------------------------------------------------------------------------------
 
     const T_DEFAULTS: &str = r#"
@@ -1970,7 +1970,7 @@ module t-defauts {
         DataPath::parse(text).expect("chemin valide")
     }
 
-    /// Chemin et marque « défaut » de chaque nœud, dans l'ordre (l'égalité `==` ignore les marques).
+    /// Path and "default" mark of each node, in order (equality `==` ignores the marks).
     fn marks(tree: &DataTree) -> Vec<(DataPath, bool)> {
         tree
             .browse()
@@ -1978,7 +1978,7 @@ module t-defauts {
             .collect()
     }
 
-    /// Nœud d'édition qui échoue : `delete` d'une règle absente (`MissingData`).
+    /// Failing edit node: `delete` of a missing rule (`MissingData`).
     fn add_failure(ed: &mut Edition) {
         ed.add(
             &cur_path("/t-defauts:racine/regle[seq='999']"),
@@ -2022,8 +2022,8 @@ module t-defauts {
     #[test]
     fn failure_after_create_on_default_entry() {
         // exigence: RFC6243-2.3.3-MUST-4
-        // `create` d'une entrée de liste de feuilles (ordre système) marquée « défaut » : réussit
-        // (le nœud marqué compte comme absent), puis l'échec doit rendre la marque.
+        // `create` of a leaf-list entry (system order) marked "default": succeeds
+        // (the marked node counts as absent), then the failure must restore the mark.
         let c = ctx_defaults();
         let mut tree = DataTree::new(Arc::clone(&c));
         let vs7 = cur_path("/t-defauts:racine/vs[.='7']");
@@ -2051,8 +2051,8 @@ module t-defauts {
     #[test]
     fn failure_after_place_on_default_entry() {
         // exigence: RFC6243-2.3.3-MUST-4
-        // Liste de feuilles `ordered-by user` [1, 2] marquée « défaut » ; `merge` de 2 en premier
-        // (entrée marquée : traitée comme absente, donc placée), puis échec : ordre et marques rendus.
+        // Leaf-list `ordered-by user` [1, 2] marked "default"; `merge` of 2 first
+        // (marked entry: treated as absent, hence placed), then failure: order and marks restored.
         let c = ctx_defaults();
         let mut tree = DataTree::new(Arc::clone(&c));
         for v in [1u16, 2] {
@@ -2083,8 +2083,8 @@ module t-defauts {
         assert_eq!(marks(&tree), marks(&copy));
     }
 
-    /// Édition sur une liste utilisateur de 10 000 entrées : 3 000 suppressions et 3 000
-    /// déplacements en tête, construite directement (sans `Edition::add`).
+    /// Edit on a user list of 10,000 entries: 3,000 deletions and 3,000
+    /// moves to the head, built directly (without `Edition::add`).
     fn revision_big_list(c: &Arc<YangContext>, with_failure: bool) -> Edition {
         let root = cur_path("/t-defauts:racine");
         let entry = |seq: u32, op: Option<OperationKind>, ins: Option<Insertion>| {
@@ -2143,7 +2143,7 @@ module t-defauts {
         }
         let copy = tree.clone();
 
-        // Réussite : 6 000 opérations sur la liste.
+        // Success: 6,000 operations on the list.
         let ed = revision_big_list(&c, false);
         let mut ok = tree.clone();
         let t0 = std::time::Instant::now();
@@ -2152,7 +2152,7 @@ module t-defauts {
         assert_eq!(ok.size(), copy.size() - 2 * 3_000);
         assert!(duration.as_secs() < 5, "appliquer_edition a pris {duration:?}");
 
-        // Échec à la fin : l'arbre (ordre compris) est rendu tel quel.
+        // Failure at the end: the tree (order included) is returned as it was.
         let ed = revision_big_list(&c, true);
         let t0 = std::time::Instant::now();
         let res = apply_edition(&mut tree, &ed, DefaultOperation::Merge);

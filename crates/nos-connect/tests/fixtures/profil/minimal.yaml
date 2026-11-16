@@ -1,4 +1,4 @@
-# Seuls les champs obligatoires : tous les autres prennent leur value par défaut.
+# Only the mandatory fields: all others take their default value.
 name: minimal
 brand: exemple
 model: boite-m1

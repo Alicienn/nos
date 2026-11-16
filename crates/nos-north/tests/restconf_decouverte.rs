@@ -1,20 +1,20 @@
-//! Tests d'acceptation verrouillés (WP414T) : découverte RESTCONF (`discovery::process`) :
-//! `host-meta`, ressource API, `yang-library-version`, `ietf-restconf-monitoring`, YANG library
-//! (RFC 8525), `modules-state` (RFC 7895) et ressource de schéma.
+//! Locked acceptance tests (WP414T): RESTCONF discovery (`discovery::process`):
+//! `host-meta`, API resource, `yang-library-version`, `ietf-restconf-monitoring`, YANG library
+//! (RFC 8525), `modules-state` (RFC 7895) and schema resource.
 //!
-//! Écrits contre le CONTRAT FINAL de WP402 (§3 RESTCONF, « Découverte »). Banc en mémoire : un `Core`
-//! de test dont le schéma du serveur est remplaçable (pour faire changer `content-id`) et dont
-//! `source_module` refuse les modules « constructeur » (nom qui ne commence ni par `example-` ni par
-//! `ietf-`). Modèles YANG d'exemple écrits par le projet.
+//! Written against the FINAL CONTRACT of WP402 (§3 RESTCONF, "Discovery"). In-memory testbed: a test `Core`
+//! whose server schema is replaceable (to change `content-id`) and which
+//! `source_module` rejects "vendor" modules (names that begin neither with `example-` nor with
+//! `ietf-`). Example YANG models written by the project.
 //!
-//! Choix d'interprétation (détaillés dans `agentwork/reports/wp414t.md`) :
-//! - les entrées attendues sont **dérivées** de `YangContext::modules()` (jamais un compte figé :
-//!   la liste peut contenir des modules de plus) ;
-//! - la YANG library et `modules-state` sont lues par `discovery::process` sous
-//!   `/restconf/data/ietf-yang-library:...` ; `GET /restconf/data` (R-10) est aussi appelé sur
-//!   `discovery::process`, comme le dit la spec du paquet ;
-//! - une entrée porte `schema` exactement quand `Core::source_module` sert le module ; l'URL de la
-//!   feuille, relative ou absolue, est suivie par son chemin.
+//! Interpretation choices (detailed in `agentwork/reports/wp414t.md`):
+//! - the expected entries are **derived** from `YangContext::modules()` (never a fixed count:
+//!   the list may contain additional modules);
+//! - the YANG library and `modules-state` are read by `discovery::process` under
+//!   `/restconf/data/ietf-yang-library:...`; `GET /restconf/data` (R-10) is also called on
+//!   `discovery::process`, as the package spec says;
+//! - an entry carries `schema` exactly when `Core::source_module` serves the module;
+//!   the leaf URL, relative or absolute, is followed by its path.
 
 #[cfg(test)]
 mod tests {
@@ -38,7 +38,7 @@ mod tests {
     use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
     use serde_json::Value;
 
-    // ------------------------------------------------------------------ modèles YANG du banc
+    // ------------------------------------------------------------------ testbed YANG models
 
     const YANG_OPS: &str = r#"
 module ex-ops {
@@ -70,7 +70,7 @@ module ex-ops-deviation {
 }
 "#;
 
-    /// Module « constructeur » : son texte ne doit jamais être servi.
+    /// "Vendor" module: its text must never be served.
     const YANG_VENDOR: &str = r#"
 module acme-eq {
   yang-version 1.1;
@@ -111,7 +111,7 @@ module ex-extra {
         compile(&[YANG_OPS, YANG_DEVIATION, YANG_VENDOR])
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the core of the test
 
     struct TestCore {
         server: Mutex<Arc<YangContext>>,
@@ -379,7 +379,7 @@ module ex-extra {
         String::from_utf8_lossy(&r.body).into_owned()
     }
 
-    /// Toutes les chaînes d'un document JSON.
+    /// All strings of a JSON document.
     fn chains(v: &Value, output: &mut Vec<String>) {
         match v {
             Value::String(s) => output.push(s.clone()),
@@ -389,7 +389,7 @@ module ex-extra {
         }
     }
 
-    /// Tous les noms de membres d'un document JSON.
+    /// All member names of a JSON document.
     fn keys(v: &Value, output: &mut Vec<String>) {
         match v {
             Value::Array(a) => a.iter().for_each(|x| keys(x, output)),
@@ -403,7 +403,7 @@ module ex-extra {
         }
     }
 
-    /// Les entrées de `modules-state/module`.
+    /// The entries of `modules-state/module`.
     async fn modules_state(b: &Bench) -> (Value, Vec<Value>) {
         let rep = read(b, &format!("{BASE}modules-state")).await;
         assert_eq!(rep.status, 200, "modules-state : {}", text(&rep));
@@ -420,7 +420,7 @@ module ex-extra {
         (ms, modules)
     }
 
-    /// Le contenu de `ietf-yang-library:yang-library`.
+    /// The content of `ietf-yang-library:yang-library`.
     async fn yang_library(b: &Bench) -> Value {
         let rep = read(b, &format!("{BASE}yang-library")).await;
         assert_eq!(rep.status, 200, "yang-library : {}", text(&rep));
@@ -436,7 +436,7 @@ module ex-extra {
             .find(|m| m.get("name").and_then(Value::as_str) == Some(name))
     }
 
-    // ------------------------------------------------------------------ R-01 à R-03
+    // ------------------------------------------------------------------ R-01 to R-03
 
     // exigence: RFC8040-3.1-MUST-2
     // exigence: NSO-NB-RCDECOUVERTE-01
@@ -537,7 +537,7 @@ module ex-extra {
                 "capacité {expected_value} absente : {all_of_them:?}"
             );
         }
-        // Pas de capacité de J7 avant J7.
+        // No J7 capability before J7.
         assert!(
             all_of_them.iter().all(|c| !c.contains(":filter:")
                 && !c.contains(":replay:")
@@ -546,7 +546,7 @@ module ex-extra {
         );
     }
 
-    // ------------------------------------------------------------------ R-05 à R-07
+    // ------------------------------------------------------------------ R-05 to R-07
 
     // exigence: RFC8040-1.3-MUST-1
     // exigence: RFC8040-1.3-MUST-2
@@ -660,7 +660,7 @@ module ex-extra {
             Some("2026-02-01")
         );
 
-        // Le module dévié désigne sa déviation, avec nom et révision.
+        // The deviated module designates its deviation, with name and revision.
         let target = named_entry(&modules, "ex-ops").expect("module dévié listé");
         let deviations = target
             .get("deviation")
@@ -674,7 +674,7 @@ module ex-extra {
             "{deviations:?}"
         );
 
-        // Même chose dans la YANG library : le module de déviation est dans le module-set.
+        // Same thing in the YANG library: the deviation module is in the module-set.
         let yl = yang_library(&b).await;
         let in_set = yl["module-set"][0]["module"]
             .as_array()
@@ -743,7 +743,7 @@ module ex-extra {
             "sans changement : identique"
         );
 
-        // Un schéma recompilé avec les mêmes modules : même contenu, même identifiant.
+        // A schema recompiled with the same modules: same content, same identifier.
         b.core.replace_schema(schema_base());
         assert_eq!(
             first,
@@ -751,7 +751,7 @@ module ex-extra {
             "mêmes modules : identique"
         );
 
-        // Un module de plus : l'identifiant change.
+        // One more module: the identifier changes.
         b.core.replace_schema(compile(&[
             YANG_OPS,
             YANG_DEVIATION,
@@ -797,7 +797,7 @@ module ex-extra {
 
     // ------------------------------------------------------------------ R-09
 
-    /// Chemin d'une URL de la feuille `schema` (relative ou absolue).
+    /// Path of the leaf URL `schema` (relative or absolute).
     fn url_path(url: &str) -> String {
         match url.find("://") {
             Some(i) => {
@@ -817,7 +817,7 @@ module ex-extra {
         let b = bench();
         let (_, modules) = modules_state(&b).await;
 
-        // Module du projet : la feuille `schema` est présente et son URL rend le texte YANG.
+        // Project module: the leaf `schema` is present and its URL renders the YANG text.
         let ops = named_entry(&modules, "ex-ops").expect("ex-ops listé");
         let url = ops
             .get("schema")
@@ -837,7 +837,7 @@ module ex-extra {
             "texte rendu par le cœur"
         );
 
-        // Module constructeur : pas de feuille `schema`, texte jamais servi.
+        // Vendor module: no leaf `schema`, text never served.
         let vendor = named_entry(&modules, "acme-eq").expect("acme-eq listé");
         assert!(
             vendor.get("schema").is_none(),
@@ -846,7 +846,7 @@ module ex-extra {
         let rep_ms = read(&b, &format!("{BASE}modules-state")).await;
         assert!(!text(&rep_ms).contains(VENDOR_BRAND));
 
-        // Même URL en remplaçant le nom du module : refusée, sans le texte.
+        // Same URL with the module name replaced: refused, without the text.
         let other = url_path(url).replace("ex-ops", "acme-eq");
         let rep = discovery::process(&b.context, &get(&other, "application/yang")).await;
         assert!(

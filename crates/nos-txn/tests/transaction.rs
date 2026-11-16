@@ -1,23 +1,23 @@
-//! Tests d'acceptation (WP216T) des transactions tout ou rien sur plusieurs équipements (contrat
-//! J2, WP203) : déroulé normal, messages NETCONF de chaque type d'équipement, refus, validations,
-//! conflits, options, retour en arrière, marqueurs de suivi par équipement.
+//! Acceptance tests (WP216T) of all-or-nothing transactions across several devices (contract
+//! J2, WP203): normal run, NETCONF messages of each device type, refusal, validations,
+//! conflicts, options, rollback, per-device tracking markers.
 //!
-//! Écrits contre les signatures et la documentation du contrat (`nos-txn`, proposition
-//! `WP203-contrat-j2-txn-devices.md`, §2 à §5 et §9), sans lire d'implémentation. Équipements d'en
-//! face : le simulateur J2 de `nos-testkit` (SSH réel, local).
+//! Written against the signatures and the documentation of the contract (`nos-txn`, proposal
+//! `WP203-contrat-j2-txn-devices.md`, §2 to §5 and §9), without reading any implementation. Peer devices: the J2
+//! simulator of `nos-testkit` (real SSH, local).
 //!
-//! Notes de conception des tests :
+//! Test design notes:
 //!
-//! - Les équipements lisent leurs identifiants dans l'environnement et l'édition 2024 interdit
-//!   `set_var` sans `unsafe` : chaque test relance le binaire de test sur lui seul (`--exact`) avec des
-//!   variables posées par `Command::env` ; le parent vérifie que l'enfant a réussi, l'enfant porte les
-//!   vraies assertions.
-//! - Le « journal » d'un équipement est la liste de ses messages reçus (`SimulatorHandle::log`).
-//! - Les minuteurs de commit confirmé des simulateurs sont sur l'horloge manuelle du simulateur ;
-//!   l'horloge du serveur est celle du test (`Clock`), strictement croissante.
-//! - Ordre entre équipements : le connecteur du banc peut retenir la connexion d'un équipement
-//!   jusqu'à ce qu'un autre ait fini sa préparation ; aucun test ne dépend d'un délai réel, sauf le
-//!   délai de préparation (500 ms) des tests d'équipement muet.
+//! - The devices read their credentials from the environment, and the 2024 edition forbids
+//!   `set_var` without `unsafe`: each test re-runs the test binary on its own (`--exact`) with
+//!   variables set by `Command::env`; the parent checks that the child succeeded, the child carries the
+//!   real assertions.
+//! - The "log" of a device is the list of its received messages (`SimulatorHandle::log`).
+//! - The confirmed-commit timers of the simulators are on the simulator's manual clock;
+//!   the server clock is the test clock (`Clock`), strictly increasing.
+//! - Ordering between devices: the testbed connector may hold a device's connection
+//!   until another has finished its preparation; no test depends on a real delay, except the
+//!   preparation delay (500 ms) of the silent-device tests.
 
 use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
@@ -97,7 +97,7 @@ const MODULE_YANG: &str = r#"module nos-wp216t {
 "#;
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (without unwrap or expect)
 // ---------------------------------------------------------------------------------------
 
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
@@ -108,7 +108,7 @@ fn present<T>(value: Option<T>, context: &str) -> T {
     value.unwrap_or_else(|| panic!("{context} : absent"))
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `path_prefix`.
+/// Random (hexadecimal) string prefixed with `path_prefix`.
 fn random(path_prefix: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -125,8 +125,8 @@ fn random(path_prefix: &str) -> String {
     output
 }
 
-/// Garde la valeur pour toute la durée du processus (test seulement : les poignées sont partagées
-/// avec des tâches).
+/// Keeps the value for the whole process lifetime (test only: the handles are shared
+/// with tasks).
 fn leak<T>(value: T) -> &'static T {
     Box::leak(Box::new(value))
 }
@@ -135,17 +135,17 @@ fn contains_bytes(millstone: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && millstone.windows(needle.len()).any(|f| f == needle)
 }
 
-/// Identifiants posés par le parent dans l'environnement de l'enfant.
+/// Credentials set by the parent in the child's environment.
 #[derive(Clone)]
 struct Credentials {
     user: String,
     password: String,
 }
 
-/// Les équipements lisent leurs identifiants dans l'environnement et l'édition 2024 interdit
-/// `set_var` sans `unsafe` : le test relance son propre binaire (`--exact`) avec des variables posées
-/// par `Command::env`. Dans l'enfant : rend les identifiants. Dans le parent : lance l'enfant, vérifie
-/// qu'il a réussi, rend `None`.
+/// Devices read their credentials from the environment, and edition 2024 forbids
+/// `set_var` without `unsafe`: the test re-runs its own binary (`--exact`) with variables set
+/// by `Command::env`. In the child: returns the credentials. In the parent: runs the child, checks
+/// that it succeeded, returns `None`.
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
@@ -176,7 +176,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Données de test
+// Test data
 // ---------------------------------------------------------------------------------------
 
 fn element(name: &str) -> NodeXml {
@@ -206,7 +206,7 @@ fn data(children: Vec<NodeXml>) -> NodeXml {
     d
 }
 
-/// Config de départ de chaque équipement.
+/// Starting config of each device.
 fn config_departure() -> NodeXml {
     data(vec![conf(
         "routeur",
@@ -214,7 +214,7 @@ fn config_departure() -> NodeXml {
     )])
 }
 
-/// Config avec les descriptions données pour `eth0` et `eth1`.
+/// Config with the descriptions given for `eth0` and `eth1`.
 fn config_desc(eth0: &str, eth1: &str) -> NodeXml {
     data(vec![conf(
         "routeur",
@@ -222,7 +222,7 @@ fn config_desc(eth0: &str, eth1: &str) -> NodeXml {
     )])
 }
 
-/// Config voulue : la description d'`eth0` change.
+/// Wanted config: the description of `eth0` changes.
 fn config_of(description: &str) -> NodeXml {
     config_desc(description, "fibre")
 }
@@ -235,7 +235,7 @@ fn schema() -> Arc<YangContext> {
     Arc::new(ok(builder.compile(), "compilation du module"))
 }
 
-/// Arbre de données des racines `conf` d'un `<data>`.
+/// Data tree of the `conf` roots of a `<data>`.
 fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     let xml: String = root
         .children
@@ -253,10 +253,10 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
 }
 
 // ---------------------------------------------------------------------------------------
-// Horloge, fournisseur d'équipements, connecteur du banc
+// Clock, device provider, testbed connector
 // ---------------------------------------------------------------------------------------
 
-/// Horloge de test : chaque lecture avance d'une seconde (heures de commit strictement croissantes).
+/// Test clock: each read advances by one second (strictly increasing commit times).
 struct TestClock(AtomicU64);
 
 impl TestClock {
@@ -271,8 +271,8 @@ impl Clock for TestClock {
     }
 }
 
-/// Un seul module de test ; les réglages viennent du profil de chaque équipement et de ses
-/// capacités mémorisées (pas de connexion).
+/// A single test module; the settings come from each device's profile and its stored
+/// capabilities (no connection).
 struct BenchProvider {
     schema: Arc<YangContext>,
     profiles: BTreeMap<String, DeviceProfile>,
@@ -302,8 +302,8 @@ impl DeviceProvider for BenchProvider {
 
 type Condition = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// Attend (au plus 10 s) qu'une condition devienne vraie ; sert à imposer un ordre aux équipements
-/// (par exemple « `r2` ne se connecte qu'une fois `r1` prêt »).
+/// Waits (at most 10 s) until a condition becomes true; used to impose an order on devices
+/// (for example « `r2` only connects once `r1` is ready »).
 async fn wait(condition: &Condition) {
     for _ in 0..5000 {
         if condition() {
@@ -313,8 +313,8 @@ async fn wait(condition: &Condition) {
     }
 }
 
-/// Rendez-vous de connexion : chaque connexion attend que toutes les autres soient arrivées. Une
-/// préparation séquentielle ne passe jamais le rendez-vous.
+/// Connection rendezvous: each connection waits until all the others have arrived. A
+/// sequential preparation never passes the rendezvous.
 struct Listener {
     expected: usize,
     arrived: AtomicUsize,
@@ -343,9 +343,9 @@ impl Listener {
     }
 }
 
-/// Connecteur du banc : une session réelle (simulateur) par équipement, avec le profil de
-/// l'équipement (choisi par le port), plus des commandes de test : compter les connexions, retenir
-/// une connexion jusqu'à une condition, refuser les connexions (équipement injoignable), rendez-vous.
+/// Testbed connector: one real session (simulator) per device, with the device's profile
+/// (chosen by the port), plus test commands: count connections, hold a connection until a
+/// condition, refuse connections (unreachable device), rendezvous.
 struct BenchConnector {
     by_port: BTreeMap<u16, NetconfConnector>,
     openings: AtomicUsize,
@@ -403,11 +403,11 @@ impl Connector for BenchConnector {
 }
 
 // ---------------------------------------------------------------------------------------
-// Banc : simulateurs, magasin, inventaire
+// Testbed: simulators, store, inventory
 // ---------------------------------------------------------------------------------------
 
-/// Les types d'équipement du contrat (§2.3) : A = `candidate` + commit confirmé 1.1 + `validate` ;
-/// B = `candidate` sans commit confirmé ; C = `running` inscriptible seul.
+/// The device types of the contract (§2.3): A = `candidate` + confirmed commit 1.1 + `validate`;
+/// B = `candidate` without confirmed commit; C = `running` writable only.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     A,
@@ -437,7 +437,7 @@ fn profile_yaml(name: &str, target: &str, validate: bool) -> String {
     )
 }
 
-/// Un équipement simulé à créer.
+/// A simulated device to create.
 struct Spec {
     name: String,
     kind: Kind,
@@ -473,7 +473,7 @@ impl Spec {
     }
 }
 
-/// `r1`, `r2`... de type A.
+/// `r1`, `r2`... of type A.
 fn specs_a(n: usize) -> Vec<Spec> {
     (1..=n)
         .map(|i| Spec::new(&format!("r{i}"), Kind::A))
@@ -518,7 +518,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
     ok(Simulator::start(cfg).await, "démarrage du simulateur")
 }
 
-/// Une panne à une étape précise, une seule fois.
+/// A failure at a specific step, only once.
 fn failure_step(operation: &str, step: OperationStep, effect: Effect) -> Failure {
     Failure {
         trigger: Trigger::Step {
@@ -530,13 +530,13 @@ fn failure_step(operation: &str, step: OperationStep, effect: Effect) -> Failure
     }
 }
 
-/// Consomme le premier `commit` reçu (le commit confirmé provisoire) sans rien changer : la panne
-/// suivante sur `commit` vise donc la confirmation.
+/// Consumes the first `commit` received (the provisional confirmed commit) without changing
+/// anything: the next failure on `commit` therefore targets the confirmation.
 fn _ignore_first_commit() -> Failure {
     failure_step("commit", OperationStep::Received, Effect::Timeout(Duration::ZERO))
 }
 
-/// `<rpc-error>` à chaque occurrence de l'opération (une seule fois).
+/// `<rpc-error>` at each occurrence of the operation (only once).
 fn failure_error_rpc(operation: &str, tag: TagError) -> Failure {
     Failure {
         trigger: Trigger::Operation(operation.to_owned()),
@@ -548,7 +548,7 @@ fn failure_error_rpc(operation: &str, tag: TagError) -> Failure {
     }
 }
 
-/// Le magasin vu du test : dernier numéro de commit et commits écrits depuis le début du banc.
+/// The store as seen by the test: last commit number and commits written since the start of the testbed.
 struct Bench {
     sims: BTreeMap<String, SimulatorHandle>,
     store: Store,
@@ -562,7 +562,7 @@ struct Bench {
 }
 
 impl Bench {
-    /// Démarre les simulateurs, déclare les équipements et synchronise ceux qui doivent l'être.
+    /// Starts the simulators, declares the devices and synchronizes those that must be.
     async fn create(ids: Credentials, specs: Vec<Spec>) -> &'static Bench {
         let store = ok(Store::in_memory(), "magasin");
         let schema = schema();
@@ -681,7 +681,7 @@ impl Bench {
         }
     }
 
-    /// Contexte de transaction avec les réglages par défaut.
+    /// Transaction context with the default settings.
     fn ctx(&self) -> TransactionContext<'_, BenchConnector> {
         TransactionContext::new(
             &self.store,
@@ -696,7 +696,7 @@ impl Bench {
         self.ctx().with_settings(settings)
     }
 
-    /// Contexte d'un « nouveau processus » sur le même magasin : verrous fins neufs.
+    /// Context of a « new process » on the same store: fresh fine-grained locks.
     fn _ctx_new(&'static self) -> TransactionContext<'static, BenchConnector> {
         let locks = leak(LockManager::new());
         TransactionContext::new(
@@ -712,7 +712,7 @@ impl Bench {
         tree_of(&self.schema, root)
     }
 
-    /// Transaction qui change une description par équipement (config voulue complète).
+    /// Transaction that changes one description per device (complete wanted config).
     fn transaction(&self, requested: &[(&str, NodeXml)]) -> Transaction {
         let mut t = Transaction::new_value();
         for (name, desired) in requested {
@@ -724,8 +724,8 @@ impl Bench {
         t
     }
 
-    /// Config voulue invalide : la copie de l'équipement plus le conteneur `probe` sans sa feuille
-    /// obligatoire `threshold`.
+    /// Invalid wanted config: the device's copy plus the container `probe` without its mandatory
+    /// leaf `threshold`.
     fn config_invalid(&self, name: &str) -> DataTree {
         let mut tree = self.copy(name).tree.clone();
         let path = ok(
@@ -750,7 +750,7 @@ impl Bench {
         )
     }
 
-    /// Config actuelle (`running`) de l'équipement simulé, décodée.
+    /// Current config (`running`) of the simulated device, decoded.
     fn running(&self, name: &str) -> DataTree {
         tree_of(&self.schema, &self.sim(name).config(Datastore::Running))
     }
@@ -767,7 +767,7 @@ impl Bench {
         ok(self.store.log(&LogFilter::default()), "journal")
     }
 
-    /// Commits écrits depuis le début du banc, du plus ancien au plus récent.
+    /// Commits written since the start of the testbed, from oldest to newest.
     fn commits(&self) -> Vec<CommitSummary> {
         let mut commits: Vec<CommitSummary> = self
             .log()
@@ -778,8 +778,8 @@ impl Bench {
         commits
     }
 
-    /// Commits de **configuration** écrits depuis le début du banc (ceux qui touchent un équipement ;
-    /// les marqueurs n'en touchent aucun).
+    /// **Configuration** commits written since the start of the testbed (those that touch a
+    /// device; markers touch none).
     fn commits_config(&self) -> Vec<CommitSummary> {
         self.commits()
             .into_iter()
@@ -791,7 +791,7 @@ impl Bench {
         self.connector.openings.load(Ordering::SeqCst)
     }
 
-    /// `true` si aucun simulateur n'a reçu le moindre message.
+    /// `true` if no simulator has received any message.
     fn no_message(&self) -> bool {
         self.sims.values().all(|s| s.log().is_empty())
     }
@@ -803,7 +803,7 @@ impl Bench {
         }
     }
 
-    /// Autorise `n` connexions de plus vers l'équipement, puis les refuse (injoignable).
+    /// Allows `n` more connections to the device, then refuses them (unreachable).
     fn _limit_connections(&self, name: &str, n: usize) {
         let port = self.sim(name).address().port();
         if let Ok(mut g) = self.connector.budgets.lock() {
@@ -828,8 +828,8 @@ impl Bench {
         }
     }
 
-    /// Condition « l'équipement a fini sa préparation » : deux `get-config` reçus (contrôle de
-    /// synchro et relecture).
+    /// Condition « the device has finished its preparation »: two `get-config` received (sync check
+    /// and read-back).
     fn condition_prepare(&'static self, name: &str) -> Condition {
         let sim = self.sim(name);
         Arc::new(move || {
@@ -841,13 +841,13 @@ impl Bench {
         })
     }
 
-    /// Condition « l'équipement a reçu cette opération » (nom de `operation_name`).
+    /// Condition « the device has received this operation » (name of `operation_name`).
     fn condition_received(&'static self, name: &str, operation: &'static str) -> Condition {
         let sim = self.sim(name);
         Arc::new(move || ops_of(sim).iter().any(|o| o == operation))
     }
 
-    /// Session ordinaire du client de test (sans passer par les compteurs du banc).
+    /// Ordinary session of the test client (without going through the testbed counters).
     async fn session(&self, name: &str) -> ClientNetconf {
         let sim = self.sim(name);
         let mut target = SshTarget::new_value(
@@ -866,8 +866,8 @@ impl Bench {
         }
     }
 
-    /// Un autre client peut verrouiller `candidate` de l'équipement (les verrous sont rendus) ;
-    /// quelques essais, car la fermeture d'une session coupée se constate côté équipement.
+    /// Another client can lock `candidate` of the device (locks are released); a few attempts, because
+    /// the closing of a cut session is observed on the device side.
     async fn other_locked_client(&self, name: &str) -> bool {
         for _ in 0..300 {
             let mut session = self.session(name).await;
@@ -884,7 +884,7 @@ impl Bench {
         false
     }
 
-    /// Commit sans changement (marqueur fabriqué à la main).
+    /// Commit without change (hand-made marker).
     fn marker(&self, message: &str) -> CommitNumber {
         ok(
             self.store.validate_commit(NewCommit {
@@ -899,10 +899,10 @@ impl Bench {
 }
 
 // ---------------------------------------------------------------------------------------
-// Journal des simulateurs : ce que chaque équipement a reçu
+// Simulator log: what each device received
 // ---------------------------------------------------------------------------------------
 
-/// Nom de l'opération d'un message reçu, avec son datastore : `hello`, `lock:candidate`,
+/// Name of the operation of a received message, with its datastore: `hello`, `lock:candidate`,
 /// `get-config:running`, `edit-config:candidate`, `validate:candidate`, `commit` (simple),
 /// `commit-confirmed` (`<confirmed/>`), `commit-confirmation` (`<persist-id>`), `cancel-commit`,
 /// `cancel-commit:persist-id`, `discard-changes`, `unlock:running`, `close-session`.
@@ -935,7 +935,7 @@ fn operation_name(xml: &str) -> String {
     }
 }
 
-/// Opérations reçues par le simulateur, dans l'ordre (le `<hello>` en premier).
+/// Operations received by the simulator, in order (the `<hello>` first).
 fn ops_of(sim: &SimulatorHandle) -> Vec<String> {
     sim.log()
         .into_iter()
@@ -944,7 +944,7 @@ fn ops_of(sim: &SimulatorHandle) -> Vec<String> {
         .collect()
 }
 
-/// Opérations reçues avec le numéro de session.
+/// Operations received with the session number.
 fn _session_ops(sim: &SimulatorHandle) -> Vec<(u32, String)> {
     sim.log()
         .into_iter()
@@ -953,7 +953,7 @@ fn _session_ops(sim: &SimulatorHandle) -> Vec<(u32, String)> {
         .collect()
 }
 
-/// Texte d'un enfant direct de l'opération du premier message reçu qui porte ce nom d'opération.
+/// Text of a direct child of the operation of the first received message that carries this operation name.
 fn text_of(sim: &SimulatorHandle, operation: &str, child: &str) -> Option<String> {
     sim.log()
         .into_iter()
@@ -966,7 +966,7 @@ fn text_of(sim: &SimulatorHandle, operation: &str, child: &str) -> Option<String
         })
 }
 
-/// Octets du premier message reçu qui porte ce nom d'opération.
+/// Bytes of the first received message that carries this operation name.
 fn bytes_of(sim: &SimulatorHandle, operation: &str) -> Option<Vec<u8>> {
     sim.log()
         .into_iter()
@@ -978,7 +978,7 @@ fn in_strings(ops: &[&str]) -> Vec<String> {
     ops.iter().map(|o| (*o).to_owned()).collect()
 }
 
-/// Journal complet d'un équipement de type A (contrat §2.3) : 13 messages avec `validate`, 12 sans.
+/// Complete log of a type A device (contract §2.3): 13 messages with `validate`, 12 without.
 fn ops_type_a(validate: bool) -> Vec<String> {
     let mut ops = in_strings(&[
         "hello",
@@ -1002,7 +1002,7 @@ fn ops_type_a(validate: bool) -> Vec<String> {
     ops
 }
 
-/// Journal complet d'un équipement de type B : 12 messages avec `validate`, 11 sans.
+/// Complete log of a type B device: 12 messages with `validate`, 11 without.
 fn ops_type_b(validate: bool) -> Vec<String> {
     let mut ops = in_strings(&[
         "hello",
@@ -1025,7 +1025,7 @@ fn ops_type_b(validate: bool) -> Vec<String> {
     ops
 }
 
-/// Journal complet d'un équipement de type C : 7 messages.
+/// Complete log of a type C device: 7 messages.
 fn _ops_type_c() -> Vec<String> {
     in_strings(&[
         "hello",
@@ -1038,10 +1038,10 @@ fn _ops_type_c() -> Vec<String> {
     ])
 }
 
-/// L'équipement a été défait comme l'exige le contrat (§2.6) : s'il a reçu un commit confirmé
-/// provisoire, un `cancel-commit` avec `persist-id` ; s'il a reçu une édition sans commit, un
-/// `discard-changes` après elle ; dans tous les cas la dernière session rend ses verrous
-/// (`unlock:running` puis `unlock:candidate`, puis `close-session`).
+/// The device was undone as the contract requires (§2.6): if it received a provisional
+/// confirmed commit, a `cancel-commit` with `persist-id`; if it received an edition without commit, a
+/// `discard-changes` after it; in all cases the last session releases its locks
+/// (`unlock:running` then `unlock:candidate`, then `close-session`).
 fn verify_undone(name: &str, ops: &[String]) {
     let position = |target: &str| ops.iter().position(|o| o == target);
     if let Some(i) = position("commit-confirme") {
@@ -1066,10 +1066,10 @@ fn verify_undone(name: &str, ops: &[String]) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Marqueurs du magasin
+// Store markers
 // ---------------------------------------------------------------------------------------
 
-/// Un marqueur de suivi lu dans l'historique.
+/// A tracking marker read from the history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mark {
     Begin {
@@ -1126,7 +1126,7 @@ fn mark_of(message: &str) -> Option<Mark> {
 }
 
 impl Bench {
-    /// Marqueurs écrits depuis le début du banc, du plus ancien au plus récent.
+    /// Markers written since the start of the testbed, from oldest to newest.
     fn marks(&self) -> Vec<Mark> {
         self.commits()
             .iter()
@@ -1134,7 +1134,7 @@ impl Bench {
             .collect()
     }
 
-    /// Lignes de vie à résoudre (par transaction et par équipement).
+    /// Lifelines to resolve (per transaction and per device).
     fn unfinished(&self) -> Vec<UnfinishedTransaction> {
         ok(
             multiple_unfinished_transactions(&self.store),
@@ -1142,7 +1142,7 @@ impl Bench {
         )
     }
 
-    /// Équipements à résoudre, triés.
+    /// Devices to resolve, sorted.
     fn _unfinished_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .unfinished()
@@ -1154,7 +1154,7 @@ impl Bench {
         names
     }
 
-    /// Chaque équipement du plan a un seul marqueur de début.
+    /// Each device in the plan has a single start marker.
     fn starts_of(&self, id: IdTransaction) -> Vec<String> {
         let mut names: Vec<String> = self
             .marks()
@@ -1168,7 +1168,7 @@ impl Bench {
         names
     }
 
-    /// Marqueurs de fin par équipement (échec ou clôture) de la transaction.
+    /// End markers per device (failure or closure) of the transaction.
     fn ends_of(&self, id: IdTransaction) -> Vec<Mark> {
         self.marks()
             .into_iter()
@@ -1182,7 +1182,7 @@ impl Bench {
     }
 }
 
-/// Tous les marqueurs de début sont clos « échec (effet inchange) » (un par équipement donné).
+/// All start markers are closed « failure (effect unchanged) » (one per given device).
 fn assert_ends_unchanged(bench: &Bench, id: IdTransaction, names: &[&str]) {
     let ends = bench.ends_of(id);
     for name in names {
@@ -1196,8 +1196,8 @@ fn assert_ends_unchanged(bench: &Bench, id: IdTransaction, names: &[&str]) {
     assert!(bench.unfinished().is_empty(), "plus rien à résoudre");
 }
 
-/// État final d'une transaction qui a échoué proprement : tous les équipements et toutes les copies
-/// sont à leur config de départ, le magasin n'a aucun commit de configuration de plus.
+/// Final state of a transaction that failed cleanly: all devices and all copies are at their
+/// starting config; the store has no more configuration commits.
 fn assert_all_to_copy(bench: &Bench, names: &[&str]) {
     for name in names {
         assert!(
@@ -1216,7 +1216,7 @@ fn assert_all_to_copy(bench: &Bench, names: &[&str]) {
     );
 }
 
-/// Le couple (erreur, étape) d'un `DeviceFailure`.
+/// The pair (error, step) of a `DeviceFailure`.
 fn device_failure(e: &TxnError) -> (&DeviceId, &str) {
     match e {
         TxnError::DeviceFailure {
@@ -1226,7 +1226,7 @@ fn device_failure(e: &TxnError) -> (&DeviceId, &str) {
     }
 }
 
-/// L'application doit échouer : rend l'erreur.
+/// The application must fail: returns the error.
 fn failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
     match outcome {
         Err(e) => e,
@@ -1234,7 +1234,7 @@ fn failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
     }
 }
 
-/// L'application doit réussir : rend le rapport.
+/// The application must succeed: returns the report.
 fn succeeded(outcome: Result<TransactionReport, TxnError>) -> TransactionReport {
     match outcome {
         Ok(report) => report,
@@ -1254,10 +1254,10 @@ fn names_of(ids: &[DeviceId]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Capture des spans et des événements `tracing`
+// Capture of spans and events `tracing`
 // ---------------------------------------------------------------------------------------
 
-/// Un span vu par la capture.
+/// A span seen by the capture.
 #[derive(Clone, Debug)]
 struct SeenSpan {
     name: String,
@@ -1265,7 +1265,7 @@ struct SeenSpan {
     fields: BTreeMap<String, String>,
 }
 
-/// Un événement vu par la capture ; `scope` : spans qui le contiennent, du plus proche à la racine.
+/// An event seen by the capture; `scope`: spans that contain it, from nearest to root.
 #[derive(Clone, Debug)]
 struct SeenEvent {
     _level: tracing::Level,
@@ -1371,8 +1371,8 @@ where
     }
 }
 
-/// Installe la capture pour le fil courant (les tests utilisent le moteur à un seul fil) ; elle
-/// s'arrête quand la garde est détruite.
+/// Installs the capture for the current thread (the tests use the single-thread engine); it
+/// stops when the guard is dropped.
 fn install_capture() -> (Arc<CaptureState>, tracing::subscriber::DefaultGuard) {
     use tracing_subscriber::layer::SubscriberExt;
     let state = Arc::new(CaptureState::default());
@@ -1381,12 +1381,12 @@ fn install_capture() -> (Arc<CaptureState>, tracing::subscriber::DefaultGuard) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Transactions concurrentes et pannes engendrées
+// Concurrent transactions and generated failures
 // ---------------------------------------------------------------------------------------
 
-/// Lance en même temps une transaction par ensemble d'équipements (indices dans `names`) ; la
-/// transaction `k` met la description d'`eth0` à `t<k>`. Les plans sont tous calculés avant le
-/// lancement. Rend, pour chaque transaction, son identifiant et son issue.
+/// Runs at the same time one transaction per set of devices (indices in `names`); transaction `k`
+/// sets the description of `eth0` to `t<k>`. The plans are all computed before the launch.
+/// Returns, for each transaction, its identifier and its outcome.
 async fn _launch_concurrent(
     bench: &'static Bench,
     names: &[String],
@@ -1436,11 +1436,11 @@ async fn _launch_concurrent(
         .collect()
 }
 
-/// Vérifie l'état final après des transactions concurrentes : chaque transaction a réussi ou a
-/// échoué proprement (`TransactionConflict`, `LockNotObtained`) ; la config finale de chaque
-/// équipement est celle de la dernière transaction réussie qui le touche (dans l'ordre des commits
-/// du magasin) ; une seule version de config par succès ; rien de mélangé ; rien à résoudre ; verrous
-/// rendus.
+/// Checks the final state after concurrent transactions: each transaction succeeded or
+/// failed cleanly (`TransactionConflict`, `LockNotObtained`); the final config of each
+/// device is that of the last successful transaction that touches it (in the store's commit
+/// order); a single config version per success; nothing mixed up; nothing to resolve; locks
+/// released.
 fn _verify_concurrent(
     bench: &Bench,
     names: &[String],
@@ -1485,7 +1485,7 @@ fn _verify_concurrent(
         }
     }
     for (i, name) in names.iter().enumerate() {
-        // dernière transaction réussie (dans l'ordre des commits) qui touche l'équipement
+        // last successful transaction (in commit order) that touches the device
         let latest = success
             .iter()
             .filter(|(k, _)| sets.get(*k).is_some_and(|e| e.contains(&i)))
@@ -1511,8 +1511,8 @@ fn _verify_concurrent(
     Ok(())
 }
 
-/// Les pannes engendrées : numéro 0 à 11. Rend les pannes de l'équipement visé, si la panne rend
-/// l'équipement injoignable ensuite (`irrecuperable`), si l'équipement se tait (`silent`).
+/// Generated failures: number 0 to 11. Returns the failures of the targeted device, if the
+/// failure then makes the device unreachable (`irrecuperable`), if the device goes silent (`silent`).
 fn _failures_of(choice: usize) -> (Vec<Failure>, bool, bool) {
     let outage = |operation: &str, step: OperationStep| {
         failure_step(operation, step, Effect::CutConnection)
@@ -1579,8 +1579,8 @@ fn _failures_of(choice: usize) -> (Vec<Failure>, bool, bool) {
     }
 }
 
-/// Ce qu'une transaction à `n` équipements de type A (`r1`...) avec la panne `choice` sur l'équipement
-/// d'indice `k % n` a laissé derrière elle.
+/// What a transaction with `n` type A devices (`r1`...) with failure `choice` on the device at
+/// index `k % n` left behind.
 struct _Issue {
     bench: &'static Bench,
     names: Vec<String>,
@@ -1628,8 +1628,8 @@ async fn _execute_default(ids: Credentials, n: usize, choice: usize, k: usize) -
     }
 }
 
-/// Invariant T1 : tout ou rien (`IncompleteAbandon` seulement si la panne a rendu l'équipement
-/// injoignable).
+/// Invariant T1: all or nothing (`IncompleteAbandon` only if
+/// the failure made the device unreachable).
 fn _verify_all_or_nothing(issue: &_Issue, choice: usize) -> Result<(), String> {
     let bench = issue.bench;
     let commits = bench.commits_config();
@@ -1696,11 +1696,11 @@ fn _verify_all_or_nothing(issue: &_Issue, choice: usize) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Aides propres à ces tests
+// Helpers specific to these tests
 // ---------------------------------------------------------------------------------------
 
-/// Transaction `t1` sur `r1` et `r2` planifiée, puis une autre transaction change `r1` (branche
-/// `eth0`) et se termine : `t1` est périmée. Rend `t1`, son plan et la version de base de `r1`.
+/// Transaction `t1` on `r1` and `r2` planned, then another transaction changes `r1` (branch
+/// `eth0`) and ends: `t1` is stale. Returns `t1`, its plan and the base version of `r1`.
 async fn prepare_conflict(bench: &'static Bench) -> (Transaction, PlanTransaction, CommitNumber) {
     let ctx = bench.ctx();
     let options = bench.options();
@@ -1718,7 +1718,7 @@ async fn prepare_conflict(bench: &'static Bench) -> (Transaction, PlanTransactio
     (t1, plan1, base)
 }
 
-/// Écrit un commit sans changement dans un magasin.
+/// Writes a commit without change to a store.
 fn write_marker(store: &Store, message: &str, rank: u64) {
     ok(
         store.validate_commit(NewCommit {
@@ -1735,7 +1735,7 @@ fn fingerprint_of(byte: u8) -> PlanFingerprint {
     PlanFingerprint::from_bytes([byte; 32])
 }
 
-/// Début de J2 pour `device` dans la transaction `id`.
+/// Start of J2 for `device` in transaction `id`.
 fn start_j2(id: IdTransaction, device: &str) -> String {
     start_target_message(
         id,
@@ -1745,15 +1745,15 @@ fn start_j2(id: IdTransaction, device: &str) -> String {
     )
 }
 
-/// Vérificateur de retour du test : note les appels et si les verrous fins étaient tenus.
+/// Test return checker: notes the calls and whether the fine-grained locks were held.
 struct TestVerifier<'a> {
     locks: &'a LockManager,
     calls: AtomicUsize,
     held_locks: Mutex<Vec<bool>>,
     refuse: bool,
-    /// Cible recalculée rendue (config trouvée plus le retour).
+    /// Recomputed return target returned (config found plus the return).
     recalculated: DataTree,
-    /// Version trouvée sous les verrous.
+    /// Version found under the locks.
     found_version: CommitNumber,
 }
 
@@ -1774,7 +1774,7 @@ impl ReturnVerifier for TestVerifier<'_> {
                 present: Some(CommitNumber(r.base.0 + 1)),
                 branches: Vec::new(),
             }),
-            // comme WP202 : `base` = version trouvée, `target` = config trouvée plus le retour
+            // As WP202: `base` = version found, `target` = config found plus the return
             _ => Ok(returns
                 .iter()
                 .map(|r| ReturnTarget {
@@ -1788,7 +1788,7 @@ impl ReturnVerifier for TestVerifier<'_> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Déroulé normal
+// Normal flow
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-ATOMIQUE-08
@@ -1818,16 +1818,16 @@ async fn txn_two_devices_message_order() {
     let token = format!("nos-{}", txn.id());
     for name in ["r1", "r2"] {
         let sim = bench.sim(name);
-        // le journal de chaque équipement suit l'ordre du contrat, le même pour tous
+        // the journal of each device follows the contract order, the same for all
         assert_eq!(ops_of(sim), ops_type_a(true), "{name} : messages reçus");
-        // le contenu d'edit-config est le natif du plan de cet équipement
+        // the edit-config content is the native of this device's plan
         let native = present(plan.plan_of(&bench.id(name)), "plan de l'équipement")
             .plan
             .native()
             .to_vec();
         let edit = present(bytes_of(sim, "edit-config:candidate"), "edit-config");
         assert!(contains_bytes(&edit, &native), "{name} : natif du plan");
-        // jeton persist et délai de décision du commit confirmé provisoire
+        // persist token and decision timeout of the provisional confirmed commit
         assert_eq!(
             text_of(sim, "commit-confirme", "persist"),
             Some(token.clone())
@@ -1871,7 +1871,7 @@ async fn txn_single_config_commit_for_all() {
     let report = succeeded(txn.apply(&ctx, &plan, &options).await);
     let version = version_of(&report);
 
-    // un seul commit de config, qui touche r1 et r2 ; sa version est le numéro rendu
+    // a single configuration commit, touching r1 and r2; its version is the returned number
     let commits = bench.commits_config();
     assert_eq!(commits.len(), 1, "un seul commit de config : {commits:?}");
     let commit = &commits[0];
@@ -1879,7 +1879,7 @@ async fn txn_single_config_commit_for_all() {
     let mut touches = names_of(&commit.devices);
     touches.sort();
     assert_eq!(touches, ["r1", "r2"]);
-    // N marqueurs de début, puis le commit final : version = n + N + 1
+    // N start markers, then the final commit: version = n + N + 1
     assert_eq!(version, CommitNumber(prior.0 + 3));
     assert!(
         commit
@@ -1888,7 +1888,7 @@ async fn txn_single_config_commit_for_all() {
         "message du commit : {}",
         commit.message
     );
-    // les copies sont égales à la relecture des équipements
+    // the copies equal the read-back of the devices
     for name in ["r1", "r2"] {
         assert!(
             bench.copy(name).tree == bench.running(name),
@@ -1896,7 +1896,7 @@ async fn txn_single_config_commit_for_all() {
         );
         assert_eq!(bench.copy(name).version, version);
     }
-    // un marqueur de début par équipement, aucune fin par équipement, un seul succès
+    // one start marker per device, no end per device, a single success
     assert_eq!(bench.starts_of(txn.id()), ["r1", "r2"]);
     assert!(bench.ends_of(txn.id()).is_empty());
     let success = bench
@@ -1966,7 +1966,7 @@ async fn txn_candidate_without_confirmed_commit() {
         ModeProtection::CandidateSimple
     );
     succeeded(txn.apply(&ctx, &plan, &options).await);
-    // commit simple, sans persist ni confirmation ; relecture après le commit
+    // simple commit, no persist nor confirmation; read-back after the commit
     assert_eq!(ops_of(bench.sim("r1")), ops_type_b(true));
     assert_eq!(ops_of(bench.sim("r2")), ops_type_a(true));
     assert!(bench.sim("r1").confirmation_pending().is_none());
@@ -1993,7 +1993,7 @@ async fn txn_running_only_restoration() {
         ],
     )
     .await;
-    // r2 ne se connecte qu'une fois r3 prêt : r3 a donc édité running quand r2 échoue
+    // r2 only connects once r3 is ready: r3 has therefore edited running when r2 fails
     bench.retain("r2", bench.condition_prepare("r3"));
     let txn = bench.transaction(&[
         ("r2", config_of("nouvelle-r2")),
@@ -2011,7 +2011,7 @@ async fn txn_running_only_restoration() {
     let e = failure(txn.apply(&ctx, &plan, &options).await);
     assert_eq!(device_failure(&e).0.as_str(), "r2");
 
-    // r3 : edit-config direct sur running, relecture, puis le plan inverse (edit-config sur running)
+    // r3: direct edit-config on running, read-back, then the reverse plan (edit-config on running)
     let ops3 = ops_of(bench.sim("r3"));
     let editions = ops3
         .iter()
@@ -2028,7 +2028,7 @@ async fn txn_running_only_restoration() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Refus et pannes simples
+// Refusals and simple failures
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-VALIDATION-01, RFC7950-8.3.3-MUST-1
@@ -2072,7 +2072,7 @@ async fn txn_local_validation_refused_nothing_sent() {
         }
         other => panic!("ValidationRefuseeEquipement attendue, obtenu {other:?}"),
     }
-    // aucun équipement n'a reçu de message (pas même <hello>), aucun commit (pas même un marqueur)
+    // no device received any message (not even <hello>), no commit (not even a marker)
     assert!(bench.no_message());
     assert_eq!(bench.openings(), 0);
     assert_eq!(bench.last_commit(), prior);
@@ -2098,7 +2098,7 @@ async fn txn_denial_edit_config_second_device() {
         ],
     )
     .await;
-    // r2 ne se connecte qu'une fois r1 prêt (commit provisoire fait) : r1 doit donc être défait
+    // r2 only connects once r1 is ready (provisional commit done): r1 must therefore be undone
     bench.retain("r2", bench.condition_prepare("r1"));
     let txn = bench.transaction(&[
         ("r1", config_of("nouvelle-r1")),
@@ -2109,14 +2109,14 @@ async fn txn_denial_edit_config_second_device() {
     let plan = ok(txn.schedule(&ctx, &options), "plan");
     let e = failure(txn.apply(&ctx, &plan, &options).await);
 
-    // le rapport donne l'error-tag, l'équipement et l'étape
+    // the report gives the error-tag, the device and the step
     let (device, step) = device_failure(&e);
     assert_eq!(device.as_str(), "r2");
     assert_eq!(step, "envoi");
     assert_eq!(e.rpc_label(), Some("invalid-value"));
     assert_eq!(e.effect_on_device(), EffectOnDevice::Unchanged);
 
-    // r1 avait commité : cancel-commit avec le persist-id, relecture, puis ses verrous
+    // r1 had committed: cancel-commit with the persist-id, read-back, then its locks
     let ops1 = ops_of(bench.sim("r1"));
     assert_eq!(
         ops1[..9],
@@ -2138,7 +2138,7 @@ async fn txn_denial_edit_config_second_device() {
         text_of(bench.sim("r1"), "cancel-commit:persist-id", "persist-id"),
         Some(format!("nos-{}", txn.id()))
     );
-    // r2 : édition refusée, donc discard-changes puis unlock
+    // r2: edit refused, so discard-changes then unlock
     let ops2 = ops_of(bench.sim("r2"));
     assert_eq!(ops2[5], "edit-config:candidate");
     assert_eq!(
@@ -2162,7 +2162,7 @@ async fn txn_netconf_lock_refused() {
         return;
     };
     let bench = Bench::create(ids, specs_a(2)).await;
-    // une autre session tient le verrou de candidate de r2
+    // another session holds the candidate lock of r2
     let mut other = bench.session("r2").await;
     ok(
         other.acquire_lock(IdDatastore::Candidate).await,
@@ -2183,7 +2183,7 @@ async fn txn_netconf_lock_refused() {
     assert_eq!(step, "verrou");
     assert_eq!(e.rpc_label(), Some("lock-denied"));
     assert_eq!(e.effect_on_device(), EffectOnDevice::Unchanged);
-    // r1 est défait, r2 n'a rien reçu d'autre que le verrou refusé
+    // r1 is undone, r2 received nothing other than the refused lock
     verify_undone("r1", &ops_of(bench.sim("r1")));
     assert!(
         !ops_of(bench.sim("r2"))
@@ -2245,7 +2245,7 @@ async fn txn_conflict_no_message_sent() {
     let openings = bench.openings();
     let e = failure(t1.apply(&bench.ctx(), &plan1, &bench.options()).await);
     assert!(matches!(e, TxnError::TransactionConflict { .. }), "{e:?}");
-    // ni r1 ni r2 n'ont reçu quoi que ce soit ; aucun marqueur
+    // neither r1 nor r2 received anything; no marker
     assert!(bench.no_message());
     assert_eq!(bench.openings(), openings);
     assert_eq!(bench.last_commit(), prior);
@@ -2287,7 +2287,7 @@ async fn txn_plan_displayed_equal_edit_config_received() {
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
-    // l'empreinte est stable d'un appel à l'autre (et d'une transaction à l'autre)
+    // the fingerprint is stable from one call to another (and from one transaction to another)
     let still = ok(txn.schedule(&ctx, &options), "second plan");
     assert_eq!(plan.fingerprint, still.fingerprint);
     assert_eq!(plan.display(), still.display());
@@ -2316,7 +2316,7 @@ async fn txn_plan_displayed_equal_edit_config_received() {
             .plan
             .native()
             .to_vec();
-        // le natif affiché est, octet pour octet, le contenu de <config> de l'edit-config reçu
+        // the native displayed is, byte for byte, the content of <config> of the received edit-config
         assert!(text.contains(&String::from_utf8_lossy(&native).into_owned()));
         let edit = present(
             bytes_of(bench.sim(name), "edit-config:candidate"),
@@ -2366,7 +2366,7 @@ async fn txn_traces_same_identifier() {
         "champ transaction_id : {:?}",
         root.fields
     );
-    // chaque équipement a son span `device`, et ses spans d'étape lui sont rattachés
+    // each device has its span `device`, and its step spans are attached to it
     let ancestors = |mut current: Option<u64>| {
         let mut chain = Vec::new();
         while let Some(c) = current {
@@ -2391,7 +2391,7 @@ async fn txn_traces_same_identifier() {
             assert!(attached, "{name} : span `{step}` rattaché à l'équipement");
         }
     }
-    // tous les événements de nos-txn sont dans le span racine ; l'identifiant est celui du commit final
+    // all events of nos-txn are in the root span; the identifier is that of the final commit
     for event in capture
         .events()
         .iter()
@@ -2419,8 +2419,8 @@ async fn txn_parallelism_three_slow_devices() {
         return;
     };
     let bench = Bench::create(ids, specs_a(3)).await;
-    // chaque connexion attend les deux autres : une préparation séquentielle ne passe jamais le
-    // rendez-vous (il échoue après 10 s), une préparation parallèle le passe tout de suite
+    // each connection waits for the other two: a sequential preparation never passes the
+    // rendezvous (it fails after 10 s), a parallel preparation passes it right away
     bench.install_listener(3);
     let txn = bench.transaction(&[
         ("r1", config_of("nouvelle-r1")),
@@ -2450,7 +2450,7 @@ async fn txn_reread_different_restored() {
         ids,
         vec![
             Spec::new("r1", Kind::A),
-            // la réponse au commit provisoire de r2 traîne : le test change running entre-temps
+            // the reply to r2's provisional commit lags: the test changes running in the meantime
             Spec::new("r2", Kind::A).with_failures(vec![failure_step(
                 "commit",
                 OperationStep::BeforeResponse,
@@ -2467,7 +2467,7 @@ async fn txn_reread_different_restored() {
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
     let sim2 = bench.sim("r2");
-    // r2 « accepte mais ignore » le changement : sa running redevient celle d'avant
+    // r2 « accepts but ignores » the change: its running goes back to the previous one
     let ignore = async {
         let condition: Condition = Arc::new(move || {
             ops_of(sim2).iter().any(|o| o == "commit-confirme")
@@ -2482,8 +2482,8 @@ async fn txn_reread_different_restored() {
         TxnError::VerificationFailed { device, .. } => assert_eq!(device.as_str(), "r2"),
         other => panic!("VerificationEchouee attendue, obtenu {other:?}"),
     }
-    // `VerificationFailed` est classée « modifié » depuis J1 (erreurs.rs, test application.rs) ;
-    // le retour à la copie se lit dans les marqueurs de fin et l'état des simulateurs ci-dessous.
+    // `VerificationFailed` is classified « modified » since J1 (erreurs.rs, test application.rs);
+    // the return to the copy is read in the end markers and the state of the simulators below.
     assert_eq!(e.effect_on_device(), EffectOnDevice::Modified);
     assert_all_to_copy(bench, &["r1", "r2"]);
     assert_ends_unchanged(bench, txn.id(), &["r1", "r2"]);
@@ -2491,7 +2491,7 @@ async fn txn_reread_different_restored() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Contrôles avant toute connexion
+// Checks before any connection
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-ATOMIQUE-01
@@ -2539,7 +2539,7 @@ async fn txn_device_twice_refused() {
         }
         other => panic!("EquipementDejaModifie attendue, obtenu {other:?}"),
     }
-    // r2 reste modifiable
+    // r2 remains modifiable
     ok(
         txn.modify(
             bench.id("r2"),
@@ -2613,7 +2613,7 @@ async fn txn_transaction_unfinished_refused_before_connection() {
         return;
     };
     let bench = Bench::create(ids, specs_a(2)).await;
-    // une transaction précédente a laissé un début sans fin sur r2
+    // a previous transaction left a start without an end on r2
     let former = IdTransaction::from_value(7);
     bench.marker(&start_message(former, &bench.id("r2"), &fingerprint_of(1)));
     let prior = bench.last_commit();
@@ -2640,7 +2640,7 @@ async fn txn_transaction_unfinished_refused_before_connection() {
     assert_eq!(bench.openings(), 0);
     assert_eq!(bench.last_commit(), prior, "aucun commit de plus");
 
-    // la clôture explicite (J1) lève le refus
+    // the explicit closure (J1) lifts the refusal
     let closures = ok(
         close_transactions_unfinished(
             &bench.store,
@@ -2666,12 +2666,12 @@ async fn txn_out_of_sync_sends_nothing() {
         return;
     };
     let bench = Bench::create(ids, specs_a(2)).await;
-    // r2 est modifié hors de l'outil (running et candidate, comme le commit d'une autre session)
+    // r2 is modified outside the tool (running and candidate, like the commit of another session)
     for ds in [Datastore::Running, Datastore::Candidate] {
         bench.sim("r2")
             .replace_config(ds, config_of("modifiee a la main"));
     }
-    // r1 ne se connecte qu'une fois la différence de r2 constatée
+    // r1 only connects once the difference of r2 is observed
     bench.retain("r1", bench.condition_received("r2", "get-config:running"));
     let txn = bench.transaction(&[
         ("r1", config_of("nouvelle-r1")),
@@ -2691,7 +2691,7 @@ async fn txn_out_of_sync_sends_nothing() {
         }
         other => panic!("HorsSynchro attendue, obtenu {other:?}"),
     }
-    // ni edit-config ni commit à personne ; les verrous sont rendus ; pas de contournement
+    // neither edit-config nor commit to anyone; the locks are released; no workaround
     for name in ["r1", "r2"] {
         let ops = ops_of(bench.sim(name));
         assert!(
@@ -2762,7 +2762,7 @@ async fn txn_device_special_case() {
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
     let report = succeeded(txn.apply(&ctx, &plan, &options).await);
-    // mêmes messages qu'appliquer_plan de J1 (plus le commit confirmé de sécurité) ; version n + 2
+    // same messages as appliquer_plan of J1 (plus the safety confirmed commit); version n + 2
     assert_eq!(ops_of(bench.sim("r1")), ops_type_a(true));
     assert_eq!(version_of(&report), CommitNumber(prior.0 + 2));
     assert_eq!(bench.commits_config().len(), 1);
@@ -2780,7 +2780,7 @@ async fn txn_timeout_prepare_device_silent() {
         ids,
         vec![
             Spec::new("r1", Kind::A),
-            // r2 verrouille puis se tait
+            // r2 locks then goes silent
             Spec::new("r2", Kind::A).with_failures(vec![failure_step(
                 "lock",
                 OperationStep::Applied,
@@ -2814,7 +2814,7 @@ async fn txn_timeout_prepare_device_silent() {
         other => panic!("EchecEquipement attendue, obtenu {other:?}"),
     }
     assert!(e.to_string().contains("r2"));
-    // les autres sont défaits, rien dans le magasin de config
+    // the others are undone, nothing in the configuration store
     let ops1 = ops_of(bench.sim("r1"));
     if !ops1.is_empty() {
         verify_undone("r1", &ops1);
@@ -2849,7 +2849,7 @@ async fn txn_options_rollback_on_error_and_test_then_set() {
     succeeded(txn.apply(&ctx, &plan, &options).await);
     let sim1 = bench.sim("r1");
     let sim2 = bench.sim("r2");
-    // avec la capacité : error-option rollback-on-error, et test-option test-then-set (validate annoncée)
+    // with the capability: error-option rollback-on-error, and test-option test-then-set (validate announced)
     assert_eq!(
         text_of(sim1, "edit-config:candidate", "error-option"),
         Some("rollback-on-error".to_owned())
@@ -2858,13 +2858,13 @@ async fn txn_options_rollback_on_error_and_test_then_set() {
         text_of(sim1, "edit-config:candidate", "test-option"),
         Some("test-then-set".to_owned())
     );
-    // sans la capacité : l'option est absente
+    // without the capability: the option is absent
     assert_eq!(
         text_of(sim2, "edit-config:candidate", "error-option"),
         None
     );
     assert_eq!(text_of(sim2, "edit-config:candidate", "test-option"), None);
-    // le contenu de <config> reste le natif du plan
+    // the content of <config> remains the native of the plan
     for name in ["r1", "r2"] {
         let native = present(plan.plan_of(&bench.id(name)), "plan")
             .plan
@@ -2884,7 +2884,7 @@ async fn txn_locks_released_on_all_paths() {
     let Some(ids) = parent_or_child("txn_locks_released_on_all_paths") else {
         return;
     };
-    // succès
+    // success
     let bench = Bench::create(ids.clone(), specs_a(2)).await;
     let txn = bench.transaction(&[
         ("r1", config_of("nouvelle-r1")),
@@ -2894,7 +2894,7 @@ async fn txn_locks_released_on_all_paths() {
     succeeded(txn.apply(&bench.ctx(), &plan, &bench.options()).await);
     rendered_locks(bench, &["r1", "r2"]).await;
 
-    // refus de validation (planification)
+    // validation refusal (planning)
     let bench = Bench::create(ids.clone(), specs_a(2)).await;
     let mut txn = Transaction::new_value();
     ok(
@@ -2910,7 +2910,7 @@ async fn txn_locks_released_on_all_paths() {
     ));
     rendered_locks(bench, &["r1", "r2"]).await;
 
-    // refus d'équipement
+    // device refusal
     let bench = Bench::create(
         ids.clone(),
         vec![
@@ -2930,13 +2930,13 @@ async fn txn_locks_released_on_all_paths() {
     failure(txn.apply(&bench.ctx(), &plan, &bench.options()).await);
     rendered_locks(bench, &["r1", "r2"]).await;
 
-    // conflit
+    // conflict
     let bench = Bench::create(ids.clone(), specs_a(2)).await;
     let (t1, plan1, _) = prepare_conflict(bench).await;
     failure(t1.apply(&bench.ctx(), &plan1, &bench.options()).await);
     rendered_locks(bench, &["r1", "r2"]).await;
 
-    // délai de préparation dépassé
+    // preparation timeout exceeded
     let bench = Bench::create(
         ids,
         vec![
@@ -2963,7 +2963,7 @@ async fn txn_locks_released_on_all_paths() {
     rendered_locks(bench, &["r1", "r2"]).await;
 }
 
-/// Les verrous fins sont vides et un autre client NETCONF obtient le verrou de chaque équipement.
+/// The fine-grained locks are empty and another NETCONF client obtains the lock of each device.
 async fn rendered_locks(bench: &'static Bench, names: &[&str]) {
     assert!(bench.locks.state().is_empty(), "verrous fins vides");
     for name in names {
@@ -2995,7 +2995,7 @@ async fn txn_errors_without_secret() {
         }
     };
 
-    // succès : plan et rapport
+    // success: plan and report
     let bench = Bench::create(ids.clone(), specs_a(2)).await;
     let txn = bench.transaction(&[
         ("r1", config_of("SECRET-VOULUE-1")),
@@ -3003,7 +3003,7 @@ async fn txn_errors_without_secret() {
     ]);
     let plan = ok(txn.schedule(&bench.ctx(), &bench.options()), "plan");
     verify(&format!("{plan:?}"), "Debug du plan");
-    // un conflit : une autre transaction passe avant
+    // a conflict: another transaction goes first
     let other = bench.transaction(&[("r1", config_of("SECRET-VOULUE-AUTRE"))]);
     let plan_other = ok(other.schedule(&bench.ctx(), &bench.options()), "plan");
     let report = succeeded(
@@ -3016,7 +3016,7 @@ async fn txn_errors_without_secret() {
     verify(&format!("{e:?}"), "Debug du conflit");
     verify(&e.to_string(), "Display du conflit");
 
-    // hors synchro : la différence contient des valeurs de config
+    // out of sync: the difference contains configuration values
     let bench = Bench::create(ids.clone(), specs_a(2)).await;
     for ds in [Datastore::Running, Datastore::Candidate] {
         bench.sim("r2")
@@ -3032,7 +3032,7 @@ async fn txn_errors_without_secret() {
     verify(&format!("{e:?}"), "Debug de HorsSynchro");
     verify(&e.to_string(), "Display de HorsSynchro");
 
-    // refus d'un équipement
+    // refusal of a device
     let bench = Bench::create(
         ids,
         vec![
@@ -3081,7 +3081,7 @@ async fn txn_message_and_author_in_history() {
         IdTransaction::from_message(&commits[0].message),
         Some(txn.id())
     );
-    // l'historique par équipement montre ce commit pour r1 et pour r2
+    // the per-device history shows this commit for r1 and for r2
     for name in ["r1", "r2"] {
         let history_log = ok(
             bench.store.log(&LogFilter {
@@ -3096,7 +3096,7 @@ async fn txn_message_and_author_in_history() {
             "{name} : le commit final est dans l'historique"
         );
     }
-    // heures de commit strictement croissantes (horloge du contexte)
+    // strictly increasing commit times (context clock)
     let all = bench.commits();
     assert!(
         all.windows(2).all(|w| w[0].timestamp < w[1].timestamp),
@@ -3119,7 +3119,7 @@ async fn txn_timeout_decision_computed_for_n_devices() {
         ("r3", config_of("nouvelle-r3")),
     ];
     let options = bench.options();
-    // un équipement à la fois : (3 + 1) × 30 s + 3 × 20 s = 180 s
+    // one device at a time: (3 + 1) × 30 s + 3 × 20 s = 180 s
     let sequential = TransactionSettings {
         decision_step_timeout: Duration::from_secs(20),
         parallelism: 1,
@@ -3131,7 +3131,7 @@ async fn txn_timeout_decision_computed_for_n_devices() {
         "plan séquentiel",
     );
     assert_eq!(plan.decision_timeout, Duration::from_secs(180));
-    // tous en même temps : (1 + 1) × 30 s + 20 s = 80 s, donc le délai demandé (120 s) l'emporte
+    // all at the same time: (1 + 1) × 30 s + 20 s = 80 s, so the requested timeout (120 s) prevails
     let parallel = TransactionSettings {
         decision_step_timeout: Duration::from_secs(20),
         ..TransactionSettings::default()
@@ -3142,7 +3142,7 @@ async fn txn_timeout_decision_computed_for_n_devices() {
         "plan parallèle",
     );
     assert_eq!(plan.decision_timeout, Duration::from_secs(120));
-    // le délai calculé est celui du commit confirmé provisoire
+    // the computed timeout is that of the provisional confirmed commit
     let txn = bench.transaction(&requested);
     let ctx = bench.ctx_with(TransactionSettings {
         decision_step_timeout: Duration::from_secs(20),
@@ -3158,7 +3158,7 @@ async fn txn_timeout_decision_computed_for_n_devices() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Retour en arrière (CibleRetour) sous les verrous
+// Rollback (CibleRetour) under the locks
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-CONCURRENCE-02, NSO-TXN-CONCURRENCE-04
@@ -3169,12 +3169,12 @@ async fn txn_return_verified_under_locks() {
     };
     let bench = Bench::create(ids, specs_a(1)).await;
     let options = bench.options();
-    // 1. une première transaction change eth0 ; la copie passe à la version v1
+    // 1. a first transaction changes eth0; the copy moves to version v1
     let t0 = bench.transaction(&[("r1", config_of("nouvelle"))]);
     let plan0 = ok(t0.schedule(&bench.ctx(), &options), "plan 0");
     succeeded(t0.apply(&bench.ctx(), &plan0, &options).await);
     let v1 = bench.copy("r1").version;
-    // 2. le retour est préparé : revenir à la config de départ, vue à la version v1
+    // 2. the return is prepared: revert to the starting config, seen at version v1
     let mut returned = Transaction::new_value();
     ok(
         returned.modify_rollback(ReturnTarget {
@@ -3185,13 +3185,13 @@ async fn txn_return_verified_under_locks() {
         "retour",
     );
     let plan = ok(returned.schedule(&bench.ctx(), &options), "plan du retour");
-    // 3. une écriture faite ailleurs (autre branche : eth1) passe entre la préparation et l'application
+    // 3. a write made elsewhere (another branch: eth1) happens between the preparation and the application
     let other = bench.transaction(&[("r1", config_desc("nouvelle", "autre"))]);
     let plan_other = ok(other.schedule(&bench.ctx(), &options), "plan de l'autre");
     succeeded(other.apply(&bench.ctx(), &plan_other, &options).await);
     let v2 = bench.copy("r1").version;
     assert_ne!(v2, v1);
-    // le vérificateur rend la cible recalculée : config trouvée plus le seul retour (eth0)
+    // the checker returns the recomputed target: config found plus only the return (eth0)
     let verifier = TestVerifier {
         locks: &bench.locks,
         calls: AtomicUsize::new(0),
@@ -3202,7 +3202,7 @@ async fn txn_return_verified_under_locks() {
     };
     let ctx = bench.ctx().with_return_verifier(&verifier);
     bench.sim("r1").clear_log();
-    // 4. le retour s'applique : fraîcheur contrôlée sous les verrous, écriture ailleurs conservée
+    // 4. the return applies: freshness checked under the locks, the write elsewhere kept
     let report = succeeded(returned.apply(&ctx, &plan, &options).await);
     assert!(matches!(
         report.outcome,
@@ -3224,14 +3224,14 @@ async fn txn_return_verified_under_locks() {
         "retour fait, écriture ailleurs conservée"
     );
     assert!(bench.copy("r1").tree == expected_value);
-    // l'edit-config vient de la cible recalculée : il ne contient que le retour, pas l'écriture ailleurs
+    // the edit-config comes from the recomputed target: it contains only the return, not the write elsewhere
     let edit = present(
         bytes_of(bench.sim("r1"), "edit-config:candidate"),
         "edit-config",
     );
     assert!(contains_bytes(&edit, b"ancienne"));
     assert!(!contains_bytes(&edit, b"autre"));
-    // la version attendue du commit final est la version trouvée sous les verrous
+    // the expected version of the final commit is the version found under the locks
     assert_eq!(
         bench.commits_config().last().map(|c| c.number_value),
         Some(version_of(&report))
@@ -3276,7 +3276,7 @@ async fn txn_return_conflict_no_message() {
     let prior = bench.last_commit();
     let e = failure(returned.apply(&ctx, &plan, &options).await);
     assert!(matches!(e, TxnError::TransactionConflict { .. }), "{e:?}");
-    // rien n'est envoyé, rien n'est écrit, les verrous sont rendus
+    // nothing is sent, nothing is written, the locks are released
     assert!(bench.no_message());
     assert_eq!(bench.last_commit(), prior);
     assert!(bench.locks.state().is_empty());
@@ -3284,7 +3284,7 @@ async fn txn_return_conflict_no_message() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Fonctions pures et marqueurs
+// Pure functions and markers
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-ATOMIQUE-22, NSO-TXN-ATOMIQUE-05
@@ -3317,7 +3317,7 @@ fn txn_settings_invalid() {
         ..default_value()
     });
     assert!(c.contains("parallelisme"), "champ : {c}");
-    // le délai de décision doit couvrir 2 × préparation + une étape de décision
+    // the decision timeout must cover 2 × preparation + one decision step
     let c = invalid(TransactionSettings {
         decision_timeout: Duration::from_secs(10),
         ..default_value()
@@ -3413,7 +3413,7 @@ fn txn_formats_markers_j2() {
         closure_device_message(id, &r1, "a\nb"),
         "transaction 0000000000000001 : équipement r1 : clôture (a b)"
     );
-    // lecture : aller-retour, avec des lignes de message avant la dernière
+    // read: round trip, with message lines before the last one
     let lu = parse_device_message(&format!("texte\n\n{closure}"));
     assert_eq!(
         lu,
@@ -3431,13 +3431,13 @@ fn txn_formats_markers_j2() {
             effect: "inchange".to_owned()
         })
     );
-    // J1 ne reconnaît pas ces formats, J2 ne reconnaît pas ceux de J1
+    // J1 does not recognize these formats, J2 does not recognize those of J1
     assert!(parse_message(&failure_msg).is_none());
     assert!(parse_message(&closure).is_none());
     assert!(parse_device_message("transaction 0000000000000001").is_none());
     assert!(parse_device_message("n'importe quoi").is_none());
     assert!(parse_device_message(&start_message(id, &r1, &fingerprint_of(1))).is_none());
-    // marqueur de début de J2 : première ligne `target`, dernière ligne lue par J1 sans changement
+    // start marker of J2: first line `target`, last line read by J1 without change
     let start = start_target_message(id, &r1, &fingerprint_of(1), &fingerprint_of(2));
     assert_eq!(start.lines().count(), 2);
     assert_eq!(
@@ -3468,7 +3468,7 @@ fn txn_unfinished_multiple_devices() {
         n
     };
 
-    // deux débuts de la même transaction : les deux équipements sont à résoudre (bug de J1)
+    // two starts of the same transaction: both devices are to resolve (bug of J1)
     let store = ok(Store::in_memory(), "magasin");
     write_marker(&store, &start_j2(id, "r1"), 1);
     write_marker(&store, &start_j2(id, "r2"), 2);
@@ -3491,7 +3491,7 @@ fn txn_unfinished_multiple_devices() {
     );
     assert_eq!(names(&j1_r2), ["r2"]);
 
-    // la fin de r1 ne ferme pas r2
+    // the end of r1 does not close r2
     write_marker(&store, &closure_device_message(id, &r1, "annulée"), 3);
     let multiples = ok(multiple_unfinished_transactions(&store), "lecteur J2");
     assert_eq!(names(&multiples), ["r2"]);
@@ -3499,7 +3499,7 @@ fn txn_unfinished_multiple_devices() {
         names(&ok(unfinished_transactions(&store, None), "J1")),
         ["r2"]
     );
-    // un échec d'effet incertain fixe l'état de r2 sans le fermer
+    // an uncertain-effect failure fixes the state of r2 without closing it
     write_marker(
         &store,
         &device_failure_message(id, &r2, EffectOnDevice::Uncertain),
@@ -3508,7 +3508,7 @@ fn txn_unfinished_multiple_devices() {
     let multiples = ok(multiple_unfinished_transactions(&store), "lecteur J2");
     assert_eq!(names(&multiples), ["r2"]);
     assert_eq!(multiples[0].state, TransactionState::UncertainFailure);
-    // un échec d'effet inchangé le ferme
+    // an unchanged-effect failure closes it
     write_marker(
         &store,
         &device_failure_message(id, &r2, EffectOnDevice::Unchanged),
@@ -3516,7 +3516,7 @@ fn txn_unfinished_multiple_devices() {
     );
     assert!(ok(multiple_unfinished_transactions(&store), "lecteur J2").is_empty());
 
-    // le succès de l'identifiant ferme tout, et l'emporte sur un échec plus récent
+    // the identifier's success closes everything, and prevails over a more recent failure
     let store = ok(Store::in_memory(), "magasin");
     write_marker(&store, &start_j2(id, "r1"), 1);
     write_marker(&store, &start_j2(id, "r2"), 2);
@@ -3540,7 +3540,7 @@ fn txn_close_unfinished_multiple_devices() {
     let store = ok(Store::in_memory(), "magasin");
     write_marker(&store, &start_j2(id, "r1"), 1);
     write_marker(&store, &start_j2(id, "r2"), 2);
-    // transaction à un seul équipement : forme de J1 inchangée
+    // single-device transaction: J1 form unchanged
     let sole = IdTransaction::from_value(0x21);
     write_marker(&store, &start_message(sole, &r3, &fingerprint_of(3)), 3);
 
@@ -3555,12 +3555,12 @@ fn txn_close_unfinished_multiple_devices() {
         log[0].message,
         "transaction 0000000000000020 : équipement r1 : clôture (sync-from r1)"
     );
-    // r2 reste à résoudre, r1 non
+    // r2 remains to resolve, r1 does not
     let remaining_entries = ok(multiple_unfinished_transactions(&store), "lecteur");
     let mut names: Vec<&str> = remaining_entries.iter().map(|t| t.device.as_str()).collect();
     names.sort();
     assert_eq!(names, ["r2", "r3"]);
-    // idempotente
+    // idempotent
     assert!(
         ok(
             close_transactions_unfinished(&store, &r1, "alice", h, "sync-from r1"),
@@ -3568,7 +3568,7 @@ fn txn_close_unfinished_multiple_devices() {
         )
         .is_empty()
     );
-    // r2 : même forme J2 ; r3 (un seul équipement) : forme de J1
+    // r2: same J2 form; r3 (single device): J1 form
     ok(
         close_transactions_unfinished(&store, &r2, "alice", h, "sync-from r2"),
         "clôture de r2",

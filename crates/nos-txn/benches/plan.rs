@@ -1,4 +1,4 @@
-//! Banc criterion des calculs de plan sur des configurations de grande taille.
+//! Criterion bench of plan computations on large configurations.
 
 use std::sync::Arc;
 

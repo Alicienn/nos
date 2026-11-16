@@ -1,4 +1,4 @@
-//! Lance le kit de conformité des profils.
+//! Runs the profile conformance kit.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

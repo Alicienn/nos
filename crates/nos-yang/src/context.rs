@@ -1,63 +1,63 @@
-//! Contexte YANG : construction, compilation et interrogation des modules (contrat de WP101).
+//! YANG context: building, compiling and querying modules (contract of WP101).
 //!
-//! Le constructeur ne fait que **mémoriser** les demandes ; `compile()` charge tout dans libyang
-//! (voir `binding.rs`, seul fichier autorisé à appeler du code C) puis copie le schéma dans une
-//! arène de données Rust. Aucun type de `yang3` n'apparaît dans une signature publique.
+//! The builder only **memorizes** requests; `compile()` loads everything into libyang
+//! (see `binding.rs`, the only file allowed to call C code) then copies the schema into
+//! a Rust data arena. No type of `yang3` appears in a public signature.
 //!
-//! # Vue d'ensemble
+//! # Overview
 //!
-//! 1. [`ContextBuilder`] réunit des modules (texte, fichier, chemin de recherche), des
-//!    fonctionnalités à activer, puis `compile()` produit un [`YangContext`].
-//! 2. [`YangContext`] est **immuable**, `Send + Sync`, et se partage par `Arc<YangContext>`.
-//! 3. Les nœuds se lisent par [`YangContext::node`], [`YangContext::roots`] ou
-//!    [`YangContext::node_by_id`] (voir [`crate::schema`]).
+//! 1. [`ContextBuilder`] gathers modules (text, file, search path),
+//!    features to enable, then `compile()` produces a [`YangContext`].
+//! 2. [`YangContext`] is **immutable**, `Send + Sync`, and is shared by `Arc<YangContext>`.
+//! 3. Nodes are read by [`YangContext::node`], [`YangContext::roots`] or
+//!    [`YangContext::node_by_id`] (see [`crate::schema`]).
 //!
-//! # Règles de construction
+//! # Construction rules
 //!
-//! - Les appels du constructeur n'ont pas besoin d'être dans un ordre particulier : le résultat de
-//!   `compile()` ne dépend que de l'**ensemble** des modules, des chemins de recherche et des
-//!   fonctionnalités demandés, jamais de l'ordre des appels (sauf pour dire quelle erreur est
-//!   rendue en premier : la première dans l'ordre des appels).
-//! - Un module ajouté par `add_module_text`, `add_file` ou `load_module` est
-//!   **implémenté**. Un module qui n'est que *importé* est `implemented == false`, sauf si la
-//!   compilation oblige libyang à l'implémenter (cible d'`augment` ou de `deviation`, référence
-//!   de `leafref`, `when`, `must`) : `InfoModule::implemented` dit l'état **final**.
-//! - Les `import` et `include` sont résolus d'abord parmi les modules ajoutés par `ajouter_*`,
-//!   puis dans les chemins de recherche, dans l'ordre donné. Le répertoire courant du processus
-//!   n'est **jamais** cherché, et le répertoire d'un fichier ajouté n'est pas ajouté d'office.
-//! - Règle de nommage des fichiers d'un chemin de recherche (RFC 7950 §5.2) : voir
-//!   [`crate::library::ModuleDirectory`], qui applique les mêmes règles.
-//! - Un `import` avec `revision-date` exige exactement cette révision ; absente, elle est une
-//!   erreur [`YangError::ModuleMissing`]. Sans `revision-date`, le contexte prend la
-//!   révision **la plus récente** disponible (choix du projet ; la RFC laisse ce point indéfini).
-//! - Les modules YANG 1.0 (RFC 6020) et 1.1 (RFC 7950) se chargent dans le même contexte.
-//! - Les modules internes de libyang (types IETF embarqués, `ietf-yang-metadata`...) ne sont
-//!   listés par [`YangContext::modules`] que s'ils sont importés par un autre module listé.
+//! - The builder calls need no particular order: the result of
+//!   `compile()` depends only on the **set** of modules, search paths and
+//!   features requested, never on the call order (except to say
+//!   which error is returned first: the first in call order).
+//! - A module added by `add_module_text`, `add_file` or `load_module` is **implemented**. A
+//!   module that is only *imported* is `implemented == false`, unless compilation
+//!   forces libyang to implement it (target of `augment` or `deviation`,
+//!   reference of `leafref`, `when`, `must`): `InfoModule::implemented` states the **final** state.
+//! - `import` and `include` are resolved first among modules added by `ajouter_*`, then in the
+//!   search paths, in the given order. The process's current directory is **never**
+//!   searched, and the directory of an added file is not added automatically.
+//! - File naming rule of a search path (RFC 7950
+//!   §5.2): see [`crate::library::ModuleDirectory`], which applies the same rules.
+//! - An `import` with `revision-date` requires exactly that revision; if absent, it is an
+//!   [`YangError::ModuleMissing`] error. Without `revision-date`, the context takes the **most recent** revision
+//!   available (project choice; the RFC leaves this point undefined).
+//! - YANG 1.0 (RFC 6020) and 1.1 (RFC 7950) modules load in the same context.
+//! - Internal libyang modules (embedded IETF types, `ietf-yang-metadata`...) are listed
+//!   by [`YangContext::modules`] only if they are imported by another listed module.
 //!
-//! # Doublons, sous-modules et formats
+//! # Duplicates, submodules and formats
 //!
-//! - Le même (nom, révision) ajouté deux fois avec un texte **identique** (octet pour octet) est
-//!   un seul module (idempotent) ; avec deux textes **différents** : `Compilation { module, chemin:
-//!   None, message }` (le message cite `nom@révision`), quelle que soit la façon dont les deux
-//!   textes sont arrivés. Un module ajouté à la fois par `ajouter_*` et comme simple import est
-//!   implémenté. Un texte de sous-module suit les mêmes règles de doublon.
-//! - Un texte de **sous-module** passé seul à `ajouter_*` ou `load_module` n'est pas un module :
-//!   `Compilation`. Un module qui `include` un sous-module dont le `belongs-to` désigne un autre
-//!   module (RFC 7950 §7.2.2) : `Compilation`.
-//! - Un texte YIN contenant une déclaration `<!DOCTYPE` est refusé (`Syntax`) ; aucune entité
-//!   n'est jamais développée. Un texte YIN mal formé est une `Syntax`, avec `line: None` si la
-//!   position n'est pas connue.
-//! - `Syntax.line` vaut `Some(n)` (n >= 1) pour toute erreur d'analyse d'un texte YANG que le
-//!   parseur localise (exemple : un `}` en trop à la ligne 3 donne `Some(3)`) ; elle vaut `None`
-//!   pour un texte vide ou une erreur non localisée.
+//! - The same (name, revision) added twice with a **byte-for-byte identical**
+//!   text is a single module (idempotent); with two **different** texts:
+//!   `Compilation { module, chemin: None, message }` (le message cite `name@revision`, regardless
+//!   of how the two texts arrived. A module added both by `ajouter_*` and as a plain
+//!   import is implemented. A submodule text follows the same duplicate rules.
+//! - A **submodule** text passed alone to `ajouter_*` or `load_module` is
+//!   not a module: `Compilation`. A module that `include` a submodule whose
+//!   `belongs-to` designates another module (RFC 7950 §7.2.2): `Compilation`.
+//! - A YIN text containing a `<!DOCTYPE` declaration is refused
+//!   (`Syntax`); no entity is ever expanded. A malformed YIN text
+//!   is a `Syntax`, with `line: None` if the position is not known.
+//! - `Syntax.line` is `Some(n)` (n >= 1) for any parse error of a YANG text that
+//!   the parser locates (example: an extra `}` at line 3 gives
+//!   `Some(3)`); it is `None` for an empty text or an unlocated error.
 //!
-//! # Où une erreur est rendue
+//! # Where an error is returned
 //!
-//! Syntaxe, import absent, compilation, conflit de révisions et fonctionnalité inconnue sont
-//! rendus par la méthode qui introduit le module **ou** par `compile()`. Les tests chaînent les
-//! deux. La première erreur dans l'ordre des appels gagne. `search_path` ne peut pas échouer
-//! (elle rend `Self`) : un répertoire inexistant ou illisible est signalé par
-//! [`YangError::Io`] au plus tard par `compile()`, même s'il ne sert à rien.
+//! Syntax, absent import, compilation, revision conflict and unknown
+//! feature are returned by the method that introduces the module **or** by
+//! `compile()`. The tests chain both. The first error in call order wins. `search_path`
+//! cannot fail (it returns `Self`): a nonexistent or unreadable directory is
+//! reported by [`YangError::Io`] at the latest by `compile()`, even if it is not used.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -70,12 +70,12 @@ use crate::errors::YangError;
 use crate::binding::{self, Link};
 use crate::schema::{NodeSchema, Schema, LeafType, CanonicalValue, is_identifier};
 
-/// Taille maximale du texte d'un module : 64 Mio (contrat WP101 §2 amendé le 16/11/2026 : nokia-conf de SR OS 25 dépasse 16 Mio).
+/// Maximum size of a module text: 64 MiB (WP101 contract §2 amended 16/11/2026: nokia-conf of SR OS 25 exceeds 16 MiB).
 pub(crate) const MODULE_SIZE_MAX: usize = 64 * 1024 * 1024;
-/// Longueur maximale d'un nom de module, de fonctionnalité ou de déviation.
+/// Maximum length of a module, feature or deviation name.
 pub(crate) const NAME_MAX_LENGTH: usize = 255;
 
-/// Format d'écriture d'un module.
+/// Writing format of a module.
 ///
 /// ```
 /// use nos_yang::context::FormatSource;
@@ -83,13 +83,13 @@ pub(crate) const NAME_MAX_LENGTH: usize = 255;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FormatSource {
-    /// Syntaxe YANG (extension `.yang`).
+    /// YANG syntax (`.yang` extension).
     Yang,
-    /// Syntaxe XML YIN (extension `.yin`).
+    /// YIN XML syntax (`.yin` extension).
     Yin,
 }
 
-/// Version du langage YANG d'un module (énoncé `yang-version`).
+/// YANG language version of a module (stated `yang-version`).
 ///
 /// ```
 /// use nos_yang::context::VersionYang;
@@ -97,17 +97,17 @@ pub enum FormatSource {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum VersionYang {
-    /// YANG 1.0 (RFC 6020). C'est la valeur d'un module sans `yang-version`.
+    /// YANG 1.0 (RFC 6020). It is the value of a module without `yang-version`.
     V1_0,
     /// YANG 1.1 (RFC 7950).
     V1_1,
 }
 
-/// Empreinte d'un jeu de modules : 32 octets opaques.
+/// Fingerprint of a module set: 32 opaque bytes.
 ///
-/// # Calcul (stable, écrit sur disque par M3)
+/// # Computation (stable, written to disk by M3)
 ///
-/// `SHA-256` (FIPS 180-4) du texte UTF-8 suivant, dont chaque ligne finit par `\n` :
+/// `SHA-256` (FIPS 180-4) of the following UTF-8 text, where each line ends with `\n`:
 ///
 /// ```text
 /// nos-yang-empreinte-v1
@@ -116,12 +116,12 @@ pub enum VersionYang {
 /// deviation <module de déviation> (une ligne par module de déviation, triées)
 /// ```
 ///
-/// Les blocks `module` sont triés by name, puis by révision (absent = chaîne empty, prior all_of_them
-/// les others), en order d'bytes UTF-8. Les lines `feature` précèdent les lines `deviation`.
-/// Ni l'space de names, nor le préfixe, nor les sub-modules, nor l'order de loading n'entrent
-/// inside le computation : two contexts (or one context and one [`ModuleSet`]) who décrivent le même
-/// set ont current même fingerprint. Toute fonctionnalité, déviation, révision or état
-/// « implémenté » différent donne item fingerprint différente.
+/// The `module` blocks are sorted by name, then by revision (absent = empty string,
+/// before all others), in UTF-8 byte order. The `feature` lines precede the `deviation` lines.
+/// Neither the namespace, nor the prefix, nor the submodules, nor the load order
+/// enter the computation: two contexts (or a context and a [`ModuleSet`]) describing the
+/// same set have the same fingerprint. Any different feature, deviation,
+/// revision or "implemented" state gives a different fingerprint.
 ///
 /// ```
 /// use nos_yang::contexte::EmpreinteSchema;
@@ -133,7 +133,7 @@ pub enum VersionYang {
 pub struct SchemaFingerprint([u8; 32]);
 
 impl SchemaFingerprint {
-    /// Reconstruit une empreinte lue sur disque.
+    /// Rebuilds a fingerprint read from disk.
     ///
     /// ```
     /// use nos_yang::context::SchemaFingerprint;
@@ -144,7 +144,7 @@ impl SchemaFingerprint {
         SchemaFingerprint(bytes)
     }
 
-    /// Les 32 octets de l'empreinte.
+    /// The 32 bytes of the fingerprint.
     ///
     /// ```
     /// use nos_yang::context::SchemaFingerprint;
@@ -156,7 +156,7 @@ impl SchemaFingerprint {
 }
 
 impl fmt::Display for SchemaFingerprint {
-    /// 64 caractères hexadécimaux **minuscules**.
+    /// 64 hexadecimal characters, **lowercase**.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for o in self.0 {
             write!(f, "{o:02x}")?;
@@ -165,28 +165,28 @@ impl fmt::Display for SchemaFingerprint {
     }
 }
 
-/// Identité stockable d'un nœud de schéma : son **rang** dans l'ordre canonique du schéma.
+/// Storable identity of a schema node: its **rank** in the canonical order of the schema.
 ///
-/// `Copy`, `Eq`, `Hash`, `Ord`, `'static`. Le rang est la position (à partir de 0) du nœud dans le
-/// parcours en profondeur, préfixe, des modules **implémentés** : modules triés par (nom,
-/// révision) ; pour chaque module, ses nœuds de premier niveau (données, `Choice` et `Case`
-/// compris, puis `rpc`, puis `notification`, chacun dans l'ordre de définition) ; sous chaque
-/// nœud, `NodeSchema::children` dans son ordre. Cet ordre ne dépend ni de l'ordre de chargement ni
-/// du processus.
+/// `Copy`, `Eq`, `Hash`, `Ord`, `'static`. The rank is the position (starting from 0) of
+/// the node in the depth-first, pre-order traversal of the **implemented**
+/// modules: modules sorted by (name, revision); for each module, its
+/// top-level nodes (data, `Choice` and `Case` included, then `rpc`, then `notification`, each
+/// in definition order); under each node, `NodeSchema::children` in its order. This order
+/// depends neither on the loading order nor on the process.
 ///
-/// # Validité
+/// # Validity
 ///
-/// - Deux contextes de **même empreinte** ([`YangContext::fingerprint`]) ont les mêmes rangs : un
-///   identifiant produit par l'un désigne le **même nœud** dans l'autre
-///   ([`YangContext::node_by_id`] le rend). Cela suppose que les modules de même (nom,
-///   révision) ont le même texte, hypothèse de l'empreinte.
-/// - Un identifiant dont le rang n'existe pas dans le contexte (contexte d'empreinte différente,
-///   plus petit) donne `None`. Pour deux contextes d'empreintes différentes, le résultat
-///   n'est pas garanti : M2 compare les empreintes avant d'utiliser un identifiant
-///   (`SchemaDifferent`).
-/// - Le rang n'est pas un format de stockage : M3 écrit des chemins de schéma, jamais des rangs.
+/// - Two contexts with the **same fingerprint** ([`YangContext::fingerprint`]) have the same ranks:
+///   an identifier produced by one designates the **same node** in the other
+///   ([`YangContext::node_by_id`] makes this so). This assumes that modules with the same (name,
+///   revision) have the same text, the assumption behind the fingerprint.
+/// - An identifier whose rank does not exist in the context (context
+///   with a different fingerprint, or smaller) gives `None`. For two
+///   contexts with different fingerprints, the result is not guaranteed:
+///   M2 compares the fingerprints before using an identifier (`SchemaDifferent`).
+/// - The rank is not a storage format: M3 writes schema paths, never ranks.
 ///
-/// L'ordre `Ord` est celui des rangs.
+/// The order `Ord` is the rank order.
 ///
 /// ```no_run
 /// use std::collections::BTreeSet;
@@ -203,12 +203,12 @@ pub struct SchemaNodeId {
 }
 
 impl SchemaNodeId {
-    /// Construit un identifiant à partir d'un rang.
+    /// Builds an identifier from a rank.
     pub(crate) fn new(rank: u32) -> SchemaNodeId {
         SchemaNodeId { rank }
     }
 
-    /// Rang du nœud dans l'ordre canonique du schéma.
+    /// Rank of the node in the canonical order of the schema.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
@@ -220,9 +220,9 @@ impl SchemaNodeId {
     }
 }
 
-/// Identité YANG (`identity`), désignée par le module qui la définit et son nom.
+/// YANG identity (`identity`), designated by the module that defines it and its name.
 ///
-/// L'ordre `Ord` est celui du module puis du nom. `Display` donne `module:name`.
+/// The order `Ord` is by module, then by name. `Display` gives `module:name`.
 ///
 /// ```
 /// use nos_yang::context::Identity;
@@ -231,14 +231,14 @@ impl SchemaNodeId {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Identity {
-    /// Nom du module qui définit l'identité (sous-module compris : le module parent).
+    /// Name of the module that defines the identity (submodule included: the parent module).
     pub module: String,
-    /// Nom de l'identité.
+    /// Name of the identity.
     pub name: String,
 }
 
 impl Identity {
-    /// Construit une identité.
+    /// Builds an identity.
     ///
     /// ```
     /// use nos_yang::context::Identity;
@@ -260,9 +260,9 @@ impl fmt::Display for Identity {
     }
 }
 
-/// Description d'un module du contexte compilé.
+/// Description of a module of the compiled context.
 ///
-/// Toutes les listes sont **triées** (ordre d'octets) et sans doublon.
+/// All lists are **sorted** (byte order) and free of duplicates.
 ///
 /// ```
 /// use nos_yang::context::YangContext;
@@ -274,31 +274,31 @@ impl fmt::Display for Identity {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InfoModule {
-    /// Nom du module.
+    /// Name of the module.
     pub name: String,
-    /// Révision la plus récente déclarée par le module (`AAAA-MM-JJ`), `None` sans énoncé `revision`.
+    /// Most recent revision declared by the module (`AAAA-MM-JJ`), `None` with no statement `revision`.
     pub revision: Option<String>,
-    /// Espace de noms XML.
+    /// XML namespace.
     pub namespace: String,
-    /// Préfixe déclaré par le module.
+    /// Prefix declared by the module.
     pub path_prefix: String,
-    /// Version du langage YANG.
+    /// YANG language version.
     pub version: VersionYang,
-    /// `true` si le module est implémenté (ses données existent), `false` s'il est seulement
-    /// importé (RFC 7950 §5.6.5).
+    /// `true` if the module is implemented (its data exists),
+    /// `false` if it is only imported (RFC 7950 §5.6.5).
     pub implemented: bool,
-    /// Fonctionnalités actives. Toujours vide pour un module non implémenté.
+    /// Active features. Always empty for a non-implemented module.
     pub active_features: Vec<String>,
-    /// Noms des modules **de déviation** appliqués à ce module. Vide pour un module non implémenté.
+    /// Names of the **deviation** modules applied to this module. Empty for a non-implemented module.
     pub deviations: Vec<String>,
-    /// Sous-modules inclus : `(name, révision)`.
+    /// Included submodules: `(name, révision)`.
     pub sub_modules: Vec<(String, Option<String>)>,
 }
 
-/// Construit un [`YangContext`].
+/// Builds a [`YangContext`].
 ///
-/// Le constructeur se consomme à chaque appel (style « builder » par valeur). Voir la
-/// documentation du module pour les règles de résolution et de rendu des erreurs.
+/// The constructor is consumed on each call ("builder" style, by value). See the module
+/// documentation for the resolution and error-rendering rules.
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -314,17 +314,17 @@ pub struct InfoModule {
 /// ```
 #[derive(Debug, Default)]
 pub struct ContextBuilder {
-    /// Répertoires de recherche, dans l'ordre des appels.
+    /// Search directories, in the order of the calls.
     paths: Vec<PathBuf>,
-    /// Textes disponibles pour les `import` / `include` (sans doublon).
+    /// Texts available for `import` / `include` (no duplicates).
     texts: Vec<ModuleText>,
-    /// Modules à implémenter, dans l'ordre des appels.
+    /// Modules to implement, in the order of the calls.
     requests: Vec<Request>,
-    /// Fonctionnalités demandées, par module.
+    /// Requested features, per module.
     functions: Vec<(String, Functions)>,
 }
 
-/// Texte d'un module ou d'un sous-module mis à disposition de libyang.
+/// Text of a module or submodule made available to libyang.
 #[derive(Debug, Clone)]
 pub(crate) struct ModuleText {
     pub name: String,
@@ -333,17 +333,17 @@ pub(crate) struct ModuleText {
     pub format: FormatSource,
 }
 
-/// Un module à implémenter.
+/// A module to implement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Request {
     pub name: String,
     pub revision: Option<String>,
-    /// Vrai pour `load_module(name, None)` : « la révision la plus récente », sans conflit
-    /// possible avec une révision précise demandée par ailleurs (libyang tranche).
+    /// True for `load_module(name, None)`: "the most recent revision", with no conflict
+    /// possible with a specific revision requested elsewhere (libyang decides).
     pub wildcard: bool,
 }
 
-/// Fonctionnalités demandées pour un module.
+/// Requested features for a module.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Functions {
     pub all_of_them: bool,
@@ -379,7 +379,7 @@ impl ContextBuilder {
         &mut self.functions[position].1
     }
 
-    /// Ajoute un texte (module ou sous-module) ; `implemented` demande aussi son implémentation.
+    /// Adds a text (module or submodule); `implemented` also requests its implementation.
     fn add_text(
         mut self,
         text: &str,
@@ -431,7 +431,7 @@ impl ContextBuilder {
         Ok(self)
     }
 
-    /// Chaque répertoire de recherche existe et se lit.
+    /// Each search directory exists and is readable.
     fn verify_paths(&self) -> Result<(), YangError> {
         for path in &self.paths {
             let io = |e: std::io::Error| YangError::Io {
@@ -450,7 +450,7 @@ impl ContextBuilder {
         Ok(())
     }
 
-    /// Deux révisions différentes à implémenter pour un même module.
+    /// Two different revisions to implement for the same module.
     fn verify_revisions(&self) -> Result<(), YangError> {
         for (i, d) in self.requests.iter().enumerate() {
             let first = self.requests.iter().position(|a| a.name == d.name);
@@ -479,7 +479,7 @@ impl ContextBuilder {
     }
 }
 
-/// `name@révision` ou `name`.
+/// `name@révision` or `name`.
 pub(crate) fn revision_name(name: &str, revision: Option<&str>) -> String {
     match revision {
         Some(r) => format!("{name}@{r}"),
@@ -487,12 +487,12 @@ pub(crate) fn revision_name(name: &str, revision: Option<&str>) -> String {
     }
 }
 
-/// Identifiant de module acceptable : identifiant YANG de 255 octets au plus.
+/// Acceptable module identifier: a YANG identifier of at most 255 bytes.
 pub(crate) fn identifier_valid(name: &str) -> bool {
     name.len() <= NAME_MAX_LENGTH && is_identifier(name)
 }
 
-/// Révision `AAAA-MM-JJ`.
+/// Revision `AAAA-MM-JJ`.
 pub(crate) fn revision_valid(revision: &str) -> bool {
     let b = revision.as_bytes();
     b.len() == 10
@@ -502,10 +502,10 @@ pub(crate) fn revision_valid(revision: &str) -> bool {
         })
 }
 
-/// Nom de module quand le texte ne permet pas de le lire.
+/// Module name when the text does not allow reading it.
 const UNKNOWN: &str = "(inconnu)";
 
-/// Contrôles faits avant tout appel à libyang : taille, caractères interdits en XML 1.0 (dont NUL).
+/// Checks done before any call to libyang: size, characters forbidden in XML 1.0 (including NUL).
 fn verify_module_text(text: &str) -> Result<(), YangError> {
     if text.len() > MODULE_SIZE_MAX {
         return Err(YangError::Syntax {
@@ -528,7 +528,7 @@ fn verify_module_text(text: &str) -> Result<(), YangError> {
     Ok(())
 }
 
-/// Lit un fichier de module : format d'après l'extension, UTF-8.
+/// Reads a module file: format from the extension, UTF-8.
 fn read_module_file(path: &Path) -> Result<(String, FormatSource), YangError> {
     let io = |e: std::io::Error| YangError::Io {
         path: path.to_path_buf(),
@@ -567,7 +567,7 @@ fn read_module_file(path: &Path) -> Result<(String, FormatSource), YangError> {
 }
 
 impl ContextBuilder {
-    /// Constructeur vide : aucun module, aucun chemin de recherche.
+    /// Empty constructor: no module, no search path.
     ///
     /// ```no_run
     /// use nos_yang::context::ContextBuilder;
@@ -577,10 +577,10 @@ impl ContextBuilder {
         ContextBuilder::default()
     }
 
-    /// Ajoute un répertoire de recherche (après les précédents). Ne lit rien.
+    /// Adds a search directory (after the previous ones). Reads nothing.
     ///
-    /// Le chemin est conservé tel quel ; s'il n'existe pas ou n'est pas lisible,
-    /// `YangError::Io { path }` (avec ce chemin exact) est rendue au plus tard par `compile()`.
+    /// The path is kept as is; if it does not exist or is not readable,
+    /// `YangError::Io { path }` (with this exact path) is returned at the latest by `compile()`.
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -592,13 +592,13 @@ impl ContextBuilder {
         self
     }
 
-    /// Ajoute et **implémente** un module donné par son texte.
+    /// Adds and **implements** a module given by its text.
     ///
-    /// Le nom et la révision viennent du texte. Un texte vide ou qui n'est pas du YANG/YIN rend
-    /// `Syntax` (jamais de panique), avec `line` selon la règle du module ; un texte YIN avec
-    /// `<!DOCTYPE` rend `Syntax`. Taille maximale du texte : 16 Mio (`16 * 1024 * 1024` octets),
-    /// au-delà `Syntax`. Le texte est refusé s'il
-    /// contient un caractère interdit en XML 1.0 (dont NUL) : `Syntax`.
+    /// The name and revision come from the text. An empty text, or one that is not YANG/YIN, returns
+    /// `Syntax` (never a panic), with `line` according to the module rule; a YIN text with
+    /// `<!DOCTYPE` returns `Syntax`. Maximum text size: 16 MiB (`16 * 1024 * 1024` bytes);
+    /// beyond that, `Syntax`. The text is refused if it
+    /// contains a character forbidden in XML 1.0 (including NUL): `Syntax`.
     ///
     /// ```no_run
     /// use nos_yang::context::{ContextBuilder, FormatSource};
@@ -615,11 +615,11 @@ impl ContextBuilder {
         self.add_text(text, format, true)
     }
 
-    /// Ajoute et **implémente** un module lu dans un fichier.
+    /// Adds and **implements** a module read from a file.
     ///
-    /// Le format vient de l'extension : `.yang` ou `.yin` (casse indifférente). Fichier illisible :
-    /// `Io { path }` (le chemin donné). Autre extension : `Syntax` (module = nom du fichier sans
-    /// extension). Contenu non UTF-8 : `Syntax`.
+    /// The format comes from the extension: `.yang` or `.yin` (case-insensitive).
+    /// Unreadable file: `Io { path }` (the given path). Other extension: `Syntax` (module
+    /// = file name without extension). Non-UTF-8 content: `Syntax`.
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -634,11 +634,11 @@ impl ContextBuilder {
         self.add_text(&text, format, true)
     }
 
-    /// Charge et **implémente** un module depuis les chemins de recherche.
+    /// Loads and **implements** a module from the search paths.
     ///
-    /// `revision: Some(r)` exige exactement `r`. `None` prend la révision la plus récente
-    /// disponible. Module absent des chemins : `ModuleMissing { name, revision }` (rendu par cet
-    /// appel). Ses `import` sont résolus comme décrit dans la documentation du module.
+    /// `revision: Some(r)` requires exactly `r`. `None` takes the most recent revision
+    /// available. Module absent from the paths: `ModuleMissing { name, revision }` (returned by this
+    /// call). Its `import` are resolved as described in the module documentation.
     ///
     /// ```no_run
     /// use nos_yang::context::ContextBuilder;
@@ -671,12 +671,12 @@ impl ContextBuilder {
         Ok(self)
     }
 
-    /// Demande l'activation de fonctionnalités d'un module (cumulatif, sans doublon).
+    /// Requests activation of features of a module (cumulative, no duplicates).
     ///
-    /// Une liste vide ne fait rien. Rien n'est vérifié ici : à `compile()`, un nom absent du module
-    /// rend `UnknownFeature { module, name }` ; un module absent du contexte rend
-    /// `ModuleMissing { name: module, revision: None }` ; un module non implémenté rend
-    /// `Compilation`. Sans appel, **aucune** fonctionnalité n'est active (RFC 7950 §7.20.1).
+    /// An empty list does nothing. Nothing is checked here: for `compile()`, a name absent from the module
+    /// returns `UnknownFeature { module, name }`; a module absent from the context returns
+    /// `ModuleMissing { name: module, revision: None }`; a non-implemented module returns
+    /// `Compilation`. Without a call, **no** feature is active (RFC 7950 §7.20.1).
     ///
     /// ```no_run
     /// use nos_yang::context::ContextBuilder;
@@ -696,7 +696,7 @@ impl ContextBuilder {
         self
     }
 
-    /// Demande l'activation de **toutes** les fonctionnalités du module (l'emporte sur
+    /// Requests activation of **all** features of the module (overrides
     /// `activate_features`).
     ///
     /// ```no_run
@@ -708,12 +708,12 @@ impl ContextBuilder {
         self
     }
 
-    /// Compile l'ensemble et rend le contexte immuable.
+    /// Compiles the set and returns the context immutable.
     ///
-    /// Erreurs possibles : toutes celles de [`YangError`] qui concernent les modules. Les modules
-    /// sont traités dans l'ordre d'ajout ; la première erreur est rendue. Deux révisions
-    /// implémentées d'un même module : `RevisionConflict` (RFC 7950 §5.6.5). Une déviation dont la
-    /// cible n'existe pas, ou qui rendrait le modèle invalide : `Compilation` (RFC 7950 §7.20.3).
+    /// Possible errors: all those of [`YangError`] that concern modules. Modules are processed in the order
+    /// they were added; the first error is returned. Two implemented revisions of the same module: `RevisionConflict`
+    /// (RFC 7950 §5.6.5). A deviation whose target does not exist, or that would make the model invalid: `Compilation`
+    /// (RFC 7950 §7.20.3).
     ///
     /// ```no_run
     /// use nos_yang::context::ContextBuilder;
@@ -733,9 +733,9 @@ impl ContextBuilder {
     }
 }
 
-/// Contexte YANG compilé : immuable, `Send + Sync`, partagé par `Arc<YangContext>`.
+/// Compiled YANG context: immutable, `Send + Sync`, shared by `Arc<YangContext>`.
 ///
-/// Toutes les méthodes sont déterministes : mêmes modules, mêmes résultats, dans le même ordre.
+/// All methods are deterministic: same modules, same results, in the same order.
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -747,17 +747,17 @@ impl ContextBuilder {
 /// # Ok(()) }
 /// ```
 pub struct YangContext {
-    /// Modules listés, triés par nom puis révision.
+    /// Listed modules, sorted by name then revision.
     modules: Vec<InfoModule>,
-    /// Nom vers le module retenu par `module()`.
+    /// Name to the module retained by `module()`.
     by_name: HashMap<String, usize>,
-    /// Espace de noms vers le module retenu.
+    /// Namespace to the retained module.
     by_space: HashMap<String, usize>,
-    /// Empreinte, calculée à la compilation.
+    /// Fingerprint, computed at compile time.
     fingerprint: SchemaFingerprint,
-    /// Schéma copié hors de libyang.
+    /// Schema copied out of libyang.
     schema: Schema,
-    /// Contexte libyang (gardé pour la vérification des motifs).
+    /// libyang context (kept for pattern checking).
     binding: Link,
 }
 
@@ -772,7 +772,7 @@ impl fmt::Debug for YangContext {
 }
 
 impl YangContext {
-    /// Assemble le contexte à partir du résultat de la liaison.
+    /// Assembles the context from the result of the binding.
     fn assemble(compile: binding::Compile) -> YangContext {
         let binding::Compile {
             modules,
@@ -811,7 +811,7 @@ impl YangContext {
     }
 }
 
-/// Pour chaque clé, le module implémenté, sinon le plus récent (`modules` est trié).
+/// For each key, the implemented module, otherwise the most recent (`modules` is sorted).
 fn choose<'a>(
     modules: &'a [InfoModule],
     key: impl Fn(&'a InfoModule) -> &'a str,
@@ -830,7 +830,7 @@ fn choose<'a>(
 }
 
 impl YangContext {
-    /// Tous les modules listés, triés par nom puis révision (absente avant les autres).
+    /// All listed modules, sorted by name then revision (absent before the others).
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -841,8 +841,8 @@ impl YangContext {
         self.modules.clone()
     }
 
-    /// Les mêmes modules que [`YangContext::modules`], **par référence** (aucune copie), pour
-    /// l'usage répété par élément. Temps constant.
+    /// The same modules as [`YangContext::modules`], **by reference** (no copy),
+    /// for repeated use per element. Constant time.
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -853,7 +853,7 @@ impl YangContext {
         &self.modules
     }
 
-    /// Comme [`YangContext::module`], par référence ; temps constant ou logarithmique.
+    /// As [`YangContext::module`], by reference; constant or logarithmic time.
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -864,7 +864,7 @@ impl YangContext {
         self.by_name.get(name).map(|&i| &self.modules[i])
     }
 
-    /// Le module de ce nom : sa révision **implémentée** si elle existe, sinon la plus récente.
+    /// The module of this name: its **implemented** revision if it exists, otherwise the most recent.
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -875,7 +875,7 @@ impl YangContext {
         self.module_ref(name).cloned()
     }
 
-    /// Le module d'un espace de noms XML (même règle de choix que [`YangContext::module`]).
+    /// The module of an XML namespace (same selection rule as [`YangContext::module`]).
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -888,28 +888,28 @@ impl YangContext {
             .map(|&i| self.modules[i].clone())
     }
 
-    /// Nœud désigné par un chemin de schéma texte.
+    /// Node designated by a text schema path.
     ///
-    /// # Format du chemin
+    /// # Path format
     ///
     /// `/module:node/node/other-module:node`.
     ///
-    /// - Il commence par `/`. Chaque pas est un identifiant YANG (`[A-Za-z_][A-Za-z0-9_.-]*`),
-    ///   éventuellement précédé de `module:` (nom du **module**, jamais le préfixe).
-    /// - Le premier pas porte **toujours** le nom du module. Un pas suivant ne le porte que si le
-    ///   module change par rapport au pas précédent ; un préfixe redondant (égal au module du pas
-    ///   précédent) est toléré en entrée, jamais produit par `schema_path`.
-    /// - `choice` et `case` n'apparaissent jamais dans le chemin (on passe de `interface` à `vlan`
-    ///   sans nommer le choix). `input` et `output` d'un `rpc` ou d'une `action` sont de vrais pas.
-    /// - Sont refusés (`InvalidSchemaPath`, avec une raison) : chaîne vide, `/` seul, chemin
-    ///   relatif, pas vide (`//`, `/` final), premier pas sans module, identifiant mal formé,
-    ///   espace, prédicat (`[`), `*`, `.`, `..`.
+    /// - It starts with `/`. Each step is a YANG identifier (`[A-Za-z_][A-Za-z0-9_.-]*`),
+    ///   optionally preceded by `module:` (name of the **module**, never the prefix).
+    /// - The first step **always** carries the module name. A following step carries it only if the module
+    ///   changes from the previous step; a redundant prefix (equal to the module of the previous step) is
+    ///   tolerated on input, never produced by `schema_path`.
+    /// - `choice` and `case` never appear in the path (we go from `interface` to `vlan`
+    ///   without naming the choice). `input` and `output` of a `rpc` or of a `action` are real steps.
+    /// - Refused (`InvalidSchemaPath`, with a reason): empty string, `/` alone, relative
+    ///   path, empty step (`//`, `/` final), first step without module,
+    ///   malformed identifier, space, predicate (`[`), `*`, `.`, `..`.
     ///
-    /// Un chemin bien formé qui ne désigne rien (module inconnu, nœud absent ou supprimé par une
-    /// déviation, nœud d'une fonctionnalité inactive, préfixe manquant après un changement de
-    /// module) rend `NodeMissing { path }`.
+    /// A well-formed path that designates nothing (unknown module,
+    /// node absent or removed by a deviation, node of an inactive
+    /// feature, missing prefix after a module change) returns `NodeMissing { path }`.
     ///
-    /// Complexité : temps constant ou logarithmique (index construit à la compilation).
+    /// Complexity: constant or logarithmic time (index built at compile time).
     ///
     /// ```no_run
     /// # fn main() -> Result<(), nos_yang::errors::YangError> {
@@ -923,9 +923,9 @@ impl YangContext {
         Ok(NodeSchema::new(self, idx))
     }
 
-    /// Nœud d'un identifiant (voir [`SchemaNodeId`] pour la validité). Un identifiant produit par un
-    /// contexte de **même empreinte** rend le même nœud ; un rang inexistant rend `None`. Temps
-    /// constant.
+    /// Node of an identifier (see [`SchemaNodeId`] for validity). An identifier
+    /// produced by a context with the **same fingerprint** returns the
+    /// same node; a non-existent rank returns `None`. Constant time.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), nos_yang::errors::YangError> {
@@ -942,11 +942,11 @@ impl YangContext {
         }
     }
 
-    /// Nœuds de données de premier niveau des modules **implémentés**.
+    /// Top-level data nodes of the **implemented** modules.
     ///
-    /// Ni `rpc` ni `notification`. Un `choice` de premier niveau est traversé : ses nœuds de
-    /// données sont des racines, jamais le `choice` ni ses `case`. Tri : nom de module, puis ordre
-    /// de définition dans le schéma compilé.
+    /// Neither `rpc` nor `notification`. A top-level `choice` is traversed: its data
+    /// nodes are roots, never the `choice` nor its `case`. Sort: module
+    /// name, then definition order in the compiled schema.
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -961,8 +961,8 @@ impl YangContext {
             .collect()
     }
 
-    /// Les `rpc` de premier niveau des modules **implémentés** (même ordre que
-    /// [`YangContext::roots`] : nom de module, puis ordre de définition).
+    /// The top-level `rpc` of the **implemented** modules (same order as
+    /// [`YangContext::roots`]: module name, then definition order).
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -977,7 +977,7 @@ impl YangContext {
             .collect()
     }
 
-    /// L'identité `module:name` (nom du module qui la définit), ou `None` si elle n'existe pas.
+    /// The identity `module:name` (name of the module that defines it), or `None` if it does not exist.
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -993,8 +993,8 @@ impl YangContext {
         }
     }
 
-    /// Identités dérivées de `base`, directement ou non : fermeture transitive, triée (ordre de
-    /// [`Identity`]), sans doublon, **sans la base elle-même**. Vide pour une identité inconnue.
+    /// Identities derived from `base`, directly or not: transitive closure, sorted (order of
+    /// [`Identity`]), without duplicates, **without the base itself**. Empty for an unknown identity.
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -1006,12 +1006,12 @@ impl YangContext {
         self.schema.derived_all(base)
     }
 
-    /// Empreinte du jeu de modules (voir [`SchemaFingerprint`] pour le calcul). Calculée à la
-    /// compilation ; temps constant.
+    /// Fingerprint of the module set (see [`SchemaFingerprint`] for the computation). Computed at compile
+    /// time; constant time.
     ///
-    /// Invariant exact : `ctx.library().fingerprint() == ctx.fingerprint()` (toujours). Les modules
-    /// internes de libyang qui sont importés sont listés, donc comptés ; leur révision dépend de la
-    /// version de libyang embarquée, qui est donc figée avec la version de `yang3`.
+    /// Exact invariant: `ctx.library().fingerprint() == ctx.fingerprint()` (always). The internal libyang modules that are imported are listed, and
+    /// therefore counted; their revision depends on the version of libyang embedded, which is therefore
+    /// frozen with the version of `yang3`.
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -1024,31 +1024,31 @@ impl YangContext {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Aides partagées avec `library.rs` (WP111), restreintes à `pub(crate)`. `parse_module`
-// et ses types sont, eux, des API publiques documentées (consommateurs M6).
+// Helpers shared with `library.rs` (WP111), restricted to `pub(crate)`. `parse_module`
+// and its types are, for their part, documented public APIs (M6 consumers).
 // ---------------------------------------------------------------------------------------------
 
-/// Une ligne du calcul d'empreinte.
+/// One line of the fingerprint computation.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ModuleFingerprint<'a> {
-    /// Nom du module.
+    /// Module name.
     pub name: &'a str,
-    /// Révision, si connue.
+    /// Revision, if known.
     pub revision: Option<&'a str>,
-    /// `true` si implémenté.
+    /// `true` if implemented.
     pub implemented: bool,
-    /// Fonctionnalités actives (ordre quelconque).
+    /// Active features (any order).
     pub features: &'a [String],
-    /// Modules de déviation (ordre quelconque).
+    /// Deviation modules (any order).
     pub deviations: &'a [String],
 }
 
-/// Calcule l'empreinte de modules dans un ordre quelconque. **Précondition** : les noms,
-/// révisions, fonctionnalités et déviations sont déjà validés (identifiants YANG, révision
-/// `AAAA-MM-JJ`, aucun espace ni saut de ligne) ; `Some("")` est normalisé en `None` **avant** (par
-/// les constructeurs de `ModuleSet` et par `YangContext`). La fonction ne valide rien. Calcul : trie une copie, construit le texte
-/// décrit sur [`SchemaFingerprint`] puis le hache en SHA-256. Partagé par
-/// [`YangContext::fingerprint`] et `ModuleSet::fingerprint` pour garantir l'égalité des deux.
+/// Computes the fingerprint of modules in any order. **Precondition**: names,
+/// revisions, features and deviations are already validated (YANG identifiers, revision
+/// `AAAA-MM-JJ`, no space or line break); `Some("")` is normalized to `None` **beforehand** (by
+/// the constructors of `ModuleSet` and by `YangContext`). The function validates nothing. Computation: sorts a copy, builds the text
+/// described in [`SchemaFingerprint`] then hashes it with SHA-256. Shared by
+/// [`YangContext::fingerprint`] and `ModuleSet::fingerprint` to guarantee their equality.
 pub(crate) fn compute_fingerprint(modules: &[ModuleFingerprint<'_>]) -> SchemaFingerprint {
     let mut sort: Vec<&ModuleFingerprint<'_>> = modules.iter().collect();
     sort.sort_by(|a, b| {
@@ -1073,47 +1073,47 @@ pub(crate) fn compute_fingerprint(modules: &[ModuleFingerprint<'_>]) -> SchemaFi
     SchemaFingerprint(Sha256::digest(text.as_bytes()).into())
 }
 
-/// Nature d'une dépendance d'un module.
+/// Nature of a dependency of a module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DependencyKind {
-    /// Énoncé `import`.
+    /// `import` statement.
     Import,
-    /// Énoncé `include`.
+    /// `include` statement.
     Inclusion,
 }
 
-/// Dépendance (`import` ou `include`) lue dans le texte d'un module.
+/// Dependency (`import` or `include`) read from the text of a module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleDependency {
-    /// Nom du module ou sous-module visé.
+    /// Name of the targeted module or submodule.
     pub name: String,
-    /// `revision-date` demandée, si présente.
+    /// Requested `revision-date`, if present.
     pub revision: Option<String>,
-    /// Import ou inclusion.
+    /// Import or include.
     pub kind: DependencyKind,
 }
 
-/// En-tête d'un module lu sans le compiler : API publique pour M6 (téléchargement des dépendances
-/// d'un module, WP104 / WP105 / WP120).
+/// Module header read without compiling it: public API for M6 (downloading the dependencies of a
+/// module, WP104 / WP105 / WP120).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleAnalysis {
-    /// Nom du module ou du sous-module.
+    /// Name of the module or submodule.
     pub name: String,
-    /// Révision la plus récente déclarée.
+    /// Most recent declared revision.
     pub revision: Option<String>,
-    /// `import` et `include`, dans l'ordre du texte.
+    /// `import` and `include`, in text order.
     pub dependencies: Vec<ModuleDependency>,
 }
 
-/// Lit le nom, la révision et les dépendances d'un texte YANG ou YIN **sans** le compiler (sans
-/// résoudre aucun import). Sert à `from_set` (fermeture des dépendances), à `ModuleDirectory`
-/// (vérification de la révision d'un fichier sans révision dans son nom) et à M6
-/// (`CacheSchemas::fill` télécharge, après les entrées d'un jeu, les modules que leurs
-/// `import` / `include` désignent hors du jeu : voir [`ContextBuilder::from_set`]).
+/// Reads the name, revision and dependencies of a YANG or YIN text
+/// **without** compiling it (without resolving any import). Used for `from_set`
+/// (dependency closure), for `ModuleDirectory` (checking the revision of a file without a
+/// revision in its name) and for M6 (`CacheSchemas::fill` downloads, after the entries of a
+/// set, the modules that their `import` / `include` designate outside the set: see [`ContextBuilder::from_set`]).
 ///
-/// Les commentaires et les chaînes sont respectés ; `ModuleAnalysis::dependencies` suit l'ordre du
-/// texte, sans doublon exact. Erreurs : `Syntax` (dont YIN avec `<!DOCTYPE`). Un sous-module est
-/// analysé comme un module (son nom est celui du sous-module).
+/// Comments and strings are respected; `ModuleAnalysis::dependencies` follows text order, without
+/// exact duplicates. Errors: `Syntax` (including YIN with `<!DOCTYPE`). A submodule
+/// is parsed like a module (its name is that of the submodule).
 ///
 /// ```no_run
 /// use nos_yang::context::{parse_module, FormatSource};
@@ -1127,8 +1127,8 @@ pub fn parse_module(text: &str, format: FormatSource) -> Result<ModuleAnalysis, 
 }
 
 impl ContextBuilder {
-    /// Met un module à disposition des `import`/`include` **sans l'implémenter** (réservé à
-    /// `from_set`). Nom et révision viennent du texte. Même erreurs que `add_module_text`.
+    /// Makes a module available to `import`/`include` **without implementing it** (reserved for
+    /// `from_set`). Name and revision come from the text. Same errors as `add_module_text`.
     pub(crate) fn add_import_text(
         self,
         text: &str,
@@ -1138,8 +1138,8 @@ impl ContextBuilder {
     }
 }
 
-/// Ne sert qu'à vérifier à la compilation que le contexte et les nœuds sont partageables entre
-/// fils. WP110 conserve cette vérification.
+/// Only used to check at compile time that the context and the nodes can be shared between threads.
+/// WP110 keeps this check.
 const fn requires_send_sync<T: Send + Sync>() {}
 const _: () = requires_send_sync::<YangContext>();
 const _: () = requires_send_sync::<NodeSchema<'static>>();
@@ -1149,13 +1149,13 @@ const _: () = requires_send_sync::<LeafType<'static>>();
 const _: () = requires_send_sync::<CanonicalValue>();
 
 // ---------------------------------------------------------------------------------------------
-// Analyse d'en-tête (sans compilation) : YANG par un petit lexeur, YIN par `quick-xml`.
+// Header analysis (without compilation): YANG by a small lexer, YIN by `quick-xml`.
 // ---------------------------------------------------------------------------------------------
 
-/// Profondeur maximale d'imbrication acceptée par l'analyse d'en-tête.
+/// Maximum nesting depth accepted by header analysis.
 const MAX_DEPTH: usize = 512;
 
-/// Numéro de ligne (à partir de 1) d'un décalage en octets.
+/// Line number (starting from 1) of a byte offset.
 fn line_of(text: &str, offset: usize) -> u32 {
     let end = offset.min(text.len());
     let n = text.as_bytes()[..end]
@@ -1165,28 +1165,28 @@ fn line_of(text: &str, offset: usize) -> u32 {
     u32::try_from(n + 1).unwrap_or(u32::MAX)
 }
 
-/// Un énoncé YANG gardé par l'analyse (les niveaux profonds sont jetés).
+/// A YANG statement kept by the analysis (deep levels are discarded).
 struct Statement {
     keyword: String,
     argument: Option<String>,
     children: Vec<Statement>,
 }
 
-/// Jeton YANG.
+/// YANG token.
 #[derive(Debug, PartialEq, Eq)]
 enum Token {
-    /// Chaîne (le booléen vaut `true` si elle était entre guillemets).
+    /// String (the boolean is `true` if it was in quotes).
     Word(String, bool),
     OpeningBrace,
     ClosingBrace,
     Semicolon,
 }
 
-/// Lexeur YANG (RFC 7950 §6.1).
+/// YANG lexer (RFC 7950 §6.1).
 struct Lexer<'a> {
     text: &'a str,
     pos: usize,
-    /// Dernier décalage dont les fins de ligne ont été comptées, et le numéro de ligne trouvé.
+    /// Last offset whose line ends have been counted, and the line number found.
     count_pos: usize,
     count_line: u32,
 }
@@ -1196,8 +1196,8 @@ impl<'a> Lexer<'a> {
         &self.text[self.pos..]
     }
 
-    /// Numéro de ligne (à partir de 1) de la position courante. Le décalage ne recule jamais :
-    /// le comptage est incrémental (temps linéaire sur tout le texte).
+    /// Line number (starting from 1) of the current position. The offset never goes back: the counting
+    /// is incremental (linear time over the whole text).
     fn line(&mut self) -> u32 {
         let n = self.text.as_bytes()[self.count_pos..self.pos]
             .iter()
@@ -1210,7 +1210,7 @@ impl<'a> Lexer<'a> {
         self.count_line
     }
 
-    /// Saute espaces et commentaires. Rend une erreur si un commentaire n'est pas fermé.
+    /// Skips spaces and comments. Returns an error if a comment is not closed.
     fn skip_blanks(&mut self) -> Result<(), (u32, String)> {
         loop {
             let remains = self.remains();
@@ -1234,7 +1234,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Jeton suivant avec la ligne où il commence ; `None` à la fin du texte.
+    /// Next token with the line where it starts; `None` at the end of the text.
     fn next(&mut self) -> Result<Option<(Token, u32)>, (u32, String)> {
         self.skip_blanks()?;
         let line = self.line();
@@ -1311,12 +1311,12 @@ impl<'a> Lexer<'a> {
     }
 }
 
-/// Analyseur d'énoncés YANG.
+/// YANG statement parser.
 struct YangParser<'a> {
     lexer: Lexer<'a>,
-    /// Jeton lu d'avance.
+    /// Token read in advance.
     taken: Option<(Token, u32)>,
-    /// Nom du module, dès qu'il est lu.
+    /// Module name, as soon as it is read.
     name: Option<String>,
 }
 
@@ -1349,7 +1349,7 @@ impl YangParser<'_> {
             Some((_, l)) => return Err((Some(l), "mot-clé attendu".to_owned())),
             None => return Err((None, "énoncé attendu en fin de texte".to_owned())),
         };
-        // Argument éventuel, avec concaténation par « + ».
+        // Optional argument, with concatenation by "+".
         let mut argument: Option<String> = None;
         if let Some((Token::Word(..), _)) = self.look()? {
             if let Some((Token::Word(a, _), _)) = self.next()? {
@@ -1427,7 +1427,7 @@ fn syntax(module: Option<&str>, line: Option<u32>, message: String) -> YangError
     }
 }
 
-/// Date la plus récente parmi des révisions `AAAA-MM-JJ`.
+/// Most recent date among `AAAA-MM-JJ` revisions.
 fn more_recent_entry(revisions: impl Iterator<Item = String>) -> Option<String> {
     revisions.max()
 }
@@ -1454,7 +1454,7 @@ fn parse_yang(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
         .statement(0)
         .map_err(|(l, m)| syntax(parser.name.as_deref(), l, m))?;
     let known_name = parser.name.clone();
-    // Rien ne doit suivre l'énoncé racine.
+    // Nothing may follow the root statement.
     if let Some((_, l)) = parser
         .next()
         .map_err(|(l, m)| syntax(known_name.as_deref(), l, m))?
@@ -1676,7 +1676,7 @@ fn parse_yin(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
     ))
 }
 
-/// Analyse d'en-tête qui dit aussi si le texte est celui d'un sous-module.
+/// Header analysis that also says whether the text is that of a submodule.
 pub(crate) fn parse_internal(
     text: &str,
     format: FormatSource,
@@ -1727,7 +1727,7 @@ mod tests {
         };
         let expected = "d93567a414d89dd6f2e15a6896a58bf3cacae23b750a55633b50f108bdf3be6e";
         assert_eq!(compute_fingerprint(&[a, b]).to_string(), expected);
-        // L'ordre des entrées ne compte pas.
+        // The order of the entries does not matter.
         assert_eq!(compute_fingerprint(&[b, a]).to_string(), expected);
     }
 
@@ -1772,7 +1772,7 @@ mod tests {
             assert!(!views.contains(&e));
             views.push(e);
         }
-        // `Some("")` vaut `None`.
+        // `Some("")` equals `None`.
         let without = ModuleFingerprint {
             revision: None,
             ..base
@@ -1782,7 +1782,7 @@ mod tests {
             ..base
         };
         assert_eq!(compute_fingerprint(&[without]), compute_fingerprint(&[empty_rev]));
-        // Les fonctionnalités sont triées.
+        // Features are sorted.
         let ab = vec!["a".to_owned(), "b".to_owned()];
         let ba = vec!["b".to_owned(), "a".to_owned()];
         assert_eq!(
@@ -1967,11 +1967,11 @@ mod tests {
                 wildcard: false
             }]
         );
-        // Même texte : idempotent.
+        // Same text: idempotent.
         let c = c.add_module_text(text, FormatSource::Yang).unwrap();
         assert_eq!(c.texts().len(), 1);
         assert_eq!(c.requests().len(), 1);
-        // Texte différent pour le même nom@révision.
+        // Different text for the same name@revision.
         let other = format!("{text} // variante");
         match c.add_module_text(&other, FormatSource::Yang) {
             Err(YangError::Compilation {
@@ -1995,7 +1995,7 @@ mod tests {
         let sub = "submodule s { belongs-to m { prefix m; } }";
         let r = ContextBuilder::new().add_module_text(sub, FormatSource::Yang);
         assert!(matches!(r, Err(YangError::Compilation { .. })));
-        // Mais un sous-module peut être mis à disposition d'un `include`.
+        // But a submodule can be made available to a `include`.
         let c = ContextBuilder::new()
             .add_import_text(sub, FormatSource::Yang)
             .unwrap();
@@ -2129,7 +2129,7 @@ mod tests {
     #[test]
     fn exact_maximum_text_size() {
         let at_most = " ".repeat(MODULE_SIZE_MAX);
-        assert_eq!(MODULE_SIZE_MAX, 64 * 1024 * 1024); // contrat WP101 §2 amendé (WP830)
+        assert_eq!(MODULE_SIZE_MAX, 64 * 1024 * 1024); // WP101 §2 contract amended (WP830)
         assert!(verify_module_text(&at_most).is_ok());
         let too_much = " ".repeat(MODULE_SIZE_MAX + 1);
         assert!(matches!(

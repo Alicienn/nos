@@ -46,8 +46,8 @@ __all__ = [
     "single_write_trans",
 ]
 
-# Constantes d'interface (faits d'interoperabilite). Hors `__all__` : elles ne comptent pas parmi
-# les noms publics valides, mais un paquet client peut les lire (`ncs.maapi.MOVE_FIRST`).
+# Interface constants (interoperability facts). Outside `__all__`: they do not count among the
+# valid public names, but a client package can read them (`ncs.maapi.MOVE_FIRST`).
 LOAD_SCHEMAS_LOAD = True
 LOAD_SCHEMAS_SKIP = False
 LOAD_SCHEMAS_RELOAD = 2
@@ -312,7 +312,7 @@ class CommitParams(object):
         """
         return self._label
 
-    # Reglages et lectures sans effet en J6 : squelettes.
+    # Settings and reads with no effect in J6: stubs.
 
     def commit_queue_async(self):
         """File d'attente de commit asynchrone.
@@ -1123,7 +1123,7 @@ class Maapi(object):
         """
         return self.set_elem(th, value, path)
 
-    # Squelettes : toute la suite leve `NotImplementedError` ... "non pris en charge par NOS".
+    # Stubs: the whole suite raises `NotImplementedError` ... "not supported by NOS".
 
     def attach(self, ctx_or_th, hashed_ns=0, usid=0):
         """Se rattacher a une transaction existante.

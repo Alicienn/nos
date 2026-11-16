@@ -1,20 +1,20 @@
-//! Tests d'acceptation verrouillés (WP122T) : détection des écarts entre la copie gardée et
-//! l'équipement (`check-sync`, `compare-config`), sans faux écart dû aux valeurs par défaut ni à
-//! l'ordre des listes `ordered-by system`.
+//! Locked acceptance tests (WP122T): detection of drift between the kept copy and
+//! the device (`check-sync`, `compare-config`), with no false drift due to default values nor to
+//! the order of lists `ordered-by system`.
 //!
-//! Écrits contre le contrat `nos-devices` (WP105) et le simulateur `nos-testkit`, joint par SSH.
-//! Le module YANG de test est écrit ici (chaîne) et servi par `get-schema`. Les changements « hors
-//! de l'outil » se font directement sur le simulateur (`replace_config`) : le simulateur ne
-//! connaît pas `with-defaults`, donc le test décide de ce que l'équipement renvoie.
+//! Written against the contract `nos-devices` (WP105) and the simulator `nos-testkit`, reached over SSH.
+//! The test YANG module is written here (string) and served by `get-schema`. Changes made "outside
+//! the tool" are made directly on the simulator (`replace_config`): the simulator does not
+//! know `with-defaults`, so the test decides what the device returns.
 //!
-//! Identifiants : l'édition 2024 interdit `set_var` (`unsafe_code = "forbid"`). Le simulateur
-//! accepte donc, comme utilisateur et mot de passe, les **valeurs** de deux variables
-//! d'environnement déjà présentes (et non secrètes) ; la fiche de l'équipement ne porte que leurs
-//! noms. Aucun secret n'est écrit dans ce fichier.
+//! Credentials: the 2024 edition forbids `set_var` (`unsafe_code = "forbid"`). The simulator
+//! therefore accepts, as user and password, the **values** of two environment variables
+//! already present (and not secret); the device record only carries their
+//! names. No secret is written in this file.
 //!
-//! Choix de lecture (rien de non promis n'est figé) : les tests de listes ne comptent pas les
-//! changements `Moved` (une inversion peut en donner un ou deux) ; ils exigent « au moins un » et
-//! aucun autre genre.
+//! Reading choice (nothing not promised is frozen): list tests do not count the
+//! changes `Moved` (an inversion may yield one or two); they require "at least one" and
+//! no other kind.
 
 #[cfg(test)]
 mod tests {
@@ -43,7 +43,7 @@ mod tests {
     const NS: &str = "urn:nosopensource:test:ecarts";
     const ID: &str = "ecart-r1";
     const MODULE: &str = "ecarts-test";
-    /// Préfixe des chemins affichés : le module n'est écrit qu'au premier pas.
+    /// Prefix of the displayed paths: the module is only written at the first step.
     const ROOT: &str = "/ecarts-test:ecarts";
 
     const YANG: &str = r#"module ecarts-test {
@@ -78,7 +78,7 @@ mod tests {
 }
 "#;
 
-    // ------------------------------------------------------------------ aides : données
+    // ------------------------------------------------------------------ helpers: data
 
     fn random() -> String {
         let mut h = RandomState::new().build_hasher();
@@ -114,14 +114,14 @@ mod tests {
         n
     }
 
-    /// `<data>` avec la racine `drifts` (les enfants donnés) et la racine hors profil `out-profile`.
+    /// `<data>` with the root `drifts` (the given children) and the root outside the profile `out-profile`.
     fn data(drifts: Vec<NodeXml>, note: &str) -> NodeXml {
         NodeXml::element(Some(NS_NETCONF_BASE), "data")
             .with_child(container("ecarts", drifts))
             .with_child(container("hors-profil", vec![leaf("note", note)]))
     }
 
-    /// Config de base : une description, deux interfaces, deux étapes ordonnées par l'utilisateur.
+    /// Base config: one description, two interfaces, two user-ordered steps.
     fn base_children() -> Vec<NodeXml> {
         vec![
             leaf("description", "initiale"),
@@ -136,7 +136,7 @@ mod tests {
         data(base_children(), "n0")
     }
 
-    // ------------------------------------------------------------------ aides : banc
+    // ------------------------------------------------------------------ helpers: bench
 
     struct Folder(PathBuf);
 
@@ -146,7 +146,7 @@ mod tests {
         }
     }
 
-    /// Deux variables d'environnement présentes, non vides et distinctes : (nom, valeur) chacune.
+    /// Two environment variables present, non-empty and distinct: (name, value) each.
     fn two_variables() -> ((String, String), (String, String)) {
         let candidates = ["USER", "LOGNAME", "USERNAME", "HOME", "PATH", "PWD"];
         let mut found_items: Vec<(String, String)> = Vec::new();
@@ -199,14 +199,14 @@ defaults_mode: {mode}
         connector: NetconfConnector,
         store: Store,
         schema: Arc<YangContext>,
-        /// Version du commit de la synchronisation (None si le banc n'a pas synchronisé).
+        /// Version of the sync commit (None if the bench did not sync).
         sync_version: Option<CommitNumber>,
         _cache: Folder,
     }
 
     impl Bench {
-        /// Démarre un simulateur avec `initial`, déclare l'équipement, charge les modèles, puis
-        /// synchronise si `syncing`. `mode` : valeur de `defaults_mode` du profil.
+        /// Starts a simulator with `initial`, declares the device, loads the models, then
+        /// syncs if `syncing`. `mode`: value of `defaults_mode` of the profile.
         async fn start(mode: &str, initial: NodeXml, syncing: bool) -> Bench {
             let ((nom_u, val_u), (nom_p, val_p)) = two_variables();
             let mut config = ConfigSimulator::new_value(
@@ -296,7 +296,7 @@ defaults_mode: {mode}
             self.sim.as_ref().expect("simulateur en marche")
         }
 
-        /// Change la config de l'équipement « hors de l'outil ».
+        /// Changes the device config "outside the tool".
         fn change_device(&self, new_value: NodeXml) {
             self.sim().replace_config(Datastore::Running, new_value);
         }
@@ -388,7 +388,7 @@ defaults_mode: {mode}
             format!("{ROOT}/options")
         );
         assert!(matches!(changes[0].kind, ChangeKind::Created { .. }));
-        // `+` : présent sur l'équipement seulement.
+        // `+`: present on the device only.
         assert!(report.text().lines().all(|l| l.starts_with("+ ")));
         assert!(!report.text().is_empty());
     }
@@ -398,7 +398,7 @@ defaults_mode: {mode}
     async fn drift_node_removed_on_device() {
         let bench = Bench::start("explicit", base(), true).await;
         let mut children = base_children();
-        children.remove(0); // la feuille `description`
+        children.remove(0); // the leaf `description`
         bench.change_device(data(children, "n0"));
 
         let report = bench.verify().await.expect("vérification");
@@ -413,7 +413,7 @@ defaults_mode: {mode}
             changes[0].kind,
             ChangeKind::Deleted { .. }
         ));
-        // `-` : présent dans la copie seulement.
+        // `-`: present in the copy only.
         assert!(report.text().lines().all(|l| l.starts_with("- ")));
         assert!(!report.text().is_empty());
     }
@@ -447,7 +447,7 @@ defaults_mode: {mode}
     #[tokio::test]
     async fn drift_multiple_differences_sorted() {
         let bench = Bench::start("explicit", base(), true).await;
-        // Trois changements, écrits dans le désordre : mtu (créé), nouvelle interface, description.
+        // Three changes, written out of order: mtu (created), new interface, description.
         let mut children = base_children();
         children.insert(0, leaf("mtu", "9000"));
         children.push(interface("e9", "900"));
@@ -477,7 +477,7 @@ defaults_mode: {mode}
     #[tokio::test]
     async fn drift_order_system_ignored() {
         let bench = Bench::start("explicit", base(), true).await;
-        // Mêmes entrées de la liste `interface` (ordered-by system), dans l'ordre inverse.
+        // Same entries of list `interface` (ordered-by system), in reverse order.
         let children = vec![
             leaf("description", "initiale"),
             interface("e2", "200"),
@@ -497,7 +497,7 @@ defaults_mode: {mode}
     #[tokio::test]
     async fn drift_order_user_detected() {
         let bench = Bench::start("explicit", base(), true).await;
-        // Mêmes entrées de la liste `step` (ordered-by user), inversées.
+        // Same entries of list `step` (ordered-by user), reversed.
         let children = vec![
             leaf("description", "initiale"),
             interface("e1", "100"),
@@ -530,11 +530,11 @@ defaults_mode: {mode}
     // exigence: RFC6243-3.2-MUST-1
     #[tokio::test]
     async fn drift_default_trim_no_drift() {
-        // La copie contient `mtu` à sa valeur par défaut (1500)...
+        // The copy contains `mtu` at its default value (1500)...
         let mut children = base_children();
         children.insert(1, leaf("mtu", "1500"));
         let bench = Bench::start("trim", data(children, "n0"), true).await;
-        // ... et l'équipement, en `trim`, ne la renvoie plus.
+        // ... and the device, in `trim`, no longer returns it.
         bench.change_device(base());
 
         let report = bench.verify().await.expect("vérification");
@@ -549,7 +549,7 @@ defaults_mode: {mode}
     // exigence: RFC6243-3.1-MUST-1
     #[tokio::test]
     async fn drift_default_report_all_no_drift() {
-        // La copie n'a pas `mtu` ; l'équipement, en `report-all`, la renvoie à sa valeur par défaut.
+        // The copy does not have `mtu`; the device, in `report-all`, returns it at its default value.
         let bench = Bench::start("report-all", base(), true).await;
         let mut children = base_children();
         children.insert(1, leaf("mtu", "1500"));
@@ -565,8 +565,8 @@ defaults_mode: {mode}
     // exigence: RFC6243-2.3.1-MUST-1
     #[tokio::test]
     async fn drift_default_explicit_drift() {
-        // Mode `explicit` : la présence compte. `mtu` = 1500 est posée dans la copie, absente de
-        // l'équipement : c'est un écart.
+        // Mode `explicit`: presence matters. `mtu` = 1500 is set in the copy, absent from
+        // the device: this is a drift.
         let mut children = base_children();
         children.insert(1, leaf("mtu", "1500"));
         let bench = Bench::start("explicit", data(children, "n0"), true).await;
@@ -587,7 +587,7 @@ defaults_mode: {mode}
     #[tokio::test]
     async fn drift_ignored_outside_roots() {
         let bench = Bench::start("explicit", base(), true).await;
-        // Seule la racine `out-profile` change : elle n'est pas dans les racines du profil.
+        // Only the root `out-profile` changes: it is not among the profile's roots.
         bench.change_device(data(base_children(), "autre-note"));
 
         let report = bench.verify().await.expect("vérification");
@@ -652,11 +652,11 @@ defaults_mode: {mode}
         let report = bench.verify().await.expect("l'état est rendu en Ok");
         assert_eq!(report.state, SyncState::NeverSynced);
         assert!(!report.in_phase());
-        // Jamais un « écart » complet : la différence est vide.
+        // Never a complete "drift": the difference is empty.
         assert!(report.difference.is_empty());
         assert!(report.text().is_empty());
         assert!(report.version_reference.is_none());
-        // Aucune connexion à l'équipement, aucun commit.
+        // No connection to the device, no commit.
         assert!(bench.sim().log().is_empty());
         assert_eq!(
             bench.store.last_commit().expect("dernier commit"),
@@ -699,7 +699,7 @@ defaults_mode: {mode}
         bench.change_device(data(children, "n0"));
 
         let report = bench.verify().await.expect("vérification");
-        // `-` : valeur de la copie ; `+` : valeur de l'équipement, comme `compare-config`.
+        // `-`: value in the copy; `+`: value on the device, as `compare-config`.
         assert_eq!(
             report.text(),
             format!("- {ROOT}/description = initiale\n+ {ROOT}/description = changee\n")

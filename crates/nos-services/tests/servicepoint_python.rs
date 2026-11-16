@@ -1,29 +1,29 @@
-//! Tests d'acceptation verrouillés (WP616T) : un point de service servi par du code **externe** (le
-//! Python, dans un processus séparé) suit exactement le cycle de vie d'un service de J3 (mémoire de
-//! service, recalcul partiel, prévisualisation, bac à sable), selon le contrat WP601 § 5.
+//! Locked acceptance tests (WP616T): a service point served by **external** code (the
+//! Python, in a separate process) follows exactly the lifecycle of a J3 service (service
+//! memory, partial recalculation, preview, sandbox), according to WP601 contract § 5.
 //!
-//! Le « Python » est simulé par `Fake`, une implémentation de test de `ExternalServiceCallback` : elle
-//! écrit dans des équipements par `ServiceTransactionAccess`, applique un template, échoue, attend,
-//! renvoie des propriétés, compte ses appels. Aucun processus, aucune socket, aucun réseau : les
-//! équipements sont des configs en mémoire (le « faux équipement » reçoit les configs cibles du plan).
+//! The "Python" is simulated by `Fake`, a test implementation of `ExternalServiceCallback`: it
+//! writes to devices through `ServiceTransactionAccess`, applies a template, fails, waits,
+//! returns properties, counts its calls. No process, no socket, no network: the
+//! devices are in-memory configs (the "fake device" receives the target configs of the plan).
 //!
-//! Le registre est celui de J3 (`ServicePointRegistry`), le cycle est `CycleServices::compute`.
+//! The registry is that of J3 (`ServicePointRegistry`), the lifecycle is `CycleServices::compute`.
 //!
-//! **Exécution** : `compute` est synchrone et l'adaptateur attend le futur externe par
-//! `block_in_place` + `Handle::block_on` (contrat § 5.1.1). Ce couple exige un fil **de travail** du
-//! runtime multi-fils : le fil principal d'un `#[tokio::test]` n'en est pas un. Chaque appel de
-//! `compute` passe donc par `tokio::spawn` (comme en production) ; les tests s'écrivent en
+//! **Execution**: `compute` is synchronous and the adapter waits for the external future via
+//! `block_in_place` + `Handle::block_on` (contract § 5.1.1). This pair requires a **worker** thread of the
+//! multi-threaded runtime: the main thread of a `#[tokio::test]` is not one. Each call of
+//! `compute` therefore goes through `tokio::spawn` (as in production); the tests are written in
 //! `#[tokio::test(flavor = "multi_thread")]`.
 //!
-//! Choix d'interprétation (contrat muet ou ambigu, le plus prudent est retenu ; voir le rapport) :
+//! Interpretation choices (contract silent or ambiguous, the most cautious option is kept; see the report):
 //!
-//! - chemins de l'accès : forme du contrat (`/ncs:devices/device{r1}/config/<module>:conf/mtu`) ;
-//! - les écritures sont validées sur le contenu des configs cibles et sur `ServiceMemory::modifications`
-//!   (aucune API de J3 ne montre les données auxiliaires ni les propriétés : elles s'observent par leurs
-//!   effets) ;
-//! - un template appliqué par nom depuis un rappel est cherché dans le même registre (`record_template`,
-//!   par `Template::name()`) : le contrat ne dit pas où l'adaptateur trouve les templates ;
-//! - un rappel retiré donne `UnknownServicePoint` ou `CallbackFailed` « aucun rappel » (les deux sont admis).
+//! - access paths: contract form (`/ncs:devices/device{r1}/config/<module>:conf/mtu`);
+//! - writes are validated on the content of the target configs and on `ServiceMemory::modifications`
+//!   (no J3 API shows the auxiliary data or the properties: they are observed through their
+//!   effects);
+//! - a template applied by name from a callback is looked up in the same registry (`record_template`,
+//!   by `Template::name()`): the contract does not say where the adapter finds the templates;
+//! - a removed callback gives `UnknownServicePoint` or `CallbackFailed` "no callback" (both are accepted).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -61,7 +61,7 @@ const NS_SVC: &str = "urn:nos:wp616t:svc";
 const MOD_DEVICE: &str = "nos-wp616t-eq";
 const MOD_SVC: &str = "svc-wp616t";
 
-/// Écriture minimale inventée du module qui définit `servicepoint` (aucun modèle de Cisco).
+/// Invented minimal write-up of the module that defines `servicepoint` (no Cisco model).
 const YANG_NCS: &str = r#"module tailf-ncs {
   yang-version 1.1;
   namespace "http://tail-f.com/ns/ncs";
@@ -70,7 +70,7 @@ const YANG_NCS: &str = r#"module tailf-ncs {
 }
 "#;
 
-/// Modèle des équipements (inventé) : cinq feuilles sous `conf`.
+/// Device model (invented): five leaves under `conf`.
 const YANG_DEV: &str = r#"module nos-wp616t-eq {
   yang-version 1.1;
   namespace "urn:nos:wp616t:eq";
@@ -85,7 +85,7 @@ const YANG_DEV: &str = r#"module nos-wp616t-eq {
 }
 "#;
 
-/// Modèle de service (inventé) : cinq points ; `masked` est une donnée auxiliaire (`config false`).
+/// Service model (invented): five points; `masked` is an auxiliary data item (`config false`).
 const YANG_SVC: &str = r#"module svc-wp616t {
   yang-version 1.1;
   namespace "urn:nos:wp616t:svc";
@@ -127,12 +127,12 @@ const YANG_SVC: &str = r#"module svc-wp616t {
 }
 "#;
 
-/// Les feuilles de `conf`, dans l'ordre du modèle.
+/// The leaves of `conf`, in model order.
 const LEAVES: [&str; 5] = ["mtu", "description", "hote", "serveur", "vitesse"];
 const DEVICES: [&str; 4] = ["r1", "r2", "r3", "r4"];
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (les assertions sont dans les tests)
+// General helpers (the assertions are in the tests)
 // ---------------------------------------------------------------------------------------
 
 fn ok<T, E: Debug>(outcome: Result<T, E>, context: &str) -> T {
@@ -143,7 +143,7 @@ fn present<T>(value: Option<T>, context: &str) -> T {
     value.unwrap_or_else(|| panic!("{context} : absent"))
 }
 
-/// L'opération doit échouer : rend l'erreur.
+/// The operation must fail: it returns the error.
 fn expect_failure<T: Debug>(outcome: Result<T, ServiceError>) -> ServiceError {
     match outcome {
         Err(e) => e,
@@ -166,7 +166,7 @@ fn pairs(elements: &[(&str, &str)]) -> BTreeSet<(String, String)> {
         .collect()
 }
 
-/// Attend (au plus 20 s) qu'une condition devienne vraie.
+/// Waits (up to 20 s) for a condition to become true.
 async fn wait_on(condition: impl Fn() -> bool) {
     for _ in 0..4000 {
         if condition() {
@@ -206,13 +206,13 @@ fn decoder(schema: &Arc<YangContext>, xml: &str) -> DataTree {
 }
 
 // ---------------------------------------------------------------------------------------
-// Configs d'équipements : valeurs par feuille
+// Device configs: values per leaf
 // ---------------------------------------------------------------------------------------
 
-/// Valeurs des feuilles de `conf`, par équipement.
+/// Leaf values of `conf`, per device.
 type Values = BTreeMap<String, BTreeMap<&'static str, String>>;
 
-/// Config de départ : `description = base`, `speed = 100` sur chaque équipement.
+/// Starting config: `description = base`, `speed = 100` on each device.
 fn departure() -> Values {
     DEVICES
         .iter()
@@ -225,7 +225,7 @@ fn departure() -> Values {
         .collect()
 }
 
-/// `base` où les écritures (équipement, feuille, valeur) s'appliquent, la dernière l'emportant.
+/// `base` where the writes (device, leaf, value) apply, the last one winning.
 fn with(mut base: Values, writes: &[(&str, &str, &str)]) -> Values {
     for (device, leaf, value) in writes {
         let name = present(
@@ -257,7 +257,7 @@ fn configs(values: &Values) -> DevicesState {
         .collect()
 }
 
-/// Valeur d'une feuille de `conf` dans une config d'équipement.
+/// Value of a leaf of `conf` in a device config.
 fn leaf(tree: &DataTree, name: &str) -> Option<String> {
     tree
         .obtain(&path(&format!("/{MOD_DEVICE}:conf/{name}")))
@@ -268,7 +268,7 @@ fn last_name(c: &DataPath) -> String {
     c.steps().last().map(|e| e.name.clone()).unwrap_or_default()
 }
 
-/// (équipement, feuille) écrits par l'instance, d'après la mémoire du plan.
+/// (device, leaf) written by the instance, from the plan's memory.
 fn modifications(plan: &PlanService, instance: &IdInstance) -> BTreeSet<(String, String)> {
     ok(
         plan.memory_after().modifications(instance),
@@ -280,7 +280,7 @@ fn modifications(plan: &PlanService, instance: &IdInstance) -> BTreeSet<(String,
     .collect()
 }
 
-/// Les configs cibles du plan sont exactement `expected` pour `touches`, et ne touchent rien d'autre.
+/// The plan's target configs are exactly `expected` for `touches`, and touch nothing else.
 fn verify_plan(plan: &PlanService, expected: &Values, touches: &[&str]) {
     assert_eq!(
         plan.touched_devices(),
@@ -297,7 +297,7 @@ fn verify_plan(plan: &PlanService, expected: &Values, touches: &[&str]) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Monde : schémas, registre, cycle ; données de service
+// World: schemas, registry, cycle; service data
 // ---------------------------------------------------------------------------------------
 
 struct Schemas;
@@ -367,7 +367,7 @@ fn delete(list: &str, name: &str) -> OperationService {
     }
 }
 
-/// Vue de données de service : instances (liste, nom, débit) et, si donné, `/global_values/value`.
+/// Service data view: instances (list, name, bandwidth) and, if given, `/global_values/value`.
 fn data_with(elements: &[(&str, &str, u32)], global_values: Option<u32>) -> DataTree {
     let mut xml = String::new();
     if let Some(v) = global_values {
@@ -387,7 +387,7 @@ fn data(elements: &[(&str, &str, u32)]) -> DataTree {
     data_with(elements, None)
 }
 
-/// État du service entre deux opérations : données, configs des équipements, mémoire.
+/// Service state between two operations: data, device configs, memory.
 #[derive(Clone)]
 struct State {
     data: DataTree,
@@ -403,7 +403,7 @@ fn initial_state(data: DataTree) -> State {
     }
 }
 
-/// État après application du plan (le faux équipement reçoit les configs cibles).
+/// State after applying the plan (the fake device receives the target configs).
 fn next(state: &State, data: DataTree, plan: &PlanService) -> State {
     let mut configs = state.configs.clone();
     for (device, target) in plan.targets() {
@@ -416,7 +416,7 @@ fn next(state: &State, data: DataTree, plan: &PlanService) -> State {
     }
 }
 
-/// `compute` dans une tâche du runtime (fil de travail) : voir l'en-tête du fichier.
+/// `compute` in a runtime task (worker thread): see the file header.
 async fn compute(
     m: &Arc<World>,
     state: &State,
@@ -464,7 +464,7 @@ async fn redeploy_instance(
 }
 
 // ---------------------------------------------------------------------------------------
-// Le faux rappel externe
+// The fake external callback
 // ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -492,7 +492,7 @@ impl Fault {
     }
 }
 
-/// Point de passage de test : le rappel signale qu'il est entré, puis attend la libération.
+/// Test checkpoint: the callback signals that it has entered, then waits for release.
 struct Pause {
     between: AtomicBool,
     released: AtomicBool,
@@ -517,7 +517,7 @@ impl Pause {
     }
 }
 
-/// Rendez-vous : chaque rappel attend (au plus 8 s) que les autres soient entrés.
+/// Rendezvous: each callback waits (up to 8 s) for the others to have entered.
 struct Rendezvous {
     arrived: AtomicUsize,
     expected_all: usize,
@@ -545,7 +545,7 @@ impl Rendezvous {
     }
 }
 
-/// Ce que le rappel a vu à son entrée.
+/// What the callback saw on entry.
 #[derive(Clone, Debug)]
 struct View {
     service_path: String,
@@ -579,15 +579,15 @@ async fn write_device(
         .map_err(service)
 }
 
-/// Faux rappel « Python ». Par défaut, pour chaque équipement de `devices` : `mtu` = débit du
-/// service (lu dans sa transaction) et `description` = `brand`.
+/// Fake "Python" callback. By default, for each device of `devices`: `mtu` = service bandwidth
+/// (read in its transaction) and `description` = `brand`.
 struct Fake {
     brand: &'static str,
     devices: Vec<String>,
-    /// Lire ce chemin absolu au lieu du `throughput` du service.
+    /// Read this absolute path instead of the service's `throughput`.
     source_mtu: Option<String>,
     extras: Vec<Write>,
-    /// Écrites seulement par un appel qui échoue après ses écritures.
+    /// Written only by a call that fails after its writes.
     ghosts: Vec<Write>,
     writes_pre: Vec<Write>,
     writes_post: Vec<Write>,
@@ -795,7 +795,7 @@ impl ExternalServiceCallback for Fake {
     }
 }
 
-/// Enregistre un faux rappel sur un point.
+/// Registers a fake callback on a point.
 fn record(m: &World, point: &str, bogus: &Arc<Fake>) {
     let callback: Arc<dyn ExternalServiceCallback> = bogus.clone();
     ok(
@@ -804,13 +804,13 @@ fn record(m: &World, point: &str, bogus: &Arc<Fake>) {
     );
 }
 
-/// Faux rappel par défaut, prêt à enregistrer.
+/// Default fake callback, ready to register.
 fn bogus(brand: &'static str, devices: &[&str]) -> Arc<Fake> {
     Arc::new(Fake::new(brand, devices))
 }
 
 // ---------------------------------------------------------------------------------------
-// Rappel Rust de J3 (pour R19) et templates
+// J3 Rust callback (for R19) and templates
 // ---------------------------------------------------------------------------------------
 
 struct NativeCallback {
@@ -830,7 +830,7 @@ impl ServiceCallback for NativeCallback {
     }
 }
 
-/// Template d'un point : écrit `server = {masked}` sur `r1`.
+/// Point template: writes `server = {masked}` to `r1`.
 fn source_template(point: &str) -> String {
     format!(
         r#"<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="{point}">
@@ -875,7 +875,7 @@ async fn r01_external_callback_called_once_on_creation() {
         compute(&m, &state, vec![create("vpn", "v1")]).await,
         "création",
     );
-    // appelé une fois, avec le nœud du service, la transaction (lecture) et des propriétés vides
+    // called once, with the service node, the transaction (read) and empty properties
     assert_eq!(f.calls(), 1);
     let views = f.views();
     assert_eq!(views.len(), 1);
@@ -886,7 +886,7 @@ async fn r01_external_callback_called_once_on_creation() {
         "le nœud du service existe dans la transaction"
     );
     assert_eq!(views[0].throughput.as_deref(), Some("1400"));
-    // la création est validée dans la transaction : la config voulue porte la valeur lue
+    // creation is validated in the transaction: the desired config carries the value read
     let expected = with(
         departure(),
         &[("r1", "mtu", "1400"), ("r1", "description", "a")],
@@ -906,7 +906,7 @@ async fn r02_writes_to_two_devices_go_to_memory() {
         compute(&m, &state, vec![create("vpn", "v1")]).await,
         "création",
     );
-    // le plan est exactement ce que le rappel a écrit, et rien d'autre
+    // the plan is exactly what the callback wrote, and nothing else
     let expected = with(
         departure(),
         &[
@@ -918,7 +918,7 @@ async fn r02_writes_to_two_devices_go_to_memory() {
     );
     verify_plan(&plan, &expected, &["r1", "r2"]);
     assert!(plan.targets().get("r3").is_none(), "r3 n'est pas touché");
-    // les écritures sont dans la mémoire de service, par équipement, avec l'inverse
+    // the writes are in the service memory, per device, with the inverse
     let v1 = id("vpn", "v1");
     assert_eq!(
         modifications(&plan, &v1),
@@ -940,7 +940,7 @@ async fn r02_writes_to_two_devices_go_to_memory() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn r03_template_and_leaf_in_same_memory() {
     let m = world();
-    // le template est enregistré dans le même registre, sous son propre point
+    // the template is registered in the same registry, under its own point
     ok(
         m.registry
             .record_template(template("gabarits/masque", "gabarit-p")),
@@ -956,7 +956,7 @@ async fn r03_template_and_leaf_in_same_memory() {
         compute(&m, &state, vec![create("vpn", "v1")]).await,
         "création",
     );
-    // le template voit la donnée auxiliaire écrite par le rappel
+    // the template sees the auxiliary data written by the callback
     let expected = with(
         departure(),
         &[
@@ -966,7 +966,7 @@ async fn r03_template_and_leaf_in_same_memory() {
         ],
     );
     verify_plan(&plan, &expected, &["r1", "r2"]);
-    // l'écriture directe du rappel et celle du template sont dans la même mémoire de service
+    // the callback's direct write and the template's write are in the same service memory
     let v1 = id("vpn", "v1");
     let sources = modifications(&plan, &v1);
     assert!(
@@ -977,7 +977,7 @@ async fn r03_template_and_leaf_in_same_memory() {
         sources.contains(&("r2".to_owned(), "mtu".to_owned())),
         "écriture directe"
     );
-    // la suppression retire les deux
+    // the deletion removes both
     let sequence = next(&state, data(&[("vpn", "v1", 1400)]), &plan);
     let after = ok(
         compute(&m, &sequence, vec![delete("vpn", "v1")]).await,
@@ -1008,7 +1008,7 @@ async fn r04_deletion_reverts_config_to_initial_state() {
         &plan,
     );
     assert_eq!(f.calls(), 2);
-    // supprimer la première instance : la ressource partagée reste, il n'y a rien à envoyer
+    // deleting the first instance: the shared resource stays, there is nothing to send
     let p1 = ok(
         compute(&m, &created, vec![delete("vpn", "v1")]).await,
         "suppression 1",
@@ -1023,7 +1023,7 @@ async fn r04_deletion_reverts_config_to_initial_state() {
         leaf(present(middle.configs.get("r1"), "r1"), "hote").as_deref(),
         Some("commun")
     );
-    // supprimer la dernière : la config revient exactement à l'état d'avant la création
+    // deleting the last: the config returns exactly to its state before the creation
     let p2 = ok(
         compute(&m, &middle, vec![delete("lien", "l1")]).await,
         "suppression 2",
@@ -1047,7 +1047,7 @@ async fn r05_modification_recalls_create_from_zero_and_sends_only_difference() {
         "création",
     );
     let created = next(&prior, data(&[("vpn", "v1", 1400)]), &creation);
-    // modification du seul paramètre
+    // modification of the single parameter
     let after = data(&[("vpn", "v1", 1500)]);
     let new_value = State {
         data: after.clone(),
@@ -1058,12 +1058,12 @@ async fn r05_modification_recalls_create_from_zero_and_sends_only_difference() {
         "modification",
     );
     assert_eq!(f.calls(), 2, "create rappelé");
-    // create repart d'une page blanche : il ne voit pas son propre effet précédent
+    // create starts from a blank page: it does not see its own previous effect
     let views = f.views();
     assert_eq!(views[0].mtu_at_departure, None);
     assert_eq!(views[1].mtu_at_departure, None);
     assert_eq!(views[1].throughput.as_deref(), Some("1500"));
-    // seule la différence est envoyée : la feuille `mtu` de chaque équipement
+    // only the difference is sent: leaf `mtu` of each device
     assert_eq!(plan.touched_devices(), set_of(&["r1", "r2"]));
     for device in ["r1", "r2"] {
         let d = present(plan.differences().get(device), "différence");
@@ -1099,21 +1099,21 @@ async fn r06_redeployment_without_change_empty_plan() {
         "création",
     );
     let created = next(&prior, data(&[("vpn", "v1", 1400)]), &creation);
-    // re-deploy : le code est relancé, rien à envoyer
+    // re-deploy: the code is re-run, nothing to send
     let plan = ok(
         redeploy_instance(&m, &created, &id("vpn", "v1")).await,
         "re-deploy",
     );
     assert_eq!(f.calls(), 2, "create rappelé par le re-deploy");
     assert!(plan.is_empty());
-    // idempotent : un second re-deploy donne le même résultat
+    // idempotent: a second re-deploy gives the same result
     let still = ok(
         redeploy_instance(&m, &created, &id("vpn", "v1")).await,
         "re-deploy 2",
     );
     assert_eq!(f.calls(), 3);
     assert!(still.is_empty());
-    // modification sans changement de paramètre : même chose
+    // modification without parameter change: same result
     let modification = ok(
         compute(&m, &created, vec![modify("vpn", "v1")]).await,
         "modification",
@@ -1136,9 +1136,9 @@ async fn r07_properties_preserved_and_retransmitted() {
         "création",
     );
     let e1 = next(&e0, d1, &p1);
-    // la création ne reçoit aucune propriété
+    // creation receives no properties
     assert!(f.views()[0].properties.is_empty());
-    // la modification suivante reçoit celles de la création, intactes
+    // the following modification receives those of the creation, intact
     let p2 = ok(
         compute(&m, &e1, vec![modify("vpn", "v1")]).await,
         "modification",
@@ -1148,7 +1148,7 @@ async fn r07_properties_preserved_and_retransmitted() {
         ("clé".to_owned(), "é;=x".to_owned()),
     ];
     assert_eq!(f.views()[1].properties, expected_values);
-    // une autre instance n'hérite pas de celles de v1
+    // another instance does not inherit those of v1
     let d2 = data(&[("vpn", "v1", 1400), ("vpn", "v2", 1400)]);
     let e2 = State {
         data: d2.clone(),
@@ -1159,7 +1159,7 @@ async fn r07_properties_preserved_and_retransmitted() {
         "création de v2",
     );
     assert!(f.views()[2].properties.is_empty());
-    // le rappel change les propriétés : le re-deploy suivant les reçoit à son tour
+    // the callback changes the properties: the next re-deploy receives them in turn
     f.render_properties(&[("etat", "43")]);
     let e3 = next(&e2, d2, &p3);
     ok(
@@ -1196,7 +1196,7 @@ async fn r08_pre_and_post_modification_out_of_memory() {
         compute(&m, &e0, vec![create("vpn", "v1")]).await,
         "création",
     );
-    // avant puis après create ; les écritures de pre et de post sont dans le plan
+    // before, then after, create; the writes of pre and post are in the plan
     assert_eq!(f.log(), vec!["pre:Creation", "creer", "post:Creation"]);
     let expected = with(
         departure(),
@@ -1208,12 +1208,12 @@ async fn r08_pre_and_post_modification_out_of_memory() {
         ],
     );
     verify_plan(&plan, &expected, &["r1"]);
-    // mais hors du périmètre suivi : la mémoire ne connaît que les écritures de create
+    // but outside the tracked scope: memory only knows the writes of create
     assert_eq!(
         modifications(&plan, &id("vpn", "v1")),
         pairs(&[("r1", "mtu"), ("r1", "description")])
     );
-    // modification : mêmes appels, avec l'opération `Modification`
+    // modification: same calls, with the operation `Modification`
     let e1 = next(&e0, d1, &plan);
     let d2 = data(&[("vpn", "v1", 1500)]);
     let e1b = State {
@@ -1229,7 +1229,7 @@ async fn r08_pre_and_post_modification_out_of_memory() {
         log[3..],
         ["pre:Modification", "creer", "post:Modification"]
     );
-    // suppression : la config de pre/post reste, celle de create disparaît
+    // deletion: the pre/post config remains, the create config disappears
     let e2 = next(&e1b, d2, &modification);
     let deletion = ok(
         compute(&m, &e2, vec![delete("vpn", "v1")]).await,
@@ -1240,7 +1240,7 @@ async fn r08_pre_and_post_modification_out_of_memory() {
         &[("r1", "hote", "pre"), ("r1", "serveur", "post")],
     );
     verify_plan(&deletion, &remains, &["r1"]);
-    // un create qui échoue : pas de post_modification, l'erreur remonte
+    // a create that fails: no post_modification, the error propagates
     let mut g = Fake::new("b", &["r2"]);
     g.capabilities = f.capabilities;
     let g = Arc::new(g);
@@ -1262,7 +1262,7 @@ async fn r09_point_without_callback_refused() {
     let f = bogus("a", &["r1"]);
     record(&m, "vpn-ext-p", &f);
     let state = initial_state(data(&[("vpn", "v1", 1400)]));
-    // le rappel signale lui-même qu'il n'a rien d'enregistré : la transaction est refusée
+    // the callback itself reports that it recorded nothing: the transaction is refused
     f.set(Some(Fault::Absent));
     let e = expect_failure(compute(&m, &state, vec![create("vpn", "v1")]).await);
     assert!(
@@ -1270,7 +1270,7 @@ async fn r09_point_without_callback_refused() {
             if point == "vpn-ext-p" && reason.contains("aucun rappel")),
         "{e:?}"
     );
-    // le rappel est retiré : plus rien n'est appelé et la transaction est refusée
+    // the callback is removed: nothing is called anymore and the transaction is refused
     f.set(None);
     ok(m.registry.remove_external_callback("vpn-ext-p"), "retrait");
     assert!(m.registry.obtain_external_callback("vpn-ext-p").is_none());
@@ -1282,7 +1282,7 @@ async fn r09_point_without_callback_refused() {
         "{e:?}"
     );
     assert_eq!(f.calls(), calls, "le rappel retiré n'est plus appelé");
-    // rien n'a été conservé : l'état de départ est intact et un nouveau rappel fonctionne
+    // nothing was kept: the starting state is intact and a new callback works
     let g = bogus("n", &["r1"]);
     record(&m, "vpn-ext-p", &g);
     let plan = ok(
@@ -1309,7 +1309,7 @@ async fn r10_callback_in_error_aborts_whole_transaction() {
     ];
     for (failure, text) in case {
         bad.set(Some(failure));
-        // deux services dans la même transaction : l'échec de l'un abandonne tout
+        // two services in the same transaction: the failure of one aborts everything
         let e = expect_failure(compute(&m, &state, vec![create("vpn", "v1"), create("lien", "l1")]).await);
         match &e {
             ServiceError::CallbackFailed { point, reason } => {
@@ -1328,7 +1328,7 @@ async fn r10_callback_in_error_aborts_whole_transaction() {
             if reason.contains("ValueError") && reason.contains("mauvaise valeur")),
         "classe et message dans l'erreur : {exception:?}"
     );
-    // la panne levée, la même transaction passe
+    // the fault lifted, the same transaction passes
     bad.set(None);
     let plan = ok(
         compute(&m, &state, vec![create("vpn", "v1"), create("lien", "l1")]).await,
@@ -1354,10 +1354,10 @@ async fn r11_error_after_partial_writes_nothing_is_kept() {
     let e = expect_failure(compute(&m, &state, vec![create("vpn", "v1")]).await);
     assert!(matches!(e, ServiceError::CallbackFailed { .. }), "{e:?}");
     assert_eq!(f.calls(), 1);
-    // l'état d'entrée n'a pas bougé (configs et mémoire)
+    // the entry state has not moved (configs and memory)
     assert_eq!(state.configs, configs(&departure()));
     assert!(state.memory == ServiceMemory::new_value());
-    // le rappel réussit ensuite : le plan ne contient aucune trace des écritures de l'échec
+    // the callback then succeeds: the plan contains no trace of the failed writes
     f.set(None);
     let plan = ok(
         compute(&m, &state, vec![create("vpn", "v1")]).await,
@@ -1402,7 +1402,7 @@ async fn r12_timeout_exceeded_abandoned_and_others_advance() {
         tokio::spawn(async move { compute(&m2, &e2, vec![create("vpn", "v1")]).await })
     };
     wait_on(|| slow.calls() == 1).await;
-    // pendant l'attente du premier, une autre transaction sur un autre équipement avance
+    // while waiting for the first, another transaction on another device advances
     let plan = ok(
         compute(&m, &e_fast, vec![create("lien", "l1")]).await,
         "transaction rapide",
@@ -1412,7 +1412,7 @@ async fn r12_timeout_exceeded_abandoned_and_others_advance() {
         "l'autre transaction ne doit pas wait le rappel en retard"
     );
     assert_eq!(plan.touched_devices(), set_of(&["r2"]));
-    // le rappel en retard abandonne sa transaction, avec le délai dans l'erreur
+    // the late callback aborts its transaction, with the timeout in the error
     let outcome = ok(task.await, "tâche lente");
     let e = expect_failure(outcome);
     assert!(
@@ -1429,7 +1429,7 @@ async fn r13_preview_equal_application() {
     let f = bogus("a", &["r1", "r2"]);
     record(&m, "vpn-ext-p", &f);
     let state = initial_state(data(&[("vpn", "v1", 1400)]));
-    // dry-run : le rappel s'exécute et le plan est rendu, mais rien n'est appliqué ni conservé
+    // dry-run: the callback runs and the plan is returned, but nothing is applied or kept
     let plan = ok(
         compute(&m, &state, vec![create("vpn", "v1")]).await,
         "dry-run",
@@ -1451,7 +1451,7 @@ async fn r13_preview_equal_application() {
         state.memory == ServiceMemory::new_value(),
         "rien n'est conservé"
     );
-    // l'application qui suit envoie exactement le plan annoncé
+    // the apply that follows sends exactly the announced plan
     let real = ok(
         compute(&m, &state, vec![create("vpn", "v1")]).await,
         "application",
@@ -1490,7 +1490,7 @@ async fn r14_sandbox_without_device() {
     let eq = schema_dev();
     let mut sandbox = Sandbox::with_data_schema(Arc::clone(&m.registry), schema_svc());
     for device in ["r1", "r2"] {
-        // l'arbre doit être bâti sur le schéma fourni au bac
+        // the tree must be built on the schema supplied to the bench
         let config = decoder(
             &eq,
             &format!(
@@ -1503,7 +1503,7 @@ async fn r14_sandbox_without_device() {
         );
     }
     sandbox.load_data(data(&[("vpn", "v1", 1400)]));
-    // le bac tourne dans une tâche : le rappel externe est attendu comme en production
+    // the bench runs in a task: the external callback is awaited as in production
     let (sandbox, outcome) = ok(
         tokio::spawn(async move {
             let r = sandbox.execute(&[create("vpn", "v1")]);
@@ -1547,7 +1547,7 @@ async fn r15_recalculation_partial_three_instances_of_five_hundred() {
     let private = Arc::new(private);
     record(&m, "partage-ext-p", &shared);
     record(&m, "prive-ext-p", &private);
-    // 3 instances `shared` et 497 instances `private`
+    // 3 `shared` instances and 497 `private` instances
     let private_names: Vec<String> = (0..497).map(|i| format!("q{i:03}")).collect();
     let mut elements: Vec<(&str, &str, u32)> = vec![
         ("partage", "p1", 1),
@@ -1565,7 +1565,7 @@ async fn r15_recalculation_partial_three_instances_of_five_hundred() {
     assert_eq!(creation.memory_after().instances().len(), 500);
     assert_eq!((shared.calls(), private.calls()), (3, 497));
     let e1 = next(&e0, prior.clone(), &creation);
-    // index de recalcul : les dépendances viennent du rappel enregistré pour chaque point
+    // recompute index: the dependencies come from the callback registered for each point
     let mut engine = RecalculationEngine::new();
     for (list, name, _) in &elements {
         let dependencies = match ok(m.registry.obtain(point_of(list)), "point") {
@@ -1574,7 +1574,7 @@ async fn r15_recalculation_partial_three_instances_of_five_hundred() {
         };
         engine.index(&id(list, name), &dependencies);
     }
-    // le paramètre partagé change : seules les 3 instances qui le lisent sont réévaluées
+    // the shared parameter changes: only the 3 instances that read it are re-evaluated
     let after = data_with(&elements, Some(20));
     let difference = ok(diff(&prior, &after), "différence");
     let touched = engine.touched_instances(&difference, &e1.memory);
@@ -1645,10 +1645,10 @@ async fn r16_two_services_in_parallel() {
         compute(&m, &eb, vec![create("lien", "l1")])
     );
     let (pa, problem) = (ok(pa, "service a"), ok(problem, "service b"));
-    // les deux rappels ont été en cours en même temps
+    // the two callbacks were in progress at the same time
     assert!(rendezvous.joined.load(Ordering::SeqCst), "rappels concurrents");
     assert!(start.elapsed() < Duration::from_secs(7));
-    // résultats indépendants, mémoire de chaque instance séparée
+    // independent results, each instance's memory kept separate
     verify_plan(
         &pa,
         &with(
@@ -1677,7 +1677,7 @@ fn r17_template_and_callback_on_same_point_refused() {
     let m = world();
     let f = bogus("a", &["r1"]);
     let already = |e: &ServiceError, expected: &str| matches!(e, ServiceError::ServicePointAlreadyRecorded { point } if point == expected);
-    // template d'abord : le rappel externe est refusé, le template reste en service
+    // template first: the external callback is refused, the template stays in service
     ok(
         m.registry
             .record_template(template("gabarits/un", "point-un")),
@@ -1699,7 +1699,7 @@ fn r17_template_and_callback_on_same_point_refused() {
             .replace_external_callback("point-un", callback.clone()),
     );
     assert!(already(&e, "point-un"), "{e:?}");
-    // rappel externe d'abord : le template est refusé, le rappel reste
+    // external callback first: the template is refused, the callback stays
     ok(
         m.registry
             .record_external_callback("point-deux", callback.clone()),
@@ -1715,7 +1715,7 @@ fn r17_template_and_callback_on_same_point_refused() {
         "rappel en service",
     );
     assert!(Arc::ptr_eq(&remains, &callback));
-    // deux rappels externes : le second est refusé, le premier reste
+    // two external callbacks: the second is refused, the first stays
     let other: Arc<dyn ExternalServiceCallback> = bogus("b", &["r2"]);
     let e = expect_failure(m.registry.record_external_callback("point-deux", other));
     assert!(already(&e, "point-deux"), "{e:?}");
@@ -1724,7 +1724,7 @@ fn r17_template_and_callback_on_same_point_refused() {
         "premier rappel",
     );
     assert!(Arc::ptr_eq(&remains, &callback));
-    // rappel Rust de J3 puis rappel externe : refusé
+    // J3 Rust callback then external callback: refused
     let native: Arc<dyn ServiceCallback> = Arc::new(NativeCallback {
         calls: AtomicUsize::new(0),
     });
@@ -1750,7 +1750,7 @@ async fn r18_callback_replacement_on_reload() {
     record(&m, "vpn-ext-p", &old);
     let d1 = data(&[("vpn", "v1", 1400)]);
     let e0 = initial_state(d1.clone());
-    // un create en vol, arrêté entre l'écriture de r1 et celle de r2
+    // a create in flight, stopped between the write of r1 and that of r2
     let task = {
         let (m2, e2) = (Arc::clone(&m), e0.clone());
         tokio::spawn(async move { compute(&m2, &e2, vec![create("vpn", "v1")]).await })
@@ -1763,7 +1763,7 @@ async fn r18_callback_replacement_on_reload() {
         "remplacement",
     );
     pause.released.store(true, Ordering::SeqCst);
-    // le create en vol finit avec l'ancien rappel, jamais d'état mélangé
+    // the in-flight create ends with the old callback, never a mixed state
     let plan = ok(ok(task.await, "tâche"), "create en vol");
     let expected = with(
         departure(),
@@ -1776,7 +1776,7 @@ async fn r18_callback_replacement_on_reload() {
     );
     verify_plan(&plan, &expected, &["r1", "r2"]);
     assert_eq!((old.calls(), new.calls()), (1, 0));
-    // le suivant utilise le nouveau
+    // the next one uses the new one
     let e1 = next(&e0, d1, &plan);
     let e1b = State {
         data: data(&[("vpn", "v1", 1500)]),
@@ -1799,7 +1799,7 @@ async fn r18_callback_replacement_on_reload() {
     assert_eq!((old.calls(), new.calls()), (1, 1));
     let service = present(m.registry.obtain_external_callback("vpn-ext-p"), "rappel");
     assert!(Arc::ptr_eq(&service, &substitute));
-    // retirer puis enregistrer reste possible (hors rechargement)
+    // removing then registering remains possible (outside a reload)
     ok(m.registry.remove_external_callback("vpn-ext-p"), "retrait");
     assert!(m.registry.obtain_external_callback("vpn-ext-p").is_none());
     record(&m, "vpn-ext-p", &old);
@@ -1822,7 +1822,7 @@ async fn r19_external_and_rust_callbacks_coexist() {
         "rappel Rust",
     );
     let state = initial_state(data(&[("vpn", "v1", 1400), ("natif", "n1", 1)]));
-    // les deux points dans la même transaction : un seul plan
+    // the two points in the same transaction: a single plan
     let plan = ok(
         compute(&m, &state, vec![create("vpn", "v1"), create("natif", "n1")]).await,
         "création",
@@ -1858,7 +1858,7 @@ async fn r20_callback_called_several_times_same_result() {
     );
     let e1 = next(&e0, d, &creation);
     let v1 = id("vpn", "v1");
-    // re-deploy et modification sans changement : mêmes paramètres, même résultat
+    // re-deploy and modification without change: same parameters, same result
     let a = ok(redeploy_instance(&m, &e1, &v1).await, "re-deploy");
     let b = ok(
         compute(&m, &e1, vec![modify("vpn", "v1")]).await,
@@ -1868,14 +1868,14 @@ async fn r20_callback_called_several_times_same_result() {
     assert_eq!(f.calls(), 4);
     for plan in [&a, &b, &c] {
         assert!(plan.is_empty());
-        // aucun effet de bord côté M7 : la mémoire de l'instance est celle d'avant
+        // no side effect on M7: the instance memory is what it was before
         assert_eq!(plan.memory_after().instances(), e1.memory.instances());
         assert_eq!(
             ok(plan.memory_after().modifications(&v1), "après"),
             ok(e1.memory.modifications(&v1), "avant")
         );
     }
-    // le rappel a reçu la même demande à chaque appel
+    // the callback received the same request on each call
     let views = f.views();
     assert_eq!(views.len(), 4);
     for view in &views[1..] {
@@ -1893,7 +1893,7 @@ async fn r21_runtime_not_multithreaded_refused_cleanly() {
     let f = bogus("a", &["r1"]);
     record(&m, "vpn-ext-p", &f);
     let state = initial_state(data(&[("vpn", "v1", 1400)]));
-    // appel direct, sur un runtime à un seul fil : erreur nette, ni panique ni blocage
+    // direct call, on a single-thread runtime: a clear error, neither panic nor block
     let e = expect_failure(m.cycle.compute(&CycleEntry {
         data: &state.data,
         configs: &state.configs,
@@ -1929,10 +1929,10 @@ fn r22_without_runtime_refused_cleanly() {
     assert_eq!(f.calls(), 0);
 }
 
-// Cas d'exemple des trois propriétés de `prop_servicepoint.rs` (la ligne `done_when` de WP616T cherche ces
-// noms dans ce fichier ; les propriétés complètes, avec écritures tirées au hasard, sont dans l'autre).
+// Example cases of the three properties of `prop_servicepoint.rs` (the line `done_when` of WP616T looks for these
+// names in this file; the full properties, with randomly drawn writes, are in the other one).
 
-/// Montage commun : un faux rappel qui écrit sur trois équipements, dont une feuille partagée.
+/// Common setup: a fake callback that writes to three devices, including a shared leaf.
 fn mount_example() -> (Arc<World>, Arc<Fake>, State) {
     let m = world();
     let mut f = Fake::new("a", &["r1", "r2", "r3"]);

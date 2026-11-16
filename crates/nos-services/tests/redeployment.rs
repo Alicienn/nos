@@ -1,23 +1,23 @@
-//! Tests d'acceptation verrouillés (WP317T) : `redeploy` (`re-deploy`) et `verify_sync`
-//! (`check-sync`), contrat J3 (WP302, §6.3).
+//! Locked acceptance tests (WP317T): `redeploy` (`re-deploy`) and `verify_sync`
+//! (`check-sync`), J3 contract (WP302, §6.3).
 //!
-//! Écrits contre les signatures et la documentation du contrat, sans lire d'implémentation. Modèles
-//! YANG inventés, écrits ci-dessous ; le seul module appelé `tailf-ncs` est un module minimal écrit
-//! pour ces tests (il ne déclare que `servicepoint`).
+//! Written against the signatures and the documentation of the contract, without reading any implementation. Invented YANG models,
+//! written below; the only module called `tailf-ncs` is a minimal module written
+//! for these tests (it declares only `servicepoint`).
 //!
-//! Notes de conception :
+//! Design notes:
 //!
-//! - Le service de test est un **rappel Rust** (`ServiceCallback`) : il pose la MTU et une description
-//!   sur chaque équipement nommé par l'instance ; l'équipement `r2` lit sa MTU dans une donnée hors
-//!   instance (`/example-svc:defaults/mtu`), les autres dans l'instance.
-//! - « Appliquer » un plan, c'est ici fusionner `PlanService::targets()` dans les configs gardées et
-//!   garder `memory_after()` : `nos-services` n'a pas `nos-connect` (contrat WP302, §5.4), un test
-//!   d'intégration ne peut pas nommer le connecteur de `nos-txn`. L'envoi réel est vérifié par WP316T
-//!   et WP324T ; aucun message ne part ici (tout est calcul pur).
-//! - Les états de départ passent par `CycleServices::compute` (WP316) ou par
-//!   `ServiceMemory::record` (WP315) : ces tests échouent d'abord sur ces corps tant qu'ils ne
-//!   sont pas écrits.
-//! - Aucun fichier `proptest-regressions/` : un cas de régression trouvé devient un test ordinaire.
+//! - The test service is a **Rust callback** (`ServiceCallback`): it sets the MTU and a description
+//!   on each device named by the instance; device `r2` reads its MTU from data outside the
+//!   instance (`/example-svc:defaults/mtu`), the others from the instance.
+//! - "Applying" a plan here means merging `PlanService::targets()` into the guarded configs and
+//!   keeping `memory_after()`: `nos-services` does not have `nos-connect` (WP302 contract, §5.4), an integration test
+//!   cannot name the connector of `nos-txn`. The actual sending is verified by WP316T
+//!   and WP324T; no message leaves here (everything is pure computation).
+//! - The starting states go through `CycleServices::compute` (WP316) or through
+//!   `ServiceMemory::record` (WP315): these tests fail first on these bodies as long as they
+//!   are not written.
+//! - No `proptest-regressions/` file: a regression case found becomes an ordinary test.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -102,7 +102,7 @@ const MTU: &str = "/ex-eq:conf/interface[nom='eth0']/mtu";
 const DESCRIPTION: &str = "/ex-eq:conf/interface[nom='eth0']/description";
 
 // ---------------------------------------------------------------------------------------
-// Aides (sans unwrap ni expect ; aucune assertion cachée)
+// Helpers (no unwrap or expect; no hidden assertion)
 // ---------------------------------------------------------------------------------------
 
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
@@ -150,9 +150,9 @@ impl SchemasProvider for Schemas {
     }
 }
 
-/// Service de test : pour chaque `device` de l'instance, l'interface `eth0` reçoit une MTU et une
-/// description. `r2` lit sa MTU dans `/example-svc:defaults/mtu` (donnée hors instance), les autres dans
-/// l'instance.
+/// Test service: for each `device` of the instance, the interface `eth0` receives an MTU and a
+/// description. `r2` reads its MTU from `/example-svc:defaults/mtu` (data outside the instance), the others from
+/// the instance.
 struct VpnCallback;
 
 impl ServiceCallback for VpnCallback {
@@ -239,7 +239,7 @@ fn config_device() -> DataTree {
     a
 }
 
-/// Change une feuille d'un équipement (changement hors bande) et rend les nouvelles configs.
+/// Changes a leaf of a device (out-of-band change) and returns the new configs.
 fn out_of_band(
     configs: &DevicesState,
     device: &str,
@@ -270,7 +270,7 @@ fn entry<'a>(
     }
 }
 
-/// « Applique » : les configs voulues du plan remplacent celles des équipements touchés.
+/// "Apply": the plan's desired configs replace those of the touched devices.
 fn apply(configs: &DevicesState, plan: &PlanService) -> DevicesState {
     let mut after = configs.clone();
     for (name, target) in plan.targets() {
@@ -279,7 +279,7 @@ fn apply(configs: &DevicesState, plan: &PlanService) -> DevicesState {
     after
 }
 
-/// Service `v1` créé sur `devices`, appliqué : l'état de départ des scénarios.
+/// Service `v1` created on `devices`, applied: the starting state of the scenarios.
 struct World {
     cycle: CycleServices,
     data: DataTree,
@@ -326,7 +326,7 @@ fn drift_mtu(expected: &str, found: Option<&str>) -> ServiceDrift {
     }
 }
 
-/// `DevicePlan` de J1 de `r1` : l'édition nette entre deux configs, comme `compute_plan`.
+/// `DevicePlan` of J1 of `r1`: the net edit between two configs, like `compute_plan`.
 fn plan_transaction_r1(prior: &DataTree, after: &DataTree) -> PlanTransaction {
     let difference = ok(diff(prior, after), "différence");
     let edition = difference.in_revision(Deletion::Delete);
@@ -405,8 +405,8 @@ fn check_sync_in_phase() {
 #[test]
 fn check_sync_detects_out_of_band_drift() {
     let m = world(9000, 1400, &["r1", "r2"]);
-    // La MTU posée par le service est changée à la main sur `r1` : la mémoire ne le sait pas, seule la
-    // config relue le montre.
+    // The MTU set by the service is changed by hand on `r1`: memory does not know it, only the
+    // read-back config shows it.
     let real_values = out_of_band(&m.configs, "r1", MTU, "1400");
     let state = ok(
         verify_sync(
@@ -456,7 +456,7 @@ fn check_sync_modifies_nothing() {
 #[test]
 fn check_sync_device_absent_from_real() {
     let m = world(9000, 1400, &["r1", "r2"]);
-    // `r1` n'est pas dans les configs relues : il est vu vide, un écart par chemin du service.
+    // `r1` is not in the read-back configs: it is seen as empty, a per-path deviation of the service.
     let mut real_values = m.configs.clone();
     real_values.remove("r1");
     let state = ok(
@@ -498,7 +498,7 @@ fn check_sync_device_absent_from_real() {
             .any(|e| e.path == path(DESCRIPTION) && e.expected.as_deref() == Some("vpn")),
         "{drifts:?}"
     );
-    // Triés par (équipement, chemin).
+    // Sorted by (device, path).
     let mut sorted_entries = drifts.clone();
     sorted_entries.sort_by(|a, b| (&a.device, &a.path).cmp(&(&b.device, &b.path)));
     assert_eq!(drifts, sorted_entries);
@@ -507,8 +507,8 @@ fn check_sync_device_absent_from_real() {
 // exigence: NSO-SERVICE-CHECKSYNC-04
 #[test]
 fn check_sync_shared_node_overwritten_value() {
-    // v1 pose 1400, v2 pose 9000 sur la même feuille : la config vaut 9000. L'écart est pour v1 (elle
-    // attendait 1400), pas pour v2.
+    // v1 sets 1400, v2 sets 9000 on the same leaf: the config is 9000. The deviation is for v1 (it
+    // expected 1400), not for v2.
     let cycle = cycle_with_point(false);
     let data = DataTree::new(schema_service());
     let mut configs = DevicesState::new();
@@ -553,7 +553,7 @@ fn check_sync_list_order_ordered_by_user_not_compared() {
     );
     let e = entry(&data, &configs, &memory);
 
-    // Mêmes routes dans l'ordre inverse : l'ordre n'est pas comparé, seule la présence l'est.
+    // Same routes in reverse order: order is not compared, only presence is.
     let mut inverted = DataTree::new(schema_device());
     for route in ["b", "a"] {
         ok(
@@ -569,7 +569,7 @@ fn check_sync_list_order_ordered_by_user_not_compared() {
     );
     assert_eq!(state, ServiceSyncState::Synced);
 
-    // Une route absente est un écart.
+    // A missing route is a deviation.
     let mut partial_value = DataTree::new(schema_device());
     ok(
         partial_value.create(&path("/ex-eq:conf/route[id='b']")),
@@ -616,7 +616,7 @@ fn check_sync_unknown_instance() {
 #[test]
 fn redeploy_fixes_drift() {
     let m = world(9000, 1400, &["r1", "r2"]);
-    // Après un `sync-from` qui a intégré le changement hors bande : les copies gardées sont à jour.
+    // After a `sync-from` that has integrated the out-of-band change: the guarded copies are up to date.
     let configs_up_to_date = out_of_band(&m.configs, "r1", MTU, "1400");
     let plan = ok(
         redeploy(
@@ -626,7 +626,7 @@ fn redeploy_fixes_drift() {
         ),
         "redeployer",
     );
-    // Le plan ne contient que la feuille qui a dérivé.
+    // The plan contains only the leaf that drifted.
     assert_eq!(
         plan.touched_devices().into_iter().collect::<Vec<_>>(),
         vec!["r1".to_owned()]
@@ -644,12 +644,12 @@ fn redeploy_fixes_drift() {
             after: DataValue::Uint32(9000)
         }
     );
-    // Le plan est celui d'une opération `Modify` de l'instance, avec son point.
+    // The plan is that of a `Modify` operation on the instance, with its point.
     assert!(matches!(
         plan.operations(),
         [OperationService::Modify { instance, point }] if *instance == id("v1") && point == POINT
     ));
-    // Après application, le contrôle est en phase.
+    // After applying, the check is in sync.
     let after = apply(&configs_up_to_date, &plan);
     let memory = plan.memory_after().clone();
     let state = ok(
@@ -668,7 +668,7 @@ fn redeploy_fixes_drift() {
 #[test]
 fn redeploy_data_read_changed() {
     let m = world(9000, 1400, &["r1", "r2"]);
-    // La donnée hors instance que lit `r2` change : 1400 devient 1600.
+    // The data outside the instance that `r2` reads changes: 1400 becomes 1600.
     let mut data = m.data.clone();
     ok(
         data.define_text(&path("/ex-svc:defaults/mtu"), "1600"),
@@ -682,7 +682,7 @@ fn redeploy_data_read_changed() {
         ),
         "redeployer",
     );
-    // Seul l'équipement qui la lit est touché, et la nouvelle valeur est propagée.
+    // Only the device that reads it is touched, and the new value is propagated.
     assert_eq!(
         plan.touched_devices().into_iter().collect::<Vec<_>>(),
         vec!["r2".to_owned()]
@@ -714,7 +714,7 @@ fn redeploy_without_change_empty_plan() {
         ),
         "redeployer",
     );
-    // Plan vide : aucun équipement touché, donc rien à envoyer à aucun simulateur ; mémoire identique.
+    // Empty plan: no device touched, so nothing to send to any simulator; memory identical.
     assert!(plan.is_empty());
     assert!(plan.touched_devices().is_empty());
     assert!(plan.targets().is_empty());
@@ -736,7 +736,7 @@ fn redeploy_without_change_empty_plan() {
 #[test]
 fn redeploy_unknown_instance() {
     let m = world(9000, 1400, &["r1", "r2"]);
-    // Jamais créée : hors mémoire.
+    // Never created: not in memory.
     let r = redeploy(
         &m.cycle,
         &entry(&m.data, &m.configs, &m.memory),
@@ -746,7 +746,7 @@ fn redeploy_unknown_instance() {
         matches!(&r, Err(ServiceError::InstanceUnknown { instance }) if *instance == id("v9")),
         "{r:?}"
     );
-    // Dans la mémoire mais absente des données : même erreur.
+    // In memory but absent from the data: same error.
     let empties = DataTree::new(schema_service());
     let r = redeploy(&m.cycle, &entry(&empties, &m.configs, &m.memory), &id("v1"));
     assert!(
@@ -784,7 +784,7 @@ fn redeploy_ignores_entry_operations() {
         ),
         "redeployer",
     );
-    // `entry.operations` est ignoré sans erreur, y compris pour l'instance redéployée.
+    // `entry.operations` is ignored without error, including for the redeployed instance.
     let operations = [OperationService::Delete { instance: id("v1") }];
     let with_operations = ok(
         redeploy(
@@ -834,7 +834,7 @@ fn redeploy_dry_run_three_formats() {
         )
     };
 
-    // Les trois formats montrent la même différence : la MTU de `r1`, rien d'autre.
+    // The three formats show the same diff: the MTU of `r1`, nothing else.
     let native = output(PreviewFormat::Native);
     assert!(native.starts_with("équipement : r1\n"), "{native}");
     assert!(native.contains("<mtu>9000</mtu>"), "{native}");
@@ -862,7 +862,7 @@ fn redeploy_dry_run_three_formats() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Propriété
+// Property
 // ---------------------------------------------------------------------------------------
 
 proptest! {
@@ -884,7 +884,7 @@ proptest! {
             devices.push("r2");
         }
         let m = world(mtu, default_value, &devices);
-        // Le service est appliqué : un premier `redeploy`, puis un second, rendent un plan vide.
+        // The service is applied: a first `redeploy`, then a second, return an empty plan.
         let first = ok(
             redeploy(&m.cycle, &entry(&m.data, &m.configs, &m.memory), &id("v1")),
             "premier redeployer",

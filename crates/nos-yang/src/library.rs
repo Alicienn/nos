@@ -1,31 +1,31 @@
-//! YANG library (RFC 8525 et RFC 7895), jeux de modules et sources de modules (contrat de WP101).
+//! YANG library (RFC 8525 and RFC 7895), module sets and module sources (WP101 contract).
 //!
-//! Ce module fait le lien entre ce qu'un équipement **annonce** (YANG library, modules du
-//! `<hello>`) et le contexte compilé qui sert à lire et écrire sa configuration.
+//! This module links what a device **announces** (YANG library, modules of the
+//! `<hello>`) and the compiled context used to read and write its configuration.
 //!
-//! # Le jeu de modules
+//! # The module set
 //!
-//! Un [`ModuleSet`] est une liste d'[`ModuleEntry`] **triée** par nom, puis par révision
-//! (révision absente avant les autres) et **sans doublon**. Invariants, garantis par tous les
-//! constructeurs :
+//! A [`ModuleSet`] is a list of [`ModuleEntry`] **sorted** by name, then by revision
+//! (absent revision before the others) and **without duplicates**. Invariants, guaranteed by all
+//! constructors:
 //!
-//! - deux entrées n'ont jamais le même (nom, révision) ;
-//! - au plus une révision `Implemented` par nom (RFC 7950 §5.6.5) : sinon `RevisionConflict` ;
-//! - une entrée `ImportOnly` n'a ni fonctionnalité ni déviation (RFC 8525 §3) ;
-//! - les listes d'une entrée sont triées et sans doublon ;
-//! - **validation** à la construction (`InvalidLibrary` sinon) : nom, fonctionnalités,
-//!   déviations et sous-modules sont des identifiants YANG (`[A-Za-z_][A-Za-z0-9_.-]*`, 255 octets
-//!   au plus) ; une révision est `AAAA-MM-JJ` ; `Some("")` est **normalisé en `None`** (révision
-//!   absente) ; un espace de noms n'est ni vide ni fait d'espaces. Ces règles garantissent que le
-//!   texte haché pour l'empreinte est sans ambiguïté.
+//! - two entries never have the same (name, revision);
+//! - at most one `Implemented` revision per name (RFC 7950 §5.6.5): otherwise `RevisionConflict`;
+//! - an entry `ImportOnly` has neither feature nor deviation (RFC 8525 §3);
+//! - the lists of an entry are sorted and without duplicates;
+//! - **validation** at construction (`InvalidLibrary` otherwise): name, features,
+//!   deviations and submodules are YANG identifiers (`[A-Za-z_][A-Za-z0-9_.-]*`, 255 bytes
+//!   at most); a revision is `AAAA-MM-JJ`; `Some("")` is **normalized to `None`** (absent revision);
+//!   a namespace is neither empty nor made of spaces. These rules guarantee that the
+//!   text hashed for the fingerprint is unambiguous.
 //!
-//! Limites (contrôlées avant tout traitement) : un document XML de YANG library de 64 Mio au plus ;
-//! 100 000 entrées au plus ; une capacité de `<hello>` de 4096 octets au plus, 100 000 capacités.
+//! Limits (checked before any processing): a YANG library XML document of 64 MiB at most;
+//! 100,000 entries at most; a capability of `<hello>` of 4096 bytes at most, 100,000 capabilities.
 //!
-//! # Lecture d'une YANG library
+//! # Reading a YANG library
 //!
-//! Voir [`ModuleSet::from_library_xml`]. Le lecteur refuse toute déclaration
-//! `<!DOCTYPE` (aucune entité n'est développée) et ne panique jamais sur un document reçu.
+//! See [`ModuleSet::from_library_xml`]. The reader refuses any declaration
+//! `<!DOCTYPE` (no entity is expanded) and never panics on a received document.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -37,27 +37,27 @@ use crate::context::{
 };
 use crate::errors::YangError;
 
-/// Espace de noms de `ietf-yang-library` (le même pour la RFC 8525 et la RFC 7895).
+/// Namespace of `ietf-yang-library` (the same for RFC 8525 and RFC 7895).
 const LIBRARY_SPACE: &str = "urn:ietf:params:xml:ns:yang:ietf-yang-library";
-/// Espace de noms de `ietf-datastores`.
+/// Namespace of `ietf-datastores`.
 const DATASTORES_SPACE: &str = "urn:ietf:params:xml:ns:yang:ietf-datastores";
-/// Taille maximale d'un document XML de YANG library : 64 Mio.
+/// Maximum size of a YANG library XML document: 64 MiB.
 const XML_MAX_SIZE: usize = 64 * 1024 * 1024;
-/// Nombre maximal d'entrées d'un jeu.
+/// Maximum number of entries in a set.
 const ENTRIES_MAX: usize = 100_000;
-/// Longueur maximale d'une capacité du `<hello>`.
+/// Maximum length of a capability of the `<hello>`.
 const CAPABILITY_MAX: usize = 4096;
-/// Nombre maximal de capacités du `<hello>`.
+/// Maximum number of capabilities of the `<hello>`.
 const CAPABILITIES_MAX: usize = 100_000;
-/// Profondeur maximale d'imbrication d'un document XML de YANG library.
+/// Maximum nesting depth of a YANG library XML document.
 const XML_MAX_DEPTH: usize = 64;
-/// Nombre maximal d'éléments d'un document XML de YANG library.
+/// Maximum number of elements of a YANG library XML document.
 const NODES_XML_MAX: usize = 2_000_000;
-/// Capacité `yang-library` de la RFC 7895.
+/// `yang-library` capability of RFC 7895.
 const CAPABILITY_YL_10: &str = "urn:ietf:params:netconf:capability:yang-library:1.0";
-/// Capacité `yang-library` de la RFC 8525.
+/// `yang-library` capability of RFC 8525.
 const CAPABILITY_YL_11: &str = "urn:ietf:params:netconf:capability:yang-library:1.1";
-/// Modules que libyang embarque : un `import` de l'un d'eux n'a pas besoin de texte.
+/// Modules bundled with libyang: a `import` of one of them does not need text.
 const INTERNAL_MODULES: [&str; 7] = [
     "ietf-yang-metadata",
     "yang",
@@ -68,19 +68,19 @@ const INTERNAL_MODULES: [&str; 7] = [
     "ietf-yang-structure-ext",
 ];
 
-/// Erreur `InvalidLibrary` avec la raison donnée.
+/// `InvalidLibrary` error with the given reason.
 fn invalid(reason: impl Into<String>) -> YangError {
     YangError::InvalidLibrary {
         reason: reason.into(),
     }
 }
 
-/// Début d'une valeur reçue, pour les messages d'erreur (jamais le texte entier).
+/// Start of a received value, for error messages (never the whole text).
 fn extracted(value: &str) -> String {
     value.chars().take(64).collect()
 }
 
-/// Rôle d'un module pour le serveur (RFC 8525 `module` / `import-only-module`, RFC 7895
+/// Role of a module for the server (RFC 8525 `module` / `import-only-module`, RFC 7895
 /// `conformance-type`).
 ///
 /// ```
@@ -89,13 +89,13 @@ fn extracted(value: &str) -> String {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Conformance {
-    /// Le serveur implémente le module (`implement`).
+    /// The server implements the module (`implement`).
     Implemented,
-    /// Le module n'est qu'importé (`import`, `import-only-module`) : types, groupings...
+    /// The module is only imported (`import`, `import-only-module`): types, groupings...
     ImportOnly,
 }
 
-/// Format d'une YANG library lue ou produite.
+/// Format of a YANG library read or produced.
 ///
 /// ```
 /// use nos_yang::library::LibraryFormat;
@@ -103,13 +103,13 @@ pub enum Conformance {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LibraryFormat {
-    /// `ietf-yang-library` de la RFC 8525 (`yang-library`, `content-id`).
+    /// `ietf-yang-library` of RFC 8525 (`yang-library`, `content-id`).
     Rfc8525,
-    /// Ancienne bibliothèque de la RFC 7895 (`modules-state`, `module-set-id`), utilisée par SR OS.
+    /// Old RFC 7895 library (`modules-state`, `module-set-id`), used by SR OS.
     Rfc7895,
 }
 
-/// Un module d'un jeu.
+/// A module of a set.
 ///
 /// ```
 /// use nos_yang::library::{Conformance, ModuleEntry};
@@ -118,28 +118,28 @@ pub enum LibraryFormat {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleEntry {
-    /// Nom du module.
+    /// Module name.
     pub name: String,
-    /// Révision (`AAAA-MM-JJ`) ; `None` si l'annonce n'en donne pas (YANG library : chaîne vide).
+    /// Revision (`AAAA-MM-JJ`); `None` if the announcement gives none (YANG library: empty string).
     pub revision: Option<String>,
-    /// Espace de noms XML ; `None` quand la source ne le donne pas (modules du `<hello>` : c'est
-    /// alors l'URI de la capacité qui le donne, voir `from_capabilities`).
+    /// XML namespace; `None` when the source does not give it (modules of the `<hello>`: it is then
+    /// the capability URI that gives it, see `from_capabilities`).
     pub namespace: Option<String>,
-    /// Implémenté ou importé seulement.
+    /// Implemented or only imported.
     pub conformance: Conformance,
-    /// Fonctionnalités actives, triées. Vide pour `ImportOnly`.
+    /// Active features, sorted. Empty for `ImportOnly`.
     pub features: Vec<String>,
-    /// Noms des modules de déviation, triés. Vide pour `ImportOnly`.
+    /// Names of the deviation modules, sorted. Empty for `ImportOnly`.
     pub deviations: Vec<String>,
-    /// Sous-modules `(name, révision)`, triés.
+    /// `(name, révision)` submodules, sorted.
     pub sub_modules: Vec<(String, Option<String>)>,
-    /// Emplacements où l'on peut obtenir le texte (`location` de la RFC 8525, `schema` de la
-    /// RFC 7895), triés.
+    /// Locations where the text can be obtained (`location` of RFC 8525, `schema` of
+    /// RFC 7895), sorted.
     pub locations: Vec<String>,
 }
 
 impl ModuleEntry {
-    /// Entrée sans fonctionnalité, déviation, sous-module ni emplacement, et sans espace de noms.
+    /// Entry without feature, deviation, submodule or location, and without namespace.
     ///
     /// ```
     /// use nos_yang::library::{Conformance, ModuleEntry};
@@ -160,9 +160,9 @@ impl ModuleEntry {
     }
 }
 
-/// Jeu de modules d'un équipement (ou d'un contexte), avec l'identifiant de contenu annoncé.
+/// Module set of a device (or of a context), with the announced content identifier.
 ///
-/// `PartialEq` compare **tout** : entrées, identifiant et format.
+/// `PartialEq` compares **everything**: entries, identifier and format.
 ///
 /// ```no_run
 /// use nos_yang::library::ModuleSet;
@@ -180,15 +180,15 @@ pub struct ModuleSet {
 }
 
 impl ModuleSet {
-    /// Construit un jeu à partir d'entrées en ordre quelconque : trie, normalise les listes de
-    /// chaque entrée (tri, sans doublon) et vérifie les invariants du module. `format_source` et
-    /// `identifier_content` du jeu rendu valent `None`.
+    /// Builds a set from entries in any order: sorts, normalizes the lists of each entry
+    /// (sorted, no duplicates) and checks the module invariants. `format_source` and `identifier_content` of the returned
+    /// set equal `None`.
     ///
-    /// Validation et normalisation : voir la documentation du module (`Some("")` devient `None`).
+    /// Validation and normalization: see the module documentation (`Some("")` becomes `None`).
     ///
-    /// Erreurs : `RevisionConflict` (deux révisions implémentées d'un nom), `InvalidLibrary`
-    /// (même (nom, révision) deux fois, ou `ImportOnly` avec fonctionnalités ou déviations,
-    /// ou identifiant, révision ou espace de noms invalide, ou nom vide).
+    /// Errors: `RevisionConflict` (two implemented revisions of a name), `InvalidLibrary`
+    /// (same (name, revision) twice, or `ImportOnly` with features or deviations, or invalid identifier,
+    /// revision or namespace, or empty name).
     ///
     /// ```no_run
     /// use nos_yang::library::{Conformance, ModuleEntry, ModuleSet};
@@ -208,7 +208,7 @@ impl ModuleSet {
         })
     }
 
-    /// Les entrées, triées par nom puis révision.
+    /// The entries, sorted by name then revision.
     ///
     /// ```no_run
     /// # fn exemple(set: &nos_yang::library::ModuleSet) { let _n = set.entries().len(); }
@@ -217,8 +217,8 @@ impl ModuleSet {
         &self.entries
     }
 
-    /// `content-id` (RFC 8525) ou `module-set-id` (RFC 7895) **tel qu'annoncé** par la source.
-    /// `None` pour un jeu venu de `from_capabilities` ou de `from_entries`.
+    /// `content-id` (RFC 8525) or `module-set-id` (RFC 7895) **as announced** by the source.
+    /// `None` for a set coming from `from_capabilities` or `from_entries`.
     ///
     /// ```no_run
     /// # fn exemple(set: &nos_yang::library::ModuleSet) { let _id = set.identifier_content(); }
@@ -227,7 +227,7 @@ impl ModuleSet {
         self.identifier_content.as_deref()
     }
 
-    /// Format de la YANG library d'où vient le jeu ; `None` hors `from_library_xml` et
+    /// Format of the YANG library the set comes from; `None` outside `from_library_xml` and
     /// `YangContext::library`.
     ///
     /// ```no_run
@@ -237,44 +237,44 @@ impl ModuleSet {
         self.format_source
     }
 
-    /// Lit une YANG library au format XML.
+    /// Reads a YANG library in XML format.
     ///
-    /// # Entrée
+    /// # Input
     ///
-    /// - `xml` : UTF-8. L'élément racine est `rpc-reply` (on lit son enfant `data`), `data`,
-    ///   `yang-library` ou `modules-state`. `yang-library` et `modules-state` sont dans l'espace de
-    ///   noms `urn:ietf:params:xml:ns:yang:ietf-yang-library` (le même pour les deux RFC), sinon
-    ///   `InvalidLibrary`. Si les deux arbres sont présents, **RFC 8525 l'emporte**.
-    /// - `datastore` : identité `module:name` (`ietf-datastores:running`). Il choisit le schéma
-    ///   RFC 8525 à utiliser (liste `datastore` -> `schema` -> union de ses `module-set`). Il est
-    ///   **ignoré** pour RFC 7895. Dans le XML, le nom du datastore est une identityref : le préfixe
-    ///   est résolu par les `xmlns` en portée ; l'espace de noms `ietf-datastores` donne le module
-    ///   `ietf-datastores`, un préfixe inconnu est pris tel quel comme nom de module.
+    /// - `xml`: UTF-8. The root element is `rpc-reply` (its child `data` is read), `data`,
+    ///   `yang-library` or `modules-state`. `yang-library` and `modules-state` are in the
+    ///   namespace `urn:ietf:params:xml:ns:yang:ietf-yang-library` (the same for both RFC), otherwise
+    ///   `InvalidLibrary`. If both trees are present, **RFC 8525 wins**.
+    /// - `datastore`: identity `module:name` (`ietf-datastores:running`). It chooses the
+    ///   RFC 8525 schema to use (list `datastore` -> `schema` -> union of its `module-set`). It is
+    ///   **ignored** for RFC 7895. In the XML, the datastore name is an identityref: the prefix
+    ///   is resolved by the `xmlns` in scope; the namespace `ietf-datastores` gives the module
+    ///   `ietf-datastores`, an unknown prefix is taken as is as a module name.
     ///
-    /// # Sortie
+    /// # Output
     ///
-    /// Un jeu dont `format_source()` est `Some(Rfc8525)` ou `Some(Rfc7895)`, `identifier_content()`
-    /// égal à `content-id` / `module-set-id` (`None` si `content-id` est absent : lecture tolérante).
+    /// A set whose `format_source()` is `Some(Rfc8525)` or `Some(Rfc7895)`, `identifier_content()`
+    /// equal to `content-id` / `module-set-id` (`None` if `content-id` is absent: lenient reading).
     ///
-    /// RFC 7895 : un module `import` qui porte des `feature` ou des `deviation` est lu **sans**
-    /// elles (choix prudent : elles n'ont aucun effet sur un module non implémenté et un
-    /// cible externe peut les annoncer) ; un événement `tracing` de niveau `warn` le signale.
-    /// RFC 8525 : `module` donne `Implemented`, `import-only-module` donne `ImportOnly`,
-    /// `location` donne `locations`. RFC 7895 : `conformance-type` `implement` / `import`,
-    /// `deviation` (nom, révision) donne `deviations` (noms), `schema` donne `locations`. Une
-    /// révision vide est `None`. Un module présent dans plusieurs `module-set` du schéma est
-    /// fusionné (mêmes règles que `complete_with`).
+    /// RFC 7895: a `import` module that carries `feature` or `deviation` is read **without**
+    /// them (cautious choice: they have no effect on a non-implemented module and a
+    /// external target may announce them); a `tracing` event of level `warn` reports it.
+    /// RFC 8525: `module` gives `Implemented`, `import-only-module` gives `ImportOnly`,
+    /// `location` gives `locations`. RFC 7895: `conformance-type` `implement` / `import`,
+    /// `deviation` (name, revision) gives `deviations` (names), `schema` gives `locations`. An
+    /// empty revision is `None`. A module present in several `module-set` of the schema is
+    /// merged (same rules as `complete_with`).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Toutes en `InvalidLibrary` dont la raison nomme l'élément fautif : XML mal formé,
-    /// `<!DOCTYPE`, UTF-8 invalide, mauvais espace de noms, racine inconnue, aucune YANG library,
-    /// `namespace` / `name` / `conformance-type` / `module-set-id` absent (la raison cite le champ
-    /// **et** le module), datastore non déclaré (la raison cite le datastore), schéma ou
-    /// `module-set` inconnu. Deux révisions implémentées d'un même module :
+    /// All as `InvalidLibrary` whose reason names the faulty element: malformed XML,
+    /// `<!DOCTYPE`, invalid UTF-8, wrong namespace, unknown root, no YANG library,
+    /// `namespace` / `name` / `conformance-type` / `module-set-id` missing (the reason cites the field
+    /// **and** the module), undeclared datastore (the reason cites the datastore), unknown schema or
+    /// `module-set`. Two implemented revisions of the same module:
     /// `RevisionConflict { name, revisions }`.
     ///
-    /// L'ordre des éléments du document n'a aucune influence sur le résultat.
+    /// The order of the document's elements has no influence on the result.
     ///
     /// ```no_run
     /// use nos_yang::library::ModuleSet;
@@ -309,23 +309,23 @@ impl ModuleSet {
         }
     }
 
-    /// Construit un jeu à partir des capacités du `<hello>` (RFC 6020 §5.6.4, RFC 7950 §5.6.4).
+    /// Builds a set from the capabilities of the `<hello>` (RFC 6020 §5.6.4, RFC 7950 §5.6.4).
     ///
-    /// - Une capacité contenant un paramètre `module=` est un module :
-    ///   `<space de names>?module=<name>&revision=<date>&features=<f1,f2>&deviations=<d1,d2>`. Les
-    ///   valeurs sont décodées du pourcentage (UTF-8) ; `+` reste un `+` (pas une espace) ; les
-    ///   capacités sont des chaînes **déjà décodées du XML** : `&amp;` n'est pas décodé une seconde
-    ///   fois (le séparateur est le seul `&`). L'espace de noms (partie avant `?`) devient
-    ///   `namespace` ; vide, c'est une erreur. `revision` vide ou absent donne `None` ; `features=` / `deviations=`
-    ///   vides donnent aucune valeur ; les paramètres inconnus sont ignorés.
-    /// - Toute capacité **sans** `module=` est ignorée (dont `yang-library`, voir
+    /// - A capability containing a `module=` parameter is a module: `<space de names>?module=<name>&revision=<date>&features=<f1,f2>&deviations=<d1,d2>`. The
+    ///   values are decoded from percent-encoding (UTF-8); `+` remains a `+`
+    ///   (not a space); the capabilities are strings **already decoded from
+    ///   the XML**: `&amp;` is not decoded a second time (the separator is the
+    ///   only `&`). The namespace (part before `?`) becomes `namespace`; empty, it
+    ///   is an error. `revision` empty or absent gives `None`; `features=` / `deviations=` empty
+    ///   give no value; unknown parameters are ignored.
+    /// - Any capability **without** `module=` is ignored (including `yang-library`, see
     ///   [`LibraryIdentifier::from_capabilities`]).
-    /// - Tous les modules annoncés sont `Implemented` (le `<hello>` ne distingue pas les modules
-    ///   importés). `format_source()` et `identifier_content()` valent `None`.
+    /// - All announced modules are `Implemented` (the `<hello>` does not
+    ///   distinguish imported modules). `format_source()` and `identifier_content()` equal `None`.
     ///
-    /// Erreurs `InvalidLibrary` : espace de noms vide, `module=` vide, paramètre répété dans une même URI,
-    /// pourcentage mal formé ou non UTF-8. Deux capacités du même (nom, révision) sont fusionnées ;
-    /// deux révisions différentes d'un module donnent `RevisionConflict`.
+    /// Errors `InvalidLibrary`: empty namespace, `module=` empty, parameter repeated within the same
+    /// URI, malformed or non-UTF-8 percent-encoding. Two capabilities of the same
+    /// (name, revision) are merged; two different revisions of a module give `RevisionConflict`.
     ///
     /// ```no_run
     /// use nos_yang::library::ModuleSet;
@@ -353,18 +353,18 @@ impl ModuleSet {
         })
     }
 
-    /// Ajoute à `self` les entrées de `other` (union).
+    /// Adds to `self` the entries of `other` (union).
     ///
-    /// - Même (nom, révision) : fusion en une seule entrée. `Implemented` l'emporte sur
-    ///   `ImportOnly` ; fonctionnalités, déviations, sous-modules et emplacements sont
-    ///   réunis (triés, sans doublon) ; deux espaces de noms `Some` différents sont une erreur
-    ///   `InvalidLibrary` ; `Some` l'emporte sur `None`.
-    /// - Révisions différentes du même nom : toutes gardées, sauf si les deux sont `Implemented` :
-    ///   `RevisionConflict { name, revisions }` (révisions triées).
-    /// - `identifier_content` et `format_source` de `self` sont **conservés** tels quels : ils
-    ///   disent ce que l'équipement a annoncé, pas le contenu du jeu (utiliser `fingerprint`).
+    /// - Same (name, revision): merged into a single entry. `Implemented` wins
+    ///   over `ImportOnly`; features, deviations, submodules and locations are
+    ///   combined (sorted, without duplicates); two different `Some`
+    ///   namespaces are an error `InvalidLibrary`; `Some` wins over `None`.
+    /// - Different revisions of the same name: all kept, unless both are `Implemented`:
+    ///   `RevisionConflict { name, revisions }` (revisions sorted).
+    /// - `identifier_content` and `format_source` of `self` are **kept** as they are: they
+    ///   say what the device announced, not the content of the set (use `fingerprint`).
     ///
-    /// En cas d'erreur `self` est **inchangé**.
+    /// On error `self` is **unchanged**.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), nos_yang::errors::YangError> {
@@ -379,15 +379,15 @@ impl ModuleSet {
         Ok(())
     }
 
-    /// Remplace la liste des fonctionnalités de l'entrée (nom, révision) : API de M6 (réglages d'un
-    /// profil d'équipement). `revision: None` désigne l'entrée `Implemented` de ce nom, sinon
-    /// l'unique entrée de ce nom ; plusieurs candidates : `InvalidLibrary` (ambigu). La
-    /// liste est validée, triée, sans doublon. `identifier_content` et `format_source` du jeu sont
-    /// **conservés**.
+    /// Replaces the feature list of the entry (name, revision): M6 API
+    /// (settings of a device profile). `revision: None` designates the entry `Implemented` with
+    /// this name, otherwise the only entry with this name; several
+    /// candidates: `InvalidLibrary` (ambiguous). The list is validated, sorted,
+    /// without duplicates. `identifier_content` and `format_source` of the set are **kept**.
     ///
-    /// Erreurs : entrée absente `ModuleMissing { name, revision }` ; liste non vide pour une
-    /// entrée `ImportOnly` ou nom de fonctionnalité invalide `InvalidLibrary`. En cas
-    /// d'erreur le jeu est inchangé.
+    /// Errors: entry missing `ModuleMissing { name, revision }`; non-empty list
+    /// for an entry `ImportOnly` or invalid feature name
+    /// `InvalidLibrary`. On error the set is unchanged.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), nos_yang::errors::YangError> {
@@ -419,7 +419,7 @@ impl ModuleSet {
         Ok(())
     }
 
-    /// Position de l'entrée désignée par `define_features`.
+    /// Position of the entry designated by `define_features`.
     fn entry_position(&self, name: &str, revision: Option<&str>) -> Result<usize, YangError> {
         let missing = || YangError::ModuleMissing {
             name: name.to_owned(),
@@ -453,9 +453,9 @@ impl ModuleSet {
         }
     }
 
-    /// Ne garde que les entrées pour lesquelles `f` rend `true` (ordre conservé). Ne vérifie pas
-    /// que les modules retirés sont encore référencés (déviations, imports) : `from_set` s'en
-    /// charge.
+    /// Keeps only the entries for which `f` returns `true` (order kept). Does not check that the
+    /// removed modules are still referenced (deviations, imports): `from_set`
+    /// handles that.
     ///
     /// ```no_run
     /// # fn exemple(set: &mut nos_yang::library::ModuleSet) {
@@ -466,9 +466,9 @@ impl ModuleSet {
         self.entries.retain(f);
     }
 
-    /// Empreinte du jeu : **même calcul** que `YangContext::fingerprint` (voir [`SchemaFingerprint`]).
-    /// `set.fingerprint() == ctx.library().fingerprint()` pour le contexte `ctx` construit depuis
-    /// ce jeu **sous les conditions** de `ContextBuilder::from_set` (jeu « fermé »).
+    /// Fingerprint of the set: **same computation** as `YangContext::fingerprint`
+    /// (see [`SchemaFingerprint`]). `set.fingerprint() == ctx.library().fingerprint()` for the context `ctx` built from this
+    /// set **under the conditions** of `ContextBuilder::from_set` (“closed” set).
     ///
     /// ```no_run
     /// # fn exemple(set: &nos_yang::library::ModuleSet) { println!("{}", set.fingerprint()); }
@@ -489,7 +489,7 @@ impl ModuleSet {
     }
 }
 
-/// Identifiant de YANG library annoncé par la capacité `yang-library` du `<hello>`
+/// YANG library identifier announced by capability `yang-library` of the `<hello>`
 /// (RFC 7950 §5.6.4).
 ///
 /// ```
@@ -502,24 +502,24 @@ impl ModuleSet {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LibraryIdentifier {
-    /// Capacité `urn:ietf:params:netconf:capability:yang-library:1.0?revision=…&module-set-id=…`.
+    /// Capability `urn:ietf:params:netconf:capability:yang-library:1.0?revision=…&module-set-id=…`.
     Rfc7895 {
-        /// Paramètre `revision` (obligatoire).
+        /// Parameter `revision` (mandatory).
         revision: String,
-        /// Paramètre `module-set-id` (obligatoire).
+        /// Parameter `module-set-id` (mandatory).
         module_set_id: String,
     },
-    /// Capacité `urn:ietf:params:netconf:capability:yang-library:1.1?revision=…&content-id=…`.
+    /// Capability `urn:ietf:params:netconf:capability:yang-library:1.1?revision=…&content-id=…`.
     Rfc8525 {
-        /// Paramètre `revision` (obligatoire).
+        /// Parameter `revision` (mandatory).
         revision: String,
-        /// Paramètre `content-id` (obligatoire).
+        /// Parameter `content-id` (mandatory).
         content_id: String,
     },
 }
 
 impl LibraryIdentifier {
-    /// La valeur qui change quand le contenu change : `module_set_id` ou `content_id`.
+    /// The value that changes when the content changes: `module_set_id` or `content_id`.
     ///
     /// ```
     /// use nos_yang::library::LibraryIdentifier;
@@ -533,16 +533,16 @@ impl LibraryIdentifier {
         }
     }
 
-    /// Cherche la capacité `yang-library` dans les capacités du `<hello>`.
+    /// Looks up capability `yang-library` among the capabilities of the `<hello>`.
     ///
-    /// - `…:yang-library:1.1?…` donne `Rfc8525` ; `…:yang-library:1.0?…` donne `Rfc7895`. Si les deux
-    ///   sont annoncées, `Rfc8525` l'emporte. Une autre version (`:2.0`) est ignorée. Si la 1.1 est
-    ///   **invalide** (paramètre manquant), c'est une erreur même si la 1.0 est valide : pas de repli
-    ///   silencieux.
-    /// - Aucune capacité `yang-library` : `Ok(None)`.
-    /// - Paramètre obligatoire absent ou vide (`revision`, `module-set-id` en 1.0 ; `revision`,
-    ///   `content-id` en 1.1) : `InvalidLibrary` dont la raison **nomme le paramètre**
-    ///   (RFC 7950 §5.6.4). Valeurs décodées du pourcentage.
+    /// - `…:yang-library:1.1?…` gives `Rfc8525`; `…:yang-library:1.0?…` gives `Rfc7895`. If both are announced,
+    ///   `Rfc8525` wins. Another version (`:2.0`) is ignored. If 1.1 is
+    ///   **invalid** (missing parameter), it is an error even if
+    ///   1.0 is valid: no silent fallback.
+    /// - No `yang-library` capability: `Ok(None)`.
+    /// - Mandatory parameter missing or empty (`revision`, `module-set-id` in 1.0; `revision`,
+    ///   `content-id` in 1.1): `InvalidLibrary` whose reason **names the parameter**
+    ///   (RFC 7950 §5.6.4). Values decoded from percent-encoding.
     ///
     /// ```no_run
     /// use nos_yang::library::LibraryIdentifier;
@@ -579,10 +579,10 @@ impl LibraryIdentifier {
     }
 }
 
-/// Source de texte de modules : répertoire, cache `get-schema` de M6 (WP104), table en mémoire...
+/// Module text source: directory, cache `get-schema` of M6 (WP104), in-memory table...
 ///
-/// `Ok(None)` veut dire « module introuvable » (ce n'est pas une erreur de la source) ; `Err` est
-/// réservé aux pannes (`Io`, `Syntax` pour un texte illisible).
+/// `Ok(None)` means "module not found" (it is not a source error); `Err` is
+/// reserved for failures (`Io`, `Syntax` for unreadable text).
 ///
 /// ```
 /// use nos_yang::library::SourceModules;
@@ -596,8 +596,8 @@ impl LibraryIdentifier {
 /// }
 /// ```
 pub trait SourceModules: Send + Sync {
-    /// Texte du module `name` à la révision demandée (`None` : la plus récente que la source
-    /// connaît) et son format.
+    /// Text of module `name` at the requested revision (`None`: the
+    /// most recent one the source knows) and its format.
     ///
     /// ```no_run
     /// # fn exemple(source: &dyn nos_yang::library::SourceModules) -> Result<(), nos_yang::errors::YangError> {
@@ -611,19 +611,19 @@ pub trait SourceModules: Send + Sync {
     ) -> Result<Option<(String, FormatSource)>, YangError>;
 }
 
-/// Source de modules qui lit un répertoire (non récursif).
+/// Module source that reads a directory (non-recursive).
 ///
-/// # Recherche de `module_text(name, revision)`
+/// # Search for `module_text(name, revision)`
 ///
-/// 1. Un `name` qui n'est pas un identifiant YANG, ou une `revision` qui n'est pas `AAAA-MM-JJ`,
-///    donne `Ok(None)` sans toucher au disque (aucune traversée de répertoire possible).
-/// 2. `revision: Some(r)` : `name@r.yang`, puis `name@r.yin`, puis `name.yang`, puis `name.yin`. Un
-///    fichier sans révision dans son nom n'est accepté que si sa révision la plus récente
-///    (lue par un `parse_module` sans compilation) vaut `r`.
-/// 3. `revision: None` : parmi les `name@*.yang` / `name@*.yin`, la plus grande révision (ordre
-///    lexicographique ; YANG avant YIN à révision égale) ; sinon `name.yang`, puis `name.yin`.
-/// 4. Un texte YIN avec `<!DOCTYPE` : `Err(Syntax)`. Rien trouvé : `Ok(None)`. Répertoire illisible ou fichier illisible : `Err(Io { path })`.
-///    Contenu non UTF-8 : `Err(Syntax)`.
+/// 1. A `name` that is not a YANG identifier, or a `revision` that is not `AAAA-MM-JJ`,
+///    gives `Ok(None)` without touching the disk (no directory traversal possible).
+/// 2. `revision: Some(r)`: `name@r.yang`, then `name@r.yin`, then `name.yang`, then `name.yin`. A file without a
+///    revision in its name is only accepted if its most recent
+///    revision (read by a `parse_module` without compilation) is `r`.
+/// 3. `revision: None`: among the `name@*.yang` / `name@*.yin`, the largest revision (lexicographic
+///    order; YANG before YIN at equal revision); otherwise `name.yang`, then `name.yin`.
+/// 4. A YIN text with `<!DOCTYPE`: `Err(Syntax)`. Nothing found: `Ok(None)`. Unreadable directory or unreadable file: `Err(Io { path })`.
+///    Non-UTF-8 content: `Err(Syntax)`.
 ///
 /// ```no_run
 /// use std::path::PathBuf;
@@ -639,7 +639,7 @@ pub struct ModuleDirectory {
 }
 
 impl ModuleDirectory {
-    /// Crée la source ; ne lit rien (les erreurs viennent des recherches).
+    /// Creates the source; reads nothing (errors come from the lookups).
     ///
     /// ```
     /// use std::path::PathBuf;
@@ -668,59 +668,59 @@ impl SourceModules for ModuleDirectory {
     }
 }
 
-// Méthodes qui touchent à la YANG library : placées ici (et non dans `context.rs`) pour que
-// WP110 et WP111 aient des `owns` disjoints.
+// Methods that touch the YANG library: placed here (and
+// not in `context.rs`) so that WP110 and WP111 have disjoint `owns`.
 
 impl ContextBuilder {
-    /// Prépare un constructeur à partir d'un jeu de modules.
+    /// Prepares a builder from a module set.
     ///
-    /// 1. Pour **chaque entrée** du jeu, dans l'ordre, `source.module_text(name, revision)` est
-    ///    appelée **une fois** ; `Ok(None)` donne `ModuleMissing { name, revision }`. Une erreur
-    ///    de la source est rendue telle quelle.
-    /// 2. Les entrées `Implemented` sont ajoutées comme modules implémentés, avec **exactement**
-    ///    leurs fonctionnalités (aucune autre) ; les `ImportOnly` sont mises à disposition des
-    ///    `import` sans être implémentées.
-    /// 3. Fermeture des dépendances : pour chaque `import` / `include` des textes obtenus que le
-    ///    jeu ne fournit pas (sous-modules, imports absents du jeu), la source est interrogée une
-    ///    fois par couple (nom, révision) distinct, récursivement ; un `import` sans `revision-date`
-    ///    est satisfait par toute révision déjà fournie du même nom (la plus récente). Introuvable :
-    ///    `ModuleMissing`. Ces modules supplémentaires ne sont pas implémentés (sous-modules
-    ///    exceptés, qui suivent leur module). **Exception** : un `import` (pas un `include`) d'un
-    ///    module interne de libyang (`INTERNAL_MODULES` : `ietf-yang-metadata`, `yang`,
-    ///    `ietf-inet-types`, `ietf-yang-types`, `ietf-datastores`, `ietf-yang-schema-mount`,
-    ///    `ietf-yang-structure-ext`) que le jeu ne fournit pas et que la source ne connaît pas
-    ///    (`Ok(None)`) n'est pas une erreur : libyang le fournit lui-même. Un texte rendu par la
-    ///    source doit porter le nom demandé et, si l'`import` ou l'entrée donne une révision, cette
-    ///    révision : sinon `InvalidLibrary`.
-    /// 4. Chaque module de déviation cité par une entrée doit être une entrée `Implemented` du jeu ;
-    ///    sinon `InvalidLibrary` nommant le module et sa déviation.
+    /// 1. For **each entry** of the set, in order,
+    ///    `source.module_text(name, revision)` is called **once**; `Ok(None)` gives `ModuleMissing { name, revision }`. An
+    ///    error from the source is returned as is.
+    /// 2. The `Implemented` entries are added as implemented modules, with
+    ///    **exactly** their features (no others); the `ImportOnly` are made
+    ///    available to the `import` without being implemented.
+    /// 3. Dependency closure: for each `import` / `include` of the obtained texts that
+    ///    the set does not provide (submodules, imports absent from the set),
+    ///    the source is queried once per distinct (name, revision) pair,
+    ///    recursively; a `import` without `revision-date` is satisfied by any already provided
+    ///    revision of the same name (the most recent). Not found: `ModuleMissing`. These
+    ///    extra modules are not implemented (submodules excepted, which follow
+    ///    their module). **Exception**: a `import` (not a `include`) of an internal
+    ///    libyang module (`INTERNAL_MODULES`: `ietf-yang-metadata`, `yang`, `ietf-inet-types`, `ietf-yang-types`, `ietf-datastores`, `ietf-yang-schema-mount`, `ietf-yang-structure-ext`) that
+    ///    the set does not provide and that the source does not know (`Ok(None)`) is
+    ///    not an error: libyang provides it itself. A text returned by the
+    ///    source must carry the requested name and, if the `import` or the entry
+    ///    gives a revision, that revision: otherwise `InvalidLibrary`.
+    /// 4. Each deviation module cited by an entry must be a `Implemented` entry
+    ///    of the set; otherwise `InvalidLibrary` naming the module and its deviation.
     ///
-    /// Aucune fonctionnalité ni déviation n'est devinée. Les erreurs de syntaxe ou de compilation
-    /// des textes sont rendues par `compile()` (voir [`ContextBuilder`]). Une entrée
-    /// `ImportOnly` que personne n'importe (directement ou par fermeture) est ignorée avec un
-    /// événement `tracing` `warn` : le contexte ne la liste pas.
+    /// No feature or deviation is guessed. Syntax or compilation errors
+    /// of the texts are returned by `compile()` (see [`ContextBuilder`]). An entry `ImportOnly` that
+    /// nobody imports (directly or through closure) is ignored with a
+    /// `tracing` `warn` event: the context does not list it.
     ///
-    /// # Réseau et `CacheSchemas::fill` (M6)
+    /// # Network and `CacheSchemas::fill` (M6)
     ///
-    /// La source est **synchrone** et `from_set` n'accède jamais au réseau. Règle pour M6 :
-    /// `CacheSchemas::fill` télécharge les textes des entrées retenues **puis** la fermeture de
-    /// leurs dépendances, en lisant chaque texte avec [`parse_module`] et en téléchargeant ce que
-    /// ses `import` / `include` désignent hors du jeu ; un texte absent du cache donne `Ok(None)`
-    /// donc `ModuleMissing` ici.
+    /// The source is **synchronous** and `from_set` never accesses the network.
+    /// Rule for M6: `CacheSchemas::fill` downloads the texts of the retained entries
+    /// **then** the closure of their dependencies, reading each text with
+    /// [`parse_module`] and downloading what its `import` / `include` designate outside the
+    /// set; a text absent from the cache gives `Ok(None)` so `ModuleMissing` here.
     ///
-    /// # Quand `set.fingerprint() == ctx.fingerprint()`
+    /// # When `set.fingerprint() == ctx.fingerprint()`
     ///
-    /// Le contexte compilé depuis `set` a la même empreinte que `set` si et seulement si le jeu est
-    /// **fermé** : (1) chaque `import` / `include` des modules est satisfait, avec la révision que
-    /// le contexte choisira, par une entrée du jeu (les modules obtenus seulement par la fermeture
-    /// de la source, hors jeu, s'ajoutent au contexte et changent l'empreinte) ; (2) la conformité
-    /// de chaque entrée est l'état final : aucune entrée `ImportOnly` n'est que libyang doive
-    /// implémenter (cible d'`augment` ou de `deviation`, référence `leafref` / `when` / `must`) ;
-    /// (3) toute entrée `ImportOnly` est importée ; (4) les fonctionnalités et déviations de
-    /// chaque entrée sont exactement celles que le contexte lira ; (5) les modules internes de
-    /// libyang importés sont dans le jeu avec leur révision. Sinon, la relation exacte est
-    /// `ctx.library()` = le jeu **observé** du contexte (toujours vrai :
-    /// `ctx.library().fingerprint() == ctx.fingerprint()`).
+    /// The context compiled from `set` has the same fingerprint as `set` if and only
+    /// if the set is **closed**: (1) each `import` / `include` of the modules is satisfied,
+    /// with the revision the context will choose, by an entry of the set (modules
+    /// obtained only through the source closure, outside the set, are added to the
+    /// context and change the fingerprint); (2) the conformance of each entry is
+    /// the final state: no entry `ImportOnly` that libyang must implement (target of `augment`
+    /// or `deviation`, reference `leafref` / `when` / `must`); (3) every `ImportOnly` entry is imported;
+    /// (4) the features and deviations of each entry are exactly those the context
+    /// will read; (5) the internal libyang modules imported are in the set with
+    /// their revision. Otherwise, the exact relation is `ctx.library()` = the **observed**
+    /// set of the context (always true: `ctx.library().fingerprint() == ctx.fingerprint()`).
     ///
     /// ```no_run
     /// use std::path::PathBuf;
@@ -745,10 +745,10 @@ impl ContextBuilder {
 }
 
 impl YangContext {
-    /// Jeu de modules décrit par ce contexte, d'après [`YangContext::modules`] : une entrée par
-    /// module listé, `namespace: Some(..)`, fonctionnalités actives, déviations,
-    /// sous-modules, `locations` vide, `identifier_content() == Some(fingerprint en hexadécimal)`
-    /// et `format_source() == Some(Rfc8525)`.
+    /// Module set described by this context,
+    /// from [`YangContext::modules`]: one entry per listed module,
+    /// `namespace: Some(..)`, active features, deviations,
+    /// submodules, `locations` empty, `identifier_content() == Some(fingerprint en hexadécimal)` and `format_source() == Some(Rfc8525)`.
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -783,8 +783,8 @@ impl YangContext {
         }
     }
 
-    /// Document `<yang-library>` (RFC 8525) du contexte, sans déclaration XML ni espace blanc entre
-    /// les éléments, déterministe :
+    /// `<yang-library>` document (RFC 8525) of the context, without XML declaration
+    /// or whitespace between the elements, deterministic:
     ///
     /// ```text
     /// <yang-library xmlns="urn:ietf:params:xml:ns:yang:ietf-yang-library">
@@ -801,13 +801,13 @@ impl YangContext {
     /// </yang-library>
     /// ```
     ///
-    /// Modules triés by name puis révision, fonctionnalités, déviations and sub-modules triés ;
-    /// `revision` omise si absent purpose one `module` ; purpose one `import-only-module`, current révision
-    /// absent s'écrit `<revision/>` **empty** (clé de current RFC 8525) ; à current rereading, one `<revision/>`
-    /// empty donne `None` ; les texts sont échappés (`&`, `<`, `>`, `"`). Un seul
-    /// datastore, `running`, est déclaré. Relu by
-    /// [`ModuleSet::from_library_xml`] with `ietf-datastores:running`, il redonne one set
-    /// égal à [`YangContext::library`].
+    /// Modules sorted by name then revision, features, deviations
+    /// and submodules sorted; `revision` omitted if absent for a `module`;
+    /// for a `import-only-module`, the absent revision is written as an **empty**
+    /// `<revision/>` (RFC 8525 key); on re-reading, an empty `<revision/>` gives `None`;
+    /// texts are escaped (`&`, `<`, `>`, `"`). A single
+    /// datastore, `running`, is declared. Read back by [`ModuleSet::from_library_xml`] with `ietf-datastores:running`,
+    /// it gives back a set equal to [`YangContext::library`].
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::contexte::ContexteYang) {
@@ -835,17 +835,17 @@ impl YangContext {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Validation, normalisation et fusion des entrées
+// Validation, normalization and merging of entries
 // ---------------------------------------------------------------------------------------------
 
-/// Trie et retire les doublons.
+/// Sorts and removes duplicates.
 fn sorted_without_duplicate<T: Ord>(mut values: Vec<T>) -> Vec<T> {
     values.sort();
     values.dedup();
     values
 }
 
-/// Un identifiant YANG de 255 octets au plus, sinon `InvalidLibrary`.
+/// A YANG identifier of at most 255 bytes, otherwise `InvalidLibrary`.
 fn validate_identifier(kind: &str, value: &str) -> Result<(), YangError> {
     if identifier_valid(value) {
         Ok(())
@@ -857,7 +857,7 @@ fn validate_identifier(kind: &str, value: &str) -> Result<(), YangError> {
     }
 }
 
-/// `Some("")` et `None` donnent `None` ; sinon la révision doit être `AAAA-MM-JJ`.
+/// `Some("")` and `None` give `None`; otherwise the revision must be `AAAA-MM-JJ`.
 fn normalize_revision(
     module: &str,
     revision: Option<String>,
@@ -873,7 +873,7 @@ fn normalize_revision(
     }
 }
 
-/// Valide une entrée et trie ses listes.
+/// Validates an entry and sorts its lists.
 fn normalize_entry(mut e: ModuleEntry) -> Result<ModuleEntry, YangError> {
     validate_identifier("nom de module", &e.name)?;
     e.revision = normalize_revision(&e.name, e.revision.take())?;
@@ -905,7 +905,7 @@ fn normalize_entry(mut e: ModuleEntry) -> Result<ModuleEntry, YangError> {
     Ok(e)
 }
 
-/// Ajoute à `a` le contenu de `b`, deux entrées du même (nom, révision).
+/// Adds to `a` the content of `b`, two entries with the same (name, revision).
 fn merge_two(a: &mut ModuleEntry, b: ModuleEntry) -> Result<(), YangError> {
     match (&a.namespace, &b.namespace) {
         (Some(x), Some(y)) if x != y => {
@@ -930,7 +930,7 @@ fn merge_two(a: &mut ModuleEntry, b: ModuleEntry) -> Result<(), YangError> {
     Ok(())
 }
 
-/// Fusionne les entrées voisines de même (nom, révision) ; `entries` est trié.
+/// Merges adjacent entries with the same (name, revision); `entries` is sorted.
 fn merge_into(entries: Vec<ModuleEntry>) -> Result<Vec<ModuleEntry>, YangError> {
     let mut output: Vec<ModuleEntry> = Vec::with_capacity(entries.len());
     for e in entries {
@@ -944,8 +944,8 @@ fn merge_into(entries: Vec<ModuleEntry>) -> Result<Vec<ModuleEntry>, YangError> 
     Ok(output)
 }
 
-/// Invariants d'un jeu trié et sans doublon : pas de fonctionnalité ni de déviation sur un
-/// module importé, une seule révision implémentée par nom.
+/// Invariants of a sorted set without duplicates: no feature or deviation
+/// on an imported module, a single implemented revision per name.
 fn verify_set(entries: &[ModuleEntry]) -> Result<(), YangError> {
     for e in entries {
         if e.conformance == Conformance::ImportOnly
@@ -985,8 +985,8 @@ fn verify_set(entries: &[ModuleEntry]) -> Result<(), YangError> {
     Ok(())
 }
 
-/// Normalise, trie et vérifie les entrées. `merge` réunit les entrées de même (nom, révision) ;
-/// sinon un doublon est une erreur.
+/// Normalizes, sorts and checks the entries. `merge` merges the entries
+/// with the same (name, revision); otherwise a duplicate is an error.
 fn build_entries(
     entries: Vec<ModuleEntry>,
     merge: bool,
@@ -1020,13 +1020,13 @@ fn build_entries(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Capacités du <hello>
+// <hello> capabilities
 // ---------------------------------------------------------------------------------------------
 
-/// Paramètres d'une capacité : couples (clé, valeur brute).
+/// Parameters of a capability: pairs (key, raw value).
 type Parameters<'a> = Vec<(&'a str, &'a str)>;
 
-/// Limites sur les capacités reçues.
+/// Limits on received capabilities.
 fn verify_capabilities(capabilities: &[String]) -> Result<(), YangError> {
     if capabilities.len() > CAPABILITIES_MAX {
         return Err(invalid(format!(
@@ -1042,8 +1042,8 @@ fn verify_capabilities(capabilities: &[String]) -> Result<(), YangError> {
     Ok(())
 }
 
-/// Sépare une capacité en base (avant `?`) et paramètres (séparés par `&`, valeur après le
-/// premier `=`). Rien n'est décodé.
+/// Splits a capability into base (before `?`) and parameters
+/// (separated by `&`, value after the first `=`). Nothing is decoded.
 fn separate_capability(capability: &str) -> (&str, Parameters<'_>) {
     let (base, request) = capability.split_once('?').unwrap_or((capability, ""));
     let parameters = request
@@ -1054,7 +1054,7 @@ fn separate_capability(capability: &str) -> (&str, Parameters<'_>) {
     (base, parameters)
 }
 
-/// Valeur brute d'un paramètre ; répété, c'est une erreur.
+/// Raw value of a parameter; repeated, it is an error.
 fn parameter_unique<'a>(
     parameters: &[(&'a str, &'a str)],
     key: &str,
@@ -1072,13 +1072,13 @@ fn parameter_unique<'a>(
     Ok(first_one)
 }
 
-/// Chiffre hexadécimal.
+/// Hexadecimal digit.
 fn hex_digit_value(byte: Option<&u8>) -> Option<u8> {
     let value = char::from(*byte?).to_digit(16)?;
     u8::try_from(value).ok()
 }
 
-/// Décode `%XX` (octets UTF-8) ; `+` reste `+`.
+/// Decodes `%XX` (UTF-8 bytes); `+` remains `+`.
 fn decode_percentage(value: &str) -> Result<String, YangError> {
     let bytes = value.as_bytes();
     let mut output: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -1111,14 +1111,14 @@ fn decode_percentage(value: &str) -> Result<String, YangError> {
     })
 }
 
-/// Valeur décodée d'un paramètre facultatif.
+/// Decoded value of an optional parameter.
 fn parameter_decode(parameters: &[(&str, &str)], key: &str) -> Result<Option<String>, YangError> {
     parameter_unique(parameters, key)?
         .map(decode_percentage)
         .transpose()
 }
 
-/// Liste séparée par des virgules (chaque élément décodé, éléments vides ignorés).
+/// Comma-separated list (each element decoded, empty elements ignored).
 fn parameter_list(parameters: &[(&str, &str)], key: &str) -> Result<Vec<String>, YangError> {
     match parameter_unique(parameters, key)? {
         None => Ok(Vec::new()),
@@ -1130,7 +1130,7 @@ fn parameter_list(parameters: &[(&str, &str)], key: &str) -> Result<Vec<String>,
     }
 }
 
-/// Paramètre obligatoire non vide de la capacité `yang-library`.
+/// Non-empty mandatory parameter of capability `yang-library`.
 fn parameter_mandatory(
     parameters: &[(&str, &str)],
     key: &str,
@@ -1144,7 +1144,7 @@ fn parameter_mandatory(
     }
 }
 
-/// Paramètres de la première capacité dont la base est `base`.
+/// Parameters of the first capability whose base is `base`.
 fn parameters_capacity<'a>(capabilities: &'a [String], base: &str) -> Option<Parameters<'a>> {
     capabilities.iter().find_map(|c| {
         let (b, parameters) = separate_capability(c);
@@ -1152,7 +1152,7 @@ fn parameters_capacity<'a>(capabilities: &'a [String], base: &str) -> Option<Par
     })
 }
 
-/// Module annoncé par une capacité, `None` si elle n'a pas de paramètre `module=`.
+/// Module announced by a capability, `None` if it has no `module=` parameter.
 fn capacity_entry(capability: &str) -> Result<Option<ModuleEntry>, YangError> {
     let (base, parameters) = separate_capability(capability);
     if !parameters.iter().any(|(k, _)| *k == "module") {
@@ -1180,29 +1180,29 @@ fn capacity_entry(capability: &str) -> Result<Option<ModuleEntry>, YangError> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Lecture XML d'une YANG library
+// XML reading of a YANG library
 // ---------------------------------------------------------------------------------------------
 
-/// Élément d'un document XML (arène : `parent` et `children` sont des index).
+/// Element of an XML document (arena: `parent` and `children` are indices).
 struct Node {
     parent: Option<usize>,
     local: String,
     space: Option<String>,
-    /// Déclarations `xmlns` de l'élément : (préfixe, URI) ; préfixe vide pour `xmlns=`.
+    /// `xmlns` declarations of the element: (prefix, URI); empty prefix for `xmlns=`.
     declarations: Vec<(String, String)>,
     text: String,
     children: Vec<usize>,
 }
 
-/// Document XML réduit à ce que la lecture d'une YANG library utilise. La racine est l'index 0.
+/// XML document reduced to what reading a YANG library uses. The root is index 0.
 struct Document {
     nodes: Vec<Node>,
 }
 
 impl Document {
-    /// Lit un document : refuse `<!DOCTYPE`, ne développe que les cinq entités prédéfinies et
-    /// les références de caractère, vérifie les préfixes d'espaces de noms, la profondeur et le
-    /// nombre d'éléments.
+    /// Reads a document: refuses `<!DOCTYPE`, expands only the five
+    /// predefined entities and character references, checks the
+    /// namespace prefixes, the depth and the element count.
     fn parse(text: &str) -> Result<Document, YangError> {
         use quick_xml::Reader;
         use quick_xml::events::Event;
@@ -1271,7 +1271,7 @@ impl Document {
         Ok(document)
     }
 
-    /// Crée l'élément et le rattache à son parent.
+    /// Creates the element and attaches it to its parent.
     fn open(
         &mut self,
         e: &quick_xml::events::BytesStart<'_>,
@@ -1336,7 +1336,7 @@ impl Document {
         Ok(index)
     }
 
-    /// Ajoute du texte à l'élément ouvert ; hors de la racine, seul l'espace blanc est permis.
+    /// Adds text to the open element; outside the root, only whitespace is allowed.
     fn add_text(&mut self, stack: &[usize], text: &str) -> Result<(), YangError> {
         match stack.last() {
             Some(&index) => self.nodes[index].text.push_str(text),
@@ -1346,7 +1346,7 @@ impl Document {
         Ok(())
     }
 
-    /// URI du préfixe (vide : espace par défaut) vu depuis l'élément `index`.
+    /// URI of the prefix (empty: default namespace) as seen from element `index`.
     fn resolve(&self, index: usize, path_prefix: &str) -> Option<&str> {
         let mut current = Some(index);
         while let Some(i) = current {
@@ -1359,8 +1359,8 @@ impl Document {
         None
     }
 
-    /// Enfants de `index` nommés `name` dans l'espace de noms de la YANG library, dans l'ordre du
-    /// document.
+    /// Children of `index` named `name` in the YANG
+    /// library namespace, in document order.
     fn children<'a>(&'a self, index: usize, name: &'a str) -> impl Iterator<Item = usize> + 'a {
         self.nodes[index]
             .children
@@ -1372,27 +1372,27 @@ impl Document {
             })
     }
 
-    /// Premier enfant nommé `name`.
+    /// First child named `name`.
     fn first(&self, index: usize, name: &str) -> Option<usize> {
         self.children(index, name).next()
     }
 
-    /// Texte de l'élément, sans espace blanc de part et d'autre.
+    /// Text of the element, without whitespace on either side.
     fn text_of(&self, index: usize) -> &str {
         self.nodes[index].text.trim()
     }
 
-    /// Texte du premier enfant nommé `name`.
+    /// Text of the first child named `name`.
     fn value(&self, index: usize, name: &str) -> Option<&str> {
         self.first(index, name).map(|c| self.text_of(c))
     }
 
-    /// Texte non vide du premier enfant nommé `name`.
+    /// Non-empty text of the first child named `name`.
     fn value_not_empty(&self, index: usize, name: &str) -> Option<&str> {
         self.value(index, name).filter(|v| !v.is_empty())
     }
 
-    /// Textes non vides de tous les enfants nommés `name`.
+    /// Non-empty texts of all children named `name`.
     fn values(&self, index: usize, name: &str) -> Vec<String> {
         self.children(index, name)
             .map(|c| self.text_of(c))
@@ -1401,9 +1401,9 @@ impl Document {
             .collect()
     }
 
-    /// Identité `module:name` d'un identityref : le préfixe est résolu par les `xmlns` en portée ;
-    /// l'espace de noms de `ietf-datastores` donne le module `ietf-datastores`, un préfixe
-    /// inconnu est pris tel quel comme nom de module.
+    /// Identity `module:name` of an identityref: the prefix is resolved by
+    /// the `xmlns` in scope; the namespace of `ietf-datastores` gives the module
+    /// `ietf-datastores`; an unknown prefix is taken as is as the module name.
     fn identity(&self, index: usize) -> (String, String) {
         let text = self.text_of(index);
         let (path_prefix, name) = text.split_once(':').unwrap_or(("", text));
@@ -1414,9 +1414,9 @@ impl Document {
         (module, name.to_owned())
     }
 
-    /// Les éléments `yang-library` (RFC 8525) et `modules-state` (RFC 7895) du document, dont la
-    /// racine est `rpc-reply` (on lit son enfant `data`), `data`, `yang-library` ou
-    /// `modules-state`.
+    /// The `yang-library` (RFC 8525) and `modules-state` (RFC 7895)
+    /// elements of the document, whose root is `rpc-reply`
+    /// (we read its child `data`), `data`, `yang-library` or `modules-state`.
     fn libraries(&self) -> Result<(Option<usize>, Option<usize>), YangError> {
         let root = &self.nodes[0];
         let candidates: Vec<usize> = match root.local.as_str() {
@@ -1459,7 +1459,7 @@ impl Document {
     }
 }
 
-/// Sous-modules d'un module : (nom, révision).
+/// Submodules of a module: (name, revision).
 fn read_sub_modules(
     document: &Document,
     module: usize,
@@ -1479,7 +1479,7 @@ fn read_sub_modules(
         .collect()
 }
 
-/// Nom et espace de noms d'un module de la YANG library, tous deux obligatoires.
+/// Name and namespace of a module of the YANG library, both mandatory.
 fn name_and_space(document: &Document, module: usize) -> Result<(&str, &str), YangError> {
     let name = document
         .value_not_empty(module, "name")
@@ -1495,7 +1495,7 @@ fn name_and_space(document: &Document, module: usize) -> Result<(&str, &str), Ya
     Ok((name, space))
 }
 
-/// Un `module` ou `import-only-module` de la RFC 8525.
+/// A `module` or `import-only-module` of RFC 8525.
 fn read_module_rfc8525(
     document: &Document,
     module: usize,
@@ -1513,7 +1513,7 @@ fn read_module_rfc8525(
     Ok(entry)
 }
 
-/// Un `module` de la RFC 7895 (`modules-state`).
+/// A `module` of RFC 7895 (`modules-state`).
 fn read_module_rfc7895(document: &Document, module: usize) -> Result<ModuleEntry, YangError> {
     let (name, space) = name_and_space(document, module)?;
     let conformance = match document.value_not_empty(module, "conformance-type") {
@@ -1557,7 +1557,7 @@ fn read_module_rfc7895(document: &Document, module: usize) -> Result<ModuleEntry
     Ok(entry)
 }
 
-/// Lit `modules-state` (RFC 7895). Le datastore n'intervient pas.
+/// Reads `modules-state` (RFC 7895). The datastore plays no part.
 fn read_rfc7895(document: &Document, state: usize) -> Result<ModuleSet, YangError> {
     let identifier = document
         .value_not_empty(state, "module-set-id")
@@ -1574,7 +1574,7 @@ fn read_rfc7895(document: &Document, state: usize) -> Result<ModuleSet, YangErro
     })
 }
 
-/// Modules d'un `module-set` de la RFC 8525.
+/// Modules of a `module-set` of RFC 8525.
 fn read_module_set(document: &Document, set: usize) -> Result<Vec<ModuleEntry>, YangError> {
     let mut entries = Vec::new();
     for module in document.children(set, "module") {
@@ -1594,8 +1594,8 @@ fn read_module_set(document: &Document, set: usize) -> Result<Vec<ModuleEntry>, 
     Ok(entries)
 }
 
-/// Lit `yang-library` (RFC 8525) pour le datastore donné : liste `datastore`, puis `schema`, puis
-/// union de ses `module-set`.
+/// Reads `yang-library` (RFC 8525) for the given datastore:
+/// lists `datastore`, then `schema`, then the union of its `module-set`.
 fn read_rfc8525(
     document: &Document,
     library: usize,
@@ -1665,10 +1665,10 @@ fn read_rfc8525(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Écriture XML (RFC 8525)
+// XML writing (RFC 8525)
 // ---------------------------------------------------------------------------------------------
 
-/// Échappe `&`, `<`, `>` et `"`.
+/// Escapes `&`, `<`, `>` and `"`.
 fn escape(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     for c in text.chars() {
@@ -1683,7 +1683,7 @@ fn escape(text: &str) -> String {
     output
 }
 
-/// Écrit un `module` ou un `import-only-module`.
+/// Writes a `module` or a `import-only-module`.
 fn write_module(xml: &mut String, e: &ModuleEntry) {
     let implemented = e.conformance == Conformance::Implemented;
     let tag = if implemented {
@@ -1720,11 +1720,11 @@ fn write_module(xml: &mut String, e: &ModuleEntry) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Répertoire de modules
+// Module directory
 // ---------------------------------------------------------------------------------------------
 
 impl ModuleDirectory {
-    /// Le répertoire existe et est un répertoire.
+    /// The directory exists and is a directory.
     fn verify_directory(&self) -> Result<(), YangError> {
         let meta = std::fs::metadata(&self.directory).map_err(|e| YangError::Io {
             path: self.directory.clone(),
@@ -1740,8 +1740,8 @@ impl ModuleDirectory {
         }
     }
 
-    /// Texte du fichier `file` du répertoire ; `Ok(None)` s'il n'existe pas. Un texte YIN est
-    /// lu une fois par l'analyse d'en-tête (refus de `<!DOCTYPE`).
+    /// Text of file `file` in the directory; `Ok(None)` if it does not exist. A
+    /// YIN text is read once by the header parsing (refusal of `<!DOCTYPE`).
     fn read_file(
         &self,
         file: &str,
@@ -1781,8 +1781,8 @@ impl ModuleDirectory {
         Ok(Some(text))
     }
 
-    /// `name@r.yang`, `name@r.yin`, puis `name.yang` et `name.yin` si leur révision la plus récente
-    /// est `r`.
+    /// `name@r.yang`, `name@r.yin`, then `name.yang` and `name.yin` if their
+    /// most recent revision is `r`.
     fn find_revision(
         &self,
         name: &str,
@@ -1807,15 +1807,15 @@ impl ModuleDirectory {
         Ok(None)
     }
 
-    /// La plus grande révision parmi les `name@*.yang` et `name@*.yin` (YANG avant YIN à révision
-    /// égale), sinon `name.yang`, puis `name.yin`.
+    /// The largest revision among the `name@*.yang` and `name@*.yin` (YANG before
+    /// YIN at equal revision), otherwise `name.yang`, then `name.yin`.
     fn find_last(&self, name: &str) -> Result<Option<(String, FormatSource)>, YangError> {
         let io = |e: std::io::Error| YangError::Io {
             path: self.directory.clone(),
             message: e.to_string(),
         };
         let path_prefix = format!("{name}@");
-        // (révision, fichier, format)
+        // (revision, file, format)
         let mut candidates: Vec<(String, String, FormatSource)> = Vec::new();
         for entry in std::fs::read_dir(&self.directory).map_err(io)? {
             let entry = entry.map_err(io)?;
@@ -1836,7 +1836,7 @@ impl ModuleDirectory {
                 candidates.push((revision.to_owned(), file.clone(), format));
             }
         }
-        // Révision décroissante ; à révision égale, YANG avant YIN.
+        // Descending revision; at equal revision, YANG before YIN.
         candidates.sort_by(|a, b| {
             b.0.cmp(&a.0)
                 .then((a.2 == FormatSource::Yin).cmp(&(b.2 == FormatSource::Yin)))
@@ -1856,29 +1856,29 @@ impl ModuleDirectory {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Construction d'un contexte depuis un jeu
+// Building a context from a set
 // ---------------------------------------------------------------------------------------------
 
-/// Un texte de module mis à disposition du constructeur.
+/// A module text made available to the builder.
 struct Provided {
     name: String,
     revision: Option<String>,
     text: String,
     format: FormatSource,
     dependencies: Vec<ModuleDependency>,
-    /// Sous-modules annoncés par l'entrée du jeu d'où vient ce texte.
+    /// Submodules announced by the set entry the text comes from.
     sub_modules: Vec<(String, Option<String>)>,
-    /// Fonctionnalités à activer (entrée `Implemented` du jeu).
+    /// Features to enable (entry `Implemented` of the set).
     features: Vec<String>,
-    /// Vient d'une entrée du jeu (et non de la fermeture des dépendances).
+    /// Comes from an entry of the set (and not from the dependency closure).
     set: bool,
     implemented: bool,
-    /// Atteint depuis un module implémenté.
+    /// Reached from an implemented module.
     used: bool,
     processed: bool,
 }
 
-/// Chaque module cité en déviation est une entrée `Implemented` du jeu.
+/// Each module cited in a deviation is a `Implemented` entry of the set.
 fn verify_deviations(set: &ModuleSet) -> Result<(), YangError> {
     for e in set.entries() {
         for d in &e.deviations {
@@ -1897,7 +1897,7 @@ fn verify_deviations(set: &ModuleSet) -> Result<(), YangError> {
     Ok(())
 }
 
-/// Une demande à la source par entrée du jeu.
+/// One request to the source per set entry.
 fn read_set_entries(
     set: &ModuleSet,
     source: &dyn SourceModules,
@@ -1942,8 +1942,8 @@ fn read_set_entries(
     Ok(supplied)
 }
 
-/// Texte déjà fourni pour (nom, révision). Sans révision : le module implémenté, sinon le plus
-/// récent.
+/// Text already provided for (name, revision). Without
+/// revision: the implemented module, otherwise the most recent.
 fn find_provided(supplied: &[Provided], name: &str, revision: Option<&str>) -> Option<usize> {
     match revision {
         Some(r) => supplied
@@ -1958,8 +1958,8 @@ fn find_provided(supplied: &[Provided], name: &str, revision: Option<&str>) -> O
     }
 }
 
-/// Ajoute les modules que les `import` / `include` désignent hors du jeu, en interrogeant la
-/// source une fois par couple (nom, révision), et marque les entrées atteintes.
+/// Adds the modules that `import` / `include` designate outside the set, querying the
+/// source once per (name, revision) pair, and marks the reached entries.
 fn close_dependencies(
     supplied: &mut Vec<Provided>,
     source: &dyn SourceModules,
@@ -1999,7 +1999,7 @@ fn close_dependencies(
     Ok(())
 }
 
-/// Interroge la source pour une dépendance absente du jeu et ajoute son texte.
+/// Queries the source for a dependency absent from the set and adds its text.
 fn request_dependency(
     supplied: &mut Vec<Provided>,
     source: &dyn SourceModules,
@@ -2051,8 +2051,8 @@ fn request_dependency(
     Ok(Some(supplied.len() - 1))
 }
 
-/// Remplit le constructeur : modules implémentés (avec exactement leurs fonctionnalités), modules
-/// mis à disposition des `import`.
+/// Fills the builder: implemented modules (with exactly
+/// their features), modules made available to the `import`.
 fn assemble_builder(supplied: Vec<Provided>) -> Result<ContextBuilder, YangError> {
     let mut builder = ContextBuilder::new();
     for f in supplied {
@@ -2327,7 +2327,7 @@ mod tests {
         assert_eq!(find_provided(&v, "n", None), Some(2));
         assert_eq!(find_provided(&v, "z", None), None);
     }
-    /// Source en mémoire : un texte par nom (la révision demandée est ignorée), appels notés.
+    /// In-memory source: one text per name (the requested revision is ignored), calls recorded.
     struct Memory {
         texts: Vec<(&'static str, &'static str)>,
         calls: std::sync::Mutex<Vec<(String, Option<String>)>>,
@@ -2436,7 +2436,7 @@ mod tests {
             "la source est interrogée avant le repli"
         );
         assert_eq!(builder.texts().len(), 1);
-        // Un `include` d'un nom interne n'a pas droit au repli.
+        // A `include` of an internal name is not entitled to fallback.
         let text = "module a { namespace \"urn:a\"; prefix a; revision 2024-01-01;             include yang; }";
         let source = Memory::new_value(vec![("a", text)]);
         let e = ContextBuilder::from_set(&set_a(), &source).unwrap_err();

@@ -1,11 +1,11 @@
-//! Conformité RFC 7950 § 9.9 (leafref) appliquée à la compilation du modèle (règle confiée à libyang 3, catalogue § 4.4).
+//! RFC 7950 § 9.9 (leafref) conformance applied at model compilation (rule delegated to libyang 3, catalogue § 4.4).
 //!
-//! Test ajouté par l'orchestrateur (traçabilité de J2). Les modules sont inventés pour le test.
+//! Test added by the orchestrator (traceability of J2). The modules are invented for the test.
 
 use nos_yang::context::{ContextBuilder, FormatSource};
 
-/// Module de test : `ref` est une feuille de configuration, de type leafref vers `target`.
-/// `target_config` dit si la feuille visée est de configuration (`config true`) ou d'état (`config false`).
+/// Test module: `ref` is a configuration leaf, of type leafref to `target`.
+/// `target_config` says whether the targeted leaf is configuration (`config true`) or state (`config false`).
 fn module(target_config: bool) -> String {
     format!(
         r#"module ex-lr {{
@@ -37,12 +37,12 @@ fn compile(text: &str) -> bool {
 // exigence: RFC7950-9.9-MUST-2
 #[test]
 fn leafref_from_config_to_state_node_refused() {
-    // témoin : la même référence vers une feuille de configuration est acceptée
+    // control: the same reference to a configuration leaf is accepted
     assert!(
         compile(&module(true)),
         "un leafref de configuration vers une feuille de configuration doit compiler"
     );
-    // la règle : un leafref de configuration avec require-instance true doit viser de la configuration
+    // the rule: a configuration leafref with require-instance true must target configuration
     assert!(
         !compile(&module(false)),
         "un leafref de configuration (require-instance true) vers un nœud d'état doit être refusé"

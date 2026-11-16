@@ -1,4 +1,4 @@
-//! Tests verrouillés du journal d'audit J7 (contrat WP701 §2).
+//! Locked tests of the J7 audit log (contract WP701 §2).
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -553,7 +553,7 @@ fn test_audit_pages_and_users_bounded() {
         "une page au-dessus de 1 000 doit être refusée typiquement"
     );
 
-    // Correction de l'orchestrateur (2026-11-15) : signature du contrat WP701 (3e passe), paginée par curseur.
+    // Orchestrator correction (2026-11-15): signature of contract WP701 (3rd pass), paginated by cursor.
     let users = j
         .users(None, 1_000)
         .unwrap_or_else(|error| panic!("utilisateurs : {error:?}"));

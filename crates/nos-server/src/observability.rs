@@ -1,4 +1,4 @@
-//! Abonné `tracing` en texte lisible, réservé à la sortie d'erreur.
+//! Subscriber `tracing` in readable text, reserved for the error output.
 
 use std::io::IsTerminal;
 
@@ -35,7 +35,7 @@ fn measures_j8() -> &'static Mutex<MeasuresDay8> {
     MEASURES.get_or_init(|| Mutex::new(MeasuresDay8::default()))
 }
 
-/// Met à jour le rôle courant de ce nœud de grappe.
+/// Updates the current role of this cluster node.
 pub fn observe_cluster_role(node: &str, role: &str) {
     let role = match role {
         "meneur" | "suiveur" | "candidat" | "apprenant" | "desactive" => role,
@@ -52,7 +52,7 @@ pub fn observe_cluster_role(node: &str, role: &str) {
     measures.role = role.to_owned();
 }
 
-/// Enregistre le retard observé pour un pair, sans conserver son adresse.
+/// Records the observed lag for a peer, without keeping its address.
 pub fn observe_cluster_delay(pair: &str, entries: u64) {
     let mut measures = measures_j8()
         .lock()
@@ -67,7 +67,7 @@ pub fn observe_cluster_delay(pair: &str, entries: u64) {
     }
 }
 
-/// Compte une nouvelle élection Raft.
+/// Counts a new Raft election.
 pub fn observe_cluster_election() {
     let mut measures = measures_j8()
         .lock()
@@ -75,7 +75,7 @@ pub fn observe_cluster_election() {
     measures.elections = measures.elections.saturating_add(1);
 }
 
-/// Met à jour le nombre d'éléments de file pour un état stable.
+/// Updates the number of queue items for a stable state.
 pub fn observe_queue_items(state: &str, count: i64) {
     let state = match state {
         "en_attente" | "en_cours" | "termine" | "echec" | "verrouille" => state,
@@ -88,7 +88,7 @@ pub fn observe_queue_items(state: &str, count: i64) {
         .insert(state.to_owned(), count.max(0));
 }
 
-/// Met à jour les ressources actuellement comptées de la flotte.
+/// Updates the resources currently counted for the fleet.
 pub fn observe_fleet(memory_bytes: u64, connections: i64) {
     let mut measures = measures_j8()
         .lock()
@@ -97,7 +97,7 @@ pub fn observe_fleet(memory_bytes: u64, connections: i64) {
     measures.fleet_connections = connections.max(0);
 }
 
-/// Enregistre la durée du démarrage du serveur.
+/// Records the duration of the server startup.
 pub fn observe_startup(duration: std::time::Duration) {
     measures_j8()
         .lock()
@@ -105,7 +105,7 @@ pub fn observe_startup(duration: std::time::Duration) {
         .startup_seconds = duration.as_secs_f64();
 }
 
-/// Lit la mémoire résidente depuis `/proc/self/status`; les plateformes sans procfs rendent `None`.
+/// Reads the resident memory from `/proc/self/status`; platforms without procfs return `None`.
 pub fn resident_memory_bytes() -> Option<u64> {
     let content = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = content.lines().find(|line| line.starts_with("VmRSS:"))?;
@@ -113,17 +113,17 @@ pub fn resident_memory_bytes() -> Option<u64> {
     kilo_bytes.checked_mul(1024)
 }
 
-/// Crée un span de proposition Raft sans donnée métier ni configuration.
+/// Creates a Raft proposal span without business data or configuration.
 pub fn span_cluster_propose(transaction_id: &str) -> tracing::Span {
     tracing::info_span!("grappe.proposer", transaction_id = %transaction_id.chars().take(128).collect::<String>())
 }
 
-/// Crée un span de traitement d'un élément de file.
+/// Creates a span for processing a queue item.
 pub fn span_queue_element(id: u64) -> tracing::Span {
     tracing::info_span!("file.element", id)
 }
 
-/// Crée un span de tâche de flotte avec une catégorie stable.
+/// Creates a fleet task span with a stable category.
 pub fn span_fleet_task(category: &str) -> tracing::Span {
     let category = match category {
         "verifier_ecarts" | "synchroniser" | "personnalisee" => category,
@@ -132,7 +132,7 @@ pub fn span_fleet_task(category: &str) -> tracing::Span {
     tracing::info_span!("flotte.tache", category)
 }
 
-/// Installe le tracing et active l'export OTLP si un endpoint est fourni.
+/// Installs tracing and enables OTLP export if an endpoint is provided.
 pub fn install_with_otlp(endpoint: Option<&str>) -> Result<()> {
     let level = std::env::var("NOS_LOG").unwrap_or_else(|_| "info".to_owned());
     install_otlp_level(&level, endpoint)
@@ -186,7 +186,7 @@ fn install_otlp_level(level: &str, endpoint: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Vide les lots OTLP avant l'arrêt normal du binaire.
+/// Flushes OTLP batches before the normal shutdown of the binary.
 pub fn otlp_flush_before_output() -> Result<()> {
     if let Some(provider) = OTLP_PROVIDER.get() {
         provider
@@ -199,7 +199,7 @@ pub fn otlp_flush_before_output() -> Result<()> {
     Ok(())
 }
 
-/// Demande à l'exporteur local de cesser d'accepter des connexions et de vider sa tâche.
+/// Asks the local exporter to stop accepting connections and drain its task.
 pub fn stop_metrics() {
     if let Some(stopping) = METRICS_STOP.get() {
         stopping.send_replace(true);
@@ -253,7 +253,7 @@ fn measures_j7() -> &'static Mutex<MeasuresDay7> {
     MEASURES.get_or_init(|| Mutex::new(MeasuresDay7::default()))
 }
 
-/// Compte un refus NACM sur une porte connue, sans conserver d'identité.
+/// Counts a NACM refusal on a known gate, without keeping any identity.
 pub fn observe_nacm_denial(listener: &str) {
     let listener = listener_authorized(listener).to_owned();
     let mut m = measures_j7()
@@ -263,7 +263,7 @@ pub fn observe_nacm_denial(listener: &str) {
     *counter = counter.saturating_add(1);
 }
 
-/// Met à jour le nombre d'alarmes actives par sévérité.
+/// Updates the number of active alarms per severity.
 pub fn observe_active_alarms(severity: &str, count: i64) {
     let severity = match severity {
         "indeterminate" | "warning" | "minor" | "major" | "critical" => severity,
@@ -276,7 +276,7 @@ pub fn observe_active_alarms(severity: &str, count: i64) {
         .insert(severity.to_owned(), count.max(0));
 }
 
-/// Met à jour les retards du journal et de l'export Git.
+/// Updates the lags of the log and of the Git export.
 pub fn observe_delays_j7(audit_seconds: f64, git_commits: i64) {
     let mut m = measures_j7()
         .lock()
@@ -289,7 +289,7 @@ pub fn observe_delays_j7(audit_seconds: f64, git_commits: i64) {
     m.git_commits_delay = git_commits.max(0);
 }
 
-/// Met à jour le nombre d'abonnements actifs pour un protocole.
+/// Updates the number of active subscriptions for a protocol.
 pub fn observe_active_subscriptions(protocole: &str, count: i64) {
     let protocole = match protocole {
         "netconf5277" | "netconf8639" | "restconf-sse" => protocole,
@@ -302,7 +302,7 @@ pub fn observe_active_subscriptions(protocole: &str, count: i64) {
         .insert(protocole.to_owned(), count.max(0));
 }
 
-/// Compte un écart détecté ou met à jour le nombre de vagues en cours.
+/// Counts a detected drift or updates the number of waves in progress.
 pub fn observe_drift_j7() {
     let mut m = measures_j7()
         .lock()
@@ -310,7 +310,7 @@ pub fn observe_drift_j7() {
     m.drifts_detected = m.drifts_detected.saturating_add(1);
 }
 
-/// Met à jour le nombre de vagues de déploiement en cours.
+/// Updates the number of deployment waves in progress.
 pub fn observe_waves_in_progress(count: i64) {
     measures_j7()
         .lock()
@@ -323,7 +323,7 @@ fn measures_j6() -> &'static Mutex<MeasuresDay6> {
     MEASURES.get_or_init(|| Mutex::new(MeasuresDay6::default()))
 }
 
-/// Ajoute une relance de VM Python sans enregistrer de jeton ni de chemin.
+/// Adds a Python VM retry without recording any token or path.
 pub fn observe_python_relaunch(vm: &str) {
     let vm = profile_label(vm);
     let mut measures = measures_j6()
@@ -333,7 +333,7 @@ pub fn observe_python_relaunch(vm: &str) {
     *counter = counter.saturating_add(1);
 }
 
-/// Synchronise le compteur de relances Python avec la valeur du superviseur.
+/// Synchronizes the Python retry counter with the value of the supervisor.
 pub fn observe_python_relaunches(vm: &str, count: u64) {
     let vm = profile_label(vm);
     let mut measures = measures_j6()
@@ -342,7 +342,7 @@ pub fn observe_python_relaunches(vm: &str, count: u64) {
     measures.relaunches.insert(vm, count);
 }
 
-/// Enregistre la durée d'un rappel Python par point de service.
+/// Records the duration of a Python callback per service point.
 pub fn observe_python_callback(point: &str, duration: std::time::Duration) {
     let point = profile_label(point);
     let mut measures = measures_j6()
@@ -354,7 +354,7 @@ pub fn observe_python_callback(point: &str, duration: std::time::Duration) {
     );
 }
 
-/// Met à jour l'état d'un paquet avec une étiquette d'état contrôlée.
+/// Updates the state of a package with a controlled state label.
 pub fn observe_package_state(package: &str, state: &str) {
     let package = profile_label(package);
     let state = match state {
@@ -414,7 +414,7 @@ fn profile_label(profile: &str) -> String {
     }
 }
 
-/// Enregistre le résultat et la durée d'une transaction d'équipement par profil et transport.
+/// Records the result and duration of a device transaction by profile and transport.
 pub fn observer_transaction_j5(
     profile: &str,
     transport: &str,
@@ -446,7 +446,7 @@ pub fn observer_transaction_j5(
     );
 }
 
-/// Crée un span de transaction J5 sans exposer le contenu de configuration ni d'identifiants.
+/// Creates a J5 transaction span without exposing configuration content or credentials.
 pub fn span_transaction_j5(transaction_id: &str, profile: &str, transport: &str) -> tracing::Span {
     tracing::info_span!(
         "transaction_equipement",
@@ -456,7 +456,7 @@ pub fn span_transaction_j5(transaction_id: &str, profile: &str, transport: &str)
     )
 }
 
-/// Crée un span par requête sans y placer de corps ni d'identifiant d'authentification.
+/// Creates a span per request without placing a body or authentication identifier in it.
 pub fn span_request_j4(
     listener: &str,
     user: &str,
@@ -475,7 +475,7 @@ pub fn span_request_j4(
     )
 }
 
-/// Enregistre une requête par porte et résultat, avec un `error-tag` borné aux valeurs connues.
+/// Records a request per gate and result, with a `error-tag` bounded to the known values.
 pub fn observe_request_j4(
     listener: &str,
     success: bool,
@@ -525,7 +525,7 @@ pub fn observe_request_j4(
         .push_back(duration.as_secs_f64());
 }
 
-/// Modifie le nombre de sessions ouvertes pour l'une des quatre portes.
+/// Changes the number of open sessions for one of the four gates.
 pub fn observer_session_j4(listener: &str, delta: i64) {
     let listener = listener_authorized(listener).to_owned();
     let mut measures = measures_j4()
@@ -545,7 +545,7 @@ fn listener_authorized(listener: &str) -> &'static str {
     }
 }
 
-/// Enregistre une transaction J2 exécutée et sa durée de bout en bout.
+/// Records an executed J2 transaction and its end-to-end duration.
 pub fn observer_transaction_j2(success: bool, duration: std::time::Duration) {
     let mut measures = measures_j2()
         .lock()
@@ -558,7 +558,7 @@ pub fn observer_transaction_j2(success: bool, duration: std::time::Duration) {
     add_sample(&mut measures.transaction_durations, duration.as_secs_f64());
 }
 
-/// Enregistre le temps effectivement passé à attendre un verrou.
+/// Records the time actually spent waiting for a lock.
 pub fn observe_lock_wait(duration: std::time::Duration) {
     add_sample(
         &mut measures_j2()
@@ -569,7 +569,7 @@ pub fn observe_lock_wait(duration: std::time::Duration) {
     );
 }
 
-/// Enregistre la durée d'une étape réelle de planification ou d'application J2.
+/// Records the duration of an actual J2 planning or apply step.
 pub fn observe_step_j2(duration: std::time::Duration) {
     add_sample(
         &mut measures_j2()
@@ -580,7 +580,7 @@ pub fn observe_step_j2(duration: std::time::Duration) {
     );
 }
 
-/// Émet un span pour une opération de service, sans enregistrer de données de configuration.
+/// Emits a span for a service operation, without recording configuration data.
 pub fn span_service(operation: &str, point: &str) -> tracing::Span {
     tracing::info_span!(
         "service",
@@ -590,11 +590,11 @@ pub fn span_service(operation: &str, point: &str) -> tracing::Span {
     )
 }
 
-/// Installe l'abonné global en utilisant `NOS_LOG` (défaut `info`).
+/// Installs the global subscriber using `NOS_LOG` (default `info`).
 ///
-/// Entrée : aucune (lit `NOS_LOG` dans l'environnement).
-/// Sortie : `Ok(())` si l'abonné est installé.
-/// Erreurs : valeur de `NOS_LOG` invalide ou abonné déjà installé.
+/// Input: none (reads `NOS_LOG` from the environment).
+/// Output: `Ok(())` if the subscriber is installed.
+/// Errors: invalid value of `NOS_LOG` or subscriber already installed.
 ///
 /// ```no_run
 /// use nos_server::observability::install;
@@ -619,11 +619,11 @@ fn install_with_level(level: &str) -> Result<()> {
     Ok(())
 }
 
-/// Vérifie une valeur de filtre sans installer l'abonné global.
+/// Checks a filter value without installing the global subscriber.
 ///
-/// Entrée : `level`, la chaîne issue de `NOS_LOG`.
-/// Sortie : `Ok(())` si le niveau est reconnu.
-/// Erreurs : niveau inconnu (cite la valeur fautive).
+/// Input: `level`, the string taken from `NOS_LOG`.
+/// Output: `Ok(())` if the level is recognized.
+/// Errors: unknown level (quote the offending value).
 ///
 /// ```
 /// use nos_server::observability::validate_level;
@@ -657,12 +657,12 @@ fn level_filter(level: &str) -> Result<LevelFilter> {
     }
 }
 
-/// Écrit un instantané Prometheus textfile sans étiquette contenant un secret ou un équipement.
+/// Writes a Prometheus textfile snapshot without any label containing a secret or a device.
 pub fn write_metrics(path: &Path) -> Result<()> {
     write_service_metrics(path, &std::collections::BTreeMap::new())
 }
 
-/// Écrit les métriques J2 et le nombre réel d'instances service résolues par point.
+/// Writes the J2 metrics and the actual count of resolved service instances per point.
 pub fn write_service_metrics(
     path: &Path,
     instances_by_point: &std::collections::BTreeMap<String, f64>,
@@ -1039,7 +1039,7 @@ fn metrics_registry(
     Ok(registry)
 }
 
-/// Démarre un endpoint Prometheus HTTP sur l'adresse déjà validée comme locale.
+/// Starts a Prometheus HTTP endpoint on the address already validated as local.
 pub async fn serve_metrics(address: SocketAddr) -> Result<tokio::task::JoinHandle<()>> {
     let listener = tokio::net::TcpListener::bind(address)
         .await

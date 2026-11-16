@@ -1,34 +1,34 @@
-//! Lignes de la CLI qui gèrent les équipements : `devices device <id> address|port|profile|identifiers`,
+//! Lines of the CLI that manage devices: `devices device <id> address|port|profile|identifiers`,
 //! `no devices device <id>`, `devices device <id> ssh fetch-host-keys|sync-from|check-sync|compare-config`.
 //!
-//! Analyse pure, sans réseau : [`parse`] rend `None` si la ligne n'est pas de cette famille (elle suit
-//! alors le chemin habituel de la session, par exemple `devices device r1 config ...`).
+//! Pure parsing, no network: [`parse`] returns `None` if the line is not of this
+//! family (it then follows the usual session path, for example `devices device r1 config ...`).
 //!
-//! Les identifiants sont des **noms** de variables d'environnement ; une valeur qui n'a pas la forme d'un
-//! nom de variable est refusée **sans être répétée** (BRIEF-SEC-1) et la ligne n'entre pas dans
-//! l'historique ([`line_sensitive`]).
+//! Identifiers are **names** of environment variables; a value that does
+//! not have the form of a variable name is refused **without being
+//! repeated** (BRIEF-SEC-1) and the line does not enter the history ([`line_sensitive`]).
 
 use super::analysis::{ProposalKind, ModeCli, Proposal};
 use crate::tls::{DeviceRequest, NorthDeviceRecord};
 use nos_store::engine::DeviceId;
 
-/// Une ligne reconnue.
+/// A recognized line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceLine {
-    /// Un champ à mettre en attente jusqu'au `commit`.
+    /// A field to hold pending until `commit`.
     Field {
-        /// Équipement.
+        /// Device.
         id: DeviceId,
-        /// Le champ.
+        /// The field.
         field: DeviceField,
     },
-    /// `no devices device <id>` : retrait en attente jusqu'au `commit`.
+    /// `no devices device <id>`: removal pending until `commit`.
     Removal(DeviceId),
-    /// Une action immédiate (clés d'hôte, sync-from, check-sync, compare-config).
+    /// An immediate action (host keys, sync-from, check-sync, compare-config).
     Action(DeviceRequest),
 }
 
-/// Un champ de la fiche.
+/// A field of the record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceField {
     /// `address`.
@@ -41,7 +41,7 @@ pub enum DeviceField {
     Credentials(String, String),
 }
 
-/// Vrai si `name` est un nom de variable d'environnement : `[A-Za-z_][A-Za-z0-9_]*`, 64 caractères au plus.
+/// True if `name` is an environment variable name: `[A-Za-z_][A-Za-z0-9_]*`, 64 characters at most.
 pub fn valid_variable_name(name: &str) -> bool {
     let mut it = name.chars();
     matches!(it.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
@@ -53,8 +53,8 @@ fn words(line: &str) -> Vec<&str> {
     line.split_whitespace().collect()
 }
 
-/// Propose les équipements, champs et actions de la famille `devices device`.
-/// `None` signifie que la ligne doit être traitée par le compléteur habituel.
+/// Proposes the devices, fields and actions of the `devices device` family.
+/// `None` means the line must be handled by the usual completer.
 pub fn completer_equipements(
     line_before_cursor: &str,
     mode: ModeCli,
@@ -152,8 +152,8 @@ pub fn completer_equipements(
     Some(Vec::new())
 }
 
-/// Vrai pour une ligne `... identifiers ...` dont un argument n'a pas la forme d'un nom de variable :
-/// elle peut contenir un secret et ne doit entrer ni dans l'historique ni dans une réponse.
+/// True for a `... identifiers ...` line where an argument does not have the form of a variable name:
+/// it may contain a secret and must enter neither the history nor a response.
 pub fn line_sensitive(line: &str) -> bool {
     let m = words(line);
     let start = if m.first().is_some_and(|x| x.eq_ignore_ascii_case("no")) {
@@ -174,8 +174,8 @@ fn id(text: &str) -> Result<DeviceId, String> {
     })
 }
 
-/// Analyse une ligne. `None` : pas une ligne de gestion d'équipement. `Some(Err(message))` : usage
-/// incorrect ; le message ne répète jamais un argument d'`identifiers`.
+/// Parses a line. `None`: not a device management line. `Some(Err(message))`:
+/// incorrect usage; the message never repeats an argument of `identifiers`.
 ///
 /// ```
 /// use nos_north::cli_interactive::devices::{parse, DeviceLine};
@@ -197,7 +197,7 @@ pub fn parse(line: &str) -> Option<Result<DeviceLine, String>> {
     let word = sequence.first().map(|s| s.to_ascii_lowercase());
     if removal {
         if !sequence.is_empty() {
-            // `no devices device r1 config ...` : chemin habituel.
+            // `no devices device r1 config ...`: usual path.
             return None;
         }
         return Some(id(m[2]).map(DeviceLine::Removal));
@@ -269,7 +269,7 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
     }
 }
 
-/// Changements en attente d'un `commit`, par équipement, dans l'ordre d'arrivée.
+/// Pending changes of a `commit`, per device, in arrival order.
 #[derive(Debug, Default, Clone)]
 pub struct Waiting {
     elements: Vec<(DeviceId, Element)>,
@@ -282,12 +282,12 @@ enum Element {
 }
 
 impl Waiting {
-    /// Rien en attente.
+    /// Nothing pending.
     pub fn is_empty(&self) -> bool {
         self.elements.is_empty()
     }
 
-    /// Abandonne tout.
+    /// Discards everything.
     pub fn clear(&mut self) {
         self.elements.clear();
     }
@@ -296,7 +296,7 @@ impl Waiting {
         self.elements.iter().position(|(i, _)| i == id)
     }
 
-    /// Note un champ ; un retrait en attente pour le même équipement est remplacé.
+    /// Records a field; a pending removal for the same device is replaced.
     pub fn field(&mut self, id: DeviceId, field: DeviceField) {
         let pos = match self.position(&id) {
             Some(p) => p,
@@ -333,7 +333,7 @@ impl Waiting {
         }
     }
 
-    /// Note un retrait (remplace les champs en attente du même équipement).
+    /// Records a removal (replaces the pending fields of the same device).
     pub fn removal(&mut self, id: DeviceId) {
         match self.position(&id) {
             Some(p) => self.elements[p].1 = Element::Removal,
@@ -341,7 +341,7 @@ impl Waiting {
         }
     }
 
-    /// Les demandes dans l'ordre d'arrivée.
+    /// The requests in arrival order.
     pub fn requests(&self) -> Vec<DeviceRequest> {
         self.elements
             .iter()
@@ -352,12 +352,12 @@ impl Waiting {
             .collect()
     }
 
-    /// Retire de l'attente les équipements dont la demande a réussi.
+    /// Removes from the pending list the devices whose request succeeded.
     pub fn remove_facts(&mut self, done: &[DeviceId]) {
         self.elements.retain(|(i, _)| !done.contains(i));
     }
 
-    /// Texte de `commit dry-run` : une ligne par équipement, sans aucune valeur d'identifiant.
+    /// Text of `commit dry-run`: one line per device, without any identifier value.
     pub fn preview(&self) -> String {
         let mut s = String::new();
         for (id, e) in &self.elements {

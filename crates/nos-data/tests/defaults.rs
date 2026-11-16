@@ -1,11 +1,11 @@
-//! Tests d'acceptation (WP115T) : valeurs par défaut et modes `with-defaults` de `nos_data::defaults`.
+//! Acceptance tests (WP115T): default values and modes `with-defaults` of `nos_data::defaults`.
 //!
-//! Les propriétés (T21, T22, T23) sont dans `prop_validation.rs`. Les modules YANG sont inventés.
-//! Notation : `i(n)` est le chemin `/t-data:root/interface[name='n']`.
+//! The properties (T21, T22, T23) are in `prop_validation.rs`. The YANG modules are invented.
+//! Notation: `i(n)` is the path `/t-data:root/interface[name='n']`.
 //!
-//! Le contenu d'un arbre est comparé sous forme d'ensemble de lignes (chemin, valeur canonique,
-//! marque « défaut »), car l'ordre relatif de deux racines de modules différents n'est pas figé par le
-//! contrat. L'ordre des défauts d'une liste de feuilles est vérifié à part.
+//! The content of a tree is compared as a set of lines (path, canonical value, "default"
+//! mark), because the relative order of two roots from different modules is not fixed by
+//! the contract. The order of the defaults of a leaf-list is checked separately.
 
 use std::sync::{Arc, OnceLock};
 
@@ -84,7 +84,7 @@ fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
     }
 }
 
-/// Contexte D : `t-data` + `t-defaults`.
+/// Context D: `t-data` + `t-defaults`.
 fn ctx() -> Arc<YangContext> {
     static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| {
@@ -123,14 +123,14 @@ fn created(a: &mut DataTree, path: &str) {
     succeeded(a.create(&cur_path(path)), path);
 }
 
-/// (chemin, valeur canonique, marque « défaut »)
+/// (path, canonical value, "default" mark)
 type Line = (String, Option<String>, bool);
 
 fn line(path: &str, value: Option<&str>, brand: bool) -> Line {
     (path.to_owned(), value.map(str::to_owned), brand)
 }
 
-/// Contenu dans l'ordre du parcours.
+/// Content in traversal order.
 fn content(a: &DataTree) -> Vec<Line> {
     a.browse()
         .map(|(c, v)| {
@@ -152,7 +152,7 @@ fn sorted(mut v: Vec<Line>) -> Vec<Line> {
     v
 }
 
-/// Valeur canonique et marque d'un nœud, s'il existe.
+/// Canonical value and mark of a node, if it exists.
 fn leaf(a: &DataTree, path: &str) -> Option<(String, bool)> {
     a.obtain(&cur_path(path)).map(|v| {
         (
@@ -162,7 +162,7 @@ fn leaf(a: &DataTree, path: &str) -> Option<(String, bool)> {
     })
 }
 
-/// Valeurs des entrées sous `path_prefix` (chemin de la liste de feuilles), dans l'ordre du parcours.
+/// Values of the entries under `path_prefix` (path of the leaf-list), in traversal order.
 fn entries(a: &DataTree, path_prefix: &str) -> Vec<(String, bool)> {
     a.browse()
         .filter(|(c, _)| c.to_string().starts_with(path_prefix))
@@ -179,7 +179,7 @@ fn without_brand(a: &DataTree) -> bool {
     a.browse().all(|(_, v)| !v.is_default())
 }
 
-/// Défauts globaux de D pour un arbre qui contient déjà `root` et `settings` (explicites ou créés).
+/// Global defaults of D for a tree that already contains `root` and `settings` (explicit or created).
 fn base_defaults() -> Vec<Line> {
     vec![
         line(R, None, false),
@@ -192,7 +192,7 @@ fn base_defaults() -> Vec<Line> {
     ]
 }
 
-/// Entrée `a` de `interface` avec ses défauts (marqués) : mtu, etat, vlan.
+/// Entry `a` of `interface` with its defaults (marked): mtu, etat, vlan.
 fn entry_a_with_defaults() -> Vec<Line> {
     let p = i("a");
     vec![
@@ -209,7 +209,7 @@ fn more(mut base: Vec<Line>, extra: Vec<Line>) -> Vec<Line> {
     sorted(base)
 }
 
-// Arbres d'entrée de T02 à T11 -------------------------------------------------------------------
+// Input trees for T02 to T11 -------------------------------------------------------------------
 
 fn t02() -> DataTree {
     let mut a = tree();
@@ -324,7 +324,7 @@ fn t01_complete_empty_tree() {
     let c = full_form(&tree());
     assert_eq!(set(&c), sorted(base_defaults()));
     assert_eq!(c.size(), 7);
-    // Les défauts d'une liste de feuilles suivent l'ordre des énoncés `default`.
+    // The defaults of a leaf-list follow the order of the statements `default`.
     assert_eq!(
         entries(&c, "/t-donnees:racine/serveurs"),
         vec![("ntp1".to_owned(), true), ("ntp2".to_owned(), true)]
@@ -338,7 +338,7 @@ fn t02_complete_list_entry() {
     let c = full_form(&t02());
     assert_eq!(set(&c), more(base_defaults(), entry_a_with_defaults()));
     assert_eq!(c.size(), 12);
-    // Conteneur avec présence absent : pas de `period`.
+    // Container with presence absent: no `period`.
     assert!(
         c.obtain(&cur_path(&format!("{}/surveillance", i("a"))))
             .is_none()
@@ -392,7 +392,7 @@ fn t03_complete_under_presence() {
 // exigence: RFC7950-7.6.1-MUST-2
 #[test]
 fn t04_complete_non_default_case() {
-    // Cas `trunk` présent : pas de `vlan`.
+    // Case `trunk` present: no `vlan`.
     let c = full_form(&t04_vlans());
     assert!(c.obtain(&cur_path(&format!("{}/vlan", i("a")))).is_none());
     assert_eq!(
@@ -404,7 +404,7 @@ fn t04_complete_non_default_case() {
         Some(("1500".to_owned(), true))
     );
 
-    // Cas `avance` présent (par `trace`) : `depth` ajouté, `level` non.
+    // Case `avance` present (by `trace`): `depth` added, `level` not.
     let c = full_form(&t04_trace());
     assert_eq!(
         leaf(&c, &format!("{G}/profondeur")),
@@ -421,7 +421,7 @@ fn t04_complete_non_default_case() {
 // exigence: RFC7950-7.6.1-MUST-4
 #[test]
 fn t05_complete_mandatory_without_default() {
-    // `pace-imposed` n'est jamais ajoutée ; `pace` l'est (défaut du typedef).
+    // `pace-imposed` is never added; `pace` is (default of the typedef).
     let c = full_form(&tree());
     assert!(c.obtain(&cur_path(&format!("{G}/allure-imposee"))).is_none());
     assert_eq!(
@@ -429,7 +429,7 @@ fn t05_complete_mandatory_without_default() {
         Some(("lent".to_owned(), true))
     );
 
-    // Écrite par le client, elle reste telle quelle et sans marque.
+    // Written by the client, it stays as is and without mark.
     let c = full_form(&t05());
     assert_eq!(
         leaf(&c, &format!("{G}/allure-imposee")),
@@ -451,7 +451,7 @@ fn t06_complete_non_empty_leaf_list() {
         vec![("ntp9".to_owned(), false)]
     );
     assert!(c.obtain(&cur_path(&format!("{R}/serveurs[.='ntp1']"))).is_none());
-    // Les autres défauts sont tout de même ajoutés.
+    // The other defaults are still added.
     assert_eq!(
         leaf(&c, &format!("{R}/actif")),
         Some(("true".to_owned(), true))
@@ -471,7 +471,7 @@ fn t07_complete_guards_explicit() {
         leaf(&c, &format!("{}/mtu", i("b"))),
         Some(("9000".to_owned(), false))
     );
-    // Une entrée sans `mtu` reçoit le défaut marqué.
+    // An entry without `mtu` receives the marked default.
     assert_eq!(
         leaf(&c, &format!("{}/mtu", i("c"))),
         Some(("1500".to_owned(), true))
@@ -510,11 +510,11 @@ fn t09_reduced_user_order_counts() {
 // exigence: RFC6243-2.2-MUST-1
 #[test]
 fn t10_reduced_containers() {
-    // Conteneur sans présence devenu vide : il disparaît.
+    // Container without presence that became empty: it disappears.
     let r = reduced_form(&t10_root());
     assert!(r.is_empty(), "contenu : {:?}", content(&r));
 
-    // Conteneur avec présence : il reste, sans `period`.
+    // Container with presence: it stays, without `period`.
     let r = reduced_form(&t10_presence());
     let p = format!("{}/surveillance", i("a"));
     assert!(r.obtain(&cur_path(&p)).is_some());
@@ -526,14 +526,14 @@ fn t10_reduced_containers() {
 // exigence: RFC7950-7.6.1-MUST-2
 #[test]
 fn t11_reduced_guards_case() {
-    // Cas `avance` (non par défaut) dont la seule feuille est à son défaut : gardée.
+    // Case `avance` (not default) whose only leaf is at its default: kept.
     let r = reduced_form(&t11_depth());
     assert_eq!(
         leaf(&r, &format!("{G}/profondeur")),
         Some(("5".to_owned(), false))
     );
 
-    // Avec un nœud non retirable dans le même cas : `depth` est retiré.
+    // With a non-removable node in the same case: `depth` is removed.
     let r = reduced_form(&t11_depth_trace());
     assert!(r.obtain(&cur_path(&format!("{G}/profondeur"))).is_none());
     assert_eq!(
@@ -541,7 +541,7 @@ fn t11_reduced_guards_case() {
         Some(("true".to_owned(), false))
     );
 
-    // Cas par défaut : ses feuilles à défaut sont toutes retirées.
+    // Default case: its leaves at their default are all removed.
     let mut a = tree();
     txt(&mut a, &format!("{G}/niveau"), "1");
     txt(&mut a, &format!("{G}/allure"), "lent");
@@ -558,10 +558,10 @@ fn t12_explicit_removes_marks() {
     assert!(e == a, "contenu : {:?}", content(&e));
     assert!(without_brand(&e));
 
-    // Arbre vide : tout ce que `full_form` a ajouté disparaît, conteneurs compris.
+    // Empty tree: everything `full_form` added disappears, containers included.
     assert!(explicit_form(&full_form(&tree())).is_empty());
 
-    // Une feuille explicite égale à son défaut est gardée.
+    // An explicit leaf equal to its default is kept.
     let b = t07();
     let e = explicit_form(&full_form(&b));
     assert!(e == b);
@@ -614,7 +614,7 @@ fn t14_equivalences() {
     }
 }
 
-/// Arbre mixte pour T15 à T18 : `mtu` écrit par le client à sa valeur par défaut.
+/// Mixed tree for T15 to T18: `mtu` written by the client at its default value.
 fn mixed() -> DataTree {
     let mut a = tree();
     txt(&mut a, &format!("{}/mtu", i("a")), "1500");
@@ -653,7 +653,7 @@ fn t16_recovery_trim() {
 fn t17_recovery_explicit() {
     let a = mixed();
     let v = view_recovery(&a, DefaultMode::Explicit);
-    // Le `mtu` écrit par le client est gardé ; aucun défaut du serveur n'est ajouté.
+    // The `mtu` written by the client is kept; no server default is added.
     assert_eq!(
         leaf(&v, &format!("{}/mtu", i("a"))),
         Some(("1500".to_owned(), false))
@@ -661,7 +661,7 @@ fn t17_recovery_explicit() {
     assert!(v == a);
     assert_eq!(v.size(), a.size());
 
-    // Les défauts du serveur (marqués) ne sont pas rapportés.
+    // Server defaults (marked) are not reported.
     let v = view_recovery(&full_form(&a), DefaultMode::Explicit);
     assert!(v == a, "contenu : {:?}", content(&v));
     assert!(without_brand(&v));
@@ -674,7 +674,7 @@ fn t18_recovery_report_all_tagged() {
     let a = mixed();
     let v = view_recovery(&a, DefaultMode::ReportAllBrands);
     assert_eq!(content(&v), content(&full_form(&a)));
-    // Le nœud posé par le client n'est pas marqué ; les nœuds ajoutés le sont.
+    // The node set by the client is not marked; the added nodes are.
     assert_eq!(
         leaf(&v, &format!("{}/mtu", i("a"))),
         Some(("1500".to_owned(), false))
@@ -739,24 +739,24 @@ fn t19_capacity_with_defaults() {
         })
     );
 
-    // Paramètre `basic-mode` obligatoire, valeurs connues seulement.
+    // Parameter `basic-mode` mandatory, known values only.
     must_be_refused(URI);
     must_be_refused(&format!("{URI}?also-supported=trim"));
     must_be_refused(&format!("{URI}?basic-mode=autre"));
     must_be_refused(&format!("{URI}?basic-mode=trim&also-supported=inconnu"));
 
-    // Une autre capacité n'est pas concernée.
+    // Another capability is not concerned.
     assert_eq!(
         succeeded(parse("urn:ietf:params:netconf:base:1.1"), "base"),
         None
     );
 }
 
-// T19 (suite : règles de lecture du contrat)
+// T19 (continued: reading rules of the contract)
 // exigence: RFC6243-4.3-MUST-1
 #[test]
 fn t19b_capacity_read_rules() {
-    // Espaces tolérés autour des virgules, doublons fusionnés, mode égal à la base ignoré.
+    // Spaces tolerated around commas, duplicates merged, mode equal to the base ignored.
     let c = succeeded(
         parse(&format!(
             "{URI}?basic-mode=trim&also-supported=trim, explicit ,report-all,explicit"
@@ -771,7 +771,7 @@ fn t19b_capacity_read_rules() {
         })
     );
 
-    // Paramètre inconnu ignoré.
+    // Unknown parameter ignored.
     let c = succeeded(
         parse(&format!("{URI}?basic-mode=report-all&x=y")),
         "inconnu",
@@ -784,8 +784,8 @@ fn t19b_capacity_read_rules() {
         })
     );
 
-    // Refus : `basic-mode` répété, `also-supported` répété, `report-all-tagged` comme base,
-    // paramètre sans `=`.
+    // Refusal: `basic-mode` repeated, `also-supported` repeated, `report-all-tagged` as base,
+    // parameter without `=`.
     must_be_refused(&format!("{URI}?basic-mode=trim&basic-mode=explicit"));
     must_be_refused(&format!(
         "{URI}?basic-mode=trim&also-supported=explicit&also-supported=report-all"
@@ -793,7 +793,7 @@ fn t19b_capacity_read_rules() {
     must_be_refused(&format!("{URI}?basic-mode=report-all-tagged"));
     must_be_refused(&format!("{URI}?basic-mode=trim&oups"));
 
-    // Comparaison exacte de l'URI avant le `?`.
+    // Exact comparison of the URI before the `?`.
     assert_eq!(
         succeeded(
             parse("urn:ietf:params:netconf:capability:with-defaults:1.1?basic-mode=trim"),
@@ -809,7 +809,7 @@ fn t19b_capacity_read_rules() {
         None
     );
 
-    // L'erreur porte l'étiquette `invalid-value`.
+    // The error carries the label `invalid-value`.
     match parse(URI) {
         Err(e) => assert_eq!(e.netconf_label(), "invalid-value"),
         Ok(other) => panic!("refus attendu, obtenu {other:?}"),
@@ -820,7 +820,7 @@ fn t19b_capacity_read_rules() {
 // exigence: NSO-DEVICE-DEFAUTS-03, NSO-DEVICE-DEFAUTS-04, RFC6243-2.1.1-MUST-1, RFC6243-2.2.1-MUST-1
 #[test]
 fn t20_no_false_drift_trim() {
-    // Copie gardée : `active` écrit explicitement à sa valeur par défaut.
+    // Kept copy: `active` written explicitly at its default value.
     let mut kept = tree();
     txt(&mut kept, &format!("{R}/actif"), "true");
     txt(
@@ -830,7 +830,7 @@ fn t20_no_false_drift_trim() {
     );
     txt(&mut kept, &format!("{}/mtu", i("a")), "1500");
 
-    // Lue d'un équipement en mode `trim` : aucune valeur par défaut.
+    // Read from a device in `trim` mode: no default value.
     let mut read_trimmed = tree();
     txt(
         &mut read_trimmed,
@@ -838,7 +838,7 @@ fn t20_no_false_drift_trim() {
         "lien amont",
     );
 
-    // Lue d'un équipement en mode `report-all` : toutes les valeurs par défaut sont présentes.
+    // Read from a device in `report-all` mode: all default values are present.
     let mut read_all = tree();
     txt(&mut read_all, &format!("{R}/actif"), "true");
     created(&mut read_all, &format!("{R}/serveurs[.='ntp1']"));
@@ -854,14 +854,14 @@ fn t20_no_false_drift_trim() {
     txt(&mut read_all, &format!("{G}/niveau"), "1");
     txt(&mut read_all, &format!("{G}/allure"), "lent");
 
-    // Les copies brutes diffèrent (le faux écart que la réduction doit supprimer).
+    // The raw copies differ (the false drift that the reduction must remove).
     assert!(kept != read_trimmed);
     assert!(kept != read_all);
     assert!(reduced_form(&kept) == reduced_form(&read_trimmed));
     assert!(reduced_form(&kept) == reduced_form(&read_all));
     assert!(reduced_form(&read_all) == reduced_form(&read_trimmed));
 
-    // Un vrai écart reste visible.
+    // A real drift remains visible.
     let mut other = tree();
     txt(&mut other, &format!("{}/description", i("a")), "lien amont");
     txt(&mut other, &format!("{}/mtu", i("a")), "9000");

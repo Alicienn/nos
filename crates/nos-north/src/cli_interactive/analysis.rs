@@ -1,27 +1,27 @@
-//! Analyse des lignes de la CLI interactive et complétion depuis YANG (contrat de WP402, J4).
+//! Parsing of interactive CLI lines and completion from YANG (contract of WP402, J4).
 //!
-//! Style **C** seul (`NSO-CLI-STYLE-01`, proche de Cisco XR) : on tape les noms des nœuds YANG séparés
-//! par des espaces ; une liste est suivie de ses clés ; une feuille de sa valeur. Le style J n'est pas
-//! dans J4. Les fonctions sont **pures** (aucun cœur, aucun réseau) : [`parse_line`] et
-//! [`complete_now`] se testent et se fuzzent seules. Corps : WP418.
+//! **C** style only (`NSO-CLI-STYLE-01`, close to Cisco XR): YANG node names are typed separated
+//! by spaces; a list is followed by its keys; a leaf by its value. The J style is not
+//! in J4. The functions are **pure** (no core, no network): [`parse_line`] and
+//! [`complete_now`] are tested and fuzzed on their own. Body: WP418.
 //!
-//! # Grammaire (proposée, à valider)
+//! # Grammar (proposed, to be validated)
 //!
-//! | Mode | Ligne | Sens |
+//! | Mode | Line | Meaning |
 //! |---|---|---|
-//! | opérationnel | `show configuration [<path>] [\| include <t> \| exclude <t> \| count \| nomore]` | affiche `running` |
-//! | opérationnel | `show configuration commit changes` | différences entre `candidate` et `running` |
-//! | opérationnel | `show history [<n>]` | derniers commits |
-//! | opérationnel | `configure` | passe en mode configuration |
-//! | configuration | `<path> <value>` | écrit une feuille ou crée une entrée (dans `candidate`) |
-//! | configuration | `no <path>` | supprime |
-//! | configuration | `show [<path>]` | affiche `candidate` |
-//! | configuration | `validate` | valide `candidate` |
-//! | configuration | `commit [confirmed [<seconds>]] [comment <t>] [label <t>] [dry-run]` | publie |
-//! | configuration | `abort` | abandonne les changements (`discard-changes`) |
-//! | configuration | `rollback configuration <n>` | prépare un retour à la version `n` |
-//! | configuration | `top`, `up`, `exit`, `end` | navigation et sortie du mode |
-//! | les deux | `?`, `help`, `exit`, `quit` | aide, sortie |
+//! | operational | `show configuration [<path>] [\| include <t> \| exclude <t> \| count \| nomore]` | shows `running` |
+//! | operational | `show configuration commit changes` | differences between `candidate` and `running` |
+//! | operational | `show history [<n>]` | latest commits |
+//! | operational | `configure` | enters configuration mode |
+//! | configuration | `<path> <value>` | writes a leaf or creates an entry (in `candidate`) |
+//! | configuration | `no <path>` | deletes |
+//! | configuration | `show [<path>]` | shows `candidate` |
+//! | configuration | `validate` | validates `candidate` |
+//! | configuration | `commit [confirmed [<seconds>]] [comment <t>] [label <t>] [dry-run]` | commits |
+//! | configuration | `abort` | abandons changes (`discard-changes`) |
+//! | configuration | `rollback configuration <n>` | prepares a rollback to version `n` |
+//! | configuration | `top`, `up`, `exit`, `end` | navigation and mode exit |
+//! | both | `?`, `help`, `exit`, `quit` | help, exit |
 //!
 //! ```no_run
 //! use nos_north::cli_interactive::analysis::{parse_line, CliContext};
@@ -41,7 +41,7 @@ use thiserror::Error;
 
 use crate::tls::NorthboundTarget;
 
-/// Mode de la session.
+/// Session mode.
 ///
 /// ```
 /// use nos_north::cli_interactive::analysis::ModeCli;
@@ -50,13 +50,13 @@ use crate::tls::NorthboundTarget;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModeCli {
-    /// Mode opérationnel (invite `nos# `).
+    /// Operational mode (prompt `nos# `).
     Operational,
-    /// Mode configuration (invite `nos(config)# `), sur `candidate`.
+    /// Configuration mode (prompt `nos(config)# `), on `candidate`.
     Configuration,
 }
 
-/// Où l'on en est dans la session : mode et position dans l'arbre.
+/// Where the session stands: mode and position in the tree.
 ///
 /// ```
 /// use nos_north::cli_interactive::analysis::{CliContext, ModeCli};
@@ -65,14 +65,14 @@ pub enum ModeCli {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliContext {
-    /// Mode courant.
+    /// Current mode.
     pub mode: ModeCli,
-    /// Position courante (`None` : racine). Change avec les entrées de liste et les conteneurs.
+    /// Current position (`None`: root). Changes with list entries and containers.
     pub position: Option<NorthboundTarget>,
 }
 
 impl CliContext {
-    /// Session neuve : mode opérationnel, à la racine. Fonction écrite.
+    /// New session: operational mode, at the root. Function written.
     ///
     /// ```
     /// use nos_north::cli_interactive::analysis::CliContext;
@@ -87,7 +87,7 @@ impl CliContext {
     }
 }
 
-/// Filtre de sortie après un `|`.
+/// Output filter after a `|`.
 ///
 /// ```
 /// use nos_north::cli_interactive::analysis::OutputFilter;
@@ -96,21 +96,21 @@ impl CliContext {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutputFilter {
-    /// `include <text>` : garde les lignes qui contiennent le texte.
+    /// `include <text>`: keeps the lines that contain the text.
     Include(String),
-    /// `exclude <text>` : retire ces lignes.
+    /// `exclude <text>`: removes these lines.
     Exclude(String),
-    /// `count` : nombre de lignes.
+    /// `count`: line count.
     Tally,
-    /// `nomore` : pas de pagination.
+    /// `nomore`: no pagination.
     WithoutPagination,
-    /// `more` : pagination activée.
+    /// `more`: pagination enabled.
     Pagination,
-    /// `display <format>` : format de sortie.
+    /// `display <format>`: output format.
     Display(String),
-    /// `include -c <n> <text>` : contexte autour des lignes retenues.
+    /// `include -c <n> <text>`: context around the kept lines.
     IncludeContext(usize, String),
-    /// `tab` : format tabulaire.
+    /// `tab`: tabular format.
     Tabular,
     /// `select <expression>`.
     Select(String),
@@ -118,7 +118,7 @@ pub enum OutputFilter {
     Deselect(String),
 }
 
-/// Ce que `show` affiche.
+/// What `show` displays.
 ///
 /// ```
 /// use nos_north::cli_interactive::analysis::SourceShow;
@@ -129,15 +129,15 @@ pub enum OutputFilter {
 pub enum SourceShow {
     /// `running`.
     Running,
-    /// `candidate` (en mode configuration).
+    /// `candidate` (in configuration mode).
     Candidate,
-    /// Différences entre `candidate` et `running`.
+    /// Differences between `candidate` and `running`.
     Differences,
-    /// Historique des commits.
+    /// Commit history.
     History,
 }
 
-/// Une commande de la CLI interactive, analysée.
+/// One command of the interactive CLI, parsed.
 ///
 /// ```
 /// use nos_north::cli_interactive::analysis::CliCommand;
@@ -146,33 +146,33 @@ pub enum SourceShow {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub enum CliCommand {
-    /// Ligne vide : rien.
+    /// Empty line: nothing.
     Empty,
     /// `show ...`.
     Show {
-        /// Ce qui est affiché.
+        /// What is displayed.
         source: SourceShow,
-        /// Sous-arbre ; `None` : celui de la position courante.
+        /// Subtree; `None`: that of the current position.
         target: Option<NorthboundTarget>,
-        /// Toutes les cibles lorsqu'une plage est utilisée dans le chemin.
+        /// All targets when a range is used in the path.
         multiple_targets: Vec<NorthboundTarget>,
-        /// Nombre d'entrées demandé (historique).
+        /// Requested number of entries (history).
         limit: Option<usize>,
-        /// Filtres `|`.
+        /// `|` filters.
         filters: Vec<OutputFilter>,
     },
-    /// `configure` : entre en mode configuration.
+    /// `configure`: enters configuration mode.
     Configure,
-    /// `<path> [<value>]` en mode configuration.
+    /// `<path> [<value>]` in configuration mode.
     Define {
-        /// Nœud écrit.
+        /// Node written.
         target: NorthboundTarget,
-        /// Valeur d'une feuille ; `None` pour un conteneur ou une entrée de liste.
+        /// Value of a leaf; `None` for a container or list entry.
         value: Option<String>,
     },
     /// `no <path>`.
     Delete {
-        /// Nœud supprimé.
+        /// Node deleted.
         target: NorthboundTarget,
     },
     /// `validate`.
@@ -196,31 +196,31 @@ pub enum CliCommand {
     Root,
     /// `up`.
     Mount,
-    /// `exit` / `end` : quitte le mode, ou la session au mode opérationnel.
+    /// `exit` / `end`: leaves the mode, or the session to operational mode.
     Exit,
-    /// `?` ou `help`.
+    /// `?` or `help`.
     Help,
-    /// Une commande d'action YANG.
+    /// A YANG action command.
     Action {
-        /// Chemin de l'action.
+        /// Path of the action.
         target: NorthboundTarget,
-        /// Arguments canonisés dans l'ordre de saisie.
+        /// Arguments canonicalized in input order.
         arguments: Vec<(String, String)>,
     },
-    /// Une écriture ou suppression sur plusieurs instances.
+    /// A write or delete across several instances.
     MultipleTargets {
-        /// Instances visées.
+        /// Targeted instances.
         targets: Vec<NorthboundTarget>,
-        /// Valeur de la feuille visée, si elle existe.
+        /// Value of the targeted leaf, if it exists.
         value: Option<String>,
-        /// `true` pour une suppression.
+        /// `true` for a delete.
         deletion: bool,
     },
 }
 
 impl std::fmt::Debug for CliCommand {
-    /// Nom de la commande ; la valeur d'un `Define` (qui peut être un secret : clé, mot de passe de
-    /// configuration) et les textes de `commit` ne sont jamais écrits.
+    /// Command name; the value of a `Define` (which may be a secret: key,
+    /// configuration password) and the texts of `commit` are never written.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CliCommand::Empty => f.write_str("Vide"),
@@ -250,7 +250,7 @@ impl std::fmt::Debug for CliCommand {
     }
 }
 
-/// Erreur d'analyse d'une ligne : où, quoi, et ce qui était attendu (pour afficher `^`).
+/// Parse error of a line: where, what, and what was expected (to display `^`).
 ///
 /// ```
 /// use nos_north::cli_interactive::analysis::AnalysisError;
@@ -261,21 +261,21 @@ impl std::fmt::Debug for CliCommand {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{message} (position {position})")]
 pub struct AnalysisError {
-    /// Décalage en octets du mot fautif dans la ligne.
+    /// Byte offset of the faulty word in the line.
     pub position: usize,
-    /// Ce qui ne va pas, sans recopier une valeur.
+    /// What is wrong, without copying a value.
     pub message: String,
-    /// Mots permis à cet endroit, triés.
+    /// Words allowed at this point, sorted.
     pub expected_all: Vec<String>,
 }
 
-/// **Première passe**, pure et sans schéma : l'équipement dans lequel la ligne (ou la position
-/// courante du `context`) entre, s'il y en a un. Sert à charger le bon schéma avant [`parse_line`]
-/// ou [`complete_now`]. Corps : WP418.
+/// **First pass**, pure and schema-free: the device the line
+/// (or the current position of the `context`) enters, if any. Used
+/// to load the right schema before [`parse_line`] or [`complete_now`]. Body: WP418.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`AnalysisError`] : identifiant d'équipement mal écrit.
+/// [`AnalysisError`]: malformed device identifier.
 ///
 /// ```no_run
 /// use nos_north::cli_interactive::analysis::{targeted_device, CliContext};
@@ -298,7 +298,7 @@ pub fn targeted_device(
         .map(|position| &line[..position])
         .unwrap_or(line);
     let mut ts = lex(body)?;
-    // `n` est l'abréviation de `no` (seule commande qui commence par `n`) : mêmes jetons que l'analyse.
+    // `n` is the abbreviation of `no` (only command starting with `n`): same tokens as the parser.
     if let Some(first) = ts.first_mut()
         && first.text == "n"
     {
@@ -311,7 +311,7 @@ fn device_from_tokens(
     ts: &[Token],
     context: &CliContext,
 ) -> Result<Option<DeviceId>, AnalysisError> {
-    // Le préfixe est aussi reconnu juste après `show` (et `do show`, source de configuration éventuelle).
+    // The prefix is also recognized right after `show` (and `do show`, possible configuration source).
     let mut i = usize::from(ts.first().is_some_and(|t| t.text == "do"));
     if ts.get(i).is_some_and(|t| t.text == "show") {
         i += 1;
@@ -359,14 +359,14 @@ fn device_prefix_start(ts: &[Token]) -> Option<usize> {
         .then_some(start)
 }
 
-/// Analyse une ligne. Fonction pure, sans panique sur une entrée quelconque. Les mots sont comparés
-/// par préfixe non ambigu (comme une CLI de style C) ; une ambiguïté est une erreur qui liste les mots
-/// possibles. Le chemin est résolu en **deux passes** : [`targeted_device`] (pure, sans schéma) dit
-/// si la ligne entre dans `devices device <id> config` ; l'appelant charge alors le schéma de cet
-/// équipement (`Core::schema_device`) et le passe ici en `schema_device` (`None` si la ligne
-/// reste dans l'arbre du serveur). Corps : WP418.
+/// Parses a line. Pure function, never panics on any input. Words are
+/// compared by unambiguous prefix (as in a C-style CLI); an ambiguity is an
+/// error listing the possible words. The path is resolved in **two
+/// passes**: [`targeted_device`] (pure, schema-free) tells whether the line enters `devices device <id> config`; the
+/// caller then loads the schema of that device (`Core::schema_device`) and passes it here as
+/// `schema_device` (`None` if the line stays in the server tree). Body: WP418.
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// [`AnalysisError`].
 ///
@@ -627,7 +627,7 @@ fn parse_internal(
         return Err(error(0, "schéma d'équipement requis", vec![]));
     }
     let mut idx = start;
-    // Préfixe d'entrée dans le serveur/équipement.
+    // Input prefix into the server/device.
     let explicit_start = usize::from(deletion);
     let explicit_device = device_prefix_start(&ts).is_some();
     if explicit_device {
@@ -990,7 +990,7 @@ fn parse_internal(
     }
 }
 
-/// Genre d'une proposition de complétion.
+/// Kind of a completion proposal.
 ///
 /// ```
 /// use nos_north::cli_interactive::analysis::ProposalKind;
@@ -999,15 +999,15 @@ fn parse_internal(
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProposalKind {
-    /// Commande de la CLI.
+    /// CLI command.
     Command,
-    /// Nœud YANG.
+    /// YANG node.
     Node,
-    /// Valeur possible (énumération, booléen, `leafref`).
+    /// Possible value (enumeration, boolean, `leafref`).
     DataValue,
 }
 
-/// Une proposition de complétion.
+/// A completion proposal.
 ///
 /// ```
 /// use nos_north::cli_interactive::analysis::{ProposalKind, Proposal};
@@ -1017,17 +1017,17 @@ pub enum ProposalKind {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposal {
-    /// Mot proposé.
+    /// Proposed word.
     pub text: String,
-    /// Courte description (`description` YANG, première phrase).
+    /// Short description (`description` YANG, first sentence).
     pub help: Option<String>,
-    /// Genre.
+    /// Kind.
     pub kind: ProposalKind,
 }
 
-/// Propose les mots possibles à la fin de `line_before_cursor` (touche tabulation ou `?`), triés,
-/// sans doublon. Depuis YANG : enfants du nœud courant, valeurs d'une énumération. Fonction pure.
-/// Corps : WP418.
+/// Proposes the possible words at the end of `line_before_cursor` (tab key or `?`),
+/// sorted, without duplicates. From YANG: children of the current
+/// node, values of an enumeration. Pure function. Body: WP418.
 ///
 /// ```no_run
 /// use nos_north::cli_interactive::analysis::{complete_now, CliContext};
@@ -1796,8 +1796,8 @@ fn segments_pipe(s: &str) -> Vec<(&str, usize)> {
     out.push((&s[start..], start));
     out
 }
-/// Vérification syntaxique à un seul passage. L'exécution du filtre appartient au consommateur du
-/// type `OutputFilter`; les motifs sont bornés et cette validation n'utilise aucun moteur à retour arrière.
+/// Single-pass syntax check. Running the filter belongs to the consumer of the `OutputFilter`
+/// type; patterns are bounded and this validation uses no backtracking engine.
 fn regex_syntax_ok(pattern: &str) -> bool {
     if pattern.is_empty() || pattern.len() > 4096 {
         return false;
@@ -2191,18 +2191,18 @@ fn parse_show(
         filters: f,
     })
 }
-/// Longueur maximale d'une borne d'intervalle (zéros de remplissage compris).
+/// Maximum length of an interval bound (padding zeros included).
 const WIDTH_MAX_BOUND: usize = 64;
-/// Total maximal d'octets des valeurs produites par un intervalle.
+/// Maximum total bytes of values produced by an interval.
 const BYTES_MAX_VALUES: usize = 4 * 1024 * 1024;
-/// Total maximal d'octets recopiés (clés et mots restants) sur toutes les cibles d'un intervalle.
+/// Maximum total bytes copied (remaining keys and words) across all targets of an interval.
 const BYTES_MAX_COPIES: usize = 64 * 1024 * 1024;
 
 struct RangeTarget<'a> {
     base: NorthboundTarget,
-    /// Chemin déjà accumulé avant la liste (position courante comprise).
+    /// Path already accumulated before the list (current position included).
     path: DataPath,
-    /// Vrai dans la cible d'un `show` : clés et valeur de feuille peuvent rester partielles.
+    /// True in the target of a `show`: keys and leaf value may remain partial.
     show: bool,
     node: NodeSchema<'a>,
     module: Option<&'a str>,
@@ -2283,7 +2283,7 @@ fn parse_multi(
             values.push(part.to_owned());
         }
     }
-    // Chaque cible recopie les clés précédentes et les mots restants : borne ce coût par cible.
+    // Each target copies the previous keys and the remaining words: bounds this cost per target.
     let by_target = previous_keys
         .iter()
         .map(|(k, v)| k.len().saturating_add(v.len()))

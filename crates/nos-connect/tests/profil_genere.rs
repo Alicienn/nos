@@ -1,9 +1,9 @@
-//! Tests d'acceptation verrouillés (WP834T) : génération d'une proposition de `profile.yaml`
-//! à partir des capacités `<hello>` et des schémas `/netconf-state/schemas` d'un équipement.
+//! Locked acceptance tests (WP834T): generation of a `profile.yaml` proposal
+//! from the capabilities `<hello>` and schemas `/netconf-state/schemas` of a device.
 //!
-//! Aucune dépendance réseau extérieure. Les exemples d'URI sont fictifs (sauf `nokia`, profil du
-//! dépôt, pour tester la déduction de la marque). Le test du simulateur ouvre une session SSH
-//! locale sur `127.0.0.1` avec `nos-testkit`.
+//! No external network dependency. The example URIs are fictitious (except `nokia`, the repository
+//! profile, used to test brand deduction). The simulator test opens a local SSH session on `127.0.0.1`
+//! with `nos-testkit`.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};

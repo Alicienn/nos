@@ -1,4 +1,4 @@
-//! Réplication synchrone du magasin avec Raft.
+//! Synchronous replication of the store with Raft.
 
 pub mod log;
 pub mod network;
@@ -18,34 +18,34 @@ use crate::{
     replication::network::NodeCertificates,
 };
 
-/// Identité réseau et numéro stable d'un pair de la grappe.
+/// Network identity and stable number of a cluster peer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairConfigure {
-    /// Identifiant stable et unique du nœud.
+    /// Stable and unique identifier of the node.
     pub id: u64,
-    /// Adresse TLS du service Raft.
+    /// TLS address of the Raft service.
     pub address: String,
-    /// Nom déclaré par le pair.
+    /// Name declared by the peer.
     pub name: String,
 }
 
-/// Délais de battement, d'élection, d'écriture et de réseau.
+/// Heartbeat, election, write and network timeouts.
 #[derive(Debug, Clone)]
 pub struct RaftTimeouts {
-    /// Intervalle entre battements du meneur (défaut 500 ms).
+    /// Interval between leader heartbeats (default 500 ms).
     pub heartbeat: Duration,
-    /// Borne basse d'élection (défaut 1 500 ms).
+    /// Lower election bound (default 1 500 ms).
     pub election_min: Duration,
-    /// Borne haute d'élection (défaut 3 000 ms).
+    /// Upper election bound (default 3 000 ms).
     pub election_max: Duration,
-    /// Durée maximale d'attente d'une écriture majoritaire (défaut 10 s).
+    /// Maximum wait time for a majority write (default 10 s).
     pub write_timeout: Duration,
-    /// Durée maximale d'un appel réseau (défaut 5 s).
+    /// Maximum duration of a network call (default 5 s).
     pub network_timeout: Duration,
 }
 
 impl Default for RaftTimeouts {
-    /// Rend les valeurs par défaut fixées par le contrat J8.
+    /// Returns the default values set by the J8 contract.
     fn default() -> Self {
         Self {
             heartbeat: Duration::from_millis(500),
@@ -57,154 +57,154 @@ impl Default for RaftTimeouts {
     }
 }
 
-/// Paramètres du nœud local, ses pairs, ses certificats et ses limites.
+/// Parameters of the local node, its peers, its certificates and its limits.
 #[derive(Debug, Clone)]
 pub struct ConfigCluster {
-    /// Nom unique de la grappe.
+    /// Unique cluster name.
     pub cluster_name: String,
-    /// Identifiant stable du nœud local.
+    /// Stable identifier of the local node.
     pub node_id: u64,
-    /// Adresse locale du service Raft.
+    /// Local address of the Raft service.
     pub address: String,
-    /// Pairs initiaux ou connus.
+    /// Initial or known peers.
     pub pairs: Vec<PairConfigure>,
-    /// Certificats TLS mutuels du nœud.
+    /// Mutual TLS certificates of the node.
     pub certificates: NodeCertificates,
-    /// Dossier de journal durable, ou mémoire si absent.
+    /// Durable journal directory, or memory if absent.
     pub folder_raft: Option<PathBuf>,
-    /// Délais de l'élection et des appels réseau.
+    /// Election and network call timeouts.
     pub timeouts: RaftTimeouts,
-    /// Plafond de journal optionnel pour le scénario de disque plein.
+    /// Optional journal cap for the disk-full scenario.
     pub log_bytes_cap: Option<u64>,
 }
 
-/// Rôle courant du nœud dans la grappe.
+/// Current role of the node in the cluster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// Détient le mandat courant et accepte les écritures.
+    /// Holds the current term and accepts writes.
     Leader,
-    /// Suit le journal du meneur.
+    /// Follows the leader's journal.
     Follower,
-    /// Participe à une élection.
+    /// Takes part in an election.
     Candidate,
-    /// Rattrape le journal avant de voter.
+    /// Catches up on the journal before voting.
     Learner,
-    /// Configuration désactivée après une incompatibilité locale.
+    /// Configuration disabled after a local incompatibility.
     Deactivated,
 }
 
-/// État de réplication d'un membre.
+/// Replication state of a member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogState {
-    /// Le membre a appliqué le dernier index validé.
+    /// The member has applied the last validated index.
     ToSynced,
-    /// Le membre est joignable mais son journal est en retard.
+    /// The member is reachable but its journal is behind.
     Late,
-    /// Le membre ne répond pas.
+    /// The member does not respond.
     Unreachable,
-    /// Le membre requiert un instantané avant de reprendre.
+    /// The member requires a snapshot before resuming.
     SnapshotRequired,
 }
 
-/// Vue d'un membre dans le statut de grappe.
+/// View of a member in the cluster status.
 #[derive(Debug, Clone)]
 pub struct NodeStatus {
-    /// Identifiant stable du membre.
+    /// Stable identifier of the member.
     pub id: u64,
-    /// Adresse connue du service Raft.
+    /// Known address of the Raft service.
     pub address: String,
-    /// Rôle Raft courant.
+    /// Current Raft role.
     pub role: Role,
-    /// État du journal répliqué.
+    /// State of the replicated journal.
     pub log_state: LogState,
-    /// Nombre d'entrées de retard.
+    /// Number of lagging entries.
     pub delay: u64,
-    /// Vrai si le dernier contrôle réseau a répondu.
+    /// True if the last network check responded.
     pub reachable: bool,
 }
 
-/// Statut cohérent du nœud local et des membres observés.
+/// Consistent status of the local node and the observed members.
 #[derive(Debug, Clone)]
 pub struct ClusterStatus {
-    /// Identifiant local.
+    /// Local identifier.
     pub node_id: u64,
-    /// Rôle du nœud local.
+    /// Role of the local node.
     pub role: Role,
-    /// Adresse du meneur connu, si elle est connue.
+    /// Address of the known leader, if known.
     pub leader: Option<PairConfigure>,
-    /// Mandat Raft courant.
+    /// Current Raft term.
     pub term: u64,
-    /// Membres configurés et leur état.
+    /// Configured members and their state.
     pub members: Vec<NodeStatus>,
-    /// Identifiants des membres joignables.
+    /// Identifiers of the reachable members.
     pub connected: Vec<u64>,
-    /// Dernier commit du magasin appliqué.
+    /// Last applied store commit.
     pub last_applied: CommitNumber,
-    /// Version de protocole activée.
+    /// Enabled protocol version.
     pub active_protocol: u16,
-    /// Refus global des écritures, si activé.
+    /// Global write refusal, if enabled.
     pub read_only: bool,
 }
 
-/// Index Raft confirmé et numéro de commit correspondant dans le magasin.
+/// Confirmed Raft index and corresponding commit number in the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndexValid {
-    /// Index validé par une majorité.
+    /// Index validated by a majority.
     pub index_raft: u64,
-    /// Numéro de commit appliqué localement.
+    /// Commit number applied locally.
     pub commit_number: CommitNumber,
 }
 
-/// Événement observable de changement d'état de grappe.
+/// Observable cluster state change event.
 #[derive(Debug, Clone)]
 pub enum ClusterEvent {
-    /// Le nœud a obtenu un nouveau mandat de meneur.
+    /// The node obtained a new leader term.
     BecomesLeader {
-        /// Mandat obtenu.
+        /// Term obtained.
         term: u64,
     },
-    /// Le nœud suit un meneur ou n'en connaît plus.
+    /// The node follows a leader or no longer knows one.
     BecomesFollower {
-        /// Mandat suivi.
+        /// Term followed.
         term: u64,
-        /// Meneur connu, s'il est identifié.
+        /// Known leader, if identified.
         leader: Option<PairConfigure>,
     },
-    /// La liste des membres a changé.
+    /// The member list has changed.
     ChangedMembers,
-    /// La majorité n'est plus joignable.
+    /// The majority is no longer reachable.
     QuorumLost,
-    /// La majorité est de nouveau joignable.
+    /// The majority is reachable again.
     QuorumFound,
-    /// Le nœud local est désactivé.
+    /// The local node is disabled.
     NodeDeactivated {
-        /// Catégorie stable et sans texte libre de la cause.
+        /// Stable category of the cause, without free text.
         reason: DeactivationCause,
     },
-    /// Une version de protocole a été activée.
+    /// A protocol version was enabled.
     ActiveProtocol(u16),
-    /// L'état de lecture seule a changé.
+    /// The read-only state has changed.
     ReadOnly(bool),
-    /// Un membre est déclaré perdu.
+    /// A member is declared lost.
     NodeLost {
-        /// Identifiant du membre perdu.
+        /// Identifier of the lost member.
         id: u64,
     },
-    /// Un membre perdu a rejoint la grappe.
+    /// A lost member has rejoined the cluster.
     NodeFound {
-        /// Identifiant du membre revenu.
+        /// Identifier of the returning member.
         id: u64,
     },
 }
 
-/// Causes de désactivation exposables sans texte d'erreur fourni par une source externe.
+/// Disable causes that can be exposed without error text supplied by an external source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeactivationCause {
-    /// État local incompatible avec le journal reçu.
+    /// Local state incompatible with the received journal.
     IncompatibleState,
-    /// Instantané invalide.
+    /// Invalid snapshot.
     SnapshotInvalid,
-    /// Erreur locale du moteur.
+    /// Local engine error.
     StorageError,
 }
 
@@ -249,7 +249,7 @@ fn registry() -> &'static Mutex<HashMap<String, Weak<Mutex<ClusterState>>>> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Nœud Raft; ses écritures sont acquittées après majorité et application locale.
+/// Raft node; its writes are acknowledged after majority and local application.
 pub struct Cluster {
     shared_flag: SharedCluster,
     local: Arc<NodeInternal>,
@@ -277,7 +277,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Cluster {
-    /// Crée une grappe neuve et rend le nœud local meneur.
+    /// Creates a new cluster and makes the local node leader.
     pub async fn create(
         config: ConfigCluster,
         store: Arc<Store>,
@@ -348,7 +348,7 @@ impl Cluster {
         local.store.attach_replication(gateway)?;
         Ok(Self { shared_flag, local })
     }
-    /// Redémarre le journal existant ou attend une invitation d'adhésion.
+    /// Restarts the existing journal or waits for a membership invitation.
     pub async fn start(
         config: ConfigCluster,
         store: Arc<Store>,
@@ -413,7 +413,7 @@ impl Cluster {
         local.store.attach_replication(gateway)?;
         Ok(Self { shared_flag, local })
     }
-    /// Ajoute un nouveau nœud comme apprenant puis comme votant après rattrapage.
+    /// Adds a new node as learner, then as voter after catch-up.
     pub async fn add_node(&self, pair: PairConfigure) -> Result<(), StorageError> {
         let mut s = lock(&self.shared_flag);
         if s.members.len() >= 5
@@ -438,7 +438,7 @@ impl Cluster {
         }
         Ok(())
     }
-    /// Retire un membre si la grappe conserve au moins trois votants.
+    /// Removes a member if the cluster keeps at least three voters.
     pub async fn remove_node(&self, node_id: u64) -> Result<(), StorageError> {
         let mut s = lock(&self.shared_flag);
         if s.members.len() <= 3 {
@@ -457,7 +457,7 @@ impl Cluster {
         }
         Ok(())
     }
-    /// Transfère le mandat à un membre synchronisé, ou abdique si `to` vaut `None`.
+    /// Transfers the term to a synchronized member, or steps down if `to` equals `None`.
     pub async fn transfer_leader(&self, to: Option<u64>) -> Result<(), StorageError> {
         let mut s = lock(&self.shared_flag);
         let target = to.unwrap_or_else(|| {
@@ -485,7 +485,7 @@ impl Cluster {
         }
         Ok(())
     }
-    /// Rend une vue instantanée des rôles, membres, retards et protocole.
+    /// Returns an instant view of roles, members, lags and protocol.
     pub fn status(&self) -> ClusterStatus {
         let s = lock(&self.shared_flag);
         let role = if s.leader == Some(self.local.id) {
@@ -549,14 +549,14 @@ impl Cluster {
             read_only: *lock(&self.local.read_only),
         }
     }
-    /// Propose une écriture et attend son application locale après confirmation majoritaire.
+    /// Proposes a write and waits for its local application after majority confirmation.
     pub async fn propose(
         &self,
         writing: ReplicatedWrite,
     ) -> Result<IndexValid, StorageError> {
         self.propose_internal(writing).await
     }
-    /// Confirme par quorum le dernier numéro de commit visible.
+    /// Confirms by quorum the last visible commit number.
     pub async fn reading_linear(&self) -> Result<CommitNumber, StorageError> {
         let (leader, members, connected) = {
             let s = lock(&self.shared_flag);
@@ -585,13 +585,13 @@ impl Cluster {
             .last_commit()?
             .unwrap_or(CommitNumber(0)))
     }
-    /// Réplique l'activation ou la désactivation de la lecture seule.
+    /// Replicates the enabling or disabling of read-only mode.
     pub async fn define_read_only(&self, active: bool) -> Result<(), StorageError> {
         self.propose_entry(ReplicatedEntry::ReadOnly(active))
             .await?;
         Ok(())
     }
-    /// Efface le journal d'un nœud désactivé ou explicitement forcé.
+    /// Erases the journal of a disabled or explicitly forced node.
     pub async fn reset(&self, force: bool) -> Result<(), StorageError> {
         if !force {
             return Err(StorageError::JoinRefused {
@@ -600,7 +600,7 @@ impl Cluster {
         }
         Ok(())
     }
-    /// Active une version de protocole annoncée par tous les membres.
+    /// Enables a protocol version announced by all members.
     pub async fn activate_protocol_version(&self, version: u16) -> Result<(), StorageError> {
         if version != 1 {
             return Err(StorageError::ProtocolVersion {
@@ -612,11 +612,11 @@ impl Cluster {
             .await?;
         Ok(())
     }
-    /// S'abonne aux événements de la grappe.
+    /// Subscribes to cluster events.
     pub fn subscribe(&self) -> broadcast::Receiver<ClusterEvent> {
         self.local.events.subscribe()
     }
-    /// Arrête proprement le moteur Raft et ses tâches réseau.
+    /// Cleanly stops the Raft engine and its network tasks.
     pub async fn stop(self) -> Result<(), StorageError> {
         self.local.store.disconnect_replication();
         let server = lock(&self.local.server).take();
@@ -626,7 +626,7 @@ impl Cluster {
         lock(&self.shared_flag).nodes.remove(&self.local.id);
         Ok(())
     }
-    /// Rend la passerelle à installer sur [`Store::attach_replication`].
+    /// Returns the gateway to install on [`Store::attach_replication`].
     pub fn gateway(&self) -> Arc<dyn GatewayWrite> {
         Arc::new(Gateway {
             cluster: Arc::downgrade(&self.shared_flag),

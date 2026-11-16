@@ -1,14 +1,14 @@
-//! Tests d'acceptation (WP212T) : historique de `nos-store` consultable dans le temps (quelle
-//! version à tel instant, quels commits entre deux dates, par auteur, par équipement, qui a changé
-//! tel chemin).
+//! WP212T acceptance tests: history of `nos-store` queryable over time (which
+//! version at a given instant, which commits between two dates, by author, by device, who changed
+//! a given path).
 //!
-//! Les signatures et les règles viennent du contrat J2 `WP202-contrat-j2-store.md` (§2) et des
-//! signatures de `crates/nos-store/src/history_log.rs` ; là où la spec du paquet et le contrat
-//! divergent, le test suit le contrat (voir le rapport). Les heures sont choisies par le test : le
-//! magasin ne lit jamais l'horloge. Le module YANG est inventé pour ces tests.
+//! Signatures and rules come from the J2 contract `WP202-contrat-j2-store.md` (§2) and from the
+//! signatures of `crates/nos-store/src/history_log.rs`; where the package spec and the contract
+//! diverge, the test follows the contract (see the report). Times are chosen by the test: the
+//! store never reads the clock. The YANG module is invented for these tests.
 //!
-//! Chaque test s'exécute sur le `Store` et sur un `Snapshot` pris après les écritures (les deux
-//! doivent répondre pareil, contrat §2.2).
+//! Each test runs on the `Store` and on a `Snapshot` taken after the writes (both
+//! must answer the same, contract §2.2).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,13 +84,13 @@ fn h(x: u64) -> Timestamp {
     Timestamp(x)
 }
 
-/// Chemin d'une feuille d'une interface.
+/// Path of a leaf of an interface.
 fn leaf(name: &str, leaf: &str) -> String {
     format!("/ex-st:conf/interface[name='{name}']/{leaf}")
 }
 
-/// Config de test : une liste d'interfaces `(name, description, mtu)` ; une chaîne vide veut dire
-/// « feuille absente ».
+/// Test config: a list of interfaces `(name, description, mtu)`; an empty string means
+/// "leaf absent".
 fn cfg(interfaces: &[(&str, &str, &str)]) -> DataTree {
     let mut a = DataTree::new(ctx());
     for (name, description, mtu) in interfaces {
@@ -117,7 +117,7 @@ fn path_numbers(l: &[PathChange]) -> Vec<u64> {
     l.iter().map(|c| c.commit.number_value.0).collect()
 }
 
-/// Dossier temporaire unique, supprimé à la fin du test (même en cas d'échec).
+/// Unique temporary directory, deleted at the end of the test (even on failure).
 struct Folder(PathBuf);
 
 impl Folder {
@@ -143,7 +143,7 @@ impl Drop for Folder {
     }
 }
 
-/// État du modèle (oracle) : ce que le test a écrit.
+/// Model state (oracle): what the test wrote.
 #[derive(Default)]
 struct State {
     trees: BTreeMap<String, DataTree>,
@@ -152,8 +152,8 @@ struct State {
     summaries: Vec<CommitSummary>,
 }
 
-/// Magasin de test et modèle de ce qui y a été écrit. L'état est dans un `RefCell` pour pouvoir
-/// écrire pendant qu'un `Snapshot` emprunte le magasin.
+/// Test store and model of what was written to it. The state is in a `RefCell` so that it can
+/// write while a `Snapshot` borrows the store.
 struct Bench {
     store: Store,
     folder: Option<Folder>,
@@ -182,7 +182,7 @@ impl Bench {
         }
     }
 
-    /// Ferme le magasin puis le rouvre sur le même fichier.
+    /// Closes the store then reopens it on the same file.
     fn reopen(&mut self) {
         let path = match &self.folder {
             Some(d) => d.base(),
@@ -234,7 +234,7 @@ impl Bench {
         expected
     }
 
-    /// Commit qui amène chaque équipement donné à la config donnée (fiche créée au besoin).
+    /// Commit that brings each given device to the given config (record created if needed).
     fn write(
         &self,
         author: &str,
@@ -271,7 +271,7 @@ impl Bench {
         self.record(author, message, timestamp, changes, &names)
     }
 
-    /// Commit qui ne change que la fiche (remplacée) de l'équipement.
+    /// Commit that changes only the device's record (replaced).
     fn only_record(&self, author: &str, message: &str, timestamp: u64, e: &str) -> u64 {
         let changes = vec![DeviceChange::Record {
             device: id(e),
@@ -281,7 +281,7 @@ impl Bench {
         self.record(author, message, timestamp, changes, &[e])
     }
 
-    /// Commit qui retire la fiche (et donc la config) de l'équipement.
+    /// Commit that removes the device's record (and therefore its config).
     fn remove(&self, author: &str, message: &str, timestamp: u64, e: &str) -> u64 {
         let changes = vec![DeviceChange::Record {
             device: id(e),
@@ -296,7 +296,7 @@ impl Bench {
         self.record(author, message, timestamp, changes, &[e])
     }
 
-    /// Commit qui change la config de `modified` ET retire `removes`, en un seul commit.
+    /// Commit that changes the config of `modified` AND removes `removes`, in a single commit.
     fn modify_and_remove(
         &self,
         author: &str,
@@ -331,12 +331,12 @@ impl Bench {
         self.record(author, message, timestamp, changes, &[e, removes])
     }
 
-    /// Commit sans changement (comme les marqueurs de M4).
+    /// Commit without change (like the M4 markers).
     fn blank(&self, author: &str, message: &str, timestamp: u64) -> u64 {
         self.record(author, message, timestamp, Vec::new(), &[])
     }
 
-    /// Résumé attendu du commit `number_value` (tel qu'écrit par le test).
+    /// Expected summary of commit `number_value` (as written by the test).
     fn summary(&self, number_value: u64) -> CommitSummary {
         match self.state.borrow().summaries.get(number_value as usize - 1) {
             Some(r) => r.clone(),
@@ -351,7 +351,7 @@ impl Bench {
         }
     }
 
-    /// Trois commits de `r1` : alice à 100, bob à 200, alice à 300.
+    /// Three commits of `r1`: alice at 100, bob at 200, alice at 300.
     fn three_commits(&self) {
         self.write("alice", "un", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
         self.write("bob", "deux", 200, &[("r1", cfg(&[("eth0", "b", "")]))]);
@@ -364,7 +364,7 @@ impl Bench {
     }
 }
 
-/// Les fonctions de recherche, communes au `Store` et à l'`Snapshot`.
+/// The search functions, shared by the `Store` and the `Snapshot`.
 trait Source {
     fn version_a(&self, t: u64) -> Result<Option<CommitNumber>, StorageError>;
     fn versions_between(&self, f: &TimeFilter) -> Result<Vec<CommitSummary>, StorageError>;
@@ -426,7 +426,7 @@ macro_rules! impl_source {
 impl_source!(Store);
 impl_source!(Snapshot<'_>);
 
-/// Exécute `f` sur le magasin, puis sur un instantané pris maintenant.
+/// Runs `f` on the store, then on a snapshot taken now.
 fn on_both(bench: &Bench, f: impl Fn(&dyn Source)) {
     f(&bench.store);
     let view = succeeded(bench.store.reading(), "instantané");
@@ -445,7 +445,7 @@ fn everything() -> TimeFilter {
     TimeFilter::default()
 }
 
-/// Tout ce que les recherches répondent, pour comparer avant et après réouverture.
+/// Everything the searches answer, to compare before and after reopening.
 #[derive(Debug, PartialEq)]
 struct Summary {
     version_a: Vec<Option<CommitNumber>>,
@@ -510,7 +510,7 @@ fn summary(s: &dyn Source) -> Summary {
 #[test]
 fn time_version_before_first() {
     let bench = Bench::in_memory();
-    // Journal vide : aucune version.
+    // Empty log: no version.
     assert_eq!(va(&bench.store, 5), None);
     bench.three_commits();
     on_both(&bench, |s| {
@@ -565,7 +565,7 @@ fn time_version_at_same_instant() {
     bench.write("bob", "trois", 200, &[("r1", cfg(&[("eth0", "c", "")]))]);
     bench.write("bob", "quatre", 300, &[("r1", cfg(&[("eth0", "d", "")]))]);
     on_both(&bench, |s| {
-        // À heure égale, le plus grand numéro gagne.
+        // At equal time, the highest number wins.
         assert_eq!(va(s, 200), Some(3));
         assert_eq!(va(s, 250), Some(3));
         assert_eq!(va(s, 199), Some(1));
@@ -576,8 +576,8 @@ fn time_version_at_same_instant() {
 // exigence: BRIEF-SIG-3
 #[test]
 fn time_version_decreasing_timestamps() {
-    // Écrit hors M4 (qui force des heures croissantes) : J1 n'interdit rien, la règle reste
-    // « plus grand numéro dont l'heure est <= instant ».
+    // Written outside M4 (which forces increasing times): J1 forbids nothing, the rule remains
+    // "highest number whose time is <= instant".
     let bench = Bench::in_memory();
     for (i, time) in [10u64, 20, 30, 80, 100, 90].iter().enumerate() {
         let d = format!("d{i}");
@@ -602,7 +602,7 @@ fn time_version_decreasing_timestamps() {
 fn time_versions_between_included_bounds() {
     let bench = Bench::in_memory();
     bench.three_commits();
-    // Deux commits de plus à l'heure 300 (les bornes se comptent par heure, pas par numéro).
+    // Two more commits at time 300 (bounds are counted by time, not by number).
     bench.write("bob", "quatre", 300, &[("r1", cfg(&[("eth0", "z", "")]))]);
     on_both(&bench, |s| {
         let f = |since: Option<u64>, until: Option<u64>| TimeFilter {
@@ -610,18 +610,18 @@ fn time_versions_between_included_bounds() {
             until: until.map(h),
             ..TimeFilter::default()
         };
-        // Les deux bornes sont incluses, du plus récent au plus ancien.
+        // Both bounds are inclusive, from newest to oldest.
         assert_eq!(between(s, &f(Some(100), Some(200))), vec![2, 1]);
         assert_eq!(between(s, &f(Some(101), Some(200))), vec![2]);
         assert_eq!(between(s, &f(Some(100), Some(199))), vec![1]);
         assert_eq!(between(s, &f(Some(101), Some(199))), Vec::<u64>::new());
         assert_eq!(between(s, &f(Some(200), Some(200))), vec![2]);
         assert_eq!(between(s, &f(Some(300), Some(300))), vec![4, 3]);
-        // Une seule borne, ou aucune.
+        // A single bound, or none.
         assert_eq!(between(s, &f(Some(201), None)), vec![4, 3]);
         assert_eq!(between(s, &f(None, Some(199))), vec![1]);
         assert_eq!(between(s, &f(None, None)), vec![4, 3, 2, 1]);
-        // Intervalle à l'envers.
+        // Reversed interval.
         let r = s.versions_between(&f(Some(200), Some(100)));
         assert!(matches!(
             r,
@@ -643,11 +643,11 @@ fn time_versions_between_author_filter() {
         };
         assert_eq!(between(s, &by("alice")), vec![3, 1]);
         assert_eq!(between(s, &by("bob")), vec![2]);
-        // Inconnu, vide ou d'une autre casse : liste vide, sans erreur.
+        // Unknown, empty, or in another case: empty list, no error.
         assert_eq!(between(s, &by("carole")), Vec::<u64>::new());
         assert_eq!(between(s, &by("")), Vec::<u64>::new());
         assert_eq!(between(s, &by("Alice")), Vec::<u64>::new());
-        // Le filtre d'auteur se combine avec les bornes.
+        // The author filter combines with the bounds.
         let f = TimeFilter {
             author: Some("alice".to_owned()),
             since: Some(h(150)),
@@ -678,13 +678,13 @@ fn time_versions_between_device_filter() {
             device: Some(id(e)),
             ..TimeFilter::default()
         };
-        // Config ou fiche : les deux comptent.
+        // Config or record: both count.
         assert_eq!(between(s, &purpose("r1")), vec![4, 3, 1]);
         assert_eq!(between(s, &purpose("r2")), vec![3, 2]);
         assert_eq!(between(s, &purpose("r9")), Vec::<u64>::new());
         let all = succeeded(s.versions_between(&everything()), "versions_entre");
         assert_eq!(all[1].devices, vec![id("r1"), id("r2")]);
-        // Avec une borne de temps.
+        // With a time bound.
         let f = TimeFilter {
             device: Some(id("r1")),
             until: Some(h(300)),
@@ -709,7 +709,7 @@ fn time_versions_between_pagination_without_duplicate() {
         );
     }
     on_both(&bench, |s| {
-        // Pages de 7 avec le curseur `prior` = numéro du dernier commit de la page précédente.
+        // Pages of 7 with cursor `prior` = number of the last commit of the previous page.
         let mut pages: Vec<Vec<u64>> = Vec::new();
         let mut prior: Option<CommitNumber> = None;
         for _ in 0..10 {
@@ -730,7 +730,7 @@ fn time_versions_between_pagination_without_duplicate() {
         let reunion: Vec<u64> = pages.concat();
         let expected: Vec<u64> = (1..=25).rev().collect();
         assert_eq!(reunion, expected);
-        // `prior` est exclu ; un curseur au-delà du dernier commit ne borne rien.
+        // `prior` is excluded; a cursor beyond the last commit bounds nothing.
         let f = |a: u64| TimeFilter {
             prior: Some(n(a)),
             ..TimeFilter::default()
@@ -739,7 +739,7 @@ fn time_versions_between_pagination_without_duplicate() {
         assert_eq!(between(s, &f(0)), Vec::<u64>::new());
         assert_eq!(between(s, &f(3)), vec![2, 1]);
         assert_eq!(between(s, &f(1000)), expected);
-        // La limite s'applique après les autres filtres.
+        // The limit applies after the other filters.
         let alice = TimeFilter {
             author: Some("alice".to_owned()),
             limit: Some(5),
@@ -804,7 +804,7 @@ fn time_version_for_device() {
         assert_eq!(purpose("r2", 29), Some(2));
         assert_eq!(purpose("r2", 19), None);
         assert_eq!(purpose("r2", u64::MAX), Some(3));
-        // Équipement inconnu : `None`, sans erreur.
+        // Unknown device: `None`, no error.
         assert_eq!(purpose("r9", 40), None);
     });
 }
@@ -817,7 +817,7 @@ fn time_read_version_at_other_changed_devices() {
     bench.write("alice", "r1", 100, &[("r1", x.clone())]);
     bench.write("alice", "r2", 200, &[("r2", cfg(&[("eth0", "z", "")]))]);
     on_both(&bench, |s| {
-        // `r1` n'est pas touché au commit 2 : sa config est celle du commit 1, contenu exact.
+        // `r1` is not touched at commit 2: its config is that of commit 1, exact content.
         let read_data = succeeded(s.read_version_a("r1", 200), "lire_version_a");
         assert_eq!(read_data.as_ref(), Some(&x));
         let read_t1 = succeeded(s.read_version_a("r1", 100), "lire_version_a");
@@ -836,17 +836,17 @@ fn time_read_version_at_no_config() {
     bench.remove("alice", "retrait", 300, "r1");
     on_both(&bench, |s| {
         let read_data = |e: &str, t: u64| succeeded(s.read_version_a(e, t), "lire_version_a");
-        // Avant le premier commit, et avant l'ajout de `r1` (un commit existe pourtant).
+        // Before the first commit, and before `r1` was added (a commit exists nonetheless).
         assert_eq!(read_data("r1", 50), None);
         assert_eq!(va(s, 100), Some(1));
         assert_eq!(read_data("r1", 100), None);
-        // Présent entre l'ajout et le retrait.
+        // Present between addition and removal.
         assert!(read_data("r1", 200).is_some());
         assert!(read_data("r1", 299).is_some());
-        // Après le retrait.
+        // After removal.
         assert_eq!(read_data("r1", 300), None);
         assert_eq!(read_data("r1", u64::MAX), None);
-        // `r2` n'a pas bougé, et un inconnu n'a jamais de config.
+        // `r2` has not moved, and an unknown device never has a config.
         assert!(read_data("r2", u64::MAX).is_some());
         assert_eq!(read_data("r9", 300), None);
     });
@@ -861,7 +861,7 @@ fn time_read_version_at_no_config() {
 fn time_history_path_creation_modification() {
     let bench = Bench::in_memory();
     bench.write("alice", "un", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
-    // Commit 2 : une autre interface, la feuille suivie ne bouge pas.
+    // Commit 2: another interface, the followed leaf does not move.
     bench.write(
         "bob",
         "deux",
@@ -879,7 +879,7 @@ fn time_history_path_creation_modification() {
             s.history_path("r1", &cur_path(&leaf("eth0", "description")), &everything()),
             "historique_chemin",
         );
-        // Plus récent d'abord, avec auteur, date et message de chaque commit.
+        // Newest first, with author, date and message of each commit.
         assert_eq!(
             l,
             vec![
@@ -899,19 +899,19 @@ fn time_history_path_never_changed() {
     let bench = Bench::in_memory();
     bench.three_commits();
     on_both(&bench, |s| {
-        // La feuille `mtu` n'a jamais existé ; `eth1` n'existe pas avant le commit 3.
+        // Leaf `mtu` never existed; `eth1` does not exist before commit 3.
         let never = succeeded(
             s.history_path("r1", &cur_path(&leaf("eth0", "mtu")), &everything()),
             "historique_chemin",
         );
         assert!(never.is_empty());
-        // Un chemin valide mais absent partout : liste vide, sans erreur.
+        // A valid but absent-everywhere path: empty list, no error.
         let absent = succeeded(
             s.history_path("r1", &cur_path(&leaf("eth7", "description")), &everything()),
             "historique_chemin",
         );
         assert!(absent.is_empty());
-        // `eth1` n'a changé qu'une fois (création au commit 3).
+        // `eth1` has changed only once (creation at commit 3).
         let eth1 = succeeded(
             s.history_path("r1", &cur_path("/ex-st:conf/interface[name='eth1']"), &everything()),
             "historique_chemin",
@@ -943,7 +943,7 @@ fn time_history_path_deletion() {
             s.history_path("r1", &cur_path(entry), &everything()),
             "historique_chemin",
         );
-        // Création au 1, modification d'un descendant au 2, suppression au 3.
+        // Creation at 1, modification of a descendant at 2, deletion at 3.
         assert_eq!(
             l,
             vec![
@@ -952,14 +952,14 @@ fn time_history_path_deletion() {
                 bench.chg(1, ChangeNature::Creation),
             ]
         );
-        // Une feuille du sous-arbre supprimé : créée au 1, modifiée au 2, supprimée au 3.
+        // A leaf of the deleted subtree: created at 1, modified at 2, deleted at 3.
         let leaf_d = succeeded(
             s.history_path("r1", &cur_path(&leaf("eth0", "description")), &everything()),
             "historique_chemin",
         );
         assert_eq!(path_numbers(&leaf_d), vec![3, 2, 1]);
         assert_eq!(leaf_d[0].nature, ChangeNature::Deletion);
-        // Le frère `eth1` n'a pas bougé après sa création.
+        // The sibling `eth1` has not moved since its creation.
         let eth1 = succeeded(
             s.history_path("r1", &cur_path("/ex-st:conf/interface[name='eth1']"), &everything()),
             "historique_chemin",
@@ -992,15 +992,15 @@ fn time_history_path_descendant_count() {
                 "historique_chemin",
             ))
         };
-        // Le parent voit tous les commits où un descendant a changé.
+        // The parent sees all the commits where a descendant changed.
         assert_eq!(
             history(&cur_path("/ex-st:conf/interface[name='eth0']")),
             vec![3, 2, 1]
         );
         assert_eq!(history(&cur_path("/ex-st:conf")), vec![3, 2, 1]);
-        // Le chemin vide désigne toute la config.
+        // The empty path designates the whole config.
         assert_eq!(history(&DataPath::root()), vec![3, 2, 1]);
-        // Une feuille ne voit pas les changements de sa sœur.
+        // A leaf does not see changes to its sister.
         assert_eq!(history(&cur_path(&leaf("eth0", "description"))), vec![2, 1]);
         assert_eq!(history(&cur_path(&leaf("eth0", "mtu"))), vec![3, 1]);
         let l = succeeded(
@@ -1051,7 +1051,7 @@ fn time_history_path_author_and_date() {
             .collect();
         assert_eq!(lu, expected);
         assert_eq!(l[0].commit.devices, vec![id("r1")]);
-        // Le filtre agit sur l'historique du chemin : auteur, bornes, limite, curseur.
+        // The filter acts on the path's history: author, bounds, limit, cursor.
         let by_bob = TimeFilter {
             author: Some("bob".to_owned()),
             ..TimeFilter::default()
@@ -1081,7 +1081,7 @@ fn time_history_path_author_and_date() {
             "historique_chemin",
         );
         assert_eq!(path_numbers(&lp), vec![2]);
-        // `filter.device` est ignoré : le paramètre `device` prime.
+        // `filter.device` is ignored: parameter `device` takes precedence.
         let other = TimeFilter {
             device: Some(id("r2")),
             ..TimeFilter::default()
@@ -1100,7 +1100,7 @@ fn time_history_path_unknown_device() {
     let bench = Bench::in_memory();
     bench.three_commits();
     on_both(&bench, |s| {
-        // Sans fiche : liste vide, sans erreur (comme `log`).
+        // Without record: empty list, no error (like `log`).
         let l = succeeded(
             s.history_path("r9", &cur_path(&leaf("eth0", "description")), &everything()),
             "historique_chemin",
@@ -1125,7 +1125,7 @@ fn time_history_path_device_removal() {
     bench.write("alice", "un", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
     bench.remove("bob", "deux", 200, "r1");
     on_both(&bench, |s| {
-        // Après le retrait, l'empreinte de la branche vaut `None` : c'est une suppression.
+        // After removal, the branch fingerprint equals `None`: it is a deletion.
         let l = succeeded(
             s.history_path("r1", &cur_path("/ex-st:conf/interface[name='eth0']"), &everything()),
             "historique_chemin",
@@ -1155,7 +1155,7 @@ fn time_history_path_other_device() {
     );
     bench.modify_and_remove("bob", "deux", 200, ("r1", cfg(&[("eth0", "b", "")])), "r2");
     on_both(&bench, |s| {
-        // Le retrait de `r2` dans le même commit n'entre pas dans l'historique de `r1`.
+        // Removal of `r2` in the same commit does not enter the history of `r1`.
         let l = succeeded(
             s.history_path("r1", &cur_path("/ex-st:conf/interface[name='eth0']"), &everything()),
             "historique_chemin",
@@ -1175,19 +1175,19 @@ fn time_history_path_other_device() {
 fn time_history_path_errors() {
     let bench = Bench::in_memory();
     bench.three_commits();
-    // `parse` refuse un premier pas sans module : on construit le chemin à la main.
+    // `parse` refuses a first step without module: the path is built by hand.
     let without_module = DataPath::from_steps(vec![
         Step::simple(None, "conf"),
         Step::simple(None, "interface"),
     ]);
     on_both(&bench, |s| {
-        // Chemin non normalisé (le premier pas n'a pas son module) : `InvalidPath`.
+        // Non-normalized path (the first step lacks its module): `InvalidPath`.
         let r = s.history_path("r1", &without_module, &everything());
         assert!(matches!(r, Err(StorageError::InvalidPath { .. })));
-        // Même ordre de contrôle pour un équipement inconnu (le chemin est contrôlé d'abord).
+        // Same check order for an unknown device (the path is checked first).
         let r = s.history_path("r9", &without_module, &everything());
         assert!(matches!(r, Err(StorageError::InvalidPath { .. })));
-        // Intervalle à l'envers : `InstantInvalid`, avant tout contrôle de chemin.
+        // Reversed interval: `InstantInvalid`, before any path check.
         let reverse = TimeFilter {
             since: Some(h(200)),
             until: Some(h(100)),
@@ -1201,7 +1201,7 @@ fn time_history_path_errors() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// métadonnées, réouverture, instantané, lecture seule, marqueurs, schéma
+// metadata, reopening, snapshot, read-only, markers, schema
 // ---------------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-ROLLBACK-08, NSO-TXN-ROLLBACK-03
@@ -1239,7 +1239,7 @@ fn time_metadata_reread_identical() {
                 }]
             );
         });
-        // Le journal de J1 dit la même chose.
+        // The J1 log says the same thing.
         let j = succeeded(
             bench.store.log(&LogFilter::default()),
             "journal J1",
@@ -1257,7 +1257,7 @@ fn time_after_reopening_same_responses() {
     let mut bench = Bench::file("reouverture");
     bench.three_commits();
     let prior = summary(&bench.store);
-    // Le bilan n'est pas vide : il fixe les réponses attendues, pas seulement leur stabilité.
+    // The summary is not empty: it fixes the expected answers, not only their stability.
     assert_eq!(
         prior.version_a,
         vec![
@@ -1284,7 +1284,7 @@ fn time_after_reopening_same_responses() {
     assert_eq!(summary(&bench.store), prior);
     let view = succeeded(bench.store.reading(), "instantané");
     assert_eq!(summary(&view), prior);
-    // Le contenu relu à l'instant 250 est la config du commit 2.
+    // The content read back at instant 250 is the config of commit 2.
     let read_data = succeeded(
         bench.store.read_version_a(&id("r1"), h(250), &ctx()),
         "lire",
@@ -1299,7 +1299,7 @@ fn time_coherent_snapshot() {
     bench.three_commits();
     let view = succeeded(bench.store.reading(), "instantané");
     let prior = summary(&view);
-    // Un commit écrit après la prise de l'instantané lui est invisible.
+    // A commit written after the snapshot was taken is invisible to it.
     bench.write(
         "carole",
         "quatre",
@@ -1311,7 +1311,7 @@ fn time_coherent_snapshot() {
     assert_eq!(between(&view, &everything()), vec![3, 2, 1]);
     let read_data = succeeded(view.read_version_a(&id("r1"), h(500), &ctx()), "lire");
     assert_eq!(read_data, Some(cfg(&[("eth0", "b", ""), ("eth1", "c", "")])));
-    // Le magasin, lui, voit le nouveau commit.
+    // The store, however, sees the new commit.
     assert_eq!(va(&bench.store, 500), Some(4));
     assert_eq!(between(&bench.store, &everything()), vec![4, 3, 2, 1]);
     assert_ne!(summary(&bench.store), prior);
@@ -1357,7 +1357,7 @@ fn time_visible_markers() {
     bench.blank("systeme", "marqueur deux", 300);
     bench.write("bob", "réel", 400, &[("r1", cfg(&[("eth0", "b", "")]))]);
     on_both(&bench, |s| {
-        // Les marqueurs sont rendus et comptés : le masquage est du ressort de la CLI.
+        // Markers are returned and counted: hiding them is the CLI's job.
         let l = succeeded(s.versions_between(&everything()), "versions_entre");
         assert_eq!(number_list(&l), vec![4, 3, 2, 1]);
         assert!(l[1].devices.is_empty() && l[2].devices.is_empty());
@@ -1374,13 +1374,13 @@ fn time_visible_markers() {
             ),
             vec![3, 2]
         );
-        // Aucun marqueur dans l'historique d'un chemin : aucune branche n'a changé.
+        // No marker in a path's history: no branch changed.
         let c = succeeded(
             s.history_path("r1", &cur_path(&leaf("eth0", "description")), &everything()),
             "historique_chemin",
         );
         assert_eq!(path_numbers(&c), vec![4, 1]);
-        // Ni dans `version_for` : ils ne touchent aucun équipement.
+        // Nor in `version_for`: they touch no device.
         assert_eq!(succeeded(s.version_for("r1", 350), "pour"), Some(n(1)));
     });
 }
@@ -1395,14 +1395,14 @@ fn time_fingerprint_schema_version() {
     on_both(&bench, |s| {
         let fingerprint = ctx().fingerprint();
         let schema = |e: &str, number: u64| succeeded(s.schema_version(e, number), "schema_version");
-        // Schéma de la config à la version (même si le commit ne touche pas l'équipement).
+        // Schema of the config at the version (even if the commit does not touch the device).
         assert_eq!(schema("r1", 2), Some(fingerprint));
         assert_eq!(schema("r1", 3), Some(fingerprint));
         assert_eq!(schema("r2", 1), Some(fingerprint));
-        // Pas de config à cette version : `None`, sans schéma demandé.
+        // No config at this version: `None`, without requested schema.
         assert_eq!(schema("r1", 1), None);
         assert_eq!(schema("r9", 3), None);
-        // Version inconnue : `UnknownCommit`, même pour un équipement inconnu.
+        // Unknown version: `UnknownCommit`, even for an unknown device.
         for (e, number) in [("r1", 0u64), ("r1", 4), ("r9", 0), ("r9", 4)] {
             let r = s.schema_version(e, number);
             assert!(matches!(

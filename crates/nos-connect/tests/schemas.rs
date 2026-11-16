@@ -1,18 +1,18 @@
-//! Tests d'acceptation verrouillés (WP119T) : découverte et téléchargement des modèles YANG d'un
-//! équipement (`/yang-library`, `/modules-state`, `/netconf-state/schemas`, `<hello>`,
-//! `get-schema`) et cache local hors du dépôt.
+//! Locked acceptance tests (WP119T): discovery and download of a device's YANG models
+//! (`/yang-library`, `/modules-state`, `/netconf-state/schemas`, `<hello>`,
+//! `get-schema`) and local cache outside the repository.
 //!
-//! Écrits contre `contrats/nos-connect/connect.md` (§2.4) et le simulateur `nos-testkit`, joint
-//! par SSH. Seuls les modules écrits ici (chaînes) sont servis : aucun modèle constructeur.
+//! Written against `contrats/nos-connect/connect.md` (§2.4) and the simulator `nos-testkit`, reached
+//! over SSH. Only the modules written here (strings) are served: no vendor model.
 //!
-//! Deux cas dépassent le simulateur : une YANG library RFC 8525 complète (avec `datastore`,
-//! fonctionnalités et déviations ; le simulateur n'en met ni l'un ni l'autre) et une réponse
-//! `get-schema` sans `<data>`. Ils parlent à un pair scripté minimal sur un flux mémoire
-//! (fin de message, `base:1.0`), qui envoie exactement les octets écrits dans le test.
+//! Two cases go beyond the simulator: a complete RFC 8525 YANG library (with `datastore`,
+//! features and deviations; the simulator includes neither) and a `get-schema` response without `<data>`.
+//! They talk to a minimal scripted peer over an in-memory stream (end of message, `base:1.0`),
+//! which sends exactly the bytes written in the test.
 //!
-//! Choix de lecture : le contrat ne dit pas que l'erreur d'un module inconnu nomme le module
-//! (le simulateur ne le met pas dans sa `<rpc-error>`) ; le test exige donc `invalid-value`
-//! seulement.
+//! Reading choice: the contract does not say that the error for
+//! an unknown module names the module (the simulator does not
+//! put it in its `<rpc-error>`); so the test only requires `invalid-value`.
 
 #[cfg(test)]
 mod tests {
@@ -55,7 +55,7 @@ mod tests {
         format!("{:016x}", h.finish())
     }
 
-    /// Module YANG minimal valide, avec un texte qui contient `<` et `&` (échappés en XML).
+    /// Valid minimal YANG module, with a text that contains `<` and `&` (XML-escaped).
     fn module_yang(name: &str, ns: &str, revision: &str, links: &str) -> String {
         format!(
             "module {name} {{\n  yang-version 1.1;\n  namespace \"{ns}\";\n  prefix p;\n{links}  description \"a < b & c\";\n  revision {revision};\n}}\n"
@@ -126,7 +126,7 @@ mod tests {
             .collect()
     }
 
-    /// `(identifier, version)` de chaque `get-schema` reçu par le simulateur.
+    /// `(identifier, version)` of each `get-schema` received by the simulator.
     fn get_schema_received(sim: &SimulatorHandle) -> Vec<(String, Option<String>)> {
         let ns = "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring";
         rpcs_received(sim)
@@ -178,7 +178,7 @@ mod tests {
         names
     }
 
-    // ------------------------------------------------------------------ pair scripté
+    // ------------------------------------------------------------------ scripted peer
 
     async fn read_message(flow: &mut DuplexStream, buffer: &mut Vec<u8>) -> Option<String> {
         loop {
@@ -201,8 +201,8 @@ mod tests {
         flow.write_all(&bytes).await.is_ok()
     }
 
-    /// Pair qui répond `body` (contenu du `<rpc-reply>`) à tout `<rpc>` qui contient `pattern`
-    /// et `<ok/>` aux autres ; rend le client ouvert.
+    /// Peer that answers `body` (content of the `<rpc-reply>`) to any `<rpc>` that contains `pattern`,
+    /// and `<ok/>` to the others; returns the open client.
     async fn open_pair(capabilities: &[&str], rules: Vec<(&'static str, String)>) -> ClientNetconf {
         let (client, mut server) = tokio::io::duplex(1 << 20);
         let caps: String = capabilities
@@ -250,7 +250,7 @@ mod tests {
         }
     }
 
-    // ================================================================== listes de modules
+    // ================================================================== module lists
 
     // exigence: NSO-DEVICE-SCHEMAS-04
     #[tokio::test]
@@ -324,9 +324,9 @@ mod tests {
             .await
             .expect("lecture de modules-state");
         let entries = set.entries();
-        // Contrat nos-connect §2.4 : modules-state est complété par les modules annoncés dans le
-        // <hello> ; le simulateur y annonce ietf-netconf-monitoring (RFC 6022) dès qu'il sert des
-        // modules. Trois entrées exactement, connues par leur nom.
+        // Contract nos-connect §2.4: modules-state is completed by the modules announced in the
+        // <hello>; the simulator announces ietf-netconf-monitoring (RFC 6022) as soon as it serves
+        // modules. Exactly three entries, known by their name.
         let mut names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         names.sort_unstable();
         assert_eq!(names, vec!["ex-conf", "ex-types", "ietf-netconf-monitoring"]);
@@ -626,7 +626,7 @@ mod tests {
     // exigence: BRIEF-JUR-5
     #[tokio::test]
     async fn schemas_cache_outside_repository() {
-        // Faux dépôt hermétique : un dossier temporaire avec `.git/` et `crates/`.
+        // Hermetic fake repository: a temporary folder with `.git/` and `crates/`.
         let repository = Folder::new();
         std::fs::create_dir_all(repository.0.join(".git")).expect("faux .git");
         std::fs::create_dir_all(repository.0.join("crates")).expect("faux crates");
@@ -642,7 +642,7 @@ mod tests {
             "aucun fichier ni dossier ne doit être créé dans le dépôt"
         );
 
-        // Contrôle inverse : hors de tout dépôt, le même type de chemin est accepté.
+        // Reverse control: outside any repository, the same kind of path is accepted.
         let free = Folder::new();
         let accepted = CacheSchemas::new(free.0.join("modeles").join("pe1"));
         assert!(accepted.is_ok(), "un cache hors dépôt doit être accepté");

@@ -1,98 +1,98 @@
-//! Différence entre deux arbres (contrat de WP102).
+//! Difference between two trees (WP102 contract).
 //!
-//! [`diff`] calcule ce qui change entre une configuration A et une configuration B ; [`apply`]
-//! applique cette différence à A ; [`Difference::in_revision`] produit l'édition `<edit-config>` qui
-//! sera envoyée à l'équipement. Propriétés (I7 à I11, pour des arbres **sans nœud marqué** « défaut »
-//! ; normaliser d'abord avec `reduced_form`) :
+//! [`diff`] computes what changes between a configuration A and a configuration B; [`apply`]
+//! applies this difference to A; [`Difference::in_revision`] produces the edit `<edit-config>` that
+//! will be sent to the device. Properties (I7 to I11, for trees **without any node marked** "default";
+//! normalize first with `reduced_form`):
 //!
-//! - **I7** `apply(&mut a, &diff(&a, &b)?)` donne un arbre égal à `b`, sauf pour la relecture
-//!   chaîne vers branche non-chaîne d'une feuille `union` décrite en I9 ;
-//! - **I8** pour `s` valant `Deletion::Delete` ou `Deletion::Remove`,
-//!   `apply_edition(&mut a, &diff(&a, &b)?.in_revision(s), DefaultOperation::Merge)` donne un
-//!   arbre égal à `b`, avec la même exception de représentation `union` qu'en I9 ;
-//! - **I9** `diff(a, b)` est vide si et seulement si `a == b`, sauf pour les feuilles d'union :
-//!   quand A porte une branche non-chaîne et B la branche `string` de même forme canonique, le diff
-//!   contient `ModifiedValue` afin de propager la représentation demandée par une écriture JSON ;
-//!   dans le sens chaîne vers non-chaîne, le diff reste vide, car il s'agit d'une relecture XML de
-//!   la même valeur. Pour ces transitions, `diff(a, b).inverse()` n'est donc pas toujours
-//!   `diff(b, a)` (l'égalité de [`Difference`] ne tient pas compte de l'ordre des changements) ;
-//! - **I10** pour une liste `ordered-by user`, le nombre de changements `Moved` est égal au nombre
-//!   d'entrées communes à A et B moins la longueur de la plus longue sous-suite commune de leurs
-//!   ordres ;
-//! - **I11** `apply` est atomique.
+//! - **I7** `apply(&mut a, &diff(&a, &b)?)` gives a tree equal to `b`, except for the XML re-reading
+//!   string-to-non-string branch of a leaf `union` described in I9;
+//! - **I8** for `s` equal to `Deletion::Delete` or `Deletion::Remove`,
+//!   `apply_edition(&mut a, &diff(&a, &b)?.in_revision(s), DefaultOperation::Merge)` gives a
+//!   tree equal to `b`, with the same representation exception `union` as in I9;
+//! - **I9** `diff(a, b)` is empty if and only if `a == b`, except for union leaves:
+//!   when A carries a non-string branch and B the `string` branch of the same canonical form, the diff
+//!   contains `ModifiedValue` in order to propagate the representation requested by a JSON write;
+//!   in the string-to-non-string direction, the diff remains empty, because it is an XML re-reading of
+//!   the same value. For these transitions, `diff(a, b).inverse()` is therefore not always
+//!   `diff(b, a)` (equality of [`Difference`] does not take the order of the changes into account);
+//! - **I10** for a list `ordered-by user`, the number of changes `Moved` is equal to the number
+//!   of entries common to A and B minus the length of the longest common subsequence of their
+//!   orders;
+//! - **I11** `apply` is atomic.
 //!
-//! # Granularité
+//! # Granularity
 //!
-//! Un sous-arbre créé ou supprimé donne **un seul** changement, au nœud le plus haut ; aucun
-//! changement ne porte sur un descendant d'un nœud créé ou supprimé ; jamais deux changements sur le
-//! même chemin. Une feuille dont la valeur change donne `ModifiedValue` (une clé ne change jamais :
-//! changer une clé, c'est supprimer l'entrée et en créer une autre). Une entrée de liste de feuilles
-//! est créée ou supprimée, jamais modifiée. Un conteneur sans `presence` n'est jamais seul dans une
-//! différence si ses enfants sont les seuls à changer ; un conteneur avec `presence` créé vide donne
-//! `Created`.
+//! A created or deleted subtree gives **a single** change, at the highest node;
+//! no change concerns a descendant of a created or deleted node; never two
+//! changes on the same path. A leaf whose value changes gives `ModifiedValue` (a key never
+//! changes: changing a key means deleting the entry and creating another one).
+//! A leaf-list entry is created or deleted, never modified. A container without
+//! `presence` is never alone in a difference if its children are the only ones to
+//! change; a container with `presence` created empty gives `Created`.
 //!
-//! Un changement de cas d'un `choice` donne la suppression des nœuds de l'ancien cas et la création de
-//! ceux du nouveau cas (deux changements frères).
+//! A case change of a `choice` gives the deletion of the nodes of the old case and the creation of
+//! those of the new case (two sibling changes).
 //!
-//! # Position (listes `ordered-by user` seulement)
+//! # Position (`ordered-by user` lists only)
 //!
-//! `position` / `former_position` / `prior` / `after` valent `Position::Avant(prédicat de l'entrée qui
-//! suit)` or `Position::Dernier` (l'entrée est current dernière) ; never `Premier` nor `Apres`. Dans
-//! `Created.position` et `Moved.after` la règle s'applique à **B** ; dans `Deleted.former_position`
-//! et `Moved.prior` à **A**. Hors liste `ordered-by user`, ces champs valent `None`.
+//! `position` / `former_position` / `prior` / `after` are `Position::Avant(predicate of the entry that
+//! follows)` or `Position::Dernier` (l'entrée est current dernière) ; never `Premier` nor `Apres`. In
+//! `Created.position` and `Moved.after` the rule applies to **B**; in `Deleted.former_position`
+//! and `Moved.prior` to **A**. Outside a list `ordered-by user`, these fields are `None`.
 //!
-//! # Ordre des changements (déterministe)
+//! # Order of the changes (deterministic)
 //!
-//! Parcours préfixe de l'union des deux arbres. À chaque niveau, les enfants sont pris dans cet ordre :
+//! Prefix traversal of the union of the two trees. At each level, the children are taken in this order:
 //!
-//! 1. nœuds de schéma différents : ordre du schéma (I5) ;
-//! 2. entrées d'une liste ou liste de feuilles `ordered-by system` : fusion triée des clés (ordre de
-//!    `DataValue`, clé par clé) de A et de B ; une clé de type union est normalisée selon son type avant
-//!    la jointure ;
-//! 3. entrées d'une liste ou liste de feuilles `ordered-by user` : dans l'**ordre de B** ; chaque entrée
-//!    supprimée (présente dans A seulement) est placée juste après l'entrée de A qui la précède le
-//!    plus près et qui existe aussi dans B (et après les autres entrées supprimées déjà rattachées à
-//!    celle-ci, dans l'ordre de A) ; si aucune entrée de A qui la précède n'existe dans B, elle est
-//!    placée tout au début, avant la première entrée de B, dans l'ordre de A.
+//! 1. nodes of different schema: schema order (I5);
+//! 2. entries of a list or leaf-list `ordered-by system`: sorted merge of the keys (order of
+//!    `DataValue`, key by key) of A and of B; a union-type key is normalized according to its type before
+//!    the join;
+//! 3. entries of a list or leaf-list `ordered-by user`: in the **order of B**; each deleted entry
+//!    (present in A only) is placed right after the entry of A that precedes it most
+//!    closely and that also exists in B (and after the other deleted entries already
+//!    attached to it, in the order of A); if no entry of A that precedes it exists in B, it
+//!    is placed at the very beginning, before the first entry of B, in the order of A.
 //!
-//! Pour une entrée présente dans A et dans B, ses changements internes suivent le changement
-//! `Moved` éventuel de l'entrée elle-même. Les changements d'un nœud (le nœud, puis ses
-//! descendants) précèdent ceux de son frère suivant.
+//! For an entry present in both A and B, its internal changes follow
+//! the possible change `Moved` of the entry itself. The changes of a node
+//! (the node, then its descendants) precede those of its next sibling.
 //!
-//! # Choix des entrées qui ne bougent pas (départage, obligatoire)
+//! # Choice of the entries that do not move (tie-breaking, mandatory)
 //!
-//! Dans une liste (ou liste de feuilles) `ordered-by user`, les entrées présentes dans A et dans B
-//! forment deux suites ; une plus longue sous-suite commune (PLSC) donne les entrées qui **ne**
-//! sont **pas** déplacées, toutes les autres entrées communes sont `Moved` (I10). Quand plusieurs
-//! PLSC ont la même longueur, on garde celle dont l'**ensemble d'entrées**, trié dans l'ordre de
-//! `DataValue` (clé par clé pour une liste à plusieurs clés), est le plus petit lexicographiquement
-//! (on compare les deux suites triées terme à terme). Cette règle ne dépend pas du sens (A vers B ou
-//! B vers A), donc pour les déplacements de listes `diff(a, b).inverse() == diff(b, a)` tient. Les
-//! changements de représentation des feuilles `union` suivent l'exception asymétrique décrite en
-//! I9.
+//! In a list (or leaf-list) `ordered-by user`, the entries present in A and in B form two
+//! sequences; a longest common subsequence (LCS) gives the entries that are
+//! **not** moved; all the other common entries are `Moved` (I10). When several
+//! LCS have the same length, we keep the one whose **set of entries**,
+//! sorted in the order of `DataValue` (key by key for a list with several keys), is
+//! lexicographically smallest (the two sorted sequences are compared term by
+//! term). This rule does not depend on the direction (A to B or B to A), so
+//! for list moves `diff(a, b).inverse() == diff(b, a)` holds. The changes of leaf representation `union` follow
+//! the asymmetric exception described in I9.
 //!
-//! Exemple : A = [1, 2, 3, 4], B = [4, 3, 2, 1]. La PLSC est de longueur 1 ; les ensembles possibles
-//! sont {1}, {2}, {3}, {4} ; le plus petit est {1}. L'entrée 1 reste en place ; **trois** `Moved` :
+//! Example: A = [1, 2, 3, 4], B = [4, 3, 2, 1]. The LCS has length 1; the possible sets
+//! are {1}, {2}, {3}, {4}; the smallest is {1}. Entry 1 stays in place; **three** `Moved`:
 //!
-//! | Chemin | `prior` (dans A) | `after` (dans B) |
+//! | Path | `prior` (in A) | `after` (in B) |
 //! |---|---|---|
 //! | `…/rule[id='4']` | `Last` | `Before([id='3'])` |
 //! | `…/rule[id='3']` | `Before([id='4'])` | `Before([id='2'])` |
 //! | `…/rule[id='2']` | `Before([id='3'])` | `Before([id='1'])` |
 //!
-//! (dans l'ordre de B : 4, 3, 2). L'édition correspondante émet 2, 3, 4 (ordre inverse de B) :
-//! 2 avant 1 donne [2, 1, 3, 4], 3 avant 2 donne [3, 2, 1, 4], 4 avant 3 donne [4, 3, 2, 1].
+//! (in the order of B: 4, 3, 2). The corresponding edit emits 2, 3, 4 (reverse order of B): 2
+//! before 1 gives [2, 1, 3, 4], 3 before 2 gives [3, 2, 1, 4], 4 before 3 gives [4, 3, 2, 1].
 //!
-//! # Normalisation préalable (M4, M5)
+//! # Preliminary normalization (M4, M5)
 //!
-//! `diff` traite un nœud marqué « défaut » comme un nœud ordinaire. Avant de comparer deux
-//! configurations dont l'une peut contenir des défauts (configuration lue sur un équipement),
-//! normaliser les deux avec `defaults::reduced_form`, sans quoi des différences artificielles
-//! apparaissent.
+//! `diff` treats a node marked "default" as an ordinary node. Before comparing two
+//! configurations of which one may contain defaults (configuration read from a device),
+//! normalize both with `defaults::reduced_form`, otherwise artificial
+//! differences appear.
 //!
-//! # Exemple chiffré
+//! # Worked example
 //!
-//! Voir la proposition de contrat `WP102-contrat-nos-data.md`, §« diff : ordre et édition produite ».
+//! See the contract proposal `WP102-contrat-nos-data.md`, §"diff: order and edit produced".
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -109,7 +109,7 @@ use crate::merge::{
 };
 use crate::value::{DataValue, equal_for_node};
 
-/// Ce qui change à un chemin.
+/// What changes at a path.
 ///
 /// ```no_run
 /// # fn exemple(c: &nos_data::diff::Change) {
@@ -124,50 +124,50 @@ use crate::value::{DataValue, equal_for_node};
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangeKind {
-    /// Le nœud (et ses descendants) existe dans B seulement.
+    /// The node (and its descendants) exists in B only.
     Created {
-        /// Le nœud et ses descendants, tels que dans B.
+        /// The node and its descendants, as in B.
         content: Subtree,
-        /// Position dans B (liste `ordered-by user` seulement, voir la documentation du module).
+        /// Position in B (list `ordered-by user` only, see the module documentation).
         position: Option<Position>,
     },
-    /// Le nœud (et ses descendants) existe dans A seulement.
+    /// The node (and its descendants) exists in A only.
     Deleted {
-        /// Le nœud et ses descendants, tels que dans A.
+        /// The node and its descendants, as in A.
         old: Subtree,
-        /// Position dans A (liste `ordered-by user` seulement).
+        /// Position in A (list `ordered-by user` only).
         former_position: Option<Position>,
     },
-    /// La feuille existe des deux côtés avec des valeurs différentes.
+    /// The leaf exists on both sides with different values.
     ModifiedValue {
-        /// Valeur dans A.
+        /// Value in A.
         prior: DataValue,
-        /// Valeur dans B.
+        /// Value in B.
         after: DataValue,
     },
-    /// L'entrée d'une liste `ordered-by user` existe des deux côtés mais doit changer de place.
+    /// The entry of a list `ordered-by user` exists on both sides but must change position.
     Moved {
-        /// Position dans A.
+        /// Position in A.
         prior: Position,
-        /// Position dans B.
+        /// Position in B.
         after: Position,
     },
 }
 
-/// Un changement : où et quoi.
+/// One change: where and what.
 ///
 /// ```no_run
 /// # fn exemple(c: &nos_data::diff::Change) { println!("{}", c.path); }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
-    /// Chemin normalisé du nœud (celui du nœud le plus haut pour `Created` et `Deleted`).
+    /// Normalized path of the node (that of the highest node for `Created` and `Deleted`).
     pub path: DataPath,
-    /// Nature du changement.
+    /// Nature of the change.
     pub kind: ChangeKind,
 }
 
-/// Décompte des changements d'une différence.
+/// Count of the changes of a difference.
 ///
 /// ```
 /// use nos_data::diff::DiffSummary;
@@ -176,22 +176,22 @@ pub struct Change {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DiffSummary {
-    /// Nombre de changements `Created`.
+    /// Number of changes `Created`.
     pub created_items: usize,
-    /// Nombre de changements `Deleted`.
+    /// Number of changes `Deleted`.
     pub deleted_items: usize,
-    /// Nombre de changements `ModifiedValue`.
+    /// Number of changes `ModifiedValue`.
     pub modifies: usize,
-    /// Nombre de changements `Moved`.
+    /// Number of changes `Moved`.
     pub moved: usize,
 }
 
-/// Différence entre deux arbres : une liste de [`Change`]s sans doublon de chemin.
+/// Diff between two trees: a list of [`Change`]s with no duplicate path.
 ///
-/// `==` compare les **ensembles** de changements (l'ordre ne compte pas), ce qui rend la propriété
-/// d'inversion vérifiable hors de l'exception asymétrique des feuilles `union` décrite en I9
-/// (`inverse()` ne reconstitue pas l'ordre exact de `diff(b, a)`). Les tests qui vérifient l'ordre
-/// lisent `changes()` sur le résultat de `diff`.
+/// `==` compares the **sets** of changes (order does not matter), which makes the inversion property
+/// checkable outside the asymmetric exception for leaves `union` described in I9
+/// (`inverse()` does not reconstruct the exact order of `diff(b, a)`). The tests that check order
+/// read `changes()` on the result of `diff`.
 ///
 /// ```no_run
 /// # fn exemple(a: &nos_data::tree::DataTree, b: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
@@ -206,7 +206,7 @@ pub struct Difference {
 }
 
 impl Difference {
-    /// Différence vide pour ce schéma.
+    /// Empty diff for this schema.
     ///
     /// ```no_run
     /// # fn exemple(ctx: std::sync::Arc<nos_yang::context::YangContext>) {
@@ -220,16 +220,16 @@ impl Difference {
         }
     }
 
-    /// Reconstruit une différence (par exemple relue du disque par M3) à partir de changements.
-    /// L'ordre donné est conservé.
+    /// Rebuilds a diff (for example, read back from disk by M3) from changes.
+    /// The given order is preserved.
     ///
-    /// Vérifie chaque changement : chemin résolu contre le schéma (erreurs de `DataPath::resolve`),
-    /// genre cohérent avec le nœud (`ModifiedValue` sur une `Leaf` seulement, `Moved` et
-    /// positions sur une entrée de liste `ordered-by user` seulement, `content` / `old` dont le
-    /// chemin est celui du changement : sinon `IncompatibleKind`), valeurs conformes (`InvalidValue`),
-    /// et unicité : `DuplicatedItem` si deux changements ont le même chemin, `Conflict` si un
-    /// changement porte sur un descendant d'un nœud créé ou supprimé. `SchemaDifferent` si un
-    /// `Subtree` n'a pas la même empreinte.
+    /// Checks each change: path resolved against the schema (errors of `DataPath::resolve`),
+    /// kind consistent with the node (`ModifiedValue` on a `Leaf` only, `Moved` and
+    /// positions on a list entry `ordered-by user` only, `content` / `old` whose
+    /// path is that of the change; otherwise `IncompatibleKind`), values conforming (`InvalidValue`),
+    /// and uniqueness: `DuplicatedItem` if two changes have the same path, `Conflict` if a
+    /// change targets a descendant of a created or deleted node. `SchemaDifferent` if a
+    /// `Subtree` does not have the same fingerprint.
     ///
     /// ```no_run
     /// # fn exemple(ctx: std::sync::Arc<nos_yang::context::YangContext>, v: Vec<nos_data::diff::Change>) -> Result<(), nos_data::errors::DataError> {
@@ -243,7 +243,7 @@ impl Difference {
         let mut seen_items = HashSet::new();
         let mut created_or_deleted: Vec<DataPath> = Vec::new();
 
-        // Première passe : vérification de l'unicité et des conflits d'ancêtres
+        // First pass: checking uniqueness and ancestor conflicts
         for c in &changes {
             if !seen_items.insert(&c.path) {
                 return Err(DataError::DuplicatedItem {
@@ -274,7 +274,7 @@ impl Difference {
             }
         }
 
-        // Deuxième passe : vérification contre le schéma
+        // Second pass: checking against the schema
         for c in &changes {
             let (norm, schema_node) = c.path.resolve(&schema)?;
             if norm != c.path {
@@ -376,7 +376,7 @@ impl Difference {
         })
     }
 
-    /// Le schéma de la différence.
+    /// The schema of the diff.
     ///
     /// ```no_run
     /// # fn exemple(d: &nos_data::diff::Difference) { let _ = d.schema(); }
@@ -385,7 +385,7 @@ impl Difference {
         &self.schema
     }
 
-    /// Empreinte du schéma de la différence.
+    /// Fingerprint of the diff's schema.
     ///
     /// ```no_run
     /// # fn exemple(d: &nos_data::diff::Difference) { let _ = d.fingerprint_schema(); }
@@ -394,7 +394,7 @@ impl Difference {
         self.schema.fingerprint()
     }
 
-    /// Les changements, dans l'ordre de la documentation du module (pour une différence rendue par
+    /// The changes, in the order of the module documentation (for a diff returned by
     /// `diff`).
     ///
     /// ```no_run
@@ -404,7 +404,7 @@ impl Difference {
         &self.changes
     }
 
-    /// `true` s'il n'y a aucun changement.
+    /// `true` if there are no changes.
     ///
     /// ```no_run
     /// # fn exemple(d: &nos_data::diff::Difference) { assert_eq!(d.is_empty(), d.changes().is_empty()); }
@@ -413,13 +413,13 @@ impl Difference {
         self.changes.is_empty()
     }
 
-    /// La différence inverse : applique-la à B pour retrouver A.
+    /// The inverse diff: apply it to B to recover A.
     ///
-    /// `Created` devient `Deleted` (`position` devient `former_position`) et réciproquement ;
-    /// `ModifiedValue` échange `prior` et `after` ; `Moved` échange `prior` et `after`. Les
-    /// changements sont rendus dans l'ordre **inverse** de la séquence d'origine (l'ordre exact de
-    /// `diff(b, a)` n'est pas reconstitué, voir `==`). Vérifie `d.inverse().inverse() == d` ; pour
-    /// les feuilles `union`, I9 documente pourquoi cette inversion n'est pas toujours `diff(b, a)`.
+    /// `Created` becomes `Deleted` (`position` becomes `former_position`) and vice versa;
+    /// `ModifiedValue` swaps `prior` and `after`; `Moved` swaps `prior` and `after`. The
+    /// changes are returned in the **reverse** order of the original sequence (the exact order of
+    /// `diff(b, a)` is not reconstructed, see `==`). Checks `d.inverse().inverse() == d`; for
+    /// leaves `union`, I9 documents why this inversion is not always `diff(b, a)`.
     ///
     /// ```no_run
     /// # fn exemple(d: &nos_data::diff::Difference) { let _i = d.inverse(); }
@@ -461,7 +461,7 @@ impl Difference {
         }
     }
 
-    /// Décompte par genre de changement.
+    /// Count by kind of change.
     ///
     /// ```no_run
     /// # fn exemple(d: &nos_data::diff::Difference) { let r = d.summary(); println!("{}", r.created_items + r.deleted_items); }
@@ -479,8 +479,8 @@ impl Difference {
         r
     }
 
-    /// Chemins des changements, triés, sans doublon. Le tri est l'ordre `Ord` de `DataPath`, donc
-    /// **textuel** sur les valeurs de clés (`[id='10']` avant `[id='9']`).
+    /// Paths of the changes, sorted, without duplicates. The sort is the `Ord` order of `DataPath`, hence
+    /// **textual** on the key values (`[id='10']` before `[id='9']`).
     ///
     /// ```no_run
     /// # fn exemple(d: &nos_data::diff::Difference) { let _c = d.touched_paths(); }
@@ -492,37 +492,37 @@ impl Difference {
         v
     }
 
-    /// Édition `<edit-config>` qui applique cette différence : ce qui sera envoyé à l'équipement.
+    /// `<edit-config>` edit that applies this diff: what will be sent to the device.
     ///
-    /// L'édition est canonique (voir `merge.rs`) et ne contient que : les nœuds qui changent, leurs
-    /// ancêtres (sans opération) et les clés des entrées de liste du chemin — rien d'autre.
+    /// The edit is canonical (see `merge.rs`) and contains only: the nodes that change, their
+    /// ancestors (without operation) and the keys of the list entries on the path — nothing else.
     ///
-    /// - `Deleted` : le nœud (une entrée de liste n'a que ses clés comme enfants) avec
-    ///   `operation = Some(Erasure)` ou `Some(Removal)` selon `deletion` ; une feuille a
-    ///   `value: None` ; une entrée de liste de feuilles a sa `value`.
-    /// - `Created` : le contenu complet (ordre I5), sans opération (fusion).
-    /// - `ModifiedValue` : la feuille avec la nouvelle valeur, sans opération.
-    /// - `Moved` : l'entrée avec ses clés seules (ou sa valeur), sans opération, avec `insertion`.
-    /// - Dans une liste `ordered-by user`, chaque entrée créée ou déplacée porte `insertion`
-    ///   `Before(clusteré or value de l'entrée who current suit inside B)` ou `Last`.
+    /// - `Deleted`: the node (a list entry has only its keys as children) with
+    ///   `operation = Some(Erasure)` or `Some(Removal)` depending on `deletion`; a leaf has
+    ///   `value: None`; a leaf-list entry has its `value`.
+    /// - `Created`: the full content (order I5), without operation (merge).
+    /// - `ModifiedValue`: the leaf with the new value, without operation.
+    /// - `Moved`: the entry with its keys only (or its value), without operation, with `insertion`.
+    /// - In a `ordered-by user` list, each created or moved entry carries `insertion`
+    ///   `Before(clusteré or value de l'entrée who current suit inside B)` or `Last`.
     ///
-    /// **Ordre des enfants** d'un même nœud de l'édition : l'ordre du schéma, clés en premier (I5),
-    /// comme dans un arbre ; les entrées d'une liste `ordered-by system` par clés croissantes. Deux
-    /// règles particulières :
+    /// **Order of children** of the same node in the edit: schema order, keys first (I5),
+    /// as in a tree; the entries of a `ordered-by system` list by ascending keys. Two
+    /// special rules:
     ///
-    /// - parmi les frères qui appartiennent au **même `choice`** (même `NodeSchema::parent_choice`),
-    ///   les nœuds supprimés viennent d'abord (la suppression de l'ancien cas précède la création du
-    ///   nouveau, sinon le `delete` échouerait en `data-missing`), chaque groupe gardant l'ordre du
-    ///   schéma ; hors de ce cas, aucune suppression n'est avancée ;
-    /// - pour les entrées d'une même liste `ordered-by user` : d'abord les entrées qui ne sont ni
-    ///   créées ni déplacées (supprimées ou n'ayant que des changements internes), dans l'ordre de
-    ///   `changes()` ; puis les entrées créées ou déplacées dans l'ordre **inverse** de B,
-    ///   c'est-à-dire en respectant la contrainte « une entrée est émise après l'entrée créée ou
-    ///   déplacée qui la suit dans B » ; à contraintes égales, l'entrée la plus tardive dans
-    ///   `changes()` d'abord. Chaque entrée est ainsi placée devant une entrée déjà à sa place
-    ///   finale (RFC 7950 §7.8.6 : traitement un par un, dans l'ordre des éléments).
+    /// - among siblings that belong to the **same `choice`** (same `NodeSchema::parent_choice`),
+    ///   deleted nodes come first (the removal of the old case precedes the creation of the
+    ///   new one, otherwise the `delete` would fail with `data-missing`), each group keeping the schema order;
+    ///   outside this case, no deletion is moved earlier;
+    /// - for the entries of the same `ordered-by user` list: first the entries that are neither
+    ///   created nor moved (deleted or having only internal changes), in the order of
+    ///   `changes()`; then the entries created or moved in the **reverse** order of B,
+    ///   that is, respecting the constraint 'an entry is emitted after the created or
+    ///   moved entry that follows it in B'; for equal constraints, the later entry in
+    ///   `changes()` first. Each entry is thus placed before an entry already at its
+    ///   final place (RFC 7950 §7.8.6: processed one by one, in element order).
     ///
-    /// Une différence vide donne une édition vide. Complexité O(taille de la différence × profondeur).
+    /// An empty diff yields an empty edit. Complexity O(diff size × depth).
     ///
     /// ```no_run
     /// # fn exemple(d: &nos_data::diff::Difference) {
@@ -546,8 +546,8 @@ impl Difference {
 }
 
 impl PartialEq for Difference {
-    /// Même empreinte de schéma et même ensemble de changements (l'ordre est ignoré ; chaque chemin
-    /// n'apparaît qu'une fois).
+    /// Same schema fingerprint and same set of changes (order is ignored; each path
+    /// appears only once).
     fn eq(&self, other: &Difference) -> bool {
         if self.fingerprint_schema() != other.fingerprint_schema() {
             return false;
@@ -574,13 +574,13 @@ impl PartialEq for Difference {
 
 impl Eq for Difference {}
 
-/// Calcule la différence entre `a` (avant) et `b` (après).
+/// Computes the diff between `a` (before) and `b` (after).
 ///
-/// Erreurs : `SchemaDifferent { expected: fingerprint de a, found: fingerprint de b }`. Les nœuds
-/// marqués « défaut » comptent comme des nœuds ordinaires. Complexité : O(n log n) sur le nombre de
-/// nœuds ; pour une liste `ordered-by user`, O((n + m) · log(n + m)) (départage B1, voir
-/// `find_plsc`). L'algorithme de plus longue sous-suite commune est libre ; le nombre de
-/// `Moved` est imposé par I10.
+/// Errors: `SchemaDifferent { expected: fingerprint de a, found: fingerprint de b }`. Nodes
+/// marked 'default' count as ordinary nodes. Complexity: O(n log n) on the number of
+/// nodes; for a `ordered-by user` list, O((n + m) · log(n + m)) (tie-break B1, see
+/// `find_plsc`). The longest common subsequence algorithm is free; the number of
+/// `Moved` is imposed by I10.
 ///
 /// ```no_run
 /// # fn exemple(a: &nos_data::tree::DataTree, b: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
@@ -614,7 +614,7 @@ fn sort_user_changes<'a>(changes: &[&'a Change]) -> Vec<&'a Change> {
         return changes.to_vec();
     }
 
-    // Regrouper par parent
+    // Group by parent
     let mut by_parent: HashMap<DataPath, Vec<(usize, &'a Change)>> = HashMap::new();
     for (i, c) in changes.iter().enumerate() {
         let parent = c.path.parent().unwrap_or_else(DataPath::root);
@@ -630,7 +630,7 @@ fn sort_user_changes<'a>(changes: &[&'a Change]) -> Vec<&'a Change> {
             continue;
         }
 
-        // Index par (nom_noeud, &predicat) -> index dans groupe
+        // Index by (node_name, &predicate) -> index in group
         let mut index_by_node: HashMap<(&str, &Predicate), usize> = HashMap::with_capacity(n);
         for (idx, (_, c)) in group.iter().enumerate() {
             if let Some(latest) = c.path.last_step() {
@@ -686,7 +686,7 @@ fn sort_user_changes<'a>(changes: &[&'a Change]) -> Vec<&'a Change> {
             }
         }
 
-        // Si cycle résiduel, ajouter le reste
+        // If residual cycle, add the rest
         for i in 0..n {
             if !seen_items[i] {
                 order_group.push(group[i].1);
@@ -699,26 +699,26 @@ fn sort_user_changes<'a>(changes: &[&'a Change]) -> Vec<&'a Change> {
     outcome
 }
 
-/// Applique `d` à `tree`, strictement.
+/// Applies `d` to `tree`, strictly.
 ///
-/// Les conditions sont vérifiées sur l'état **initial** de `tree` (avant toute modification) :
-/// `Deleted` : le nœud existe et son sous-arbre est égal (I6) à `old` ; `Created` : le nœud n'existe
-/// pas (un nœud marqué « défaut » compte comme existant) ; `ModifiedValue` : la feuille existe et sa
-/// valeur est `prior` ; `Moved` : l'entrée existe. Sinon `Conflict { path, reason }`. Puis les
-/// changements sont appliqués dans un ordre sûr choisi par l'implémentation (suppressions d'abord ;
-/// pour une liste `ordered-by user`, les entrées créées ou déplacées dans l'ordre inverse de leur
-/// séquence, voir `in_revision`). Aucun nœud n'est supprimé implicitement par la règle des choix (I3) :
-/// si le résultat contenait deux cas d'un même choix : `MultipleCases`. Une position qui désigne
-/// une entrée absente de l'état final : `Conflict`.
+/// The conditions are checked against the **initial** state of `tree` (before any modification):
+/// `Deleted`: the node exists and its subtree is equal (I6) to `old`; `Created`: the node does not exist
+/// (a node marked 'default' counts as existing); `ModifiedValue`: the leaf exists and its
+/// value is `prior`; `Moved`: the entry exists. Otherwise `Conflict { path, reason }`. Then the
+/// changes are applied in a safe order chosen by the implementation (deletions first;
+/// for a `ordered-by user` list, the entries created or moved in the reverse order of their
+/// sequence, see `in_revision`). No node is implicitly deleted by the choice rule (I3):
+/// if the result contained two cases of the same choice: `MultipleCases`. A position that designates
+/// an entry absent from the final state: `Conflict`.
 ///
-/// Erreurs : `SchemaDifferent` (empreintes de `tree` et de `d`), `Conflict`, `MultipleCases`.
-/// Atomique (I11) : chaque écriture est journalisée (contenu réel et marques « défaut » des nœuds
-/// touchés, ordre d'origine des listes `ordered-by user` dont l'ordre change, relevé une fois par
-/// liste) ; en cas d'erreur le journal est rejoué à l'envers, sans copie de l'arbre.
+/// Errors: `SchemaDifferent` (fingerprints of `tree` and `d`), `Conflict`, `MultipleCases`.
+/// Atomic (I11): each write is logged (actual content and 'default' marks of the nodes
+/// touched, original order of the `ordered-by user` lists whose order changes, recorded once per
+/// list); on error the log is replayed in reverse, without copying the tree.
 ///
-/// Complexité : O(taille de la différence × profondeur × log largeur), plus la comparaison et la
-/// copie des sous-arbres supprimés, plus O(largeur) une fois par parent concerné (contrôle des
-/// choix et des positions de référence) et une fois par liste utilisateur dont l'ordre change.
+/// Complexity: O(diff size × depth × log width), plus the comparison and the
+/// copy of the deleted subtrees, plus O(width) once per affected parent (checking the
+/// choices and reference positions) and once per user list whose order changes.
 ///
 /// ```no_run
 /// # fn exemple(a: &mut nos_data::tree::DataTree, d: &nos_data::diff::Difference) -> Result<(), nos_data::errors::DataError> {
@@ -737,7 +737,7 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
         return Ok(());
     }
 
-    // 1. Validation stricte sur l'état initial
+    // 1. Strict validation on the initial state
     for c in &d.changes {
         match &c.kind {
             ChangeKind::Deleted { old, .. } => {
@@ -831,10 +831,10 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
         }
     }
 
-    // 2. Choix (I3) : `apply` n'efface jamais un nœud implicitement. Sous chaque parent où un
-    //    nœud d'un `case` est créé, les enfants qui restent (non supprimés) et les nœuds créés ne
-    //    doivent pas occuper deux cas d'un même choix (choix imbriqués compris). Les enfants d'un
-    //    parent (premier niveau compris) sont lus une seule fois.
+    // 2. Choice (I3): `apply` never implicitly deletes a node. Under each parent where a
+    //    node of a `case` is created, the remaining children (not deleted) and the created nodes must not
+    //    occupy two cases of the same choice (nested choices included). The children of a
+    //    parent (top level included) are read only once.
     let schema_arc = tree.schema().clone();
     let deleted_set: HashSet<DataPath> = d
         .changes
@@ -877,8 +877,8 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
         }
     }
 
-    // 3. Vérification des positions de référence dans l'état final (une lecture des enfants par
-    //    parent concerné).
+    // 3. Checking the reference positions in the final state (one read of the children per
+    //    affected parent).
     let mut creations_per_parent: HashMap<DataPath, HashSet<(String, Predicate)>> =
         HashMap::new();
     for c in &d.changes {
@@ -958,8 +958,8 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
         }
     }
 
-    // 4. Application, chaque écriture étant journalisée (voir `merge::LoggedTree` : contenu
-    //    réel et marques « défaut » des nœuds touchés, ordre d'origine des listes utilisateur).
+    // 4. Application, each write being logged (see `merge::LoggedTree`: actual content
+    //    and 'default' marks of the touched nodes, original order of user lists).
     let mut deleted_items: Vec<&Change> = d
         .changes
         .iter()
@@ -1001,7 +1001,7 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
     }
 }
 
-/// Étape 4 de [`apply`] : suppressions, valeurs, créations, puis listes utilisateur.
+/// Step 4 of [`apply`]: deletions, values, creations, then user lists.
 fn execute_changes(
     log: &mut LoggedTree<'_>,
     deleted_items: &[&Change],
@@ -1042,10 +1042,10 @@ fn execute_changes(
 }
 
 // -------------------------------------------------------------------------------------------------
-// Comparaison et parcours de deux arbres
+// Comparison and traversal of two trees
 // -------------------------------------------------------------------------------------------------
 
-/// Clé de tri des instances pour le départage lexicographique.
+/// Sort key of instances for lexicographic tie-breaking.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct SortKey(Vec<DataValue>);
 
@@ -1168,7 +1168,7 @@ fn with_path(e: DataError, cur_path: DataPath) -> DataError {
     }
 }
 
-/// Différence récursive entre les enfants de deux nœuds (ou les racines).
+/// Recursive diff between the children of two nodes (or the roots).
 fn diff_children(
     a: &DataTree,
     b: &DataTree,
@@ -1190,7 +1190,7 @@ fn diff_children(
         let ord_b = order_schema(schema_b);
 
         if ord_a < ord_b {
-            // Le schéma existe dans A seulement -> suppression
+            // The schema exists in A only -> deletion
             for (idx, na) in nodes_a.iter().enumerate() {
                 let pos = if schema_a.ordered_by_user() {
                     Some(compute_position_in_list(nodes_a, idx))
@@ -1209,7 +1209,7 @@ fn diff_children(
             }
             ai += 1;
         } else if ord_b < ord_a {
-            // Le schéma existe dans B seulement -> création
+            // The schema exists in B only -> creation
             for (idx, count) in nodes_b.iter().enumerate() {
                 let pos = if schema_b.ordered_by_user() {
                     Some(compute_position_in_list(nodes_b, idx))
@@ -1228,7 +1228,7 @@ fn diff_children(
             }
             ib += 1;
         } else {
-            // Le même nœud de schéma existe dans les deux
+            // The same schema node exists in both
             diff_group_schema(a, b, schema_a, nodes_a, nodes_b, changes)?;
             ai += 1;
             ib += 1;
@@ -1297,7 +1297,7 @@ fn group_by_schema_node<'a>(
     groups
 }
 
-/// Différence pour un groupe d'instances d'un même nœud de schéma.
+/// Diff for a group of instances of the same schema node.
 fn diff_group_schema(
     a: &DataTree,
     b: &DataTree,
@@ -1339,13 +1339,13 @@ fn diff_group_schema(
     Ok(())
 }
 
-/// Compare une feuille dans le sens A → B du diff.
+/// Compares a leaf in the A → B direction of the diff.
 ///
-/// Une chaîne JSON cible la branche `string` d'une union même si une autre branche accepte le même
-/// texte. Cette demande de représentation doit donc être propagée comme `ModifiedValue`. Dans le
-/// sens inverse, une valeur chaîne relue ensuite comme branche non-chaîne (par exemple XML) est la
-/// même donnée et ne produit aucun diff. Les clés de listes gardent la comparaison canonique
-/// symétrique `equal_for_node`, car leur identité ne dépend pas de la branche lexicalement relue.
+/// A JSON string targets the `string` branch of a union even if another branch accepts the same
+/// text. This representation request must therefore be propagated as `ModifiedValue`. In the
+/// reverse direction, a string value later read back as a non-string branch (for example XML) is the
+/// same data and produces no diff. List keys keep the symmetric canonical
+/// comparison `equal_for_node`, because their identity does not depend on the lexically re-read branch.
 fn equal_for_diff(node: NodeSchema<'_>, a: &DataValue, b: &DataValue) -> bool {
     if a == b {
         return true;
@@ -1370,7 +1370,7 @@ fn equal_for_diff(node: NodeSchema<'_>, a: &DataValue, b: &DataValue) -> bool {
     !(matches!(b, DataValue::Chain(_)) && !matches!(a, DataValue::Chain(_)))
 }
 
-/// Différence d'une liste ou liste de feuilles `ordered-by system`.
+/// Diff of a list or leaf-list `ordered-by system`.
 fn diff_system_list(
     a: &DataTree,
     b: &DataTree,
@@ -1470,7 +1470,7 @@ struct CommonEntry {
     idx_a: usize,
 }
 
-/// Différence d'une liste ou liste de feuilles `ordered-by user`.
+/// Diff of a list or leaf-list `ordered-by user`.
 fn diff_user_list(
     a: &DataTree,
     b: &DataTree,
@@ -1501,11 +1501,11 @@ fn diff_user_list(
         }
     }
 
-    // 1. Calcul de la PLSC avec départage symétrique
+    // 1. Computing the PLSC with symmetric tie-breaking
     let plsc = find_plsc(&commons_b);
 
-    // 2. Rapprochement des nœuds supprimés par ancres dans A
-    // L'ancre est la dernière entrée de A qui précède et qui existe dans B
+    // 2. Matching deleted nodes to anchors in A
+    // The anchor is the last entry of A that precedes it and exists in B
     let mut deleted_anchors: HashMap<Option<Predicate>, Vec<usize>> = HashMap::new();
     let mut current_anchor: Option<Predicate> = None;
 
@@ -1521,8 +1521,8 @@ fn diff_user_list(
         }
     }
 
-    // 3. Émission dans l'ordre strict de la documentation
-    // D'abord les entrées supprimées n'ayant aucune ancre commune qui les précède dans A
+    // 3. Emission in the strict order of the documentation
+    // First the deleted entries having no common anchor preceding them in A
     if let Some(supps_tete) = deleted_anchors.get(&None) {
         for &ai in supps_tete {
             let na = &nodes_a[ai];
@@ -1539,12 +1539,12 @@ fn diff_user_list(
         }
     }
 
-    // Ensuite parcours dans l'ordre de B
+    // Then traversal in B's order
     for (ib, count) in nodes_b.iter().enumerate() {
         let pred_b = count.step().predicate;
         if let Some(&ai) = map_a.get(&pred_b) {
             let na = &nodes_a[ai];
-            // Entrée commune : déplacée si hors de la PLSC
+            // Common entry: moved if outside the PLSC
             if !plsc.contains(&pred_b) {
                 let pos_a = compute_position_in_list(nodes_a, ai);
                 let pos_b = compute_position_in_list(nodes_b, ib);
@@ -1556,11 +1556,11 @@ fn diff_user_list(
                     },
                 });
             }
-            // Changements internes de l'entrée
+            // Internal changes of the entry
             if schema.kind() == NodeKind::List {
                 diff_children(a, b, na.children(), count.children(), changes)?;
             }
-            // Suppressions rattachées à cette ancre
+            // Deletions attached to this anchor
             if let Some(supps) = deleted_anchors.get(&Some(pred_b)) {
                 for &ia_supp in supps {
                     let na_delete = &nodes_a[ia_supp];
@@ -1577,7 +1577,7 @@ fn diff_user_list(
                 }
             }
         } else {
-            // Entrée créée dans B
+            // Entry created in B
             let pos_b = compute_position_in_list(nodes_b, ib);
             if let Some(content) = b.sub_tree(&count.path()) {
                 changes.push(Change {
@@ -1594,28 +1594,27 @@ fn diff_user_list(
     Ok(())
 }
 
-/// Entrées qui ne bougent pas : la plus longue sous-suite commune choisie par la règle B1.
+/// Entries that do not move: the longest common subsequence chosen by rule B1.
 ///
-/// `commons_b` donne, dans l'ordre de B, les entrées présentes des deux côtés avec leur rang dans
-/// A (`idx_a`, deux à deux différents). Une sous-suite commune est une sous-suite de `commons_b`
-/// dont les `idx_a` croissent. Parmi celles de longueur maximale, on rend celle dont l'ensemble
-/// des clés, trié, est le plus petit lexicographiquement (B1).
+/// `commons_b` gives, in B's order, the entries present on both sides with their rank in
+/// A (`idx_a`, pairwise distinct). A common subsequence is a subsequence of `commons_b`
+/// whose `idx_a` increase. Among those of maximal length, we return the one whose set
+/// of keys, sorted, is lexicographically smallest (B1).
 ///
-/// Méthode, O(n log n) :
-///
-/// 1. `end[i]` (longueur de la plus longue sous-suite qui finit par `i`) et `start[i]` (qui commence
-///    par `i`) par la méthode des « piles » de patience, avec recherche dichotomique ;
-/// 2. `i` est sur une sous-suite maximale (longueur `L`) si et seulement si
-///    `end[i] + start[i] - 1 == L`, et il y occupe alors toujours le rang `end[i]` : on range ces
-///    entrées en `L` couches. Dans une couche, l'ordre de B fait décroître `idx_a` ;
-/// 3. on prend les entrées par clé croissante ; une entrée est gardée si elle est compatible avec
-///    les entrées déjà gardées. C'est exact : la plus petite clé compatible est forcément dans
-///    l'ensemble minimal (un ensemble qui ne la contient pas a, au premier écart, une clé plus
-///    grande). Les entrées compatibles d'une couche forment un intervalle de cette couche ; garder
-///    une entrée réduit son intervalle à elle seule, puis on propage vers les couches voisines
-///    (successeurs vers le haut, prédécesseurs vers le bas), en s'arrêtant dès qu'un intervalle ne
-///    change plus. Chaque pas de propagation qui continue réduit un intervalle d'au moins une
-///    entrée : au total O(n) pas, chacun en O(log n).
+/// Method, O(n log n):
+/// 1. `end[i]` (length of the longest subsequence ending at `i`) and `start[i]` (starting
+///    at `i`) via the patience 'piles' method, with binary search;
+/// 2. `i` lies on a maximal subsequence (length `L`) if and only if
+///    `end[i] + start[i] - 1 == L`, and it then always occupies rank `end[i]`: these entries are arranged in
+///    `L` layers. Within a layer, B's order makes `idx_a` decrease;
+/// 3. take the entries by increasing key; an entry is kept if it is compatible with
+///    the entries already kept. This is exact: the smallest compatible key is necessarily in
+///    the minimal set (a set not containing it has, at the first divergence, a larger key
+///    ). The compatible entries of a layer form an interval of that layer; keeping
+///    an entry shrinks its interval by itself, then we propagate to neighbouring layers
+///    (successors upward, predecessors downward), stopping as soon as an interval no
+///    longer changes. Each propagation step that continues shrinks an interval by at least one
+///    entry: O(n) steps in total, each in O(log n).
 fn find_plsc(commons_b: &[CommonEntry]) -> HashSet<Predicate> {
     let ranks: Vec<usize> = commons_b.iter().map(|c| c.idx_a).collect();
     let mut by_key: Vec<usize> = (0..commons_b.len()).collect();
@@ -1626,15 +1625,15 @@ fn find_plsc(commons_b: &[CommonEntry]) -> HashSet<Predicate> {
         .collect()
 }
 
-/// Cœur de [`find_plsc`] : `a` (valeurs deux à deux différentes) et `by_key` (les indices de
-/// `a` par clé croissante). Rend les indices gardés.
+/// Core of [`find_plsc`]: `a` (pairwise distinct values) and `by_key` (the indices of
+/// `a` by increasing key). Returns the kept indices.
 fn plsc_b1(a: &[usize], by_key: &[usize]) -> Vec<usize> {
     let n = a.len();
     if n == 0 {
         return Vec::new();
     }
 
-    // 1. Longueurs de la plus longue sous-suite croissante qui finit (resp. commence) en i.
+    // 1. Lengths of the longest increasing subsequence ending (resp. starting) at i.
     let mut end = vec![0usize; n];
     let mut stacks: Vec<usize> = Vec::new();
     for (i, &x) in a.iter().enumerate() {
@@ -1648,7 +1647,7 @@ fn plsc_b1(a: &[usize], by_key: &[usize]) -> Vec<usize> {
     }
     let l = stacks.len();
     let mut start = vec![0usize; n];
-    // De droite à gauche : on cherche une suite décroissante, donc croissante sur `MAX - x`.
+    // Right to left: we look for a decreasing sequence, hence increasing on `MAX - x`.
     let mut stacks: Vec<usize> = Vec::new();
     for i in (0..n).rev() {
         let x = usize::MAX - a[i];
@@ -1661,7 +1660,7 @@ fn plsc_b1(a: &[usize], by_key: &[usize]) -> Vec<usize> {
         start[i] = p + 1;
     }
 
-    // 2. Couches des entrées qui sont sur une sous-suite maximale.
+    // 2. Layers of the entries that lie on a maximal subsequence.
     let mut layers: Vec<Vec<usize>> = vec![Vec::new(); l];
     let mut layer_rank = vec![usize::MAX; n];
     for i in 0..n {
@@ -1672,7 +1671,7 @@ fn plsc_b1(a: &[usize], by_key: &[usize]) -> Vec<usize> {
         }
     }
 
-    // 3. Intervalles d'entrées encore compatibles, couche par couche.
+    // 3. Intervals of entries still compatible, layer by layer.
     let mut low: Vec<usize> = vec![0; l];
     let mut high: Vec<usize> = layers.iter().map(|c| c.len().saturating_sub(1)).collect();
     let mut pinned = vec![false; l];
@@ -1695,13 +1694,13 @@ fn plsc_b1(a: &[usize], by_key: &[usize]) -> Vec<usize> {
         low[k] = r;
         high[k] = r;
 
-        // Vers le haut : successeurs de l'intervalle de la couche j - 1 dans la couche j.
+        // Upward: successors of the interval of layer j - 1 in layer j.
         for j in k + 1..l {
             let prev = &layers[j - 1];
             let x_low = prev[low[j - 1]];
             let x_high = prev[high[j - 1]];
             let c = &layers[j];
-            // Successeurs de x : plus loin dans B (préfixe exclu) et plus loin dans A (préfixe).
+            // Successors of x: further along in B (prefix excluded) and further along in A (prefix).
             let g = c.partition_point(|&z| z <= x_low);
             let d = c.partition_point(|&z| a[z] > a[x_high]).saturating_sub(1);
             let (count, nh) = (low[j].max(g), high[j].min(d));
@@ -1711,7 +1710,7 @@ fn plsc_b1(a: &[usize], by_key: &[usize]) -> Vec<usize> {
             low[j] = count;
             high[j] = nh;
         }
-        // Vers le bas : prédécesseurs de l'intervalle de la couche j + 1 dans la couche j.
+        // Downward: predecessors of the interval of layer j + 1 in layer j.
         for j in (0..k).rev() {
             let next_one = &layers[j + 1];
             let z_low = next_one[low[j + 1]];
@@ -1736,7 +1735,7 @@ fn plsc_b1(a: &[usize], by_key: &[usize]) -> Vec<usize> {
 }
 
 // -------------------------------------------------------------------------------------------------
-// Construction de l'édition canonique
+// Building the canonical edit
 // -------------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
@@ -1916,7 +1915,7 @@ impl EditBuilder {
                 node.insertion = position.as_ref().map(|p| Insertion {
                     position: p.clone(),
                 });
-                // Greffer tous les descendants de `content` dans `node`
+                // Graft all descendants of `content` into `node`
                 let mut counter = 0;
                 import_content(node, content.view(), &mut counter);
             }
@@ -1962,7 +1961,7 @@ impl EditBuilder {
             return;
         }
 
-        // 1. Regrouper les enfants par nœud de schéma
+        // 1. Group the children by schema node
         let mut schema_groups: Vec<(NodeSchema<'_>, Vec<NodeEditionInternal>)> = Vec::new();
         for e in children.iter().cloned() {
             if let Ok((_, s)) = e.path.resolve(&self.schema) {
@@ -1974,12 +1973,12 @@ impl EditBuilder {
             }
         }
 
-        // 2. Trier chaque groupe selon son genre
+        // 2. Sort each group by its kind
         for (schema, instances) in &mut schema_groups {
             if schema.ordered_by_user() {
-                // Liste ou liste de feuilles ordonnée par l'utilisateur :
-                // Groupe 1 : non créées / non déplacées
-                // Groupe 2 : créées ou déplacées (portent insertion)
+                // User-ordered list or leaf-list:
+                // Group 1: not created / not moved
+                // Group 2: created or moved (carry insertion)
                 let mut g1 = Vec::new();
                 let mut g2 = Vec::new();
 
@@ -2001,8 +2000,8 @@ impl EditBuilder {
                     }
                 });
 
-                // Tri topologique sur g2 : émise après l'entrée créée ou déplacée qui la suit dans B,
-                // départagée par l'ordre inverse dans changements().
+                // Topological sort on g2: emitted after the created or moved entry that follows it in B,
+                // tie-broken by the reverse order in changements().
                 let n2 = g2.len();
                 let mut predicate_index: HashMap<Predicate, usize> = HashMap::with_capacity(n2);
                 for (idx, inst) in g2.iter().enumerate() {
@@ -2020,7 +2019,7 @@ impl EditBuilder {
                         && let Some(&j) = predicate_index.get(p_suivante)
                         && i != j
                     {
-                        // j (l'entrée qui la suit dans B) doit être émise avant i
+                        // j (the entry that follows it in B) must be emitted before i
                         adj[j].push(i);
                         in_degree[i] += 1;
                     }
@@ -2066,7 +2065,7 @@ impl EditBuilder {
                 schema.kind(),
                 NodeKind::List | NodeKind::LeavesList
             ) {
-                // Liste ordonnée par le système : triée par clé / valeur (ordre de Valeur)
+                // System-ordered list: sorted by key / value (Valeur order)
                 instances.sort_by(|a, b| {
                     let ca = key_sort_edition(a, *schema);
                     let cb = key_sort_edition(b, *schema);
@@ -2075,9 +2074,9 @@ impl EditBuilder {
             }
         }
 
-        // 3. Trier les groupes de schéma entre eux
+        // 3. Sort the schema groups among themselves
         schema_groups.sort_by(|(sa, inst_a), (sb, inst_b)| {
-            // Choix : frères du même choix -> suppressions d'abord
+            // Choice: siblings of the same choice -> deletions first
             if let (Some((ca, _)), Some((cb, _))) = (sa.parent_choice(), sb.parent_choice())
                 && ca == cb
             {
@@ -2095,7 +2094,7 @@ impl EditBuilder {
             order_schema(*sa).cmp(&order_schema(*sb))
         });
 
-        // 4. Reconstituer la liste aplatie
+        // 4. Rebuild the flattened list
         let mut outcome = Vec::with_capacity(children.len());
         for (_, instances) in schema_groups {
             outcome.extend(instances);
@@ -2249,7 +2248,7 @@ module t-donnees {
         let empties: Vec<CommonEntry> = Vec::new();
         assert!(find_plsc(&empties).is_empty());
 
-        // 2. Éléments identiques
+        // 2. Identical elements
         let cle1 = SortKey(vec![DataValue::Uint32(1)]);
         let cle2 = SortKey(vec![DataValue::Uint32(2)]);
         let pred1 = Predicate::DataValue("1".to_owned());
@@ -2272,7 +2271,7 @@ module t-donnees {
         assert!(plsc.contains(&pred1));
         assert!(plsc.contains(&pred2));
 
-        // 3. Éléments inversés [2, 1]
+        // 3. Reversed elements [2, 1]
         let inverse_items = vec![
             CommonEntry {
                 predicate: pred2.clone(),
@@ -2287,7 +2286,7 @@ module t-donnees {
         ];
         let plsc_inv = find_plsc(&inverse_items);
         assert_eq!(plsc_inv.len(), 1);
-        // Départage : cle 1 est plus petite que cle 2
+        // Tie-break: key 1 is smaller than key 2
         assert!(plsc_inv.contains(&pred1));
     }
 
@@ -2321,7 +2320,7 @@ module t-donnees {
         let child_name = DataPath::parse("/t-diff:racine/nom").unwrap();
         let child_unknown = DataPath::parse("/t-diff:racine/inconnu").unwrap();
 
-        // 1. Element duplique
+        // 1. Duplicate element
         let err_dup = Difference::from_changes(
             ctx.clone(),
             vec![
@@ -2346,7 +2345,7 @@ module t-donnees {
             Err(DataError::DuplicatedItem { .. })
         ));
 
-        // 2. Conflit ancêtre / descendant
+        // 2. Ancestor / descendant conflict
         let mut tree_base = DataTree::new(ctx.clone());
         tree_base.define_text(&child_name, "test").unwrap();
         let child_root = DataPath::parse("/t-diff:racine").unwrap();
@@ -2374,7 +2373,7 @@ module t-donnees {
         );
         assert!(matches!(err_conflict, Err(DataError::Conflict { .. })));
 
-        // 3. Chemin inconnu
+        // 3. Unknown path
         let err_inc = Difference::from_changes(
             ctx.clone(),
             vec![Change {
@@ -2387,7 +2386,7 @@ module t-donnees {
         );
         assert!(matches!(err_inc, Err(DataError::UnknownPath { .. })));
 
-        // 4. Succès
+        // 4. Success
         let diff_ok = Difference::from_changes(
             ctx.clone(),
             vec![Change {
@@ -2445,7 +2444,7 @@ module t-donnees {
         }
 
         let mut b = a.clone();
-        // Échanger 30 paires voisines dans b
+        // Swap 30 adjacent pairs in b
         for k in 0..30u32 {
             let i = k * 100;
             let child_i =
@@ -2504,7 +2503,7 @@ module t-donnees {
         let sa_r1 = a.sub_tree(&child_r1).unwrap();
         let child_key_r2 = DataPath::parse("/t-donnees:racine/regle[seq='2']/seq").unwrap();
 
-        // Différence forgée : supprime regle[1], puis ValeurModifiee sur la clé de regle[2]
+        // Forged diff: deletes rule[1], then ValeurModifiee on the key of rule[2]
         let d = Difference {
             schema: ctx,
             changes: vec![
@@ -2547,7 +2546,7 @@ module t-donnees {
         b.place(&child_r2, Position::Last).unwrap();
         let sa_r2 = b.sub_tree(&child_r2).unwrap();
 
-        // Différence forgée : Cree regle[2] avec Avant([seq='2']) (référence à lui-même)
+        // Forged diff: Cree rule[2] with Avant([seq='2']) (self-reference)
         let d = Difference {
             schema: ctx,
             changes: vec![Change {
@@ -2722,7 +2721,7 @@ module t-donnees {
 
         let d = diff(&a, &b).unwrap();
         let ed = d.in_revision(Deletion::Delete);
-        // Les enfants de racine doivent être ordonnés : port[id='9'] avant port[id='10']
+        // Root children must be ordered: port[id='9'] before port[id='10']
         let root_edit = &ed.roots[0];
         assert_eq!(root_edit.children.len(), 2);
         assert_eq!(root_edit.children[0].path, child_p9);
@@ -2730,7 +2729,7 @@ module t-donnees {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Tests ajoutés à la deuxième relecture (départage B1, journal d'annulation, premier niveau).
+    // Tests added in the second review (tie-break B1, rollback journal, top level).
     // ---------------------------------------------------------------------------------------------
 
     const T_FIRST: &str = r#"
@@ -2769,7 +2768,7 @@ module t-premier {
         Predicate::Keys(vec![("id".to_owned(), id.to_string())])
     }
 
-    /// Ordre des entrées d'une liste (valeur de la première clé, ou valeur de l'entrée).
+    /// Order of list entries (value of the first key, or value of the entry).
     fn order_list(tree: &DataTree, parent: &str, name: &str) -> Vec<String> {
         let children = if parent.is_empty() {
             tree.roots()
@@ -2790,7 +2789,7 @@ module t-premier {
             .collect()
     }
 
-    /// Chemin et marque « défaut » de chaque nœud (l'égalité `==` des arbres ignore les marques).
+    /// Path and 'default' mark of each node (the `==` equality of trees ignores marks).
     fn marks(tree: &DataTree) -> Vec<(DataPath, bool)> {
         tree
             .browse()
@@ -2806,8 +2805,8 @@ module t-premier {
         }
     }
 
-    /// Recherche exhaustive : parmi les sous-suites croissantes (sur `idx_a`) de longueur maximale,
-    /// celle dont l'ensemble des clés, trié, est le plus petit.
+    /// Exhaustive search: among the increasing subsequences (on `idx_a`) of maximal length,
+    /// the one whose sorted set of keys is the smallest.
     fn plsc_exhaustive(commons: &[CommonEntry]) -> Vec<u32> {
         let n = commons.len();
         let mut best: Option<Vec<u32>> = None;
@@ -2876,8 +2875,8 @@ module t-premier {
     #[test]
     fn b1_counter_example_2341_3124() {
         // exigence: RFC7950-7.8.6-MUST-1
-        // A = [2, 3, 4, 1], B = [3, 1, 2, 4] : longueur 2 ; candidats {1, 3}, {2, 4}, {3, 4} ;
-        // B1 garde {1, 3}, donc 2 et 4 sont déplacés.
+        // A = [2, 3, 4, 1], B = [3, 1, 2, 4]: length 2; candidates {1, 3}, {2, 4}, {3, 4};
+        // B1 keeps {1, 3}, so 2 and 4 are moved.
         let a = [2u32, 3, 4, 1];
         let b = [3u32, 1, 2, 4];
         let commons: Vec<CommonEntry> = b
@@ -2886,7 +2885,7 @@ module t-premier {
             .collect();
         assert_eq!(keys_of(&find_plsc(&commons)), vec![1, 3]);
 
-        // Même chose de bout en bout avec `diff`.
+        // Same end to end with `diff`.
         let ctx = t_data_ctx();
         let mut ta = DataTree::new(ctx.clone());
         let mut tb = DataTree::new(ctx);
@@ -2913,8 +2912,8 @@ module t-premier {
     #[test]
     fn b1_exhaustive_until_7_entries() {
         // exigence: RFC7950-7.8.6-MUST-1
-        // Toutes les permutations jusqu'à 7 entrées. Jusqu'à 5 entrées, toutes les attributions de
-        // clés sont essayées ; à 6 et 7, trois attributions (identité, inverse, mélangée).
+        // All permutations up to 7 entries. Up to 5 entries, all key assignments are
+        // tried; at 6 and 7, three assignments (identity, reverse, mixed).
         for n in 0..=7usize {
             let perms = permutations(n);
             let orders_keys: Vec<Vec<usize>> = if n <= 5 {
@@ -2928,7 +2927,7 @@ module t-premier {
             };
             for keys in &orders_keys {
                 for perm in &perms {
-                    // perm[j] = rang dans A de l'entrée j de B ; l'entrée de rang r a la clé cles[r].
+                    // perm[j] = rank in A of entry j of B; the entry of rank r has key keys[r].
                     let commons: Vec<CommonEntry> =
                         perm.iter().map(|&ai| entry(keys[ai] as u32, ai)).collect();
                     let expected = plsc_exhaustive(&commons);
@@ -2953,7 +2952,7 @@ module t-premier {
         let mut b = a.clone();
         for k in 0..30u32 {
             let i = k * 300 + 7;
-            // Échange de i et i + 1 : i passe avant i + 2.
+            // Swap of i and i + 1: i moves before i + 2.
             b.place(
                 &rule(i),
                 Position::Before(Predicate::Keys(vec![(
@@ -2968,8 +2967,8 @@ module t-premier {
         let duration = t0.elapsed();
         assert_eq!(d.summary().moved, 30);
         assert_eq!(d.changes().len(), 30);
-        // B1 : dans chaque paire échangée (i + 1, i), l'entrée de plus petite clé (i) reste ; c'est
-        // donc i + 1 qui est déplacée.
+        // B1: in each swapped pair (i + 1, i), the entry with the smaller key (i) stays; it is
+        // therefore i + 1 that is moved.
         for k in 0..30u32 {
             let i = k * 300 + 7;
             assert_eq!(d.changes()[k as usize].path, rule(i + 1));
@@ -3008,8 +3007,8 @@ module t-premier {
     #[test]
     fn apply_failure_returns_origin_order() {
         // exigence: RFC7950-7.8.6-MUST-1
-        // A = [1, 2, 3] ; la différence supprime 2, met 1 en dernier, puis deux créations qui se
-        // désignent l'une l'autre échouent : l'arbre doit revenir à [1, 2, 3].
+        // A = [1, 2, 3]; the diff deletes 2, moves 1 to last, then two creations that
+        // refer to each other fail: the tree must return to [1, 2, 3].
         let ctx = t_first_ctx();
         let mut a = DataTree::new(ctx.clone());
         for i in 1..=3u32 {
@@ -3086,7 +3085,7 @@ module t-premier {
     #[test]
     fn first_level_before_existing_entry() {
         // exigence: RFC7950-7.8.6-MUST-1
-        // Liste utilisateur de premier niveau : A = [1], B = [2, 1] : `Created` de 2 `Before(1)`.
+        // Top-level user list: A = [1], B = [2, 1]: `Created` of 2 `Before(1)`.
         let ctx = t_first_ctx();
         let mut a = DataTree::new(ctx.clone());
         a.place(&cur_path("/t-premier:top[id='1']"), Position::Last)
@@ -3105,7 +3104,7 @@ module t-premier {
     #[test]
     fn first_level_multiple_cases() {
         // exigence: RFC7950-7.8.6-MUST-1
-        // Choix de premier niveau : `lx` existe et n'est pas supprimé ; créer `ly` donne CasMultiples.
+        // Top-level choice: `lx` exists and is not deleted; creating `ly` gives CasMultiples.
         let ctx = t_first_ctx();
         let mut a = DataTree::new(ctx.clone());
         a.define_text(&cur_path("/t-premier:lx"), "x").expect("lx");
@@ -3133,9 +3132,9 @@ module t-premier {
     #[test]
     fn list_in_case_many_creations_duration() {
         // exigence: BRIEF-PERF-1
-        // Liste utilisateur placée dans un `case` : n entrées existantes, n entrées créées. On
-        // compare n = 2 000 et n = 8 000 : un coût linéaire (ou n log n) est multiplié par 4 à 5,
-        // un coût quadratique par 16. La comparaison ne dépend pas de la vitesse de la machine.
+        // User list placed in a `case`: n existing entries, n created entries. We
+        // compare n = 2 000 and n = 8 000: a linear (or n log n) cost is multiplied by 4 to 5,
+        // a quadratic cost by 16. The comparison does not depend on the machine's speed.
         fn measure_run(n: u32) -> std::time::Duration {
             let ctx = t_first_ctx();
             let mut a = DataTree::new(ctx);

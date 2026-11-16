@@ -1,19 +1,19 @@
-//! Bac à sable : exécuter des services sans réseau, sans magasin, sans fichier (contrat de WP302,
-//! corps de WP319, `BRIEF-SIG-2`).
+//! Sandbox: run services without network, without store, without file (contract of WP302,
+//! body of WP319, `BRIEF-SIG-2`).
 //!
-//! Aucune `async`, aucune socket, aucune dépendance de connexion dans ce fichier : le bac à sable
-//! appelle **le même** `CycleServices::compute` que la production. Le bac lui-même n'a aucun effet
-//! réseau, disque ou magasin. Les [`ServiceCallback`](crate::servicepoint::RappelService) enregistrés
-//! s'exécutent cependant sans confinement : ils peuvent effectuer des effets externes et conserver
-//! leur propre état. Utilisez de préférence un registre dédié au bac à sable.
+//! No `async`, no socket, no connection dependency in this file: the sandbox
+//! calls **the same** `CycleServices::compute` as production. The sandbox itself has no
+//! network, disk or store effect. The registered [`ServiceCallback`](crate::servicepoint::RappelService) callbacks
+//! do however run without confinement: they may perform external effects and keep
+//! their own state. Preferably use a registry dedicated to the sandbox.
 //!
-//! Le cycle applique par défaut les limites de template de
-//! [`crate::template::evaluation::TemplateLimits`], configurables avec [`Sandbox::with_limits`].
-//! Le nombre d'opérations est limité par [`crate::cycle::OPERATIONS_LIMIT`]. La mémoire consommée
-//! et le temps de `validate_complete` ne sont pas bornés ici. `execute` copie les configs cibles et la
-//! mémoire du plan pour conserver le plan dans [`SandboxResult`] tout en mettant à jour le bac ; ce
-//! coût de copie complet est connu et reporté à J8. Un rappel Rust qui panique fait tomber le fil
-//! appelant ; comme le bac n'est modifié qu'après le calcul et la validation, son état reste intact.
+//! The cycle applies by default the template limits of
+//! [`crate::template::evaluation::TemplateLimits`], configurable with [`Sandbox::with_limits`].
+//! The number of operations is limited by [`crate::cycle::OPERATIONS_LIMIT`]. The memory consumed
+//! and the time of `validate_complete` are not bounded here. `execute` copies the target configs and the
+//! plan memory to keep the plan in [`SandboxResult`] while updating the sandbox; this
+//! full copy cost is known and deferred to J8. A Rust callback that panics brings down the calling thread;
+//! since the sandbox is only modified after computation and validation, its state remains intact.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -51,7 +51,7 @@ impl SchemasProvider for SandboxSchemas {
     }
 }
 
-/// Résultat d'une exécution du bac à sable.
+/// Result of a sandbox run.
 ///
 /// ```no_run
 /// # fn exemple(r: &nos_services::sandbox::SandboxResult) {
@@ -60,21 +60,21 @@ impl SchemasProvider for SandboxSchemas {
 /// ```
 #[derive(Debug, Clone)]
 pub struct SandboxResult {
-    /// Le plan calculé (celui qui a servi à mettre le bac à jour).
+    /// The computed plan (the one used to update the sandbox).
     pub plan: PlanService,
 }
 
-/// Équipements virtuels, données de service et mémoire, en mémoire vive.
+/// Virtual devices, service data and memory, in RAM.
 ///
-/// Le bac garantit qu'il ne fait lui-même aucun effet réseau, disque ou magasin. Les rappels Rust
-/// du registre ne sont pas confinés : ils peuvent effectuer ces effets et garder leur propre état.
-/// Pour isoler les tests, créez un registre dédié au bac. `execute` requiert une vue de données déjà
-/// chargée ou un schéma de service fourni à [`Sandbox::with_data_schema`]. La limite
-/// d'opérations est [`crate::cycle::OPERATIONS_LIMIT`]. Les limites de template sont configurables
-/// avec [`Sandbox::with_limits`]. La mémoire consommée et le temps de `validate_complete` ne sont
-/// pas bornés ici. Le bac copie les configs cibles et la mémoire du plan pour retourner le plan
-/// complet ; ce coût connu est renvoyé à J8. Un rappel qui panique fait tomber le fil appelant et
-/// laisse le bac intact.
+/// The sandbox guarantees that it does not itself produce any network, disk or store effect. The Rust callbacks
+/// of the registry are not confined: they may perform these effects and keep their own state.
+/// To isolate tests, create a registry dedicated to the sandbox. `execute` requires a data view
+/// already loaded or a service schema provided to [`Sandbox::with_data_schema`]. The operation
+/// limit is [`crate::cycle::OPERATIONS_LIMIT`]. The template limits are configurable
+/// with [`Sandbox::with_limits`]. The memory consumed and the time of `validate_complete` are
+/// not bounded here. The sandbox copies the target configs and the plan memory to return the
+/// full plan; this known cost is deferred to J8. A callback that panics brings down the calling thread and
+/// leaves the sandbox intact.
 ///
 /// ```
 /// use std::sync::Arc;
@@ -95,7 +95,7 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
-    /// Bac vide. Fonction écrite.
+    /// Empty sandbox. Function written.
     pub fn new(registry: Arc<ServicePointRegistry>) -> Sandbox {
         Sandbox {
             registry,
@@ -110,8 +110,8 @@ impl Sandbox {
         }
     }
 
-    /// Construit un bac avec le schéma de la vue de données de service. Ce schéma est utilisé pour
-    /// l'arbre vide lorsque `execute` est appelé avant [`Sandbox::load_data`].
+    /// Builds a sandbox with the schema of the service data view. This schema is used for the
+    /// empty tree when `execute` is called before [`Sandbox::load_data`].
     pub fn with_data_schema(
         registry: Arc<ServicePointRegistry>,
         schema_data: Arc<YangContext>,
@@ -121,15 +121,15 @@ impl Sandbox {
         sandbox
     }
 
-    /// Remplace les limites de template utilisées par le cycle de service.
+    /// Replaces the template limits used by the service cycle.
     pub fn with_limits(mut self, limits: TemplateLimits) -> Self {
         self.limits = limits;
         self
     }
 
-    /// Ajoute un équipement virtuel. Erreurs, dans l'ordre : `InvalidDevice` si l'identifiant est
-    /// vide ou déjà ajouté, si le profil est vide, ou si `config` n'est pas bâtie sur `schema` (`Arc::ptr_eq` entre `config.schema()` et `schema`). Le bac
-    /// n'est pas modifié en cas d'erreur.
+    /// Adds a virtual device. Errors, in order: `InvalidDevice` if the identifier is
+    /// empty or already added, if the profile is empty, or if `config` is not built on `schema` (`Arc::ptr_eq` between `config.schema()` and `schema`). The sandbox
+    /// is not modified in case of error.
     ///
     /// ```no_run
     /// # fn exemple(b: &mut nos_services::sandbox::Sandbox, s: std::sync::Arc<nos_yang::context::YangContext>, c: nos_data::tree::DataTree) -> Result<(), nos_services::errors::ServiceError> {
@@ -168,11 +168,11 @@ impl Sandbox {
         Ok(())
     }
 
-    /// Remplace la vue de données (instances de service et `/ncs:devices`). Sans elle, le schéma
-    /// fourni à `with_data_schema` est requis pour que le cycle valide les opérations. Si une
-    /// instance conservée en mémoire n'a plus son nœud
-    /// dans la nouvelle vue, une modification la traite également comme inconnue et rend
-    /// `InstanceUnknown` ; une suppression reste possible tant que l'instance est en mémoire.
+    /// Replaces the data view (service instances and `/ncs:devices`). Without it, the schema
+    /// provided to `with_data_schema` is required for the cycle to validate the operations. If a
+    /// kept-in-memory instance no longer has its node
+    /// in the new view, a modification also treats it as unknown and returns
+    /// `InstanceUnknown`; a deletion remains possible as long as the instance is in memory.
     ///
     /// ```no_run
     /// # fn exemple(b: &mut nos_services::sandbox::Sandbox, d: nos_data::tree::DataTree) {
@@ -183,23 +183,23 @@ impl Sandbox {
         self.data = Some(data);
     }
 
-    /// Exécute des opérations : `compute`, puis validation complète (`validate_complete`, portée config)
-    /// de chaque config à différence non vide, puis mise à jour des configs et de la mémoire.
-    /// **Synchrone**, sans entrée-sortie. En cas d'erreur le bac est inchangé. La demande est limitée
-    /// à [`crate::cycle::OPERATIONS_LIMIT`]. `validate_complete`, la mémoire et le temps d'un rappel
-    /// Rust ne sont pas bornés ici. Les configs cibles et la mémoire sont copiées afin de garder le
-    /// plan complet dans le résultat ; ce coût est connu et renvoyé à J8. Un rappel Rust qui panique
-    /// fait tomber le fil appelant, sans modifier le bac.
+    /// Executes operations: `compute`, then full validation (`validate_complete`, config scope)
+    /// of each config with a non-empty diff, then update of the configs and memory.
+    /// **Synchronous**, without input-output. On error the sandbox is unchanged. The request is limited
+    /// to [`crate::cycle::OPERATIONS_LIMIT`]. `validate_complete`, the memory and the time of a Rust callback
+    /// are not bounded here. The target configs and memory are copied so as to keep the
+    /// full plan in the result; this cost is known and deferred to J8. A Rust callback that panics
+    /// brings down the calling thread, without modifying the sandbox.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Sans donnée chargée ni schéma de service : `InstanceUnknown` pour la première création ou
-    /// modification (aucune instance n'existe), sinon
-    /// `InvalidDevice` si aucune donnée n'a été chargée et qu'aucun schéma de service n'a été
-    /// fourni avec `with_data_schema`. Puis celles de `CycleServices::compute`
-    /// (`AbsentDeviceSchema` pour un équipement jamais ajouté,
-    /// `InstanceUnknown` si une instance mémorisée n'a plus de nœud dans les données rechargées),
-    /// puis `Data(Validation(..))`.
+    /// Without loaded data or service schema: `InstanceUnknown` for the first creation or
+    /// modification (no instance exists), otherwise
+    /// `InvalidDevice` if no data was loaded and no service schema was
+    /// provided with `with_data_schema`. Then those of `CycleServices::compute`
+    /// (`AbsentDeviceSchema` for a device never added,
+    /// `InstanceUnknown` if a stored instance no longer has a node in the reloaded data),
+    /// then `Data(Validation(..))`.
     ///
     /// ```no_run
     /// # fn exemple(b: &mut nos_services::sandbox::Sandbox, ops: &[nos_services::cycle::OperationService]) -> Result<(), nos_services::errors::ServiceError> {
@@ -218,8 +218,8 @@ impl Sandbox {
             data_empty = DataTree::new(Arc::clone(schema));
             &data_empty
         } else {
-            // Sans données, aucune instance n'existe : une création ou une modification vise une
-            // instance inconnue (même réponse que le cycle sur une vue de données vide).
+            // Without data, no instance exists: a creation or a modification targets an
+            // unknown instance (same answer as the cycle on an empty data view).
             if let Some(instance) = operations.iter().find_map(|op| match op {
                 OperationService::Create { instance, .. }
                 | OperationService::Modify { instance, .. } => Some(instance.clone()),
@@ -260,7 +260,7 @@ impl Sandbox {
         Ok(SandboxResult { plan })
     }
 
-    /// Config courante d'un équipement.
+    /// Current config of a device.
     ///
     /// ```no_run
     /// # fn exemple(b: &nos_services::sandbox::Sandbox) {
@@ -271,7 +271,7 @@ impl Sandbox {
         self.configs.get(id)
     }
 
-    /// Mémoire de service courante. Fonction écrite.
+    /// Current service memory. Function written.
     ///
     /// ```
     /// # fn exemple(b: &nos_services::sandbox::Sandbox) {

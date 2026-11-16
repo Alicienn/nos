@@ -1,22 +1,22 @@
-//! Récupération des schémas des équipements : liste des modules, `get-schema` (RFC 6022) et
-//! cache local.
+//! Retrieval of device schemas: module list, `get-schema` (RFC 6022) and
+//! local cache.
 //!
-//! Le brief interdit de copier les modèles d'un constructeur dans le dépôt : ils se téléchargent
-//! **depuis l'équipement** (`get-schema`) vers un répertoire de cache choisi par la configuration,
-//! hors du dépôt. Ce module fournit :
+//! The brief forbids copying a vendor's models into the repository: they
+//! are downloaded **from the device** (`get-schema`) to a cache directory chosen by
+//! configuration, outside the repository. This module provides:
 //!
-//! - [`list_schemas`] : la liste `/netconf-state/schemas` de l'équipement (RFC 6022 §2) ;
-//! - [`download_schema`] : un module par `get-schema` (RFC 6022 §3.1) ;
-//! - [`read_library`] : le jeu de modules de l'équipement (YANG library RFC 8525, sinon
-//!   `modules-state` RFC 7895, complété par le `<hello>`) sous la forme d'un
-//!   `nos_yang::library::ModuleSet` ;
-//! - [`CacheSchemas`] : le cache, qui implémente `nos_yang::library::SourceModules` pour que
-//!   `ContextBuilder::from_set` compile les modèles.
+//! - [`list_schemas`]: the device's `/netconf-state/schemas` list (RFC 6022 §2);
+//! - [`download_schema`]: one module per `get-schema` (RFC 6022 §3.1);
+//! - [`read_library`]: the device's module set (YANG library RFC 8525, otherwise
+//!   `modules-state` RFC 7895, completed by the `<hello>`) in the form of a
+//!   `nos_yang::library::ModuleSet`;
+//! - [`CacheSchemas`]: the cache, which implements `nos_yang::library::SourceModules` so that
+//!   `ContextBuilder::from_set` compiles the models.
 //!
-//! Risque connu : un `import` sans `revision-date` peut être résolu à une autre révision que celle
-//! que l'équipement utilise (point ouvert, voir la proposition).
+//! Known risk: a `import` without `revision-date` may be resolved to a different revision
+//! than the one the device uses (open point, see the proposal).
 //!
-//! Chaîne d'appels de M5 : `read_library` → `DeviceProfile::apply_selection` →
+//! M5 call chain: `read_library` → `DeviceProfile::apply_selection` →
 //! `CacheSchemas::fill` → `ContextBuilder::from_set(set, cache).compile()`.
 //!
 //! ```no_run
@@ -45,8 +45,8 @@ use quick_xml::events::Event;
 use crate::errors::ConnectionError;
 use crate::netconf_client::{CAP_MONITORING, Filter, DeviceSession};
 
-/// Un schéma de la liste `/netconf-state/schemas` (RFC 6022 §2.1.3). Chaque version d'un module
-/// est une entrée distincte.
+/// A schema from the list `/netconf-state/schemas` (RFC 6022 §2.1.3). Each version of a module
+/// is a separate entry.
 ///
 /// ```
 /// use nos_connect::schemas::RemoteSchema;
@@ -61,27 +61,27 @@ use crate::netconf_client::{CAP_MONITORING, Filter, DeviceSession};
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteSchema {
-    /// `identifier` : nom du module.
+    /// `identifier`: module name.
     pub identifier: String,
-    /// `version` : révision ; `None` si l'équipement la laisse vide.
+    /// `version`: revision; `None` if the device leaves it empty.
     pub version: Option<String>,
-    /// `format` : `yang`, `yin`... (le nom de l'identité, sans préfixe de module).
+    /// `format`: `yang`, `yin`... (the identity name, without module prefix).
     pub format: String,
     /// `namespace`.
     pub namespace: String,
-    /// `location` : `NETCONF` (get-schema) ou des URL. Les URL ne sont **jamais** suivies.
+    /// `location`: `NETCONF` (get-schema) or URLs. URLs are **never** followed.
     pub locations: Vec<String>,
 }
 
 impl RemoteSchema {
-    /// `true` si `format` vaut `yang`.
+    /// `true` if `format` equals `yang`.
     pub fn is_yang(&self) -> bool {
         self.format == "yang"
     }
 }
 
-/// Lit `/netconf-state/schemas` par un `<get>` filtré (sous-arbre) : liste de tous les schémas
-/// que l'équipement sert par `get-schema`, triée par identifiant puis version.
+/// Reads `/netconf-state/schemas` through a filtered `<get>` (subtree): list of all schemas
+/// the device serves via `get-schema`, sorted by identifier then version.
 pub async fn list_schemas<S: DeviceSession>(
     session: &mut S,
 ) -> Result<Vec<RemoteSchema>, ConnectionError> {
@@ -224,7 +224,7 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
     Ok(list)
 }
 
-/// Télécharge le texte d'un module par `get-schema` (format `yang`).
+/// Downloads the text of a module by `get-schema` (format `yang`).
 pub async fn download_schema<S: DeviceSession>(
     session: &mut S,
     identifier: &str,
@@ -239,13 +239,13 @@ pub async fn download_schema<S: DeviceSession>(
     session.obtain_schema(identifier, version, "yang").await
 }
 
-/// Plafond maximal du nombre de modules traités dans le cache (protection DoS contre les équipements hostiles).
+/// Maximum cap on the number of modules processed in the cache (DoS protection against hostile devices).
 pub const MODULE_CAP: usize = 4_096;
 
-/// Plafond maximal d'octets cumulés de modèles YANG traités dans le cache (64 Mio, protection DoS).
+/// Maximum cap on the cumulative bytes of YANG models processed in the cache (64 MiB, DoS protection).
 pub const BYTES_CAP: usize = 64 * 1024 * 1024;
 
-/// Lit le jeu de modules de l'équipement.
+/// Reads the device's module set.
 pub async fn read_library<S: DeviceSession>(
     session: &mut S,
 ) -> Result<ModuleSet, ConnectionError> {
@@ -307,15 +307,15 @@ pub async fn read_library<S: DeviceSession>(
     }
 }
 
-/// Cache des modèles téléchargés : un fichier `name@revision.yang` par module (`name.yang` si la
-/// révision est inconnue), dans un répertoire **hors du dépôt**.
+/// Cache of downloaded models: one `name@revision.yang` file per module (`name.yang` if the
+/// revision is unknown), in a directory **outside the repository**.
 #[derive(Debug, Clone)]
 pub struct CacheSchemas {
     _directory: PathBuf,
 }
 
 impl CacheSchemas {
-    /// Ouvre (et crée si besoin, avec ses parents) le répertoire du cache.
+    /// Opens (and creates if needed, with its parents) the cache directory.
     pub fn new(directory: PathBuf) -> Result<CacheSchemas, ConnectionError> {
         verify_outside_repository(&directory)?;
 
@@ -329,21 +329,21 @@ impl CacheSchemas {
         })
     }
 
-    /// Répertoire du cache.
+    /// Cache directory.
     pub fn directory(&self) -> &Path {
         &self._directory
     }
 
-    /// Télécharge dans le cache les modules du jeu qui n'y sont pas, avec leurs dépendances, et
-    /// rend le **nombre de fichiers écrits**.
+    /// Downloads into the cache the modules of the set that are not there,
+    /// with their dependencies, and returns the **number of files written**.
     ///
-    /// # Limites (protection DoS)
+    /// # Limits (DoS protection)
     ///
-    /// Pour éviter qu'un équipement hostile ne serve indéfiniment des modules ou ne sature les ressources,
-    /// deux plafonds stricts sont appliqués :
-    /// - [`MODULE_CAP`] : au plus 4 096 modules traités ; au-delà, rend
+    /// To prevent a hostile device from serving modules indefinitely or exhausting resources,
+    /// two strict caps are applied:
+    /// - [`MODULE_CAP`]: at most 4,096 modules processed; beyond that, returns
     ///   [`ConnectionError::DeniedOperation`].
-    /// - [`BYTES_CAP`] : au plus 64 Mio d'octets de schémas cumulés ; au-delà, rend
+    /// - [`BYTES_CAP`]: at most 64 MiB of cumulative schema bytes; beyond that, returns
     ///   [`ConnectionError::MessageTooBig`].
     pub async fn fill<S: DeviceSession>(
         &mut self,
@@ -355,7 +355,7 @@ impl CacheSchemas {
         let mut queue_to_process: VecDeque<(String, Option<String>)> = VecDeque::new();
         let mut already_seen: HashSet<(String, Option<String>)> = HashSet::new();
 
-        // Ajoute toutes les entrées du jeu et leurs sous-modules
+        // Adds all entries of the set and their submodules
         for e in set.entries() {
             if already_seen.len() >= MODULE_CAP {
                 return Err(ConnectionError::DeniedOperation {
@@ -379,7 +379,7 @@ impl CacheSchemas {
             }
         }
 
-        // Cache de la liste des schémas distants (lue au plus une fois)
+        // Cache of the remote schema list (read at most once)
         let mut schemas_remote: Option<Vec<RemoteSchema>> = None;
 
         while let Some((name, revision)) = queue_to_process.pop_front() {
@@ -390,7 +390,7 @@ impl CacheSchemas {
             let path_target = self._directory.join(&file_name);
 
             let yang_text = if path_target.exists() {
-                // Déjà présent dans le cache
+                // Already present in the cache
                 let content =
                     fs::read_to_string(&path_target).map_err(|e| ConnectionError::Io {
                         path: path_target.clone(),
@@ -404,7 +404,7 @@ impl CacheSchemas {
                 total_bytes = total_bytes.saturating_add(content.len());
                 content
             } else {
-                // Téléchargement nécessaire
+                // Download needed
                 if !session.capabilities().monitoring {
                     return Err(ConnectionError::AbsentCapability {
                         capability: "ietf-netconf-monitoring".to_owned(),
@@ -422,7 +422,7 @@ impl CacheSchemas {
                 }
                 total_bytes = total_bytes.saturating_add(content.len());
 
-                // Vérifie que le texte s'analyse et correspond au module demandé
+                // Checks that the text parses and matches the requested module
                 let analysis = parse_module(&content, FormatSource::Yang)
                     .map_err(ConnectionError::Schema)?;
                 if analysis.name != name {
@@ -447,13 +447,13 @@ impl CacheSchemas {
                     }));
                 }
 
-                // Écriture atomique
+                // Atomic write
                 write_file_atomic(&path_target, &content)?;
                 written_files += 1;
                 content
             };
 
-            // Analyse des dépendances récursives
+            // Recursive dependency analysis
             let analysis = parse_module(&yang_text, FormatSource::Yang)
                 .map_err(ConnectionError::Schema)?;
 
@@ -461,7 +461,7 @@ impl CacheSchemas {
                 let dependency_name = dep_item.name;
                 let mut dependency_revision = dep_item.revision;
 
-                // Si aucune révision n'est spécifiée dans l'import/include, chercher la plus récente
+                // If no revision is specified in the import/include, look for the latest
                 if dependency_revision.is_none() {
                     if schemas_remote.is_none() && session.capabilities().monitoring {
                         schemas_remote = Some(list_schemas(session).await?);
@@ -602,7 +602,7 @@ impl SourceModules for CacheSchemas {
         }
 
         if let Some(r) = revision {
-            // 2. revision: Some(r) -> nom@r.yang, nom@r.yin, nom.yang, nom.yin
+            // 2. revision: Some(r) -> name@r.yang, name@r.yin, name.yang, name.yin
             let candidate_yang_rev = self._directory.join(format!("{name}@{r}.yang"));
             if candidate_yang_rev.is_file() {
                 return read_source(&candidate_yang_rev, FormatSource::Yang);
@@ -640,7 +640,7 @@ impl SourceModules for CacheSchemas {
 
             Ok(None)
         } else {
-            // 3. revision: None -> plus grande révision parmi nom@*.yang / nom@*.yin, sinon nom.yang, nom.yin
+            // 3. revision: None -> highest revision among name@*.yang / name@*.yin, otherwise name.yang, name.yin
             let mut candidates = Vec::new();
             let entries = match fs::read_dir(&self._directory) {
                 Ok(rd) => rd,
@@ -667,7 +667,7 @@ impl SourceModules for CacheSchemas {
             }
 
             if !candidates.is_empty() {
-                // Trier par révision décroissante, YANG avant YIN à révision égale
+                // Sort by descending revision, YANG before YIN at equal revision
                 candidates.sort_by(|a, b| {
                     b.0.cmp(&a.0).then_with(|| match (a.1, b.1) {
                         (FormatSource::Yang, FormatSource::Yin) => std::cmp::Ordering::Less,
@@ -812,7 +812,7 @@ mod tests {
     // exigence: BRIEF-JUR-5
     #[test]
     fn detection_repository_relative_path() {
-        // Le dossier de travail actuel contient un dépôt (.git et crates/)
+        // The current working directory contains a repository (.git and crates/)
         let path_in_repository = PathBuf::from("crates/nos-connect/cache_test");
         let res = CacheSchemas::new(path_in_repository.clone());
         assert!(
@@ -828,7 +828,7 @@ mod tests {
         let cache = CacheSchemas::new(dir_path.clone()).expect("cache");
         assert_eq!(cache.directory(), &dir_path);
 
-        // 1. Identifiant ou révision invalide
+        // 1. Invalid identifier or revision
         assert_eq!(cache.module_text("1invalide", None).unwrap(), None);
         assert_eq!(
             cache.module_text("mod", Some("pas-une-date")).unwrap(),
@@ -855,7 +855,7 @@ mod tests {
         assert_eq!(txt, mod_b_yin);
         assert_eq!(fmt, FormatSource::Yin);
 
-        // 4. Fallback nom.yang avec analyse de révision
+        // 4. Fallback name.yang with revision analysis
         let mod_c_content = "module mod-c { yang-version 1.1; namespace \"urn:c\"; prefix c; revision 2024-03-01; }";
         fs::write(dir_path.join("mod-c.yang"), mod_c_content).unwrap();
         let (txt, fmt) = cache
@@ -864,13 +864,13 @@ mod tests {
             .expect("trouve fallback");
         assert_eq!(txt, mod_c_content);
         assert_eq!(fmt, FormatSource::Yang);
-        // Demande une autre révision sur mod-c -> non trouvé
+        // Requests another revision on mod-c -> not found
         assert_eq!(
             cache.module_text("mod-c", Some("2020-01-01")).unwrap(),
             None
         );
 
-        // 5. Sans révision demandée (None) : sélectionne la plus récente
+        // 5. Without requested revision (None): selects the latest
         let mod_old = "module mod-d { yang-version 1.1; namespace \"urn:d\"; prefix d; revision 2023-01-01; }";
         let mod_new = "module mod-d { yang-version 1.1; namespace \"urn:d\"; prefix d; revision 2024-01-01; }";
         fs::write(dir_path.join("mod-d@2023-01-01.yang"), mod_old).unwrap();
@@ -881,7 +881,7 @@ mod tests {
             .expect("plus recente");
         assert_eq!(txt, mod_new);
 
-        // 6. Sans révision demandée (None) : préférence YANG sur YIN à révision égale
+        // 6. Without requested revision (None): YANG preference over YIN at equal revision
         let mod_e_yang = "module mod-e { yang-version 1.1; namespace \"urn:e\"; prefix e; revision 2024-05-01; }";
         let mod_e_yin = "<module name=\"mod-e\" xmlns=\"urn:ietf:params:xml:ns:yang:yin:1\"><namespace uri=\"urn:e\"/><prefix value=\"e\"/><revision date=\"2024-05-01\"/></module>";
         fs::write(dir_path.join("mod-e@2024-05-01.yang"), mod_e_yang).unwrap();
@@ -893,7 +893,7 @@ mod tests {
         assert_eq!(txt, mod_e_yang);
         assert_eq!(fmt, FormatSource::Yang);
 
-        // 7. Sans révision : se rabat sur nom.yang si aucun versionné
+        // 7. Without revision: falls back to name.yang if no versioned one
         let mod_f_content = "module mod-f { yang-version 1.1; namespace \"urn:f\"; prefix f; }";
         fs::write(dir_path.join("mod-f.yang"), mod_f_content).unwrap();
         let (txt, _) = cache
@@ -902,14 +902,14 @@ mod tests {
             .expect("rabat nom.yang");
         assert_eq!(txt, mod_f_content);
 
-        // 8. Fichier avec UTF-8 invalide
+        // 8. File with invalid UTF-8
         fs::write(dir_path.join("mod-bad@2024-01-01.yang"), [0xFF, 0xFE, 0xFD]).unwrap();
         assert!(matches!(
             cache.module_text("mod-bad", Some("2024-01-01")),
             Err(YangError::Syntax { .. })
         ));
 
-        // 9. Fichier YIN avec <!DOCTYPE interdit
+        // 9. YIN file with forbidden <!DOCTYPE
         let mod_doctype =
             "<!DOCTYPE foo><module name=\"mod-doc\" xmlns=\"urn:ietf:params:xml:ns:yang:yin:1\"/>";
         fs::write(dir_path.join("mod-doc@2024-01-01.yin"), mod_doctype).unwrap();
@@ -1014,7 +1014,7 @@ mod tests {
             .expect("telecharger");
         assert!(text.contains("module mod-a"));
 
-        // Autres méthodes du trait SessionEquipement sur MockSession
+        // Other methods of the SessionEquipement trait on MockSession
         let _ = session.read_config(IdDatastore::Running, None).await;
         let _ = session
             .edit(IdDatastore::Candidate, b"", &OptionsEdition::default())
@@ -1071,7 +1071,7 @@ mod tests {
                 .is_err()
         );
 
-        // Sans monitoring -> CapaciteAbsente
+        // Without monitoring -> CapaciteAbsente
         let mut session_without_my = MockSession {
             caps: Capabilities::default(),
             response_state: None,
@@ -1165,8 +1165,8 @@ mod tests {
             ..Default::default()
         };
 
-        // 1er appel (yang-library): erreur RPC
-        // 2ème appel (modules-state): succès RFC 7895
+        // 1st call (yang-library): RPC error
+        // 2nd call (modules-state): success RFC 7895
         let xml_modules_state = concat!(
             "<data><modules-state xmlns=\"urn:ietf:params:xml:ns:yang:ietf-yang-library\">",
             "<module-set-id>ms1</module-set-id>",

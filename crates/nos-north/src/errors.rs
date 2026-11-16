@@ -1,18 +1,18 @@
-//! Erreurs typées de nos-north : erreurs de commande des jalons J1 à J6.
+//! Typed errors of nos-north: command errors of milestones J1 to J6.
 //!
-//! [`NorthError`] est l'erreur d'une commande de l'interface en ligne de commande simple. Chaque
-//! variante range, **sans conversion implicite** (aucun `From`), l'erreur d'un module (M1 à M6) ou une
-//! erreur propre à la commande, et sait dire son code de sortie ([`NorthError::exit_code`]).
+//! [`NorthError`] is the error of a command of the simple command-line interface. Each variant
+//! covers, **without implicit conversion** (no `From`), the error of a module (M1 to M6)
+//! or an error specific to the command, and knows how to report its exit code ([`NorthError::exit_code`]).
 //!
-//! Ce fichier est **complet** : la table « erreur → code de sortie » est
-//! une décision de contrat, pas un calcul à écrire plus tard. Les deux fonctions de table
-//! [`exit_code_transaction`] et [`exit_code_device`] sont des `match` **exhaustifs** (sans
-//! branche joker) : si un module ajoute une variante, la compilation casse ici et la table doit être
-//! décidée explicitement.
+//! This file is **complete**: the table "error → exit code" is a
+//! contract decision, not a calculation to write later. The two
+//! table functions [`exit_code_transaction`] and [`exit_code_device`] are `match` **exhaustive** (without
+//! wildcard arm): if a module adds a variant, compilation breaks
+//! here and the table must be decided explicitly.
 //!
-//! # Table des codes de sortie
+//! # Exit code table
 //!
-//! | Erreur | Code |
+//! | Error | Code |
 //! |---|---|
 //! | `Usage`, `Io`, `ConfigServer` | 2 |
 //! | `Storage` | 6 |
@@ -23,44 +23,44 @@
 //! | **J3** `Service(..)` | [`exit_code_service`] |
 //! | **J4** `Tls`, `Authentication`, `Protocol`, `Limit`, `InvalidUserName` | 2 |
 //! | **J4** `UnknownUser`, `ExistingUser` | 9 |
-//! | **J6** `Packages` | 11 (`ExitCode::Packages`, premier code libre) |
+//! | **J6** `Packages` | 11 (`ExitCode::Packages`, first free code) |
 //!
-//! **Code de sortie partagé (J4).** Les variantes J4 n'ajoutent aucun `ExitCode` : les valeurs 0 à 10
-//! sont publiées et des scripts les testent. `Tls`, `Authentication`, `Protocol`, `Limit` et
-//! `InvalidUserName` sont des refus de la demande (réglage, identifiants, protocole) et
-//! partagent le code 2 des erreurs d'utilisation ; `UnknownUser` et `ExistingUser`
-//! partagent le code 9 de `Duplicate` / `UnknownDevice` (« l'objet nommé n'existe pas / existe
-//! déjà »). Les portes, elles, ne rendent pas de code de sortie : elles utilisent
-//! [`status_http`] ou l'`error-tag`.
+//! **Shared exit code (J4).** The J4 variants add no `ExitCode`: the
+//! values 0 to 10 are published and scripts test them. `Tls`, `Authentication`,
+//! `Protocol`, `Limit` and `InvalidUserName` are refusals of the request (configuration,
+//! credentials, protocol) and share code 2 with the usage errors;
+//! `UnknownUser` and `ExistingUser` share code 9 of `Duplicate` / `UnknownDevice` ("the named object does
+//! not exist / already exists"). The gates, for their part, do not
+//! return an exit code: they use [`status_http`] or the `error-tag`.
 //!
-//! **J4 (WP402)** : les erreurs des portes d'entrée. [`ErrorLabel`] (les 19 `error-tag` de la
-//! RFC 6241 annexe A), [`ErrorType`] et [`SituationHttp`] portent la **table unique** `error-tag` →
-//! statut HTTP de la RFC 8040 §7, [`status_http`], partagée par RESTCONF et JSON-RPC (le serveur
-//! NETCONF renvoie l'`error-tag` tel quel).
+//! **J4 (WP402)**: the errors of the entry gates. [`ErrorLabel`] (the 19 `error-tag`
+//! of RFC 6241 appendix A), [`ErrorType`] and [`SituationHttp`] carry the **single table**
+//! `error-tag` → HTTP status of RFC 8040 §7, [`status_http`], shared by RESTCONF and
+//! JSON-RPC (the NETCONF server returns the `error-tag` as is).
 //!
-//! `DeviceError` (14 variantes de J1, WP105 §6, plus 4 de J2) : `UnknownDevice`, `Duplicate`, `UnknownProfile`,
-//! `UnknownCapabilities` → 3 (comme `TxnError::Device`, code unique) ; `InventoryInvalid`, `InvalidName` → 2 ; `AbsentCredentials`,
-//! `Connection`, `IncompatibleProfile`, `Data` → 3 ; `Models` → 8 ; `Storage`,
-//! `InventoryStorage`, `CorruptRecord` → 6.
+//! `DeviceError` (14 variants of J1, WP105 §6, plus 4 of
+//! J2): `UnknownDevice`, `Duplicate`, `UnknownProfile`, `UnknownCapabilities` → 3 (like `TxnError::Device`,
+//! single code); `InventoryInvalid`, `InvalidName` → 2; `AbsentCredentials`, `Connection`, `IncompatibleProfile`,
+//! `Data` → 3; `Models` → 8; `Storage`, `InventoryStorage`, `CorruptRecord` → 6.
 //!
-//! `TxnError` (17 variantes de J1, WP106 §6, plus 14 de J2, WP203 §9) : voir [`exit_code_transaction`].
+//! `TxnError` (17 variants of J1, WP106 §6, plus 14 of J2, WP203 §9): see [`exit_code_transaction`].
 //!
-//! # Aucun secret
+//! # No secrets
 //!
-//! Les textes (`Display`) ne contiennent jamais de mot de passe ni de jeton : les erreurs des modules
-//! n'en contiennent pas (seulement des **noms** de variables d'environnement), et `NorthError` n'ajoute
-//! que des messages d'utilisation, des chemins de fichiers et des raisons. Les seuls noms
-//! d'utilisateur écrits sont ceux que l'administrateur donne à `user ...`
-//! (`UnknownUser`, `ExistingUser`) ; un refus de connexion (`Authentication`) ne dit
-//! jamais si le nom ou le mot de passe était faux.
+//! The texts (`Display`) never contain a password or token: the module
+//! errors contain none (only the **names** of environment
+//! variables), and `NorthError` only adds usage messages, file paths and
+//! reasons. The only user names written are those the
+//! administrator gives to `user ...` (`UnknownUser`, `ExistingUser`); a login refusal
+//! (`Authentication`) never says whether the name or the password was wrong.
 //!
-//! # `Connection` : variante non écrite
+//! # `Connection`: variant not written
 //!
-//! Le brief de WP107 prévoit une variante `Connection(ConnectionError)`. `ConnectionError` vient de
-//! `nos-connect`, que `Cargo.toml` de `nos-north` ne déclare pas (fichier de WP004). En J1, toute
-//! erreur de connexion arrive déjà rangée par `nos-devices` ([`DeviceError::Connection`], code 3)
-//! ou par `nos-txn` ([`TxnError::DeviceFailure`], codes 3 ou 10). La variante sera ajoutée avec la
-//! dépendance, si l'humain le décide (voir la proposition WP107, points ouverts).
+//! The WP107 brief foresees a `Connection(ConnectionError)` variant. `ConnectionError` comes from `nos-connect`, which
+//! `Cargo.toml` of `nos-north` does not declare (file of WP004). In J1, every connection
+//! error already arrives sorted by `nos-devices` ([`DeviceError::Connection`], code 3) or by `nos-txn` ([`TxnError::DeviceFailure`],
+//! codes 3 or 10). The variant will be added with the dependency, if the
+//! human decides so (see the WP107 proposal, open points).
 
 use std::path::PathBuf;
 
@@ -75,15 +75,15 @@ use thiserror::Error;
 
 use crate::commands::ExitCode;
 
-/// Erreur d'une commande de `nos-north` (portée J1).
+/// Error of a `nos-north` command (J1 scope).
 ///
-/// Les erreurs des modules sont dans une `Box` (lint `result_large_err` : `parse_arguments` rend un
-/// `Result<_, NorthError>`) ; on les construit avec `Box::new`.
+/// The module errors are in a `Box` (lint `result_large_err`: `parse_arguments`
+/// returns a `Result<_, NorthError>`); they are built with `Box::new`.
 ///
-/// Aucun `From` : le choix de la variante est toujours explicite, pour qu'une erreur rangée ne change
-/// pas de code de sortie par un `?` distrait (même principe que `TxnError`). Les variantes
-/// `Device`, `Transaction` et `Storage` gardent l'erreur du module telle quelle ; son texte est
-/// repris sans préfixe pour `Device` et `Transaction` (ils nomment déjà l'équipement).
+/// No `From`: the choice of variant is always explicit, so that a wrapped error does
+/// not change exit code through an absent-minded `?` (same principle as `TxnError`). The
+/// variants `Device`, `Transaction` and `Storage` keep the module error as is; its text is taken
+/// without prefix for `Device` and `Transaction` (they already name the device).
 ///
 /// ```
 /// use nos_north::commands::ExitCode;
@@ -95,151 +95,151 @@ use crate::commands::ExitCode;
 /// ```
 #[derive(Debug, Error)]
 pub enum NorthError {
-    /// Erreur d'utilisation : commande ou option inconnue, valeur manquante ou mal écrite, chemin mal
-    /// écrit, `plan` ou `apply` sans modification, commit inconnu. Le message nomme ce qui est
-    /// fautif (la commande, l'option ou l'argument). Code 2.
+    /// Usage error: unknown command or option, missing or malformed value, badly
+    /// written path, `plan` or `apply` without modification, unknown commit. The message
+    /// names what is at fault (the command, option or argument). Code 2.
     #[error("{message}")]
     Usage {
-        /// Ce qui est fautif, en une phrase.
+        /// What is at fault, in one sentence.
         message: String,
     },
 
-    /// Erreur de `nos-devices` (inventaire, lecture, synchronisation, écarts). Code selon
-    /// [`exit_code_device`].
+    /// Error of `nos-devices` (inventory, reading, sync,
+    /// drift). Code according to [`exit_code_device`].
     #[error("{0}")]
     Device(Box<DeviceError>),
 
-    /// Erreur de `nos-txn` (plan, application, clôture). Code selon [`exit_code_transaction`].
+    /// Error of `nos-txn` (plan, apply, close). Code according to [`exit_code_transaction`].
     #[error("{0}")]
     Transaction(Box<TxnError>),
 
-    /// Erreur propre à la file des commits J8.
+    /// Error specific to the J8 commit queue.
     #[error("{0}")]
     CommitQueue(Box<CommitQueueError>),
 
-    /// Erreur du magasin hors transaction (lecture du journal, d'une version, de la copie). Code 6.
+    /// Error of the store outside a transaction (reading the log, of a version, of the copy). Code 6.
     #[error("stockage : {0}")]
     Storage(Box<StorageError>),
 
-    /// Erreur de `nos-data` : valeur refusée pour son type, chemin hors modèle, édition inapplicable
-    /// ou en conflit, XML d'édition invalide (construction des modifications d'un `plan` ou d'un
-    /// `apply`). Rien n'est envoyé. Code 7.
+    /// Error of `nos-data`: value refused for its type, path outside the model,
+    /// edit not applicable or in conflict, invalid edit XML (construction
+    /// of the changes of a `plan` or a `apply`). Nothing is sent. Code 7.
     #[error("données : {0}")]
     Data(Box<DataError>),
 
-    /// Erreur de `nos-yang` : modèles YANG illisibles ou incohérents. Code 8.
+    /// Error of `nos-yang`: unreadable or inconsistent YANG models. Code 8.
     #[error("modèles YANG : {0}")]
     Models(Box<YangError>),
 
-    /// Fichier illisible (par exemple le fichier d'édition de `--file`). Le message donne le
-    /// chemin et la cause, jamais le contenu. Code 2.
+    /// Unreadable file (for example the edit file of `--file`). The message
+    /// gives the path and the cause, never the content. Code 2.
     #[error("fichier « {} » : {message}", .path.display())]
     Io {
-        /// Chemin du fichier.
+        /// File path.
         path: PathBuf,
-        /// Cause (texte de l'erreur du système).
+        /// Cause (text of the system error).
         message: String,
     },
 
-    /// Configuration du serveur invalide (option globale ou fichier `--config` : lecture par WP127).
-    /// Code 2.
+    /// Invalid server configuration (global option or
+    /// `--config` file: reading by WP127). Code 2.
     #[error("configuration du serveur : {reason}")]
     ConfigServer {
-        /// Ce qui est invalide, sans secret.
+        /// What is invalid, without secrets.
         reason: String,
     },
 
-    /// **J3** (WP302) : erreur de `nos-services` (template, mémoire de service, cycle, registre).
-    /// Code selon [`exit_code_service`]. Ajoutée en fin d'énumération.
+    /// **J3** (WP302): error of `nos-services` (template, service memory, cycle, registry). Code according to [`exit_code_service`]. Added at the end of the
+    /// enumeration.
     #[error("{0}")]
     Service(Box<ServiceError>),
 
-    /// **J4** (WP402) : configuration TLS ou SSH invalide (certificat, clé, autorité illisibles,
-    /// algorithme refusé). Le message nomme le fichier ou le réglage, jamais son contenu. Code 2.
+    /// **J4** (WP402): invalid TLS or SSH configuration (certificate, key, authority unreadable, refused algorithm). The message names
+    /// the file or the setting, never its content. Code 2.
     #[error("TLS : {reason}")]
     Tls {
-        /// Ce qui est invalide, sans secret.
+        /// What is invalid, without secrets.
         reason: String,
     },
 
-    /// **J4** : connexion ou requête non authentifiée (mot de passe, clé publique ou certificat
-    /// refusés, ou absents). `reason` ne distingue **jamais** un nom inconnu d'un mot de passe faux
-    /// (`401` en HTTP, refus SSH). Code 2.
+    /// **J4**: unauthenticated connection or request (password, public key or
+    /// certificate refused, or absent). `reason` never distinguishes an unknown
+    /// name from a wrong password (`401` in HTTP, SSH refusal). Code 2.
     #[error("authentification refusée : {reason}")]
     Authentication {
-        /// Raison générale, sans secret ni indice sur le compte.
+        /// General reason, without secret or hint about the account.
         reason: String,
     },
 
-    /// **J4** : erreur de protocole d'une porte, avec tous les champs d'un `rpc-error` (RFC 6241
-    /// §4.3) : `error-type`, `error-tag`, `error-app-tag`, `error-path`, `error-message` et
-    /// `error-info`. La sévérité est toujours `error`. Code 2.
+    /// **J4**: protocol error of a listener, with all the
+    /// fields of an `rpc-error` (RFC 6241 §4.3): `error-type`, `error-tag`, `error-app-tag`, `error-path`,
+    /// `error-message` and `error-info`. The severity is always `error`. Code 2.
     #[error("{message}")]
     Protocol {
         /// `error-type`.
         error_type: ErrorType,
         /// `error-tag`.
         label: ErrorLabel,
-        /// `error-path` (chemin d'instance XPath ou JSON), si connu.
+        /// `error-path` (XPath or JSON instance path), if known.
         path: Option<String>,
         /// `error-message`.
         message: String,
-        /// `error-app-tag` (RFC 6241 §4.3, RFC 7950 §15), si connu (par exemple `candidate-expired`).
+        /// `error-app-tag` (RFC 6241 §4.3, RFC 7950 §15), if known (for example `candidate-expired`).
         app_tag: Option<String>,
-        /// `error-info` : paires (nom d'élément, valeur), par exemple `("session-id", "4")` pour un
-        /// `lock-denied` ou `("bad-element", "mtu")` pour un `bad-element`. Jamais de secret.
+        /// `error-info`: pairs (element name, value), for example
+        /// `("session-id", "4")` for a `lock-denied` or `("bad-element", "mtu")` for a `bad-element`. Never a secret.
         info: Vec<(String, String)>,
     },
 
-    /// **J4** : une limite des portes est dépassée (taille de message, nombre de sessions, nombre de
-    /// requêtes par session). `too-big` / `413`, ou refus de session ; jamais un plantage. Code 2.
+    /// **J4**: a listener limit is exceeded (message size, number of sessions, number of requests per session). `too-big` / `413`, or session
+    /// refusal; never a crash. Code 2.
     #[error("limite dépassée : {limit} (maximum {maximum})")]
     Limit {
-        /// Nom de la limite (`size-message`, `sessions`, `requests-by-session`).
+        /// Name of the limit (`size-message`, `sessions`, `requests-by-session`).
         limit: String,
-        /// Valeur maximale réglée.
+        /// Maximum configured value.
         maximum: u64,
     },
 
-    /// **J4** : utilisateur inexistant (`user delete` ou `word-de-password`). Code 9.
+    /// **J4**: unknown user (`user delete` or `word-de-password`). Code 9.
     #[error("utilisateur inconnu : {name}")]
     UnknownUser {
-        /// Nom donné par l'administrateur.
+        /// Name given by the administrator.
         name: String,
     },
 
-    /// **J4** : utilisateur déjà créé (`user add`). Code 9.
+    /// **J4**: user already created (`user add`). Code 9.
     #[error("utilisateur déjà existant : {name}")]
     ExistingUser {
-        /// Nom donné par l'administrateur.
+        /// Name given by the administrator.
         name: String,
     },
 
-    /// **J4** : nom d'utilisateur refusé (1 à 64 caractères parmi `[A-Za-z0-9._-]`, sans `-` au
-    /// début) ou mot de passe refusé (vide, ou plus de 1 024 octets). Code 2.
+    /// **J4**: username rejected (1 to 64 characters from `[A-Za-z0-9._-]`, without `-` at the
+    /// start) or password rejected (empty, or more than 1 024 bytes). Code 2.
     #[error("nom d'utilisateur ou mot de passe invalide : {reason}")]
     InvalidUserName {
-        /// Pourquoi, sans recopier de mot de passe.
+        /// Why, without copying any password.
         reason: String,
     },
 
-    /// **J6** (WP601) : erreur de paquets ou de VM Python : chargement, rechargement refusé (schéma
-    /// modifié, retrait d'un paquet qui a des instances sans `--force`), VM en échec, serveur non
-    /// démarré. `reason` est le texte de l'erreur de `nos-compat`, **sans** type de `nos-compat`
-    /// (`nos-north` n'en dépend pas) et sans jeton. Code 11 (`ExitCode::Packages`).
+    /// **J6** (WP601): package or Python VM error: load, reload refused (schema
+    /// changed, removal of a package that has instances without `--force`), VM failure, server not
+    /// started. `reason` is the text of the error from `nos-compat`, **without** the type of `nos-compat`
+    /// (`nos-north` does not depend on it) and without any token. Code 11 (`ExitCode::Packages`).
     #[error("paquets : {reason}")]
     Packages {
-        /// Ce qui est refusé ou a échoué, en une phrase, sans secret.
+        /// What is refused or failed, in one sentence, without secrets.
         reason: String,
     },
 
-    /// Erreur normalisée d'une commande d'exploitation J7. Code déterminé par la variante J7.
+    /// Normalized error of a J7 operational command. Code determined by the J7 variant.
     #[error("{0}")]
     CommandJ7(CommandErrorJ7),
 }
 
 impl NorthError {
-    /// Code de sortie de l'erreur (table du module). Fonction pure.
+    /// Exit code of the error (module table). Pure function.
     ///
     /// ```
     /// use nos_north::commands::ExitCode;
@@ -297,7 +297,7 @@ impl NorthError {
     }
 }
 
-/// Le champ `error-type` d'un `rpc-error` (RFC 6241 §4.3).
+/// The `error-type` field of an `rpc-error` (RFC 6241 §4.3).
 ///
 /// ```
 /// use nos_north::errors::ErrorType;
@@ -306,18 +306,18 @@ impl NorthError {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorType {
-    /// `transport` : couche de transport (SSH, TLS).
+    /// `transport`: transport layer (SSH, TLS).
     Transport,
-    /// `rpc` : couche des messages `rpc`.
+    /// `rpc`: message layer `rpc`.
     Rpc,
-    /// `protocol` : couche des opérations.
+    /// `protocol`: operations layer.
     Protocol,
-    /// `application` : couche des données et du contenu.
+    /// `application`: data and content layer.
     Application,
 }
 
 impl ErrorType {
-    /// Texte de `error-type`. Fonction écrite (table pure).
+    /// Text of `error-type`. Written function (pure table).
     ///
     /// ```
     /// use nos_north::errors::ErrorType;
@@ -334,8 +334,8 @@ impl ErrorType {
     }
 }
 
-/// Un `error-tag` de la RFC 6241 annexe A : les 19 valeurs en vigueur (`partial-operation`, obsolète
-/// dans la RFC, n'est pas reprise).
+/// One `error-tag` of RFC 6241 Appendix A: the 19 values in force (`partial-operation`, obsolete
+/// in the RFC, is not included).
 ///
 /// ```
 /// use nos_north::errors::ErrorLabel;
@@ -386,7 +386,7 @@ pub enum ErrorLabel {
 }
 
 impl ErrorLabel {
-    /// Les 19 valeurs, dans l'ordre de la RFC 6241 annexe A.
+    /// The 19 values, in the order of RFC 6241 Appendix A.
     pub const ALL_ITEMS: [ErrorLabel; 19] = [
         ErrorLabel::InUse,
         ErrorLabel::InvalidValue,
@@ -409,7 +409,7 @@ impl ErrorLabel {
         ErrorLabel::MalformedMessage,
     ];
 
-    /// Texte exact de `error-tag`. Fonction écrite (table pure).
+    /// Exact text of `error-tag`. Written function (pure table).
     ///
     /// ```
     /// use nos_north::errors::ErrorLabel;
@@ -440,9 +440,9 @@ impl ErrorLabel {
         }
     }
 
-    /// Lit un texte d'`error-tag` (par exemple celui de `DataError::netconf_label`). `None` si
-    /// le texte n'est pas l'une des 19 valeurs. `partial-operation` (obsolète) se replie sur
-    /// `operation-failed`. Fonction écrite.
+    /// Reads an `error-tag` text (for example that of `DataError::netconf_label`). `None` if
+    /// the text is not one of the 19 values. `partial-operation` (obsolete) falls back to
+    /// `operation-failed`. Written function.
     ///
     /// ```
     /// use nos_north::errors::ErrorLabel;
@@ -464,8 +464,8 @@ impl ErrorLabel {
     }
 }
 
-/// Le cas HTTP où une erreur se produit, quand la RFC 8040 §7 laisse plusieurs statuts possibles pour
-/// un même `error-tag`. Entrée de [`status_http`].
+/// The HTTP case where an error occurs, when RFC 8040 §7 allows several statuses for
+/// the same `error-tag`. Entry of [`status_http`].
 ///
 /// ```
 /// use nos_north::errors::SituationHttp;
@@ -474,38 +474,38 @@ impl ErrorLabel {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SituationHttp {
-    /// Cas général (statut par défaut du tag).
+    /// General case (default status of the tag).
     #[default]
     General,
-    /// `invalid-value` : la ressource cible n'existe pas (`404`).
+    /// `invalid-value`: the target resource does not exist (`404`).
     AbsentTargetResource,
-    /// `invalid-value` : `Accept` que le serveur ne sert pas (`406`).
+    /// `invalid-value`: `Accept` that the server does not serve (`406`).
     RepresentationNotServed,
-    /// `access-denied` : le client n'est pas authentifié (`401`).
+    /// `access-denied`: the client is not authenticated (`401`).
     NotAuthenticated,
-    /// `operation-not-supported` : méthode refusée sur cette ressource (`405`).
+    /// `operation-not-supported`: method refused on this resource (`405`).
     MethodDenied,
-    /// `operation-failed` : précondition `If-Match` ou `If-Unmodified-Since` fausse (`412`).
+    /// `operation-failed`: precondition `If-Match` or `If-Unmodified-Since` false (`412`).
     FalsePrecondition,
-    /// `too-big` : c'est la **réponse** qui est trop grosse (`400`).
+    /// `too-big`: it is the **response** that is too large (`400`).
     ResponseTooBig,
-    /// `invalid-value` : type de contenu du corps non pris en charge (`415`).
+    /// `invalid-value`: body content type not supported (`415`).
     UnsupportedMediaType,
 }
 
-/// **Table unique** `error-tag` → statut HTTP (RFC 8040 §7, `RFC8040-7.1-MUST-2`), partagée par
-/// RESTCONF et JSON-RPC. Fonction écrite, pure, `match` exhaustif sur les 19 `error-tag`.
+/// **Single table** `error-tag` → HTTP status (RFC 8040 §7, `RFC8040-7.1-MUST-2`), shared by
+/// RESTCONF and JSON-RPC. Written function, pure, `match` exhaustive over the 19 `error-tag`.
 ///
-/// | `error-tag` | Cas général | Autres cas |
+/// | `error-tag` | General case | Other cases |
 /// |---|---|---|
 /// | `in-use`, `lock-denied`, `resource-denied`, `data-exists`, `data-missing` | 409 | |
-/// | `invalid-value` | 400 | 404 (cible absente), 406 (`Accept`), 415 (type de contenu) |
-/// | `too-big` | 413 | 400 (réponse trop grosse) |
+/// | `invalid-value` | 400 | 404 (target absent), 406 (`Accept`), 415 (content type) |
+/// | `too-big` | 413 | 400 (response too large) |
 /// | `missing-attribute`, `bad-attribute`, `unknown-attribute`, `missing-element`, `bad-element`, `unknown-element`, `unknown-namespace`, `malformed-message` | 400 | |
-/// | `access-denied` | 403 | 401 (non authentifié) |
+/// | `access-denied` | 403 | 401 (not authenticated) |
 /// | `rollback-failed` | 500 | |
-/// | `operation-not-supported` | 501 | 405 (méthode refusée) |
-/// | `operation-failed` | 500 | 412 (précondition fausse) |
+/// | `operation-not-supported` | 501 | 405 (method refused) |
+/// | `operation-failed` | 500 | 412 (precondition false) |
 ///
 /// ```
 /// use nos_north::errors::{status_http, ErrorLabel, SituationHttp};
@@ -556,13 +556,13 @@ pub fn status_http(label: ErrorLabel, situation: SituationHttp) -> u16 {
     }
 }
 
-/// `error-type` et `error-tag` d'une [`NorthError`] telle que les portes la présentent. Le corps est
-/// écrit par WP411 ; la table est dans la proposition WP402 (§ 8) : `Protocol` garde ses champs ;
-/// `Usage` donne `application` / `invalid-value` ; `Data` reprend `DataError::netconf_label` ;
-/// `Transaction`, `Device`, `Storage`, `Service`, `Packages` (J6) donnent `application` / `operation-failed`
-/// (`lock-denied` pour un verrou refusé, `in-use` pour un conflit de transaction ou une confirmation en
-/// cours) ; `Limit` donne `protocol` / `too-big` ; `Authentication` donne `protocol` /
-/// `access-denied` ; `Tls` donne `transport` / `operation-failed`.
+/// `error-type` and `error-tag` of a [`NorthError`] as the listeners present it. The body is
+/// written by WP411; the table is in the WP402 proposal (§ 8): `Protocol` keeps its fields;
+/// `Usage` gives `application` / `invalid-value`; `Data` takes up `DataError::netconf_label`;
+/// `Transaction`, `Device`, `Storage`, `Service`, `Packages` (J6) give `application` / `operation-failed`
+/// (`lock-denied` for a refused lock, `in-use` for a transaction conflict or a confirmation in
+/// progress); `Limit` gives `protocol` / `too-big`; `Authentication` gives `protocol` /
+/// `access-denied`; `Tls` gives `transport` / `operation-failed`.
 ///
 /// ```no_run
 /// use nos_north::errors::{label_of, NorthError};
@@ -622,7 +622,7 @@ pub fn label_of(error: &NorthError) -> (ErrorType, ErrorLabel) {
     }
 }
 
-/// Code de sortie des erreurs J7, sans inclure l'argument fautif ni l'identifiant de ressource.
+/// Exit code of J7 errors, without including the offending argument or the resource identifier.
 pub fn exit_code_command_j7(error: &CommandErrorJ7) -> ExitCode {
     match error {
         CommandErrorJ7::UnknownCommand
@@ -634,37 +634,37 @@ pub fn exit_code_command_j7(error: &CommandErrorJ7) -> ExitCode {
     }
 }
 
-/// Convertit une erreur J7 en erreur de porte sans recopier la valeur fautive.
+/// Converts a J7 error into a listener error without copying the offending value.
 pub fn northbound_command_j7_error(error: CommandErrorJ7) -> NorthError {
     NorthError::CommandJ7(error)
 }
 
-/// Code de sortie d'une [`TxnError`] : la table complète des 30 variantes (17 de J1, §6 de la
-/// proposition WP106, et 14 de J2, §9 de WP203). `match` exhaustif.
+/// Exit code of a [`TxnError`]: the full table of 30 variants (17 of J1, §6 of the
+/// WP106 proposal, and 14 of J2, §9 of WP203). `match` exhaustive.
 ///
-/// | Variante | Code | Sens |
+/// | Variant | Code | Meaning |
 /// |---|---|---|
-/// | `ValidationDenied`, `Data`, **J2** `DeviceValidationDenied` | 7 | validation refusée, rien d'envoyé |
-/// | `DifferentFingerprint`, `ExpiredPlan`, `UnfinishedTransaction` | 5 | recalculer le plan (après `sync-from` pour la dernière) |
-/// | `VerificationFailed`, `UnverifiedApplication` | 4 | l'équipement a été modifié |
-/// | `OutOfSync` | 1 | écart détecté, rien envoyé |
-/// | `DeviceFailure` d'effet `Unchanged` | 3 | connexion ou équipement, `running` inchangé |
-/// | `DeviceFailure` d'effet `Uncertain` | 10 | effet inconnu : lancer `check-sync` |
-/// | `DeviceFailure` d'effet `Modified` | 4 | l'équipement a été modifié (`apply_plan` ne le produit pas) |
-/// | `Device` | 3 | erreur de `nos-devices` avant tout contact (voir ci-dessous) |
-/// | `Storage`, `UnrecordedCopy` | 6 | `UnrecordedCopy` : l'équipement est modifié |
+/// | `ValidationDenied`, `Data`, **J2** `DeviceValidationDenied` | 7 | validation refused, nothing sent |
+/// | `DifferentFingerprint`, `ExpiredPlan`, `UnfinishedTransaction` | 5 | recompute the plan (after `sync-from` for the last one) |
+/// | `VerificationFailed`, `UnverifiedApplication` | 4 | the device was modified |
+/// | `OutOfSync` | 1 | drift detected, nothing sent |
+/// | `DeviceFailure` with effect `Unchanged` | 3 | connection or device, `running` unchanged |
+/// | `DeviceFailure` with effect `Uncertain` | 10 | effect unknown: run `check-sync` |
+/// | `DeviceFailure` with effect `Modified` | 4 | the device was modified (`apply_plan` does not produce it) |
+/// | `Device` | 3 | error in `nos-devices` before any contact (see below) |
+/// | `Storage`, `UnrecordedCopy` | 6 | `UnrecordedCopy`: the device is modified |
 /// | `UnknownDevice`, `DeviceNotSynchronized` | 9 | |
-/// | `DifferentDevice`, `InvalidFingerprint`, `InvalidIdentifier` | 2 | erreur d'utilisation |
-/// | **J2** `TransactionConflict`, `LockNotObtained`, `ConfirmationExpired` | 5 | recalculer le plan, relancer, ou `transaction resume` |
-/// | **J2** `IncompleteAbandon`, `ManualChangeDetected` | 10 | effet inconnu sur au moins un équipement : `transaction resume` (avec `--overwrite` pour le second) |
-/// | **J2** `UnknownConfirmation` | 9 | aucune confirmation de cet identifiant |
-/// | **J2** `LockAlreadyHeld`, `UnsupportedConfirmation`, `AmbiguousConfirmation`, `InvalidToken`, `DeviceAlreadyModified`, `EmptyTransaction`, `InvalidSettings` | 2 | erreur d'utilisation |
+/// | `DifferentDevice`, `InvalidFingerprint`, `InvalidIdentifier` | 2 | usage error |
+/// | **J2** `TransactionConflict`, `LockNotObtained`, `ConfirmationExpired` | 5 | recompute the plan, retry, or `transaction resume` |
+/// | **J2** `IncompleteAbandon`, `ManualChangeDetected` | 10 | effect unknown on at least one device: `transaction resume` (with `--overwrite` for the second) |
+/// | **J2** `UnknownConfirmation` | 9 | no confirmation for this identifier |
+/// | **J2** `LockAlreadyHeld`, `UnsupportedConfirmation`, `AmbiguousConfirmation`, `InvalidToken`, `DeviceAlreadyModified`, `EmptyTransaction`, `InvalidSettings` | 2 | usage error |
 ///
-/// `Device(e)` rend **3**, quelle que soit `e` : c'est la table du WP106 (« `Device` → 3 »).
-/// C'est la variante rangée par `nos-txn` lui-même (identifiants absents, profil incompatible,
-/// capacités inconnues, inventaire illisible) ; les erreurs d'inventaire de la commande
-/// (`device <id> add`, `remove`) passent par [`NorthError::Device`] et
-/// [`exit_code_device`], qui distingue les cas.
+/// `Device(e)` returns **3**, whatever `e`: this is the WP106 table (« `Device` → 3 »).
+/// It is the variant filed under `nos-txn` itself (missing identifiers, incompatible profile,
+/// unknown capabilities, unreadable inventory); the inventory errors of the command
+/// (`device <id> add`, `remove`) go through [`NorthError::Device`] and
+/// [`exit_code_device`], which distinguishes the cases.
 ///
 /// ```
 /// use nos_north::commands::ExitCode;
@@ -705,7 +705,7 @@ pub fn exit_code_transaction(error: &TxnError) -> ExitCode {
         TxnError::DifferentDevice { .. }
         | TxnError::InvalidFingerprint { .. }
         | TxnError::InvalidIdentifier { .. } => ExitCode::Usage,
-        // J2 (WP203) : voir la table du § 9 de la proposition.
+        // J2 (WP203): see the § 9 table of the proposal.
         TxnError::TransactionConflict { .. }
         | TxnError::LockNotObtained { .. }
         | TxnError::ConfirmationExpired { .. } => ExitCode::ExpiredPlan,
@@ -723,20 +723,20 @@ pub fn exit_code_transaction(error: &TxnError) -> ExitCode {
     }
 }
 
-/// Code de sortie d'une [`DeviceError`] (14 variantes de J1, WP105 §6, plus 4 de J2). `match`
-/// exhaustif.
+/// Exit code of a [`DeviceError`] (14 variants of J1, WP105 §6, plus 4 of J2). `match`
+/// exhaustive.
 ///
-/// | Variante | Code |
+/// | Variant | Code |
 /// |---|---|
 /// | `UnknownDevice`, `Duplicate`, `UnknownProfile` | 9 |
-/// | `UnknownCapabilities` | 3 (même code par `TxnError::Device` et par `NorthError::Device` : code unique) |
+/// | `UnknownCapabilities` | 3 (same code for `TxnError::Device` and for `NorthError::Device`: single code) |
 /// | `AbsentCredentials`, `Connection`, `IncompatibleProfile` | 3 |
-/// | `Data` | 3 (lecture de l'équipement) |
+/// | `Data` | 3 (reading the device) |
 /// | `Models` | 8 |
 /// | `Storage`, `InventoryStorage`, `CorruptRecord` | 6 |
-/// | `InventoryInvalid`, `InvalidName` | 2 (champ ou nom refusé : erreur d'utilisation) |
-/// | **J2** `AbsentMasterKey`, `DecryptionImpossible` | 3 (les identifiants ne sont pas utilisables) |
-/// | **J2** `InvalidMasterKey`, `InvalidModification` | 2 (réglage ou valeur refusés) |
+/// | `InventoryInvalid`, `InvalidName` | 2 (field or name refused: usage error) |
+/// | **J2** `AbsentMasterKey`, `DecryptionImpossible` | 3 (the credentials are not usable) |
+/// | **J2** `InvalidMasterKey`, `InvalidModification` | 2 (setting or value refused) |
 ///
 /// ```
 /// use nos_devices::errors::DeviceError;
@@ -771,16 +771,16 @@ pub fn exit_code_device(error: &DeviceError) -> ExitCode {
     }
 }
 
-/// Code de sortie d'une [`ServiceError`] (J3, WP302 §9). `match` exhaustif, sans branche joker.
+/// Exit code of a [`ServiceError`] (J3, WP302 §9). `match` exhaustive, without wildcard branch.
 ///
-/// | Variante | Code |
+/// | Variant | Code |
 /// |---|---|
 /// | `UnknownServicePoint`, `InstanceUnknown`, `InstanceAlreadyExisting` | 9 |
 /// | `OperationsConflict`, `ServicePointAlreadyRecorded`, `UnavailableFormat`, `InvalidDevice` | 2 |
 /// | `MemoryStorage`, `CorruptedMemory` | 6 |
 /// | `Template`, `Data`, `CallbackFailed`, `LimitExceeded` | 7 |
 /// | `AbsentDeviceSchema` | 8 |
-/// | `ServiceConflict` | 5 (recalculer le plan) |
+/// | `ServiceConflict` | 5 (recompute the plan) |
 /// | `Transaction(e)` | [`exit_code_transaction`] |
 ///
 /// ```
@@ -855,106 +855,106 @@ mod tests {
     }
 }
 
-/// Erreurs normalisées du moteur NACM de WP710.
+/// Normalized errors of the WP710 NACM engine.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum NacmError {
-    /// Le client n'est pas autorisé à lire ou modifier la cible.
+    /// The client is not authorized to read or modify the target.
     #[error("accès refusé")]
     AccessDenied,
-    /// Le modèle `ietf-netconf-acm` demandé est absent ou incompatible.
+    /// The requested `ietf-netconf-acm` model is missing or incompatible.
     #[error("modèle NACM invalide")]
     InvalidModel,
-    /// La configuration contient une règle contradictoire ou mal formée.
+    /// The configuration contains a contradictory or malformed rule.
     #[error("configuration NACM invalide")]
     InvalidConfiguration,
-    /// L'utilisateur est absent de l'instantané d'identités.
+    /// The user is absent from the identity snapshot.
     #[error("utilisateur NACM inconnu")]
     UnknownUser,
-    /// Une règle ne peut pas être évaluée sans ambiguïté.
+    /// A rule cannot be evaluated unambiguously.
     #[error("règle NACM invalide")]
     InvalidRule,
-    /// La lecture a été refusée sans révéler la cible.
+    /// The read was refused without revealing the target.
     #[error("accès refusé")]
     ReadDenied,
-    /// La configuration NACM n'a pas pu être chargée.
+    /// The NACM configuration could not be loaded.
     #[error("configuration NACM indisponible")]
     Configuration,
 }
 
-/// Erreurs normalisées du gestionnaire de notifications de WP716.
+/// Normalized errors of the WP716 notification manager.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum NorthFlowError {
-    /// Nom de flux absent du catalogue publié.
+    /// Stream name absent from the published catalog.
     #[error("flux d'événements inconnu")]
     UnknownFlow,
-    /// Rejeu purgé; RFC 8639 refuse sans watermark avec `reason = replay-unsupported`.
+    /// Replay purged; RFC 8639 refuses without watermark with `reason = replay-unsupported`.
     #[error("rejeu non disponible")]
     ReplayUnavailable,
-    /// L'abonnement ciblé n'existe plus.
+    /// The targeted subscription no longer exists.
     #[error("abonnement inconnu")]
     UnknownSubscription,
-    /// La file de l'abonné a atteint sa capacité maximale.
+    /// The subscriber's queue has reached its maximum capacity.
     #[error("tampon d'événements plein")]
     FullBuffer,
-    /// Échec de sérialisation de l'événement.
+    /// Event serialization failure.
     #[error("encodage d'événement impossible")]
     Encoding,
-    /// Permission d'accès au flux refusée.
+    /// Stream access permission denied.
     #[error("accès au flux refusé")]
     AccessDenied,
-    /// Capacité absente ou supérieure à la limite configurée.
+    /// Capability absent or above the configured limit.
     #[error("capacité d'abonnement invalide")]
     AbsentCapability,
-    /// Fenêtre temporelle ou forme de souscription invalide.
+    /// Invalid time window or subscription form.
     #[error("demande de souscription invalide")]
     InvalidRequest,
-    /// Gestionnaire de souscriptions non raccordé.
+    /// Subscription manager not connected.
     #[error("gestionnaire de souscriptions indisponible")]
     Unavailable,
 }
 
-/// Erreurs de l'endpoint d'événements RESTCONF.
+/// Errors from the RESTCONF event endpoint.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum RestconfEventError {
-    /// Service d'événements indisponible.
+    /// Event service unavailable.
     #[error("flux d'événements indisponible")]
     Unavailable,
-    /// Permission NACM absente.
+    /// NACM permission absent.
     #[error("accès au flux refusé")]
     Nacm,
-    /// Charge utile non encodable.
+    /// Payload cannot be encoded.
     #[error("encodage d'événement impossible")]
     Encoding,
-    /// Taille maximale de la charge utile atteinte.
+    /// Maximum payload size reached.
     #[error("taille d'événement dépassée (maximum {maximum} octets)")]
     SizeExceeded {
-        /// Taille maximale acceptée.
+        /// Maximum accepted size.
         maximum: usize,
     },
-    /// Délai d'attente du flux dépassé.
+    /// Stream timeout exceeded.
     #[error("délai du flux dépassé")]
     TimeoutExceeded,
 }
 
-/// Erreurs normalisées des commandes d'exploitation J7.
+/// Normalized errors of J7 operational commands.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum CommandErrorJ7 {
-    /// Nom de commande non reconnu par le parseur J7.
+    /// Command name not recognized by the J7 parser.
     #[error("commande J7 inconnue")]
     UnknownCommand,
-    /// Refus NACM avant tout appel métier.
+    /// NACM denial before any business call.
     #[error("accès refusé")]
     AccessDenied,
-    /// Argument manquant, mal formé ou hors limites.
+    /// Argument missing, malformed or out of bounds.
     #[error("argument J7 invalide")]
     InvalidArgument,
-    /// Ressource demandée absente; l'identifiant n'est pas inclus.
+    /// Requested resource absent; the identifier is not included.
     #[error("ressource absente")]
     AbsentResource,
-    /// Panne persistante du service métier.
+    /// Persistent failure of the business service.
     #[error("service métier indisponible")]
     PersistentFailure,
-    /// Autre échec métier sans détail sensible.
+    /// Other business failure without sensitive detail.
     #[error("exécution de commande J7 impossible")]
     Execution,
 }

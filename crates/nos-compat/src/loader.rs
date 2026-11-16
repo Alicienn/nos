@@ -1,21 +1,21 @@
-//! Chargement minimal d'un paquet NSO en dossier (contrat de WP301).
+//! Minimal loading of an NSO package from a folder (contract of WP301).
 //!
-//! Un paquet NSO est un dossier dont le nom est le nom du paquet et qui contient
-//! `package-meta-data.xml` à sa racine (`NSO-PKG-STRUCTURE-01`, `-02`). J3 lit seulement :
+//! An NSO package is a folder whose name is the package name and which contains
+//! `package-meta-data.xml` at its root (`NSO-PKG-STRUCTURE-01`, `-02`). J3 only reads:
 //!
-//! - le descripteur : `name`, `package-version`, `required-package/name`, `component/name`,
-//!   `component/application/python-class-name` ;
-//! - les modèles YANG sources `src/yang/*.yang` (les fichiers compilés `load-dir/*.fxs` sont
-//!   ignorés) ;
-//! - les templates : tous les `*.xml` de `templates/` et de ses sous-dossiers.
+//! - the descriptor: `name`, `package-version`, `required-package/name`, `component/name`,
+//!   `component/application/python-class-name`;
+//! - the YANG source models `src/yang/*.yang` (the compiled files `load-dir/*.fxs` are
+//!   ignored);
+//! - the templates: all the `*.xml` of `templates/` and of its subfolders.
 //!
-//! Les composants Python sont lus mais jamais exécutés en J3 ([`PackageComponent::run`] rend
-//! toujours `false`). Les archives `.tar` / `.tar.gz` sont hors J3. Le chargeur n'écrit rien sur le
-//! disque, n'ouvre aucune connexion et ne lance aucun processus.
+//! Python components are read but never executed in J3 ([`PackageComponent::run`] always
+//! returns `false`). The `.tar` / `.tar.gz` archives are out of J3. The loader
+//! writes nothing to disk, opens no connection and starts no process.
 //!
-//! **J6 (WP601)** : la seconde moitié du fichier (après `resolve_template_names` et
-//! `template_content`) ajoute le chargeur complet : [`Loader`], [`ConfigLoader`],
-//! [`PackageSet`], [`PackageState`], [`ReloadReport`]... Les fonctions de J3 ne changent pas.
+//! **J6 (WP601)**: the second half of this file (after `resolve_template_names` and
+//! `template_content`) adds the full loader: [`Loader`], [`ConfigLoader`],
+//! [`PackageSet`], [`PackageState`], [`ReloadReport`]... The J3 functions do not change.
 //!
 //! ```no_run
 //! use std::path::Path;
@@ -39,16 +39,16 @@ use quick_xml::events::Event;
 
 use crate::errors::CompatError;
 
-/// Nom du fichier descripteur, à la racine du paquet.
+/// Name of the descriptor file, at the root of the package.
 pub const DESCRIPTOR_FILE: &str = "package-meta-data.xml";
 
-/// Dossier des templates, sous la racine du paquet.
+/// Templates folder, under the package root.
 pub const TEMPLATES_FOLDER: &str = "templates";
 
-/// Dossier des modèles YANG sources, sous la racine du paquet.
+/// Source YANG models folder, under the package root.
 pub const YANG_FOLDER: &str = "src/yang";
 
-/// Un template XML d'un paquet.
+/// An XML template of a package.
 ///
 /// ```
 /// use std::path::PathBuf;
@@ -59,14 +59,14 @@ pub const YANG_FOLDER: &str = "src/yang";
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageTemplate {
-    /// Chemin relatif à `templates/`, sans `.xml`, séparateur `/`.
+    /// Path relative to `templates/`, without `.xml`, separator `/`.
     name: String,
-    /// Le fichier, construit à partir du dossier donné au chargement.
+    /// The file, built from the folder given at loading.
     file: PathBuf,
 }
 
 impl PackageTemplate {
-    /// Construit un template, sans aucun contrôle ni accès au disque.
+    /// Builds a template, without any check or disk access.
     ///
     /// ```
     /// use std::path::PathBuf;
@@ -82,7 +82,7 @@ impl PackageTemplate {
         }
     }
 
-    /// Nom du template : chemin relatif à `templates/`, sans `.xml`, séparateur `/`.
+    /// Template name: path relative to `templates/`, without `.xml`, separator `/`.
     ///
     /// ```
     /// use std::path::PathBuf;
@@ -94,7 +94,7 @@ impl PackageTemplate {
         &self.name
     }
 
-    /// Le fichier du template.
+    /// The template file.
     ///
     /// ```
     /// use std::path::PathBuf;
@@ -107,7 +107,7 @@ impl PackageTemplate {
     }
 }
 
-/// Genre d'un composant de paquet.
+/// Kind of a package component.
 ///
 /// ```
 /// use nos_compat::loader::ComponentKind;
@@ -116,13 +116,13 @@ impl PackageTemplate {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ComponentKind {
-    /// `component/application/python-class-name` présent.
+    /// `component/application/python-class-name` present.
     Python,
-    /// Tout autre composant (Java, NED, mise à jour...), lu mais ignoré.
+    /// Any other component (Java, NED, upgrade...), read but ignored.
     Other,
 }
 
-/// Un composant déclaré par le descripteur.
+/// A component declared by the descriptor.
 ///
 /// ```
 /// use nos_compat::loader::{PackageComponent, ComponentKind};
@@ -133,16 +133,16 @@ pub enum ComponentKind {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageComponent {
-    /// Nom du composant.
+    /// Component name.
     name: String,
-    /// Genre.
+    /// Kind.
     kind: ComponentKind,
-    /// Classe Python, pour un composant Python.
+    /// Python class, for a Python component.
     python_class: Option<String>,
 }
 
 impl PackageComponent {
-    /// Construit un composant, sans aucun contrôle.
+    /// Builds a component, without any check.
     ///
     /// ```
     /// use nos_compat::loader::{PackageComponent, ComponentKind};
@@ -162,7 +162,7 @@ impl PackageComponent {
         }
     }
 
-    /// Nom du composant.
+    /// Component name.
     ///
     /// ```
     /// use nos_compat::loader::{PackageComponent, ComponentKind};
@@ -173,7 +173,7 @@ impl PackageComponent {
         &self.name
     }
 
-    /// Genre du composant.
+    /// Component kind.
     ///
     /// ```
     /// use nos_compat::loader::{PackageComponent, ComponentKind};
@@ -185,7 +185,7 @@ impl PackageComponent {
         self.kind
     }
 
-    /// Classe Python (`python-class-name`) d'un composant Python, `None` sinon.
+    /// Python class (`python-class-name`) of a Python component, `None` otherwise.
     ///
     /// ```
     /// use nos_compat::loader::{PackageComponent, ComponentKind};
@@ -196,7 +196,7 @@ impl PackageComponent {
         self.python_class.as_deref()
     }
 
-    /// Le composant est-il exécuté ? Toujours `false` en J3 (aucun interpréteur avant J6).
+    /// Is the component executed? Always `false` in J3 (no interpreter before J6).
     ///
     /// ```
     /// use nos_compat::loader::{PackageComponent, ComponentKind};
@@ -208,7 +208,7 @@ impl PackageComponent {
     }
 }
 
-/// Un paquet NSO lu depuis un dossier.
+/// A NSO package read from a folder.
 ///
 /// ```
 /// use std::path::PathBuf;
@@ -221,25 +221,25 @@ impl PackageComponent {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
-    /// Nom du dossier.
+    /// Folder name.
     name: String,
     /// `package-version`.
     version: Option<String>,
-    /// Le dossier tel que donné au chargement.
+    /// The folder as given at loading.
     folder: PathBuf,
-    /// Noms des `required-package`, dans l'ordre du descripteur, sans doublon.
+    /// Names of the `required-package`, in descriptor order, without duplicates.
     dependencies: Vec<String>,
-    /// Fichiers `src/yang/*.yang`, triés par nom de fichier.
+    /// `src/yang/*.yang` files, sorted by file name.
     yang_models: Vec<PathBuf>,
-    /// Templates, triés par nom.
+    /// Templates, sorted by name.
     templates: Vec<PackageTemplate>,
-    /// Composants, dans l'ordre du descripteur.
+    /// Components, in descriptor order.
     components: Vec<PackageComponent>,
 }
 
 impl Package {
-    /// Construit un paquet à la main, sans aucun contrôle (ni disque, ni validité du nom). Utile
-    /// pour `sort` et `resolve_template_names` dans les tests.
+    /// Builds a package by hand, without any check (neither disk
+    /// nor name validity). Useful for `sort` and `resolve_template_names` in tests.
     ///
     /// ```
     /// use std::path::PathBuf;
@@ -268,7 +268,7 @@ impl Package {
         }
     }
 
-    /// Nom du paquet : le nom du **dossier** (`NSO-PKG-STRUCTURE-02`), pas le `name` du descripteur.
+    /// Package name: the name of the **folder** (`NSO-PKG-STRUCTURE-02`), not the `name` of the descriptor.
     ///
     /// ```
     /// use std::path::PathBuf;
@@ -281,7 +281,7 @@ impl Package {
         &self.name
     }
 
-    /// `package-version` du descripteur, `None` si absent (le texte n'est pas contrôlé en J3).
+    /// `package-version` of the descriptor, `None` if absent (the text is not checked in J3).
     ///
     /// ```
     /// use std::path::PathBuf;
@@ -294,7 +294,7 @@ impl Package {
         self.version.as_deref()
     }
 
-    /// Le dossier du paquet, tel que donné à `do_load`.
+    /// The package folder, as given to `do_load`.
     ///
     /// ```
     /// use std::path::PathBuf;
@@ -307,8 +307,8 @@ impl Package {
         &self.folder
     }
 
-    /// Noms des paquets requis (`required-package/name`), dans l'ordre du descripteur ; un nom
-    /// répété n'est gardé qu'une fois (première occurrence).
+    /// Names of the required packages (`required-package/name`), in descriptor order; a
+    /// repeated name is kept only once (first occurrence).
     ///
     /// ```
     /// use std::path::PathBuf;
@@ -321,7 +321,7 @@ impl Package {
         &self.dependencies
     }
 
-    /// Les fichiers `src/yang/*.yang` du paquet (pas de sous-dossier), triés par nom de fichier.
+    /// The `src/yang/*.yang` files of the package (no subfolder), sorted by file name.
     ///
     /// ```
     /// use std::path::PathBuf;
@@ -334,7 +334,7 @@ impl Package {
         &self.yang_models
     }
 
-    /// Les templates du paquet, triés par nom (ordre des octets).
+    /// The package templates, sorted by name (byte order).
     ///
     /// ```
     /// use std::path::PathBuf;
@@ -347,7 +347,7 @@ impl Package {
         &self.templates
     }
 
-    /// Les composants du descripteur, dans l'ordre du texte.
+    /// The components of the descriptor, in text order.
     ///
     /// ```
     /// use std::path::PathBuf;
@@ -360,10 +360,10 @@ impl Package {
         &self.components
     }
 
-    /// Charge le paquet du dossier donné. Le nom du paquet est le dernier élément du chemin tel
-    /// que donné (voir la proposition WP301, §4). Règles et erreurs : `MissingPackage` (pas un
-    /// dossier), `InvalidPackageName`, `InvalidDescriptor` (absent, mal formé, sans `name`, racine
-    /// autre que `ncs-package`, `DOCTYPE`, plus de 1 Mio), `LinkOutOfPackage`, `Io`. Aucune écriture.
+    /// Loads the package from the given folder. The package name is the last
+    /// element of the path as given (see the WP301 proposal, §4). Rules and
+    /// errors: `MissingPackage` (not a folder), `InvalidPackageName`, `InvalidDescriptor` (absent, malformed, without `name`,
+    /// root other than `ncs-package`, `DOCTYPE`, more than 1 MiB), `LinkOutOfPackage`, `Io`. No write.
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -403,8 +403,8 @@ impl Package {
         let source_dir = folder.join("src");
         let yang_dir = folder.join(YANG_FOLDER);
 
-        // Toutes les cibles sont contrôlées avant d'interpréter le descripteur : c'est l'ordre
-        // d'erreur fixé par WP301 §4.2.
+        // All targets are checked before interpreting the
+        // descriptor: this is the error order fixed by WP301 §4.2.
         verify_link(&root, &descriptor)?;
         verify_tree(&root, &templates_dir, true)?;
         verify_link(&root, &source_dir)?;
@@ -493,11 +493,11 @@ impl Package {
     }
 }
 
-/// Charge chaque sous-dossier de `folder` qui contient `package-meta-data.xml`, puis les ordonne
-/// avec [`sort`]. Les fichiers et les sous-dossiers sans descripteur sont ignorés.
+/// Loads each subfolder of `folder` that contains `package-meta-data.xml`, then orders them
+/// with [`sort`]. Files and subfolders without a descriptor are ignored.
 ///
-/// Erreurs : `MissingPackage` (le dossier n'existe pas), celles de [`Package::do_load`], celles
-/// d'[`sort`].
+/// Errors: `MissingPackage` (the folder does not
+/// exist), those of [`Package::do_load`], those of [`sort`].
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -516,7 +516,7 @@ pub fn load_folder(folder: &Path) -> Result<Vec<Package>, CompatError> {
     sort(packages)
 }
 
-/// Résultat de [`load_folder_tolerant`] : les paquets sains et ceux qui ont été écartés.
+/// Result of [`load_folder_tolerant`]: the healthy packages and those that were discarded.
 ///
 /// ```
 /// use nos_compat::loader::LoadingResult;
@@ -526,17 +526,17 @@ pub fn load_folder(folder: &Path) -> Result<Vec<Package>, CompatError> {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadingResult {
-    /// Paquets chargés, ordonnés comme par [`sort`].
+    /// Loaded packages, ordered as by [`sort`].
     pub packages: Vec<Package>,
-    /// Paquets écartés : (nom du dossier, erreur), dans l'ordre où ils ont été écartés.
+    /// Discarded packages: (folder name, error), in the order they were discarded.
     pub discarded: Vec<(String, CompatError)>,
 }
 
-/// Comme [`load_folder`], mais un paquet défaillant est écarté et signalé au lieu d'arrêter le
-/// chargement. Procédure : sous-dossiers par ordre de nom ; [`Package::do_load`] un par un (une
-/// erreur écarte ce paquet seul) ; [`sort`] ; sur `MissingDependency` le paquet désigné est
-/// retiré, sur `DependencyCycle` tous les paquets du cycle sont retirés, puis `sort` est
-/// rappelé jusqu'au succès. Seule `MissingPackage` (le dossier lui-même) est une erreur.
+/// Like [`load_folder`], but a failing package is discarded and reported instead of
+/// stopping the loading. Procedure: subfolders in name order; [`Package::do_load`] one by one
+/// (an error discards that package alone); [`sort`]; on `MissingDependency` the designated package
+/// is removed, on `DependencyCycle` all packages of the cycle are removed, then `sort` is
+/// called again until success. Only `MissingPackage` (the folder itself) is an error.
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -602,10 +602,10 @@ pub fn load_folder_tolerant(folder: &Path) -> Result<LoadingResult, CompatError>
     }
 }
 
-/// Ordonne les paquets : un paquet vient après tous ceux qu'il requiert ; à chaque pas, parmi les
-/// paquets prêts, le plus petit nom (ordre des octets) passe en premier.
+/// Orders the packages: a package comes after all those it requires; at each
+/// step, among the ready packages, the smallest name (byte order) goes first.
 ///
-/// Erreurs, dans cet ordre : `DuplicatePackage`, `MissingDependency`, `DependencyCycle`.
+/// Errors, in this order: `DuplicatePackage`, `MissingDependency`, `DependencyCycle`.
 ///
 /// ```no_run
 /// use nos_compat::loader::{sort, Package};
@@ -662,10 +662,10 @@ pub fn sort(packages: Vec<Package>) -> Result<Vec<Package>, CompatError> {
     Ok(outcome)
 }
 
-/// Noms des templates de tous les paquets (`NSO-TEMPLATE-STRUCTURE-05`) : le nom simple (chemin
-/// sans `.xml`) quand un seul paquet le définit ; `<package>:<path>` pour **chacun** des paquets
-/// qui le définissent quand il y en a plusieurs (le nom simple disparaît). Dans le préfixe, `:` et
-/// `\` sont précédés de `\`.
+/// Names of the templates of all packages (`NSO-TEMPLATE-STRUCTURE-05`): the simple name (path
+/// without `.xml`) when a single package defines it; `<package>:<path>` for **each** of the
+/// packages that define it when there are several (the simple name
+/// disappears). In the prefix, `:` and `\` are preceded by `\`.
 ///
 /// ```no_run
 /// use nos_compat::loader::{resolve_template_names, Package};
@@ -700,8 +700,8 @@ pub fn resolve_template_names(packages: &[Package]) -> BTreeMap<String, PackageT
     outcome
 }
 
-/// Lit le contenu d'un template (texte UTF-8). Erreur `Io` si le fichier est illisible ou n'est
-/// pas de l'UTF-8.
+/// Reads the content of a template (UTF-8 text). Error
+/// `Io` if the file is unreadable or is not UTF-8.
 ///
 /// ```no_run
 /// use nos_compat::loader::{template_content, PackageTemplate};
@@ -1162,23 +1162,23 @@ fn find_cycle(remaining_entries: &BTreeSet<String>, packages: &BTreeMap<String, 
 }
 
 // =================================================================================================
-// J6 (contrat de WP601, corps de WP611) : chargement complet, composants, archives, rechargement.
+// J6 (WP601 contract, WP611 body): full loading, components, archives, reloading.
 //
-// Tout ce qui précède dans ce fichier est le chargeur minimal de J3 et **ne change pas** : les
-// tests de `tests/chargeur_j3.rs` compilent toujours. Les types ci-dessous sont nouveaux ; deux noms
-// existent aussi dans `meta_package` : `ComponentKind` (J3, ici : deux valeurs ; J6, dans
-// `meta_package` : les quatre types d'un composant). Aucun ne remplace l'autre.
+// Everything above in this file is the minimal J3 loader and **does not
+// change**: the tests of `tests/chargeur_j3.rs` still compile. The types below are new; two
+// names also exist in `meta_package`: `ComponentKind` (J3, here: two values; J6, in `meta_package`: the four
+// types of a component). Neither replaces the other.
 // =================================================================================================
 
-/// Taille maximale d'un fichier de paquet lu par le chargeur (YANG, template, métadonnées) : 8 Mio. Le
-/// chargeur lit toujours par `take(PACKAGE_FILE_SIZE_MAX + 1)` : s'il obtient un octet de plus que
-/// la borne, il rend `LimitExceeded` (jamais une lecture sans borne, même si le fichier grandit entre
-/// le contrôle et la lecture).
+/// Maximum size of a package file read by the loader (YANG, template,
+/// metadata): 8 MiB. The loader always reads through `take(PACKAGE_FILE_SIZE_MAX + 1)`: if it gets one
+/// byte more than the limit, it returns `LimitExceeded` (never an unbounded read,
+/// even if the file grows between the check and the read).
 pub const PACKAGE_FILE_SIZE_MAX: u64 = 8 * 1024 * 1024;
 
-/// Limites appliquées à l'ouverture d'une archive (`.tar`, `.tar.gz`, `.tgz`). Une archive est une
-/// donnée externe : aucun chemin, taille ou nombre annoncé n'est utilisé avant d'avoir été borné
-/// (`BRIEF-TEST-7`). Au-delà d'une limite : `InvalidArchive` ou `LimitExceeded`.
+/// Limits applied when opening an archive (`.tar`, `.tar.gz`, `.tgz`). An
+/// archive is external data: no path, size or announced count is
+/// used before being bounded (`BRIEF-TEST-7`). Beyond a limit: `InvalidArchive` or `LimitExceeded`.
 ///
 /// ```
 /// use nos_compat::loader::ArchiveLimits;
@@ -1188,21 +1188,21 @@ pub const PACKAGE_FILE_SIZE_MAX: u64 = 8 * 1024 * 1024;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveLimits {
-    /// Taille totale décompressée au plus, en octets (défaut 512 Mio).
+    /// Maximum total uncompressed size, in bytes (default 512 MiB).
     pub max_total_size: u64,
-    /// Taille d'un fichier au plus, en octets (défaut 128 Mio).
+    /// Maximum size of one file, in bytes (default 128 MiB).
     pub max_file_size: u64,
-    /// Nombre d'entrées au plus (défaut 10 000).
+    /// Maximum number of entries (default 10 000).
     pub max_files: u32,
-    /// Rapport taille décompressée / taille compressée au plus (défaut 100) : garde contre la bombe de
-    /// décompression.
+    /// Maximum uncompressed-to-compressed size ratio
+    /// (default 100): guard against the decompression bomb.
     pub max_report_compression: u32,
-    /// Profondeur d'un chemin au plus (défaut 32 composants).
+    /// Maximum depth of a path (default 32 components).
     pub max_depth: u32,
 }
 
 impl Default for ArchiveLimits {
-    /// Valeurs du contrat (voir la documentation du type). Fonction écrite.
+    /// Values of the contract (see the type documentation). Function written.
     fn default() -> ArchiveLimits {
         ArchiveLimits {
             max_total_size: 512 * 1024 * 1024,
@@ -1214,7 +1214,7 @@ impl Default for ArchiveLimits {
     }
 }
 
-/// Réglages du [`Loader`] (`Default` : version NSO émulée 6.1.21).
+/// Settings of the [`Loader`] (`Default`: emulated NSO version 6.1.21).
 ///
 /// ```
 /// use nos_compat::loader::ConfigLoader;
@@ -1224,22 +1224,22 @@ impl Default for ArchiveLimits {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigLoader {
-    /// Version de NSO émulée (`BRIEF-PROD-8`), comparée à `ncs-min-version` / `ncs-max-version` et
-    /// exposée à Python (`__nos_compat__`). Défaut `6.1.21`, réglable.
+    /// Emulated NSO version (`BRIEF-PROD-8`), compared to `ncs-min-version` / `ncs-max-version` and
+    /// exposed to Python (`__nos_compat__`). Default `6.1.21`, configurable.
     pub emulated_ncs_version: String,
-    /// Répertoire d'état : les archives y sont extraites (jamais à côté de l'archive), sous
-    /// `<état>/packages/<name-d-archive>/`. Défaut `nos-state`.
+    /// State directory: archives are extracted there (never
+    /// next to the archive), under `<état>/packages/<name-d-archive>/`. Default `nos-state`.
     pub state_directory: PathBuf,
-    /// Limites d'ouverture des archives.
+    /// Limits for opening archives.
     pub archive_limits: ArchiveLimits,
-    /// Dossier des modèles `ncs` compatibles (`NcsModelSource::from_folder`) ; `None` :
+    /// Folder of compatible `ncs` models (`NcsModelSource::from_folder`); `None`:
     /// `NcsModelSource::from_environment`.
     pub ncs_models: Option<PathBuf>,
 }
 
 impl Default for ConfigLoader {
-    /// 6.1.21, `nos-state`, limites par défaut, modèles `ncs` pris dans l'environnement. Fonction
-    /// écrite.
+    /// 6.1.21, `nos-state`, default limits, `ncs` models taken
+    /// from the environment. Function written.
     fn default() -> ConfigLoader {
         ConfigLoader {
             emulated_ncs_version: "6.1.21".to_owned(),
@@ -1250,21 +1250,21 @@ impl Default for ConfigLoader {
     }
 }
 
-/// Statut d'un paquet (`oper-status` de NSO, `NSO-PKG-META-08`).
+/// Status of a package (`oper-status` of NSO, `NSO-PKG-META-08`).
 ///
 /// ```
 /// assert_eq!(nos_compat::loader::PackageStatus::Active.text(), "actif");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PackageStatus {
-    /// Chargé : modèles, templates et composants pris en charge sont en service.
+    /// Loaded: models, templates and supported components are in service.
     Active,
-    /// En erreur : l'erreur est dans `PackageState::error` ; les autres paquets ne sont pas touchés.
+    /// In error: the error is in `PackageState::error`; the other packages are not touched.
     Error,
 }
 
 impl PackageStatus {
-    /// Texte stable de `packages list_entries` : `active`, `error`. Fonction écrite.
+    /// Stable text of `packages list_entries`: `active`, `error`. Function written.
     pub fn text(self) -> &'static str {
         match self {
             PackageStatus::Active => "actif",
@@ -1273,26 +1273,26 @@ impl PackageStatus {
     }
 }
 
-/// Statut d'un composant dans un paquet.
+/// Status of a component in a package.
 ///
 /// ```
 /// assert_eq!(nos_compat::loader::ComponentStatus::NedWithoutProfile.text(), "ned-sans-profil");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ComponentStatus {
-    /// Pris en charge : classe Python à démarrer, NED NETCONF associé à un profil, `upgrade` reconnu.
+    /// Supported: Python class to start, NETCONF NED associated with a profile, `upgrade` recognized.
     Active,
-    /// Erreur propre au composant.
+    /// Error specific to the component.
     Error,
-    /// Genre non pris en charge (Java, `ned` CLI, générique, SNMP) : `UnsupportedComponent`.
+    /// Kind not supported (Java, `ned` CLI, generic, SNMP): `UnsupportedComponent`.
     NotSupported,
-    /// `ned` NETCONF sans profil associé : `NedWithoutProfile`.
+    /// `ned` NETCONF without associated profile: `NedWithoutProfile`.
     NedWithoutProfile,
 }
 
 impl ComponentStatus {
-    /// Texte stable de `packages list_entries` : `active`, `error`, `non-supported`, `ned-without-profile`.
-    /// Fonction écrite.
+    /// Stable text of `packages list_entries`: `active`, `error`, `non-supported`, `ned-without-profile`.
+    /// Function written.
     pub fn text(self) -> &'static str {
         match self {
             ComponentStatus::Active => "actif",
@@ -1303,7 +1303,7 @@ impl ComponentStatus {
     }
 }
 
-/// État d'un composant d'un paquet chargé (`show packages`, `NSO-PKG-META-08`).
+/// State of a component of a loaded package (`show packages`, `NSO-PKG-META-08`).
 ///
 /// ```
 /// use nos_compat::loader::{ComponentState, ComponentStatus};
@@ -1316,23 +1316,23 @@ impl ComponentStatus {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentState {
-    /// Nom du composant.
+    /// Name of the component.
     pub name: String,
-    /// Type du composant et ses données (genre, langage, classe).
+    /// Type of the component and its data (kind, language, class).
     pub kind: crate::meta_package::ComponentKind,
-    /// Classe Python pour une application Python ; texte `space-de-names:name` du `ned-id` pour un NED
-    /// NETCONF ; `None` sinon. C'est la colonne « classe » de `packages list_entries`.
+    /// Python class for a Python application; `space-de-names:name` text of the `ned-id` for a
+    /// NETCONF NED; `None` otherwise. This is the "class" column of `packages list_entries`.
     pub class_name: Option<String>,
-    /// Statut.
+    /// Status.
     pub status: ComponentStatus,
-    /// Profil `nos-connect` associé (NED NETCONF), si `associate_ned_id` en a donné un.
+    /// Associated `nos-connect` profile (NETCONF NED), if `associate_ned_id` gave one.
     pub profile: Option<String>,
-    /// Erreur du composant (`UnsupportedComponent`, `NedWithoutProfile`...), si le statut n'est pas `Active`.
+    /// Component error (`UnsupportedComponent`, `NedWithoutProfile`...), if the status is not `Active`.
     pub error: Option<CompatError>,
 }
 
-/// État d'un paquet : tout ce que `packages list_entries` affiche. Équivalent de `show packages` (nom,
-/// version, `oper-status`, composants : `NSO-PKG-META-08`, `NSO-DEVICE-NEDID-02`).
+/// State of a package: everything `packages list_entries` displays. Equivalent
+/// of `show packages` (name, version, `oper-status`, components: `NSO-PKG-META-08`, `NSO-DEVICE-NEDID-02`).
 ///
 /// ```
 /// use std::path::PathBuf;
@@ -1352,27 +1352,27 @@ pub struct ComponentState {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageState {
-    /// Nom du paquet (celui des métadonnées ; en cas d'échec de lecture : le nom du dossier).
+    /// Package name (that of the metadata; if reading failed: the folder name).
     pub name: String,
-    /// `package-version`, en texte ; vide si les métadonnées sont illisibles.
+    /// `package-version`, as text; empty if the metadata is unreadable.
     pub version: String,
-    /// Dossier ou archive d'où vient le paquet, tel que donné au chargement.
+    /// Folder or archive the package comes from, as given at loading.
     pub origin: PathBuf,
-    /// Statut.
+    /// Status.
     pub status: PackageStatus,
-    /// Erreur du paquet (jamais plusieurs : la première rencontrée dans l'ordre du contrat).
+    /// Package error (never several: the first one met in the order of the contract).
     pub error: Option<CompatError>,
-    /// Avertissements (`multiprocessing` ramené à `threading`, nom d'archive incohérent, retrait
-    /// forcé...), un texte par avertissement, dans l'ordre où ils ont été produits.
+    /// Warnings (`multiprocessing` reduced to `threading`, inconsistent archive name, forced
+    /// removal...), one text per warning, in the order they were produced.
     pub warnings: Vec<String>,
-    /// Composants, dans l'ordre du fichier.
+    /// Components, in file order.
     pub components: Vec<ComponentState>,
-    /// Nom de la VM Python qui sert ce paquet, s'il en a une.
+    /// Name of the Python VM that serves this package, if it has one.
     pub vm: Option<String>,
 }
 
-/// Un paquet chargé : son état, ses métadonnées et son contenu J3 (dossier, modèles, templates).
-/// Un paquet en erreur n'a ni `meta` ni `package` si la lecture a échoué plus tôt.
+/// A loaded package: its state, its metadata and its J3 content (folder, models, templates).
+/// A package in error has neither `meta` nor `package` if reading failed earlier.
 ///
 /// ```
 /// # fn exemple(p: &nos_compat::loader::LoadedPackage) {
@@ -1381,16 +1381,16 @@ pub struct PackageState {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedPackage {
-    /// État affichable.
+    /// Displayable state.
     pub state: PackageState,
-    /// Métadonnées lues par `meta_package::read_package_directory`.
+    /// Metadata read by `meta_package::read_package_directory`.
     pub meta: Option<crate::meta_package::MetaPackage>,
-    /// Contenu du paquet : dossier (extrait si archive), `src/yang/`, `templates/`.
+    /// Package content: folder (extracted if archive), `src/yang/`, `templates/`.
     pub package: Option<Package>,
 }
 
-/// L'ensemble des paquets chargés : **un instantané immuable**, publié d'un coup par `do_load` et
-/// `reload` ; une transaction qui l'a pris le garde jusqu'à sa fin (`reload_modified_template`).
+/// The set of loaded packages: **an immutable snapshot**, published at once
+/// by `do_load` and `reload`; a transaction that took it holds it until its end (`reload_modified_template`).
 ///
 /// ```no_run
 /// # fn exemple(e: &nos_compat::loader::PackageSet) {
@@ -1401,19 +1401,19 @@ pub struct LoadedPackage {
 /// ```
 #[derive(Clone)]
 pub struct PackageSet {
-    /// Les paquets **dans l'ordre de chargement** : un paquet vient après ceux qu'il requiert, à égalité
-    /// le plus petit nom d'abord (règle de J3, `sort`) ; stable d'un lancement à l'autre. Les paquets
-    /// en erreur sont en fin, triés par nom.
+    /// The packages **in loading order**: a package comes after those it
+    /// requires; on a tie the smallest name first (J3 rule, `sort`); stable from one
+    /// launch to another. Packages in error are at the end, sorted by name.
     pub packages: Vec<LoadedPackage>,
-    /// Contexte YANG compilé : modèles `ncs` compatibles puis `src/yang/` de chaque paquet actif.
-    /// `None` : aucun paquet actif.
+    /// Compiled YANG context: compatible `ncs` models, then `src/yang/` of each active package.
+    /// `None`: no active package.
     pub yang_context: Option<std::sync::Arc<nos_yang::context::YangContext>>,
-    /// Version de NSO émulée avec laquelle l'ensemble a été validé.
+    /// NSO version emulated with which the set was validated.
     pub emulated_ncs_version: String,
 }
 
 impl std::fmt::Debug for PackageSet {
-    /// Les noms et statuts des paquets seulement.
+    /// Names and statuses of the packages only.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let names: Vec<(&str, PackageStatus)> = self
             .packages
@@ -1427,9 +1427,9 @@ impl std::fmt::Debug for PackageSet {
     }
 }
 
-/// Ce que le serveur sait des instances de service, que le chargeur ignore (M7) : par paquet, les
-/// identifiants des instances. Sert à refuser le retrait d'un paquet qui a des instances
-/// (`NSO-PKG-CHARGEMENT-06`).
+/// What the server knows of the service instances, which the loader
+/// ignores (M7): per package, the identifiers of the instances. Used to
+/// refuse the removal of a package that has instances (`NSO-PKG-CHARGEMENT-06`).
 ///
 /// ```
 /// use nos_compat::loader::ReloadOptions;
@@ -1439,15 +1439,15 @@ impl std::fmt::Debug for PackageSet {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReloadOptions {
-    /// `--force` : passe outre le refus de retrait d'un paquet qui a des instances (un avertissement
-    /// est écrit). Ne passe **jamais** outre `ModifiedSchema`.
+    /// `--force` overrides the refusal to remove a package that has
+    /// instances (a warning is written). Never override `ModifiedSchema`.
     pub force: bool,
-    /// Instances de service par nom de paquet (identifiants texte), renseigné par le serveur à partir
-    /// de la mémoire de service.
+    /// Service instances per package name (text identifiers),
+    /// filled in by the server from the service memory.
     pub instances_by_package: BTreeMap<String, Vec<String>>,
 }
 
-/// Résultat d'un paquet dans un rechargement : `<name> : true|false` de `packages reload`
+/// Result of a package in a reload: `<name> : true|false` of `packages reload`
 /// (`NSO-PKG-CHARGEMENT-04`).
 ///
 /// ```
@@ -1458,20 +1458,20 @@ pub struct ReloadOptions {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageResult {
-    /// Nom du paquet.
+    /// Package name.
     pub name: String,
-    /// Vrai : le paquet est chargé (nouveau, inchangé ou modifié). Faux : en erreur.
+    /// True: the package is loaded (new, unchanged or modified). False: in error.
     pub ok: bool,
-    /// Erreur, quand `ok` est faux.
+    /// Error, when `ok` is false.
     pub error: Option<CompatError>,
 }
 
-/// Rapport d'un rechargement **publié** (un rechargement refusé rend une erreur, pas un rapport). Les
-/// listes de noms sont triées.
+/// Report of a **published** reload (a refused reload returns
+/// an error, not a report). The name lists are sorted.
 ///
-/// Un paquet devenu invalide pendant que d'autres changent n'est pas un refus : le rechargement est
-/// **tout ou rien**, donc l'ancien ensemble reste en service, rien n'est publié, et le rapport est
-/// rendu avec `published = false`, `ok = false` pour ce paquet et l'erreur (`NSO-PKG-CHARGEMENT-03`).
+/// A package that became invalid while others change is not a refusal: the reload
+/// is **all or nothing**, so the old set stays in service, nothing is published,
+/// and the report is returned with `published = false`, `ok = false` for that package and the error (`NSO-PKG-CHARGEMENT-03`).
 ///
 /// ```
 /// use nos_compat::loader::ReloadReport;
@@ -1480,29 +1480,29 @@ pub struct PackageResult {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReloadReport {
-    /// `true` : le nouvel ensemble a remplacé l'ancien. `false` : l'ancien reste (paquet invalide).
+    /// `true`: the new set replaced the old one. `false`: the old one remains (invalid package).
     pub published: bool,
-    /// Un résultat par paquet connu (ancien ou nouveau), trié par nom.
+    /// One result per known package (old or new), sorted by name.
     pub results: Vec<PackageResult>,
-    /// Paquets ajoutés.
+    /// Added packages.
     pub added_items: Vec<String>,
-    /// Paquets retirés.
+    /// Removed packages.
     pub removed_entries: Vec<String>,
-    /// Paquets dont le contenu a changé (comparaison d'octets ou `DefaultHasher`, sans nouvelle
-    /// dépendance).
+    /// Packages whose content changed (byte
+    /// comparison or `DefaultHasher`, without a new dependency).
     pub modifies: Vec<String>,
-    /// Paquets identiques : **non relancés**.
+    /// Identical packages: **not restarted**.
     pub unchanged_list: Vec<String>,
-    /// Paquets en erreur avec leur erreur.
+    /// Packages in error with their error.
     pub in_error: Vec<(String, CompatError)>,
-    /// Avertissements (retrait forcé d'un paquet qui avait des instances, ...).
+    /// Warnings (forced removal of a package that had instances, ...).
     pub warnings: Vec<String>,
-    /// VM à lancer (nouvelle VM).
+    /// VM to start (new VM).
     pub vm_to_launch: Vec<String>,
-    /// VM à arrêter (plus aucun paquet).
+    /// VM to stop (no package left).
     pub vm_to_stop: Vec<String>,
-    /// VM à relancer : celles des paquets ajoutés à une VM existante, modifiés (code Python changé) ou
-    /// retirés d'une VM qui continue, et seulement celles-là (`NSO-PYAPI-VM-03`).
+    /// VM to restart: those of packages added to an existing VM, modified (Python
+    /// code changed) or removed from a VM that continues, and only those (`NSO-PYAPI-VM-03`).
     pub vm_to_relaunch: Vec<String>,
 }
 
@@ -1510,16 +1510,16 @@ type PackageContent = Vec<(String, u64)>;
 type PackageFingerprints = BTreeMap<String, PackageContent>;
 type SchemaFingerprints = BTreeMap<(String, String), u64>;
 
-/// Le chargeur complet de J6 : charge un ou plusieurs répertoires ou archives de paquets, résout
-/// dépendances et versions, décrit les VM Python et recharge en **tout ou rien**.
+/// The complete J6 loader: loads one or more package directories or archives, resolves
+/// dependencies and versions, describes Python VMs and reloads **all or nothing**.
 ///
-/// Ne lance aucun processus (les VM sont décrites, pas lancées : WP612), n'écrit **jamais** dans les
-/// répertoires de paquets (seulement dans le répertoire d'état), n'ouvre jamais un fichier compilé
-/// (`load-dir/*.fxs`, `*.ccl`, `ncsc-out/`, `private-jar/`, `shared-jar/` : `BRIEF-JUR-1`) et
-/// n'exécute aucun composant Java.
+/// Starts no process (the VMs are described, not started:
+/// WP612), **never** writes into package directories (only into
+/// the state directory), never opens a compiled file (`load-dir/*.fxs`, `*.ccl`,
+/// `ncsc-out/`, `private-jar/`, `shared-jar/`: `BRIEF-JUR-1`) and runs no Java component.
 ///
-/// `Loader` est `Send + Sync` : le serveur le partage ; `do_load` et `reload` s'excluent entre
-/// eux ; `state`, `definitions_vm` et `set` ne bloquent pas.
+/// `Loader` is `Send + Sync`: the server shares it; `do_load` and `reload` are
+/// mutually exclusive; `state`, `definitions_vm` and `set` do not block.
 ///
 /// ```no_run
 /// use std::path::PathBuf;
@@ -1543,7 +1543,7 @@ pub struct Loader {
 }
 
 impl Loader {
-    /// Chargeur vide : aucun chemin, aucune association de NED. Fonction écrite.
+    /// Empty loader: no path, no NED association. Function written.
     ///
     /// ```no_run
     /// use nos_compat::loader::{Loader, ConfigLoader};
@@ -1562,7 +1562,7 @@ impl Loader {
         }
     }
 
-    /// Les réglages. Fonction écrite.
+    /// The settings. Function written.
     ///
     /// ```
     /// # use nos_compat::loader::{Loader, ConfigLoader};
@@ -1608,10 +1608,10 @@ impl Loader {
         Ok(())
     }
 
-    /// Associe un `ned-id` NSO à un profil `nos-connect` (option B du contrat : une table de la
-    /// configuration du serveur, appliquée par WP618 **avant** `do_load` ; réversible,
-    /// `NSO-PKG-NEDID-01`, `BRIEF-PROD-3`). Sans association, un composant `ned` NETCONF est
-    /// `NedWithoutProfile`. Une seconde association du même `ned-id` remplace la première.
+    /// Maps an NSO `ned-id` to a profile `nos-connect` (option B of the contract: a table
+    /// in the server configuration, applied by WP618 **before** `do_load`;
+    /// reversible, `NSO-PKG-NEDID-01`, `BRIEF-PROD-3`). Without a mapping, a NETCONF `ned` component is
+    /// `NedWithoutProfile`. A second mapping of the same `ned-id` replaces the first.
     ///
     /// ```no_run
     /// use nos_compat::loader::{Loader, ConfigLoader};
@@ -1627,42 +1627,42 @@ impl Loader {
             .insert(ned_id, profile.to_owned());
     }
 
-    /// Charge les chemins donnés (chaque chemin est un **répertoire de paquets** dont les
-    /// sous-dossiers sont des paquets, ou un **paquet** lui-même, ou une **archive** `.tar`, `.tar.gz`,
-    /// `.tgz`) et publie l'ensemble d'un coup. Retient les chemins pour `reload`.
+    /// Loads the given paths (each path is a **package directory** whose
+    /// subfolders are packages, or a **package** itself, or an **archive** `.tar`,
+    /// `.tar.gz`, `.tgz`) and publishes the whole set at once. Keeps the paths for `reload`.
     ///
-    /// **Fichiers de paquet** (YANG, templates, métadonnées, `python/`) : seuls les fichiers
-    /// **ordinaires** sont lus (`symlink_metadata`, puis contrôle du type sur le fichier ouvert) ; un
-    /// lien, un tube nommé ou un périphérique est refusé (`NonOrdinaryFile`) ; chaque lecture est
-    /// bornée par `take(PACKAGE_FILE_SIZE_MAX + 1)`. Dans un paquet **en dossier**, un lien
-    /// symbolique de `src/yang`, de `templates` ou de `python/` est résolu : s'il sort du dossier du
-    /// paquet, `LinkOutOfPackage` ; s'il reste dedans il est suivi, au plus `max_files` entrées et sans
-    /// visiter deux fois la même cible (une boucle de liens est une `LimitExceeded`).
+    /// **Package files** (YANG, templates, metadata, `python/`): only **regular**
+    /// files are read (`symlink_metadata`, then a type check on the opened file); a link,
+    /// a named pipe or a device is refused (`NonOrdinaryFile`); each read is bounded by
+    /// `take(PACKAGE_FILE_SIZE_MAX + 1)`. In a **folder** package, a symbolic link to `src/yang`, `templates` or `python/`
+    /// is resolved: if it leaves the package folder, `LinkOutOfPackage`; if it stays
+    /// inside, it is followed, at most `max_files` entries and without visiting
+    /// the same target twice (a link loop is a `LimitExceeded`).
     ///
-    /// **Archives** : refus de chemins absolus, de `..`, de **tous** les liens (symboliques **et
-    /// physiques**), des fichiers spéciaux, des droits `setuid`, `setgid` et `sticky`, et des **entrées en
-    /// double** (même chemin deux fois). Extraction dans un dossier **temporaire** du répertoire d'état
-    /// (`<état>/packages/.<name>.tmp-<n>`, créé à neuf), fichiers créés en `create_new` (aucun lien suivi),
-    /// droits normalisés (`0644`, `0755` pour les dossiers) ; une fois l'archive entièrement acceptée, le
-    /// dossier temporaire est **renommé** en `<état>/packages/<name>` (l'ancien est déplacé d'abord puis
-    /// supprimé) ; en cas d'erreur, le temporaire est supprimé et rien n'est publié.
+    /// **Archives**: refusal of absolute paths, of `..`, of **all** links (symbolic **and**
+    /// hard), of special files, of `setuid`, `setgid` and `sticky` permissions, and of **duplicate
+    /// entries** (same path twice). Extraction into a **temporary** folder of the state
+    /// directory (`<état>/packages/.<name>.tmp-<n>`, created fresh), files created with `create_new` (no link followed),
+    /// permissions normalized (`0644`, `0755` for folders); once the archive is fully accepted,
+    /// the temporary folder is **renamed** to `<état>/packages/<name>` (the old one is moved first, then
+    /// deleted); on error, the temporary folder is deleted and nothing is published.
     ///
-    /// Étapes : lister chaque entrée → extraire les archives sous le répertoire d'état (chemins
-    /// absolus, `..`, liens, fichiers spéciaux refusés ; limites de `ArchiveLimits`) → lire les
-    /// métadonnées (`meta_package`) → repérer les doublons (`DuplicatedPackage`, aucun des deux chargé) →
-    /// trier selon `required-package` → pour chaque paquet : versions et dépendances, `src/yang/`
-    /// compilé dans un nouveau contexte M1, templates (J3), classement des composants → regrouper les
-    /// VM → publier.
+    /// Steps: list each entry → extract archives under the state directory
+    /// (absolute paths, `..`, links, special files refused; limits of `ArchiveLimits`) →
+    /// read the metadata (`meta_package`) → detect duplicates (`DuplicatedPackage`, neither of the two
+    /// loaded) → sort according to `required-package` → for each package: versions and
+    /// dependencies, `src/yang/` compiled in a new M1 context, templates (J3),
+    /// classification of components → group into VMs → publish.
     ///
-    /// Une erreur **d'un paquet** (métadonnées, version, dépendance, composant, YANG) n'arrête pas les
-    /// autres : le paquet est en `PackageStatus::Error` dans l'ensemble. Seules les erreurs qui
-    /// concernent le chemin lui-même sont rendues ici.
+    /// An error **of one package** (metadata, version, dependency, component,
+    /// YANG) does not stop the others: the package is in `PackageStatus::Error` in the set. Only
+    /// the errors that concern the path itself are returned here.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `MissingPackage` (chemin absent), `Io`, `InvalidArchive`, `LimitExceeded` (archive
-    /// hostile : l'archive seule est écartée si les autres chemins sont valides, sinon l'erreur est
-    /// rendue), `Yang` (contexte `ncs` illisible).
+    /// `MissingPackage` (path absent), `Io`, `InvalidArchive`, `LimitExceeded` (hostile archive: only that
+    /// archive is discarded if the other paths are valid, otherwise the
+    /// error is returned), `Yang` (unreadable `ncs` context).
     ///
     /// ```no_run
     /// # use std::path::PathBuf;
@@ -1687,27 +1687,27 @@ impl Loader {
         Ok(prepare)
     }
 
-    /// Recharge les chemins retenus (`packages reload`) : **tout ou rien**. Prépare un nouvel
-    /// ensemble à côté de l'ancien, le compare (ajouts, retraits, modifications par contenu), refuse
-    /// ce qui doit l'être, puis l'échange d'un coup. L'ancien ensemble reste utilisable pendant toute
-    /// l'opération et après un échec.
+    /// Reloads the retained paths (`packages reload`): **all or nothing**. Prepares a new
+    /// set beside the old one, compares it (additions, removals, changes by
+    /// content), refuses what must be refused, then swaps it in at once. The
+    /// old set remains usable throughout the operation and after a failure.
     ///
-    /// Refus (`ReloadRefused`) : un module YANG **déjà chargé** dont le texte change
-    /// (`ModifiedSchema` : la mise à jour de schéma est le travail de J8) ; le retrait d'un paquet dont
-    /// `instances_by_package` liste des instances, sauf `force` (`RemovalWithInstances`, avertissement
-    /// avec `force`). L'ajout d'un paquet et le changement de templates ou de code Python sont acceptés.
-    /// Un paquet devenu invalide donne `published = false` (voir [`ReloadReport`]). Dans
-    /// `RemovalWithInstances`, la liste d'instances est bornée (10 premières, 128 octets chacune,
-    /// `total` donné).
+    /// Refusal (`ReloadRefused`): a YANG module **already loaded** whose text
+    /// changes (`ModifiedSchema`: schema update is the work of J8); removal of
+    /// a package whose `instances_by_package` lists instances, unless `force` (`RemovalWithInstances`,
+    /// warning with `force`). Adding a package and changing templates
+    /// or Python code are accepted. A package that became invalid
+    /// gives `published = false` (see [`ReloadReport`]). In `RemovalWithInstances`, the instance list is bounded
+    /// (first 10, 128 bytes each, `total` given).
     ///
-    /// **Publication au registre** : après un `reload` réussi, WP618 remplace le rappel externe de
-    /// chaque point concerné par `ServicePointRegistry::replace_external_callback` (échange **atomique**,
-    /// sans trou) ; il ne fait jamais « retirer puis enregistrer ».
+    /// **Publication to the registry**: after a successful `reload`, WP618 replaces
+    /// the external callback of each affected point by `ServicePointRegistry::replace_external_callback` (**atomic** swap,
+    /// without a gap); it never does "unregister, then register".
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `ReloadRefused`, `MissingPackage` (le répertoire a disparu : ancien ensemble intact),
-    /// `Io`, et celles de `do_load`. `MissingPackage` aussi si `do_load` n'a jamais été appelé.
+    /// `ReloadRefused`, `MissingPackage` (the directory has disappeared: old set intact),
+    /// `Io`, and those of `do_load`. `MissingPackage` too if `do_load` was never called.
     ///
     /// ```no_run
     /// # use nos_compat::loader::{Loader, ReloadOptions};
@@ -1856,7 +1856,7 @@ impl Loader {
         Ok(report)
     }
 
-    /// L'ensemble courant, s'il y en a un (instantané : un `Arc`). Fonction rapide.
+    /// The current set, if there is one (snapshot: a `Arc`). Fast function.
     ///
     /// ```
     /// # use nos_compat::loader::{Loader, ConfigLoader};
@@ -1870,7 +1870,7 @@ impl Loader {
             .clone()
     }
 
-    /// L'état de chaque paquet, trié par nom (`packages list_entries`). Vide avant le premier `do_load`.
+    /// The state of each package, sorted by name (`packages list_entries`). Empty before the first `do_load`.
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_compat::loader::Loader) {
@@ -1888,13 +1888,13 @@ impl Loader {
         e
     }
 
-    /// Les VM Python à lancer pour l'ensemble courant, triées par nom : une par `vm-name` (ou par
-    /// paquet sans `vm-name`) pour les paquets **actifs** qui ont un dossier `python/` et un composant
-    /// `application` Python (`NSO-PYAPI-VM-01`, `-03`). `PYTHONPATH` = dossier `python/` de chaque
-    /// paquet de la VM, puis ceux des paquets requis qui en ont un (`NSO-PYAPI-VM-02`) ; `multiprocessing`
-    /// est ramené à `Threading` avec un avertissement dans `PackageState::warnings`. Un paquet
-    /// sans `python/` (template seul) n'a aucune VM. Le chargeur ne dépend pas du pont : il ne fait que
-    /// décrire.
+    /// The Python VMs to start for the current set, sorted by name: one per
+    /// `vm-name` (or per package without `vm-name`) for the **active** packages that
+    /// have a `python/` folder and a Python `application` component (`NSO-PYAPI-VM-01`, `-03`). `PYTHONPATH` = `python/`
+    /// folder of each package of the VM, then those of the required packages
+    /// that have one (`NSO-PYAPI-VM-02`); `multiprocessing` is brought back to `Threading` with a warning in
+    /// `PackageState::warnings`. A package without `python/` (template only) has no VM. The loader
+    /// does not depend on the bridge: it only describes.
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_compat::loader::Loader) {
@@ -2694,9 +2694,9 @@ impl Loader {
             .filter(|(_, degre)| **degre > 0)
             .map(|(name, _)| name.clone())
             .collect();
-        // Kosaraju itératif : le tri Kahn a déjà retiré les composantes acycliques. Les SCC
-        // restantes distinguent les vrais membres de cycle des dépendants et trouvent aussi les
-        // cycles qui se recoupent dans un graphe de dépendances dense.
+        // Iterative Kosaraju: the Kahn sort has already removed the acyclic components.
+        // The remaining SCCs distinguish the true cycle members from the dependents, and
+        // also find the cycles that intersect in a dense dependency graph.
         let mut dependencies_remaining = BTreeMap::<String, Vec<String>>::new();
         let mut dependents_remaining = BTreeMap::<String, Vec<String>>::new();
         for name in &remaining_entries {
@@ -2859,7 +2859,7 @@ impl Loader {
                 if e.is_none()
                     && error.is_some()
                     && matches!(kind, crate::meta_package::ComponentKind::Ned(_))
-                { /* NED reste une erreur de composant seulement */
+                { /* NED remains a component-only error */
                 }
                 components.push(ComponentState {
                     name: c.name.clone(),

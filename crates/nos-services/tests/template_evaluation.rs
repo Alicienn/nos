@@ -1,28 +1,28 @@
-//! Tests d'acceptation verrouillés de l'évaluation des templates (WP314T) : ce que `Template::apply`
-//! rend (liste d'`DeviceEffect`) pour chaque règle d'évaluation retenue en J3 (contrat WP302 §3.4 à
-//! §3.6).
+//! Locked acceptance tests of template evaluation (WP314T):
+//! what `Template::apply` returns (list of `DeviceEffect`) for each evaluation rule
+//! retained in J3 (WP302 contract §3.4 to §3.6).
 //!
-//! Tous les modèles YANG, les données et les templates sont inventés et écrits ici (aucun dossier
-//! `fixtures/`).
+//! All the YANG models, data and templates are
+//! invented and written here (no `fixtures/` folder).
 //!
-//! - Vue de données (`example-ncs`, `example-svc`, `example-dev`) : `example-ncs` porte `devices/device[name]` (ce n'est pas
-//!   `tailf-ncs`) ; `example-svc` porte la liste de service `serv` ; `example-dev` est aussi dans la vue, pour que
-//!   `copy-tree` ait des sources.
-//! - Équipements : `r1` et `r3` n'ont que le module `example-dev`, `r2` a `example-dev` et `example-dev2`.
-//! - Instance de service : `/example-svc:serv[name='s1']`.
+//! - View of data (`example-ncs`, `example-svc`, `example-dev`): `example-ncs` carries `devices/device[name]` (this is not
+//!   `tailf-ncs`); `example-svc` carries the service list `serv`; `example-dev` is also in the view, so that
+//!   `copy-tree` has sources.
+//! - Devices: `r1` and `r3` only have the module `example-dev`, `r2` has `example-dev` and `example-dev2`.
+//! - Service instance: `/example-svc:serv[name='s1']`.
 //!
-//! Les positions sont écrites à la main : `on(..)` place le premier élément du corps à la **ligne 6** (les cinq lignes d'en-tête sont : racine, `devices`, `device`, `name`, `config`),
-//! les documents écrits en entier (`doc(&[..])`) comptent leurs lignes à partir de 1 ; la colonne compte
-//! des caractères (`<description>` fait 13 caractères, donc l'accolade qui suit est à la colonne 14).
+//! Positions are written by hand: `on(..)` places the first element of the body at **line 6** (the five header
+//! lines are: root, `devices`, `device`, `name`, `config`), documents written in full (`doc(&[..])`) count their lines from 1; the
+//! column counts characters (`<description>` is 13 characters long, so the brace that follows is at column 14).
 //!
-//! Points que le contrat ne tranche pas et que ces tests laissent libres :
-//! - une clé de liste n'a pas d'effet propre (elle identifie l'entrée) ; si WP314 en émet un, les tests
-//!   l'ignorent (`summary` retire les effets dont le dernier pas est une clé de l'entrée) ;
-//! - `Replacement` d'un nœud absent : l'opération de l'effet peut être `Replacement` ou `Merge` ;
-//! - la comparaison `{$x > $y}` de deux variables chaînes n'est pas fixée (l'évaluateur de J2 compare en
-//!   nombres, la documentation de NSO dit « ordre alphabétique » : à vérifier par WP324T) ; seule la forme
-//!   `number()` est fixée ;
-//! - la position d'une `LimitExceeded` n'est pas vérifiée.
+//! Points the contract does not settle and that these tests leave open:
+//! - a list key has no effect of its own (it identifies the entry); if WP314 emits one, the tests
+//!   ignore it (`summary` removes the effects whose last step is a key of the entry);
+//! - `Replacement` of an absent node: the operation of the effect may be `Replacement` or `Merge`;
+//! - the `{$x > $y}` comparison of two string variables is not fixed (the J2 evaluator compares as numbers,
+//!   NSO's documentation says "alphabetical order": to be checked by WP324T); only the form
+//!   `number()` is fixed;
+//! - the position of a `LimitExceeded` is not checked.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -42,10 +42,10 @@ use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 use proptest::prelude::*;
 
 // ---------------------------------------------------------------------------------------------
-// Modèles YANG inventés
+// Invented YANG models
 // ---------------------------------------------------------------------------------------------
 
-/// Inventaire des équipements de la vue : `devices/device[name]`.
+/// Device inventory of the view: `devices/device[name]`.
 const NCS: &str = r#"
 module ex-ncs {
   yang-version 1.1; namespace "http://tail-f.com/ns/ncs"; prefix n;
@@ -53,7 +53,7 @@ module ex-ncs {
 }
 "#;
 
-/// Modèle de service : la liste `serv` (l'instance), avec des paramètres de tous les genres.
+/// Service model: the list `serv` (the instance), with parameters of every kind.
 const SVC: &str = r#"
 module ex-svc {
   yang-version 1.1; namespace "urn:ex314:svc"; prefix sv;
@@ -84,7 +84,7 @@ module ex-svc {
 }
 "#;
 
-/// Modèle d'équipement connu de tous.
+/// Device model known to all.
 const DEV: &str = r#"
 module ex-dev {
   yang-version 1.1; namespace "urn:ex314:dev"; prefix dv;
@@ -116,7 +116,7 @@ module ex-dev {
 }
 "#;
 
-/// Second modèle d'équipement : connu de `r2` seulement.
+/// Second device model: known to `r2` only.
 const DEV2: &str = r#"
 module ex-dev2 {
   yang-version 1.1; namespace "urn:ex314:dev2"; prefix d2;
@@ -124,23 +124,23 @@ module ex-dev2 {
 }
 "#;
 
-/// Balise ouvrante de la racine : première ligne des documents de test.
+/// Opening tag of the root: first line of the test documents.
 const ROOT: &str = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0" xmlns:n="http://tail-f.com/ns/ncs" xmlns:s="urn:ex314:svc" xmlns:d="urn:ex314:dev">"#;
-/// Balise fermante de la racine.
+/// Closing tag of the root.
 const END: &str = "</config-template>";
-/// Ouverture de `devices` (espace de noms de l'inventaire).
+/// Opening of `devices` (namespace of the inventory).
 const DEVICES: &str = r#"<devices xmlns="http://tail-f.com/ns/ncs">"#;
-/// Ouverture d'une entrée de la liste `interface`.
+/// Opening of an entry of the list `interface`.
 const IF: &str = r#"<interface xmlns="urn:ex314:dev">"#;
-/// Ouverture d'une entrée de la feuille-liste `dns`.
+/// Opening of an entry of the leaf-list `dns`.
 const DNS: &str = r#"<dns xmlns="urn:ex314:dev">"#;
-/// Chemin de l'instance de service.
+/// Path of the service instance.
 const S1: &str = "/ex-svc:serv[name='s1']";
-/// Itération sur les entrées `ep` du service.
+/// Iteration over the `ep` entries of the service.
 const FOREACH_EP: &str = "<?foreach {/ep}?>";
-/// Feuilles qui sont des clés dans les modèles ci-dessus.
+/// Leaves that are keys in the models above.
 const KEYS: [&str; 4] = ["name", "nom", "groupe", "seq"];
-/// Mêmes éléments, corps classique d'une boucle sur `ep`.
+/// Same elements, classic body of a loop over `ep`.
 const BODY_EP: [&str; 6] = [
     FOREACH_EP,
     IF,
@@ -151,10 +151,10 @@ const BODY_EP: [&str; 6] = [
 ];
 
 // ---------------------------------------------------------------------------------------------
-// Aides (aucune ne contient d'assertion)
+// Helpers (none contains an assertion)
 // ---------------------------------------------------------------------------------------------
 
-/// Résultat attendu réussi, sinon arrêt du test avec le détail.
+/// Expected successful result, otherwise the test stops with the detail.
 fn succeeded_r<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
     match r {
         Ok(v) => v,
@@ -162,24 +162,24 @@ fn succeeded_r<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
     }
 }
 
-/// Position dans le fichier `t.xml`.
+/// Position in the file `t.xml`.
 fn pos(line: u32, column: u32) -> PositionTemplate {
     PositionTemplate::new_value("t.xml", line, column)
 }
 
-/// Assemble des lignes en un document (un saut de ligne après chaque ligne).
+/// Joins lines into a document (a newline after each line).
 fn doc(lines: &[&str]) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
     text
 }
 
-/// Vue en `&str` d'une liste de lignes.
+/// `&str` view of a list of lines.
 fn refs(lines: &[String]) -> Vec<&str> {
     lines.iter().map(String::as_str).collect()
 }
 
-/// Document pour un seul équipement : le premier élément de `body` est à la ligne 6 (après l'en-tête de cinq lignes).
+/// Document for a single device: the first element of `body` is at line 6 (after the five-line header).
 fn on(device: &str, body: &[&str]) -> String {
     let name = format!("<name>{device}</name>");
     let mut lines = vec![ROOT, DEVICES, "<device>", name.as_str(), "<config>"];
@@ -188,7 +188,7 @@ fn on(device: &str, body: &[&str]) -> String {
     doc(&lines)
 }
 
-/// Lit un template (nom de fichier donné).
+/// Reads a template (given file name).
 fn read(name: &str, source: &str) -> Template {
     succeeded_r(
         Template::parse(name, source),
@@ -196,17 +196,17 @@ fn read(name: &str, source: &str) -> Template {
     )
 }
 
-/// Lit un template sur l'équipement `r1` ; `body` commence à la ligne 6.
+/// Reads a template on device `r1`; `body` starts at line 6.
 fn read_on(body: &[&str]) -> Template {
     read("t.xml", &on("r1", body))
 }
 
-/// Lit un document complet sous le nom `t.xml`.
+/// Reads a complete document under the name `t.xml`.
 fn read_doc(lines: &[&str]) -> Template {
     read("t.xml", &doc(lines))
 }
 
-/// Construit un schéma à partir de textes de modules.
+/// Builds a schema from module texts.
 fn compile(modules: &[&str]) -> Arc<YangContext> {
     let mut b = ContextBuilder::new();
     for m in modules {
@@ -218,25 +218,25 @@ fn compile(modules: &[&str]) -> Arc<YangContext> {
     Arc::new(succeeded_r(b.compile(), "compilation du schéma de test"))
 }
 
-/// Schéma de la vue de données.
+/// Schema of the data view.
 fn schema_view() -> Arc<YangContext> {
     static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| compile(&[NCS, SVC, DEV])))
 }
 
-/// Schéma de `r1` et `r3`.
+/// Schema of `r1` and `r3`.
 fn schema_dev() -> Arc<YangContext> {
     static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| compile(&[DEV])))
 }
 
-/// Schéma de `r2`.
+/// Schema of `r2`.
 fn schema_dev2() -> Arc<YangContext> {
     static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| compile(&[DEV, DEV2])))
 }
 
-/// Les trois équipements du test.
+/// The three devices of the test.
 struct DevicePool(BTreeMap<String, Arc<YangContext>>);
 
 impl SchemasProvider for DevicePool {
@@ -251,7 +251,7 @@ impl SchemasProvider for DevicePool {
     }
 }
 
-/// Fournisseur de schémas des trois équipements.
+/// Schema provider for the three devices.
 fn fleet() -> Arc<dyn SchemasProvider> {
     let mut m = BTreeMap::new();
     m.insert("r1".to_owned(), schema_dev());
@@ -260,27 +260,27 @@ fn fleet() -> Arc<dyn SchemasProvider> {
     Arc::new(DevicePool(m))
 }
 
-/// Chemin normalisé d'un chemin texte pour un schéma.
+/// Normalized path of a text path for a schema.
 fn norm(schema: &YangContext, text: &str) -> DataPath {
     let raw = succeeded_r(DataPath::parse(text), text);
     succeeded_r(raw.resolve(schema), text).0
 }
 
-/// Pose une feuille (ou une entrée de feuille-liste) ; les parents sont créés.
+/// Sets a leaf (or a leaf-list entry); the parents are created.
 fn set(a: &mut DataTree, text: &str, value: &str) {
     let c = norm(a.schema(), text);
     succeeded_r(a.define_text(&c, value), text);
 }
 
-/// Crée une entrée de liste ou un conteneur de présence.
+/// Creates a list entry or a presence container.
 fn create(a: &mut DataTree, text: &str) {
     let c = norm(a.schema(), text);
     succeeded_r(a.create(&c), text);
 }
 
-/// Vue de données : l'instance `s1`, les trois équipements dans `/example-ncs:devices`, puis les paramètres.
-/// Un chemin qui commence par `/example-` est absolu, les autres sont relatifs à l'instance. L'ordre
-/// d'insertion est celui de la liste.
+/// Data view: instance `s1`, the three devices in `/example-ncs:devices`, then the parameters.
+/// A path that starts with `/example-` is absolute, the others are relative to the instance. The insertion
+/// order is that of the list.
 fn view(params: &[(&str, &str)]) -> DataTree {
     let mut a = DataTree::new(schema_view());
     create(&mut a, S1);
@@ -298,13 +298,13 @@ fn view(params: &[(&str, &str)]) -> DataTree {
     a
 }
 
-/// Chemin de l'instance, normalisé pour la vue donnée.
+/// Path of the instance, normalized for the given view.
 fn instance(d: &DataTree) -> DataPath {
     norm(d.schema(), S1)
 }
 
-/// Configs existantes des trois équipements, vides au départ puis remplies : `(équipement, chemin,
-/// Some(valeur))` placed item leaf, `None` crée l'entrée ou le conteneur de présence.
+/// Existing configs of the three devices, empty at first then filled: `(device, path,
+/// Some(value))` placed item leaf, `None` creates the entry or the presence container.
 fn configs(lines: &[(&str, &str, Option<&str>)]) -> DevicesState {
     let mut e = DevicesState::new();
     for (name, schema) in [
@@ -326,7 +326,7 @@ fn configs(lines: &[(&str, &str, Option<&str>)]) -> DevicesState {
     e
 }
 
-/// Applique le template avec les configs et les variables données.
+/// Applies the template with the given configs and variables.
 fn launch(
     t: &Template,
     d: &DataTree,
@@ -343,13 +343,13 @@ fn launch(
     t.apply(&c)
 }
 
-/// Lit `body` sur `r1` et l'applique à la vue construite avec `params`.
+/// Reads `body` on `r1` and applies it to the view built with `params`.
 fn render(body: &[&str], params: &[(&str, &str)]) -> Result<Effects, TemplateError> {
     let d = view(params);
     launch(&read_on(body), &d, None, &[])
 }
 
-/// Même chose avec les configs d'équipements données.
+/// Same, with the given device configs.
 fn render_with(
     body: &[&str],
     params: &[(&str, &str)],
@@ -359,7 +359,7 @@ fn render_with(
     launch(&read_on(body), &d, Some(cfg), &[])
 }
 
-/// Les effets d'une évaluation réussie, sinon arrêt du test.
+/// The effects of a successful evaluation, otherwise the test stops.
 fn success(r: Result<Effects, TemplateError>) -> Effects {
     match r {
         Ok(e) => e,
@@ -367,7 +367,7 @@ fn success(r: Result<Effects, TemplateError>) -> Effects {
     }
 }
 
-/// L'erreur d'une évaluation qui doit échouer, sinon arrêt du test.
+/// The error of an evaluation that must fail, otherwise the test stops.
 fn error(r: Result<Effects, TemplateError>) -> TemplateError {
     match r {
         Err(e) => e,
@@ -378,7 +378,7 @@ fn error(r: Result<Effects, TemplateError>) -> TemplateError {
     }
 }
 
-/// `true` si le chemin désigne la feuille clé d'une entrée de liste.
+/// `true` if the path designates the key leaf of a list entry.
 fn is_key(path: &DataPath) -> bool {
     let steps = path.steps();
     match steps {
@@ -389,12 +389,12 @@ fn is_key(path: &DataPath) -> bool {
     }
 }
 
-/// Effets sans ceux des clés de liste.
+/// Effects without those of list keys.
 fn out_of_keys(e: &Effects) -> Vec<&DeviceEffect> {
     e.effects().iter().filter(|x| !is_key(&x.path)).collect()
 }
 
-/// Texte d'un pas désignant une entrée (`rule[name='b']`, `server[.='s1']`).
+/// Text of a step designating an entry (`rule[name='b']`, `server[.='s1']`).
 fn step_text(e: &Step) -> String {
     match &e.predicate {
         Predicate::NoneValue => e.name.clone(),
@@ -406,7 +406,7 @@ fn step_text(e: &Step) -> String {
     }
 }
 
-/// Texte d'une position d'insertion.
+/// Text of an insertion position.
 fn insertion_text(p: &PositionInsertion) -> String {
     match p {
         PositionInsertion::First => "premier".to_owned(),
@@ -416,7 +416,7 @@ fn insertion_text(p: &PositionInsertion) -> String {
     }
 }
 
-/// Une ligne par effet : `équipement Opération path[ = value][ @insertion]`.
+/// One line per effect: `équipement Opération path[ = value][ @insertion]`.
 fn line(x: &DeviceEffect) -> String {
     let value = x
         .value
@@ -434,17 +434,17 @@ fn line(x: &DeviceEffect) -> String {
     )
 }
 
-/// Les effets (sans clés) sous forme de lignes de texte.
+/// The effects (without keys) as lines of text.
 fn summary(e: &Effects) -> Vec<String> {
     out_of_keys(e).into_iter().map(line).collect()
 }
 
-/// Les valeurs (sans clés), typées.
+/// The values (without keys), typed.
 fn values(e: &Effects) -> Vec<Option<DataValue>> {
     out_of_keys(e).into_iter().map(|x| x.value.clone()).collect()
 }
 
-/// Les valeurs de tous les effets, en texte canonique.
+/// The values of all effects, in canonical text.
 fn texts(e: &Effects) -> Vec<String> {
     e.effects()
         .iter()
@@ -453,7 +453,7 @@ fn texts(e: &Effects) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Valeurs
+// Values
 // ---------------------------------------------------------------------------------------------
 
 // exigence: NSO-TEMPLATE-VALEUR-01, BRIEF-PROD-7
@@ -496,8 +496,8 @@ fn value_static_typed() {
 // exigence: NSO-TEMPLATE-VALEUR-01
 #[test]
 fn value_invalid_refused() {
-    // Texte qui n'est pas un nombre : l'erreur est à l'élément, après une feuille valide qui ne laisse
-    // aucun effet partiel.
+    // Text that is not a number: the error is at the element, after a valid leaf that leaves no
+    // partial effect.
     let body = [
         IF,
         "<name>eth0</name>",
@@ -523,7 +523,7 @@ fn value_invalid_refused() {
     }
     assert!(!e.to_string().contains("abc"));
 
-    // Valeur hors de l'intervalle du type : la valeur refusée n'est pas non plus recopiée.
+    // Value out of the type's range: the rejected value is not copied either.
     let body = [
         IF,
         "<name>eth0</name>",
@@ -583,7 +583,7 @@ fn variable_empty_string_ignored() {
     let d = view(&[]);
     let empty = [("V", "")];
 
-    // Variable vide : l'instruction est ignorée, l'entrée est quand même fusionnée.
+    // Empty variable: the instruction is ignored, the entry is still merged.
     let t = read_on(&[
         IF,
         "<name>eth0</name>",
@@ -593,7 +593,7 @@ fn variable_empty_string_ignored() {
     let e = success(launch(&t, &d, None, &empty));
     assert_eq!(summary(&e), ["r1 Fusion /ex-dev:interface[name='eth0']"]);
 
-    // string('') pose réellement la chaîne vide.
+    // string('') really sets the empty string.
     let t = read_on(&[
         IF,
         "<name>eth0</name>",
@@ -610,7 +610,7 @@ fn variable_empty_string_ignored() {
     );
     assert_eq!(values(&e)[1], Some(DataValue::Chain(String::new())));
 
-    // Une partie vide au milieu d'un texte n'ignore pas l'instruction.
+    // An empty part in the middle of a text does not ignore the instruction.
     let t = read_on(&[
         IF,
         "<name>eth0</name>",
@@ -626,7 +626,7 @@ fn variable_empty_string_ignored() {
         ]
     );
 
-    // Une clé vide ignore toute l'entrée.
+    // An empty key ignores the whole entry.
     let t = read_on(&[IF, "<name>{$V}</name>", "<mtu>1500</mtu>", "</interface>"]);
     let e = success(launch(&t, &d, None, &empty));
     assert!(e.is_empty());
@@ -635,7 +635,7 @@ fn variable_empty_string_ignored() {
 // exigence: NSO-TEMPLATE-VALEUR-05
 #[test]
 fn predefined_variables() {
-    // `a` (r1) est inséré après `b` (r2) : l'ordre du document est a puis b.
+    // `a` (r1) is inserted after `b` (r2): the document order is a then b.
     let d = view(&[
         ("/ep[id='b']/equipement", "r2"),
         ("/ep[id='a']/equipement", "r1"),
@@ -660,7 +660,7 @@ fn predefined_variables() {
             END,
         ]),
     );
-    // La valeur donnée à `TEMPLATE_NAME` par le contexte est ignorée, `DEVICE` est celle de l'entrée.
+    // The value given to `TEMPLATE_NAME` by the context is ignored, `DEVICE` is the entry's.
     let e = success(launch(
         &t,
         &d,
@@ -677,7 +677,7 @@ fn predefined_variables() {
         ]
     );
 
-    // Les deux variables ne se modifient pas.
+    // The two variables do not change.
     for name in ["DEVICE", "TEMPLATE_NAME"] {
         let assignment = format!("<?set {name} = zz?>");
         let e = error(render(&[assignment.as_str()], &[]));
@@ -692,7 +692,7 @@ fn predefined_variables() {
 // exigence: NSO-TEMPLATE-VALEUR-08
 #[test]
 fn empty_set_sets_nothing() {
-    // Feuille absente des données.
+    // Leaf absent from the data.
     let e = success(render(
         &[
             IF,
@@ -704,7 +704,7 @@ fn empty_set_sets_nothing() {
     ));
     assert_eq!(summary(&e), ["r1 Fusion /ex-dev:interface[name='eth0']"]);
 
-    // Entrée de liste absente.
+    // List entry absent.
     let e = success(render(
         &[
             IF,
@@ -716,7 +716,7 @@ fn empty_set_sets_nothing() {
     ));
     assert_eq!(summary(&e), ["r1 Fusion /ex-dev:interface[name='eth0']"]);
 
-    // Clé de liste qui donne un ensemble vide : l'entrée est ignorée, sans erreur.
+    // List key that yields an empty set: the entry is ignored, without error.
     let e = success(render(
         &[
             IF,
@@ -732,7 +732,7 @@ fn empty_set_sets_nothing() {
 // exigence: NSO-TEMPLATE-VALEUR-07
 #[test]
 fn set_of_multiple_nodes_leaf_list() {
-    // Insérées dans le désordre : l'ordre du document est a, b, c.
+    // Inserted out of order: the document order is a, b, c.
     let params = [
         ("/dns[.='c']", "c"),
         ("/dns[.='a']", "a"),
@@ -751,7 +751,7 @@ fn set_of_multiple_nodes_leaf_list() {
         ]
     );
 
-    // Cible qui n'est pas une feuille-liste : la valeur du premier nœud (contrat §3.5).
+    // Target that is not a leaf-list: the value of the first node (contract §3.5).
     let e = success(render(
         &[
             IF,
@@ -802,7 +802,7 @@ fn absolute_and_relative_paths() {
         ]
     );
 
-    // Un résultat hors du sous-arbre de la racine (ici une autre instance) est refusé.
+    // A result outside the root's subtree (here another instance) is refused.
     let e = error(render(
         &[
             IF,
@@ -845,7 +845,7 @@ fn conditions_if_elif_else() {
         ));
         expected.push(format!("{}{i}", if *is_true { "y" } else { "n" }));
     }
-    // Chaîne : le premier elif vrai gagne, le suivant (syntaxe invalide) n'est pas évalué.
+    // String: the first true elif wins, the next one (invalid syntax) is not evaluated.
     for (l, text) in [
         ("<?if {/facultatif}?>", ""),
         (DNS, "A</dns>"),
@@ -871,7 +871,7 @@ fn conditions_if_elif_else() {
     let e = success(render(&refs(&lines), &params));
     assert_eq!(texts(&e), expected);
 
-    // Un elif atteint est évalué : son erreur de syntaxe est rendue.
+    // A reached elif is evaluated: its syntax error is returned.
     let e = error(render(
         &[
             "<?if {not(true())}?>",
@@ -894,7 +894,7 @@ fn conditions_if_elif_else() {
 // exigence: NSO-TEMPLATE-BOUCLE-01, NSO-TEMPLATE-BOUCLE-02
 #[test]
 fn foreach_set_and_context() {
-    // Insérées dans le désordre : l'ordre du document est 1, 2, 3.
+    // Inserted out of order: the document order is 1, 2, 3.
     let params = [
         ("/ep[id='3']/ifnom", "eth3"),
         ("/ep[id='1']/ifnom", "eth1"),
@@ -923,7 +923,7 @@ fn foreach_set_and_context() {
         ]
     );
 
-    // Ensemble vide : le corps est ignoré, même une expression en erreur n'est pas évaluée.
+    // Empty set: the body is ignored, even an erroneous expression is not evaluated.
     let e = success(render(
         &[
             "<?foreach {/ep[id='zz']}?>",
@@ -985,7 +985,7 @@ fn foreach_union_and_refused_value() {
 // exigence: NSO-TEMPLATE-BOUCLE-04, NSO-TEMPLATE-BOUCLE-05, NSO-TEMPLATE-BOUCLE-06, NSO-TEMPLATE-BOUCLE-07, NSO-TEMPLATE-BOUCLE-08
 #[test]
 fn loop_for_and_variables() {
-    // Trois tours ; la variable nouvelle vit dans le tour ; le pas {$i + 1} s'écrit sans « .0 ».
+    // Three rounds; the new variable lives within the round; the step {$i + 1} is written without ".0".
     let e = success(render(
         &[
             "<?for i=0; {$i < 3}; i={$i + 1}?>",
@@ -997,7 +997,7 @@ fn loop_for_and_variables() {
     ));
     assert_eq!(texts(&e), ["t0-0", "t1-1", "t2-2"]);
 
-    // La variable nouvelle est jetée à la fin de chaque tour.
+    // The new variable is discarded at the end of each round.
     let e = error(render(
         &[
             IF,
@@ -1018,7 +1018,7 @@ fn loop_for_and_variables() {
         "VariableAbsente attendue : {e:?}"
     );
 
-    // La variable du for est jetée à la sortie de la boucle.
+    // The for variable is discarded on exiting the loop.
     let e = error(render(
         &[
             IF,
@@ -1037,7 +1037,7 @@ fn loop_for_and_variables() {
         "VariableAbsente attendue : {e:?}"
     );
 
-    // Conversion explicite pour comparer des variables chaînes comme des nombres.
+    // Explicit conversion to compare string variables as numbers.
     let e = success(render(
         &[
             "<?set x = 11?>",
@@ -1052,7 +1052,7 @@ fn loop_for_and_variables() {
     ));
     assert_eq!(texts(&e), ["plus-grand"]);
 
-    // Valeur d'un set : concaténation des nœuds, nombre et booléen en chaîne.
+    // Value of a set: concatenation of the nodes, number and boolean as strings.
     let params = [
         ("/dns[.='a']", "a"),
         ("/dns[.='b']", "b"),
@@ -1073,7 +1073,7 @@ fn loop_for_and_variables() {
 // exigence: NSO-TEMPLATE-INSTRUCTION-01
 #[test]
 fn set_variable_scope() {
-    // Visible dans l'élément ; `set` l'emporte sur la variable du contexte.
+    // Visible in the element; `set` wins over the context variable.
     let d = view(&[]);
     let t = read_on(&[
         IF,
@@ -1092,7 +1092,7 @@ fn set_variable_scope() {
         ]
     );
 
-    // Hors de l'élément : absente.
+    // Outside the element: absent.
     let e = error(render(
         &[
             IF,
@@ -1113,7 +1113,7 @@ fn set_variable_scope() {
         "VariableAbsente attendue : {e:?}"
     );
 
-    // Une variable déjà définie est modifiée là où elle vit.
+    // An already defined variable is modified where it lives.
     let e = success(render(
         &[
             "<?set v = un?>",
@@ -1148,8 +1148,8 @@ fn change_root() {
         ("/nom", "central"),
         ("/ex-svc:serv[name='s2']/nom", "autre"),
     ];
-    // Avant : la racine est l'instance, le chemin du datastore ne donne rien. Après : la racine est le
-    // datastore. Fermée la balise parente, la racine redevient l'instance.
+    // Before: the root is the instance, the datastore path yields nothing. After: the root is the
+    // datastore. Once the parent tag is closed, the root returns to the instance.
     let e = success(render(
         &[
             IF,
@@ -1174,7 +1174,7 @@ fn change_root() {
         ]
     );
 
-    // Deux nœuds, puis zéro : EnsembleNonUnique.
+    // Two nodes, then zero: EnsembleNonUnique.
     for (expr, n) in [("/s:serv", 2usize), ("/s:serv[name='zz']", 0)] {
         let instruction = format!("<?set-root-node {{{expr}}}?>");
         let e = error(render(&[instruction.as_str()], &params));
@@ -1207,7 +1207,7 @@ fn change_context() {
     ));
     assert_eq!(summary(&e), ["r1 Fusion /ex-dev:interface[name='central']"]);
 
-    // Sans l'instruction, `name` est cherché dans l'entrée `ep` : rien.
+    // Without the instruction, `name` is looked up in entry `ep`: nothing.
     let e = success(render(
         &[
             "<?foreach {/ep[id='1']}?>",
@@ -1235,7 +1235,7 @@ fn change_context() {
 #[test]
 fn save_and_switch_context() {
     let params = [("/nom", "central"), ("/ep[id='1']/ifnom", "eth1")];
-    // Contexte : sauvé dans un foreach, rétabli ensuite ; la table vit pour tout le template.
+    // Context: saved in a foreach, restored afterwards; the table lives for the whole template.
     let e = success(render(
         &[
             "<?save-context a?>",
@@ -1261,7 +1261,7 @@ fn save_and_switch_context() {
         ]
     );
 
-    // Racine : `a` garde l'instance, `r` garde le datastore.
+    // Root: `a` keeps the instance, `r` keeps the datastore.
     let e = success(render(
         &[
             "<?save-context a?>",
@@ -1316,7 +1316,7 @@ fn list_key_set_changes_context() {
         ("/ep[id='3']/ifnom", "eth3"),
         ("/ep[id='3']/mtu", "1500"),
     ];
-    // Un nœud : le contexte devient son parent.
+    // One node: the context becomes its parent.
     let e = success(render(
         &[
             IF,
@@ -1333,7 +1333,7 @@ fn list_key_set_changes_context() {
             "r1 Fusion /ex-dev:interface[name='eth1']/mtu = 1400",
         ]
     );
-    // Trois nœuds : une entrée par nœud, chacune avec son contexte (comme une boucle).
+    // Three nodes: one entry per node, each with its own context (as in a loop).
     let e = success(render(
         &[
             IF,
@@ -1354,7 +1354,7 @@ fn list_key_set_changes_context() {
             "r1 Fusion /ex-dev:interface[name='eth3']/mtu = 1500",
         ]
     );
-    // Une valeur (string) : le contexte ne change pas, `mtu` est celui de l'instance.
+    // A value (string): the context does not change, `mtu` is the instance's.
     let e = success(render(
         &[
             IF,
@@ -1385,7 +1385,7 @@ fn lists_with_multiple_keys() {
         ("/ep[id='c']/adr", "z"),
     ];
     let acl = r#"<acl xmlns="urn:ex314:dev">"#;
-    // Toutes les clés, dans n'importe quel ordre ; le chemin suit l'ordre du schéma.
+    // All keys, in any order; the path follows the schema's order.
     let e = success(render(
         &[
             acl,
@@ -1403,10 +1403,10 @@ fn lists_with_multiple_keys() {
             "r1 Fusion /ex-dev:acl[groupe='g1'][seq='10']/texte = permit",
         ]
     );
-    // Clé manquante.
+    // Missing key.
     let e = error(render(&[acl, "<groupe>g1</groupe>", "</acl>"], &params));
     assert!(matches!(e, TemplateError::InvalidValue { .. }), "{e:?}");
-    // Une seule clé donne plusieurs nœuds : une entrée par nœud, avec son contexte.
+    // A single key yields several nodes: one entry per node, with its context.
     let e = success(render(
         &[
             acl,
@@ -1428,7 +1428,7 @@ fn lists_with_multiple_keys() {
             "r1 Fusion /ex-dev:acl[groupe='c'][seq='5']/texte = z",
         ]
     );
-    // Deux clés à plusieurs nœuds : refusé (aucun produit cartésien).
+    // Two keys with several nodes: refused (no cartesian product).
     let e = error(render(
         &[
             acl,
@@ -1473,7 +1473,7 @@ fn copy_tree() {
     );
     assert_eq!(values(&e)[1], Some(DataValue::Uint16(1400)));
 
-    // Conteneur de présence : un effet ; conteneur sans présence : aucun.
+    // Presence container: one effect; container without presence: none.
     let e = success(do_copy("/d:bfd"));
     assert_eq!(
         summary(&e),
@@ -1487,7 +1487,7 @@ fn copy_tree() {
             "r1 Fusion /ex-dev:systeme/niveau = 3",
         ]
     );
-    // Liste `ordered-by user` : insérée en dernier.
+    // List `ordered-by user`: inserted last.
     let e = success(do_copy("/d:regle[nom='x']"));
     assert_eq!(
         summary(&e),
@@ -1496,7 +1496,7 @@ fn copy_tree() {
             "r1 Fusion /ex-dev:regle[nom='x']/action = permit",
         ]
     );
-    // Deux nœuds, puis zéro.
+    // Two nodes, then zero.
     for (source, n) in [("/d:interface", 2usize), ("/d:interface[name='zz']", 0)] {
         let e = error(do_copy(source));
         assert!(
@@ -1507,7 +1507,7 @@ fn copy_tree() {
     }
 }
 
-/// Config existante de `r1` : `eth0` avec un `mtu` et une `description`.
+/// Existing config of `r1`: `eth0` with a `mtu` and a `description`.
 fn config_eth0() -> DevicesState {
     configs(&[
         ("r1", "/ex-dev:interface[name='eth0']/mtu", Some("1500")),
@@ -1533,7 +1533,7 @@ fn operations_merge_replacement_creation_deletion() {
         ]
     };
 
-    // merge : ajoute au nœud présent.
+    // merge: adds to the present node.
     let l = entry("merge", "eth0");
     let e = success(render_with(&refs(&l), &[], &existing_entry));
     assert_eq!(
@@ -1544,12 +1544,12 @@ fn operations_merge_replacement_creation_deletion() {
             "r1 Fusion /ex-dev:interface[name='eth0']/actif = true",
         ]
     );
-    // merge sur une config vide : crée.
+    // merge on an empty config: creates.
     let e = success(render(&refs(&l), &[]));
     assert_eq!(summary(&e).len(), 3);
     assert_eq!(summary(&e)[0], "r1 Fusion /ex-dev:interface[name='eth0']");
 
-    // replace : l'entrée est remplacée, ses enfants se comportent comme avec merge.
+    // replace: the entry is replaced, its children behave as with merge.
     let l = entry("replace", "eth0");
     let e = success(render_with(&refs(&l), &[], &existing_entry));
     assert_eq!(
@@ -1560,7 +1560,7 @@ fn operations_merge_replacement_creation_deletion() {
             "r1 Fusion /ex-dev:interface[name='eth0']/actif = true",
         ]
     );
-    // replace d'un nœud absent : créé (l'opération de l'effet est libre).
+    // replace of an absent node: created (the operation of the effect is free).
     let e = success(render(&refs(&l), &[]));
     let lines = summary(&e);
     assert_eq!(lines.len(), 3);
@@ -1570,7 +1570,7 @@ fn operations_merge_replacement_creation_deletion() {
         "{lines:?}"
     );
 
-    // create : crée.
+    // create: creates.
     let l = entry("create", "eth9");
     let e = success(render_with(&refs(&l), &[], &existing_entry));
     assert_eq!(
@@ -1582,7 +1582,7 @@ fn operations_merge_replacement_creation_deletion() {
         ]
     );
 
-    // nocreate : seuls les nœuds présents reçoivent un effet (`active` est absent de la config).
+    // nocreate: only present nodes get an effect (`active` is absent from the config).
     let l = entry("nocreate", "eth0");
     let e = success(render_with(&refs(&l), &[], &existing_entry));
     assert_eq!(
@@ -1592,14 +1592,14 @@ fn operations_merge_replacement_creation_deletion() {
             "r1 SansCreation /ex-dev:interface[name='eth0']/mtu = 9000",
         ]
     );
-    // nocreate d'un nœud absent : aucun effet.
+    // nocreate of an absent node: no effect.
     let l = entry("nocreate", "eth9");
     let e = success(render_with(&refs(&l), &[], &existing_entry));
     assert!(e.is_empty());
     let e = success(render(&refs(&l), &[]));
     assert!(e.is_empty());
 
-    // delete : un seul effet, les expressions des enfants ne sont pas évaluées.
+    // delete: a single effect, the children's expressions are not evaluated.
     let e = success(render_with(
         &[
             r#"<interface xmlns="urn:ex314:dev" tags="delete">"#,
@@ -1614,7 +1614,7 @@ fn operations_merge_replacement_creation_deletion() {
         summary(&e),
         ["r1 Suppression /ex-dev:interface[name='eth0']"]
     );
-    // delete d'une feuille.
+    // delete of a leaf.
     let e = success(render_with(
         &[
             IF,
@@ -1639,7 +1639,7 @@ fn operations_merge_replacement_creation_deletion() {
 #[test]
 fn creation_on_existing_entry_refused() {
     let existing_entry = config_eth0();
-    // L'entrée existe : erreur à l'élément, aucun effet partiel.
+    // The entry exists: error at the element, no partial effect.
     let e = error(render_with(
         &[
             IF,
@@ -1659,7 +1659,7 @@ fn creation_on_existing_entry_refused() {
         }
         other => panic!("CreationExistante attendue : {other:?}"),
     }
-    // Une feuille existante aussi.
+    // An existing leaf too.
     let e = error(render_with(
         &[
             IF,
@@ -1686,7 +1686,7 @@ fn overlay_view_create_and_nocreate() {
     const NOCREATE: &str = r#"<interface xmlns="urn:ex314:dev" tags="nocreate">"#;
     const DELETE: &str = r#"<interface xmlns="urn:ex314:dev" tags="delete">"#;
 
-    // Deux create du même nœud dans le même template.
+    // Two create of the same node in the same template.
     let e = error(render(
         &[
             CREATE,
@@ -1703,7 +1703,7 @@ fn overlay_view_create_and_nocreate() {
         "CreationExistante attendue : {e:?}"
     );
 
-    // nocreate voit le nœud créé plus haut.
+    // nocreate sees the node created above.
     let e = success(render(
         &[
             CREATE,
@@ -1727,7 +1727,7 @@ fn overlay_view_create_and_nocreate() {
         ]
     );
 
-    // nocreate ne voit plus un nœud supprimé plus haut ; create peut le recréer.
+    // nocreate no longer sees a node deleted above; create can recreate it.
     let existing_entry = config_eth0();
     let e = success(render_with(
         &[
@@ -1767,7 +1767,7 @@ fn overlay_view_create_and_nocreate() {
     );
 }
 
-/// Les cinq nœuds du modèle `bfd`, pour les règles d'héritage : (chemin, valeur).
+/// The five nodes of the model `bfd`, for the inheritance rules: (path, value).
 const BFD: [(&str, Option<&str>); 5] = [
     ("/ex-dev:bfd", None),
     ("/ex-dev:bfd/delai", Some("200")),
@@ -1776,7 +1776,7 @@ const BFD: [(&str, Option<&str>); 5] = [
     ("/ex-dev:bfd/reglage/pas", Some("6")),
 ];
 
-/// Les lignes attendues pour le modèle `bfd` : une opération par nœud (`None` : pas d'effet).
+/// The expected lines for model `bfd`: one operation per node (`None`: no effect).
 fn bfd_expected(ops: [Option<&str>; 5]) -> Vec<String> {
     let mut v = Vec::new();
     for ((path, value), op) in BFD.iter().zip(ops) {
@@ -1788,7 +1788,7 @@ fn bfd_expected(ops: [Option<&str>; 5]) -> Vec<String> {
     v
 }
 
-/// Template `bfd` avec les attributs donnés sur le premier élément.
+/// Template `bfd` with the given attributes on the first element.
 fn bfd_lines(attributes: &str) -> Vec<String> {
     vec![
         format!(r#"<bfd xmlns="urn:ex314:dev" {attributes}>"#),
@@ -1804,31 +1804,31 @@ fn bfd_lines(attributes: &str) -> Vec<String> {
 // exigence: NSO-TEMPLATE-OPERATION-07, NSO-TEMPLATE-OPERATION-08, NSO-TEMPLATE-OPERATION-09, NSO-TEMPLATE-OPERATION-10, NSO-TEMPLATE-OPERATION-11, NSO-TEMPLATE-OPERATION-12
 #[test]
 fn inheritance_of_operations() {
-    // `bfd/timeout` et `bfd/setting/step` existent, `bfd/mode` est absent.
+    // `bfd/timeout` and `bfd/setting/step` exist, `bfd/mode` is absent.
     let existing_entry = configs(&[
         ("r1", "/ex-dev:bfd/delai", Some("100")),
         ("r1", "/ex-dev:bfd/reglage/pas", Some("5")),
     ]);
     let (f, r, s) = (Some("Fusion"), Some("Remplacement"), Some("SansCreation"));
     let case: [(&str, [Option<&str>; 5]); 8] = [
-        // nocreate est hérité à tous les niveaux et ne crée pas `mode`.
+        // nocreate is inherited at all levels and does not create `mode`.
         (r#"tags="nocreate""#, [s, s, None, s, s]),
-        // merge est hérité.
+        // merge is inherited.
         (r#"tags="merge""#, [f, f, f, f, f]),
-        // replace ne se transmet pas.
+        // replace is not passed on.
         (r#"tags="replace""#, [r, f, f, f, f]),
-        // replace avec inherit="true" se transmet à tous les niveaux.
+        // replace with inherit="true" is passed on at all levels.
         (r#"tags="replace" inherit="true""#, [r, r, r, r, r]),
-        // child-tags fixe l'opération des enfants.
+        // child-tags sets the operation of the children.
         (r#"tags="nocreate" child-tags="merge""#, [s, f, f, f, f]),
-        // inherit="false" : les enfants reçoivent merge.
+        // inherit="false": children receive merge.
         (r#"tags="nocreate" inherit="false""#, [s, f, f, f, f]),
-        // child-tags l'emporte sur inherit.
+        // child-tags overrides inherit.
         (
             r#"tags="replace" inherit="true" child-tags="nocreate""#,
             [r, s, None, s, s],
         ),
-        // child-tags sans tags : le parent garde merge, les enfants nocreate.
+        // child-tags without tags: the parent keeps merge, the children nocreate.
         (r#"child-tags="nocreate""#, [f, s, None, s, s]),
     ];
     for (attributes, ops) in case {
@@ -1837,7 +1837,7 @@ fn inheritance_of_operations() {
         assert_eq!(summary(&e), bfd_expected(ops), "attributs {attributes}");
     }
 
-    // create ne se transmet pas aux enfants (config vide, bfd absent).
+    // create is not passed on to the children (empty config, bfd absent).
     let l = bfd_lines(r#"tags="create""#);
     let e = success(render(&refs(&l), &[]));
     assert_eq!(
@@ -1846,7 +1846,7 @@ fn inheritance_of_operations() {
         "create"
     );
 
-    // create avec child-tags="nocreate" : les enfants absents ne sont pas créés, jusqu'à tags="merge".
+    // create with child-tags="nocreate": absent children are not created, until tags="merge".
     let e = success(render(
         &[
             r#"<bfd xmlns="urn:ex314:dev" tags="create" child-tags="nocreate">"#,
@@ -1867,7 +1867,7 @@ fn inheritance_of_operations() {
         ]
     );
 
-    // inherit="false" sur un élément sans tags : lui garde l'opération héritée, ses enfants merge.
+    // inherit="false" on an element without tags: it keeps the inherited operation, its children merge.
     let e = success(render_with(
         &[
             r#"<bfd xmlns="urn:ex314:dev" tags="nocreate">"#,
@@ -1899,7 +1899,7 @@ fn order_insert_and_guard() {
         ("r1", "/ex-dev:serveur[.='s1']", Some("s1")),
         ("r1", "/ex-dev:serveur[.='s2']", Some("s2")),
     ]);
-    // Le guard `{/dns}` désigne deux nœuds : a puis c (ordre du document).
+    // The guard `{/dns}` designates two nodes: a then c (document order).
     let params = [("/dns[.='c']", "c"), ("/dns[.='a']", "a")];
     let rule = |attributes: &str, name: &str| -> Vec<String> {
         let l = [
@@ -1928,12 +1928,12 @@ fn order_insert_and_guard() {
         rule(r#"insert="after" value="b""#, "z"),
         ["r1 Fusion /ex-dev:regle[nom='z'] @apres regle[nom='b']"]
     );
-    // Sans garde, une entrée déjà bien placée est quand même replacée.
+    // Without a guard, an already well-placed entry is still replaced.
     assert_eq!(
         rule(r#"insert="first""#, "a"),
         ["r1 Fusion /ex-dev:regle[nom='a'] @premier"]
     );
-    // Garde littérale : `a` est avant `b` (satisfaite, aucun déplacement) ; `c` ne l'est pas.
+    // Literal guard: `a` is before `b` (satisfied, no move); `c` is not.
     assert_eq!(
         rule(r#"insert="first" guard="b""#, "a"),
         ["r1 Fusion /ex-dev:regle[nom='a']"]
@@ -1942,12 +1942,12 @@ fn order_insert_and_guard() {
         rule(r#"insert="first" guard="b""#, "c"),
         ["r1 Fusion /ex-dev:regle[nom='c'] @premier"]
     );
-    // Garde absente de la config : contrainte non satisfaite.
+    // Guard absent from the config: constraint not satisfied.
     assert_eq!(
         rule(r#"insert="first" guard="zz""#, "a"),
         ["r1 Fusion /ex-dev:regle[nom='a'] @premier"]
     );
-    // last : après la garde.
+    // last: after the guard.
     assert_eq!(
         rule(r#"insert="last" guard="a""#, "c"),
         ["r1 Fusion /ex-dev:regle[nom='c']"]
@@ -1956,7 +1956,7 @@ fn order_insert_and_guard() {
         rule(r#"insert="last" guard="b""#, "a"),
         ["r1 Fusion /ex-dev:regle[nom='a'] @dernier"]
     );
-    // after : après `value` et avant la garde ; before : après la garde et avant `value`.
+    // after: after `value` and before the guard; before: after the guard and before `value`.
     assert_eq!(
         rule(r#"insert="after" value="a" guard="c""#, "b"),
         ["r1 Fusion /ex-dev:regle[nom='b']"]
@@ -1969,18 +1969,18 @@ fn order_insert_and_guard() {
         rule(r#"insert="after" value="c" guard="c""#, "b"),
         ["r1 Fusion /ex-dev:regle[nom='b'] @apres regle[nom='c']"]
     );
-    // Garde donnée par une expression (variable `G` = b).
+    // Guard given by an expression (variable `G` = b).
     assert_eq!(
         rule(r#"insert="first" guard="{$G}""#, "a"),
         ["r1 Fusion /ex-dev:regle[nom='a']"]
     );
-    // Garde qui désigne deux nœuds (a, c) : seul le premier compte ; `b` n'est pas avant `a`.
+    // Guard designating two nodes (a, c): only the first counts; `b` is not before `a`.
     assert_eq!(
         rule(r#"insert="first" guard="{/dns}""#, "b"),
         ["r1 Fusion /ex-dev:regle[nom='b'] @premier"]
     );
 
-    // Feuille-liste `ordered-by user`.
+    // Leaf-list `ordered-by user`.
     let server = |attributes: &str| -> Vec<String> {
         let l = [format!(
             r#"<serveur xmlns="urn:ex314:dev" {attributes}>s9</serveur>"#
@@ -1998,7 +1998,7 @@ fn order_insert_and_guard() {
         ["r1 Fusion /ex-dev:serveur[.='s9'] = s9 @apres serveur[.='s2']"]
     );
 
-    // `insert` sur une liste qui n'est pas `ordered-by user` : refusé.
+    // `insert` on a list that is not `ordered-by user`: refused.
     let e = error(render(
         &[
             r#"<interface xmlns="urn:ex314:dev" insert="first">"#,
@@ -2041,7 +2041,7 @@ fn nso_functions_sort_by_compare_max_min() {
         ("g", "compare('9', '11')", "-1"),
         ("h", "compare('b', 'a')", "1"),
         ("i", "compare('abc', 'abd')", "-1"),
-        // croissant et stable : parmi les deux `alpha`, `b` précède `d` dans le document.
+        // ascending and stable: among the two `alpha`, `b` precedes `d` in the document.
         ("j", "string(sort-by(/ep/id, '../ifnom'))", "b"),
         ("k", "string(sort-by(/ep/ifnom, '.'))", "alpha"),
         ("l", "count(sort-by(/ep, 'ifnom'))", "4"),
@@ -2058,7 +2058,7 @@ fn nso_functions_sort_by_compare_max_min() {
     let e = success(render(&refs(&lines), &params));
     assert_eq!(texts(&e), expected);
 
-    // Mauvaise arité.
+    // Wrong arity.
     let e = error(render(
         &[
             IF,
@@ -2122,7 +2122,7 @@ fn standard_functions_in_template() {
 // exigence: NSO-TEMPLATE-NAMESPACE-01, NSO-TEMPLATE-NAMESPACE-02, NSO-SERVICE-MULTI-03
 #[test]
 fn namespace_ignored_or_unknown() {
-    // `example-dev2` n'est connu que de r2 : ignoré pour r1, appliqué à r2.
+    // `example-dev2` is known only to r2: ignored for r1, applied to r2.
     let d = view(&[]);
     let t = read_doc(&[
         ROOT,
@@ -2152,7 +2152,7 @@ fn namespace_ignored_or_unknown() {
         ]
     );
 
-    // Espace connu d'aucun équipement : refusé avant tout effet, même dans une branche non prise.
+    // Namespace known to no device: refused before any effect, even in an untaken branch.
     let e = error(render(
         &[
             r#"<interface xmlns="urn:ex314:dev"><name>eth0</name></interface>"#,
@@ -2209,11 +2209,11 @@ fn unknown_device_and_no_create() {
 fn nodes_out_of_config_or_schema() {
     let d = view(&[]);
     let case: [(&[&str], u32); 3] = [
-        // Un élément de premier niveau autre que `devices`.
+        // A top-level element other than `devices`.
         (&[ROOT, r#"<autre xmlns="urn:ex314:dev"/>"#, END], 2),
-        // Un enfant de `devices` autre que `device`.
+        // A child of `devices` other than `device`.
         (&[ROOT, DEVICES, "<autre/>", "</devices>", END], 3),
-        // Un enfant de `device` autre que `name` et `config`, dans une branche qui ne serait pas prise.
+        // A child of `device` other than `name` and `config`, in a branch that would not be taken.
         (
             &[
                 ROOT,
@@ -2239,7 +2239,7 @@ fn nodes_out_of_config_or_schema() {
             "NoeudInconnu attendue à la ligne {ligne_attendue} : {e:?}"
         );
     }
-    // Un nœud absent du schéma de l'équipement.
+    // A node absent from the device schema.
     let e = error(render(
         &[
             IF,
@@ -2314,7 +2314,7 @@ fn xpath_template_errors() {
             &[],
         ))
     };
-    // Syntaxe.
+    // Syntax.
     match evaluate("/a/") {
         TemplateError::ExpressionXPath { position, error } => {
             assert_eq!(position, pos(8, 14));
@@ -2322,7 +2322,7 @@ fn xpath_template_errors() {
         }
         other => panic!("ExpressionXPath attendue : {other:?}"),
     }
-    // Préfixe inconnu.
+    // Unknown prefix.
     match evaluate("x:a") {
         TemplateError::ExpressionXPath { position, error } => {
             assert_eq!(position, pos(8, 14));
@@ -2333,7 +2333,7 @@ fn xpath_template_errors() {
         }
         other => panic!("ExpressionXPath attendue : {other:?}"),
     }
-    // Variable absente : l'erreur propre de `TemplateError`.
+    // Absent variable: the proper error of `TemplateError`.
     let e = evaluate("$absente");
     assert!(
         matches!(&e, TemplateError::AbsentVariable { position, name }
@@ -2376,7 +2376,7 @@ fn trace_debug_template() {
     assert_eq!(trace[1].context_node, instance(&d));
     assert_eq!(trace[1].operation, Some(OperationTemplate::Merge));
 
-    // Sans trace : vide, et mêmes effets.
+    // Without trace: empty, and the same effects.
     let without = success(launch(&t, &d, None, &[]));
     assert!(without.trace().is_empty());
     assert_eq!(without.effects(), with.effects());
@@ -2395,7 +2395,7 @@ fn limits_depth_and_iterations() {
         t.apply(&c)
     };
 
-    // foreach sur 10 éléments.
+    // foreach over 10 elements.
     let mut params: Vec<(String, String)> = Vec::new();
     for i in 0..10 {
         params.push((format!("/ep[id='e{i}']/ifnom"), format!("n{i}")));
@@ -2418,7 +2418,7 @@ fn limits_depth_and_iterations() {
     let e = success(apply(&t, &d, limits(64, 10, 1_000)));
     assert_eq!(e.effects().len(), 10);
 
-    // foreach (3 tours) qui contient un for (3 tours) : 12 tours en tout.
+    // foreach (3 rounds) containing a for (3 rounds): 12 rounds in total.
     let d = view(&[
         ("/ep[id='a']/ifnom", "x"),
         ("/ep[id='b']/ifnom", "y"),
@@ -2439,7 +2439,7 @@ fn limits_depth_and_iterations() {
         "{e:?}"
     );
 
-    // Profondeur et nombre d'effets.
+    // Depth and number of effects.
     let d = view(&[]);
     let t = read_on(&bfd_refs());
     let e = error(apply(&t, &d, limits(1, 100, 1_000)));
@@ -2456,7 +2456,7 @@ fn limits_depth_and_iterations() {
     assert_eq!(e.effects().len(), 5);
 }
 
-/// Le template `bfd` sans attribut (5 effets), sous forme de `&str`.
+/// Template `bfd` without attribute (5 effects), as `&str`.
 fn bfd_refs() -> Vec<&'static str> {
     vec![
         r#"<bfd xmlns="urn:ex314:dev">"#,
@@ -2470,22 +2470,22 @@ fn bfd_refs() -> Vec<&'static str> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Propriétés
+// Properties
 // ---------------------------------------------------------------------------------------------
 
-/// Entrées `ep` engendrées : id -> (nom d'interface, mtu).
+/// Entries `ep` generated: id -> (interface name, mtu).
 fn eps_strategy() -> impl Strategy<Value = BTreeMap<String, (String, u16)>> {
     prop::collection::btree_map("[a-z]{1,3}", ("[a-z]{1,5}", 1u16..60000), 0..=12)
 }
 
-/// Les entrées sous forme de liste (ordre des ids).
+/// The entries as a list (order of ids).
 fn as_vec(m: &BTreeMap<String, (String, u16)>) -> Vec<(String, String, u16)> {
     m.iter()
         .map(|(id, (name, mtu))| (id.clone(), name.clone(), *mtu))
         .collect()
 }
 
-/// Vue de données avec les entrées `ep` insérées dans l'ordre donné.
+/// Data view with the entries `ep` inserted in the given order.
 fn data_eps(eps: &[(String, String, u16)]) -> DataTree {
     let mut d = view(&[]);
     for (id, name, mtu) in eps {
@@ -2495,7 +2495,7 @@ fn data_eps(eps: &[(String, String, u16)]) -> DataTree {
     d
 }
 
-/// Applique un corps ; l'erreur est rendue en texte pour `proptest`.
+/// Applies a body; the error is returned as text for `proptest`.
 fn effects_of(
     body: &[&str],
     d: &DataTree,
@@ -2507,7 +2507,7 @@ fn effects_of(
     }
 }
 
-/// Quatre templates de forme différente pour le déterminisme.
+/// Four templates of different shape for determinism.
 const MODELS: [&[&str]; 4] = [
     &BODY_EP,
     &[
@@ -2589,10 +2589,10 @@ proptest! {
     }
 }
 
-/// Liste d'entrées `ep` : (id, nom d'interface, mtu).
+/// List of entries `ep`: (id, interface name, mtu).
 type EpsList = Vec<(String, String, u16)>;
 
-/// Entrées `ep` et la même liste dans un autre ordre d'insertion.
+/// Entries `ep` and the same list in another insertion order.
 fn eps_and_mix() -> impl Strategy<Value = (EpsList, EpsList)> {
     eps_strategy().prop_flat_map(|m| {
         let v = as_vec(&m);
@@ -2609,7 +2609,7 @@ proptest! {
         let a = effects_of(&BODY_EP, &data_eps(&sorted_list), &[])?;
         let b = effects_of(&BODY_EP, &data_eps(&melangees), &[])?;
         prop_assert_eq!(&a, &b);
-        // L'ordre est celui du document : les ids croissent, quel que soit l'ordre d'insertion.
+        // The order is that of the document: the ids increase, whatever the insertion order.
         let mut expected: Vec<String> = Vec::new();
         for (_, name, mtu) in &sorted_list {
             expected.push(format!("r1 Fusion /ex-dev:interface[name='{name}']"));
@@ -2623,8 +2623,8 @@ proptest! {
 // exigence: NSO-TEMPLATE-CONTEXTE-06, NSO-TEMPLATE-OPERATION-06
 #[test]
 fn list_key_without_own_effect() {
-    // Aucun filtrage : une feuille clé n'a jamais d'effet propre (contrat §3.6), ni statique, ni donnée
-    // par un ensemble de nœuds à plusieurs éléments.
+    // No filtering: a key leaf never has an effect of its own (contract §3.6), neither static nor given
+    // by a set of several elements.
     let params = [
         ("/ep[id='a']/ifnom", "ifa"),
         ("/ep[id='a']/mtu", "1400"),
@@ -2662,7 +2662,7 @@ fn list_key_without_own_effect() {
             "r1 Fusion /ex-dev:interface[name='eth0']/mtu = 1500",
         ]
     );
-    // Listes à plusieurs clés : aucun effet pour `group` ni `seq`.
+    // Multi-key lists: no effect for `group` nor `seq`.
     let e = success(render(
         &[
             r#"<acl xmlns="urn:ex314:dev">"#,
@@ -2683,7 +2683,7 @@ fn list_key_without_own_effect() {
     );
 }
 
-/// Borne large du test de coût (build de test) : un code linéaire passe, un code quadratique non.
+/// Wide bound of the cost test (test build): a linear code passes, a quadratic one does not.
 const COST_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
 // exigence: BRIEF-PERF-4, BRIEF-TEST-1

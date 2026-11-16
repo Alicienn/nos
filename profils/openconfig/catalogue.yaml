@@ -1,5 +1,5 @@
-# Catalogue de dépendances OpenConfig. Aucun schéma YANG n'est embarqué.
-# Les modules sont résolus plus tard par le loader de modèles à révision fixe (WP501 §8.2).
+# OpenConfig dependency catalogue. No YANG schema is embedded.
+# The modules are resolved later by the fixed-revision model loader (WP501 §8.2).
 source:
   type: depot-git
   url: https://github.com/openconfig/public.git

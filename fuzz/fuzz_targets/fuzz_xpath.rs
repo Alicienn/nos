@@ -238,8 +238,8 @@ fuzz_target!(|data: &[u8]| {
 
     try_expression(text, &tree, text);
 
-    // Le premier octet choisit un jeton du dictionnaire en code ; le reste fournit une queue
-    // mutée par libFuzzer pour explorer les expressions construites autour de ces graines.
+    // The first byte selects a dictionary token to encode; the rest provides a tail
+    // mutated by libFuzzer to explore the expressions built around these seeds.
     if let Some((&choice, sequence)) = data.split_first() {
         let token = TOKENS_XPATH[usize::from(choice) % TOKENS_XPATH.len()];
         if let Ok(sequence) = std::str::from_utf8(sequence) {

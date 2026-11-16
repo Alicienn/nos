@@ -1,16 +1,16 @@
-//! Transactions tout ou rien sur plusieurs équipements (contrat J2 de WP203, corps de WP216).
+//! All-or-nothing transactions over several devices (WP203 J2 contract, WP216 body).
 //!
-//! Une [`Transaction`] regroupe **une modification par équipement** ; [`Transaction::schedule`]
-//! calcule, sans connexion, un [`PlanTransaction`] (un [`Plan`] de J1 par équipement, plus la
-//! séquence J2 de chacun) ; [`Transaction::apply`] l'exécute : soit **tous** les équipements
-//! prennent la nouvelle config et le magasin reçoit **un** commit de config, soit aucun équipement
-//! ne change et le magasin ne reçoit aucun commit de config (seulement des marqueurs). Seule
-//! exception : [`TxnError::IncompleteAbandon`].
+//! A [`Transaction`] groups **one change per device**; [`Transaction::schedule`] computes,
+//! without connection, a [`PlanTransaction`] (one J1 [`Plan`] per device, plus each
+//! device's J2 sequence); [`Transaction::apply`] executes it: either **all**
+//! devices take the new config and the store receives **one**
+//! config commit, or no device changes and the store receives
+//! no config commit (only markers). Only exception: [`TxnError::IncompleteAbandon`].
 //!
-//! Le déroulé exact (12 temps), les messages NETCONF par type d'équipement, les états et les
-//! pannes sont dans la proposition `agentwork/proposals/contrats/WP203-contrat-j2-txn-devices.md`
-//! (§2 à §5). Règles de fond : **équipement d'abord, magasin ensuite** ; un marqueur de début par
-//! équipement ; clôture explicite, jamais devinée ; en cas de doute, **retour à la copie**.
+//! The exact sequence (12 steps), the NETCONF messages per device type, the
+//! states and the failures are in the proposal `agentwork/proposals/contrats/WP203-contrat-j2-txn-devices.md` (§2 to §5). Core rules:
+//! **device first, store next**; one start marker per device; explicit
+//! close, never guessed; when in doubt, **return to the copy**.
 //!
 //! ```no_run
 //! use nos_connect::netconf_client::Connector;
@@ -189,8 +189,8 @@ async fn cancel_or_resume<C: Connector>(
             }
         )
     {
-        // confirmed-commit 1.0 revient à l'état précédent à la fermeture de la session ; il ne
-        // possède ni persist-id ni cancel-commit intersession.
+        // confirmed-commit 1.0 reverts to the previous state at session close;
+        // it has neither persist-id nor cancel-commit cross-session.
         let _ = ready.session.close().await;
         let target = Inventory::ssh_target(params.device)
             .map_err(|e| TxnError::Device(Box::new(e)))?;
@@ -268,27 +268,27 @@ use crate::tracked::{
     parse_message, start_message,
 };
 
-/// Étendue de suivi : calcul du plan de transaction (sans connexion).
+/// Tracking scope: transaction plan computation (without connection).
 pub const SCHEDULING_SCOPE: &str = "planification";
-/// Étendue de suivi : acquisition des verrous fins.
+/// Tracking scope: acquisition of the fine-grained locks.
 pub const LOCKS_ENDS_SCOPE: &str = "verrous_fins";
-/// Étendue de suivi : tout ce qui concerne un équipement (champ `device`) ; parent des étapes.
+/// Tracking scope: everything concerning a device (field `device`); parent of the steps.
 pub const DEVICE_SCOPE: &str = "equipement";
-/// Étendue de suivi : confirmation d'un commit confirmé (`commit` avec `persist-id`).
+/// Tracking scope: confirmation of a confirmed commit (`commit` with `persist-id`).
 pub const CONFIRMATION_SCOPE: &str = "confirmation";
-/// Étendue de suivi : `cancel-commit` ou `discard-changes` d'abandon.
+/// Tracking scope: `cancel-commit` or `discard-changes` abort.
 pub const CANCEL_SCOPE: &str = "annulation";
-/// Étendue de suivi : restauration de la copie par plan inverse.
+/// Tracking scope: restoration of the copy by inverse plan.
 pub const RESTORATION_SCOPE: &str = "restauration";
 
-/// Réglages d'une transaction. Valeurs par défaut (`Default`) : voir chaque champ.
+/// Settings of a transaction. Default values (`Default`): see each field.
 ///
-/// `verify` contrôle les bornes (tous les délais ≥ 1 ms et ≤ 24 h, `parallelism` de 1 à 1024,
-/// `decision_timeout` ≥ 2 × `prepare_timeout` + `decision_step_timeout`) ; sinon
-/// [`TxnError::InvalidSettings`]. Pour N équipements, `schedule` **calcule** le délai de décision
-/// effectif : `max(delai_decision, (⌈N / parallelisme⌉ + 1) × delai_preparation + ⌈N / parallelisme⌉ ×
-/// delai_etape_decision)` (le dernier lot prêt attend toute la préparation, puis chaque lot de décision) ; il est
-/// figé dans [`PlanTransaction::decision_timeout`] et dans l'empreinte.
+/// `verify` checks the bounds (all timeouts ≥ 1 ms and ≤ 24 h, `parallelism` from 1 to 1024,
+/// `decision_timeout` ≥ 2 × `prepare_timeout` + `decision_step_timeout`); otherwise [`TxnError::InvalidSettings`]. For N devices, `schedule` **computes** the
+/// effective decision timeout: `max(delai_decision, (⌈N / parallelisme⌉ + 1) ×
+/// delai_preparation + ⌈N / parallelisme⌉ × delai_etape_decision)` (the last
+/// ready batch waits for all the preparation, then each decision batch); it is
+/// frozen in [`PlanTransaction::decision_timeout`] and in the fingerprint.
 ///
 /// ```
 /// use std::time::Duration;
@@ -300,20 +300,20 @@ pub const RESTORATION_SCOPE: &str = "restauration";
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionSettings {
-    /// Délai maximal de **préparation d'un équipement** (connexion jusqu'à « prêt »). Défaut 30 s.
+    /// Maximum timeout for **preparing a device** (connection until "ready"). Default 30 s.
     pub prepare_timeout: Duration,
-    /// Délai de décision : `<confirm-timeout>` du commit confirmé provisoire quand l'utilisateur ne
-    /// demande pas `--confirmed`. Défaut 120 s (`NSO-TXN-CONFIRME-05`).
+    /// Decision timeout: `<confirm-timeout>` of the provisional confirmed commit
+    /// when the user does not request `--confirmed`. Default 120 s (`NSO-TXN-CONFIRME-05`).
     pub decision_timeout: Duration,
-    /// Délai d'obtention des verrous fins ; `None` : attente sans limite. Défaut `Some(30 s)`.
+    /// Timeout for obtaining the fine-grained locks; `None`: wait without limit. Default `Some(30 s)`.
     pub lock_timeout: Option<Duration>,
-    /// Nombre maximal d'équipements préparés en même temps. Défaut 16.
+    /// Maximum number of devices prepared at the same time. Default 16.
     pub parallelism: usize,
-    /// Délai de confirmation quand `--confirmed` est donné sans valeur. Défaut 600 s
-    /// (`RFC6241-8.4.1-MUST-1`).
+    /// Confirmation timeout when `--confirmed` is given
+    /// without a value. Default 600 s (`RFC6241-8.4.1-MUST-1`).
     pub confirmation_timeout: Duration,
-    /// Délai maximal d'**une étape de décision** (`commit` simple, confirmation, relecture) d'un équipement.
-    /// Défaut 10 s. Entre dans le calcul du délai de décision effectif (voir `schedule`).
+    /// Maximum timeout for **one decision step** (`commit` simple, confirmation, re-read) of a device.
+    /// Default 10 s. Enters the calculation of the effective decision timeout (see `schedule`).
     pub decision_step_timeout: Duration,
 }
 
@@ -331,11 +331,11 @@ impl Default for TransactionSettings {
 }
 
 impl TransactionSettings {
-    /// Contrôle les bornes (voir le type).
+    /// Checks the bounds (see the type).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`TxnError::InvalidSettings`] qui nomme le champ.
+    /// [`TxnError::InvalidSettings`] naming the field.
     ///
     /// ```no_run
     /// use nos_txn::transaction::TransactionSettings;
@@ -391,13 +391,13 @@ impl TransactionSettings {
     }
 }
 
-/// Source de l'heure. **Jamais lue ailleurs** : les tests fournissent une horloge réglable.
+/// Time source. **Never read elsewhere**: tests provide an adjustable clock.
 pub trait Clock: Send + Sync {
-    /// Millisecondes Unix UTC.
+    /// Unix UTC milliseconds.
     fn now(&self) -> Timestamp;
 }
 
-/// Horloge du système (UTC).
+/// System clock (UTC).
 ///
 /// ```no_run
 /// use nos_txn::transaction::{Clock, SystemClock};
@@ -417,54 +417,54 @@ impl Clock for SystemClock {
     }
 }
 
-/// Fournit, **sans connexion**, les modèles et les réglages d'un équipement. L'implémentation du
-/// serveur (WP221) s'appuie sur le cache de modèles et sur `Device::offline_settings`.
+/// Provides, **without connection**, the models and settings of a device.
+/// The server implementation (WP221) relies on the model cache and on `Device::offline_settings`.
 pub trait DeviceProvider: Send + Sync {
-    /// Modèles YANG de l'équipement (déjà chargés). Erreur : `TxnError::Device` (par exemple
-    /// `IncompatibleProfile`, « lancer charger-modeles »).
+    /// YANG models of the device (already loaded). Error:
+    /// `TxnError::Device` (for example `IncompatibleProfile`, « run charger-modeles »).
     fn schema(&self, device: &Device) -> Result<Arc<YangContext>, TxnError>;
 
-    /// Réglages effectifs de l'équipement calculés hors ligne (`UnknownCapabilities` rangée dans
-    /// `TxnError::Device` si aucun `<hello>` n'a été mémorisé).
+    /// Effective settings of the device computed offline
+    /// (`UnknownCapabilities` stored in `TxnError::Device` if no `<hello>` has been memorized).
     fn settings(&self, device: &Device) -> Result<EffectiveSettings, TxnError>;
 }
 
-/// Tout ce dont une transaction a besoin. Se construit avec [`TransactionContext::new`] puis les
-/// méthodes `avec_*`. Les champs sont publics (lecture seule en pratique).
+/// Everything a transaction needs. Built with [`TransactionContext::new`], then the
+/// methods `avec_*`. The fields are public (read-only in practice).
 pub struct TransactionContext<'a, C: Connector> {
-    /// Magasin (copie des configs, journal, marqueurs).
+    /// Store (copy of the configs, log, markers).
     pub store: &'a Store,
-    /// Inventaire (fiches des équipements) ; construit par `Inventory::on(store)`.
+    /// Inventory (device records); built by `Inventory::on(store)`.
     pub inventory: Inventory<'a>,
-    /// Ouvre les sessions NETCONF.
+    /// Opens the NETCONF sessions.
     pub connector: &'a C,
-    /// Verrous fins.
+    /// Fine-grained locks.
     pub locks: &'a crate::locks::LockManager,
-    /// Modèles et réglages par équipement.
+    /// Models and settings per device.
     pub provider: &'a dyn DeviceProvider,
-    /// Horloge (échéances, horodatage des commits).
+    /// Clock (deadlines, commit timestamps).
     pub clock: &'a dyn Clock,
-    /// Clé maîtresse pour les identifiants chiffrés (`None` : variables d'environnement seulement).
+    /// Master key for encrypted identifiers (`None`: environment variables only).
     pub master_key: Option<&'a MasterKey>,
-    /// Vérificateur de fraîcheur des retours (`None` : `modify_rollback` refusé à l'application).
+    /// Freshness checker for returns (`None`: `modify_rollback` refused on apply).
     pub returned: Option<&'a dyn ReturnVerifier>,
-    /// Réglages (délais, parallélisme).
+    /// Settings (timeouts, parallelism).
     pub settings: TransactionSettings,
-    /// Registre et contexte explicites des règles J7.
+    /// Explicit registry and context of the J7 rules.
     pub rules: Option<(
         Arc<crate::rules::RuleRegistry>,
         crate::rules::RuleContext<'a>,
     )>,
-    /// Journal d'audit atomique facultatif des commits M4.
+    /// Optional atomic audit log of the M4 commits.
     ///
-    /// Quand il est configuré avec [`TransactionContext::with_audit`], chaque commit de
-    /// configuration passe par `AuditLog::validate_commit_audited` : un échec d'audit refuse
-    /// aussi le commit. Sans journal, les appels historiques gardent leur comportement actuel.
+    /// When configured with [`TransactionContext::with_audit`], each config commit goes through
+    /// `AuditLog::validate_commit_audited`: an audit failure also refuses the commit. Without a
+    /// log, the historical calls keep their current behavior.
     pub audit: Option<&'a nos_store::audit::AuditLog>,
 }
 
 impl<'a, C: Connector> TransactionContext<'a, C> {
-    /// Contexte avec réglages par défaut et sans clé maîtresse.
+    /// Context with default settings and without master key.
     ///
     /// ```no_run
     /// # use nos_connect::netconf_client::Connector;
@@ -497,7 +497,7 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
         }
     }
 
-    /// Installe un registre de règles et son contexte d'évaluation pour les applications.
+    /// Installs a rule registry and its evaluation context for applications.
     pub fn with_rules(
         mut self,
         registry: Arc<crate::rules::RuleRegistry>,
@@ -507,10 +507,10 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
         self
     }
 
-    /// Installe le journal qui écrit les commits et leurs événements dans une transaction atomique.
+    /// Installs the log that writes the commits and their events in an atomic transaction.
     ///
-    /// Les commits de cette transaction échouent fermés si l'audit échoue. Le serveur doit fournir
-    /// le journal dans son câblage (WP722) pour que cette garantie s'applique en production.
+    /// The commits of this transaction fail closed if the audit fails. The server must
+    /// provide the log in its wiring (WP722) for this guarantee to apply in production.
     pub fn with_audit(mut self, audit: &'a nos_store::audit::AuditLog) -> Self {
         self.audit = Some(audit);
         self
@@ -535,7 +535,7 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
         Ok(())
     }
 
-    /// Remplace les réglages.
+    /// Replaces the settings.
     ///
     /// ```no_run
     /// # fn exemple<C: nos_connect::netconf_client::Connector>(ctx: nos_txn::transaction::TransactionContext<'_, C>) {
@@ -547,7 +547,7 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
         self
     }
 
-    /// Fournit le vérificateur de fraîcheur des retours.
+    /// Provides the freshness checker for returns.
     ///
     /// ```no_run
     /// # fn exemple<C: nos_connect::netconf_client::Connector>(ctx: nos_txn::transaction::TransactionContext<'_, C>, v: &dyn nos_txn::transaction::ReturnVerifier) {
@@ -559,7 +559,7 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
         self
     }
 
-    /// Fournit la clé maîtresse (identifiants chiffrés).
+    /// Provides the master key (encrypted identifiers).
     ///
     /// ```no_run
     /// # fn exemple<C: nos_connect::netconf_client::Connector>(ctx: nos_txn::transaction::TransactionContext<'_, C>, key: &nos_devices::identifiers::MasterKey) {
@@ -572,8 +572,8 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
     }
 }
 
-/// Façon dont un équipement est protégé pendant la transaction (choisie à la planification d'après
-/// ses capacités ; le détail des messages est dans la proposition, §2.3).
+/// How a device is protected during the transaction (chosen at planning from
+/// its capabilities; the detail of the messages is in the proposal, §2.3).
 ///
 /// ```
 /// use nos_txn::transaction::ModeProtection;
@@ -583,23 +583,23 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModeProtection {
-    /// `candidate` et `:confirmed-commit` : commit confirmé provisoire. `with_persist` : `1.1`
-    /// (jeton `persist`, retour automatique même si la session ou le serveur disparaît) ; faux :
-    /// `1.0` (retour à la fin de la session, confirmation sur la **même** session).
+    /// `candidate` and `:confirmed-commit`: provisional confirmed commit. `with_persist`: `1.1` (token `persist`, automatic
+    /// rollback even if the session or the server disappears); false: `1.0`
+    /// (rollback at end of session, confirmation on the **same** session).
     ConfirmedCandidate {
-        /// `true` pour `:confirmed-commit:1.1`.
+        /// `true` for `:confirmed-commit:1.1`.
         with_persist: bool,
     },
-    /// `candidate` sans `:confirmed-commit` : `commit` simple à la décision ; après lui, le retour
-    /// passe par la restauration de la copie.
+    /// `candidate` without `:confirmed-commit`: simple `commit` at decision; after it,
+    /// the return goes through the restoration of the copy.
     CandidateSimple,
-    /// `running` seul : `edit-config` direct ; le retour passe par la restauration de la copie.
+    /// `running` alone: direct `edit-config`; the return goes through the restoration of the copy.
     RunningOnly,
 }
 
 impl ModeProtection {
-    /// `true` si l'équipement garde son retour automatique après la fin de la session (`1.1` avec
-    /// `persist`) : condition de `--confirmed`.
+    /// `true` if the device keeps its automatic rollback after the
+    /// end of the session (`1.1` with `persist`): condition of `--confirmed`.
     ///
     /// ```
     /// use nos_txn::transaction::ModeProtection;
@@ -614,8 +614,8 @@ impl ModeProtection {
     }
 }
 
-/// Une étape de la séquence J2 d'un équipement, ou une action d'abandon. `Display` : voir la
-/// proposition (§2.4), exemple `lock candidate`, `commit confirmé 120 s (persist)`.
+/// One step of a device's J2 sequence, or an abort action.
+/// `Display`: see the proposal (§2.4), example `lock candidate`, `commit confirmé 120 s (persist)`.
 ///
 /// ```no_run
 /// use nos_txn::transaction::TransactionStep;
@@ -624,47 +624,47 @@ impl ModeProtection {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransactionStep {
-    /// `lock` du datastore.
+    /// `lock` of the datastore.
     LockAction(IdDatastore),
-    /// `get-config` de contrôle de synchro (`OutOfSync` si écart ; jamais de contournement).
+    /// `get-config` of the sync check (`OutOfSync` if drift; never a bypass).
     CheckSync,
-    /// `edit-config` avec **exactement** `Plan::load` (`error-option rollback-on-error` si l'équipement
-    /// l'annonce).
+    /// `edit-config` with **exactly** `Plan::load` (`error-option rollback-on-error` if the device
+    /// announces it).
     Edit(IdDatastore),
-    /// `validate` (si annoncée).
+    /// `validate` (if announced).
     Validate(IdDatastore),
-    /// `commit` confirmé provisoire : `<confirmed/>`, `<confirm-timeout>`, et `<persist>` si
+    /// `commit` provisionally confirmed: `<confirmed/>`, `<confirm-timeout>`, and `<persist>` if
     /// `with_persist`.
     CommitConfirmed {
-        /// Délai de retour automatique.
+        /// Automatic rollback timeout.
         timeout: Duration,
-        /// Avec jeton `persist`.
+        /// With token `persist`.
         with_persist: bool,
     },
-    /// `commit` simple (équipement `candidate` sans commit confirmé).
+    /// `commit` simple (device `candidate` without confirmed commit).
     CommitSimple,
-    /// Confirmation : `commit` (avec `<persist-id>` si `with_persist`).
+    /// Confirmation: `commit` (with `<persist-id>` if `with_persist`).
     Confirm {
-        /// Avec `persist-id`.
+        /// With `persist-id`.
         with_persist: bool,
     },
-    /// Relecture `get-config` de `running` (racines du profil), comparée à la config voulue.
+    /// `get-config` re-read of `running` (profile roots), compared with the desired config.
     Reread,
-    /// `unlock` du datastore.
+    /// `unlock` of the datastore.
     Unlock(IdDatastore),
-    /// Abandon : `cancel-commit` (avec `persist-id` si `with_persist`).
+    /// Abort: `cancel-commit` (with `persist-id` if `with_persist`).
     Cancel {
-        /// Avec `persist-id`.
+        /// With `persist-id`.
         with_persist: bool,
     },
     /// Abandon : `discard-changes`.
     Abandon,
-    /// Abandon : `edit-config` du plan inverse (de la relecture vers la copie) : `restore_copy`.
+    /// Abort: `edit-config` of the inverse plan (from the re-read back to the copy): `restore_copy`.
     Restore,
 }
 
 impl fmt::Display for TransactionStep {
-    /// Texte de la ligne `étapes` de l'affichage du plan (proposition §2.4).
+    /// Text of line `étapes` of the plan display (proposal §2.4).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
             Self::LockAction(ds) => format!("lock {}", ds.name()),
@@ -698,11 +698,11 @@ impl fmt::Display for TransactionStep {
 }
 
 impl TransactionStep {
-    /// Effet sur `running` si cette étape échoue avec `source` (fonction pure ; table de la
-    /// proposition, §9) : `rpc-error` à un `commit` ou un `lock` : `Unchanged` ; coupure ou délai à
-    /// `CommitConfirmed`, `CommitSimple`, `Confirm` ou `Cancel` : `Uncertain` ; `Edit(Running)` :
-    /// `Uncertain` (sauf `rpc-error` avec `rollback-on-error` : `Unchanged`) ; toute étape après le
-    /// point d'effet : `Modified`.
+    /// Effect on `running` if this step fails with `source` (pure
+    /// function; table of the proposal, §9): `rpc-error` at a `commit`
+    /// or a `lock`: `Unchanged`; cut or timeout at `CommitConfirmed`, `CommitSimple`, `Confirm` or
+    /// `Cancel`: `Uncertain`; `Edit(Running)`: `Uncertain` (except `rpc-error` with `rollback-on-error`:
+    /// `Unchanged`); any step after the effect point: `Modified`.
     ///
     /// ```no_run
     /// use nos_connect::errors::ConnectionError;
@@ -743,15 +743,15 @@ impl TransactionStep {
     }
 }
 
-/// Séquence J2 d'un équipement, en trois phases (voir la proposition §2.3 pour les trois types).
+/// J2 sequence of a device, in three phases (see proposal §2.3 for the three types).
 ///
-/// - `preparation` : jusqu'à « prêt » (types A et B : `LockAction(Candidate)`, `LockAction(Running)`, puis
-///   `Abandon` (`discard-changes`) tout de suite après les verrous ; type C : `LockAction(Running)` ;
-///   puis contrôle de synchro, édition, validation, commit confirmé provisoire et relecture quand il y
-///   en a un) ;
-/// - `decision` : après que **tous** les équipements sont prêts (`CommitSimple` puis `Reread` pour
-///   `CandidateSimple` ; `Confirm` pour `ConfirmedCandidate`) ; suspendue avec `--confirmed` ;
-/// - `end` : déverrouillage (`running` puis `candidate`).
+/// - `preparation`: up to "ready" (types A and B: `LockAction(Candidate)`, `LockAction(Running)`, then
+///   `Abandon` (`discard-changes`) right after the locks; type C: `LockAction(Running)`; then
+///   sync check, edit, validation, provisionally confirmed
+///   commit and re-read when there is one);
+/// - `decision`: after **all** devices are ready (`CommitSimple` then `Reread` for
+///   `CandidateSimple`; `Confirm` for `ConfirmedCandidate`); suspended with `--confirmed`;
+/// - `end`: unlocking (`running` then `candidate`).
 ///
 /// ```
 /// use nos_txn::transaction::DeviceSequence;
@@ -762,20 +762,20 @@ impl TransactionStep {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceSequence {
-    /// Équipement.
+    /// Device.
     pub device: DeviceId,
-    /// Protection retenue.
+    /// Protection retained.
     pub mode: ModeProtection,
-    /// Étapes de préparation.
+    /// Preparation steps.
     pub preparation: Vec<TransactionStep>,
-    /// Étapes de décision.
+    /// Decision steps.
     pub decision: Vec<TransactionStep>,
-    /// Étapes de fin.
+    /// End steps.
     pub end: Vec<TransactionStep>,
 }
 
 impl DeviceSequence {
-    /// Toutes les étapes dans l'ordre : préparation, décision, fin.
+    /// All steps in order: preparation, decision, end.
     ///
     /// ```
     /// # fn exemple(s: &nos_txn::transaction::DeviceSequence) {
@@ -792,21 +792,21 @@ impl DeviceSequence {
     }
 }
 
-/// Le plan d'**un** équipement dans une transaction : le plan de J1 (`load`, `difference`,
-/// `desired`…) et la séquence J2.
+/// The plan of **one** device in a transaction: the J1 plan (`load`, `difference`,
+/// `desired`…) and the J2 sequence.
 ///
-/// `plan.id` vaut l'identifiant de la **transaction** (champ public remplacé à la planification) ;
-/// `plan.steps` (J1) n'est pas exécuté en J2 : c'est `sequence` qui l'est.
+/// `plan.id` equals the identifier of the **transaction** (public field replaced at planning);
+/// `plan.steps` (J1) is not executed in J2: it is `sequence` that is.
 #[derive(Clone)]
 pub struct DevicePlan {
-    /// Plan de J1 (calculé par `prepare_plan` après `validate_complete`).
+    /// J1 plan (computed by `prepare_plan` after `validate_complete`).
     pub plan: Plan,
-    /// Séquence J2.
+    /// J2 sequence.
     pub sequence: DeviceSequence,
 }
 
 impl fmt::Debug for DevicePlan {
-    /// Tailles seulement (jamais de configuration) : équipement, mode, nombre d'étapes.
+    /// Sizes only (never configuration): device, mode, number of steps.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PlanEquipement")
             .field("equipement", &self.sequence.device)
@@ -817,8 +817,8 @@ impl fmt::Debug for DevicePlan {
 }
 
 impl DevicePlan {
-    /// Affichage de la section de cet équipement : celui de `Plan::display` (WP106 §2.6) où la ligne
-    /// `étapes :` est remplacée par la séquence J2 (étapes de `sequence`, séparées par `, `).
+    /// Display of this device's section: that of `Plan::display` (WP106 §2.6) where the line
+    /// `étapes :` is replaced by the J2 sequence (steps of `sequence`, separated by `, `).
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_txn::transaction::DevicePlan) {
@@ -844,37 +844,37 @@ impl DevicePlan {
     }
 }
 
-/// Le plan d'une transaction : un [`DevicePlan`] par équipement, **trié par nom d'équipement**,
-/// avec une empreinte de l'ensemble.
+/// The plan of a transaction: one [`DevicePlan`] per device, **sorted by device name**,
+/// with a fingerprint of the set.
 ///
-/// L'empreinte (`PlanFingerprint`, SHA-256) couvre, dans l'ordre : le préfixe `"nos-txn-plan-multi-v1"`,
-/// le nombre d'équipements, puis pour chacun `lp(name)`, l'empreinte de son `Plan` de J1, le mode
-/// (u8), les étapes de sa séquence (genre u8, délai en millisecondes u64 LE si présent) et le
-/// drapeau `confirmed` (+ délai de confirmation). Elle ne couvre pas `id` ni le jeton.
+/// The fingerprint (`PlanFingerprint`, SHA-256) covers, in order: the prefix `"nos-txn-plan-multi-v1"`, the number of
+/// devices, then for each `lp(name)`, the fingerprint of its `Plan` of J1, the mode (u8), the
+/// steps of its sequence (kind u8, delay in milliseconds u64 LE if present) and the
+/// flag `confirmed` (+ confirmation delay). It does not cover `id` nor the token.
 #[derive(Clone)]
 pub struct PlanTransaction {
-    /// Identifiant de la transaction.
+    /// Transaction identifier.
     pub id: IdTransaction,
-    /// Plans par équipement, triés par nom.
+    /// Per-device plans, sorted by name.
     pub devices: Vec<DevicePlan>,
-    /// Empreinte de l'ensemble.
+    /// Fingerprint of the set.
     pub fingerprint: PlanFingerprint,
-    /// `--confirmed` : délai demandé (`None` : pas de commit confirmé de l'utilisateur).
+    /// `--confirmed`: requested timeout (`None`: no user confirmed commit).
     pub confirmed: Option<Duration>,
-    /// Jeton `persist` des commits confirmés : `nos-<id en 16 digits hexadécimaux>` ou celui de
-    /// l'utilisateur.
+    /// `persist` token for confirmed
+    /// commits: `nos-<id en 16 digits hexadécimaux>` or the user's.
     pub token: String,
-    /// Délai de décision **effectif** (`<confirm-timeout>` du commit confirmé de sécurité) calculé par
-    /// `schedule` d'après le nombre d'équipements (voir `TransactionSettings`).
+    /// **Effective** decision timeout (`<confirm-timeout>` of the security confirmed commit) computed by
+    /// `schedule` from the number of devices (see `TransactionSettings`).
     pub decision_timeout: Duration,
-    /// Annexes à écrire avec le commit final, par clé (`None` : annexe retirée), reprises de la
-    /// [`Transaction`] par `schedule` (clés déjà validées). Public comme les autres champs : un
-    /// plan construit à la main (tests, prévisualisation) les fixe lui-même, en général vides.
+    /// Annexes to write with the final commit, by key (`None`: annex removed), taken over from the
+    /// [`Transaction`] by `schedule` (keys already validated). Public like the other fields: a
+    /// plan built by hand (tests, preview) sets them itself, usually empty.
     pub annexes: BTreeMap<String, Option<Vec<u8>>>,
 }
 
 impl fmt::Debug for PlanTransaction {
-    /// Tailles seulement.
+    /// Sizes only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PlanTransaction")
             .field("id", &self.id)
@@ -885,7 +885,7 @@ impl fmt::Debug for PlanTransaction {
 }
 
 impl PlanTransaction {
-    /// `true` si **tous** les plans de J1 sont vides (rien à envoyer : `NothingToDo`).
+    /// `true` if **all** J1 plans are empty (nothing to send: `NothingToDo`).
     ///
     /// ```
     /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
@@ -896,9 +896,9 @@ impl PlanTransaction {
         self.devices.iter().all(|e| e.plan.is_empty())
     }
 
-    /// Les annexes que la transaction écrira : une ligne par clé, **triée par clé**, avec la taille en
-    /// octets (`Some`) ou `None` pour un retrait. N'entre ni dans [`PlanTransaction::is_empty`] ni
-    /// dans l'empreinte du plan.
+    /// The annexes that the transaction will write: one line per key,
+    /// **sorted by key**, with the size in bytes (`Some`) or `None` for a
+    /// removal. Does not enter [`PlanTransaction::is_empty`] nor the fingerprint of the plan.
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
@@ -914,7 +914,7 @@ impl PlanTransaction {
             .collect()
     }
 
-    /// Le plan d'un équipement.
+    /// The plan of a device.
     ///
     /// ```
     /// # fn exemple(p: &nos_txn::transaction::PlanTransaction, id: &nos_store::engine::DeviceId) {
@@ -927,8 +927,8 @@ impl PlanTransaction {
             .find(|e| &e.sequence.device == device)
     }
 
-    /// Résumé : les lignes de `Plan::summary` de chaque équipement, préfixées de `<équipement> : `
-    /// (un équipement sans changement : `<équipement> : none change`).
+    /// Summary: the lines of `Plan::summary` for each device, prefixed by `<équipement> : `
+    /// (a device with no change: `<équipement> : none change`).
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
@@ -945,9 +945,9 @@ impl PlanTransaction {
         s
     }
 
-    /// Affichage complet (format exact : proposition §7.2) : `transaction : <n> équipement(s)`,
-    /// `fingerprint : <64 hex>`, une ligne vide, puis pour chaque équipement `--- <name>` et
-    /// [`DevicePlan::display`], sections séparées par une ligne vide.
+    /// Full display (exact format: proposal §7.2): `transaction : <n> équipement(s)`,
+    /// `fingerprint : <64 hex>`, a blank line, then for each device `--- <name>` and
+    /// [`DevicePlan::display`], sections separated by a blank line.
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
@@ -971,8 +971,8 @@ impl PlanTransaction {
     }
 }
 
-/// Options d'une transaction. `confirmed` et `persist` sont lues par `schedule` et **figées dans le
-/// plan** ; `apply` ne lit que `author`, `message` et `fingerprint_expected`.
+/// Options of a transaction. `confirmed` and `persist` are read by `schedule` and
+/// **frozen in the plan**; `apply` reads only `author`, `message` and `fingerprint_expected`.
 ///
 /// ```
 /// use nos_txn::transaction::OptionsTransaction;
@@ -982,22 +982,22 @@ impl PlanTransaction {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionsTransaction {
-    /// Auteur du commit final et des marqueurs ; non vide.
+    /// Author of the final commit and of the markers; non-empty.
     pub author: String,
-    /// Message du commit final (l'identifiant de transaction y est ajouté).
+    /// Message of the final commit (the transaction identifier is added to it).
     pub message: String,
-    /// Empreinte vue par l'utilisateur : différente de celle du plan → `DifferentFingerprint`, aucune
-    /// connexion.
+    /// Fingerprint seen by the user: different from
+    /// that of the plan → `DifferentFingerprint`, no connection.
     pub fingerprint_expected: Option<PlanFingerprint>,
-    /// `--confirmed` : délai du commit confirmé de l'utilisateur ; `Some(Duration::ZERO)` n'existe pas
-    /// (la commande refuse 0) ; le délai par défaut vient de `TransactionSettings::confirmation_timeout`.
+    /// `--confirmed`: user confirmed commit timeout; `Some(Duration::ZERO)` does not exist (the
+    /// command refuses 0); the default timeout comes from `TransactionSettings::confirmation_timeout`.
     pub confirmed: Option<Duration>,
-    /// `--persist` : jeton choisi par l'utilisateur (`[A-Za-z0-9._-]`, 1 à 64 caractères).
+    /// `--persist`: token chosen by the user (`[A-Za-z0-9._-]`, 1 to 64 characters).
     pub persist: Option<String>,
 }
 
 impl OptionsTransaction {
-    /// Options sans empreinte attendue, sans commit confirmé, jeton par défaut.
+    /// Options without expected fingerprint, without confirmed commit, default token.
     ///
     /// ```
     /// use nos_txn::transaction::OptionsTransaction;
@@ -1015,7 +1015,7 @@ impl OptionsTransaction {
     }
 }
 
-/// Issue d'une transaction réussie.
+/// Outcome of a successful transaction.
 ///
 /// ```
 /// use nos_store::engine::CommitNumber;
@@ -1025,33 +1025,33 @@ impl OptionsTransaction {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransactionResult {
-    /// Plan vide partout : aucune connexion, aucun commit (pas même un marqueur).
+    /// Plan empty everywhere: no connection, no commit (not even a marker).
     NothingToDo,
-    /// Tous les équipements ont la nouvelle config ; `version` est le numéro du **commit final
-    /// unique** du magasin.
+    /// All devices have the new config; `version` is the number
+    /// of the **single final commit** of the store.
     WasApplied {
-        /// Numéro du commit final.
+        /// Number of the final commit.
         version: CommitNumber,
     },
-    /// `--confirmed` : les équipements ont la config provisoire ; rien n'est dans le magasin que des
-    /// marqueurs. `confirm` ou `cancel` termine ; sinon les équipements reviennent seuls.
+    /// `--confirmed`: devices have the provisional config; nothing in the store but
+    /// markers. `confirm` or `cancel` ends it; otherwise the devices revert on their own.
     Waiting {
-        /// Échéance (millisecondes Unix UTC) : instant de lancement + délai (borne **basse** de
-        /// l'échéance réelle de chaque équipement).
+        /// Deadline (Unix milliseconds UTC): launch instant + timeout
+        /// (**lower** bound of the actual deadline of each device).
         until: Timestamp,
-        /// Jeton `persist` à donner à `confirm`.
+        /// `persist` token to give to `confirm`.
         persist_id: String,
     },
 }
 
-/// Une cible de **retour** (même forme que `ReturnTarget` de WP202) : `base` = la version de la copie
-/// **trouvée**, `target` = la config à écrire, calculée depuis **cette** config trouvée (elle garde donc une
-/// écriture faite ailleurs). Au moment de l'application, **sous les verrous**, `apply` appelle
-/// [`ReturnVerifier::verify_freshness`] (`verify_freshness` de WP202 : accepte si les empreintes de
-/// toutes les branches touchées sont inchangées, sinon `TransactionConflict`), reçoit les `ReturnTarget`
-/// **recalculées**, puis **recalcule le plan** de chaque équipement avec `ModificationTarget::Wanted(target)` ;
-/// la version attendue du plan est `base`. Écrire la cible **périmée** de la préparation est interdit (elle
-/// perdrait l'écriture concurrente).
+/// A **rollback** target (same form as `ReturnTarget` of WP202): `base` = the version of the
+/// copy **found**, `target` = the config to write, computed from **this** found
+/// config (so it keeps a write made elsewhere). At application time, **under
+/// the locks**, `apply` calls [`ReturnVerifier::verify_freshness`] (`verify_freshness` of WP202: accepts if the fingerprints of
+/// all touched branches are unchanged, otherwise `TransactionConflict`), receives the
+/// **recomputed** `ReturnTarget`, then **recomputes the plan** of each device with `ModificationTarget::Wanted(target)`;
+/// the expected version of the plan is `base`. Writing the **stale** target from
+/// preparation is forbidden (it would lose the concurrent write).
 ///
 /// ```
 /// # fn exemple(c: &nos_txn::transaction::ReturnTarget) {
@@ -1060,16 +1060,16 @@ pub enum TransactionResult {
 /// ```
 #[derive(Clone)]
 pub struct ReturnTarget {
-    /// Équipement.
+    /// Device.
     pub device: DeviceId,
-    /// Config à écrire (recalculée depuis la config trouvée quand la version a bougé).
+    /// Config to write (recomputed from the found config when the version has changed).
     pub target: nos_data::tree::DataTree,
-    /// Version de la copie trouvée : la version attendue de la transaction.
+    /// Version of the copy found: the expected version of the transaction.
     pub base: CommitNumber,
 }
 
 impl fmt::Debug for ReturnTarget {
-    /// Taille seulement.
+    /// Size only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CibleRetour")
             .field("equipement", &self.device)
@@ -1079,38 +1079,38 @@ impl fmt::Debug for ReturnTarget {
     }
 }
 
-/// Vérifie la fraîcheur d'un retour **sous les verrous** (implémenté par le serveur au-dessus de
-/// `PrepareReturn::verify_freshness` de WP202).
+/// Checks the freshness of a rollback **under the locks**
+/// (implemented by the server on top of `PrepareReturn::verify_freshness` of WP202).
 pub trait ReturnVerifier: Send + Sync {
-    /// Rend une `ReturnTarget` **recalculée** par équipement de `returns`, dans le même ordre (`base` = version
-    /// trouvée, `target` = config trouvée + retour) si, pour chaque cible, les empreintes de toutes les
-    /// branches touchées sont inchangées. L'implémenteur range `VersionConflict` de WP202 dans
-    /// `TxnError::TransactionConflict` (équipement, `base`, version trouvée, branches), `RollbackImpossible`
-    /// et les autres erreurs du magasin dans `TxnError::Storage`.
+    /// Returns a **recomputed** `ReturnTarget` per device of `returns`, in the same order
+    /// (`base` = version found, `target` = config found + rollback) if, for each
+    /// target, the fingerprints of all touched branches are unchanged. The
+    /// implementer puts `VersionConflict` of WP202 into `TxnError::TransactionConflict` (device, `base`, version found,
+    /// branches), `RollbackImpossible` and the other store errors into `TxnError::Storage`.
     fn verify_freshness(&self, returns: &[ReturnTarget]) -> Result<Vec<ReturnTarget>, TxnError>;
 }
 
-/// Rapport d'une transaction réussie. `Debug` : tailles seulement.
+/// Report of a successful transaction. `Debug`: sizes only.
 #[derive(Clone)]
 pub struct TransactionReport {
-    /// Identifiant de la transaction.
+    /// Transaction identifier.
     pub id: IdTransaction,
     /// Issue.
     pub outcome: TransactionResult,
-    /// Équipements concernés, triés.
+    /// Devices concerned, sorted.
     pub devices: Vec<DeviceId>,
-    /// Messages envoyés à chaque équipement (`<hello>` compris).
+    /// Messages sent to each device (`<hello>` included).
     pub sent: BTreeMap<DeviceId, Vec<SentMessage>>,
-    /// Étapes communes (planification, verrous, enregistrement).
+    /// Common steps (planning, locks, recording).
     pub chronology: Chronology,
-    /// Étapes par équipement.
+    /// Per-device steps.
     pub chronologies: BTreeMap<DeviceId, Chronology>,
-    /// Avertissements (par exemple `unlock` refusé après un succès).
+    /// Warnings (for example `unlock` refused after a success).
     pub warnings: Vec<String>,
 }
 
 impl fmt::Debug for TransactionReport {
-    /// Tailles seulement.
+    /// Sizes only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RapportTransaction")
             .field("id", &self.id)
@@ -1120,7 +1120,7 @@ impl fmt::Debug for TransactionReport {
     }
 }
 
-/// Une transaction : une modification par équipement.
+/// A transaction: one change per device.
 ///
 /// ```
 /// use nos_txn::transaction::Transaction;
@@ -1136,7 +1136,7 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    /// Transaction vide avec un identifiant neuf (`IdTransaction::new`).
+    /// Empty transaction with a new identifier (`IdTransaction::new`).
     ///
     /// ```
     /// use nos_txn::transaction::Transaction;
@@ -1152,8 +1152,8 @@ impl Transaction {
         }
     }
 
-    /// Identifiant de la transaction (le même dans les marqueurs, le message du commit final et les
-    /// traces de tous les équipements).
+    /// Transaction identifier (the same in the markers, the message
+    /// of the final commit and the traces of all devices).
     ///
     /// ```
     /// # fn exemple(t: &nos_txn::transaction::Transaction) {
@@ -1164,11 +1164,11 @@ impl Transaction {
         self.id
     }
 
-    /// Ajoute la modification d'un équipement.
+    /// Adds the change of a device.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`TxnError::DeviceAlreadyModified`] si l'équipement a déjà une modification.
+    /// [`TxnError::DeviceAlreadyModified`] if the device already has a change.
     ///
     /// ```no_run
     /// # fn exemple(t: &mut nos_txn::transaction::Transaction, e: nos_store::engine::DeviceId, c: nos_txn::plan::ModificationTarget) -> Result<(), nos_txn::errors::TxnError> {
@@ -1187,11 +1187,11 @@ impl Transaction {
         Ok(())
     }
 
-    /// Ajoute la cible d'un **retour** (WP202) pour un équipement : comme [`Transaction::modify`] avec
-    /// `ModificationTarget::Wanted(target.target)`, et garde `base` pour la vérification de fraîcheur de
-    /// `apply` (sous les verrous, avec `ReturnVerifier`, puis recalcul du plan).
+    /// Adds the target of a **rollback** (WP202) for a device: like
+    /// [`Transaction::modify`] with `ModificationTarget::Wanted(target.target)`, and keeps `base` for the freshness check of `apply`
+    /// (under the locks, with `ReturnVerifier`, then plan recomputation).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`TxnError::DeviceAlreadyModified`].
     ///
@@ -1210,27 +1210,27 @@ impl Transaction {
         Ok(())
     }
 
-    /// Demande d'écrire l'**annexe** `key` (octets opaques, par exemple la mémoire d'un service) dans
-    /// le **commit final** de la transaction, après les configs (WP325T, contrat WP302 §12).
-    /// Plusieurs annexes sont permises ; pour une même clé, **le dernier appel gagne** (écriture ou
-    /// retrait, voir [`Transaction::remove_annex`]).
+    /// Request to write the **annex** `key` (opaque bytes, for example the memory
+    /// of a service) into the **final commit** of the transaction, after the
+    /// configs (WP325T, contract WP302 §12). Several annexes are allowed; for the
+    /// same key, **the last call wins** (write or removal, see [`Transaction::remove_annex`]).
     ///
-    /// Écart avec la spec de WP325T (`OptionsTransaction::avec_annexe`) : `OptionsTransaction` est
-    /// construite par un littéral de structure dans `nos-server` (`assembly.rs`), qui casserait avec
-    /// un champ de plus ; la `Transaction`, elle, est opaque. `Transaction::schedule` reçoit donc les
-    /// annexes dès la planification (clés validées, `confirmed` refusé, `PlanTransaction::annexes`).
+    /// Deviation from the WP325T spec (`OptionsTransaction::avec_annexe`): `OptionsTransaction` is
+    /// built by a structure literal in `nos-server` (`assembly.rs`), which would break with
+    /// one more field; the `Transaction`, for its part, is opaque. `Transaction::schedule` therefore receives the
+    /// annexes at planning time (validated keys, `confirmed` refused, `PlanTransaction::annexes`).
     ///
-    /// Règles de `schedule` et `apply` (WP325) : clé refusée par
-    /// `nos_store::engine::validate_annex_key` → `TxnError::Storage(InvalidIdentifier)`, avant
-    /// toute connexion ; annexe avec `OptionsTransaction::confirmed` à `Some(_)` →
-    /// `TxnError::InvalidSettings { field: "confirmed", .. }` (écart : la spec prévoyait une variante
-    /// `AnnexeEtConfirmation`, impossible sans casser le `match` exhaustif de `nos-north`), avant
-    /// toute connexion ; l'empreinte du plan ne dépend pas des annexes ; les annexes sont écrites
-    /// **uniquement** dans le commit final (jamais dans un marqueur), après tous les `Config`, dans
-    /// l'ordre croissant des clés ; sur tout chemin d'abandon rien n'est écrit ; les annexes ne sont
-    /// jamais envoyées à un équipement. Une transaction **sans modification d'équipement** mais avec
-    /// annexes est acceptée : aucune connexion, aucun marqueur, un commit qui ne contient que les
-    /// annexes, `WasApplied { version }`. Sans modification ni annexe : `EmptyTransaction` (planifier).
+    /// Rules of `schedule` and `apply` (WP325): key refused by
+    /// `nos_store::engine::validate_annex_key` → `TxnError::Storage(InvalidIdentifier)`, before
+    /// any connection; annex with `OptionsTransaction::confirmed` to `Some(_)` →
+    /// `TxnError::InvalidSettings { field: "confirmed", .. }` (deviation: the spec foresaw a variant
+    /// `AnnexeEtConfirmation`, impossible without breaking the exhaustive `match` of `nos-north`), before
+    /// any connection; the plan fingerprint does not depend on annexes; annexes are written
+    /// **only** in the final commit (never in a marker), after all `Config`, in
+    /// increasing key order; on any abort path nothing is written; annexes are
+    /// never sent to a device. A transaction **with no device change** but with
+    /// annexes is accepted: no connection, no marker, a commit that contains only the
+    /// annexes, `WasApplied { version }`. Without change nor annex: `EmptyTransaction` (planning).
     ///
     /// ```no_run
     /// # fn exemple(t: &mut nos_txn::transaction::Transaction) {
@@ -1241,8 +1241,8 @@ impl Transaction {
         self.annexes.insert(key.to_owned(), Some(bytes));
     }
 
-    /// Demande de **retirer** l'annexe `key` dans le commit final (retirer une annexe absente est
-    /// permis). Mêmes règles que [`Transaction::write_annex`].
+    /// Request to **remove** the annex `key` in the final commit
+    /// (removing an absent annex is allowed). Same rules as [`Transaction::write_annex`].
     ///
     /// ```no_run
     /// # fn exemple(t: &mut nos_txn::transaction::Transaction) {
@@ -1253,19 +1253,19 @@ impl Transaction {
         self.annexes.insert(key.to_owned(), None);
     }
 
-    /// **Planification, sans aucune connexion** (temps 1 du déroulé). Dans l'ordre : transaction non
-    /// vide ; jeton valide ; `--confirmed` seulement si tous les équipements ont `ModeProtection::
-    /// CandidateConfirme { avec_persist: true }` (`ConfirmationNonSupportee`) ; pour chaque équipement :
-    /// fiche (`UnknownDevice`), copie (`DeviceNotSynchronized`), modèles et réglages du
-    /// fournisseur, config voulue, `validate_complete` de `nos-data` (`ValidationDenied` **nomme
-    /// l'équipement**), puis `prepare_plan` de J1 ; `plan.id` est remplacé par l'identifiant de la
-    /// transaction ; séquence J2 ; tri par nom ; empreinte.
+    /// **Planning, with no connection** (time 1 of the sequence). In order:
+    /// transaction not empty; token valid; `--confirmed` only if all devices have
+    /// `ModeProtection:: CandidateConfirme { avec_persist: true
+    /// }` (`ConfirmationNonSupportee`); for each device: record (`UnknownDevice`), copy
+    /// (`DeviceNotSynchronized`), models and vendor settings, desired config, `validate_complete` of `nos-data` (`ValidationDenied`
+    /// **names the device**), then `prepare_plan` of J1; `plan.id` is replaced by the
+    /// transaction identifier; J2 sequence; sort by name; fingerprint.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `EmptyTransaction`, `InvalidToken`, `UnsupportedConfirmation`, `UnknownDevice`,
     /// `DeviceNotSynchronized`, `DeviceValidationDenied`, `Data`, `Device`, `Storage`,
-    /// `InvalidSettings`. Aucune ne laisse de trace dans le magasin.
+    /// `InvalidSettings`. None leaves any trace in the store.
     ///
     /// ```no_run
     /// # fn exemple<C: nos_connect::netconf_client::Connector>(t: &nos_txn::transaction::Transaction, ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
@@ -1346,10 +1346,10 @@ impl Transaction {
                     ..Default::default()
                 },
             ) {
-                // Les obligations sous un conteneur optionnel ne s'appliquent que lorsque ce
-                // conteneur est explicitement présent dans l'arbre demandé. L'arbre normalisé du
-                // validateur matérialise certains ancêtres virtuels ; ne les confondons pas avec
-                // une demande explicite de conteneur vide.
+                // The obligations under an optional container only apply when this
+                // container is explicitly present in the requested tree. The normalized tree of the
+                // validator materializes certain virtual ancestors; let's not confuse them with
+                // an explicit request for an empty container.
                 let presents: std::collections::BTreeSet<String> = desired
                     .browse()
                     .map(|(path, _)| path.to_string())
@@ -1377,9 +1377,9 @@ impl Transaction {
             ) {
                 Ok(p) => p,
                 Err(TxnError::ValidationDenied(_)) => {
-                    // J1 et la validation complète de J2 n'interprètent pas de la même façon
-                    // les obligations sous un conteneur optionnel absent. Recalculer le plan sans
-                    // réexécuter cette validation partielle, déjà faite ci-dessus.
+                    // J1 and the full validation of J2 do not interpret in the same way
+                    // the obligations under an absent optional container. Recompute the plan without
+                    // re-running this partial validation, already done above.
                     use nos_data::defaults::{DefaultMode, explicit_form, reduced_form};
                     let (a, b) = if settings.defaults_mode == DefaultMode::Explicit {
                         (explicit_form(&copy.tree), explicit_form(&desired))
@@ -1577,17 +1577,17 @@ impl Transaction {
         })
     }
 
-    /// **Exécute le plan** (temps 2 à 10 du déroulé, proposition §2). Contrôles sans connexion
-    /// d'abord (`DifferentFingerprint`, auteur, plan vide → `NothingToDo`), puis verrous fins, contrôles
-    /// sous verrou (`TransactionConflict`, `UnfinishedTransaction`), marqueurs de début, préparation en
-    /// parallèle, décision tout ou rien, relecture, commit final unique, ou abandon.
+    /// **Executes the plan** (times 2 to 10 of the sequence, proposal §2). Checks
+    /// without connection first (`DifferentFingerprint`, author, empty plan → `NothingToDo`), then fine locks,
+    /// checks under lock (`TransactionConflict`, `UnfinishedTransaction`), start markers, preparation in parallel,
+    /// all-or-nothing decision, re-read, single final commit, or abort.
     ///
-    /// Les verrous fins sont rendus sur **tous** les chemins (succès, erreur, annulation du futur).
+    /// The fine locks are released on **all** paths (success, error, cancellation of the future).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Toutes celles de la table du §9 de la proposition ; `IncompleteAbandon` quand un équipement n'a
-    /// pas pu être ramené à la copie.
+    /// All those of the table in §9 of the proposal; `IncompleteAbandon` when a device could not be
+    /// brought back to the copy.
     ///
     /// ```no_run
     /// # async fn exemple<C: nos_connect::netconf_client::Connector>(t: &nos_txn::transaction::Transaction, ctx: &nos_txn::transaction::TransactionContext<'_, C>, plan: &nos_txn::transaction::PlanTransaction, o: &nos_txn::transaction::OptionsTransaction) -> Result<(), nos_txn::errors::TxnError> {
@@ -2159,9 +2159,9 @@ impl Transaction {
         }
         if let Some((until, persist_id)) = waiting_confirmation {
             for (pe, _, _, _, _, _, mut ready) in prepared_list {
-                // Le commit provisoire applique running, mais certains équipements laissent encore
-                // candidate marqué comme modifié. Le vider avant fermeture permet à la reprise de
-                // reprendre son verrou et d'annuler proprement la confirmation.
+                // The provisional commit applies running, but some devices still leave
+                // candidate marked as modified. Clearing it before closing lets the
+                // recovery take its lock back and cleanly cancel the confirmation.
                 let _ = ready.session.abandon().await;
                 for step in &pe.sequence.end {
                     if let TransactionStep::Unlock(ds) = step {
@@ -2366,7 +2366,7 @@ impl Transaction {
     }
 }
 
-/// Nature d'une fin par équipement (formats J2, proposition § 5.2).
+/// Nature of an end per device (J2 formats, proposal § 5.2).
 ///
 /// ```
 /// use nos_txn::transaction::DeviceBrandKind;
@@ -2380,29 +2380,29 @@ impl Transaction {
 pub enum DeviceBrandKind {
     /// `échec (effect <unchanged|uncertain|modified>)`.
     Failure {
-        /// Étiquette de l'effet (`EffectOnDevice::label`).
+        /// Label of the effect (`EffectOnDevice::label`).
         effect: String,
     },
     /// `clusterôture (<reason>)`.
     Closure {
-        /// Raison, sur une ligne.
+        /// Reason, on one line.
         reason: String,
     },
 }
 
-/// Une fin par équipement lue dans un message de commit.
+/// One end per device read from a commit message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceMark {
     /// Transaction.
     pub id: IdTransaction,
-    /// Équipement.
+    /// Device.
     pub device: DeviceId,
-    /// Échec ou clôture.
+    /// Failure or closure.
     pub kind: DeviceBrandKind,
 }
 
-/// `transaction <id> : équipement <eq> : échec (effect <étiquette>)` (une ligne). `parse_message` de
-/// J1 ne le reconnaît pas.
+/// `transaction <id> : équipement <eq> : échec (effect <étiquette>)` (one line). `parse_message` of J1
+/// does not recognize it.
 ///
 /// ```no_run
 /// # fn exemple(id: nos_txn::tracked::IdTransaction, r1: &nos_store::engine::DeviceId) {
@@ -2421,8 +2421,8 @@ pub fn device_failure_message(
     )
 }
 
-/// `transaction <id> : équipement <eq> : clusterôture (<reason>)` (une ligne ; les sauts de ligne de
-/// `reason` deviennent des espaces).
+/// `transaction <id> : équipement <eq> : clusterôture (<reason>)` (one line; the line breaks
+/// of `reason` become spaces).
 ///
 /// ```no_run
 /// # fn exemple(id: nos_txn::tracked::IdTransaction, r1: &nos_store::engine::DeviceId) {
@@ -2441,8 +2441,8 @@ pub fn closure_device_message(
     )
 }
 
-/// Relit l'un des deux formats ci-dessus dans la **dernière ligne** d'un message (comme
-/// `parse_message`) ; `None` pour tout autre texte, sans jamais paniquer.
+/// Reads back one of the two formats above from the **last line** of a
+/// message (like `parse_message`); `None` for any other text, without ever panicking.
 ///
 /// ```no_run
 /// assert!(nos_txn::transaction::parse_device_message("transaction 0000000000000001").is_none());
@@ -2475,15 +2475,15 @@ pub fn parse_device_message(message: &str) -> Option<DeviceMark> {
     })
 }
 
-/// Toutes les lignes de vie à résoudre, **par couple (transaction, équipement)**, du plus récent au
-/// plus ancien (`Store::log`). Contrairement à `unfinished_transactions` de J1 (qui ne voit que
-/// le début le plus récent d'un identifiant), celle-ci rend **chaque** équipement d'une transaction à
-/// plusieurs équipements. Règles : proposition §5.2. Une transaction `Waiting` est rendue
-/// (état `Opened`) : elle bloque ses équipements ; `confirmations_state` la distingue.
+/// All lifelines to resolve, **per (transaction, device) pair**, from
+/// newest to oldest (`Store::log`). Unlike `unfinished_transactions` of J1 (which only sees the most
+/// recent start of an identifier), this one returns **each** device of a
+/// multi-device transaction. Rules: proposal §5.2. A transaction `Waiting` is
+/// returned (state `Opened`): it blocks its devices; `confirmations_state` distinguishes it.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`TxnError::Storage`] (lecture du journal).
+/// [`TxnError::Storage`] (journal read).
 ///
 /// ```no_run
 /// # fn exemple(m: &nos_store::engine::Store) -> Result<(), nos_txn::errors::TxnError> {
@@ -2586,7 +2586,7 @@ pub fn multiple_unfinished_transactions(
     Ok(out)
 }
 
-/// Ce que la reprise a fait d'un équipement.
+/// What the recovery did for a device.
 ///
 /// ```
 /// use nos_txn::transaction::IssueResumption;
@@ -2595,46 +2595,46 @@ pub fn multiple_unfinished_transactions(
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueResumption {
-    /// `running` était déjà égal à la copie (retour automatique fait, ou rien d'appliqué).
+    /// `running` was already equal to the copy (automatic rollback done, or nothing applied).
     AlreadyCopied,
-    /// `cancel-commit` avec `persist-id` a ramené l'équipement à la copie (vérifié par relecture).
+    /// `cancel-commit` with `persist-id` brought the device back to the copy (verified by re-read).
     WasCancelled,
-    /// `running` différait de la copie : plan inverse envoyé (`restore_copy`), vérifié.
+    /// `running` differed from the copy: inverse plan sent (`restore_copy`), verified.
     Restored,
-    /// Équipement injoignable ou refus : il reste « à résoudre ».
+    /// Device unreachable or refused: it stays "to resolve".
     ToResolve,
 }
 
-/// Résultat de la reprise d'une transaction.
+/// Result of the recovery of a transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionResumption {
     /// Transaction.
     pub id: IdTransaction,
-    /// Issue par équipement, triée par nom.
+    /// Outcome per device, sorted by name.
     pub devices: Vec<(DeviceId, IssueResumption)>,
-    /// Raison écrite dans les clôtures (`resumption : returned à current copy` ou `expirée`).
+    /// Reason written into the closures (`resumption : returned à current copy` or `expirée`).
     pub reason: String,
-    /// Commits de clôture écrits (un par équipement résolu).
+    /// End commits written (one per resolved device).
     pub closures: Vec<CommitNumber>,
 }
 
-/// Rapport de [`resume_transactions`].
+/// Report of [`resume_transactions`].
 #[derive(Debug, Clone, Default)]
 pub struct ResumptionReport {
-    /// Transactions traitées, de la plus récente à la plus ancienne.
+    /// Transactions processed, from newest to oldest.
     pub transactions: Vec<TransactionResumption>,
-    /// Transactions en attente dont l'échéance n'est pas passée : **non reprises**.
+    /// Pending transactions whose deadline has not passed: **not recovered**.
     pub waiting: Vec<IdTransaction>,
-    /// Équipements dont la reprise a **refusé d'écraser** un changement manuel : transaction, équipement et
-    /// différence (copie → relecture).
+    /// Devices whose recovery **refused to overwrite** a manual
+    /// change: transaction, device and difference (copy → re-read).
     pub manual_changes: Vec<(IdTransaction, DeviceId, nos_data::diff::Difference)>,
 }
 
-/// Mode de protection d'un équipement d'après ses capacités mémorisées (`Device::capabilities`) et ses
-/// réglages : `ConfirmedCandidate { with_persist: true }` si `candidate` et `confirmed-commit:1.1` ;
-/// `{ with_persist: false }` si `candidate` et `confirmed-commit:1.0` seul ; `CandidateSimple` si
-/// `candidate` sans commit confirmé ; sinon `RunningOnly`. Sert à `schedule`, à l'abandon et à la reprise
-/// (jamais de `cancel-commit` vers un équipement sans `1.1`).
+/// Protection mode of a device from its stored capabilities
+/// (`Device::capabilities`) and its settings: `ConfirmedCandidate { with_persist: true }` if `candidate` and `confirmed-commit:1.1`; `{ with_persist: false }` if `candidate`
+/// and `confirmed-commit:1.0` alone; `CandidateSimple` if `candidate` without confirmed commit;
+/// otherwise `RunningOnly`. Used for `schedule`, for abort and for recovery
+/// (never `cancel-commit` toward a device without `1.1`).
 ///
 /// ```no_run
 /// # fn exemple(e: &nos_devices::inventory::Device, r: &nos_connect::profile::EffectiveSettings) {
@@ -2665,10 +2665,10 @@ pub fn mode_protection(device: &Device, settings: &EffectiveSettings) -> ModePro
     }
 }
 
-/// Message du commit de **début** de J2 : une première ligne `target <64 hex>` (hachage de la config
-/// voulue de l'équipement, voir `confirmed::empreinte_configuration`) puis, en **dernière** ligne, le
-/// marqueur de début de J1 (`start_message`), que `parse_message` de J1 lit inchangé. Aucun commit de
-/// plus.
+/// Message of the **start** commit of J2: a first line `target <64 hex>`
+/// (hash of the desired config of the device, see `confirmed::empreinte_configuration`) then,
+/// on the **last** line, the start marker of J1 (`start_message`), which
+/// `parse_message` of J1 reads unchanged. No further commit.
 ///
 /// ```no_run
 /// # fn exemple(id: nos_txn::tracked::IdTransaction, e: &nos_store::engine::DeviceId, p: &nos_txn::plan::PlanFingerprint, c: &nos_txn::plan::PlanFingerprint) {
@@ -2688,8 +2688,8 @@ pub fn start_target_message(
     )
 }
 
-/// Relit le hachage `target` de la première ligne d'un message de début de J2 ; `None` pour un message de
-/// début de J1 (sans cette ligne) ou tout autre texte.
+/// Reads back the hash `target` from the first line of a J2 start message;
+/// `None` for a J1 start message (without this line) or any other text.
 ///
 /// ```no_run
 /// assert!(nos_txn::transaction::message_target("transaction 0000000000000001").is_none());
@@ -2698,24 +2698,24 @@ pub fn message_target(message: &str) -> Option<PlanFingerprint> {
     message.lines().next()?.strip_prefix("cible ")?.parse().ok()
 }
 
-/// Reprend les transactions interrompues ou expirées : **toujours revenir à la copie, jamais finir**
-/// (proposition §5). Lit le journal une fois (`multiple_unfinished_transactions` et
-/// `confirmations_state`), laisse intactes les attentes non échues, et pour chaque équipement de
-/// chaque autre transaction à résoudre : verrou fin, connexion, `cancel-commit` avec `persist-id =
-/// nos-<id>` (« none_one opération en waiting » ignoré), `discard-changes`, relecture, restauration si
-/// `running` ≠ copie, `unlock`, puis clôture par équipement. Idempotente : sans transaction à
-/// reprendre, aucun message, aucun commit.
+/// Resumes interrupted or expired transactions: **always go back to the
+/// copy, never finish** (proposal §5). Reads the log once (`multiple_unfinished_transactions` and `confirmations_state`),
+/// leaves untouched the pending waits that are not due, and for each
+/// device of each other transaction to resolve: fine lock, connection,
+/// `cancel-commit` with `persist-id = nos-<id>` (« none_one opération en waiting » ignoré), `discard-changes`, re-read,
+/// restoration if `running` ≠ copy, `unlock`, then closure per device. Idempotent:
+/// without a transaction to resume, no message, no commit.
 ///
-/// **Changement manuel** : si, après `cancel-commit` (ou le retour automatique), la config relue diffère
-/// de la copie **et** n'est pas la cible de la transaction (hachage `target` du marqueur de début), la
-/// reprise **refuse de l'écraser** : l'équipement reste `ToResolve` et figure dans
-/// `ResumptionReport::manual_changes` avec sa différence, sauf si `overwrite` est vrai (`--overwrite`) :
-/// alors retour à la copie.
+/// **Manual change**: if, after `cancel-commit` (or the automatic rollback), the re-read config differs
+/// from the copy **and** is not the target of the transaction (hash `target` of the start marker), the
+/// recovery **refuses to overwrite it**: the device stays `ToResolve` and appears in
+/// `ResumptionReport::manual_changes` with its difference, unless `overwrite` is true (`--overwrite`):
+/// then back to the copy.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`TxnError::Storage`] ; un équipement injoignable ou à changement manuel n'est **pas** une erreur
-/// (issue `ToResolve`).
+/// [`TxnError::Storage`]; a device unreachable or with a manual
+/// change is **not** an error (outcome `ToResolve`).
 ///
 /// ```no_run
 /// # async fn exemple<C: nos_connect::netconf_client::Connector>(ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
@@ -3088,7 +3088,7 @@ mod tests {
     }
 
     // exigence: BRIEF-TEST-1
-    // (le test vérifie le stockage de la cible de retour ; aucune exigence NSO-TXN-ROLLBACK précise ne le prouve)
+    // (the test checks the storage of the rollback target; no precise NSO-TXN-ROLLBACK requirement proves it)
     #[test]
     fn modify_rollback_preserves_device_base_and_target() {
         let schema = Arc::new(ContextBuilder::new().compile().unwrap());

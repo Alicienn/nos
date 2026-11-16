@@ -1,4 +1,4 @@
-//! Cycle de vie du nœud serveur membre d'une grappe Raft.
+//! Lifecycle of the server node that is a member of a Raft cluster.
 
 use std::{
     collections::HashSet,
@@ -15,101 +15,101 @@ use nos_store::{
     replication::{ConfigCluster, ClusterEvent, Cluster, Role, ClusterStatus},
 };
 
-/// Configuration de la grappe et version maximale de protocole annoncée localement.
+/// Cluster configuration and maximum protocol version announced locally.
 #[derive(Debug, Clone)]
 pub struct ConfigNode {
-    /// Paramètres du nœud Raft local.
+    /// Parameters of the local Raft node.
     pub cluster: ConfigCluster,
-    /// Version maximale annoncée par ce binaire.
+    /// Maximum version announced by this binary.
     pub max_protocol: u16,
-    /// Crée une nouvelle grappe au démarrage si vrai.
+    /// Creates a new cluster at startup if true.
     pub create: bool,
 }
 
-/// Résumé de la reprise des intentions de transactions après élection.
+/// Summary of the resumption of transaction intents after election.
 #[derive(Debug, Clone, Default)]
 pub struct ResumptionReport {
-    /// Nombre de transactions inachevées ramenées à la copie de référence.
+    /// Number of unfinished transactions brought back to the reference copy.
     pub transactions_resumed: u32,
-    /// Nombre d'éléments de file vérifiés pendant la reprise.
+    /// Number of queue items checked during resumption.
     pub elements_queue_verified: u32,
 }
 
-/// Catégories sûres retournées par les tâches de meneur; aucun texte libre n'est propagé.
+/// Safe categories returned by leader tasks; no free text is propagated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskErrorCategory {
-    /// La reprise d'une intention a échoué.
+    /// Resuming an intent failed.
     Resumption,
-    /// La vérification de file a échoué.
+    /// The queue check failed.
     File,
-    /// Le démarrage des tâches a échoué.
+    /// Starting the tasks failed.
     Startup,
 }
 
-/// Tâches applicatives qui suivent l'état de meneur.
+/// Application tasks that follow the leader state.
 pub trait LeaderTasks: Send + Sync {
-    /// Termine les intentions laissées par l'ancien meneur sans renvoi aveugle.
+    /// Ends the intents left by the former leader without blind resend.
     fn conclude_intentions(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<ResumptionReport, TaskErrorCategory>> + Send + '_>>;
-    /// Démarre les tâches réservées au meneur pour le mandat donné.
+    /// Starts the tasks reserved for the leader for the given term.
     fn start(
         &self,
         term: u64,
     ) -> Pin<Box<dyn Future<Output = Result<(), TaskErrorCategory>> + Send + '_>>;
-    /// Arrête les tâches réservées au meneur.
+    /// Stops the tasks reserved for the leader.
     fn stop(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
 
-/// Interface d'émission et d'effacement des alarmes de grappe.
+/// Interface for raising and clearing cluster alarms.
 pub trait ClusterAlarmSignal: Send + Sync {
-    /// Lève une alarme avec son type, le membre optionnel et un texte sans secret.
+    /// Raises an alarm with its type, the optional member and a text without secrets.
     fn raise(&self, alarm_type: &'static str, node: Option<u64>, text: &str);
-    /// Efface l'alarme de ce type pour le membre optionnel.
+    /// Clears the alarm of this type for the optional member.
     fn erase(&self, alarm_type: &'static str, node: Option<u64>);
 }
 
-/// Identité d'alarme lorsque le nœud est perdu.
+/// Alarm identity when the node is lost.
 pub const NODE_ALARM_LOST: &str = "nos-grappe-noeud-perdu";
-/// Identité d'alarme lorsque la majorité est perdue.
+/// Alarm identity when the majority is lost.
 pub const QUORUM_ALARM_LOST: &str = "nos-grappe-quorum-perdu";
-/// Identité d'alarme lorsque le journal d'un membre est en retard.
+/// Alarm identity when the log of a member is lagging.
 pub const NODE_ALARM_LATE: &str = "nos-grappe-noeud-en-retard";
-/// Identité d'alarme lorsque l'admission d'un membre est refusée.
+/// Alarm identity when the admission of a member is refused.
 pub const NODE_ALARM_REFUSED: &str = "nos-grappe-noeud-refuse";
 
-/// Erreur exposée par la gestion de grappe du serveur.
+/// Error exposed by the server cluster management.
 #[derive(Debug)]
 pub enum ClusterError {
-    /// Le nœud local n'est pas meneur; l'adresse connue est donnée si possible.
+    /// The local node is not the leader; the known address is given if possible.
     LeaderStep {
-        /// Adresse du meneur connue localement.
+        /// Address of the leader known locally.
         known_leader: Option<String>,
     },
-    /// La majorité des membres n'est pas disponible.
+    /// The majority of members is not available.
     QuorumLost,
-    /// Un ou plusieurs membres sont injoignables pendant une mise à jour.
+    /// One or more members are unreachable during an update.
     IncompleteCluster {
-        /// Identifiants des membres injoignables.
+        /// Identifiers of the unreachable members.
         unreachable: Vec<u64>,
     },
-    /// Le membre redémarré n'est pas revenu synchronisé dans le délai prévu.
+    /// The restarted member did not come back synchronized within the expected delay.
     NodeNotReturned {
-        /// Identifiant du membre qui n'est pas revenu.
+        /// Identifier of the member that did not come back.
         id: u64,
     },
-    /// Une orchestration a été annulée avant l'activation du protocole cible.
+    /// An orchestration was cancelled before activation of the target protocol.
     WasCancelled,
-    /// L'activation est déjà validée et ne peut plus être annulée.
+    /// The activation is already confirmed and can no longer be cancelled.
     AlreadyActivated,
-    /// Une tâche applicative de transition de meneur a échoué.
+    /// An application task for the leader transition failed.
     Tasks(TaskErrorCategory),
-    /// Une opération du magasin ou de Raft a échoué.
+    /// A store or Raft operation failed.
     Storage(StorageError),
 }
 
 impl fmt::Display for ClusterError {
-    /// Formate l'erreur avec son contexte utile à l'opérateur.
+    /// Formats the error with its context useful to the operator.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::LeaderStep { known_leader } => write!(
@@ -133,20 +133,20 @@ impl fmt::Display for ClusterError {
 impl std::error::Error for ClusterError {}
 
 impl From<StorageError> for ClusterError {
-    /// Enveloppe une erreur du magasin sans perdre sa variante typée.
+    /// Wraps a store error without losing its typed variant.
     fn from(error: StorageError) -> Self {
         Self::Storage(error)
     }
 }
 
-/// Jeton opaque associé au mandat de meneur courant.
+/// Opaque token associated with the current leader term.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LeaderToken {
-    /// Mandat Raft au moment de l'émission du jeton.
+    /// Raft term at the time the token was issued.
     pub term: u64,
 }
 
-/// Serveur local qui relie les tâches d'application à la grappe Raft.
+/// Local server that links the application tasks to the Raft cluster.
 struct NodeState {
     cluster: Mutex<Option<Arc<Cluster>>>,
     store: Arc<Store>,
@@ -159,7 +159,7 @@ struct NodeState {
     transition: tokio::sync::Mutex<()>,
 }
 
-/// Serveur local qui relie les tâches d'application à la grappe Raft.
+/// Local server that links the application tasks to the Raft cluster.
 pub struct ClusterNode {
     state: Arc<NodeState>,
     watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -174,7 +174,7 @@ impl fmt::Debug for ClusterNode {
 }
 
 impl ClusterNode {
-    /// Démarre le nœud, branche les écritures sur Raft et traite les changements de rôle.
+    /// Starts the node, wires the writes to Raft and handles role changes.
     pub async fn start(
         mut config: ConfigNode,
         store: Arc<Store>,
@@ -182,8 +182,8 @@ impl ClusterNode {
         alarms: Arc<dyn ClusterAlarmSignal>,
     ) -> Result<Self, ClusterError> {
         let timeout = config.cluster.timeouts.network_timeout;
-        // L'API du magasin décrit dans `pairs` les autres votants. Certains
-        // appelants fournissent la liste complète, nœud local inclus.
+        // The store API described in `pairs` the other voters. Some
+        // callers provide the full list, local node included.
         config.cluster.pairs.retain(|pair| {
             pair.id != config.cluster.node_id && pair.address != config.cluster.address
         });
@@ -287,7 +287,7 @@ impl ClusterNode {
         }
         Ok(node)
     }
-    /// Rend un jeton seulement si le nœud est meneur et détient le quorum.
+    /// Returns a token only if the node is leader and holds the quorum.
     pub fn token(&self) -> Result<LeaderToken, ClusterError> {
         let status = self.status();
         if status.role != Role::Leader {
@@ -302,11 +302,11 @@ impl ClusterNode {
             term: status.term,
         })
     }
-    /// Refuse une écriture sur un suiveur avant tout travail applicatif.
+    /// Refuses a write on a follower before any application work.
     pub fn refuse_if_follower(&self) -> Result<(), ClusterError> {
         self.token().map(|_| ())
     }
-    /// Rend le statut des membres et du journal local.
+    /// Returns the status of the members and of the local log.
     pub fn status(&self) -> ClusterStatus {
         match self.state.cluster.lock() {
             Ok(guard) => guard
@@ -352,7 +352,7 @@ impl ClusterNode {
         .map_err(|_| ClusterError::QuorumLost)??;
         Ok(())
     }
-    /// Attend une lecture confirmée par le quorum et rend le numéro de commit courant.
+    /// Waits for a read confirmed by the quorum and returns the current commit number.
     pub async fn reading_up_to_date(&self) -> Result<CommitNumber, ClusterError> {
         let engine = {
             let guard = self
@@ -370,7 +370,7 @@ impl ClusterNode {
         .map_err(|_| ClusterError::QuorumLost)?
         .map_err(Into::into)
     }
-    /// Arrête les tâches de meneur puis le moteur Raft.
+    /// Stops the leader tasks then the Raft engine.
     pub async fn stop(self) -> Result<(), ClusterError> {
         self.state
             .stopped

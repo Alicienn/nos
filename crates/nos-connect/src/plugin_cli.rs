@@ -1,71 +1,71 @@
-//! Interface des plugins CLI (contrat de WP501, réalisation WP516).
+//! Interface of CLI plugins (contract of WP501, implementation WP516).
 //!
-//! Un équipement sans NETCONF ni gNMI (comme Cisco IOS après la v1.0) se pilote par un **plugin
-//! CLI** : un petit module Rust qui sait lire la configuration en texte et la réécrire en commandes.
-//! Aucun plugin réel n'est livré en J5 (`BRIEF-PROD-2`, pas de NED).
+//! A device without NETCONF or gNMI (like Cisco IOS after v1.0) is driven by a **CLI
+//! plugin**: a small Rust module that knows how to read the configuration as text and rewrite it as commands.
+//! No real plugin is shipped in J5 (`BRIEF-PROD-2`, no NED).
 //!
-//! # Ce qu'est un plugin, et ce que le cœur garantit
+//! # What a plugin is, and what the core guarantees
 //!
-//! **Un plugin est du code Rust compilé avec le cœur, dans le même processus et avec les mêmes
-//! droits.** Ce n'est **pas** une isolation : un plugin malveillant pourrait ouvrir un socket ou lire
-//! l'environnement. La séparation est une **convention d'interface** (et une revue de code) :
+//! **A plugin is Rust code compiled with the core, in the same process and with the same
+//! rights.** It is **not** isolation: a malicious plugin could open a socket or read the
+//! environment. Separation is an **interface convention** (and a code review):
 //!
-//! - le plugin ne reçoit que [`SessionCli`], qui envoie une ligne et lit une réponse, sans méthode qui
-//!   donne un secret, un socket ou un transport. Le cœur ouvre la session et authentifie ;
-//! - le cœur **contraint la session** : [`SupervisedCliSession`] refuse toute ligne qui contient `\n`,
-//!   `\r`, `\0`, ESC ou un autre caractère de contrôle, plafonne la longueur d'une ligne
-//!   ([`CliSessionRules::line_max`]), le nombre de lignes d'un plan
-//!   ([`CliSessionRules::max_lines_per_plan`]) et la durée totale d'une écriture
-//!   ([`CliSessionRules::write_deadline`]) ;
-//! - le cœur **impose le plan** : toute ligne envoyée doit être la **ligne suivante** du plan affiché
-//!   (`PlanCli` contient déjà le préambule, la validation et la sortie) ; il tient un **journal** des lignes réellement parties
-//!   ([`SupervisedCliSession::log`]) et le montre à un [`CliObserver`] (tests de `BRIEF-SIG-1`) ;
-//! - le cœur appelle le plugin dans un fil bloquant (`spawn_blocking`) et intercepte les paniques
-//!   (`catch_unwind(AssertUnwindSafe(..))`) : une panique devient
-//!   [`ConnectionError::PluginCliError`] au lieu d'arrêter le processus. `AssertUnwindSafe` est un
-//!   choix assumé : le plugin n'a pas d'état de session, mais un état partagé (verrou empoisonné)
-//!   peut rester incohérent ; après une panique, le cœur n'emploie plus cette session et la
-//!   `SupervisedCliSession` devient inutilisable ;
-//! - le plugin est enregistré **statiquement** (pas de bibliothèque dynamique) ;
-//! - toute erreur et trace n'emploie que des lignes masquées ([`mask_line`]).
+//! - the plugin only receives [`SessionCli`], which sends one line and reads a response, with no method
+//!   that gives a secret, a socket or a transport. The core opens the session and authenticates;
+//! - the core **constrains the session**: [`SupervisedCliSession`] refuses any line containing `\n`,
+//!   `\r`, `\0`, ESC or another control character, caps the length of a line
+//!   ([`CliSessionRules::line_max`]), the number of lines of a plan
+//!   ([`CliSessionRules::max_lines_per_plan`]) and the total duration of a write
+//!   ([`CliSessionRules::write_deadline`]);
+//! - the core **enforces the plan**: every line sent must be the **next line** of the displayed plan
+//!   (`PlanCli` already contains the preamble, validation and exit); it keeps a **log** of the lines actually sent
+//!   ([`SupervisedCliSession::log`]) and shows it to a [`CliObserver`] (`BRIEF-SIG-1` tests);
+//! - the core calls the plugin in a blocking thread (`spawn_blocking`) and catches panics
+//!   (`catch_unwind(AssertUnwindSafe(..))`): a panic becomes
+//!   [`ConnectionError::PluginCliError`] instead of stopping the process. `AssertUnwindSafe` is a
+//!   deliberate choice: the plugin has no session state, but a shared state (poisoned lock)
+//!   may remain inconsistent; after a panic, the core no longer uses this session and the
+//!   `SupervisedCliSession` becomes unusable;
+//! - the plugin is registered **statically** (no dynamic library);
+//! - every error and trace uses only masked lines ([`mask_line`]).
 //!
-//! # Cycle d'une écriture ([`apply_with_return`])
+//! # Lifecycle of a write ([`apply_with_return`])
 //!
-//! 1. [`build_cli_plan`] : le **plan affiché** est `enter_config`, les commandes de
-//!    `compute_commands(diff)`, `validate`, `exit_config` : **préambule et validation compris**, tels
-//!    qu'ils partiront (`BRIEF-SIG-1`). Plan sans commande (différence vide) : **aucune** ligne
-//!    n'est envoyée, la session n'est pas touchée (`w02`).
-//! 2. La session reçoit le plan ([`SupervisedCliSession::impose_plan`]) ; `apply` envoie les
-//!    lignes dans l'ordre, une à une, jusqu'à la première erreur ([`ConnectionError::CliCommandRefused`],
-//!    `w03`) : les suivantes ne partent pas. Le cœur **compte les lignes vraiment parties** ; ce
-//!    n'est pas le plugin qui les compte.
-//! 3. Succès : pour `NativeCommit`, [`PluginCli::validate_native`] ; puis rapport.
-//! 4. Échec : retour arrière selon [`RollbackCapabilities`], avec la liste des lignes **réellement
-//!    parties**. Règles tranchées :
-//!    - la ligne **en cours** au moment d'un délai ou d'un refus compte comme **partie** (prudent : on
-//!      défait ce qui a pu avoir un effet) ;
-//!    - le **préambule** (`enter_config`) n'est pas donné à `inverse_commands` : seules les
-//!      lignes de `commands` parties le sont ;
-//!    - les lignes de retour arrière **échappent à l'annulation** (`CliCancellation`) et à
-//!      `write_deadline` : elles ont **leur propre échéance bornée**
-//!      ([`CliSessionRules::rollback_deadline`], 2 min), car interrompre une défaite laisserait
-//!      l'équipement à moitié modifié ; passée cette échéance : `DeviceDesynchronized` ;
-//!    - `exit_config` est envoyé **après** le retour arrière (une seule fois, même si l'écriture a
-//!      échoué avant la validation) ;
-//!    - `NativeCommit` : [`PluginCli::abandon_native`] (rien n'a pris effet avant la validation). Si
-//!      `validate_native` **échoue** : `abandon_native` ; s'il **expire** (`TimeoutExceeded`), l'effet est
-//!      inconnu et **aucun abandon à l'aveugle** n'est envoyé : [`ConnectionError::DeviceDesynchronized`] ;
-//!    - `InverseCommands` : [`PluginCli::inverse_commands`]`(diff, lines_parts)` rend les
-//!      commandes de défaite **dans l'ordre où elles doivent partir** ; le cœur les autorise une à
-//!      une dans le journal et les envoie ; ce sont les inverses des seules lignes parties ;
-//!    - `NoneValue` : [`ConnectionError::DeviceDesynchronized`], **sans nouvel essai** (`r03`).
+//! 1. [`build_cli_plan`]: the **displayed plan** is `enter_config`, the commands of
+//!    `compute_commands(diff)`, `validate`, `exit_config`: **preamble and validation included**, as
+//!    they will be sent (`BRIEF-SIG-1`). Plan without command (empty diff): **no** line
+//!    is sent, the session is not touched (`w02`).
+//! 2. The session receives the plan ([`SupervisedCliSession::impose_plan`]); `apply` sends the
+//!    lines in order, one by one, up to the first error ([`ConnectionError::CliCommandRefused`],
+//!    `w03`): the following ones are not sent. The core **counts the lines actually sent**; it
+//!    is not the plugin that counts them.
+//! 3. Success: for `NativeCommit`, [`PluginCli::validate_native`]; then report.
+//! 4. Failure: rollback according to [`RollbackCapabilities`], with the list of lines **actually
+//!    sent**. Settled rules:
+//!    - the **current** line at the time of a timeout or a refusal counts as **sent** (cautious: we undo
+//!      what may have had an effect);
+//!    - the **preamble** (`enter_config`) is not given to `inverse_commands`: only the
+//!      lines of `commands` sent are.
+//!    - rollback lines **escape cancellation** (`CliCancellation`) and
+//!      `write_deadline`: they have **their own bounded deadline**
+//!      ([`CliSessionRules::rollback_deadline`], 2 min), because interrupting a rollback would leave
+//!      the device half-modified; past this deadline: `DeviceDesynchronized`;
+//!    - `exit_config` is sent **after** the rollback (only once, even if the write
+//!      failed before validation);
+//!    - `NativeCommit`: [`PluginCli::abandon_native`] (nothing took effect before validation). If
+//!      `validate_native` **fails**: `abandon_native`; if it **times out** (`TimeoutExceeded`), the effect is
+//!      unknown and **no blind abort** is sent: [`ConnectionError::DeviceDesynchronized`];
+//!    - `InverseCommands`: [`PluginCli::inverse_commands`]`(diff, lines_parts)` returns the
+//!      rollback commands **in the order in which they must be sent**; the core allows them one
+//!      by one in the log and sends them; these are the inverses of the only lines sent;
+//!    - `NoneValue`: [`ConnectionError::DeviceDesynchronized`], **without retry** (`r03`).
 //!
-//!    Retour arrière réussi : [`ConnectionError::CliApplicationCancelled`] (effet `Unchanged`) ; retour
-//!    arrière raté : `DeviceDesynchronized` (effet `Uncertain`).
-//! 5. **Après toute erreur, la session CLI est inutilisable** ([`SupervisedCliSession::is_usable`]
-//!    vaut `false`), sauf pour envoyer les lignes de retour arrière autorisées au point 4.
-//! 6. Un drapeau d'**annulation** ([`CliCancellation`]) est vérifié à **chaque** `send_line` : une
-//!    annulation (arrêt du serveur, échéance globale) interrompt l'envoi et déclenche le point 4.
+//!    Successful rollback: [`ConnectionError::CliApplicationCancelled`] (effect `Unchanged`); failed
+//!    rollback: `DeviceDesynchronized` (effect `Uncertain`).
+//! 5. **After any error, the CLI session is unusable** ([`SupervisedCliSession::is_usable`]
+//!    is `false`), except to send the rollback lines authorized in point 4.
+//! 6. A **cancellation** flag ([`CliCancellation`]) is checked at **every** `send_line`: a
+//!    cancellation (server stop, global deadline) interrupts sending and triggers point 4.
 //!
 //! ```no_run
 //! use std::sync::Arc;
@@ -90,15 +90,15 @@ use nos_yang::context::YangContext;
 
 use crate::errors::ConnectionError;
 
-/// Plafond du cœur sur `CliPluginCapabilities::command_timeout` : 300 s.
+/// Core cap on `CliPluginCapabilities::command_timeout`: 300 s.
 ///
 /// ```
 /// assert_eq!(nos_connect::plugin_cli::COMMAND_TIMEOUT_CAP.as_secs(), 300);
 /// ```
 pub const COMMAND_TIMEOUT_CAP: Duration = Duration::from_secs(300);
 
-/// Module YANG fourni par un plugin : le plugin amène **son propre** modèle (pas de modèle
-/// constructeur copié dans le dépôt).
+/// YANG module provided by a plugin: the plugin brings **its own** model (no vendor model
+/// copied into the repository).
 ///
 /// ```
 /// use nos_connect::plugin_cli::ModuleYang;
@@ -107,15 +107,15 @@ pub const COMMAND_TIMEOUT_CAP: Duration = Duration::from_secs(300);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleYang {
-    /// Nom du module.
+    /// Module name.
     pub name: String,
-    /// Révision, si le module en a une.
+    /// Revision, if the module has one.
     pub revision: Option<String>,
-    /// Texte du module (YANG).
+    /// Module text (YANG).
     pub text: String,
 }
 
-/// Comment défaire une écriture ratée.
+/// How to undo a failed write.
 ///
 /// ```
 /// use nos_connect::plugin_cli::RollbackCapabilities;
@@ -123,18 +123,18 @@ pub struct ModuleYang {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RollbackCapabilities {
-    /// L'équipement a un commit natif : `apply` prépare, `validate_native` valide,
-    /// `abandon_native` annule.
+    /// The device has a native commit: `apply` prepares, `validate_native` validates,
+    /// `abandon_native` aborts.
     NativeCommit,
-    /// Le plugin sait écrire les commandes inverses des lignes parties (`inverse_commands`).
+    /// The plugin knows how to write the inverse commands of the sent lines (`inverse_commands`).
     InverseCommands,
-    /// Aucun moyen : un échec laisse l'équipement dans un état inconnu.
+    /// No means: a failure leaves the device in an unknown state.
     NoneValue,
 }
 
-/// Capacités déclarées par un plugin. Le cœur **borne** les valeurs
-/// ([`CliSessionRules::with_capabilities`]) : un plugin ne peut ni dépasser les plafonds du cœur ni
-/// les relever.
+/// Capabilities declared by a plugin. The core
+/// **bounds** the values ([`CliSessionRules::with_capabilities`]): a plugin can
+/// neither exceed the core caps nor raise them.
 ///
 /// ```
 /// use std::time::Duration;
@@ -152,22 +152,22 @@ pub enum RollbackCapabilities {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct CliPluginCapabilities {
-    /// Moyen de retour arrière.
+    /// Rollback means.
     pub rollback: RollbackCapabilities,
-    /// Texte de l'invite de pagination (`--More--`), ou `None`. Le cœur y répond seul (`l03`).
+    /// Text of the paging prompt (`--More--`), or `None`. The core answers it itself (`l03`).
     pub prompt_pagination: Option<String>,
-    /// Délai maximal d'attente d'une réponse, par commande ; borné à [`COMMAND_TIMEOUT_CAP`].
+    /// Maximum wait time for a response, per command; bounded to [`COMMAND_TIMEOUT_CAP`].
     pub command_timeout: Duration,
-    /// Lignes de **préambule** envoyées avant les commandes (`configure terminal`). Elles font partie du
-    /// plan affiché.
+    /// **Preamble** lines sent before the commands (`configure terminal`). They are part of the
+    /// displayed plan.
     pub enter_config: Vec<String>,
-    /// Lignes de **validation** envoyées après les commandes (`commit`). Elles font partie du plan
-    /// affiché.
+    /// **Validation** lines sent after the commands (`commit`). They are part of the
+    /// displayed plan.
     pub validate: Vec<String>,
-    /// Lignes de **sortie** du mode de configuration (`end`). Elles font partie du plan affiché.
+    /// **Exit** lines of the configuration mode (`end`). They are part of the displayed plan.
     pub exit_config: Vec<String>,
-    /// Mots-clés **supplémentaires** après lesquels une valeur est secrète (`mask_line`), en plus
-    /// des mots par défaut.
+    /// **Additional** keywords after which a value is secret (`mask_line`), in addition
+    /// to the default words.
     pub secret_patterns: Vec<String>,
 }
 
@@ -185,7 +185,7 @@ impl std::fmt::Debug for CliPluginCapabilities {
     }
 }
 
-/// Une écriture CLI, telle qu'elle est **affichée** et telle qu'elle partira.
+/// A CLI write, as it is **displayed** and as it will be sent.
 ///
 /// ```
 /// use nos_connect::plugin_cli::PlanCli;
@@ -194,19 +194,19 @@ impl std::fmt::Debug for CliPluginCapabilities {
 /// ```
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct PlanCli {
-    /// Préambule (`enter_config`).
+    /// Preamble (`enter_config`).
     pub enter: Vec<String>,
-    /// Commandes calculées par le plugin.
+    /// Commands computed by the plugin.
     pub commands: Vec<String>,
     /// Validation (`validate`).
     pub validate: Vec<String>,
-    /// Sortie (`exit_config`).
+    /// Output (`exit_config`).
     pub exit: Vec<String>,
 }
 
 impl PlanCli {
-    /// Toutes les lignes, dans l'ordre d'envoi. **Vide** quand `commands` est vide : un plan sans
-    /// commande n'envoie rien (le préambule seul n'a pas de sens).
+    /// All lines, in send order. **Empty** when `commands` is empty: a plan with no
+    /// command sends nothing (the preamble alone makes no sense).
     ///
     /// ```
     /// use nos_connect::plugin_cli::PlanCli;
@@ -225,7 +225,7 @@ impl PlanCli {
             .collect()
     }
 
-    /// Copie du plan utilisable pour l'affichage ou les journaux, avec les secrets masqués.
+    /// Copy of the plan usable for display or logs, with secrets masked.
     pub fn display_masked(&self, additional_patterns: &[String]) -> PlanCli {
         PlanCli {
             enter: self
@@ -284,8 +284,8 @@ impl std::fmt::Debug for PlanCli {
     }
 }
 
-/// Session CLI **fournie par le cœur**. Méthodes **synchrones** : le plugin tourne dans un fil
-/// bloquant. Elle ne donne accès à aucun secret ni socket.
+/// CLI session **provided by the core**. **Synchronous** methods: the plugin runs in a
+/// blocking thread. It gives access to no secret and no socket.
 ///
 /// ```
 /// use std::time::Duration;
@@ -299,23 +299,23 @@ impl std::fmt::Debug for PlanCli {
 /// let _s: &mut dyn SessionCli = &mut Quiet;
 /// ```
 pub trait SessionCli {
-    /// Envoie **une** ligne (le cœur ajoute la fin de ligne), puis lit jusqu'à la prochaine invite
-    /// d'équipement. Rend la sortie **nettoyée** (UTF-8 avec remplacement, ANSI et caractères de
-    /// contrôle retirés sauf `\n` et `\t`, écho retiré, pagination déjà traitée) et **bornée**.
+    /// Sends **one** line (the core adds the end of line), then reads up to the next device
+    /// prompt. Returns the **cleaned** output (UTF-8 with replacement, ANSI and control characters
+    /// removed except `\n` and `\t`, echo removed, paging already handled) and **bounded**.
     ///
-    /// Refus **avant** l'envoi (`DeniedOperation`, rien n'est parti) : ligne contenant `\n`, `\r`,
-    /// `\0`, ESC ou un autre caractère de contrôle (sauf la tabulation) ; ligne plus longue que
-    /// `line_max` ; plus de `max_lines_per_plan` lignes ; ligne **hors plan** (ni la suivante du
-    /// plan, ni une ligne de retour arrière autorisée) ; annulation demandée ; session inutilisable ;
-    /// échéance globale passée. Échec de lecture : `TimeoutExceeded` (`operation` = `cli`) ou
+    /// Refusal **before** sending (`DeniedOperation`, nothing was sent): line containing `\n`, `\r`,
+    /// `\0`, ESC or another control character (except tab); line longer than
+    /// `line_max`; more than `max_lines_per_plan` lines; **off-plan** line (neither the next line of the
+    /// plan nor an authorized rollback line); cancellation requested; session unusable;
+    /// global deadline passed. Read failure: `TimeoutExceeded` (`operation` = `cli`) or
     /// `ClosedSession`.
     fn send_line(&mut self, line: &str) -> Result<String, ConnectionError>;
 
-    /// Attend que `prompt` apparaisse **sur la dernière ligne complète** de la sortie (ancrage en fin
-    /// de ligne, jamais au milieu d'un texte), au plus `timeout`. Le délai réellement employé est
-    /// `min(timeout, command_timeout, time remaining de write_deadline)` : un plugin ne peut pas
-    /// attendre plus longtemps que le cœur ne le permet (pendant le retour arrière, le temps restant
-    /// est celui de `rollback_deadline`). Dépassement : `TimeoutExceeded` (`operation` = `cli`).
+    /// Waits until `prompt` appears **on the last complete line** of the
+    /// output (anchored at the end of the line, never in the middle of a
+    /// text), for at most `timeout`. The delay actually used is `min(timeout, command_timeout, time remaining de write_deadline)`: a plugin
+    /// cannot wait longer than the core allows (during rollback, the
+    /// remaining time is that of `rollback_deadline`). Timeout: `TimeoutExceeded` (`operation` = `cli`).
     fn wait_prompt(
         &mut self,
         prompt: &str,
@@ -323,10 +323,10 @@ pub trait SessionCli {
     ) -> Result<String, ConnectionError>;
 }
 
-/// Plugin CLI. `Send + Sync` : un plugin est partagé entre les tâches (`Arc`), sans état de session.
+/// Plugin CLI. `Send + Sync`: a plugin is shared between tasks (`Arc`), with no session state.
 ///
-/// Toute méthode peut paniquer sans conséquence pour le processus (le cœur l'intercepte), mais voir la
-/// documentation du module : **ce n'est pas une isolation**.
+/// Any method may panic without consequence for the process (the core intercepts it), but see the
+/// module documentation: **this is not isolation**.
 ///
 /// ```
 /// use std::time::Duration;
@@ -358,56 +358,56 @@ pub trait SessionCli {
 /// assert_eq!(Exemple.name(), "exemple-cli");
 /// ```
 pub trait PluginCli: Send + Sync {
-    /// Nom unique du plugin (lettres minuscules, chiffres, `-`, `_` ; 1 à 64 caractères) : celui que
-    /// cite le profil (`transport.plugin`).
+    /// Unique name of the plugin (lowercase letters, digits, `-`, `_`; 1 to 64 characters): the one that
+    /// the profile cites (`transport.plugin`).
     fn name(&self) -> &str;
 
-    /// Modules YANG du plugin : le schéma de la configuration qu'il lit et écrit. Le cœur en construit
-    /// le [`YangContext`] qu'il passe à `read_config`.
+    /// YANG modules of the plugin: the schema of the configuration it reads and writes. The core builds the
+    /// [`YangContext`] that it passes to `read_config`.
     fn modules_yang(&self) -> &[ModuleYang];
 
-    /// Lit la configuration (commandes d'affichage envoyées par `session`) et la rend en arbre de M2
-    /// du `context`. Le cœur **valide** l'arbre rendu ; un arbre hors schéma est refusé
-    /// ([`ConnectionError::Data`]) et rien n'est gardé (`l02`).
+    /// Reads the configuration (show commands sent by `session`) and renders it as an M2 tree
+    /// of the `context`. The core **validates** the rendered tree; an out-of-schema tree is refused
+    /// ([`ConnectionError::Data`]) and nothing is kept (`l02`).
     ///
-    /// Écart au texte du paquet WP501 : le paramètre `context` est ajouté, car sans schéma un plugin ne
-    /// peut pas construire un `DataTree`.
+    /// Deviation from the text of package WP501: the parameter `context` is added, because without a schema a plugin
+    /// cannot build a `DataTree`.
     fn read_config(
         &self,
         session: &mut dyn SessionCli,
         context: &Arc<YangContext>,
     ) -> Result<DataTree, ConnectionError>;
 
-    /// Traduit une différence M2 en lignes de configuration (**sans** préambule ni validation, qui
-    /// viennent des capacités) : le cœur en fait le plan affiché (`BRIEF-SIG-1`, `w01`). Fonction
-    /// **pure** (pas de session) et déterministe. Différence vide : liste vide. Les lignes respectent
-    /// les limites de la session (pas de caractère de contrôle, longueur bornée).
+    /// Translates an M2 difference into configuration lines (**without** preamble or validation, which
+    /// come from the capabilities): the core makes them the displayed plan (`BRIEF-SIG-1`, `w01`). **Pure**
+    /// function (no session) and deterministic. Empty difference: empty list. The lines respect the
+    /// session limits (no control character, bounded length).
     fn compute_commands(&self, diff: &Difference) -> Result<Vec<String>, ConnectionError>;
 
-    /// Envoie les commandes dans l'ordre, avec `session`. S'arrête à la première erreur
-    /// ([`ConnectionError::CliCommandRefused`]). Ne valide pas : la validation est une ligne du plan
-    /// (`validate`) ou [`PluginCli::validate_native`].
+    /// Sends the commands in order, with `session`. Stops at the first error
+    /// ([`ConnectionError::CliCommandRefused`]). Does not validate: validation is a line of the plan
+    /// (`validate`) or [`PluginCli::validate_native`].
     fn apply(
         &self,
         session: &mut dyn SessionCli,
         commands: &[String],
     ) -> Result<(), ConnectionError>;
 
-    /// Capacités du plugin.
+    /// Plugin capabilities.
     fn capabilities(&self) -> CliPluginCapabilities;
 
-    /// Lignes d'abandon natif autorisées par le plugin. Une liste vide signifie qu'aucun abandon
-    /// natif ne peut être prouvé par la session.
+    /// Native abort lines allowed by the plugin. An empty list means that no native abort
+    /// can be proven by the session.
     fn lines_abandoned_native(&self) -> Vec<String> {
         vec!["abandonner".to_owned()]
     }
 
-    /// Commandes de défaite des lignes de `commands` **réellement parties** (`applied_all`, comptées par
-    /// le cœur ; la ligne en cours au moment de l'échec en fait partie ; le préambule n'en fait pas
-    /// partie), dans
-    /// l'ordre où elles doivent partir (en général l'ordre inverse). Le plugin n'a droit qu'aux
-    /// inverses de ces lignes : toute autre ligne est refusée par la session. Défaut : erreur
-    /// `PluginCliError` (« pas de commandes inverses »).
+    /// Undo commands for the lines of `commands` **actually sent** (`applied_all`, counted
+    /// by the core; the line in progress at the time of failure is part of
+    /// it; the preamble is not part of it), in the order in which they must
+    /// be sent (generally the reverse order). The plugin is only entitled
+    /// to the inverses of these lines: any other line is refused by the
+    /// session. Default: error `PluginCliError` ("no inverse commands").
     fn inverse_commands(
         &self,
         _diff: &Difference,
@@ -419,8 +419,8 @@ pub trait PluginCli: Send + Sync {
         })
     }
 
-    /// Paires (ligne originale réellement envoyée, ligne inverse) dans l'ordre d'envoi. Le cœur
-    /// vérifie que chaque source apparaît exactement une fois en ordre rétrograde.
+    /// Pairs (original line actually sent, inverse line) in send order. The core
+    /// checks that each source appears exactly once, in reverse order.
     fn paired_inverse_commands(
         &self,
         diff: &Difference,
@@ -436,13 +436,13 @@ pub trait PluginCli: Send + Sync {
         Ok(applied_all.iter().rev().cloned().zip(inverse_items).collect())
     }
 
-    /// Valide les changements préparés (`NativeCommit`). Défaut : ne fait rien.
+    /// Validates the prepared changes (`NativeCommit`). Default: does nothing.
     fn validate_native(&self, _session: &mut dyn SessionCli) -> Result<(), ConnectionError> {
         Ok(())
     }
 
-    /// Abandonne les changements préparés (`NativeCommit`). Défaut : erreur `PluginCliError`
-    /// (« pas d'abandon natif »).
+    /// Aborts the prepared changes (`NativeCommit`). Default: error `PluginCliError`
+    /// ("no native abort").
     fn abandon_native(&self, _session: &mut dyn SessionCli) -> Result<(), ConnectionError> {
         Err(ConnectionError::PluginCliError {
             plugin: self.name().to_owned(),
@@ -451,8 +451,8 @@ pub trait PluginCli: Send + Sync {
     }
 }
 
-/// Registre des plugins, rempli au démarrage (enregistrement **statique** : pas de chargement
-/// dynamique de bibliothèque).
+/// Plugin registry, filled at startup (**static** registration: no dynamic library
+/// loading).
 ///
 /// ```
 /// use nos_connect::plugin_cli::CliPluginRegistry;
@@ -464,7 +464,7 @@ pub struct CliPluginRegistry {
 }
 
 impl CliPluginRegistry {
-    /// Registre vide : aucun plugin préenregistré (`e01`).
+    /// Empty registry: no plugin pre-registered (`e01`).
     ///
     /// ```
     /// use nos_connect::plugin_cli::CliPluginRegistry;
@@ -474,12 +474,12 @@ impl CliPluginRegistry {
         CliPluginRegistry::default()
     }
 
-    /// Enregistre un plugin sous son nom.
+    /// Registers a plugin under its name.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ConnectionError::DuplicateCliPlugin`] si le nom existe (l'ancien reste, `e04`) ;
-    /// [`ConnectionError::PluginCliError`] si le nom n'est pas un identifiant valide.
+    /// [`ConnectionError::DuplicateCliPlugin`] if the name already exists (the old one remains, `e04`);
+    /// [`ConnectionError::PluginCliError`] if the name is not a valid identifier.
     ///
     /// ```no_run
     /// # fn exemple(r: &mut nos_connect::plugin_cli::CliPluginRegistry, p: std::sync::Arc<dyn nos_connect::plugin_cli::PluginCli>) -> Result<(), nos_connect::errors::ConnectionError> {
@@ -501,9 +501,9 @@ impl CliPluginRegistry {
         Ok(())
     }
 
-    /// Cherche un plugin par nom (`e02`).
+    /// Looks up a plugin by name (`e02`).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`ConnectionError::UnknownCliPlugin`] (`e03`).
     ///
@@ -521,7 +521,7 @@ impl CliPluginRegistry {
             })
     }
 
-    /// Noms enregistrés, triés.
+    /// Registered names, sorted.
     ///
     /// ```
     /// use nos_connect::plugin_cli::CliPluginRegistry;
@@ -532,9 +532,9 @@ impl CliPluginRegistry {
     }
 }
 
-/// Transport brut d'une session CLI : octets d'un terminal. **Seul le cœur le possède** ; le plugin
-/// ne le voit pas. Le branchement sur SSH (PTY) est fait avec le premier plugin réel, après la v1.0 ;
-/// en J5, les tests fournissent un faux équipement.
+/// Raw transport of a CLI session: bytes of a terminal. **Only the core owns it**; the plugin
+/// does not see it. SSH (PTY) connection is done with the first real plugin, after v1.0;
+/// in J5, the tests provide a fake device.
 ///
 /// ```
 /// use std::time::Duration;
@@ -548,14 +548,14 @@ impl CliPluginRegistry {
 /// let _t: Box<dyn TransportCli> = Box::new(Empty);
 /// ```
 pub trait TransportCli: Send {
-    /// Écrit des octets vers l'équipement.
+    /// Writes bytes to the device.
     fn write(&mut self, bytes: &[u8]) -> Result<(), ConnectionError>;
-    /// Lit les octets disponibles, en attendant au plus `timeout` ; rend `TimeoutExceeded` s'il n'y en a
-    /// aucun, `ClosedSession` si le flux est fini.
+    /// Reads the available bytes, waiting at most `timeout`; returns `TimeoutExceeded` if there are none,
+    /// `ClosedSession` if the stream is finished.
     fn read(&mut self, timeout: Duration) -> Result<Vec<u8>, ConnectionError>;
 }
 
-/// Règles de la session supervisée.
+/// Rules of the supervised session.
 ///
 /// ```
 /// use nos_connect::plugin_cli::CliSessionRules;
@@ -566,34 +566,34 @@ pub trait TransportCli: Send {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliSessionRules {
-    /// Fin de l'invite de l'équipement (`#`, `>`...) : la réponse est finie quand la **dernière ligne
-    /// complète** de la sortie se termine par elle (ancrage en fin de ligne).
+    /// End of the device prompt (`#`, `>`...): the response is finished when the **last complete line**
+    /// of the output ends with it (anchored at the end of the line).
     pub prompt: String,
-    /// Texte de l'invite de pagination, ou `None`.
+    /// Text of the paging prompt, or `None`.
     pub pagination: Option<String>,
-    /// Texte envoyé pour passer une page (espace par défaut).
+    /// Text sent to skip a page (space by default).
     pub pagination_response: String,
-    /// Délai d'attente par commande (30 s par défaut) ; au plus [`COMMAND_TIMEOUT_CAP`].
+    /// Timeout per command (30 s by default); at most [`COMMAND_TIMEOUT_CAP`].
     pub command_timeout: Duration,
-    /// Taille maximale de la sortie d'une commande (16 Mio) ; au-delà : `PluginCliError`
-    /// (« sortie trop grande »).
+    /// Maximum output size of a command (16 MiB); beyond that: `PluginCliError`
+    /// ("output too large").
     pub max_output_size: usize,
-    /// Nombre maximal de pages d'une commande (10 000) ; évite une pagination sans fin.
+    /// Maximum number of pages of a command (10,000); avoids endless paging.
     pub pages_max: usize,
-    /// Longueur maximale d'une ligne envoyée, en octets (1 024).
+    /// Maximum length of a sent line, in bytes (1,024).
     pub line_max: usize,
-    /// Nombre maximal de lignes d'un plan, préambule compris (10 000).
+    /// Maximum number of lines of a plan, preamble included (10,000).
     pub max_lines_per_plan: usize,
-    /// Durée totale maximale d'une écriture, de la première ligne à la dernière (10 min) ; passée,
-    /// toute `send_line` est refusée. Elle borne aussi `wait_prompt`.
+    /// Maximum total duration of a write, from the first line to the last (10 min); once passed,
+    /// any `send_line` is refused. It also bounds `wait_prompt`.
     pub write_deadline: Duration,
-    /// Durée maximale du retour arrière, **indépendante** de `write_deadline` et de l'annulation
+    /// Maximum duration of the rollback, **independent** of `write_deadline` and of the cancellation
     /// (2 min).
     pub rollback_deadline: Duration,
 }
 
 impl CliSessionRules {
-    /// Règles par défaut pour une invite.
+    /// Default rules for a prompt.
     ///
     /// ```
     /// use nos_connect::plugin_cli::CliSessionRules;
@@ -614,11 +614,11 @@ impl CliSessionRules {
         }
     }
 
-    /// Reprend les capacités d'un plugin **en les bornant** : `command_timeout` = le plus petit de la
-    /// demande du plugin et de [`COMMAND_TIMEOUT_CAP`] (et jamais plus que la valeur actuelle si
-    /// celle-ci est plus petite) ; `pagination` = celle du plugin. Les autres plafonds
-    /// (`line_max`, `max_lines_per_plan`, `write_deadline`, `max_output_size`, `pages_max`) ne
-    /// sont **pas** réglables par un plugin.
+    /// Takes over a plugin's capabilities **while bounding them**:
+    /// `command_timeout` = the smaller of the plugin's request and [`COMMAND_TIMEOUT_CAP`] (and
+    /// never more than the current value if that one is smaller);
+    /// `pagination` = that of the plugin. The other caps (`line_max`, `max_lines_per_plan`, `write_deadline`,
+    /// `max_output_size`, `pages_max`) are **not** adjustable by a plugin.
     ///
     /// ```
     /// use std::time::Duration;
@@ -645,8 +645,8 @@ impl CliSessionRules {
     }
 }
 
-/// Drapeau d'annulation partagé : le serveur (arrêt, échéance) le lève, la session le **vérifie à
-/// chaque `send_line`**.
+/// Shared cancellation flag: the server (shutdown, deadline) raises it, the session **checks** it at every
+/// `send_line`.
 ///
 /// ```
 /// use nos_connect::plugin_cli::CliCancellation;
@@ -662,7 +662,7 @@ pub struct CliCancellation {
 }
 
 impl CliCancellation {
-    /// Drapeau baissé.
+    /// Lowered flag.
     ///
     /// ```
     /// assert!(!nos_connect::plugin_cli::CliCancellation::new_value().is_cancelled());
@@ -671,7 +671,7 @@ impl CliCancellation {
         CliCancellation::default()
     }
 
-    /// Lève le drapeau (irréversible).
+    /// Raises the flag (irreversible).
     ///
     /// ```
     /// let a = nos_connect::plugin_cli::CliCancellation::new_value();
@@ -682,7 +682,7 @@ impl CliCancellation {
         self.flag.store(true, Ordering::SeqCst);
     }
 
-    /// Le drapeau est-il levé ?
+    /// Is the flag raised?
     ///
     /// ```
     /// assert!(!nos_connect::plugin_cli::CliCancellation::new_value().is_cancelled());
@@ -692,9 +692,9 @@ impl CliCancellation {
     }
 }
 
-/// Observe les lignes **réellement envoyées** par la session (preuve de `BRIEF-SIG-1` : le test
-/// compare ce qui part au plan affiché). Reçoit la ligne **exacte**, donc éventuellement un secret :
-/// un observateur ne doit pas la journaliser.
+/// Observes the lines **actually sent** by the session (proof of `BRIEF-SIG-1`: the test
+/// compares what goes out with the displayed plan). Receives the **exact** line, possibly therefore a secret:
+/// an observer must not log it.
 ///
 /// ```
 /// use nos_connect::plugin_cli::CliObserver;
@@ -706,15 +706,15 @@ impl CliCancellation {
 /// let _o: &dyn CliObserver = &Rien;
 /// ```
 pub trait CliObserver: Send + Sync {
-    /// Une ligne vient d'être écrite vers l'équipement (après toutes les vérifications).
+    /// A line has just been written to the device (after all checks).
     fn was_sent(&self, line: &str);
-    /// Une sortie de `size` octets (nettoyée) vient d'être lue.
+    /// An output of `size` bytes (cleaned) has just been read.
     fn received_entry(&self, size: usize);
 }
 
-/// Session CLI supervisée par le cœur : implémente [`SessionCli`] au-dessus d'un [`TransportCli`].
-/// Ne panique jamais, quelles que soient les octets reçus (`s04`). `Debug` n'affiche que des
-/// compteurs.
+/// CLI session supervised by the core: implements [`SessionCli`]
+/// on top of a [`TransportCli`]. Never panics, whatever bytes are
+/// received (`s04`). `Debug` only displays counters.
 ///
 /// ```no_run
 /// use nos_connect::plugin_cli::{CliSessionRules, SupervisedCliSession, TransportCli};
@@ -745,7 +745,7 @@ pub struct SupervisedCliSession {
 }
 
 impl SupervisedCliSession {
-    /// Crée la session (utilisable, sans plan imposé, drapeau d'annulation baissé).
+    /// Creates the session (usable, no imposed plan, cancellation flag lowered).
     ///
     /// ```no_run
     /// # fn exemple(t: Box<dyn nos_connect::plugin_cli::TransportCli>) {
@@ -779,7 +779,7 @@ impl SupervisedCliSession {
         }
     }
 
-    /// Joint un observateur des lignes envoyées.
+    /// Attaches an observer of the sent lines.
     ///
     /// ```no_run
     /// # fn exemple(s: nos_connect::plugin_cli::SupervisedCliSession, o: std::sync::Arc<dyn nos_connect::plugin_cli::CliObserver>) {
@@ -795,7 +795,7 @@ impl SupervisedCliSession {
         self
     }
 
-    /// Observateur joint, s'il y en a un.
+    /// Observer attached, if there is one.
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_connect::plugin_cli::SupervisedCliSession) -> bool { s.observer().is_some() }
@@ -804,7 +804,7 @@ impl SupervisedCliSession {
         self.observer.as_ref()
     }
 
-    /// Règles en vigueur.
+    /// Rules in force.
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_connect::plugin_cli::SupervisedCliSession) -> &str { &s.rules().prompt }
@@ -813,8 +813,8 @@ impl SupervisedCliSession {
         &self.rules
     }
 
-    /// `false` après toute erreur (sauf pour envoyer les lignes de retour arrière autorisées) et après
-    /// une annulation.
+    /// `false` after any error (except to send the allowed rollback lines) and after
+    /// a cancellation.
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_connect::plugin_cli::SupervisedCliSession) -> bool { s.is_usable() }
@@ -823,7 +823,7 @@ impl SupervisedCliSession {
         self.usable
     }
 
-    /// Poignée du drapeau d'annulation de cette session.
+    /// Handle of this session's cancellation flag.
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_connect::plugin_cli::SupervisedCliSession) { s.cancellation().cancel(); }
@@ -832,8 +832,8 @@ impl SupervisedCliSession {
         &self.cancellation
     }
 
-    /// Journal des lignes **réellement parties**, dans l'ordre, lignes exactes (donc à ne jamais
-    /// journaliser ni afficher sans [`mask_line`]).
+    /// Log of the lines **actually sent**, in order, exact lines (so never to be logged or displayed without
+    /// [`mask_line`]).
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_connect::plugin_cli::SupervisedCliSession) -> usize { s.log().len() }
@@ -842,7 +842,7 @@ impl SupervisedCliSession {
         &self.log
     }
 
-    /// Plan actuellement imposé, s'il y en a un.
+    /// Plan currently imposed, if there is one.
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_connect::plugin_cli::SupervisedCliSession) -> bool { s.plan_imposed().is_some() }
@@ -851,9 +851,9 @@ impl SupervisedCliSession {
         self.plan_imposed.as_ref()
     }
 
-    /// Impose le plan : à partir de maintenant, chaque ligne envoyée doit être la **suivante** du plan
-    /// (`plan.lines()`). Refus (`DeniedOperation`) si un plan est déjà en cours ou si le plan
-    /// dépasse `max_lines_per_plan`.
+    /// Imposes the plan: from now on, each sent line must be the **next** line of the plan
+    /// (`plan.lines()`). Refused (`DeniedOperation`) if a plan is already in progress or if the plan
+    /// exceeds `max_lines_per_plan`.
     ///
     /// ```no_run
     /// # fn exemple(s: &mut nos_connect::plugin_cli::SupervisedCliSession, p: nos_connect::plugin_cli::PlanCli) -> Result<(), nos_connect::errors::ConnectionError> {
@@ -883,8 +883,8 @@ impl SupervisedCliSession {
         Ok(())
     }
 
-    /// Autorise des lignes de **retour arrière** (les seules, dans cet ordre) après un échec. Refus si
-    /// elles dépassent les limites de la session.
+    /// Allows **rollback** lines (the only ones, in that order) after a failure. Refused if they
+    /// exceed the session limits.
     ///
     /// ```no_run
     /// # fn exemple(s: &mut nos_connect::plugin_cli::SupervisedCliSession) -> Result<(), nos_connect::errors::ConnectionError> {
@@ -918,9 +918,9 @@ impl SupervisedCliSession {
         Ok(())
     }
 
-    /// **Resynchronise** après une sortie incohérente (invite perdue, sortie tronquée) : envoie une
-    /// ligne vide, lit jusqu'à une invite ancrée, jette tout ce qui précède. Échec : la session devient
-    /// inutilisable.
+    /// **Resynchronizes** after inconsistent output (prompt lost, truncated output): sends an empty line, reads up to an
+    /// anchored prompt, discards everything before it. Failure: the session becomes
+    /// unusable.
     ///
     /// ```no_run
     /// # fn exemple(s: &mut nos_connect::plugin_cli::SupervisedCliSession) -> Result<(), nos_connect::errors::ConnectionError> {
@@ -971,7 +971,7 @@ impl SupervisedCliSession {
 }
 
 impl std::fmt::Debug for SupervisedCliSession {
-    /// Compteurs seulement : jamais une ligne ni une sortie.
+    /// Counters only: never a line or an output.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionCliSupervisee")
             .field("utilisable", &self.usable)
@@ -981,8 +981,8 @@ impl std::fmt::Debug for SupervisedCliSession {
 }
 
 impl SessionCli for SupervisedCliSession {
-    /// Voir [`SessionCli::send_line`] : vérifications (caractères, longueur, plan, annulation,
-    /// échéance), envoi, journal, observateur, nettoyage, pagination, invite ancrée, limites.
+    /// See [`SessionCli::send_line`]: checks (characters, length, plan, cancellation,
+    /// deadline), sending, log, observer, cleanup, paging, anchored prompt, limits.
     fn send_line(&mut self, line: &str) -> Result<String, ConnectionError> {
         if !line_valid(line, self.rules.line_max)
             || (!self.usable && !self.return_active)
@@ -1073,7 +1073,7 @@ impl SessionCli for SupervisedCliSession {
         }
     }
 
-    /// Voir [`SessionCli::wait_prompt`].
+    /// See [`SessionCli::wait_prompt`].
     fn wait_prompt(
         &mut self,
         prompt: &str,
@@ -1236,10 +1236,10 @@ impl SupervisedCliSession {
     }
 }
 
-/// Retire toute la dernière ligne lorsqu'elle se termine par l'invite reconnue.
+/// Removes the whole last line when it ends with the recognized prompt.
 fn remove_last_prompt_line(output: &mut String, prompt: &str) {
-    // Mêmes règles que `last_line` : les lignes vides de fin (par exemple une séquence ANSI après
-    // l'invite, retirée par le nettoyage) ne cachent pas la ligne d'invite.
+    // Same rules as `last_line`: trailing empty lines (for example an ANSI sequence after the prompt, removed by
+    // the cleanup) do not hide the prompt line.
     let end = output.trim_end_matches(['\n', '\r']).len();
     let start = output[..end].rfind('\n').map_or(0, |position| position + 1);
     if output[start..end].ends_with(prompt) {
@@ -1401,8 +1401,8 @@ fn associate_plugin(error: ConnectionError, name: &str) -> ConnectionError {
     }
 }
 
-/// Nettoie une sortie de terminal : UTF-8 avec remplacement, séquences ANSI retirées, caractères de
-/// contrôle retirés sauf `\n` et `\t`, `\r` retiré. Ne panique jamais, quelle que soit l'entrée.
+/// Cleans terminal output: UTF-8 with replacement, ANSI sequences removed, control
+/// characters removed except `\n` and `\t`, `\r` removed. Never panics, whatever the input.
 ///
 /// ```no_run
 /// use nos_connect::plugin_cli::clean_output;
@@ -1445,21 +1445,21 @@ pub fn clean_output(bytes: &[u8]) -> String {
     outcome
 }
 
-/// Mots-clés par défaut après lesquels une valeur est secrète.
+/// Default keywords after which a value is secret.
 ///
 /// ```
 /// assert!(nos_connect::plugin_cli::DEFAULT_SECRET_WORDS.contains(&"password"));
 /// ```
 pub const DEFAULT_SECRET_WORDS: [&str; 5] = ["password", "secret", "key", "community", "token"];
 
-/// Plafond du journal des échanges hors plan.
+/// Cap on the log of exchanges outside the plan.
 const LOG_OUT_OF_PLAN_MAX: usize = 20_000;
-/// Seuil auquel les lignes anciennes sont jetées par tranches.
+/// Threshold at which old lines are discarded in batches.
 const LOG_OUT_OF_PLAN_TARGET: usize = LOG_OUT_OF_PLAN_MAX / 2;
 
-/// Masque les valeurs secrètes d'une commande avant journal ou erreur : **tout ce qui suit** un mot-clé
-/// (`DEFAULT_SECRET_WORDS` et `additional_patterns`, sans tenir compte de la casse), **jusqu'à la
-/// fin de la ligne**, devient `***` (un secret peut compter plusieurs mots : `password 7 0822455D0A16`).
+/// Masks secret values of a command before logging or error: **everything
+/// that follows** a keyword (`DEFAULT_SECRET_WORDS` and `additional_patterns`, case-insensitive), **up to the
+/// end of the line**, becomes `***` (a secret may count several words: `password 7 0822455D0A16`).
 ///
 /// ```no_run
 /// use nos_connect::plugin_cli::mask_line;
@@ -1516,7 +1516,7 @@ pub fn mask_line(line: &str, additional_patterns: &[String]) -> String {
     }
 }
 
-/// Ce qui s'est passé pendant une écriture CLI réussie.
+/// What happened during a successful CLI write.
 ///
 /// ```
 /// use nos_connect::plugin_cli::CliApplicationReport;
@@ -1525,9 +1525,9 @@ pub fn mask_line(line: &str, additional_patterns: &[String]) -> String {
 /// ```
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct CliApplicationReport {
-    /// Le plan affiché, préambule et validation compris.
+    /// The displayed plan, preamble and validation included.
     pub plan: PlanCli,
-    /// Nombre de lignes **réellement parties** (compté par la session, pas par le plugin).
+    /// Number of lines **actually sent** (counted by the session, not by the plugin).
     pub parts: usize,
 }
 
@@ -1540,14 +1540,14 @@ impl std::fmt::Debug for CliApplicationReport {
     }
 }
 
-/// Construit le plan affiché d'un plugin (isolation des paniques) : `enter_config`, commandes,
-/// `validate`, `exit_config`. Contrôle chaque ligne (pas de caractère de contrôle, longueur et nombre
-/// bornés par `rules`).
+/// Builds the displayed plan of a plugin (panic isolation):
+/// `enter_config`, commands, `validate`, `exit_config`. Checks each line (no control
+/// character, length and count bounded by `rules`).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`ConnectionError::PluginCliError`] (panique, ligne interdite, trop de lignes) : rien n'est
-/// parti, effet `Unchanged`.
+/// [`ConnectionError::PluginCliError`] (panic, forbidden line, too many lines): nothing
+/// was sent, effect `Unchanged`.
 ///
 /// ```no_run
 /// # fn exemple(p: &dyn nos_connect::plugin_cli::PluginCli, d: &nos_data::diff::Difference) -> Result<(), nos_connect::errors::ConnectionError> {
@@ -1608,7 +1608,7 @@ fn build_cli_plan_with_capabilities(
     Ok(plan)
 }
 
-/// Lit la configuration par le plugin, avec isolation des paniques et validation de l'arbre rendu
+/// Reads the configuration through the plugin, with panic isolation and validation of the rendered tree
 /// (`l01`, `l02`, `s02`).
 ///
 /// ```no_run
@@ -1665,13 +1665,13 @@ pub fn read_isolated_config(
     Ok(tree)
 }
 
-/// Applique `diff` par le plugin : cycle décrit dans la documentation du module (plan imposé, envoi,
-/// validation, retour arrière avec les lignes réellement parties). `device` sert aux erreurs.
+/// Applies `diff` through the plugin: cycle described in the module documentation (imposed plan, sending,
+/// validation, rollback with the lines actually sent). `device` is used for errors.
 ///
-/// Erreurs et effets : plan refusé avant l'envoi : `PluginCliError` (`Unchanged`) ; échec puis
-/// retour arrière réussi : `CliApplicationCancelled` (`Unchanged`) ; échec sans retour arrière ou
-/// retour arrière raté : `DeviceDesynchronized` (`Uncertain`). `CliCommandRefused.response` est
-/// masquée par [`mask_line`] et bornée.
+/// Errors and effects: plan refused before sending: `PluginCliError`
+/// (`Unchanged`); failure then successful rollback: `CliApplicationCancelled` (`Unchanged`);
+/// failure without rollback or failed rollback: `DeviceDesynchronized`
+/// (`Uncertain`). `CliCommandRefused.response` is masked by [`mask_line`] and bounded.
 ///
 /// ```no_run
 /// # fn exemple(p: &dyn nos_connect::plugin_cli::PluginCli, s: &mut nos_connect::plugin_cli::SupervisedCliSession, d: &nos_data::diff::Difference) -> Result<(), nos_connect::errors::ConnectionError> {
@@ -1949,15 +1949,15 @@ mod review_tests {
     // exigence: BRIEF-TEST-7
     #[test]
     fn t21_prompt_followed_by_empty_lines_removed() {
-        // Une séquence ANSI après l'invite, retirée par le nettoyage, laisse une ligne vide en fin de
-        // sortie : la ligne d'invite doit quand même être retirée (comme `last_line` la reconnaît).
+        // An ANSI sequence after the prompt, removed by the cleanup, leaves an empty line at
+        // the end of the output: the prompt line must still be removed (as `last_line` recognizes it).
         let mut output = "set host edge\nsw1#\n".to_owned();
         remove_last_prompt_line(&mut output, "#");
         assert_eq!(output, "set host edge\n");
         let mut output = "sw1#\r\n\n".to_owned();
         remove_last_prompt_line(&mut output, "#");
         assert_eq!(output, "");
-        // Une vraie réponse sans invite à la fin reste intacte.
+        // A real answer without a prompt at the end stays intact.
         let mut output = "% Invalid input\n".to_owned();
         remove_last_prompt_line(&mut output, "#");
         assert_eq!(output, "% Invalid input\n");

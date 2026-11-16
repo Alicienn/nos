@@ -1,4 +1,4 @@
-//! Compatibilité NSO : paquets NSO, modèles compatibles, pont vers l'API Python.
+//! NSO compatibility: NSO packages, compatible models, bridge to the Python API.
 
 pub mod loader;
 pub mod errors;

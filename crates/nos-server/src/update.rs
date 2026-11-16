@@ -1,4 +1,4 @@
-//! Orchestration d'une mise à jour nœud par nœud sans interruption de la grappe.
+//! Orchestration of an update node by node without interrupting the cluster.
 
 use std::{
     future::Future,
@@ -11,30 +11,30 @@ use nos_store::replication::{LogState, Role, ClusterStatus};
 
 use crate::cluster::{ClusterError, ClusterNode};
 
-/// Version de protocole cible de l'orchestration.
+/// Target protocol version of the orchestration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProtocolVersion(pub u16);
 
-/// Nœud et position dans la séquence de redémarrage.
+/// Node and position in the restart sequence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeStep {
-    /// Identifiant du nœud à redémarrer.
+    /// Identifier of the node to restart.
     pub node_id: u64,
-    /// Position de l'étape, à partir de zéro.
+    /// Position of the step, starting from zero.
     pub step: usize,
 }
 
-/// Étapes ordonnées de redémarrage d'une grappe complète.
+/// Ordered steps for restarting a complete cluster.
 #[derive(Debug, Clone)]
 pub struct UpdatePlan {
-    /// Suiveurs en ordre croissant puis meneur en dernier.
+    /// Followers in ascending order, then the leader last.
     pub steps: Vec<NodeStep>,
-    /// Version à activer après le retour synchronisé de tous les nœuds.
+    /// Version to activate after all nodes have come back synchronized.
     pub target_version: ProtocolVersion,
 }
 
 impl UpdatePlan {
-    /// Calcule un ordre déterministe et refuse une grappe incomplète ou sans meneur.
+    /// Computes a deterministic order and refuses an incomplete cluster or one without a leader.
     pub fn compute(
         status: &ClusterStatus,
         target_version: ProtocolVersion,
@@ -75,53 +75,53 @@ impl UpdatePlan {
     }
 }
 
-/// Opérations de remplacement de binaire fournies par l'outil d'administration.
+/// Binary replacement operations provided by the administration tool.
 pub trait NodeRestart: Send + Sync {
-    /// Installe la version cible sur le nœud puis le redémarre.
+    /// Installs the target version on the node then restarts it.
     fn refresh(
         &self,
         node_id: u64,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>>;
-    /// Restaure la version précédente sur le nœud.
+    /// Restores the previous version on the node.
     fn restore(
         &self,
         node_id: u64,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>>;
 }
 
-/// État observable de l'orchestration de mise à jour.
+/// Observable state of the update orchestration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateState {
-    /// Aucun nœud n'a encore été modifié.
+    /// No node has been modified yet.
     Waiting,
-    /// Une étape est en cours.
+    /// A step is in progress.
     NodeInProgress {
-        /// Identifiant du membre redémarré.
+        /// Identifier of the restarted member.
         id: u64,
-        /// Position dans le plan courant.
+        /// Position in the current plan.
         step: usize,
     },
-    /// La nouvelle version de protocole est activée dans la grappe.
+    /// The new protocol version is activated in the cluster.
     ActiveProtocol,
-    /// L'orchestration a été annulée et les changements restaurés.
+    /// The orchestration was cancelled and the changes restored.
     WasCancelled,
-    /// L'étape a échoué.
+    /// The step failed.
     Failure {
-        /// Nœud où l'échec a été constaté.
+        /// Node where the failure was observed.
         node: u64,
-        /// Cause de l'échec, sans secret.
+        /// Cause of the failure, without secrets.
         reason: String,
     },
 }
 
-/// Exécute séquentiellement un plan en attendant le rattrapage de chaque nœud.
+/// Executes a plan sequentially, waiting for each node to catch up.
 struct OrchestrationState {
     state: UpdateState,
     modified: Vec<u64>,
     launched: bool,
 }
 
-/// Coordonne le redémarrage successif des membres et l'activation finale.
+/// Coordinates the successive restart of the members and the final activation.
 pub struct UpdateOrchestration {
     node: Arc<ClusterNode>,
     plan: UpdatePlan,
@@ -139,7 +139,7 @@ impl std::fmt::Debug for UpdateOrchestration {
 }
 
 impl UpdateOrchestration {
-    /// Crée l'orchestration avec le nœud local et le mécanisme de redémarrage.
+    /// Creates the orchestration with the local node and the restart mechanism.
     pub fn new_value(
         node: Arc<ClusterNode>,
         plan: UpdatePlan,
@@ -156,7 +156,7 @@ impl UpdateOrchestration {
             }),
         }
     }
-    /// Met à jour chaque membre puis active la version compatible commune.
+    /// Updates each member then activates the common compatible version.
     pub async fn launch(&self) -> Result<(), ClusterError> {
         {
             let mut state = self.state.lock().map_err(|_| ClusterError::QuorumLost)?;
@@ -222,7 +222,7 @@ impl UpdateOrchestration {
         }
         Ok(())
     }
-    /// Rend l'état de l'étape courante.
+    /// Returns the state of the current step.
     pub fn state(&self) -> UpdateState {
         self.state
             .lock()
@@ -232,7 +232,7 @@ impl UpdateOrchestration {
                 reason: "état indisponible".to_owned(),
             })
     }
-    /// Annule avant activation et restaure le nœud déjà modifié.
+    /// Cancels before activation and restores the node already modified.
     pub async fn cancel(&self) -> Result<(), ClusterError> {
         let (modified, active) = self
             .state

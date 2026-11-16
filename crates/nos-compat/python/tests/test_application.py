@@ -54,7 +54,7 @@ TP_A = "00-0123456789abcdef0123456789abcdef-0011223344556677-01"
 TP_B = "00-fedcba9876543210fedcba9876543210-8899aabbccddeeff-01"
 
 # ---------------------------------------------------------------------------------------------
-# Chemins : forme canonique (prefixe de module a chaque pas), comme dans test_maagic.py
+# Paths: canonical form (module prefix at each step), as in test_maagic.py
 # ---------------------------------------------------------------------------------------------
 
 _STEP = re.compile(r'/([^/{]*)(\{(?:"[^"]*"|[^}])*\})?')
@@ -287,7 +287,7 @@ def _bridge_paths():
 
 
 # ---------------------------------------------------------------------------------------------
-# Mini paquet d'essai et VM dans un processus separe
+# Mini test package and VM in a separate process
 # ---------------------------------------------------------------------------------------------
 
 _HEADER = '''\
@@ -445,7 +445,7 @@ def _evaluate_xpath_literal(texte):
 
 
 # ---------------------------------------------------------------------------------------------
-# Demarrage de la VM, composants, enregistrement
+# VM startup, components, registration
 # ---------------------------------------------------------------------------------------------
 
 # exigence: NSO-PYAPI-VM-04, NSO-PYAPI-VM-07, NSO-PYAPI-APPLICATION-01
@@ -532,7 +532,7 @@ def test_register_service_and_init_args(fake_server, launch_vm):
     assert len(with_arg) == 1
     assert all(e["init_args"] in (None, "arg") for e in inits)
     assert len(inits) <= 2
-    # init('arg') a la construction, pendant register_service('pt-2', ...).
+    # init('arg') at construction, during register_service('pt-2', ...).
     apres1 = vm.events("apres-pt-1")[0]["t"]
     apres2 = vm.events("apres-pt-2")[0]["t"]
     assert apres1 <= with_arg[0]["t"] <= apres2
@@ -586,7 +586,7 @@ def test_setup_raises_exception_teardown_immediately(fake_server, launch_vm):
     assert states["sain"]["status"] == "COMPONENT_STATUS_STARTS"
     assert [p["point"] for p in fake_server.fields("RecordPoint")] == ["pt-sain"]
 
-    # La VM reste vivante et sert l'autre composant.
+    # The VM stays alive and serves the other component.
     t = _transaction_service(fake_server, 900031)
     assert "success" in _response(fake_server, _create(fake_server, "pt-sain", "/sv:svc{a}", t))
     assert len(vm.wait("create")) == 1
@@ -596,7 +596,7 @@ def test_setup_raises_exception_teardown_immediately(fake_server, launch_vm):
 
 
 # ---------------------------------------------------------------------------------------------
-# Rappels de service
+# Service callbacks
 # ---------------------------------------------------------------------------------------------
 
 _OBSERVER_SERVICE = """
@@ -635,7 +635,7 @@ def test_create_receives_tctx_root_service_proplist(fake_server, launch_vm):
     assert e["name"] == "a" and e["equipement"] == "pe1"
     assert e["proplist"] == [["k1", "v1"], ["k2", "v 2"]]
     assert e["formes"] is True
-    # Les lectures sont faites dans la transaction du service.
+    # Reads are done in the service transaction.
     reads = [c for c in fake_server.fields("Read", start)]
     assert {_canonical(c["path"]) for c in reads} >= {_canonical("/sv:svc{a}/name"), _canonical("/sv:svc{a}/device")}
     assert all(c["context"]["transaction"] == t for c in reads)
@@ -665,7 +665,7 @@ def test_create_returns_modified_proplist(fake_server, launch_vm):
     r1 = _response(fake_server, _create(fake_server, "pt-1", "/sv:svc{a}", t1, [("garde", "x y")]))
     assert _properties(r1) == [("garde", "x y"), ("passages", "1")]
 
-    # Le serveur garde la liste et la redonne au create suivant du meme service.
+    # The server keeps the list and returns it to the next create of the same service.
     t2 = _transaction_service(fake_server, 900052)
     r2 = _response(fake_server, _create(fake_server, "pt-1", "/sv:svc{a}", t2, _properties(r1)))
     assert _properties(r2) == [("garde", "x y"), ("passages", "2")]
@@ -723,12 +723,12 @@ def test_create_writes_in_service_transaction(fake_server, launch_vm):
     created = fake_server.fields("Create", start)
     assert [_canonical(c["path"]) for c in created] == [
         _canonical("/ncs:devices/device{pe1}/config/ex:sys/iface{ge-a}")]
-    # Toutes les ecritures dans la transaction du service (le serveur en deduit « partage »).
+    # All writes in the service transaction (the server deduces "shared" from it).
     for c in list(writes.values()) + created:
         assert c["context"]["transaction"] == t
     assert fake_server.data.get("/sv:svc{a}/vlan") == "42"
     assert "/ncs:devices/device{pe1}/config/ex:sys/iface{ge-a}" in fake_server.data
-    # Jamais de nouvelle session ni de nouvelle transaction sur une base.
+    # Never a new session or new transaction on a database.
     names = fake_server.names(start)
     assert "OpenSession" not in names
     for o in fake_server.fields("OpenTransaction", start):
@@ -766,7 +766,7 @@ def test_create_raises_exception_vm_continues(fake_server, launch_vm):
     r2 = _response(fake_server, _create(fake_server, "pt-1", "/sv:svc{b}", _transaction_service(fake_server, 900082)))
     assert r2["error"]["class_name"].rsplit(".", 1)[-1] == "KeyError"
 
-    # La boucle de service continue : le rappel suivant est servi normalement.
+    # The service loop continues: the next callback is served normally.
     r3 = _response(fake_server, _create(fake_server, "pt-1", "/sv:svc{a}", _transaction_service(fake_server, 900083)))
     assert _properties(r3) == [("ok", "1")]
     assert len(vm.wait("create-ok")) == 1
@@ -824,7 +824,7 @@ def test_pre_and_post_modification(fake_server, launch_vm):
 
 
 # ---------------------------------------------------------------------------------------------
-# Templates et variables
+# Templates and variables
 # ---------------------------------------------------------------------------------------------
 
 # exigence: NSO-PYAPI-TEMPLATE-01, NSO-PYAPI-TEMPLATE-02, NSO-TEMPLATE-API-04, NSO-TEMPLATE-VALEUR-10
@@ -881,16 +881,16 @@ def test_template_with_transaction_requires_path(fake_server, bridge_environment
         assert _canonical(applied_list[0]["context_path"]) == _canonical("/sv:svc{b}")
         assert applied_list[0]["context"]["transaction"] == t.th
 
-        # Sans chemin avec une transaction : refuse, rien n'est envoye.
+        # Without a path, with a transaction: refused, nothing is sent.
         with pytest.raises((ncs.maagic.Error, ValueError, TypeError)):
             ncs.template.Template(t).apply("tpl-b")
-        # Le noeud racine est refuse.
+        # The root node is refused.
         root = ncs.maagic.get_root(t)
         with pytest.raises((ncs.maagic.Error, ValueError, TypeError)):
             ncs.template.Template(root).apply("tpl-c")
         assert len(fake_server.fields("ApplyTemplate", start)) == 1
 
-        # Tout autre noeud adosse a la transaction : son chemin est le contexte.
+        # Any other node attached to the transaction: its path is the context.
         ncs.template.Template(root.svc["a"]).apply("tpl-d")
         last = fake_server.fields("ApplyTemplate", start)[-1]
         assert last["name"] == "tpl-d"
@@ -982,7 +982,7 @@ def test_variables_init_and_list_behavior(fake_server, bridge_environment):
 
 
 # ---------------------------------------------------------------------------------------------
-# Journal, arret, assistants
+# Log, stop, helpers
 # ---------------------------------------------------------------------------------------------
 
 # exigence: NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01, NSO-PYAPI-LOG-05
@@ -1037,7 +1037,7 @@ def test_log_levels_sent_to_server(fake_server, launch_vm):
         assert found_items[0]["level"] == level, (texte, found_items[0])
         assert found_items[0]["context"]["vm"] == fake_server.vm
         assert found_items[0]["component"] != ""
-    # Niveau par defaut : info ; les lignes de debug ne partent pas.
+    # Default level: info; debug lines are not emitted.
     assert not any("debug" in j["message"] for j in lines())
 
 
@@ -1076,7 +1076,7 @@ def test_get_device_and_get_ned_id(fake_server, bridge_environment):
         ned = ncs.application.get_ned_id(pe1)
         assert isinstance(ned, str) and ned == "exned-1.0:exned-1.0"
 
-        # Depuis une transaction, puis depuis un noeud quelconque adosse a la transaction.
+        # From a transaction, then from any node attached to the transaction.
         pe2 = ncs.application.get_device(t, "pe2")
         assert _canonical(ncs.maagic.get_node_path(pe2)) == _canonical("/ncs:devices/device{pe2}")
         assert ncs.application.get_ned_id(pe2) == "exnc-2.1:exnc-2.1"

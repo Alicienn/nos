@@ -1,4 +1,4 @@
-//! Tests d'acceptation du cycle de vie des alarmes J7.
+//! Acceptance tests for the J7 alarm lifecycle.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,8 +55,8 @@ fn table() -> AlarmTable {
     AlarmTable::in_memory(AlarmSettings::by_default())
 }
 
-// La signature compile uniquement avec une preuve NACM ; sa construction reste opaque pour
-// cette crate d'intégration et est vérifiée par les tests du contrôle d'accès.
+// The signature compiles only with a NACM proof; its construction stays opaque for
+// this integration crate and is verified by the access control tests.
 // exigence: BRIEF-SEC-1
 fn _verify_nacm_signature_processing() {
     let _: fn(
@@ -217,9 +217,9 @@ fn test_alarm_operator_processing() {
     assert!(alarm.is_erased);
     assert_eq!(alarm.last_severity, AlarmSeverity::Major);
     assert!(alarm.processing.is_none());
-    // Une opération de ressource ne doit ni acquitter ni modifier l'état opérateur. Le chemin
-    // autorisé et le refus NACM sont exercés par la crate de contrôle, seule capable d'émettre
-    // la preuve opaque.
+    // A resource operation must neither acknowledge nor modify the operator state. The permitted path
+    // and the NACM denial are exercised by the control crate, the only one able to issue
+    // the opaque proof.
 }
 
 // exigence: BRIEF-PROD-10
@@ -302,8 +302,8 @@ fn test_alarm_filter_xpath() {
         t.raise(signal(k2, AlarmSeverity::Minor, "mineure", 2))
             .is_ok()
     );
-    // Le contrat exige le schéma de projection XPath, absent du dépôt dans ce clone.
-    // Sans ce schéma, le contrat doit refuser explicitement le prédicat XPath.
+    // The contract requires the XPath projection schema, which is absent from the repository in this clone.
+    // Without this schema, the contract must explicitly reject the XPath predicate.
     let filter = AlarmFilter {
         xpath: Some("//*".to_owned()),
         ..AlarmFilter::default()

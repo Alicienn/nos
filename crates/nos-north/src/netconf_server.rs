@@ -1,4 +1,4 @@
-//! Serveur NETCONF.
+//! NETCONF server.
 
 pub mod operations;
 pub mod session;
@@ -10,12 +10,12 @@ use crate::netconf_server::operations::OperationsNetconf;
 use crate::tls::ListenersContext;
 use session::{ConfigSsh, SshServer, Subsystem};
 
-/// Démarre la porte NETCONF : écouteur SSH (`session::start_ssh_server`) qui sert le sous-système
-/// `netconf` avec `operations::OperationsNetconf`. Corps : WP427.
+/// Starts the NETCONF listener: SSH listener (`session::start_ssh_server`) serving the subsystem
+/// `netconf` with `operations::OperationsNetconf`. Body: WP427.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`NorthError::Tls`] : clé d'hôte absente ou illisible, adresse occupée (le message nomme la porte
+/// [`NorthError::Tls`]: host key missing or unreadable, address in use (the message names the listener
 /// `netconf`).
 ///
 /// ```no_run

@@ -37,7 +37,7 @@ from ncs._proto import pont_python_pb2 as problem
 SUFFIX = "non pris en charge par NOS"
 
 # ---------------------------------------------------------------------------------------------
-# Outils : formes canoniques des chemins, modele d'essai, faux serveur complete
+# Tools: canonical path forms, test model, complete fake server
 # ---------------------------------------------------------------------------------------------
 
 _STEP = re.compile(r'/([^/{]*)(\{(?:"[^"]*"|[^}])*\})?')
@@ -144,7 +144,7 @@ def _model():
     n("/ex:top/link/cost", "feuille", "uint16")
     n("/ex:top/big", "liste", keys=["idx"], children=["idx"])
     n("/ex:top/big/idx", "feuille", "string")
-    # Sous-arbre lu seulement par le test du cache de schema (aucun autre test ne le touche).
+    # Subtree read only by the schema cache test (no other test touches it).
     n("/ex:top/cache", "conteneur", children=["c1", "cl"])
     n("/ex:top/cache/c1", "feuille", "uint16")
     n("/ex:top/cache/cl", "liste", keys=["id"], children=["id", "port"])
@@ -264,7 +264,7 @@ def _case_name(value):
 
 
 # ---------------------------------------------------------------------------------------------
-# Racine, navigation, noms
+# Root, navigation, names
 # ---------------------------------------------------------------------------------------------
 
 
@@ -281,9 +281,9 @@ def test_get_root_attached_to_transaction(fake_server, bridge_environment):
 
 # exigence: NSO-PYAPI-MAAGIC-01
 def test_get_root_shared_passes_flag(fake_server, bridge_environment):
-    # Le contrat WP601 n'a aucun champ « partage » : les deux formes envoient le meme `Ecrire`
-    # (le serveur deduit le partage de la transaction). On exige donc que l'ecriture partagee
-    # arrive, identique, et que `shared` soit accepte par `get_root` comme par `get_node`.
+    # The WP601 contract has no "shared" field: both forms send the same `Ecrire`
+    # (the server deduces sharing from the transaction). So we require that the shared write
+    # arrives, identical, and that `shared` is accepted by `get_root` as well as by `get_node`.
     _prepare(fake_server)
     with _transaction() as t:
         ncs.maagic.get_root(t, shared=True).top.name = "r1"
@@ -368,7 +368,7 @@ def test_unknown_name_attribute_error(fake_server, bridge_environment):
 
 
 # ---------------------------------------------------------------------------------------------
-# Lecture, ecriture, suppression des feuilles
+# Reading, writing, deleting leaves
 # ---------------------------------------------------------------------------------------------
 
 
@@ -440,7 +440,7 @@ def test_deletion_by_del(fake_server, bridge_environment):
 
 
 # ---------------------------------------------------------------------------------------------
-# Listes
+# Lists
 # ---------------------------------------------------------------------------------------------
 
 
@@ -461,7 +461,7 @@ def test_list_access_and_lazy_iteration(fake_server, bridge_environment):
         assert top.link["r1", "eth0"].cost == 5
         assert len(big) == 250
 
-        # on s'arrete apres le premier element : un seul lot lu
+        # we stop after the first element: a single batch read
         fake_server.batches.clear()
         start = len(fake_server.appels)
         for premier in big:
@@ -471,10 +471,10 @@ def test_list_access_and_lazy_iteration(fake_server, bridge_environment):
         assert isinstance(premier, ncs.maagic.ListElement)
         assert _canonical(ncs.maagic.get_node_path(premier)) == _canonical("/ex:top/big{e000}")
 
-        # iteration complete : trois lots (100, 100, 50), repris a la derniere cle du precedent
+        # full iteration: three batches (100, 100, 50), resumed from the last key of the previous one
         fake_server.batches.clear()
         start = len(fake_server.appels)
-        # (pas `list(big)` : `list()` appelle d'abord `len()`, qui lit toute la liste une fois de plus)
+        # (not `list(big)`: `list()` first calls `len()`, which reads the whole list once more)
         elements = [element for element in big]
         assert fake_server.names(start).count("ListKeys") == 3
         assert [lot["rendues"] for lot in fake_server.batches] == [100, 100, 50]
@@ -537,7 +537,7 @@ def test_list_keys_and_filter_xpath(fake_server, bridge_environment):
         assert top.lst.exists("zz") is False
         assert top.link.exists(("r1", "eth0")) is True
 
-        # filter() sans expression : un iterateur paresseux (aucun appel avant le premier element)
+        # filter() with no expression: a lazy iterator (no call before the first element)
         start = len(fake_server.appels)
         iterateur = top.big.filter()
         assert not isinstance(iterateur, (list, tuple))
@@ -546,8 +546,8 @@ def test_list_keys_and_filter_xpath(fake_server, bridge_environment):
         assert isinstance(premier, ncs.maagic.ListElement)
         assert fake_server.names(start).count("ListKeys") == 1
 
-        # Le `.proto` n'a pas de champ XPath : une expression est refusee clairement, jamais
-        # ignoree en rendant des entrees non filtrees.
+        # The `.proto` has no XPath field: an expression is refused clearly, never
+        # ignored by returning unfiltered entries.
         with pytest.raises(NotImplementedError) as info:
             top.lst.keys("port > 1")
         assert str(info.value).endswith(SUFFIX)
@@ -558,8 +558,8 @@ def test_list_keys_and_filter_xpath(fake_server, bridge_environment):
 
 # exigence: NSO-PYAPI-MAAGIC-11
 def test_list_move_ordered_list(fake_server, bridge_environment):
-    # Le `.proto` n'a pas d'appel de deplacement : `move` est refuse clairement (jamais simule par
-    # suppression et recreation, qui perdrait des donnees) pour chacun des quatre sens.
+    # The `.proto` has no move call: `move` is refused clearly (never simulated by
+    # deletion and recreation, which would lose data) for each of the four directions.
     _prepare(fake_server, {"/ex:top/lst{k1}/port": "1", "/ex:top/lst{k2}/port": "2"})
     assert (ncs.maagic.MOVE_FIRST, ncs.maagic.MOVE_BEFORE, ncs.maagic.MOVE_AFTER, ncs.maagic.MOVE_LAST) == (1, 2, 3, 4)
     with _transaction() as t:
@@ -578,7 +578,7 @@ def test_list_move_ordered_list(fake_server, bridge_environment):
 
 
 # ---------------------------------------------------------------------------------------------
-# Conteneurs, empty, enum, bits, leaf-list, choix
+# Containers, empty, enum, bits, leaf-list, choice
 # ---------------------------------------------------------------------------------------------
 
 
@@ -599,7 +599,7 @@ def test_presence_container(fake_server, bridge_environment):
         assert "/ex:top/pres" not in fake_server.data
         assert present.exists() is False
 
-        # conteneur sans presence : delete vide le contenu, le conteneur reste
+        # container without presence: delete empties the content, the container remains
         sub = top.sub
         assert isinstance(sub, ncs.maagic.Container)
         sub.delete()
@@ -697,11 +697,11 @@ def test_identityref_and_leafref(fake_server, bridge_environment):
 
 # exigence: NSO-PYAPI-MAAGIC-05
 def test_operational_data_write(fake_server, bridge_environment):
-    # Choix provisoire (S17 de WP619T) : hors rappel de service, ecrire un noeud `config false`
-    # est refuse avec une erreur qui nomme le chemin ; la lecture est normale. Le refus peut venir
-    # du client (il voit `config` dans le schema) ou du serveur (il sait si un rappel est en cours,
-    # et dans un rappel l'ecriture est permise, voir WP615T) : le faux serveur refuse ici comme le
-    # ferait le vrai, et le test accepte les deux facons.
+    # Temporary choice (S17 of WP619T): outside a service callback, writing a `config false` node
+    # is refused with an error that names the path; reading is normal. The refusal can come
+    # from the client (it sees `config` in the schema) or from the server (it knows whether a callback is in progress,
+    # and within a callback writing is allowed, see WP615T): the fake server refuses here as the
+    # real one would, and the test accepts both ways.
     _prepare(fake_server, {"/ex:top/uptime": "5000"})
     avant = dict(fake_server.data)
     with _transaction() as t:
@@ -733,7 +733,7 @@ def test_get_node_and_cd(fake_server, bridge_environment):
         sub = ncs.maagic.get_node(t, "/ex:top/sub")
         assert isinstance(sub, ncs.maagic.Container)
         assert sub.x == "one"
-        # `..` depuis un conteneur : son parent `top` (sans ambiguite)
+        # `..` from a container: its parent `top` (unambiguously)
         neighbor = ncs.maagic.cd(sub, "../lst{k2}")
         assert isinstance(neighbor, ncs.maagic.ListElement)
         assert _canonical(ncs.maagic.get_node_path(neighbor)) == _canonical("/ex:top/lst{k2}")
@@ -837,7 +837,7 @@ def test_as_pyval_variants(fake_server, bridge_environment):
 
 
 # ---------------------------------------------------------------------------------------------
-# Squelettes, cache du schema
+# Stubs, schema cache
 # ---------------------------------------------------------------------------------------------
 
 
@@ -870,8 +870,8 @@ def test_actions_and_trees_in_memory_unsupported(fake_server, bridge_environment
 
 # exigence: BRIEF-TEST-1
 def test_schema_cached_one_call_per_node(fake_server, bridge_environment):
-    # Le cache vaut pour tout le processus : d'autres tests ont pu y mettre `/` et `/ex:top`. Ce
-    # test ne compte donc que les noeuds du sous-arbre `/ex:top/cache`, lu par lui seul.
+    # The cache is valid for the whole process: other tests may have put `/` and `/ex:top` there. This
+    # test therefore counts only the nodes of the subtree `/ex:top/cache`, read by itself alone.
     _prepare(fake_server, {"/ex:top/cache/c1": "8080", "/ex:top/cache/cl{k1}/port": "1",
                              "/ex:top/cache/cl{k2}/port": "2"})
     propres = {_canonical(p) for p in ("/ex:top/cache", "/ex:top/cache/c1", "/ex:top/cache/cl",
@@ -896,8 +896,8 @@ def test_schema_cached_one_call_per_node(fake_server, bridge_environment):
         assert ncs.maagic.get_root(t2).top.cache.cl["k1"].port == 1
     assert fake_server.count_items("Schema") == avant
 
-    # Rechargement du schema (`LOAD_SCHEMAS_RELOAD`, NSO-PYAPI-MAAPI-01) : le cache est vide, le
-    # noeud est redemande au serveur.
+    # Schema reload (`LOAD_SCHEMAS_RELOAD`, NSO-PYAPI-MAAPI-01): the cache is empty, the
+    # node is requested again from the server.
     start = len(fake_server.appels)
     with ncs.maapi.Maapi(load_schemas=ncs.maapi.LOAD_SCHEMAS_RELOAD) as m:
         with ncs.maapi.Session(m, "admin", "python"):

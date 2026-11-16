@@ -1,13 +1,13 @@
-//! Tests de conformité verrouillés (WP422T) : RFC 7951 (encodage JSON des données YANG), par RESTCONF.
+//! Locked conformance tests (WP422T): RFC 7951 (JSON encoding of YANG data), through RESTCONF.
 //!
-//! Banc en mémoire : `Core` de test derrière `data::process` (le routeur de WP427 n'existe pas
-//! encore : la répartition est faite par le banc). Des corps JSON sont envoyés (`PUT`) et reçus
-//! (`GET`) ; l'état du cœur de test est inspecté directement. Modèles YANG d'exemple écrits par le
-//! projet (`identityref`, `union`, `anyxml`, listes ordonnées par l'utilisateur).
+//! In-memory testbench: a test `Core` behind `data::process` (the WP427 router does not exist
+//! yet: the dispatch is done by the testbench). JSON bodies are sent (`PUT`) and received
+//! (`GET`); the state of the test core is inspected directly. Example YANG models written by the
+//! project (`identityref`, `union`, `anyxml`, user-ordered lists).
 //!
-//! Interprétation : `anyxml` n'est pas représentable dans l'arbre de données de J4 (le codec JSON le
-//! refuse en `400`, WP410T) : `rfc7951_5_6_must_1` exige le refus du contenu qui n'est pas de l'I-JSON et
-//! accepte, pour un contenu valide, soit l'écriture suivie d'une lecture identique, soit un `400`.
+//! Interpretation: `anyxml` cannot be represented in the J4 data tree (the JSON codec
+//! rejects it with `400`, WP410T): `rfc7951_5_6_must_1` requires rejection of content that is not I-JSON and
+//! accepts, for valid content, either a write followed by an identical read, or a `400`.
 
 #[cfg(test)]
 mod tests {
@@ -54,11 +54,11 @@ mod tests {
 
     const JSON: &str = "application/yang-data+json";
 
-    // ------------------------------------------------------------------ modèles YANG d'exemple (écrits par le projet)
+    // ------------------------------------------------------------------ example YANG models (written by the project)
 
-    /// Module du « serveur » : container, leaf à `default` et à plage, leaf-list et list `ordered-by user`,
-    /// clé composée, `identityref`, `union`, `anyxml`, `must` avec `error-app-tag`, nœuds `config false`,
-    /// RPC avec et sans entrée ou sortie.
+    /// Module of the "server": container, leaf with `default` and with range, leaf-list and list `ordered-by user`,
+    /// composite key, `identityref`, `union`, `anyxml`, `must` with `error-app-tag`, nodes `config false`,
+    /// RPCs with and without input or output.
     const EXAMPLE_YANG: &str = r#"module ex {
   yang-version 1.1;
   namespace "urn:nos:ex422";
@@ -151,7 +151,7 @@ mod tests {
 }
 "#;
 
-    /// Deuxième module : `augment` (préfixe de module au changement de module) et identité d'un autre
+    /// Second module: `augment` (module prefix on module change) and identity from another
     /// module (RFC 7951 §6.8).
     const EXAMPLE_AUG_YANG: &str = r#"module ex-aug {
   yang-version 1.1;
@@ -166,7 +166,7 @@ mod tests {
 }
 "#;
 
-    /// Module de déviation (RFC 8525 §4, RFC 7895 §2.2) : il ne désigne pas le module dévié lui-même.
+    /// Deviation module (RFC 8525 §4, RFC 7895 §2.2): it does not designate the deviated module itself.
     const EXAMPLE_DEV_YANG: &str = r#"module ex-dev {
   yang-version 1.1;
   namespace "urn:nos:ex422-dev";
@@ -179,7 +179,7 @@ mod tests {
 }
 "#;
 
-    /// Mini-modèle `ncs` : les équipements sont montés sous `devices/device/config`.
+    /// Mini-model `ncs`: devices are mounted under `devices/device/config`.
     const NCS_YANG: &str = r#"module ncs {
   yang-version 1.1;
   namespace "urn:nos:ncs422";
@@ -195,7 +195,7 @@ mod tests {
 }
 "#;
 
-    /// Schéma d'un équipement.
+    /// Schema of a device.
     const DEVICE_YANG: &str = r#"module eq {
   yang-version 1.1;
   namespace "urn:nos:eq422";
@@ -254,7 +254,7 @@ mod tests {
         })
     }
 
-    // ------------------------------------------------------------------ aides : arbres de données
+    // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
         DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
@@ -278,7 +278,7 @@ mod tests {
             .and_then(|v| v.value().map(|x| x.canonical_form()))
     }
 
-    /// Contenu initial de `running` du serveur.
+    /// Initial content of `running` on the server.
     fn populate_server(a: &mut DataTree) {
         set(a, "/ex:top/nom", "coeur");
         create_node(a, "/ex:top/tags[.='rouge']");
@@ -318,7 +318,7 @@ mod tests {
         set(a, "/eq:interfaces/interface[name='eth0']/mtu", "1500");
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
     type Res<T> = Result<T, NorthError>;
 
@@ -365,14 +365,14 @@ mod tests {
         vec![("session-id".to_owned(), session.to_string())]
     }
 
-    /// La configuration d'un datastore : arbre du serveur et copie de chaque équipement.
+    /// The configuration of a datastore: the server tree and a copy for each device.
     #[derive(Clone)]
     struct Set {
         server: DataTree,
         devices: BTreeMap<DeviceId, DataTree>,
     }
 
-    /// Un commit confirmé en attente.
+    /// A confirmed commit pending.
     struct Confirmation {
         persist: Option<String>,
         deadline: u64,
@@ -381,14 +381,14 @@ mod tests {
         prior: Set,
     }
 
-    /// Un plan préparé par la porte (ce que `apply_plan` doit retrouver).
+    /// A plan prepared by the listener (what `apply_plan` must find again).
     struct Prepare {
         fingerprint: PlanFingerprint,
         desired: Set,
         from_candidate: bool,
     }
 
-    /// Un commit appliqué (ce que `apply_plan` a reçu).
+    /// An applied commit (what `apply_plan` received).
     #[derive(Clone)]
     struct Applied {
         message: String,
@@ -417,7 +417,7 @@ mod tests {
         candidate: Set,
         version_running: u64,
         base_candidate: u64,
-        /// Session qui a modifié `candidate` depuis la dernière synchronisation.
+        /// Session that changed `candidate` since the last sync.
         candidate_modified_by: Option<u32>,
         state: DataTree,
         locks: BTreeMap<&'static str, NorthboundLock>,
@@ -432,7 +432,7 @@ mod tests {
         history_log: Vec<CommitSummary>,
     }
 
-    /// Un commit de plus dans l'historique (numéro = version de `running`).
+    /// One more commit in the history (number = version of `running`).
     fn note_commit(state: &mut CoreState, author: &str, message: &str) {
         let number_value = state.version_running;
         state.history_log.push(CommitSummary {
@@ -449,7 +449,7 @@ mod tests {
         state: Mutex<CoreState>,
     }
 
-    /// Extrait du `path` de `tree` (ancêtres compris). `None` : le nœud n'existe pas.
+    /// Extract of the `path` of `tree` (ancestors included). `None`: the node does not exist.
     fn extract_path(tree: &DataTree, path: &DataPath) -> Option<DataTree> {
         if path.is_root() {
             return Some(tree.clone());
@@ -478,8 +478,8 @@ mod tests {
         has_entries.then_some(extracted)
     }
 
-    /// Validation complète (`must`, plages) ; `All` parce que `full_form` ajoute les défauts
-    /// `config false` de l'arbre.
+    /// Full validation (`must`, ranges); `All` because `full_form` adds the defaults
+    /// `config false` of the tree.
     fn options_validation() -> OptionsValidationComplete {
         OptionsValidationComplete {
             scope: Scope::All,
@@ -500,7 +500,7 @@ mod tests {
         Ok(())
     }
 
-    /// Applique des modifications à un jeu (sans valider).
+    /// Applies changes to a set (without validating).
     fn apply_modifications(set: &mut Set, modifications: Vec<NorthboundModification>) -> Res<()> {
         for m in modifications {
             let tree = match &m.device {
@@ -542,8 +542,8 @@ mod tests {
             .map_err(|e| NorthError::Transaction(Box::new(e)))
     }
 
-    /// Les écritures sont refusées si une **autre** session tient le verrou de `running` (et de
-    /// `candidate` si `candidate_also`).
+    /// Writes are refused if an **other** session holds the lock on `running` (and of
+    /// `candidate` if `candidate_also`).
     fn verify_write(state: &CoreState, identity: &Identity, candidate_also: bool) -> Res<()> {
         let mut names = vec!["running"];
         if candidate_also {
@@ -628,7 +628,7 @@ mod tests {
             self.state.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        // ---- ce que les tests inspectent ou provoquent, hors du trait
+        // ---- what the tests inspect or trigger, outside the trait
 
         fn value_running(&self, path: &str) -> Option<String> {
             text_of(&self.acquire_lock().running.server, path)
@@ -642,7 +642,7 @@ mod tests {
             self.acquire_lock().history_log.len()
         }
 
-        // ---- écriture
+        // ---- write
 
         fn prepare_set(
             state: &mut CoreState,
@@ -862,7 +862,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ le trait Coeur
+    // ------------------------------------------------------------------ the Coeur trait
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
@@ -1221,7 +1221,7 @@ mod tests {
         }
     }
 
-    /// Authentificateur de test : un seul mot de passe pour tous les noms.
+    /// Test authenticator: a single password for all names.
     struct TestAuthenticator;
 
     impl Authenticator for TestAuthenticator {
@@ -1265,9 +1265,9 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ lecture du XML des réponses
+    // ------------------------------------------------------------------ reading the XML of responses
 
-    // ------------------------------------------------------------------ le banc
+    // ------------------------------------------------------------------ the testbench
 
     struct Bench {
         core: Arc<TestCore>,
@@ -1305,9 +1305,9 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ constructeurs de requêtes
+    // ------------------------------------------------------------------ request builders
 
-    // ------------------------------------------------------------------ RESTCONF : requêtes et réponses
+    // ------------------------------------------------------------------ RESTCONF: requests and responses
 
     fn identity() -> Identity {
         Identity::new_value(
@@ -1359,8 +1359,8 @@ mod tests {
         }
     }
 
-    /// Répartit la requête comme le routeur de WP427 : opérations, découverte (YANG library et
-    /// monitoring), sinon données.
+    /// Dispatches the request as the WP427 router does: operations, discovery (YANG library and
+    /// monitoring), otherwise data.
     async fn send_via(context: &ListenersContext, request: RestconfRequest) -> RestconfResponse {
         let path = request.uri.split('?').next().unwrap_or_default().to_owned();
         if path.starts_with("/restconf/operations") {
@@ -1391,7 +1391,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
     }
 
-    /// Le membre de `v` nommé `name`, avec ou sans préfixe de module.
+    /// The member of `v` named `name`, with or without module prefix.
     fn member<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
         v.as_object()?
             .iter()
@@ -1408,7 +1408,7 @@ mod tests {
         }
     }
 
-    /// Toutes les chaînes JSON du corps de la réponse.
+    /// All JSON strings of the response body.
     fn contains_chain(r: &RestconfResponse, desired: &str) -> bool {
         let mut all_of_them = Vec::new();
         chains(&value_json(r), &mut all_of_them);
@@ -1437,9 +1437,9 @@ mod tests {
         assert_eq!(r.status, status, "corps : {}", text(r));
     }
 
-    // ------------------------------------------------------------------ inventaire des exigences
+    // ------------------------------------------------------------------ requirements inventory
 
-    /// Identifiants `MUST` du fichier d'exigences de la RFC.
+    /// `MUST` identifiers from the RFC requirements file.
     fn must_rfc(number_value: &str) -> Vec<String> {
         let path = format!(
             "{}/../../connaissances/exigences/rfc/RFC{number_value}.md",
@@ -1460,7 +1460,7 @@ mod tests {
         ids
     }
 
-    /// Identifiants cités dans le fichier de test par les commentaires de citation.
+    /// Identifiers cited in the test file by citation comments.
     fn file_quotes(name: &str) -> BTreeSet<String> {
         let path = format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"));
         let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path} : {e}"));
@@ -1485,7 +1485,7 @@ mod tests {
         cites
     }
 
-    /// Chaque `MUST` de la RFC est cité par un test ou classé `exigence-na`.
+    /// Each `MUST` of the RFC is cited by a test or classified `exigence-na`.
     fn require_inventory(number_value: &str) {
         let cites = file_quotes(&format!("conformite_rfc{number_value}.rs"));
         let missing_list: Vec<String> = must_rfc(number_value)
@@ -1497,7 +1497,7 @@ mod tests {
 
     // ================================================================== RFC 7951
 
-    /// Le membre `example:top` d'un `GET /restconf/data/example:top`.
+    /// The member `example:top` of a `GET /restconf/data/example:top`.
     async fn read_top(bench: &Bench) -> Value {
         let r = bench.send(get("/restconf/data/ex:top")).await;
         require_status(&r, 200);
@@ -1506,7 +1506,7 @@ mod tests {
             .unwrap_or_else(|| panic!("membre top : {}", text(&r)))
     }
 
-    /// `PUT /restconf/data/example:top` d'un corps JSON ; rend la réponse.
+    /// `PUT /restconf/data/example:top` of a JSON body; returns the response.
     async fn replace_top(bench: &Bench, body: &str) -> RestconfResponse {
         bench.send(put("/restconf/data/ex:top", body)).await
     }
@@ -1516,7 +1516,7 @@ mod tests {
     async fn rfc7951_4_must_1() {
         let bench = Bench::new();
         let prior = bench.core.commit_count();
-        // Un nom de membre n'est pas de la forme `[module:]identifier` : refus, rien n'est écrit.
+        // A member name does not have the form `[module:]identifier`: refused, nothing is written.
         for body in [
             r#"{"ex:top":{"ex:aug:nom":"x"}}"#,
             r#"{"ex:top":{":nom":"x"}}"#,
@@ -1531,7 +1531,7 @@ mod tests {
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("coeur")
         );
-        // Un nom bien formé est accepté.
+        // A well-formed name is accepted.
         let r = replace_top(&bench, r#"{"ex:top":{"nom":"x"}}"#).await;
         require_status(&r, 204);
     }
@@ -1540,7 +1540,7 @@ mod tests {
     #[tokio::test]
     async fn rfc7951_4_must_2() {
         let bench = Bench::new();
-        // Réponse : nom qualifié au premier niveau, et là où le module change.
+        // Response: qualified name at the first level, and where the module changes.
         let r = bench.send(get("/restconf/data/ex:top")).await;
         require_status(&r, 200);
         let body = value_json(&r);
@@ -1552,7 +1552,7 @@ mod tests {
             body["ex:top"].get("ex-aug:bonus").is_some(),
             "changement de module qualifié : {body}"
         );
-        // Entrée : un nom non qualifié au premier niveau, ou au changement de module, est refusé.
+        // Input: an unqualified name at the first level, or at module change, is refused.
         let r = replace_top(&bench, r#"{"top":{"nom":"x"}}"#).await;
         assert_eq!(r.status, 400, "{}", text(&r));
         let r = replace_top(&bench, r#"{"ex:top":{"bonus":"x"}}"#).await;
@@ -1571,7 +1571,7 @@ mod tests {
         let bench = Bench::new();
         let top = read_top(&bench).await;
         let object_value = top.as_object().expect("objet top");
-        // Même module que le parent : nom simple, sans préfixe.
+        // Same module as the parent: simple name, without prefix.
         assert!(object_value.contains_key("nom"), "{top}");
         assert!(object_value.contains_key("item"), "{top}");
         assert!(!object_value.contains_key("ex:nom"), "{top}");
@@ -1582,10 +1582,10 @@ mod tests {
                 .all(|k| k == "ex-aug:bonus"),
             "seuls les membres d'un autre module sont qualifiés : {top}"
         );
-        // Dans les entrées de liste aussi.
+        // In list entries too.
         let item = top["item"][0].as_object().expect("entrée de liste");
         assert!(item.keys().all(|k| !k.contains(':')), "{item:?}");
-        // Entrée : le nom simple est accepté.
+        // Input: the simple name is accepted.
         let r = replace_top(&bench, r#"{"ex:top":{"nom":"simple"}}"#).await;
         require_status(&r, 204);
     }
@@ -1595,14 +1595,14 @@ mod tests {
     async fn rfc7951_5_must_1() {
         let bench = Bench::new();
         let prior = bench.core.commit_count();
-        // Octets qui ne sont pas de l'UTF-8 : refus, rien n'est écrit.
+        // Bytes that are not UTF-8: refused, nothing is written.
         let body = b"{\"ex:top\":{\"nom\":\"\xff\xfe\"}}";
         let r = bench
             .send(request(HttpMethod::Put, "/restconf/data/ex:top").with_body(JSON, body))
             .await;
         assert_eq!(r.status, 400, "{}", text(&r));
         assert_eq!(bench.core.commit_count(), prior);
-        // De l'UTF-8 multi-octets valide est accepté et rendu à l'identique.
+        // Valid multi-byte UTF-8 is accepted and returned unchanged.
         let r = replace_top(
             &bench,
             "{\"ex:top\":{\"nom\":\"caf\u{e9} \u{4e16}\u{754c}\"}}",
@@ -1613,7 +1613,7 @@ mod tests {
             read_top(&bench).await["nom"].as_str(),
             Some("caf\u{e9} \u{4e16}\u{754c}")
         );
-        // La réponse déclare l'UTF-8 (ou n'a pas de jeu de caractères autre).
+        // The response declares UTF-8 (or has no other character set).
         let r = bench.send(get("/restconf/data/ex:top")).await;
         assert!(
             std::str::from_utf8(&r.body).is_ok(),
@@ -1633,7 +1633,7 @@ mod tests {
             serde_json::json!(["c", "a", "b", "a2"]),
             "{top}"
         );
-        // Un second ordre différent est conservé tel quel.
+        // A second, different order is kept as is.
         let r = replace_top(&bench, r#"{"ex:top":{"tags":["b","c","a"]}}"#).await;
         require_status(&r, 204);
         assert_eq!(
@@ -1657,7 +1657,7 @@ mod tests {
             .filter_map(|e| e["id"].as_str())
             .collect();
         assert_eq!(ids, vec!["y", "z", "x"], "ordre conservé : {top}");
-        // Une liste ordonnée par le système n'a pas cette garantie : la liste `item` reste lisible.
+        // A system-ordered list does not have this guarantee: the list `item` remains readable.
         let r = bench.send(get("/restconf/data/ex:top/ordre")).await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "z"), "{}", text(&r));
@@ -1668,12 +1668,12 @@ mod tests {
     async fn rfc7951_5_6_must_1() {
         let bench = Bench::new();
         let prior = bench.core.commit_count();
-        // Un contenu qui n'est pas de l'I-JSON (membre en double) est refusé.
+        // Content that is not I-JSON (duplicate member) is refused.
         let r = replace_top(&bench, r#"{"ex:top":{"blob":{"a":1,"a":2}}}"#).await;
         assert_eq!(r.status, 400, "{}", text(&r));
         assert_eq!(bench.core.commit_count(), prior);
-        // Un contenu I-JSON valide : accepté et rendu en JSON valide, ou refusé proprement (anyxml
-        // n'est pas représentable en J4) ; jamais une réponse de serveur en erreur.
+        // Valid I-JSON content: accepted and returned as valid JSON, or cleanly refused (anyxml
+        // is not representable in J4); never an error response from the server.
         let r = replace_top(&bench, r#"{"ex:top":{"blob":{"a":1}}}"#).await;
         if (200..300).contains(&r.status) {
             let top = read_top(&bench).await;
@@ -1698,18 +1698,18 @@ mod tests {
     #[tokio::test]
     async fn rfc7951_6_8_must_1() {
         let bench = Bench::new();
-        // Une identité d'un autre module : qualifiée par son module.
+        // An identity from another module: qualified by its module.
         let r = replace_top(&bench, r#"{"ex:top":{"regime":"ex-aug:mode-b"}}"#).await;
         require_status(&r, 204);
         assert_eq!(
             read_top(&bench).await["regime"].as_str(),
             Some("ex-aug:mode-b")
         );
-        // Une identité du module de la feuille : toujours qualifiée dans la réponse.
+        // An identity from the leaf's module: always qualified in the response.
         let r = replace_top(&bench, r#"{"ex:top":{"regime":"ex:mode-a"}}"#).await;
         require_status(&r, 204);
         assert_eq!(read_top(&bench).await["regime"].as_str(), Some("ex:mode-a"));
-        // Une identité qui n'existe pas, ou d'un module inconnu : refusée.
+        // An identity that does not exist, or from an unknown module: refused.
         let r = replace_top(&bench, r#"{"ex:top":{"regime":"ex-aug:inconnue"}}"#).await;
         assert_eq!(r.status, 400, "{}", text(&r));
     }
@@ -1718,7 +1718,7 @@ mod tests {
     #[tokio::test]
     async fn rfc7951_6_10_must_1() {
         let bench = Bench::new();
-        // union `uint8 | string` : le type JSON reçu décide du membre.
+        // union `uint8 | string`: the received JSON type decides the member.
         let r = replace_top(&bench, r#"{"ex:top":{"u":42}}"#).await;
         require_status(&r, 204);
         let top = read_top(&bench).await;
@@ -1730,7 +1730,7 @@ mod tests {
         let r = replace_top(&bench, r#"{"ex:top":{"u":"texte"}}"#).await;
         require_status(&r, 204);
         assert_eq!(read_top(&bench).await["u"], serde_json::json!("texte"));
-        // Un booléen ne convient à aucun membre.
+        // A boolean fits no member.
         let r = replace_top(&bench, r#"{"ex:top":{"u":true}}"#).await;
         assert_eq!(r.status, 400, "{}", text(&r));
     }

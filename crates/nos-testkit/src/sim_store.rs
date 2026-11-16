@@ -1,21 +1,21 @@
-//! Magasin de configuration simulé : arbre XML, sélecteur, schéma léger, erreurs RPC,
-//! filtre de sous-arbre et magasin à deux datastores.
+//! Simulated configuration store: XML tree, selector, lightweight
+//! schema, RPC errors, subtree filter and two-datastore store.
 //!
-//! Ce module ne dépend d'aucune crate produit : `nos-testkit` est un oracle indépendant.
-//! Il implémente le contrat de WP014 (WP015 pour ce module). L'analyseur XML est écrit ici :
-//! il est strict (pas de DTD, RFC 6241 §3.2) et sans dépendance autre que la bibliothèque
-//! standard.
+//! This module depends on no product crate: `nos-testkit` is an independent
+//! oracle. It implements the contract of WP014 (WP015 for this
+//! module). The XML parser is written here: it is strict (no DTD,
+//! RFC 6241 §3.2) and depends only on the standard library.
 //!
-//! # Éléments racine attendus (convention fixée)
+//! # Expected root elements (fixed convention)
 //!
-//! | Où | Élément racine | Contenu |
+//! | Where | Root element | Content |
 //! |---|---|---|
-//! | `SimulatedStore::new` (`config_initial`), `SimulatedStore::read`, `snapshot`, `SimulatorHandle::config` / `replace_config`, `ConfigGenerator::generate`, fichiers `config/<device>.xml` | `<data>` (espace de noms de base NETCONF) | les nœuds de plus haut niveau de la configuration |
-//! | `SimulatedStore::edit`, `CopySource::Config`, fichiers `plan/<device>.xml` | `<config>` | idem |
+//! | `SimulatedStore::new` (`config_initial`), `SimulatedStore::read`, `snapshot`, `SimulatorHandle::config` / `replace_config`, `ConfigGenerator::generate`, `config/<device>.xml` files | `<data>` (NETCONF base namespace) | the top-level nodes of the configuration |
+//! | `SimulatedStore::edit`, `CopySource::Config`, `plan/<device>.xml` files | `<config>` | same |
 //!
-//! Une racine d'un autre nom est une erreur (`bad-element` côté RPC, `Configuration` côté
-//! démarrage). Les chemins (`Selector`, `LightPath`, `Difference.path`) ne nomment
-//! **jamais** la racine : `/interfaces/interface[name='e1']/mtu`.
+//! A root with another name is an error (`bad-element` on
+//! the RPC side, `Configuration` at startup). Paths (`Selector`,
+//! `LightPath`, `Difference.path`) **never** name the root: `/interfaces/interface[name='e1']/mtu`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -24,46 +24,46 @@ use std::sync::Arc;
 use serde::Deserialize;
 use thiserror::Error;
 
-/// Espace de noms de base NETCONF : `urn:ietf:params:xml:ns:netconf:base:1.0` (RFC 6241 §3.1).
+/// NETCONF base namespace: `urn:ietf:params:xml:ns:netconf:base:1.0` (RFC 6241 §3.1).
 ///
-/// Les éléments `<rpc>`, `<rpc-reply>`, `<rpc-error>`, `<data>`, `<config>`, `<ok>` produits
-/// par `nos-testkit` portent cet espace de noms.
+/// The elements `<rpc>`, `<rpc-reply>`, `<rpc-error>`, `<data>`, `<config>`, `<ok>` produced
+/// by `nos-testkit` carry this namespace.
 pub const NS_NETCONF_BASE: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
 
-/// Attribut XML d'un [`NodeXml`], avec son espace de noms résolu en URI.
+/// XML attribute of a [`NodeXml`], with its namespace resolved to a URI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XmlAttribute {
-    /// URI de l'espace de noms de l'attribut (`None` si l'attribut n'en a pas).
+    /// Namespace URI of the attribute (`None` if the attribute has none).
     pub namespace_names: Option<String>,
-    /// Nom local de l'attribut.
+    /// Local name of the attribute.
     pub name: String,
-    /// Valeur de l'attribut, déjà débarrassée des échappements XML.
+    /// Value of the attribute, already stripped of XML escapes.
     pub value: String,
 }
 
-/// Élément XML : l'unité d'arbre manipulée par tout `nos-testkit`.
+/// XML element: the tree unit handled by every `nos-testkit`.
 ///
-/// Les préfixes sont résolus en URI à l'analyse : deux documents qui n'utilisent pas les
-/// mêmes préfixes pour le même espace de noms donnent le même arbre.
+/// Prefixes are resolved to URIs at parse time: two documents that
+/// use different prefixes for the same namespace give the same tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeXml {
-    /// URI de l'espace de noms de l'élément (`None` si l'élément n'en a pas).
+    /// Namespace URI of the element (`None` if the element has none).
     pub namespace_names: Option<String>,
-    /// Nom local de l'élément.
+    /// Local name of the element.
     pub name: String,
-    /// Attributs, dans l'ordre du document (hors déclarations `xmlns`).
+    /// Attributes, in document order (excluding `xmlns` declarations).
     pub attributes: Vec<XmlAttribute>,
-    /// Éléments enfants, dans l'ordre du document.
+    /// Child elements, in document order.
     pub children: Vec<NodeXml>,
-    /// Texte de l'élément (`None` s'il n'a pas de texte).
+    /// Text of the element (`None` if it has no text).
     pub text: Option<String>,
 }
 
 impl NodeXml {
-    /// Crée un élément vide.
+    /// Creates an empty element.
     ///
-    /// Entrées : l'URI d'espace de noms (ou `None`) et le nom local. Sortie : l'élément,
-    /// sans attribut, sans enfant, sans texte.
+    /// Inputs: the namespace URI (or `None`) and the local name. Output: the element,
+    /// with no attribute, no child, no text.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::NodeXml;
@@ -80,7 +80,7 @@ impl NodeXml {
         }
     }
 
-    /// Fixe le texte de l'élément (constructeur chaînable).
+    /// Sets the element's text (chainable builder).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::NodeXml;
@@ -96,7 +96,7 @@ impl NodeXml {
         self
     }
 
-    /// Ajoute un enfant à la fin (constructeur chaînable).
+    /// Appends a child (chainable builder).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::NodeXml;
@@ -108,7 +108,7 @@ impl NodeXml {
         self
     }
 
-    /// Ajoute un attribut à la fin (constructeur chaînable).
+    /// Appends an attribute (chainable builder).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::NodeXml;
@@ -124,23 +124,23 @@ impl NodeXml {
         self
     }
 
-    /// Analyse un document XML (RFC 6241 §3.2 : pas de déclaration de type de document).
+    /// Parses an XML document (RFC 6241 §3.2: no document type declaration).
     ///
-    /// Entrée : le texte du document. Sortie : l'élément racine, préfixes résolus en URI.
+    /// Input: the document text. Output: the root element, with prefixes resolved to URIs.
     ///
-    /// Règles :
-    /// - la déclaration `<?xml ...?>` est acceptée et ignorée ; les commentaires et les
-    ///   instructions de traitement sont ignorés ; les sections CDATA deviennent du texte ;
-    /// - le texte d'une feuille est conservé **tel quel** (espaces compris) ; les nœuds de
-    ///   texte composés uniquement d'espaces blancs sont **supprimés** (indentation) ;
-    ///   `text` vaut `None` quand il ne reste rien ;
-    /// - contenu mixte : les textes non blancs sont concaténés dans `text`, dans l'ordre.
+    /// Rules:
+    /// - the `<?xml ...?>` declaration is accepted and ignored; comments and
+    ///   processing instructions are ignored; CDATA sections become text;
+    /// - a leaf's text is kept **as is** (spaces included);
+    ///   text nodes made only of whitespace are **removed**
+    ///   (indentation); `text` is `None` when nothing remains;
+    /// - mixed content: non-blank texts are concatenated into `text`, in order.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`XmlError::Empty`] (aucun élément), [`XmlError::MultipleRoots`] (plusieurs
-    /// racines), [`XmlError::ForbiddenDtd`] (déclaration `<!DOCTYPE`),
-    /// [`XmlError::UnknownPrefix`] et [`XmlError::Syntax`] (XML mal formé).
+    /// [`XmlError::Empty`] (no element), [`XmlError::MultipleRoots`] (several root
+    /// elements), [`XmlError::ForbiddenDtd`] (`<!DOCTYPE` declaration), [`XmlError::UnknownPrefix`]
+    /// and [`XmlError::Syntax`] (malformed XML).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::NodeXml;
@@ -151,7 +151,7 @@ impl NodeXml {
         Parser::new(text).document()
     }
 
-    /// Sérialise l'arbre en une ligne, de façon déterministe (mêmes entrées, mêmes octets).
+    /// Serializes the tree on one line, deterministically (same inputs, same bytes).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::NodeXml;
@@ -162,17 +162,17 @@ impl NodeXml {
         Writer::new(false, None).document(self)
     }
 
-    /// Sérialise sur une ligne en écrivant les éléments de l'espace de noms donné avec un
-    /// préfixe (par exemple `nc:rpc-reply`). Réservé au processeur NETCONF.
+    /// Serializes on one line, writing the elements of the given namespace
+    /// with a prefix (for example `nc:rpc-reply`). Reserved for the NETCONF processor.
     pub(crate) fn serialize_with_prefix(&self, path_prefix: &str, namespace_names: &str) -> String {
         Writer::new(false, Some((path_prefix.to_string(), namespace_names.to_string())))
             .document(self)
     }
 
-    /// Sérialise l'arbre avec un élément par ligne.
+    /// Serializes the tree with one element per line.
     ///
-    /// Le nombre de lignes de cette sortie est l'unité de « ligne de configuration » du
-    /// banc (voir `ConfigGenerator` et `SimulatedStore::line_count`).
+    /// The number of lines in this output is the "configuration
+    /// line" unit of the testbed (see `ConfigGenerator` and `SimulatedStore::line_count`).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::NodeXml;
@@ -183,7 +183,7 @@ impl NodeXml {
         Writer::new(true, None).document(self)
     }
 
-    /// Premier enfant direct portant cet espace de noms et ce nom local.
+    /// First direct child carrying this namespace and this local name.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::NodeXml;
@@ -196,7 +196,7 @@ impl NodeXml {
             .find(|e| e.name == name && e.namespace_names.as_deref() == namespace_names)
     }
 
-    /// Tous les enfants directs portant cet espace de noms et ce nom local, dans l'ordre.
+    /// All direct children carrying this namespace and this local name, in order.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::NodeXml;
@@ -211,71 +211,71 @@ impl NodeXml {
     }
 }
 
-/// Erreur d'analyse d'un document XML ou d'une `<rpc-error>`.
+/// Parse error of an XML document or of a `<rpc-error>`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum XmlError {
-    /// XML mal formé.
+    /// Malformed XML.
     #[error("XML mal formé à la ligne {line}, colonne {column} : {message}")]
     Syntax {
-        /// Ligne (à partir de 1).
+        /// Line (starting at 1).
         line: usize,
-        /// Colonne (à partir de 1).
+        /// Column (starting at 1).
         column: usize,
-        /// Description de l'erreur.
+        /// Error description.
         message: String,
     },
-    /// Le document ne contient aucun élément.
+    /// The document contains no element.
     #[error("document XML vide")]
     Empty,
-    /// Le document contient plus d'un élément racine.
+    /// The document contains more than one root element.
     #[error("plusieurs éléments racine")]
     MultipleRoots,
-    /// Le document déclare un type de document (RFC 6241 §3.2).
+    /// The document declares a document type (RFC 6241 §3.2).
     #[error("déclaration de type de document interdite")]
     ForbiddenDtd,
-    /// Un préfixe n'est lié à aucun espace de noms.
+    /// A prefix is not bound to any namespace.
     #[error("préfixe inconnu : {path_prefix}")]
     UnknownPrefix {
-        /// Le préfixe non résolu.
+        /// The unresolved prefix.
         path_prefix: String,
     },
-    /// Le XML est bien formé mais un champ attendu manque ou a une valeur non permise
-    /// (par exemple un `<rpc-error>` sans `error-tag`).
+    /// The XML is well formed but an expected field is missing or has a value not allowed
+    /// (for example a `<rpc-error>` without `error-tag`).
     #[error("champ « {field} » invalide : {reason}")]
     InvalidField {
-        /// Nom du champ (`error-tag`, `error-type`...).
+        /// Field name (`error-tag`, `error-type`...).
         field: String,
-        /// Pourquoi il est refusé.
+        /// Why it is rejected.
         reason: String,
     },
 }
 
-/// Une étape d'un [`Selector`] : un nom local et un prédicat d'égalité facultatif.
+/// One step of a [`Selector`]: a local name and an optional equality predicate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectorStep {
-    /// Nom local de l'élément visé.
+    /// Local name of the targeted element.
     pub name: String,
-    /// Prédicat `[child='value']` : nom local de l'enfant et valeur de son texte.
+    /// `[child='value']` predicate: local name of the child and value of its text.
     pub predicate: Option<(String, String)>,
 }
 
-/// Sélecteur de chemin très simple, de syntaxe `/a/b[c='v']/d`.
+/// Very simple path selector, with syntax `/a/b[c='v']/d`.
 ///
-/// Noms locaux seulement (pas de préfixe), prédicat d'égalité sur un enfant. Il sert aux
-/// règles `ignore` de la comparaison et aux captures de scénario. Le chemin **ne nomme
-/// pas la racine** : la première étape désigne un enfant de la racine fournie.
+/// Local names only (no prefix), equality predicate on a child. It is used for the `ignore` rules
+/// of the comparison and for scenario captures. The path **does not name
+/// the root**: the first step designates a child of the given root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selector {
-    /// Les étapes, depuis les enfants de la racine vers la cible.
+    /// The steps, from the root's children down to the target.
     pub steps: Vec<SelectorStep>,
 }
 
 impl Selector {
-    /// Analyse un sélecteur.
+    /// Parses a selector.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`XmlError::Syntax`] si le texte ne suit pas la syntaxe `/a/b[c='v']/d`.
+    /// [`XmlError::Syntax`] if the text does not follow the syntax `/a/b[c='v']/d`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::Selector;
@@ -347,10 +347,10 @@ impl Selector {
         Ok(Selector { steps })
     }
 
-    /// Renvoie les nœuds désignés par le sélecteur, dans l'ordre du document.
+    /// Returns the nodes designated by the selector, in document order.
     ///
-    /// La première étape est comparée aux **enfants** de `root` (la racine elle-même, par
-    /// exemple `<data>`, n'est pas nommée dans le chemin).
+    /// The first step is compared with the **children** of `root` (the root itself, for
+    /// example `<data>`, is not named in the path).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{NodeXml, Selector};
@@ -384,22 +384,22 @@ impl Selector {
     }
 }
 
-/// Chemin du schéma léger : suite de `(space de names, name local)`.
+/// Lightweight schema path: sequence of `(space de names, name local)`.
 ///
-/// Écriture textuelle : `/{urn:exemple}a/{urn:exemple}b`. Comme pour le sélecteur, la
-/// racine (`<data>`) n'est pas nommée.
+/// Textual form: `/{urn:exemple}a/{urn:exemple}b`. As for the selector, the
+/// root (`<data>`) is not named.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LightPath {
-    /// Les segments, depuis les enfants de la racine vers la cible.
+    /// The segments, from the root's children down to the target.
     pub segments: Vec<(Option<String>, String)>,
 }
 
 impl LightPath {
-    /// Analyse l'écriture textuelle d'un chemin.
+    /// Parses the textual form of a path.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`SchemaError::Path`] si le texte est mal formé.
+    /// [`SchemaError::Path`] if the text is malformed.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::LightPath;
@@ -444,29 +444,29 @@ impl LightPath {
     }
 }
 
-/// Une liste du schéma léger et les clés qui identifient ses entrées.
+/// A list of the lightweight schema and the keys that identify its entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListDefinition {
-    /// Chemin de la liste.
+    /// Path of the list.
     pub path: LightPath,
-    /// Noms locaux des enfants qui forment la clé, dans l'ordre.
+    /// Local names of the children that form the key, in order.
     pub keys: Vec<String>,
 }
 
-/// Schéma léger : sans YANG, dit quelles entrées sont des listes et par quelles clés on
-/// les identifie (fusion, remplacement, suppression).
+/// Lightweight schema: without YANG, states which entries are lists
+/// and by which keys they are identified (merge, replace, delete).
 ///
-/// Format YAML : clés `lists` (éléments `path`, `keys`) et `leaf_lists`.
+/// YAML format: keys `lists` (elements `path`, `keys`) and `leaf_lists`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LightSchema {
-    /// Les listes à clés.
+    /// Keyed lists.
     pub lists: Vec<ListDefinition>,
-    /// Les listes de feuilles (`leaf-list`), dont les entrées sont identifiées par leur texte.
+    /// Leaf-lists (`leaf-list`), whose entries are identified by their text.
     pub leaf_lists: Vec<LightPath>,
 }
 
 impl LightSchema {
-    /// Schéma sans aucune liste.
+    /// Schema without any list.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::LightSchema;
@@ -476,11 +476,11 @@ impl LightSchema {
         LightSchema::default()
     }
 
-    /// Lit un schéma léger au format YAML.
+    /// Reads a lightweight schema in YAML format.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`SchemaError::Yaml`] (YAML invalide) ou [`SchemaError::Path`] (chemin mal formé).
+    /// [`SchemaError::Yaml`] (invalid YAML) or [`SchemaError::Path`] (malformed path).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::LightSchema;
@@ -504,7 +504,7 @@ impl LightSchema {
         Ok(schema)
     }
 
-    /// Clés de la liste située à ce chemin, ou `None` si ce n'est pas une liste à clés.
+    /// Keys of the list located at this path, or `None` if it is not a keyed list.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{LightPath, LightSchema};
@@ -521,7 +521,7 @@ impl LightSchema {
             .map(|l| l.keys.as_slice())
     }
 
-    /// Indique si le chemin désigne une liste de feuilles.
+    /// Indicates whether the path designates a leaf-list.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{LightPath, LightSchema};
@@ -536,48 +536,48 @@ impl LightSchema {
     }
 }
 
-/// Erreur de lecture d'un schéma léger.
+/// Read error of a lightweight schema.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SchemaError {
-    /// Le YAML est invalide.
+    /// The YAML is invalid.
     #[error("schéma léger : YAML invalide : {message}")]
     Yaml {
-        /// Message de l'analyseur YAML.
+        /// Message from the YAML parser.
         message: String,
     },
-    /// Un chemin est mal formé.
+    /// A path is malformed.
     #[error("schéma léger : chemin invalide « {path} » : {reason}")]
     Path {
-        /// Le chemin fautif, tel qu'écrit.
+        /// The faulty path, as written.
         path: String,
-        /// Pourquoi il est refusé.
+        /// Why it is rejected.
         reason: String,
     },
 }
 
-/// Champ `error-type` d'une `<rpc-error>` (RFC 6241 §4.3).
+/// Field `error-type` of an `<rpc-error>` (RFC 6241 §4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorType {
-    /// Couche transport (`transport`).
+    /// Transport layer (`transport`).
     Transport,
-    /// Couche RPC (`rpc`).
+    /// RPC layer (`rpc`).
     Rpc,
-    /// Couche protocole (`protocol`).
+    /// Protocol layer (`protocol`).
     Protocol,
-    /// Couche application (`application`).
+    /// Application layer (`application`).
     Application,
 }
 
-/// Champ `error-severity` d'une `<rpc-error>` (RFC 6241 §4.3).
+/// Field `error-severity` of an `<rpc-error>` (RFC 6241 §4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Severity {
-    /// Erreur (`error`).
+    /// Error (`error`).
     Error,
-    /// Avertissement (`warning`).
+    /// Warning (`warning`).
     Warning,
 }
 
-/// Champ `error-tag` d'une `<rpc-error>` : les codes de l'annexe A de RFC 6241.
+/// Field `error-tag` of an `<rpc-error>`: the codes from annex A of RFC 6241.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TagError {
     /// `in-use`.
@@ -623,7 +623,7 @@ pub enum TagError {
 }
 
 impl TagError {
-    /// Texte du code tel qu'il apparaît dans `<error-tag>` (par exemple `data-exists`).
+    /// Text of the code as it appears in `<error-tag>` (for example `data-exists`).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::TagError;
@@ -654,7 +654,7 @@ impl TagError {
         }
     }
 
-    /// Code correspondant à un texte d'`<error-tag>`, ou `None` si le texte est inconnu.
+    /// Code matching a text of an `<error-tag>`, or `None` if the text is unknown.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::TagError;
@@ -668,7 +668,7 @@ impl TagError {
     }
 }
 
-/// Tous les codes de l'annexe A, pour la lecture réciproque.
+/// All the codes of annex A, for the reverse lookup.
 const ALL_TAGS: [TagError; 20] = [
     TagError::InUse,
     TagError::InvalidValue,
@@ -692,9 +692,9 @@ const ALL_TAGS: [TagError; 20] = [
     TagError::MalformedMessage,
 ];
 
-/// Une `<rpc-error>` (RFC 6241 §4.3).
+/// An `<rpc-error>` (RFC 6241 §4.3).
 ///
-/// Implémente `Display` et `std::error::Error` (utilisable avec `?` dans les tests).
+/// Implements `Display` and `std::error::Error` (usable with `?` in tests).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcError {
     /// `error-type`.
@@ -709,7 +709,7 @@ pub struct RpcError {
     pub path: Option<String>,
     /// `error-message`.
     pub message: Option<String>,
-    /// Éléments de `error-info` (par exemple `session-id` pour `lock-denied`).
+    /// Elements of `error-info` (for example `session-id` for `lock-denied`).
     pub info: Vec<NodeXml>,
 }
 
@@ -737,7 +737,7 @@ fn type_text(error_type: ErrorType) -> &'static str {
 impl std::error::Error for RpcError {}
 
 impl RpcError {
-    /// Construit l'élément `<rpc-error>` (espace de noms de base NETCONF).
+    /// Builds the element `<rpc-error>` (NETCONF base namespace).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{RpcError, Severity, TagError, ErrorType};
@@ -783,12 +783,12 @@ impl RpcError {
         root
     }
 
-    /// Lit un élément `<rpc-error>`.
+    /// Reads an element `<rpc-error>`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`XmlError::InvalidField`] si un champ obligatoire (`error-type`, `error-tag`,
-    /// `error-severity`) manque ou a une valeur inconnue.
+    /// [`XmlError::InvalidField`] if a mandatory field (`error-type`, `error-tag`,
+    /// `error-severity`) is missing or has an unknown value.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{RpcError, NodeXml};
@@ -846,20 +846,20 @@ impl RpcError {
     }
 }
 
-/// Filtre de sous-arbre (RFC 6241 §6), analysé depuis le contenu de `<filter type="subtree">`.
+/// Subtree filter (RFC 6241 §6), parsed from the content of `<filter type="subtree">`.
 #[derive(Debug, Clone)]
 pub struct SubtreeFilter {
     nodes: Vec<NodeXml>,
 }
 
 impl SubtreeFilter {
-    /// Analyse le contenu d'un filtre de sous-arbre.
+    /// Parses the content of a subtree filter.
     ///
-    /// Entrée : l'élément `<filter>` (ses enfants forment le filtre).
+    /// Input: element `<filter>` (its children form the filter).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Une [`RpcError`] (`bad-element`, `unknown-namespace`...) si le filtre est invalide.
+    /// An [`RpcError`] (`bad-element`, `unknown-namespace`...) if the filter is invalid.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{SubtreeFilter, NodeXml};
@@ -883,12 +883,12 @@ impl SubtreeFilter {
         })
     }
 
-    /// Applique le filtre à des données (élément `<data>`) et renvoie un `<data>` qui ne
-    /// contient que le sous-arbre retenu.
+    /// Applies the filter to data (element `<data>`) and returns a `<data>` that
+    /// contains only the retained subtree.
     ///
-    /// Règles de RFC 6241 §6 : sélection d'espace de noms, d'attributs, nœuds conteneurs,
-    /// de sélection et de correspondance de contenu. Un filtre vide ne retient rien (un
-    /// `<data/>` vide).
+    /// Rules of RFC 6241 §6: namespace selection, attribute selection, container nodes,
+    /// selection and content-match nodes. An empty filter retains nothing (an
+    /// empty `<data/>`).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{SubtreeFilter, NodeXml};
@@ -910,20 +910,20 @@ impl SubtreeFilter {
     }
 }
 
-/// Datastore NETCONF connu du simulateur.
+/// Known NETCONF datastore of the simulator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Datastore {
     /// `running`.
     Running,
-    /// `candidate` (capacité `:candidate`).
+    /// `candidate` (capability `:candidate`).
     Candidate,
 }
 
-/// Opération par défaut de `<edit-config>` (RFC 6241 §7.2, `default-operation`).
+/// Default operation of `<edit-config>` (RFC 6241 §7.2, `default-operation`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OperationDefault {
-    /// `merge` (valeur par défaut).
+    /// `merge` (default value).
     #[default]
     Merge,
     /// `replace`.
@@ -932,10 +932,10 @@ pub enum OperationDefault {
     NoneEntry,
 }
 
-/// Option d'erreur de `<edit-config>` (RFC 6241 §7.2, `error-option`).
+/// Error option of `<edit-config>` (RFC 6241 §7.2, `error-option`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ErrorOption {
-    /// `stop-on-error` (valeur par défaut).
+    /// `stop-on-error` (default value).
     #[default]
     StopOnError,
     /// `continue-on-error`.
@@ -944,7 +944,7 @@ pub enum ErrorOption {
     RollbackOnError,
 }
 
-/// Valeur de l'attribut `operation` d'un élément de `<config>` (RFC 6241 §7.2).
+/// Value of attribute `operation` of an element of `<config>` (RFC 6241 §7.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationEdition {
     /// `merge`.
@@ -960,7 +960,7 @@ pub enum OperationEdition {
 }
 
 impl OperationEdition {
-    /// Texte de la valeur de l'attribut `operation` (`merge`, `replace`, `create`,
+    /// Text of the value of attribute `operation` (`merge`, `replace`, `create`,
     /// `delete`, `remove`).
     ///
     /// ```no_run
@@ -978,16 +978,16 @@ impl OperationEdition {
     }
 }
 
-/// Source de `<copy-config>` (RFC 6241 §7.3).
+/// Source of `<copy-config>` (RFC 6241 §7.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CopySource {
-    /// Un datastore.
+    /// A datastore.
     Datastore(Datastore),
-    /// Une configuration donnée en ligne : l'élément `<config>` (voir la table en tête de module).
+    /// An inline configuration: the element `<config>` (see the table at the top of the module).
     Config(NodeXml),
 }
 
-/// Commit confirmé en attente dans un [`SimulatedStore`] (J2, WP203, `RFC6241-8.4.1`).
+/// Confirmed commit pending in a [`SimulatedStore`] (J2, WP203, `RFC6241-8.4.1`).
 ///
 /// ```
 /// use std::time::Duration;
@@ -998,24 +998,24 @@ pub enum CopySource {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimulatedConfirmation {
-    /// Session qui a lancé le commit confirmé.
+    /// Session that started the confirmed commit.
     pub session: u32,
-    /// Jeton `persist` (`None` : la confirmation doit venir de la même session, et la fin de cette
-    /// session fait revenir l'état d'avant, `RFC6241-8.4.1-MUST-4`).
+    /// Token `persist` (`None`: the confirmation must come from the same session, and ending that
+    /// session reverts to the previous state, `RFC6241-8.4.1-MUST-4`).
     pub persist: Option<String>,
-    /// Échéance sur l'horloge du simulateur (durée écoulée depuis son démarrage).
+    /// Deadline on the simulator clock (time elapsed since its start).
     pub deadline: std::time::Duration,
 }
 
-/// Magasin de configuration du simulateur : `running`, `candidate` facultatif, verrous.
+/// Configuration store of the simulator: `running`, optional `candidate`, locks.
 ///
-/// Toutes les méthodes agissent au nom d'une session (identifiant `session`), pour les
-/// verrous et les écritures (RFC 6241 §7.5 et §7.6).
+/// All methods act on behalf of a session (identifier `session`), for locks and writes
+/// (RFC 6241 §7.5 and §7.6).
 ///
-/// **Datastore absent** (`Candidate` alors que le magasin a été créé sans `candidate`) :
-/// toutes les méthodes qui renvoient une [`RpcError`] répondent de la même façon,
-/// `operation-not-supported` (type `protocol`). Les méthodes sans erreur possible
-/// (`snapshot`, `line_count`) renvoient alors un `<data/>` vide et 0.
+/// **Datastore absent** (`Candidate` when the store was created
+/// without `candidate`): all methods that return a [`RpcError`] respond the
+/// same way, `operation-not-supported` (type `protocol`). Methods that cannot fail
+/// (`snapshot`, `line_count`) then return an empty `<data/>` and 0.
 #[derive(Debug)]
 pub struct SimulatedStore {
     schema: LightSchema,
@@ -1028,17 +1028,17 @@ pub struct SimulatedStore {
 }
 
 impl SimulatedStore {
-    /// Crée un magasin.
+    /// Creates a store.
     ///
-    /// Entrées : le schéma léger, la configuration initiale (élément `<data>`, **partagée**
-    /// par `Arc` : elle n'est copiée qu'à la première modification d'un datastore, ce qui
-    /// permet à une flotte de partager une seule configuration) et la présence de
+    /// Inputs: the lightweight schema, the initial configuration (element `<data>`, **shared**
+    /// by `Arc`: it is copied only on the first modification of a datastore, which
+    /// lets a fleet share a single configuration) and the presence of
     /// `candidate`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Une [`RpcError`] `bad-element` (type `protocol`) si la racine de `config_initial`
-    /// n'est pas `<data>`.
+    /// An [`RpcError`] `bad-element` (type `protocol`) if the root of `config_initial`
+    /// is not `<data>`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{SimulatedStore, LightSchema};
@@ -1073,13 +1073,13 @@ impl SimulatedStore {
         })
     }
 
-    /// Lit un datastore (`<get-config>`), avec un filtre facultatif.
+    /// Reads a datastore (`<get-config>`), with an optional filter.
     ///
-    /// Sortie : l'élément `<data>`.
+    /// Output: the element `<data>`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Une [`RpcError`] `operation-not-supported` si le datastore est absent.
+    /// An [`RpcError`] `operation-not-supported` if the datastore is absent.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, SimulatedStore, LightSchema};
@@ -1098,23 +1098,23 @@ impl SimulatedStore {
         })
     }
 
-    /// Applique un `<edit-config>` (RFC 6241 §7.2) ; `config` est l'élément `<config>`.
+    /// Applies an `<edit-config>` (RFC 6241 §7.2); `config` is the element `<config>`.
     ///
-    /// L'opération par défaut s'applique à chaque élément sans attribut `operation`
-    /// (attribut dans l'espace de noms de base NETCONF) ; les éléments des listes sont
-    /// identifiés par les clés du schéma léger. `create` sur une donnée existante donne
-    /// `data-exists` ; `delete` sur une donnée absente donne `data-missing` ; `remove` sur
-    /// une donnée absente réussit. Une écriture alors qu'une autre session tient le verrou
-    /// donne `in-use`. Une racine qui n'est pas `<config>` donne `bad-element`.
+    /// The default operation applies to each element without attribute `operation`
+    /// (attribute in the NETCONF base namespace); list elements are
+    /// identified by the keys of the lightweight schema. `create` on existing data
+    /// gives `data-exists`; `delete` on absent data gives `data-missing`; `remove` on
+    /// absent data succeeds. A write while another session holds the lock
+    /// gives `in-use`. A root that is not `<config>` gives `bad-element`.
     ///
-    /// Options d'erreur : `StopOnError` s'arrête à la première erreur et **garde** les
-    /// modifications déjà faites ; `ContinueOnError` applique le reste et renvoie toutes
-    /// les erreurs ; `RollbackOnError` ne modifie rien dès qu'une erreur survient.
+    /// Error options: `StopOnError` stops at the first error and **keeps** the
+    /// changes already made; `ContinueOnError` applies the rest and returns all
+    /// errors; `RollbackOnError` modifies nothing as soon as an error occurs.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// La liste (non vide) des [`RpcError`] rencontrées ; `operation-not-supported` si le
-    /// datastore est absent.
+    /// The (non-empty) list of [`RpcError`] encountered; `operation-not-supported` if the
+    /// datastore is absent.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{
@@ -1189,15 +1189,15 @@ impl SimulatedStore {
         }
     }
 
-    /// Applique un `<copy-config>` (RFC 6241 §7.3).
+    /// Applies a `<copy-config>` (RFC 6241 §7.3).
     ///
-    /// Avec `CopySource::Config`, l'élément est un `<config>`.
+    /// With `CopySource::Config`, the element is a `<config>`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `invalid-value` si la source et la cible sont le même datastore ; `in-use` si un
-    /// verrou d'une autre session s'y oppose ; `operation-not-supported` si un datastore
-    /// est absent.
+    /// `invalid-value` if the source and target are the same datastore; `in-use` if
+    /// a lock held by another session blocks it; `operation-not-supported` if a datastore
+    /// is absent.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, SimulatedStore, LightSchema, CopySource};
@@ -1244,12 +1244,12 @@ impl SimulatedStore {
         Ok(())
     }
 
-    /// Applique un `<delete-config>` (RFC 6241 §7.4).
+    /// Applies a `<delete-config>` (RFC 6241 §7.4).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Une [`RpcError`] si le datastore est `running` (`operation-not-supported`) ou
-    /// verrouillé par une autre session (`in-use`).
+    /// An [`RpcError`] if the datastore is `running` (`operation-not-supported`) or
+    /// locked by another session (`in-use`).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, SimulatedStore, LightSchema};
@@ -1273,12 +1273,12 @@ impl SimulatedStore {
         Ok(())
     }
 
-    /// Valide `candidate` dans `running` (`<commit>`, RFC 6241 §8.3.4.1).
+    /// Validates `candidate` in `running` (`<commit>`, RFC 6241 §8.3.4.1).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `operation-not-supported` sans `candidate` ; `in-use` si `running` est verrouillé
-    /// par une autre session.
+    /// `operation-not-supported` without `candidate`; `in-use` if `running` is locked
+    /// by another session.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{SimulatedStore, LightSchema};
@@ -1296,9 +1296,9 @@ impl SimulatedStore {
         Ok(())
     }
 
-    /// Remet `candidate` à l'état de `running` (`<discard-changes>`, RFC 6241 §8.3.4.2).
+    /// Resets `candidate` to the state of `running` (`<discard-changes>`, RFC 6241 §8.3.4.2).
     ///
-    /// Sans `candidate`, ne fait rien.
+    /// Without `candidate`, does nothing.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{SimulatedStore, LightSchema};
@@ -1311,9 +1311,9 @@ impl SimulatedStore {
         }
     }
 
-    /// Indique si le magasin possède un datastore `candidate`.
+    /// Indicates whether the store has a `candidate` datastore.
     ///
-    /// Sert au processeur NETCONF pour annoncer (ou non) `:candidate`.
+    /// Used by the NETCONF processor to announce (or not) `:candidate`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{SimulatedStore, LightSchema};
@@ -1324,7 +1324,7 @@ impl SimulatedStore {
         self.candidate.is_some()
     }
 
-    /// Indique si `candidate` diffère de `running` (toujours `false` sans `candidate`).
+    /// Indicates whether `candidate` differs from `running` (always `false` without `candidate`).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{SimulatedStore, LightSchema};
@@ -1337,15 +1337,15 @@ impl SimulatedStore {
             .is_some_and(|c| !Arc::ptr_eq(c, &self.running) && **c != *self.running)
     }
 
-    /// Prend le verrou d'un datastore (`<lock>`, RFC 6241 §7.5).
+    /// Takes the lock of a datastore (`<lock>`, RFC 6241 §7.5).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// - `lock-denied`, avec l'identifiant de session du détenteur dans `info` (élément
-    ///   `session-id`), si le verrou est déjà tenu ;
-    /// - `operation-failed` si la cible est `candidate` et qu'elle contient des changements
-    ///   non validés (RFC 6241 §7.5, deuxième condition de refus) ;
-    /// - `operation-not-supported` si le datastore est absent.
+    /// - `lock-denied`, with the session identifier of the holder in `info` (element
+    ///   `session-id`), if the lock is already held;
+    /// - `operation-failed` if the target is `candidate` and contains uncommitted changes
+    ///   (RFC 6241 §7.5, second denial condition);
+    /// - `operation-not-supported` if the datastore is absent.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, SimulatedStore, LightSchema};
@@ -1377,14 +1377,14 @@ impl SimulatedStore {
         Ok(())
     }
 
-    /// Rend le verrou d'un datastore (`<unlock>`, RFC 6241 §7.6).
+    /// Releases the lock of a datastore (`<unlock>`, RFC 6241 §7.6).
     ///
-    /// Rendre le verrou de `candidate` **abandonne** ses changements (RFC 6241 §8.3.5.2).
+    /// Releasing the lock of `candidate` **discards** its changes (RFC 6241 §8.3.5.2).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Une [`RpcError`] si la session ne tient pas ce verrou (`operation-failed`) ;
-    /// `operation-not-supported` si le datastore est absent.
+    /// An [`RpcError`] if the session does not hold this lock (`operation-failed`);
+    /// `operation-not-supported` if the datastore is absent.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, SimulatedStore, LightSchema};
@@ -1408,7 +1408,7 @@ impl SimulatedStore {
         Ok(())
     }
 
-    /// Session qui tient le verrou du datastore, s'il y en a une (`None` aussi si absent).
+    /// Session holding the lock of the datastore, if any (`None` also when absent).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, SimulatedStore, LightSchema};
@@ -1423,8 +1423,8 @@ impl SimulatedStore {
         }
     }
 
-    /// Fin de session : libère ses verrous et abandonne les changements de `candidate`
-    /// si cette session tenait le verrou de `candidate`.
+    /// End of session: releases its locks and discards the changes of `candidate`
+    /// if this session held the lock of `candidate`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{SimulatedStore, LightSchema};
@@ -1441,8 +1441,8 @@ impl SimulatedStore {
         }
     }
 
-    /// Copie complète d'un datastore (élément `<data>`), sans filtre. Datastore absent :
-    /// `<data/>` vide.
+    /// Complete copy of a datastore (element `<data>`), without filter. Absent datastore:
+    /// empty `<data/>`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, SimulatedStore, LightSchema};
@@ -1454,8 +1454,8 @@ impl SimulatedStore {
             .map_or_else(data_empties, |d| (**d).clone())
     }
 
-    /// Nombre de lignes de `serialize_indented` du datastore (voir
-    /// [`NodeXml::serialize_indented`]). Datastore absent : 0.
+    /// Number of lines of `serialize_indented` in the datastore (see
+    /// [`NodeXml::serialize_indented`]). Absent datastore: 0.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{Datastore, SimulatedStore, LightSchema};
@@ -1466,8 +1466,8 @@ impl SimulatedStore {
         self.data(ds).map_or(0, |d| count_lines(d))
     }
 
-    /// Remplace le contenu d'un datastore. Faux (sans effet) si le datastore est absent ou
-    /// si la racine n'est pas `<data>`.
+    /// Replaces the content of a datastore. False (no effect) if the datastore is absent or
+    /// if the root is not `<data>`.
     pub(crate) fn replace_data(&mut self, ds: Datastore, data: NodeXml) -> bool {
         if data.name != "data" {
             return false;
@@ -1502,7 +1502,7 @@ impl SimulatedStore {
         }
     }
 
-    /// Refuse l'écriture (`in-use`) si une autre session tient le verrou du datastore.
+    /// Refuses the write (`in-use`) if another session holds the lock of the datastore.
     fn verify_write(&self, ds: Datastore, session: u32) -> Result<(), RpcError> {
         match self.lock_holder(ds) {
             Some(holder) if holder != session => Err(protocol_error(
@@ -1558,10 +1558,10 @@ impl SimulatedStore {
 }
 
 // ---------------------------------------------------------------------------
-// Erreurs et utilitaires internes
+// Errors and internal utilities
 // ---------------------------------------------------------------------------
 
-/// Erreur `protocol` de sévérité `error`.
+/// Error `protocol` with severity `error`.
 pub(crate) fn protocol_error(tag: TagError, message: &str) -> RpcError {
     RpcError {
         error_type: ErrorType::Protocol,
@@ -1586,7 +1586,7 @@ fn application_error(tag: TagError, message: &str, path: Option<String>) -> RpcE
     }
 }
 
-/// Erreur d'un datastore absent.
+/// Error for an absent datastore.
 fn ds_absent() -> RpcError {
     protocol_error(
         TagError::OperationNotSupported,
@@ -1594,12 +1594,12 @@ fn ds_absent() -> RpcError {
     )
 }
 
-/// Élément `<data/>` vide, dans l'espace de noms de base.
+/// Empty element `<data/>`, in the base namespace.
 fn data_empties() -> NodeXml {
     NodeXml::element(Some(NS_NETCONF_BASE), "data")
 }
 
-/// Nombre de lignes de `serialize_indented`, sans construire le texte.
+/// Number of lines of `serialize_indented`, without building the text.
 fn count_lines(node: &NodeXml) -> usize {
     if node.children.is_empty() {
         1
@@ -1608,7 +1608,7 @@ fn count_lines(node: &NodeXml) -> usize {
     }
 }
 
-/// Copie d'un arbre sans les attributs `operation` de l'espace de noms de base.
+/// Copy of a tree without the `operation` attributes of the base namespace.
 fn clean(node: &NodeXml) -> NodeXml {
     let mut copy = node.clone();
     remove_operations(&mut copy);
@@ -1627,10 +1627,10 @@ fn is_operation_attribute(a: &XmlAttribute) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Moteur de `edit-config`
+// Engine of `edit-config`
 // ---------------------------------------------------------------------------
 
-/// Opération effective d'un élément (explicite, héritée ou par défaut).
+/// Effective operation of an element (explicit, inherited or default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EffectiveOp {
     Merge,
@@ -1641,13 +1641,13 @@ enum EffectiveOp {
     NoneEntry,
 }
 
-/// Ce qui identifie une entrée parmi ses frères.
+/// What identifies an entry among its siblings.
 enum Identity {
-    /// Conteneur ou feuille : le premier frère de même nom.
+    /// Container or leaf: the first sibling with the same name.
     Unique,
-    /// Entrée de liste : valeurs des clés (nom local, texte).
+    /// List entry: key values (local name, text).
     Keys(Vec<(String, Option<String>)>),
-    /// Entrée de liste de feuilles : son texte.
+    /// Leaf-list entry: its text.
     DataValue(Option<String>),
 }
 
@@ -1820,7 +1820,7 @@ impl Engine<'_> {
     }
 }
 
-/// Le frère `candidate` est-il l'entrée désignée par `element` ?
+/// Is sibling `candidate` the entry designated by `element`?
 fn corresponds(candidate: &NodeXml, element: &NodeXml, identity: &Identity) -> bool {
     if candidate.name != element.name || candidate.namespace_names != element.namespace_names {
         return false;
@@ -1840,15 +1840,15 @@ fn corresponds(candidate: &NodeXml, element: &NodeXml, identity: &Identity) -> b
 }
 
 // ---------------------------------------------------------------------------
-// Filtre de sous-arbre : évaluation
+// Subtree filter: evaluation
 // ---------------------------------------------------------------------------
 
-/// Partie d'un élément de données retenue par un filtre.
+/// Part of a data element retained by a filter.
 #[derive(Debug)]
 enum Retention {
-    /// Tout le sous-arbre.
+    /// The whole subtree.
     All,
-    /// Certains enfants seulement (indice dans les enfants des données).
+    /// Only some children (index into the children of the data).
     Partial(Vec<(usize, Retention)>),
 }
 
@@ -1903,7 +1903,7 @@ fn filter_text(node: &NodeXml) -> Option<&str> {
         .filter(|t| !t.is_empty())
 }
 
-/// Nœud de correspondance de contenu : une feuille avec une valeur.
+/// Content-match node: a leaf with a value.
 fn is_content(node: &NodeXml) -> bool {
     node.children.is_empty() && filter_text(node).is_some()
 }
@@ -1928,7 +1928,7 @@ fn content_matches(filter: &NodeXml, data: &NodeXml) -> bool {
         && data.text.as_deref().map(str::trim) == filter_text(filter)
 }
 
-/// Évalue un nœud du filtre contre un élément de données (RFC 6241 §6.2).
+/// Evaluates a filter node against a data element (RFC 6241 §6.2).
 fn evaluate(filter: &NodeXml, data: &NodeXml) -> Option<Retention> {
     if !name_matches(filter, data) || !attributes_match(filter, data) {
         return None;
@@ -1971,7 +1971,7 @@ fn evaluate(filter: &NodeXml, data: &NodeXml) -> Option<Retention> {
 }
 
 // ---------------------------------------------------------------------------
-// Schéma léger : lecture YAML
+// Lightweight schema: YAML reading
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -1990,7 +1990,7 @@ struct YamlList {
 }
 
 // ---------------------------------------------------------------------------
-// Analyse XML
+// XML parsing
 // ---------------------------------------------------------------------------
 
 const NS_XML: &str = "http://www.w3.org/XML/1998/namespace";
@@ -2004,7 +2004,7 @@ fn is_name_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_' || b == b':' || b >= 0x80
 }
 
-/// Remplace les références d'entités et de caractères. Le message d'erreur est un texte.
+/// Replaces entity and character references. The error message is a text.
 fn decode_entities(raw: &str) -> Result<String, String> {
     if !raw.contains('&') {
         return Ok(raw.to_string());
@@ -2117,7 +2117,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Blancs, instructions de traitement et commentaires (avant et après la racine).
+    /// Whitespace, processing instructions and comments (before and after the root).
     fn skip_various(&mut self) -> Result<(), XmlError> {
         loop {
             self.skip_blanks();
@@ -2177,7 +2177,7 @@ impl<'a> Parser<'a> {
             .and_then(|(_, uri)| uri.clone())
     }
 
-    /// Résout un nom qualifié : (espace de noms, nom local).
+    /// Resolves a qualified name: (namespace, local name).
     fn resolve(
         &self,
         qualified_name: &str,
@@ -2295,7 +2295,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Lit l'élément racine et tout son contenu (à partir de son `<`).
+    /// Reads the root element and all its content (starting from its `<`).
     fn content(&mut self) -> Result<NodeXml, XmlError> {
         let mut stack: Vec<Frame> = Vec::new();
         match self.open()? {
@@ -2386,7 +2386,7 @@ impl<'a> Parser<'a> {
 }
 
 // ---------------------------------------------------------------------------
-// Sérialisation XML
+// XML serialization
 // ---------------------------------------------------------------------------
 
 fn escape_text(text: &str) -> String {
@@ -2544,20 +2544,20 @@ impl Writer {
 }
 
 // ================================================================================================
-// Extensions J2 du magasin simulé (contrat WP203, corps de WP223) : `candidate` complet, commit
-// confirmé 1.1 (`persist`, `persist-id`, `cancel-commit`), `validate`, redémarrage. Les méthodes de
-// J1 ne changent pas (`validate_candidate_datastore` reste le `commit` simple de J0 ; WP223 lui ajoute le
-// contrôle de validité du schéma léger demandé par `commit_refuses_invalid_candidate_running_intact`
-// sans changer son résultat pour une `candidate` valide).
+// J2 extensions of the simulated store (WP203 contract, WP223 body): `candidate`
+// complete, confirmed commit 1.1 (`persist`, `persist-id`, `cancel-commit`), `validate`, restart. The J1
+// methods do not change (`validate_candidate_datastore` remains the simple `commit` of J0; WP223 adds to
+// it the lightweight-schema validity check required by `commit_refuses_invalid_candidate_running_intact` without
+// changing its result for a valid `candidate`).
 // ================================================================================================
 impl SimulatedStore {
-    /// `<validate><source><candidate/></source></validate>` : contrôle `candidate` contre le schéma
-    /// léger (clés de liste présentes, racine `<data>`…) sans rien modifier.
+    /// `<validate><source><candidate/></source></validate>`: checks `candidate` against the lightweight schema (list keys present, root `<data>`...)
+    /// without changing anything.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `operation-failed` ou `missing-element` (type `application`) si `candidate` est invalide ;
-    /// `operation-not-supported` sans `candidate`.
+    /// `operation-failed` or `missing-element` (type `application`) if `candidate` is invalid;
+    /// `operation-not-supported` without `candidate`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{SimulatedStore, LightSchema};
@@ -2569,16 +2569,16 @@ impl SimulatedStore {
         self.validate_data(candidate)
     }
 
-    /// `<commit><confirmed/>[<confirm-timeout>][<persist>]</commit>` : comme `validate_candidate_datastore`, et
-    /// garde l'état d'**avant** pour le retour. `now` : horloge du simulateur. Un commit confirmé
-    /// déjà en attente est **prolongé** (le délai repart, l'état de retour reste le plus ancien :
-    /// `RFC6241-8.4.1`, tous les changements des deux commits sont défaits à l'expiration). `timeout` :
-    /// 600 s par défaut à l'appelant.
+    /// `<commit><confirmed/>[<confirm-timeout>][<persist>]</commit>`: as `validate_candidate_datastore`, and keeps the **previous** state for the return.
+    /// `now`: simulator clock. A confirmed commit already pending is
+    /// **extended** (the deadline restarts, the return state remains
+    /// the oldest: `RFC6241-8.4.1`, all changes of both commits are undone at
+    /// expiry). `timeout`: 600 s by default for the caller.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Celles de `validate_candidate_datastore` (`in-use`, validité) ; `invalid-value` si un `persist` est donné
-    /// alors qu'une confirmation sans `persist` est en attente d'une autre session.
+    /// Those of `validate_candidate_datastore` (`in-use`, validity); `invalid-value` if a `persist` is given
+    /// while a confirmation without `persist` is pending from another session.
     ///
     /// ```no_run
     /// use std::time::Duration;
@@ -2646,14 +2646,14 @@ impl SimulatedStore {
         Ok(())
     }
 
-    /// `<commit/>` (`persist_id` `None`) ou `<commit><persist-id>…</persist-id></commit>` : **confirme**
-    /// le commit confirmé en attente. Sans `persist` au lancement : même session exigée
-    /// (`RFC6241-8.4.1-MUST-2`). Sans commit en attente : un `commit` simple (compatibilité J0).
+    /// `<commit/>` (`persist_id` `None`) or `<commit><persist-id>…</persist-id></commit>`: **confirms**
+    /// the pending confirmed commit. Without `persist` at launch: same session required
+    /// (`RFC6241-8.4.1-MUST-2`). Without a pending commit: a simple `commit` (J0 compatibility).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `invalid-value` (mauvais `persist-id`, la confirmation en attente reste) ; `operation-failed` (autre
-    /// session sans `persist`).
+    /// `invalid-value` (wrong `persist-id`, the pending confirmation remains); `operation-failed` (other
+    /// session without `persist`).
     ///
     /// ```no_run
     /// use std::time::Duration;
@@ -2683,13 +2683,13 @@ impl SimulatedStore {
         }
     }
 
-    /// `<cancel-commit/>` ou `<cancel-commit><persist-id>…</persist-id></cancel-commit>` : retour
-    /// **immédiat** à l'état d'avant le commit confirmé (`RFC6241-8.4.4.1`).
+    /// `<cancel-commit/>` or `<cancel-commit><persist-id>…</persist-id></cancel-commit>`: **immediate** return
+    /// to the state before the confirmed commit (`RFC6241-8.4.4.1`).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `invalid-value` (mauvais `persist-id`, ou aucun commit confirmé en attente) ; sans `persist-id`
-    /// depuis une autre session que celle du lancement : `operation-failed`.
+    /// `invalid-value` (wrong `persist-id`, or no pending confirmed commit); without `persist-id`
+    /// from a session other than the one that started it: `operation-failed`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{SimulatedStore, LightSchema};
@@ -2712,8 +2712,8 @@ impl SimulatedStore {
         Ok(())
     }
 
-    /// À appeler quand l'horloge avance : si l'échéance du commit confirmé est atteinte
-    /// (`deadline <= now`) et que le minuteur n'est pas ignoré, restaure l'état d'avant et rend
+    /// To call when the clock advances: if the deadline of the confirmed commit is reached
+    /// (`deadline <= now`) and the timer is not ignored, restores the previous state and returns
     /// `true`.
     ///
     /// ```no_run
@@ -2740,7 +2740,7 @@ impl SimulatedStore {
         }
     }
 
-    /// Le commit confirmé en attente, s'il y en a un.
+    /// The pending confirmed commit, if there is one.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{SimulatedStore, LightSchema};
@@ -2751,9 +2751,9 @@ impl SimulatedStore {
         self.confirmation.as_ref()
     }
 
-    /// Fin d'une session **avec** retour : `release_session` de J1 (verrous, `candidate`) **plus** le
-    /// retour à l'état d'avant si la session avait lancé un commit confirmé **sans** `persist`
-    /// (`RFC6241-8.4.1-MUST-4`, `kill-session` compris, `RFC6241-7.9-MUST-1`). Avec `persist` : rien.
+    /// End of a session **with** return: `release_session` from J1 (locks, `candidate`) **plus** the
+    /// return to the previous state if the session had started a confirmed commit **without** `persist`
+    /// (`RFC6241-8.4.1-MUST-4`, `kill-session` included, `RFC6241-7.9-MUST-1`). With `persist`: nothing.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{SimulatedStore, LightSchema};
@@ -2771,9 +2771,9 @@ impl SimulatedStore {
         self.release_session(session);
     }
 
-    /// Redémarrage de l'équipement (`RFC6241-8.4.1-MUST-5`) : oublie **tous** les verrous, rend
-    /// `candidate` égale à `running` et restaure `running` à l'état d'avant le commit confirmé en
-    /// attente (avec ou sans `persist`), puis oublie la confirmation.
+    /// Restart of the device (`RFC6241-8.4.1-MUST-5`): forgets **all** locks, sets
+    /// `candidate` equal to `running` and restores `running` to the state before the pending confirmed commit
+    /// (with or without `persist`), then forgets the confirmation.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::{SimulatedStore, LightSchema};
@@ -3194,7 +3194,7 @@ mod tests {
         assert_eq!(c.attributes[0].namespace_names, None);
     }
 
-    // comportement du simulateur : une candidate redevenue égale à running n’est plus marquée modifiée (pas d’exigence RFC précise)
+    // simulator behavior: a candidate that has become equal to running again is no longer marked modified (no precise RFC requirement)
     #[test]
     fn candidate_equal_but_distinct_is_not_modified() {
         let mut m = store();
@@ -3275,7 +3275,7 @@ mod tests {
         ))
         .apply(&d);
         assert!(none.children.is_empty());
-        // Deux sélections sur la même entrée : fusionnées, l'ordre du document est conservé.
+        // Two selections on the same entry: merged, document order is kept.
         let union = filter_of(&format!(
             "<i xmlns=\"{NS}\"><e><name>e1</name><mtu/></e></i><i xmlns=\"{NS}\"><e><name>e1</name><desc/></e></i>"
         ))
@@ -3285,10 +3285,10 @@ mod tests {
         assert_eq!(entries.len(), 1);
         let names: Vec<&str> = entries[0].children.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["name", "mtu", "desc"]);
-        // Une sélection qui ne trouve rien ne retient pas le conteneur.
+        // A selection that finds nothing does not retain the container.
         let nothing = filter_of(&format!("<i xmlns=\"{NS}\"><e><absent/></e></i>")).apply(&d);
         assert!(nothing.children.is_empty());
-        // Texte de correspondance avec blancs autour ; feuille du filtre sans enfant.
+        // Match text with surrounding whitespace; filter leaf without child.
         let blanks =
             filter_of(&format!("<i xmlns=\"{NS}\"><e><name>  e2 </name></e></i>")).apply(&d);
         assert_eq!(blanks.children[0].children.len(), 1);
@@ -3425,7 +3425,7 @@ mod tests {
             .map(|t| t.text.clone().unwrap())
             .collect();
         assert_eq!(tags, ["t2"]);
-        // Un conteneur supprimé en bloc ; un second delete échoue, remove réussit.
+        // A container deleted as a block; a second delete fails, remove succeeds.
         let out = "<top nc:operation=\"delete\" xmlns=\"urn:test:u\"/>";
         let delete = |m: &mut SimulatedStore, op: &str| {
             let c = xml(&format!(
@@ -3474,17 +3474,17 @@ mod tests {
     #[test]
     fn locks_and_datastores() {
         let mut m = store();
-        // commit refusé quand candidate est verrouillée par une autre session, accepté pour le détenteur.
+        // commit refused when candidate is locked by another session, accepted for the holder.
         m.acquire_lock(Datastore::Candidate, 2).unwrap();
         assert_eq!(m.validate_candidate_datastore(1).unwrap_err().tag, TagError::InUse);
         m.validate_candidate_datastore(2).unwrap();
-        // Rendre un verrou deux fois : la seconde est une erreur.
+        // Releasing a lock twice: the second is an error.
         m.unlock(Datastore::Candidate, 2).unwrap();
         assert_eq!(
             m.unlock(Datastore::Candidate, 2).unwrap_err().tag,
             TagError::OperationFailed
         );
-        // Copie vers un datastore verrouillé par une autre session.
+        // Copy to a datastore locked by another session.
         m.acquire_lock(Datastore::Candidate, 3).unwrap();
         let error = m
             .do_copy(
@@ -3498,7 +3498,7 @@ mod tests {
             .do_copy(3, Datastore::Candidate, CopySource::Config(data("")))
             .unwrap_err();
         assert_eq!(bad_value.tag, TagError::BadElement);
-        // Une copie de running vers candidate ne laisse aucune différence.
+        // A copy of running to candidate leaves no difference.
         m.release_session(3);
         m.do_copy(
             1,
@@ -3507,12 +3507,12 @@ mod tests {
         )
         .unwrap();
         assert!(!m.candidate_modified());
-        // delete-config de candidate : vide, donc différente de running si running n'est pas vide.
+        // delete-config of candidate: empty, hence different from running if running is not empty.
         apply(&mut m, "<tag>t</tag>", ErrorOption::StopOnError).unwrap();
         m.delete(1, Datastore::Candidate).unwrap();
         assert!(m.snapshot(Datastore::Candidate).children.is_empty());
         assert!(m.candidate_modified());
-        // Les verrous de running ne sont pas libérés par la fin d'une autre session.
+        // Running's locks are not released by the end of another session.
         m.acquire_lock(Datastore::Running, 5).unwrap();
         m.release_session(6);
         assert_eq!(m.lock_holder(Datastore::Running), Some(5));
@@ -3548,7 +3548,7 @@ mod tests {
         let mut m =
             SimulatedStore::new(LightSchema::empty(), Some(Arc::clone(&shared_flag)), true).unwrap();
         assert!(Arc::ptr_eq(&m.running, &shared_flag));
-        // Une modification sans effet ne détache pas la configuration partagée.
+        // A modification with no effect does not detach the shared configuration.
         apply(&mut m, "", ErrorOption::StopOnError).unwrap();
         assert!(Arc::ptr_eq(&m.running, &shared_flag));
         apply(&mut m, "<x/>", ErrorOption::StopOnError).unwrap();

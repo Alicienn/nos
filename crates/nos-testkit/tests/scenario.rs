@@ -1,14 +1,14 @@
-//! Tests d'acceptation (WP017T) du moteur de scénarios (`scenario`) et du binaire
+//! Acceptance tests (WP017T) of the scenario engine (`scenario`) and of the binary
 //! `nos-scenario`.
 //!
-//! Les scénarios exécutés ici utilisent des cibles `type: simulator` (lancées par le moteur,
-//! dans ce processus) ou des simulateurs lancés par le test ; jamais le banc Containerlab.
-//! Aucune cible `behaviors` ni action `compare` n'est exécutée. Les variables passent par
-//! `OptionsExecution.environment`, jamais par l'environnement du processus de test.
+//! The scenarios run here use `type: simulator` targets (started by the engine,
+//! in this process) or simulators started by the test; never the Containerlab testbed.
+//! No `behaviors` target and no `compare` action is run. Variables go through
+//! `OptionsExecution.environment`, never through the environment of the test process.
 //!
-//! Consigne du contrat (§13) : tant que les WP de code ne sont pas livrés, le `Debug` de
-//! `Scenario` et de `Target` panique. Aucun de ces types n'est formaté hors du test
-//! `debug_target_masked` ; les champs sont comparés un par un.
+//! Contract instruction (§13): as long as the code WP are not delivered, the `Debug` of
+//! `Scenario` and of `Target` panics. None of these types is formatted outside the test
+//! `debug_target_masked`; fields are compared one by one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -28,35 +28,35 @@ use nos_testkit::sim_netconf::{
 };
 use nos_testkit::sim_store::{Datastore, NodeXml, OperationDefault, ErrorOption};
 
-/// Les tests qui ouvrent des sockets prennent le verrou en lecture ; `released_resources`
-/// le prend en écriture pour être seul à ouvrir des sockets dans le processus.
+/// The tests that open sockets take the read lock; `released_resources` takes the
+/// write lock to be the only one opening sockets in the process.
 static LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 const HEADER: &str = "version: 1\ndescription: scénario de test\nexigences: [BRIEF-TEST-4]\n";
 const TARGET_SIM: &str = "cibles:\n  sim:\n    type: simulateur\n    config_initiale: config_initiale.xml\n    schema: schema.yaml\n";
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (no unwrap or expect)
 // ---------------------------------------------------------------------------------------
 
-/// Déballe un `Result` en citant le contexte.
+/// Unwraps a `Result` while citing the context.
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
     outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-/// Déballe un `Option` en citant le contexte.
+/// Unwraps a `Option` while citing the context.
 fn some<T>(option: Option<T>, context: &str) -> T {
     option.unwrap_or_else(|| panic!("{context} : valeur absente"))
 }
 
-/// Borne la durée d'un test : un blocage devient un échec.
+/// Bounds the duration of a test: a block becomes a failure.
 async fn bound<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(90), future)
         .await
         .unwrap_or_else(|_| panic!("délai du test dépassé"))
 }
 
-/// Chaîne aléatoire (hexadécimale, 32 chiffres) précédée de `path_prefix`, générée à l'exécution.
+/// Random string (hexadecimal, 32 digits) preceded by `path_prefix`, generated at run time.
 fn random(path_prefix: &str) -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
@@ -83,7 +83,7 @@ fn port_closed() -> u16 {
     ok(listen.local_addr(), "adresse locale").port()
 }
 
-/// Dossier temporaire supprimé à la fin du test.
+/// Temporary folder deleted at the end of the test.
 struct Temp(PathBuf);
 
 impl Temp {
@@ -138,12 +138,12 @@ fn messages(problems: &[Problem]) -> Vec<String> {
     problems.iter().map(|p| p.message.clone()).collect()
 }
 
-/// Scénario YAML : en-tête commun, nom, variables, cibles et étapes.
+/// YAML scenario: common header, name, variables, targets and steps.
 fn yaml(name: &str, supplement: &str, targets: &str, steps: &str) -> String {
     format!("{HEADER}name: {name}\n{supplement}{targets}steps:\n{steps}")
 }
 
-/// Analyse un texte de scénario avec les fichiers de `fixtures/scenario/files`.
+/// Parses a scenario text with the files of `fixtures/scenario/files`.
 fn parse_files(text: &str) -> Scenario {
     ok(
         Scenario::parse(text, &fixtures().join("fichiers")),
@@ -151,7 +151,7 @@ fn parse_files(text: &str) -> Scenario {
     )
 }
 
-/// Exécute un scénario déjà analysé, sans prendre le verrou.
+/// Runs an already parsed scenario, without taking the lock.
 async fn execute(
     scenario: &Scenario,
     env: &[(&str, &str)],
@@ -160,7 +160,7 @@ async fn execute(
     bound(scenario.execute(&options(captures, env))).await
 }
 
-/// Analyse, contrôle statiquement (aucun problème attendu) puis exécute un scénario de test.
+/// Parses, statically checks (no problem expected), then runs a test scenario.
 async fn play(
     text: &str,
     env: &[(&str, &str)],
@@ -189,7 +189,7 @@ fn is_failed(status: &StepStatus) -> bool {
     matches!(status, StepStatus::Unsuccessful(_))
 }
 
-/// Un simulateur lancé par le test, avec des identifiants aléatoires.
+/// A simulator launched by the test, with random identifiers.
 async fn start_sim() -> (SimulatorHandle, String, String) {
     let user = random("u");
     let password = random("m");
@@ -227,7 +227,7 @@ fn read_file(path: &Path) -> String {
 }
 
 // ---------------------------------------------------------------------------------------
-// Lecture et contrôles statiques
+// Reading and static checks
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-4
@@ -438,7 +438,7 @@ fn verify_valid_without_environment() {
         Scenario::do_load(&fixtures().join("valides").join("variable_env.yaml")),
         "chargement de valides/variable_env.yaml",
     );
-    // les références restent des références : rien n'est résolu à la lecture
+    // references remain references: nothing is resolved at read time
     match scenario.targets.get("nso") {
         Some(Target::Netconf(c)) => {
             assert_eq!(c.host, "127.0.0.1");
@@ -475,7 +475,7 @@ fn verify_valid_without_environment() {
         &wait.action,
         Action::Wait { seconds: ValueOrReference::Reference(r) } if r == "${NOS_X_SECONDES}"
     ));
-    // le contrôle statique ne lit pas l'environnement : aucune variable NOS_X* n'est définie
+    // the static check does not read the environment: no NOS_X* variable is defined
     let problems = scenario.verify();
     assert!(
         problems.is_empty(),
@@ -503,7 +503,7 @@ fn cite(problems: &[Problem], fragment: &str) -> bool {
 // exigence: BRIEF-TEST-4
 #[test]
 fn verify_invalid() {
-    // noms d'étapes en double
+    // duplicate step names
     let p = problems_of("etapes_doublees.yaml");
     assert!(!p.is_empty(), "noms d'étapes en double non signalés");
     assert!(
@@ -512,17 +512,17 @@ fn verify_invalid() {
         messages(&p)
     );
 
-    // cible inconnue
+    // unknown target
     let p = problems_of("cible_inconnue.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert_eq!(p[0].step.as_deref(), Some("ouvrir"));
 
-    // capture utilisée avant d'être créée
+    // capture used before being created
     let p = problems_of("capture_avant_creation.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert_eq!(p[0].step.as_deref(), Some("rejouer"));
 
-    // fichier egal_xml absent
+    // egal_xml file missing
     let p = problems_of("egal_xml_absent.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert_eq!(p[0].step.as_deref(), Some("verifier_contenu"));
@@ -532,7 +532,7 @@ fn verify_invalid() {
         messages(&p)
     );
 
-    // identifiant d'exigence mal formé
+    // malformed requirement identifier
     let p = problems_of("exigence_mal_formee.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert!(
@@ -541,7 +541,7 @@ fn verify_invalid() {
         messages(&p)
     );
 
-    // mot de passe littéral
+    // literal password
     let p = problems_of("mot_de_passe_litteral.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert!(
@@ -550,7 +550,7 @@ fn verify_invalid() {
         messages(&p)
     );
 
-    // programme qui n'est pas un binaire nos-*
+    // program that is not a nos-* binary
     let p = problems_of("programme_ls.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert_eq!(p[0].step.as_deref(), Some("lister"));
@@ -597,7 +597,7 @@ fn parse_invalid() {
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert!(cite(&p, "version"), "{:?}", messages(&p));
 
-    // à partir d'un texte (sans fichier), le chemin est absent
+    // from a text (without file), the path is absent
     let text = read_file(&fixtures().join("invalides").join("version_2.yaml"));
     match Scenario::parse(&text, Path::new(".")).err() {
         Some(ScenarioError::Invalid { path, problems }) => {
@@ -652,7 +652,7 @@ fn debug_target_masked() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Exécution
+// Execution
 // ---------------------------------------------------------------------------------------
 
 const STEPS_SUCCEEDED: &str = r#"  - name: ouvrir
@@ -818,7 +818,7 @@ const ERROR_LOCK_DENIED: &str =
 async fn expected_error() {
     let tmp = Temp::new("erreur");
 
-    // le second lock est refusé : l'erreur attendue est observée
+    // the second lock is refused: the expected error is observed
     let text = yaml(
         "expected_error",
         "",
@@ -829,7 +829,7 @@ async fn expected_error() {
     assert!(report.succeeded, "étapes : {:?}", statuses(&report));
     assert_eq!(statuses(&report), vec![StepStatus::Successful; 4]);
 
-    // un autre tag que celui renvoyé : échec
+    // a tag other than the one returned: failure
     let text = yaml(
         "attendu_autre_tag",
         "",
@@ -848,7 +848,7 @@ async fn expected_error() {
         statuses(&report)
     );
 
-    // ok: true alors que le serveur répond par une erreur : échec
+    // ok: true while the server replies with an error: failure
     let text = yaml(
         "attendu_ok_mais_erreur",
         "",
@@ -863,7 +863,7 @@ async fn expected_error() {
         statuses(&report)
     );
 
-    // erreur attendue alors que l'opération réussit : échec
+    // expected error while the operation succeeds: failure
     let text = yaml(
         "attendu_erreur_absente",
         "",
@@ -1031,7 +1031,7 @@ async fn capture_log() {
     );
     assert!(!log.is_empty());
 
-    // vue équipement : Recu = reçu par l'équipement (les requêtes), Envoye = envoyé par lui
+    // device view: Recu = received by the device (the requests), Envoye = sent by it
     let root = |xml: &str| ok(NodeXml::parse(xml), "message du journal").name;
     let received_list: Vec<String> = log
         .iter()
@@ -1122,7 +1122,7 @@ async fn capture_reused() {
     assert!(report.succeeded, "étapes : {:?}", statuses(&report));
     assert_eq!(statuses(&report), vec![StepStatus::Successful; 5]);
 
-    // une capture jamais écrite est signalée par le contrôle statique
+    // a capture never written is reported by the static check
     let steps = r#"  - name: ouvrir
     target: sim
     connecter: {}
@@ -1274,7 +1274,7 @@ async fn unreachable_target() {
     }
     assert_eq!(exit_code(&[outcome]), 3);
 
-    // la même panne, attendue : l'étape réussit
+    // the same failure, expected: the step succeeds
     let text = scenario_netconf("echec_connexion_attendu", &port, "", OPEN_EXPECTED_FAILURE);
     let report = ok(play(&text, &env, tmp.path()).await, "exécution");
     assert!(report.succeeded, "étapes : {:?}", statuses(&report));
@@ -1315,7 +1315,7 @@ async fn external_netconf_target() {
         }
     };
 
-    // connexion normale avec l'empreinte exacte
+    // normal connection with the exact fingerprint
     let steps = r#"  - name: ouvrir
     target: equip
     connecter: {}
@@ -1338,14 +1338,14 @@ async fn external_netconf_target() {
     assert!(report.succeeded, "étapes : {:?}", statuses(&report));
     wait_sessions_closed(&sim).await;
 
-    // mauvaise empreinte, échec attendu
+    // wrong fingerprint, failure expected
     let report = ok(
         play_netconf("externe_empreinte", &spurious, OPEN_EXPECTED_FAILURE, &env_good).await,
         "exécution",
     );
     assert!(report.succeeded, "étapes : {:?}", statuses(&report));
 
-    // mauvais mot de passe, échec attendu
+    // wrong password, failure expected
     let report = ok(
         play_netconf(
             "externe_mot_de_passe",
@@ -1358,7 +1358,7 @@ async fn external_netconf_target() {
     );
     assert!(report.succeeded, "étapes : {:?}", statuses(&report));
 
-    // connexion réussie alors que l'échec était attendu : l'étape échoue, la session est fermée
+    // connection succeeded while failure was expected: the step fails, the session is closed
     let report = ok(
         play_netconf(
             "externe_echec_inattendu",
@@ -1391,7 +1391,7 @@ async fn program() {
       sortie_contient: ["NOS_SIM_MOT_DE_PASSE"]
 "#;
     let tmp = Temp::new("programme");
-    // environnement minimal (contrat §15.3), indépendant de celui du processus de test
+    // minimal environment (contract §15.3), independent of that of the test process
     let env = [("PATH", "/usr/bin:/bin"), ("HOME", "/tmp")];
     let text = yaml("programme", "", TARGET_SIM, steps);
     let report = ok(play(&text, &env, tmp.path()).await, "exécution");
@@ -1401,7 +1401,7 @@ async fn program() {
         statuses(&report)
     );
 
-    // un code de sortie différent de celui observé fait échouer l'étape
+    // an exit code different from the observed one makes the step fail
     let bad_code = steps.replace("code_sortie: 2", "code_sortie: 0");
     let text = yaml("programme_mauvais_code", "", TARGET_SIM, &bad_code);
     let report = ok(play(&text, &env, tmp.path()).await, "exécution");
@@ -1412,7 +1412,7 @@ async fn program() {
         statuses(&report)
     );
 
-    // un texte absent de la sortie fait échouer l'étape
+    // a text absent from the output makes the step fail
     let bad_text = steps.replace("NOS_SIM_MOT_DE_PASSE", "texte-qui-ne-figure-nulle-part");
     let text = yaml("programme_mauvais_texte", "", TARGET_SIM, &bad_text);
     let report = ok(play(&text, &env, tmp.path()).await, "exécution");
@@ -1538,10 +1538,10 @@ async fn secret_not_disclosed() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Ressources libérées
+// Resources released
 // ---------------------------------------------------------------------------------------
 
-/// Inodes des sockets ouverts par ce processus.
+/// Inodes of the sockets opened by this process.
 fn process_sockets() -> BTreeSet<u64> {
     let mut inodes = BTreeSet::new();
     for entry in ok(
@@ -1564,7 +1564,7 @@ fn process_sockets() -> BTreeSet<u64> {
     inodes
 }
 
-/// Ports TCP (IPv4) en écoute dont le socket appartient à ce processus.
+/// TCP ports (IPv4) listening whose socket belongs to this process.
 fn listening_ports() -> BTreeSet<u16> {
     let inodes = process_sockets();
     let table = ok(
@@ -1670,7 +1670,7 @@ async fn released_resources() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Codes de sortie, dossiers, rapports
+// Exit codes, folders, reports
 // ---------------------------------------------------------------------------------------
 
 type Outcome = Result<ScenarioReport, ScenarioError>;
@@ -1745,7 +1745,7 @@ fn exit_codes() {
     assert_eq!(exit_code(&[execution_error()]), 3);
     assert_eq!(exit_code(&[write_failure()]), 3);
 
-    // le plus grand code l'emporte, quel que soit l'ordre
+    // the largest code wins, whatever the order
     assert_eq!(exit_code(&[report_succeeded(), report_failed()]), 1);
     assert_eq!(exit_code(&[report_failed(), report_succeeded()]), 1);
     assert_eq!(exit_code(&[report_failed(), invalid_error()]), 2);
@@ -1780,8 +1780,8 @@ fn exit_codes() {
 fn load_folder_order() {
     let folder = fixtures().join("dossier_ordre");
     let scenarios = ok(Scenario::load_folder(&folder), "chargement du dossier");
-    // a.yaml avant b.yaml (ordre des fichiers, pas des noms de scénarios) ; le sous-dossier,
-    // dont le fichier est illisible, et le fichier .txt sont ignorés
+    // a.yaml before b.yaml (order of the files, not of the scenario names);
+    // the subfolder, whose file is unreadable, and the .txt file are ignored
     let names: Vec<&str> = scenarios.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, vec!["zz_a", "aa_b"]);
     assert!(
@@ -1790,7 +1790,7 @@ fn load_folder_order() {
             .all(|s| s.folder.ends_with("dossier_ordre"))
     );
 
-    // un dossier inexistant est une erreur de lecture
+    // a missing folder is a read error
     let absent = fixtures().join("n_existe_pas");
     match Scenario::load_folder(&absent).err() {
         Some(ScenarioError::Read { path, .. }) => assert_eq!(path, absent),
@@ -1861,10 +1861,10 @@ fn report_yaml() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Binaire nos-scenario
+// Binary nos-scenario
 // ---------------------------------------------------------------------------------------
 
-/// Lance une commande ; renvoie le code de sortie et les sorties standard et d'erreur.
+/// Runs a command; returns the exit code and the standard and error outputs.
 fn launch(command: &mut Command) -> (i32, String) {
     let output = ok(command.output(), "lancement de nos-scenario");
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();

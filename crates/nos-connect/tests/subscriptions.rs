@@ -1,7 +1,7 @@
-//! Tests verrouillés des abonnements YANG-Push et gNMI `Subscribe` (WP713T).
+//! Locked acceptance tests for YANG-Push and gNMI subscriptions `Subscribe` (WP713T).
 //!
-//! Les tests utilisent des données de laboratoire inventées. Les scénarios qui nécessitent un
-//! cible externe sont dans `banc_yang_push.rs`.
+//! The tests use synthetic scenario data. Additional transport coverage is maintained in
+//! `banc_yang_push.rs`.
 
 #[cfg(test)]
 mod tests {
@@ -119,7 +119,7 @@ mod tests {
                 ..
             })
         ));
-        // Le contrat WP702 §4.3 associe ce drapeau à CauseResynchronisation::MiseAJourIncomplete.
+        // The WP702 contract §4.3 associates this flag with CauseResynchronisation::MiseAJourIncomplete.
     }
 
     // exigence: RFC8641-3.11.1-MUST-1
@@ -231,7 +231,7 @@ mod tests {
     // exigence: BRIEF-PERF-8
     #[test]
     fn test_yang_push_dampening() {
-        // Le dampening est un choix local WP702, sans MUST RFC 8641 correspondant.
+        // Dampening is a local WP702 choice, with no matching RFC 8641 MUST.
         let d = SubscriptionTrigger::OnChange {
             damping_cs: 25,
             sync_at_departure: true,

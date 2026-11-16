@@ -1,27 +1,27 @@
-//! Tests d'acceptation verrouillés (WP413T) : paramètres de requête RESTCONF de `nos-north`
+//! Locked acceptance tests (WP413T): RESTCONF request parameters of `nos-north`
 //! (`content`, `depth`, `fields`, `exclude`, `insert`, `point`, `with-defaults`, RFC 8040 §4.8, §5.1,
 //! RFC 6243).
 //!
-//! Écrits contre le contrat FINAL de WP402 (`restconf/request.rs`, `restconf/data.rs`,
-//! `restconf/discovery.rs`, proposition § 3). Deux niveaux, comme le dit le paquet :
+//! Written against the FINAL contract of WP402 (`restconf/request.rs`, `restconf/data.rs`,
+//! `restconf/discovery.rs`, proposal § 3). Two levels, as the package says:
 //!
-//! - les cas d'**analyse** appellent `request::parse` seule (fonction pure) ;
-//! - les cas d'**effet** passent par `data::process`, avec un cœur **en mémoire** (`FalseCore`) qui
-//!   garde une configuration (`DataTree`) et un arbre d'état, applique les éditions des écritures
-//!   (`prepare_plan` puis `apply_plan`, sans `candidate`) et rend le résultat tel quel. Aucun
-//!   routeur, aucun réseau, aucun disque. Modèle YANG d'exemple écrit par le projet (`example-req`).
+//! - the **parsing** cases call `request::parse` alone (pure function);
+//! - the **effect** cases go through `data::process`, with an **in-memory** core (`FalseCore`) that
+//!   keeps a configuration (`DataTree`) and a state tree, applies the edits of the writes
+//!   (`prepare_plan` then `apply_plan`, without `candidate`) and returns the result as is. No
+//!   router, no network, no disk. Example YANG model written by the project (`example-req`).
 //!
-//! Écarts entre le texte du paquet et le contrat écrit (le contrat fait foi ; détails dans le rapport) :
+//! Differences between the package text and the written contract (the contract prevails; details in the report):
 //!
-//! - `capabilities()` et `capacite_defaults()` de `request.rs` n'existent pas dans le contrat : la liste des
-//!   capacités est `discovery::capabilities_restconf()` ; comme elle est déjà écrite (donc verte seule),
-//!   les tests de capacités vérifient aussi que chaque paramètre annoncé est **accepté** par `parse`
-//!   (`RFC8040-4.8.9-MUST-9`, `NSO-NB-RCPARAM-09`) ;
-//! - la doc de `parse` dit « `exclude` et `fields` ensemble : permis » mais le paquet (Q-36) et
-//!   `NSO-NB-RCERREUR-02` exigent une erreur : les tests exigent l'erreur ;
-//! - `parse` n'a pas de schéma : un nœud de `fields` absent du schéma (Q-32) ne peut être refusé que
-//!   par `process` ; il est donc testé par `process` ;
-//! - les insertions (Q-40 à Q-47) vérifient l'analyse **et** l'effet (écriture, WP414).
+//! - `capabilities()` and `capacite_defaults()` of `request.rs` do not exist in the contract: the list of
+//!   capabilities is `discovery::capabilities_restconf()`; as it is already written (hence green alone),
+//!   the capability tests also verify that each announced parameter is **accepted** by `parse`
+//!   (`RFC8040-4.8.9-MUST-9`, `NSO-NB-RCPARAM-09`);
+//! - the documentation of `parse` says "`exclude` and `fields` together: allowed" but the package (Q-36) and
+//!   `NSO-NB-RCERREUR-02` require an error: the tests require the error;
+//! - `parse` has no schema: a node of `fields` absent from the schema (Q-32) can only be refused
+//!   by `process`; it is therefore tested by `process`;
+//! - the insertions (Q-40 to Q-47) verify the parsing **and** the effect (write, WP414).
 
 #[cfg(test)]
 mod tests {
@@ -54,11 +54,11 @@ mod tests {
     use proptest::prelude::{ProptestConfig, prop_assert, proptest};
     use serde_json::Value;
 
-    // ------------------------------------------------------------------ modèle d'exemple
+    // ------------------------------------------------------------------ example model
 
-    /// Modèle écrit pour ces tests : leaf à `default` (écrite et jamais écrite), leaf `config false`
-    /// (avec et sans `default`), container `config false`, list `ordered-by user`, list
-    /// `ordered-by system`, leaf-list `ordered-by user`, containers imbriqués sur 4 niveaux.
+    /// Model written for these tests: leaf with `default` (written and never written), leaf `config false`
+    /// (with and without `default`), container `config false`, list `ordered-by user`, list
+    /// `ordered-by system`, leaf-list `ordered-by user`, nested containers over 4 levels.
     const MODEL: &str = r#"
 module ex-req {
   yang-version 1.1;
@@ -111,9 +111,9 @@ module ex-req {
         a.define_text(&cur_path(path), value).expect(path);
     }
 
-    /// Configuration et état de départ. `mtu` est écrite **à sa valeur par défaut** ; `timeout` n'est
-    /// jamais écrite ; `state` (config false, défaut `up`) est présente dans l'état à sa valeur par
-    /// défaut.
+    /// Starting configuration and state. `mtu` is written **at its
+    /// default value**; `timeout` is never written; `state` (config false,
+    /// default `up`) is present in the state at its default value.
     fn data_initial(schema: &Arc<YangContext>) -> (DataTree, DataTree) {
         let mut c = DataTree::new(Arc::clone(schema));
         txt(&mut c, "/ex-req:top/name", "r1");
@@ -135,7 +135,7 @@ module ex-req {
         (c, e)
     }
 
-    /// Noms des entrées de `item`, dans l'ordre de l'arbre.
+    /// Names of the entries of `item`, in tree order.
     fn item_names(a: &DataTree) -> Vec<String> {
         let Some(top) = a.obtain(&cur_path("/ex-req:top")) else {
             return Vec::new();
@@ -152,7 +152,7 @@ module ex-req {
             .collect()
     }
 
-    /// Valeurs de la liste de feuilles `tag`, dans l'ordre de l'arbre.
+    /// Values of the leaf-list `tag`, in tree order.
     fn tags_values(a: &DataTree) -> Vec<String> {
         let Some(top) = a.obtain(&cur_path("/ex-req:top")) else {
             return Vec::new();
@@ -164,7 +164,7 @@ module ex-req {
             .collect()
     }
 
-    // ------------------------------------------------------------------ cœur en mémoire
+    // ------------------------------------------------------------------ in-memory core
 
     struct FakeState {
         config: DataTree,
@@ -510,7 +510,7 @@ module ex-req {
         }
     }
 
-    // ------------------------------------------------------------------ aides de lecture
+    // ------------------------------------------------------------------ reading helpers
 
     fn text(r: &RestconfResponse) -> String {
         String::from_utf8_lossy(&r.body).into_owned()
@@ -525,7 +525,7 @@ module ex-req {
             .unwrap_or_else(|e| panic!("corps JSON illisible ({e}) : {}", text(r)))
     }
 
-    /// L'objet du conteneur `top` d'une réponse de `GET /restconf/data/example-req:top`.
+    /// The object of the container `top` of a response from `GET /restconf/data/example-req:top`.
     fn top(r: &RestconfResponse) -> Value {
         ok(r);
         json(r)
@@ -589,8 +589,8 @@ module ex-req {
         }
     }
 
-    /// Noms des balises XML de nom local `element` (préfixe ignoré), texte complet de chaque balise
-    /// ouvrante.
+    /// Names of the XML tags with local name `element` (prefix
+    /// ignored), full text of each opening tag.
     fn xml_tags(xml: &str, element: &str) -> Vec<String> {
         xml.split('<')
             .skip(1)
@@ -606,7 +606,7 @@ module ex-req {
             .collect()
     }
 
-    /// Préfixes liés à l'espace de noms de l'attribut `default` de RFC 6243.
+    /// Prefixes bound to the namespace of the attribute `default` of RFC 6243.
     fn default_prefixes(xml: &str) -> Vec<String> {
         xml.split("xmlns:")
             .skip(1)
@@ -625,7 +625,7 @@ module ex-req {
         })
     }
 
-    // ================================================================== règles générales (§4.8, §5.1)
+    // ================================================================== general rules (§4.8, §5.1)
 
     #[test]
     fn request_parameter_double_400() {
@@ -640,7 +640,7 @@ module ex-req {
             HttpMethod::Post,
             TargetKind::Data,
         );
-        // un paramètre unique reste accepté
+        // a single parameter remains accepted
         assert_eq!(accepted_get("depth=2").depth, Some(2));
     }
 
@@ -659,7 +659,7 @@ module ex-req {
     #[test]
     fn request_parameter_forbidden_for_method() {
         // exigence: RFC8040-4.8-MUST-2
-        // paramètre connu mais interdit pour la méthode
+        // parameter known but forbidden for the method
         denial("insert=first", HttpMethod::Get, TargetKind::Data);
         denial("insert=first", HttpMethod::Head, TargetKind::Data);
         denial(
@@ -671,7 +671,7 @@ module ex-req {
         denial("depth=1", HttpMethod::Delete, TargetKind::Data);
         denial("content=config", HttpMethod::Delete, TargetKind::Data);
         denial("with-defaults=trim", HttpMethod::Put, TargetKind::Data);
-        // les ressources de découverte n'acceptent que depth et fields
+        // the discovery resources accept only depth and fields
         denial("content=all", HttpMethod::Get, TargetKind::Discovery);
         denial(
             "with-defaults=trim",
@@ -679,7 +679,7 @@ module ex-req {
             TargetKind::Discovery,
         );
         denial("insert=first", HttpMethod::Get, TargetKind::Discovery);
-        // contre-épreuve : les mêmes paramètres sont permis là où le contrat les permet
+        // counter-check: the same parameters are allowed where the contract permits them
         assert!(parse("insert=first", HttpMethod::Post, TargetKind::Data).is_ok());
         assert!(parse("insert=first", HttpMethod::Put, TargetKind::Data).is_ok());
         assert!(
@@ -700,7 +700,7 @@ module ex-req {
         get_denial("start-time=2024-01-01T00:00:00Z");
         get_denial("stop-time=2024-01-01T00:00:00Z");
         get_denial("depth=1&filter=x");
-        // sur la ressource /restconf/data, la porte répond 400
+        // on the resource /restconf/data, the listener answers 400
         let b = bench();
         for q in [
             "filter=%2Fex-req%3Atop",
@@ -715,18 +715,18 @@ module ex-req {
     #[test]
     fn request_value_percent_encoded() {
         // exigence: RFC8040-5.1-MUST-2, RFC8040-5.1-MUST-3
-        // `%2F` est décodé en `/` avant la lecture du chemin de `fields`
+        // `%2F` is decoded as `/` before the path of `fields` is read
         assert_eq!(accepted_get("fields=a%2Fb"), accepted_get("fields=a/b"));
         assert_eq!(
             accepted_get("fields=a%2Fb").fields,
             Some(vec![ec(&["a", "b"], Vec::new())])
         );
-        // `%3B` est un `;` (séparateur de sélecteurs)
+        // `%3B` is a `;` (selector separator)
         assert_eq!(accepted_get("fields=a%3Bb"), accepted_get("fields=a;b"));
-        // `%31` est `1`
+        // `%31` is `1`
         assert_eq!(accepted_get("depth=%31").depth, Some(1));
         assert_eq!(accepted_get("content=%63onfig").content, Content::Config);
-        // encodages invalides : 400
+        // invalid encodings: 400
         get_denial("fields=a%zz");
         get_denial("depth=%zz");
         get_denial("fields=a%2");
@@ -749,14 +749,14 @@ module ex-req {
         .collect();
         expected_values.sort();
         assert_eq!(caps, expected_values);
-        // pas de capacité de flux avant J7
+        // no flow capability before J7
         for c in &caps {
             assert!(
                 !c.contains("filter") && !c.contains("replay") && !c.contains("start-time"),
                 "capacité annoncée trop tôt : {c}"
             );
         }
-        // tout paramètre annoncé est accepté ; ceux qui ne sont pas annoncés sont refusés
+        // every announced parameter is accepted; those not announced are refused
         assert_eq!(accepted_get("depth=2").depth, Some(2));
         assert!(accepted_get("fields=name").fields.is_some());
         assert_eq!(
@@ -836,7 +836,7 @@ module ex-req {
         let b = bench();
         let r1 = b.get("/restconf/data/ex-req:top?depth=1").await;
         let t = top(&r1);
-        // le container et ses enfants directs feuilles ; rien de plus profond
+        // the container and its direct leaf children; nothing deeper
         assert!(a(&t, "name") && a(&t, "mtu") && a(&t, "descr"));
         for deep in ["a1", "a2", "a3"] {
             assert!(
@@ -845,7 +845,7 @@ module ex-req {
                 text(&r1)
             );
         }
-        // une profondeur de plus : les feuilles de niveau1 apparaissent, pas celles de niveau2
+        // one level deeper: the leaves of level1 appear, not those of level2
         let r2 = b.get("/restconf/data/ex-req:top?depth=2").await;
         ok(&r2);
         assert!(contains_name(&r2, "a1"), "{}", text(&r2));
@@ -989,19 +989,19 @@ module ex-req {
         assert_eq!(p.depth, Some(2));
         assert!(p.fields.is_some());
         let b = bench();
-        // `fields` seul : a3 est rendu
+        // `fields` alone: a3 is rendered
         let only = b
             .get("/restconf/data/ex-req:top?fields=niveau1/niveau2/niveau3/a3")
             .await;
         assert_eq!(top(&only)["niveau1"]["niveau2"]["niveau3"]["a3"], "x3");
-        // `depth` aussi s'applique : a3 est trop profond ; `fields` aussi : rien d'autre n'est rendu
+        // `depth` also applies: a3 is too deep; `fields` also: nothing else is rendered
         let both = b
             .get("/restconf/data/ex-req:top?fields=niveau1/niveau2/niveau3/a3&depth=2")
             .await;
         ok(&both);
         assert!(!contains_name(&both, "a3"), "{}", text(&both));
         assert!(!contains_name(&both, "name"), "{}", text(&both));
-        // `depth` assez grand : même résultat que `fields` seul
+        // `depth` large enough: same result as `fields` alone
         let large = b
             .get("/restconf/data/ex-req:top?fields=niveau1/niveau2/niveau3/a3&depth=65535")
             .await;
@@ -1027,11 +1027,11 @@ module ex-req {
         assert!(a(&t, "mtu") && a(&t, "descr") && a(&t, "item"), "{t}");
         assert_eq!(t["niveau1"]["a1"], "x1");
         assert!(!a(&t["niveau1"], "niveau2"), "{t}");
-        // un joker retire tous les enfants ; un container sans présence disparaît aussi
+        // a wildcard removes all children; a container without presence disappears too
         let t = top(&b.get("/restconf/data/ex-req:top?exclude=niveau1/*").await);
         assert!(!a(&t, "niveau1"), "{t}");
         assert!(a(&t, "name"), "{t}");
-        // la cible n'est jamais retirée
+        // the target is never removed
         let r = b.get("/restconf/data/ex-req:top?exclude=*").await;
         ok(&r);
         assert!(a(&json(&r), "ex-req:top"), "{}", text(&r));
@@ -1051,7 +1051,7 @@ module ex-req {
         assert!(accepted_get("fields=a").fields.is_some());
     }
 
-    // ================================================================== insert et point (§4.8.5, §4.8.6)
+    // ================================================================== insert and point (§4.8.5, §4.8.6)
 
     const NEW_ITEM: &str = r#"{"ex-req:item":[{"name":"c","val":3}]}"#;
     const POINT_B: &str = "/restconf/data/ex-req:top/item=b";
@@ -1111,7 +1111,7 @@ module ex-req {
             .await;
         assert_eq!(r.status, 201, "{}", text(&r));
         assert_eq!(names(&b), ["a", "b", "c", "d"]);
-        // `before` : juste avant le point
+        // `before`: just before the point
         let q = format!("insert=before&point={PROBE_D}");
         let p = parse(&q, HttpMethod::Post, TargetKind::Data);
         assert!(matches!(
@@ -1132,7 +1132,7 @@ module ex-req {
         denial("insert=before", HttpMethod::Post, TargetKind::Data);
         denial("insert=after", HttpMethod::Post, TargetKind::Data);
         denial("insert=before", HttpMethod::Put, TargetKind::Data);
-        // un point sans insert est aussi refusé
+        // a point without insert is also refused
         denial(
             &format!("point={POINT_B}"),
             HttpMethod::Post,
@@ -1225,7 +1225,7 @@ module ex-req {
             defaults,
             ["urn:ietf:params:restconf:capability:defaults:1.0?basic-mode=explicit"]
         );
-        // le mode de base annoncé est celui qui s'applique sans paramètre
+        // the announced base mode is the one that applies without a parameter
         assert_eq!(accepted_get("").with_defaults, None);
         let b = bench();
         let t = top(&b.get("/restconf/data/ex-req:top").await);
@@ -1238,9 +1238,9 @@ module ex-req {
         assert_eq!(accepted_get("").with_defaults, None);
         let b = bench();
         let t = top(&b.get("/restconf/data/ex-req:top").await);
-        // la feuille écrite par le client à sa valeur par défaut est rapportée
+        // the leaf written by the client at its default value is reported
         assert_eq!(t["mtu"].as_u64(), Some(1500));
-        // la feuille jamais écrite n'apparaît pas
+        // the leaf never written does not appear
         assert!(!a(&t, "delai"), "{t}");
         assert_eq!(t["name"], "r1");
     }
@@ -1260,7 +1260,7 @@ module ex-req {
         assert_eq!(t["delai"].as_u64(), Some(30));
         assert_eq!(t["etat"], "up");
         assert_eq!(t["name"], "r1");
-        // aucune marque en `report-all`
+        // no mark in `report-all`
         assert!(!a(&t, "@delai"), "{t}");
     }
 
@@ -1273,13 +1273,13 @@ module ex-req {
         );
         let b = bench();
         let t = top(&b.get("/restconf/data/ex-req:top?with-defaults=trim").await);
-        // écrite par le client à sa valeur par défaut : retirée quand même
+        // written by the client at its default value: removed anyway
         assert!(!a(&t, "mtu"), "{t}");
-        // jamais écrite : absente
+        // never written: absent
         assert!(!a(&t, "delai"), "{t}");
-        // donnée d'état à sa valeur par défaut : retirée aussi
+        // state data at its default value: removed too
         assert!(!a(&t, "etat"), "{t}");
-        // le reste est inchangé
+        // the rest is unchanged
         assert_eq!(t["name"], "r1");
         assert_eq!(t["compteur"].as_u64(), Some(5));
     }
@@ -1295,11 +1295,11 @@ module ex-req {
         let t = top(&b
             .get("/restconf/data/ex-req:top?with-defaults=explicit")
             .await);
-        // écrite par le client à sa valeur par défaut : présente
+        // written by the client at its default value: present
         assert_eq!(t["mtu"].as_u64(), Some(1500));
-        // jamais écrite : absente
+        // never written: absent
         assert!(!a(&t, "delai"), "{t}");
-        // donnée d'état à sa valeur par défaut : présente
+        // state data at its default value: present
         assert_eq!(t["etat"], "up");
     }
 
@@ -1311,21 +1311,21 @@ module ex-req {
             Some(DefaultMode::ReportAllBrands)
         );
         let b = bench();
-        // JSON : métadonnée `ietf-netconf-with-defaults:default` (RFC 7952), module imposé
+        // JSON: metadata `ietf-netconf-with-defaults:default` (RFC 7952), module imposed
         let t = top(&b
             .get("/restconf/data/ex-req:top?with-defaults=report-all-tagged")
             .await);
         assert_eq!(t["delai"].as_u64(), Some(30));
         assert_eq!(t["@delai"][DEFAULT_ATTRIBUTE_JSON], true, "{t}");
         assert!(t["@delai"].as_object().is_some_and(|o| o.len() == 1), "{t}");
-        // un nœud qui n'est pas un défaut n'est pas marqué
+        // a node that is not a default is not marked
         assert_eq!(t["name"], "r1");
         assert!(
             t.get("@name")
                 .is_none_or(|m| m.get(DEFAULT_ATTRIBUTE_JSON).is_none()),
             "{t}"
         );
-        // XML : attribut `default="true"` dans l'espace de noms de RFC 6243
+        // XML: attribute `default="true"` in the namespace of RFC 6243
         let r = b
             .get_xml("/restconf/data/ex-req:top?with-defaults=report-all-tagged")
             .await;
@@ -1379,7 +1379,7 @@ module ex-req {
     async fn with_defaults_trim_get_direct_leaf() {
         // exigence: RFC8040-3.5.4-MUST-3
         let b = bench();
-        // `timeout` n'a jamais été écrite : le GET direct rend la valeur par défaut, même en `trim`
+        // `timeout` was never written: the direct GET returns the default value, even in `trim`
         for q in ["with-defaults=trim", "with-defaults=explicit", ""] {
             let r = b.get(&format!("/restconf/data/ex-req:top/delai?{q}")).await;
             ok(&r);
@@ -1392,7 +1392,7 @@ module ex-req {
         }
     }
 
-    // ================================================================== robustesse (fuzzing ciblé)
+    // ================================================================== robustness (targeted fuzzing)
 
     const METHODS: [HttpMethod; 7] = [
         HttpMethod::Get,
@@ -1437,11 +1437,11 @@ module ex-req {
             "10 000 niveaux : erreur bornée attendue, trouvé {:?}",
             r.is_ok()
         );
-        // un chemin très long reste lui aussi borné (jamais de panique)
+        // a very long path also stays bounded (never a panic)
         let long = format!("fields={}", vec!["a"; 10_000].join("/"));
         let r = parse_get(&long);
         assert!(r.is_ok() || is_error_400(&r));
-        // une imbrication raisonnable reste acceptée
+        // reasonable nesting remains accepted
         assert!(parse_get("fields=a(b(c(d)))").is_ok());
     }
 }

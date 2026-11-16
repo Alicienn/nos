@@ -1,12 +1,12 @@
-//! Client NETCONF (RFC 6241) : `<hello>`, opérations, erreurs RPC, observation des échanges.
+//! NETCONF client (RFC 6241): `<hello>`, operations, RPC errors, observation of exchanges.
 //!
-//! Le client se place au-dessus d'un [`TransportNetconf`].
-//! Il ne code ni n'interprète les **données** de configuration : `edit_config` reçoit les octets
-//! exacts du contenu de `<config>` (produits par `nos_data::codec_xml`), `get_config` rend les
-//! octets du contenu de `<data>` (à décoder par `nos_data::codec_xml`). Seule l'enveloppe NETCONF
-//! (`<rpc>`, `message-id`, paramètres des opérations) est écrite ici.
+//! The client sits on top of a [`TransportNetconf`]. It neither encodes nor interprets
+//! the **data** of configuration: `edit_config` receives the exact bytes of the
+//! content of `<config>` (produced by `nos_data::codec_xml`), `get_config` returns the bytes of the
+//! content of `<data>` (to be decoded by `nos_data::codec_xml`). Only the NETCONF envelope
+//! (`<rpc>`, `message-id`, operation parameters) is written here.
 //!
-//! # Séquence d'une session
+//! # Session sequence
 //!
 //! ```text
 //! client                                      équipement
@@ -20,16 +20,16 @@
 //!   | -- <close-session/> ---------------------->|
 //! ```
 //!
-//! Séquence d'écriture on one datastore candidate (M4, WP124) :
-//! `lock(candidate)` → `edit_config(candidate)` → `validate(candidate)` (si `:validate`) →
-//! `commit` → `unlock(candidate)`. En case d'échec après `edit_config` :
-//! `discard_changes` puis `unlock`.
+//! Write sequence on a candidate datastore (M4, WP124):
+//! `lock(candidate)` → `edit_config(candidate)` → `validate(candidate)` (if `:validate`) →
+//! `commit` → `unlock(candidate)`. On failure after `edit_config`:
+//! `discard_changes` then `unlock`.
 //!
-//! # Traits purpose M4 and M5
+//! # Traits for M4 and M5
 //!
-//! M4 (`nos-txn`) and M5 (`nos-devices`) sont **génériques** on [`Connector`] and
-//! [`DeviceSession`] ; ils n'importent step `ClientNetconf`. Ainsi leurs tests utilisent item
-//! test_double or le simulator de `nos-testkit`.
+//! M4 (`nos-txn`) and M5 (`nos-devices`) are **generic** over [`Connector`] and
+//! [`DeviceSession`]; they do not import `ClientNetconf`. So their tests use a
+//! test double or the simulator of `nos-testkit`.
 //!
 //! ```no_run
 //! use nos_connect::netconf_client::{Connecteur, ConnecteurNetconf, SessionEquipement};
@@ -68,34 +68,34 @@ use crate::errors::{
 use crate::netconf_transport::{SshTarget, TransportTimeouts, TransportNetconf};
 use crate::profile::{DeviceProfile, EffectiveSettings};
 
-/// Espace de noms XML de NETCONF (RFC 6241 §3.1).
+/// NETCONF XML namespace (RFC 6241 §3.1).
 pub const NETCONF_SPACE: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
-/// Capacité `base:1.0`.
+/// Capability `base:1.0`.
 pub const CAP_BASE_1_0: &str = "urn:ietf:params:netconf:base:1.0";
-/// Capacité `base:1.1`.
+/// Capability `base:1.1`.
 pub const CAP_BASE_1_1: &str = "urn:ietf:params:netconf:base:1.1";
-/// Capacité `:writable-running`.
+/// Capability `:writable-running`.
 pub const CAP_WRITABLE_RUNNING: &str = "urn:ietf:params:netconf:capability:writable-running:1.0";
-/// Capacité `:candidate`.
+/// Capability `:candidate`.
 pub const CAP_CANDIDATE: &str = "urn:ietf:params:netconf:capability:candidate:1.0";
-/// Capacité `:confirmed-commit` (lue en J1, utilisée en J2).
+/// Capability `:confirmed-commit` (read in J1, used in J2).
 pub const CAP_CONFIRMED_COMMIT: &str = "urn:ietf:params:netconf:capability:confirmed-commit:1.1";
-/// Capacité `:rollback-on-error`.
+/// Capability `:rollback-on-error`.
 pub const CAP_ROLLBACK_ON_ERROR: &str = "urn:ietf:params:netconf:capability:rollback-on-error:1.0";
-/// Capacité `:validate` (version 1.1 ; la 1.0 est aussi reconnue).
+/// Capability `:validate` (version 1.1; 1.0 is also recognized).
 pub const CAP_VALIDATE: &str = "urn:ietf:params:netconf:capability:validate:1.1";
-/// Capacité `:startup`.
+/// Capability `:startup`.
 pub const CAP_STARTUP: &str = "urn:ietf:params:netconf:capability:startup:1.0";
-/// Capacité `:xpath`.
+/// Capability `:xpath`.
 pub const CAP_XPATH: &str = "urn:ietf:params:netconf:capability:xpath:1.0";
-/// Capacité `ietf-netconf-monitoring` (RFC 6022), qui apporte `get-schema`.
+/// Capability `ietf-netconf-monitoring` (RFC 6022), which provides `get-schema`.
 pub const CAP_MONITORING: &str = "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring";
 
-/// Capacités annoncées par l'équipement dans son `<hello>`.
+/// Capabilities announced by the device in its `<hello>`.
 ///
-/// Les champs sont publics : les doublures de M4 et M5 construisent une valeur à la main
-/// (`Default` = rien d'annoncé). Les capacités se reconnaissent à l'URI **sans** ses paramètres
-/// (`?...`) ; une capacité inconnue est gardée dans `all_of_them` et ignorée (RFC 6241 §8).
+/// The fields are public: the test doubles of M4 and M5 build a value by hand (`Default` =
+/// nothing announced). Capabilities are recognized by their URI **without** its
+/// parameters (`?...`); an unknown capability is kept in `all_of_them` and ignored (RFC 6241 §8).
 ///
 /// ```
 /// use nos_connect::netconf_client::Capabilities;
@@ -104,17 +104,17 @@ pub const CAP_MONITORING: &str = "urn:ietf:params:xml:ns:yang:ietf-netconf-monit
 /// ```
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Capabilities {
-    /// `base:1.0` annoncée.
+    /// `base:1.0` announced.
     pub base_1_0: bool,
-    /// `base:1.1` annoncée.
+    /// `base:1.1` announced.
     pub base_1_1: bool,
     /// `:candidate`.
     pub candidate: bool,
     /// `:writable-running`.
     pub writable_running: bool,
-    /// `:validate` (1.0 ou 1.1).
+    /// `:validate` (1.0 or 1.1).
     pub validate: bool,
-    /// `:confirmed-commit` (1.0 ou 1.1). Lue en J1, utilisée en J2.
+    /// `:confirmed-commit` (1.0 or 1.1). Read in J1, used in J2.
     pub confirmed_commit: bool,
     /// `:rollback-on-error`.
     pub rollback_on_error: bool,
@@ -122,24 +122,24 @@ pub struct Capabilities {
     pub startup: bool,
     /// `:xpath`.
     pub xpath: bool,
-    /// Module `ietf-netconf-monitoring` annoncé (condition de `get-schema`).
+    /// Announced module `ietf-netconf-monitoring` (condition of `get-schema`).
     pub monitoring: bool,
-    /// Capacité `with-defaults` (RFC 6243 §4.3) analysée par `nos_data`, si annoncée. C'est une
-    /// **déclaration** de ce que fait l'équipement (mode de base, modes aussi acceptés), pas une
-    /// demande : en J1 le client n'écrit jamais le paramètre `with-defaults` dans `get-config` ni
-    /// `get`, et lit la configuration dans le mode de base annoncé.
+    /// Capability `with-defaults` (RFC 6243 §4.3) parsed by `nos_data`, if announced. It is a
+    /// **declaration** of what the device does (base mode, modes also accepted),
+    /// not a request: in J1 the client never writes the parameter `with-defaults` into `get-config`
+    /// nor `get`, and reads the configuration in the announced base mode.
     pub with_defaults: Option<CapabilityWithDefaults>,
-    /// Capacité `yang-library` (RFC 7950 §5.6.4), si annoncée.
+    /// Capability `yang-library` (RFC 7950 §5.6.4), if announced.
     pub library: Option<LibraryIdentifier>,
-    /// URI des modules annoncés (celles qui portent un paramètre `module=`), telles que
-    /// reçues, dans l'ordre du `<hello>`.
+    /// URIs of the announced modules (those carrying a `module=`
+    /// parameter), as received, in the order of the `<hello>`.
     pub announced_modules: Vec<String>,
-    /// Toutes les capacités, telles que reçues, dans l'ordre du `<hello>`.
+    /// All capabilities, as received, in the order of the `<hello>`.
     pub all_of_them: Vec<String>,
 }
 
 impl Capabilities {
-    /// Analyse une liste d'URI de capacités.
+    /// Parses a list of capability URIs.
     pub fn from_uris(uris: &[String]) -> Result<Capabilities, ConnectionError> {
         let mut c = Capabilities {
             all_of_them: uris.to_vec(),
@@ -188,20 +188,20 @@ impl Capabilities {
         Ok(c)
     }
 
-    /// Analyse un document `<hello>` (octets d'un message complet, d'un fichier de test par
-    /// exemple). Le `session-id`, s'il y en a un, est ignoré ici.
+    /// Parses a `<hello>` document (bytes of a complete message, of a
+    /// test file for example). The `session-id`, if any, is ignored here.
     pub fn from_hello_xml(hello: &[u8]) -> Result<Capabilities, ConnectionError> {
         let (caps, _) = parse_hello_xml(hello)?;
         Capabilities::from_uris(&caps)
     }
 
-    /// `true` si une capacité reçue a cette URI, paramètres exclus de la comparaison.
+    /// `true` if a received capability has this URI, parameters excluded from the comparison.
     pub fn announcement(&self, uri: &str) -> bool {
         self.all_of_them.iter().any(|c| c.split('?').next() == Some(uri))
     }
 }
 
-/// Analyse locale de la capacité `yang-library`.
+/// Local parsing of the capability `yang-library`.
 fn parse_library_identifier(
     uris: &[String],
 ) -> Result<Option<LibraryIdentifier>, ConnectionError> {
@@ -361,7 +361,7 @@ fn char_hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Analyse un document XML `<hello>` et rend `(capacités, session_id_optionnel)`.
+/// Parses an XML document `<hello>` and returns `(capacités, session_id_optionnel)`.
 fn parse_hello_xml(hello: &[u8]) -> Result<(Vec<String>, Option<u32>), ConnectionError> {
     let text = std::str::from_utf8(hello).map_err(|e| ConnectionError::XmlInvalid {
         reason: format!("UTF-8 invalide : {e}"),
@@ -487,16 +487,16 @@ fn parse_hello_xml(hello: &[u8]) -> Result<(Vec<String>, Option<u32>), Connectio
     Ok((capabilities, session_id))
 }
 
-/// Filtre de lecture (`<filter>`, RFC 6241 §6 et §8.9).
+/// Read filter (`<filter>`, RFC 6241 §6 and §8.9).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Filter {
-    /// Filtre de sous-arbre : contenu XML du `<filter type="subtree">`, octets copiés tels quels.
+    /// Subtree filter: XML content of the `<filter type="subtree">`, bytes copied as is.
     Subtree(Vec<u8>),
-    /// Filtre XPath (`<filter type="xpath" select="…"/>`) ; exige `:xpath`.
+    /// XPath filter (`<filter type="xpath" select="…"/>`); requires `:xpath`.
     XPath(String),
 }
 
-/// Paramètre `test-option` d'`edit-config` (RFC 6241 §8.6.5.1 ; exige `:validate`).
+/// Parameter `test-option` of `edit-config` (RFC 6241 §8.6.5.1; requires `:validate`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionTest {
     /// `test-then-set`.
@@ -517,7 +517,7 @@ impl OptionTest {
     }
 }
 
-/// Paramètre `error-option` d'`edit-config` (RFC 6241 §7.2 ; `rollback-on-error` exige
+/// Parameter `error-option` of `edit-config` (RFC 6241 §7.2; `rollback-on-error` requires
 /// `:rollback-on-error`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorOption {
@@ -539,26 +539,26 @@ impl ErrorOption {
     }
 }
 
-/// Paramètres facultatifs d'`edit-config` (RFC 6241 §7.2).
+/// Optional parameters of `edit-config` (RFC 6241 §7.2).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct OptionsEdition {
     /// `default-operation` (`merge`, `replace`, `none`).
     pub default_operation: Option<DefaultOperation>,
-    /// `test-option` ; exige `:validate`.
+    /// `test-option`; requires `:validate`.
     pub test: Option<OptionTest>,
-    /// `error-option` ; `RollbackOnError` exige `:rollback-on-error`.
+    /// `error-option`; `RollbackOnError` requires `:rollback-on-error`.
     pub error: Option<ErrorOption>,
 }
 
-/// Observateur des échanges, pour prouver ce qui est réellement envoyé.
+/// Exchange observer, to prove what is actually sent.
 pub trait ExchangeObserver: Send + Sync {
-    /// Message complet envoyé à l'équipement (sans découpage).
+    /// Complete message sent to the device (without splitting).
     fn sent(&self, message: &[u8]);
-    /// Message complet reçu de l'équipement (sans découpage).
+    /// Complete message received from the device (without splitting).
     fn received(&self, message: &[u8]);
 }
 
-/// Trait d'effacement de type pour le transport sous-jacent.
+/// Type-erasure trait for the underlying transport.
 trait TransportClient: Send {
     fn send_msg<'a>(
         &'a mut self,
@@ -598,7 +598,7 @@ where
     }
 }
 
-/// Client d'une session NETCONF ouverte.
+/// Client of an open NETCONF session.
 pub struct ClientNetconf {
     transport: Option<Box<dyn TransportClient>>,
     capabilities: Capabilities,
@@ -613,8 +613,8 @@ pub struct ClientNetconf {
 }
 
 impl ClientNetconf {
-    /// Ouvre la session : envoie le `<hello>` du client **sans attendre** celui du serveur,
-    /// lit le `<hello>` du serveur, choisit la version de base, passe aux morceaux si `base:1.1` est commune.
+    /// Opens the session: sends the client's `<hello>` **without waiting** for the server's, reads
+    /// the server's `<hello>`, chooses the base version, switches to chunks if `base:1.1` is common.
     pub async fn open<F>(
         transport: TransportNetconf<F>,
         capabilities_client: &[String],
@@ -625,7 +625,7 @@ impl ClientNetconf {
         Self::open_with_observer(transport, capabilities_client, None).await
     }
 
-    /// Comme [`ClientNetconf::open`], avec un observateur qui voit aussi les deux `<hello>`.
+    /// As [`ClientNetconf::open`], with an observer that also sees both `<hello>`.
     pub async fn open_with_observer<F>(
         mut transport: TransportNetconf<F>,
         capabilities_client: &[String],
@@ -762,50 +762,50 @@ impl ClientNetconf {
         })
     }
 
-    /// Branche un observateur pour les messages suivants (remplace le précédent).
+    /// Attaches an observer for the following messages (replaces the previous one).
     pub fn with_observer(mut self, observer: Arc<dyn ExchangeObserver>) -> ClientNetconf {
         self.observer = Some(observer);
         self
     }
 
-    /// Donne à l'équipement un nom pour les erreurs (par défaut le nom du transport).
+    /// Gives the device a name for errors (by default the transport name).
     pub fn with_name(mut self, name: &str) -> ClientNetconf {
         self.device_name = name.to_owned();
         self
     }
 
-    /// Capacités annoncées par l'équipement.
+    /// Capabilities announced by the device.
     pub fn capabilities(&self) -> &Capabilities {
         &self.capabilities
     }
 
-    /// Réglages du profil calculés à l'ouverture.
+    /// Profile settings computed at opening.
     pub fn settings(&self) -> Option<&EffectiveSettings> {
         self.settings.as_ref()
     }
 
-    /// Attache des réglages à un client ouvert à la main (tests).
+    /// Attaches settings to a client opened by hand (tests).
     pub fn with_settings(mut self, settings: EffectiveSettings) -> ClientNetconf {
         self.settings = Some(settings);
         self
     }
 
-    /// `session-id` donné par l'équipement dans son `<hello>`.
+    /// `session-id` given by the device in its `<hello>`.
     pub fn id_session(&self) -> u32 {
         self.id_session
     }
 
-    /// `true` tant que la session peut servir.
+    /// `true` as long as the session can be used.
     pub fn is_usable(&self) -> bool {
         self.usable
     }
 
-    /// Avertissements de la dernière opération réussie.
+    /// Warnings of the last successful operation.
     pub fn last_warnings(&self) -> &[RpcError] {
         &self.last_warnings
     }
 
-    /// Exécute un échange RPC complet avec gestion du `message-id`, délais, annulation et observation.
+    /// Runs a complete RPC exchange with handling of the `message-id`, timeouts, cancellation and observation.
     async fn execute_rpc(
         &mut self,
         operation: &str,
@@ -975,7 +975,7 @@ impl ClientNetconf {
         }
     }
 
-    /// `<get-config>` (RFC 6241 §7.1). Rend l'intérieur de `<data>`.
+    /// `<get-config>` (RFC 6241 §7.1). Returns the inside of `<data>`.
     pub async fn get_config(
         &mut self,
         source: IdDatastore,
@@ -993,7 +993,7 @@ impl ClientNetconf {
         extract_data_with_namespaces(&rpc_response, &self.device_name, "get-config")
     }
 
-    /// `<get>` (RFC 6241 §7.7) : configuration et état. Rend l'intérieur de `<data>`.
+    /// `<get>` (RFC 6241 §7.7): configuration and state. Returns the inside of `<data>`.
     pub async fn get(&mut self, filter: Option<&Filter>) -> Result<Vec<u8>, ConnectionError> {
         let mut body = b"<get>".to_vec();
         if let Some(f) = filter {
@@ -1037,7 +1037,7 @@ impl ClientNetconf {
         }
     }
 
-    /// `<edit-config>` (RFC 6241 §7.2). `config` est le contenu exact de `<config>` : aucun octet n'est modifié.
+    /// `<edit-config>` (RFC 6241 §7.2). `config` is the exact content of `<config>`: no byte is modified.
     pub async fn edit_config(
         &mut self,
         target: IdDatastore,
@@ -1127,7 +1127,7 @@ impl ClientNetconf {
         verify_response_ok(&response, &self.device_name, "unlock")
     }
 
-    /// `<commit/>` (RFC 6241 §8.3.4.1). Sans `confirmed` en J1.
+    /// `<commit/>` (RFC 6241 §8.3.4.1). Without `confirmed` in J1.
     pub async fn commit(&mut self) -> Result<(), ConnectionError> {
         if !self.capabilities.candidate {
             return Err(ConnectionError::Operation {
@@ -1142,12 +1142,12 @@ impl ClientNetconf {
         verify_response_ok(&response, &self.device_name, "commit")
     }
 
-    /// Commit confirmé (RFC 6241 §8.4.1) : `<commit><confirmed/><confirm-timeout>N</confirm-timeout>`
-    /// suivi de `<persist>Day</persist>` si `persist` est donné ; `N` est le délai en secondes entières.
+    /// Confirmed commit (RFC 6241 §8.4.1): `<commit><confirmed/><confirm-timeout>N</confirm-timeout>`
+    /// followed by `<persist>Day</persist>` if `persist` is given; `N` is the timeout in whole seconds.
     ///
-    /// Contrôles locaux, sans rien envoyer : capacité `:confirmed-commit` annoncée (sinon
-    /// `AbsentCapability`), délai d'au moins une seconde et jeton non vide (sinon `DeniedOperation`).
-    /// Le jeton est échappé en XML.
+    /// Local checks, sending nothing: capability `:confirmed-commit` announced (otherwise
+    /// `AbsentCapability`), timeout of at least one second and non-empty token (otherwise `DeniedOperation`).
+    /// The token is XML-escaped.
     ///
     /// ```no_run
     /// # async fn f(mut client: nos_connect::netconf_client::ClientNetconf) {
@@ -1204,8 +1204,8 @@ impl ClientNetconf {
         verify_response_ok(&response, &self.device_name, "commit")
     }
 
-    /// Confirme un commit confirmé : `<commit/>` sans `persist_id` (même session), sinon
-    /// `<commit><persist-id>Day</persist-id></commit>` (RFC 6241 §8.4.1). Mêmes contrôles locaux.
+    /// Confirms a confirmed commit: `<commit/>` without `persist_id` (same session), otherwise
+    /// `<commit><persist-id>Day</persist-id></commit>` (RFC 6241 §8.4.1). Same local checks.
     ///
     /// ```no_run
     /// # async fn f(mut client: nos_connect::netconf_client::ClientNetconf) {
@@ -1249,9 +1249,9 @@ impl ClientNetconf {
         verify_response_ok(&response, &self.device_name, "commit")
     }
 
-    /// Annule un commit confirmé : `<cancel-commit/>` ou
-    /// `<cancel-commit><persist-id>Day</persist-id></cancel-commit>` (RFC 6241 §8.4.4.1). Exige
-    /// `:confirmed-commit:1.1` (sinon `AbsentCapability`).
+    /// Cancels a confirmed commit: `<cancel-commit/>` or
+    /// `<cancel-commit><persist-id>Day</persist-id></cancel-commit>` (RFC 6241 §8.4.4.1). Requires
+    /// `:confirmed-commit:1.1` (otherwise `AbsentCapability`).
     ///
     /// ```no_run
     /// # async fn f(mut client: nos_connect::netconf_client::ClientNetconf) {
@@ -1287,10 +1287,10 @@ impl ClientNetconf {
         verify_response_ok(&response, &self.device_name, "cancel-commit")
     }
 
-    /// Prolonge une attente : commit confirmé de suite qui identifie l'attente existante par son
-    /// `persist-id` (RFC 6241 §8.4.1) :
+    /// Extends a wait: confirmed commit that follows, identifying the existing wait by its
+    /// `persist-id` (RFC 6241 §8.4.1):
     /// `<commit><confirmed/><confirm-timeout>N</confirm-timeout><persist-id>Day</persist-id>[<persist>NJ</persist>]</commit>`.
-    /// Mêmes contrôles locaux que `confirmed_commit` ; `persist_id` vide : `DeniedOperation`.
+    /// Same local checks as `confirmed_commit`; `persist_id` empty: `DeniedOperation`.
     ///
     /// ```no_run
     /// # async fn f(mut client: nos_connect::netconf_client::ClientNetconf) {
@@ -1360,7 +1360,7 @@ impl ClientNetconf {
         verify_response_ok(&response, &self.device_name, "discard-changes")
     }
 
-    /// `<validate>` d'un datastore (RFC 6241 §8.6.4.1).
+    /// `<validate>` of a datastore (RFC 6241 §8.6.4.1).
     pub async fn validate(&mut self, source: IdDatastore) -> Result<(), ConnectionError> {
         if !self.capabilities.validate {
             return Err(ConnectionError::Operation {
@@ -1377,7 +1377,7 @@ impl ClientNetconf {
         verify_response_ok(&response, &self.device_name, "validate")
     }
 
-    /// `<close-session/>` (RFC 6241 §7.8), puis fermeture du transport.
+    /// `<close-session/>` (RFC 6241 §7.8), then closing of the transport.
     pub async fn close_session(mut self) -> Result<(), ConnectionError> {
         let t = match self.transport.take() {
             Some(t) => t,
@@ -1403,7 +1403,7 @@ impl ClientNetconf {
         }
     }
 
-    /// `<copy-config>` (RFC 6241 §7.3) entre deux datastores.
+    /// `<copy-config>` (RFC 6241 §7.3) between two datastores.
     pub async fn copy_config(
         &mut self,
         source: IdDatastore,
@@ -1457,14 +1457,14 @@ impl ClientNetconf {
         verify_response_ok(&response, &self.device_name, "delete-config")
     }
 
-    /// `<kill-session>` d'une autre session (RFC 6241 §7.9).
+    /// `<kill-session>` of another session (RFC 6241 §7.9).
     pub async fn kill_session(&mut self, id: u32) -> Result<(), ConnectionError> {
         let body = format!("<kill-session><session-id>{id}</session-id></kill-session>");
         let response = self.execute_rpc("kill-session", body.as_bytes()).await?;
         verify_response_ok(&response, &self.device_name, "kill-session")
     }
 
-    /// `<get-schema>` (RFC 6022 §3.1). Rend le texte du module (contenu de `<data>`, entités décodées).
+    /// `<get-schema>` (RFC 6022 §3.1). Returns the module text (content of `<data>`, entities decoded).
     pub async fn get_schema(
         &mut self,
         identifier: &str,
@@ -1497,7 +1497,7 @@ impl ClientNetconf {
         extract_schema_text(&response, &self.device_name, "get-schema")
     }
 
-    /// Envoie un corps de `<rpc>` quelconque et rend l'intérieur du `<rpc-reply>`.
+    /// Sends a body of any `<rpc>` and returns the inside of the `<rpc-reply>`.
     pub async fn rpc_raw(&mut self, content: &[u8]) -> Result<Vec<u8>, ConnectionError> {
         let response = self.execute_rpc("rpc-brut", content).await?;
         extract_rpc_reply_body(&response, &self.device_name, "rpc-brut")
@@ -1555,7 +1555,7 @@ struct RpcResponseAnalysis {
     warnings: Vec<RpcError>,
 }
 
-/// Analyse un `<rpc-reply>` complet et vérifie le `message-id` et les éventuelles `<rpc-error>`.
+/// Parses a complete `<rpc-reply>` and checks the `message-id` and any `<rpc-error>`.
 fn parse_rpc_response(
     xml: &[u8],
     expected_id: u32,
@@ -1643,7 +1643,7 @@ fn parse_rpc_response(
     })
 }
 
-/// Analyse les éléments `<rpc-error>` d'un `<rpc-reply>`.
+/// Parses the `<rpc-error>` elements of a `<rpc-reply>`.
 fn extract_rpc_errors(xml: &[u8]) -> Result<Vec<RpcError>, ConnectionError> {
     let text = std::str::from_utf8(xml).map_err(|e| ConnectionError::XmlInvalid {
         reason: format!("UTF-8 invalide : {e}"),
@@ -1861,7 +1861,7 @@ fn extract_rpc_errors(xml: &[u8]) -> Result<Vec<RpcError>, ConnectionError> {
     Ok(errors)
 }
 
-/// Vérifie qu'une réponse RPC contient `<ok/>`.
+/// Checks that an RPC reply contains `<ok/>`.
 fn verify_response_ok(
     response: &[u8],
     device_name: &str,
@@ -1933,7 +1933,7 @@ fn verify_response_ok(
     }
 }
 
-/// Extrait le contenu intérieur de `<rpc-reply>` pour `rpc_raw`.
+/// Extracts the inner content of `<rpc-reply>` for `rpc_raw`.
 fn extract_rpc_reply_body(
     response: &[u8],
     device_name: &str,
@@ -1964,7 +1964,7 @@ fn extract_rpc_reply_body(
     })
 }
 
-/// Extrait le texte d'un module depuis la réponse `<get-schema>`.
+/// Extracts the module text from the `<get-schema>` reply.
 fn extract_schema_text(
     response: &[u8],
     device_name: &str,
@@ -2039,7 +2039,7 @@ fn extract_schema_text(
     Ok(content)
 }
 
-/// Extrait l'intérieur de `<data>` avec héritage des espaces de noms de `<rpc-reply>` et `<data>`.
+/// Extracts the inside of `<data>` with inheritance of the namespaces of `<rpc-reply>` and `<data>`.
 fn extract_data_with_namespaces(
     response: &[u8],
     device_name: &str,
@@ -2160,8 +2160,8 @@ fn extract_data_with_namespaces(
     Ok(outcome.into_bytes())
 }
 
-/// Analyse les éléments de premier niveau dans `xml_fragment`, supprime les blancs entre eux,
-/// et ajoute à chacun les déclarations `xmlns` héritées qu'il ne redéfinit pas.
+/// Parses the top-level elements in `xml_fragment`, removes the whitespace between them,
+/// and adds to each the inherited `xmlns` declarations it does not redefine.
 fn inject_namespaces(
     xml_fragment: &str,
     inherited_namespaces: &BTreeMap<String, String>,
@@ -2213,7 +2213,7 @@ fn inject_namespaces(
     Ok(outcome)
 }
 
-/// Injecte les namespaces dans la première balise d'un fragment d'élément XML.
+/// Injects the namespaces into the first tag of an XML element fragment.
 fn enrich_opening_tag(
     raw_elem: &str,
     inherited_items: &BTreeMap<String, String>,
@@ -2263,36 +2263,36 @@ fn enrich_opening_tag(
     }
 }
 
-/// Ce que M4 et M5 demandent à une session. Implémenté par [`ClientNetconf`].
+/// What M4 and M5 ask of a session. Implemented by [`ClientNetconf`].
 pub trait DeviceSession: Send {
-    /// Capacités annoncées par l'équipement.
+    /// Capabilities announced by the device.
     fn capabilities(&self) -> &Capabilities;
 
-    /// `false` quand la session est inutilisable.
+    /// `false` when the session is unusable.
     fn is_usable(&self) -> bool;
 
-    /// Réglages du profil calculés à l'ouverture depuis le `<hello>`.
+    /// Profile settings computed at opening from the `<hello>`.
     fn settings(&self) -> Option<&EffectiveSettings>;
 
-    /// Avertissements de la dernière opération réussie. Par défaut : aucun.
+    /// Warnings of the last successful operation. Default: none.
     fn last_warnings(&self) -> &[RpcError] {
         &[]
     }
 
-    /// `get-config` : intérieur de `<data>`.
+    /// `get-config`: inside of `<data>`.
     fn read_config(
         &mut self,
         source: IdDatastore,
         filter: Option<&Filter>,
     ) -> impl Future<Output = Result<Vec<u8>, ConnectionError>> + Send;
 
-    /// `get` : intérieur de `<data>`.
+    /// `get`: inside of `<data>`.
     fn read_state(
         &mut self,
         filter: Option<&Filter>,
     ) -> impl Future<Output = Result<Vec<u8>, ConnectionError>> + Send;
 
-    /// `get-schema` : texte du module.
+    /// `get-schema`: module text.
     fn obtain_schema(
         &mut self,
         identifier: &str,
@@ -2300,7 +2300,7 @@ pub trait DeviceSession: Send {
         format: &str,
     ) -> impl Future<Output = Result<String, ConnectionError>> + Send;
 
-    /// `edit-config` : `config` est copié tel quel dans `<config>`.
+    /// `edit-config`: `config` is copied as is into `<config>`.
     fn edit(
         &mut self,
         target: IdDatastore,
@@ -2329,10 +2329,10 @@ pub trait DeviceSession: Send {
     /// `commit`.
     fn validate_candidate(&mut self) -> impl Future<Output = Result<(), ConnectionError>> + Send;
 
-    /// `commit` confirmé (RFC 6241 §8.4.1).
+    /// `commit` confirmed (RFC 6241 §8.4.1).
     ///
-    /// Corps par défaut : `AbsentCapability { capability: "confirmed-commit" }` (les doublures qui
-    /// n'implémentent pas le commit confirmé compilent sans changement).
+    /// Default body: `AbsentCapability { capability: "confirmed-commit" }` (the test doubles that do not
+    /// implement confirmed commit compile without change).
     fn confirmed_commit(
         &mut self,
         _timeout: Duration,
@@ -2345,10 +2345,10 @@ pub trait DeviceSession: Send {
         }
     }
 
-    /// Confirmation d'un commit confirmé (`<commit/>` ou avec `<persist-id>`).
+    /// Confirmation of a confirmed commit (`<commit/>` or with `<persist-id>`).
     ///
-    /// Corps par défaut : `AbsentCapability { capability: "confirmed-commit" }` (les doublures qui
-    /// n'implémentent pas le commit confirmé compilent sans changement).
+    /// Default body: `AbsentCapability { capability: "confirmed-commit" }` (the test doubles that do not
+    /// implement confirmed commit compile without change).
     fn confirm_commit(
         &mut self,
         _persist_id: Option<&str>,
@@ -2362,8 +2362,8 @@ pub trait DeviceSession: Send {
 
     /// `cancel-commit` (RFC 6241 §8.4.4.1).
     ///
-    /// Corps par défaut : `AbsentCapability { capability: "confirmed-commit" }` (les doublures qui
-    /// n'implémentent pas le commit confirmé compilent sans changement).
+    /// Default body: `AbsentCapability { capability: "confirmed-commit" }` (the test doubles that do not
+    /// implement confirmed commit compile without change).
     fn cancel_commit(
         &mut self,
         _persist_id: Option<&str>,
@@ -2375,10 +2375,10 @@ pub trait DeviceSession: Send {
         }
     }
 
-    /// Commit confirmé de suite qui identifie l'attente par son `persist-id` (prolongation).
+    /// Confirmed commit that follows and identifies the wait by its `persist-id` (extension).
     ///
-    /// Corps par défaut : `AbsentCapability { capability: "confirmed-commit" }` (les doublures qui
-    /// n'implémentent pas le commit confirmé compilent sans changement).
+    /// Default body: `AbsentCapability { capability: "confirmed-commit" }` (the test doubles that do not
+    /// implement confirmed commit compile without change).
     fn commit_confirmed_extended(
         &mut self,
         _timeout: Duration,
@@ -2395,7 +2395,7 @@ pub trait DeviceSession: Send {
     /// `discard-changes`.
     fn abandon(&mut self) -> impl Future<Output = Result<(), ConnectionError>> + Send;
 
-    /// `close-session`, puis fermeture du transport.
+    /// `close-session`, then closing of the transport.
     fn close(self) -> impl Future<Output = Result<(), ConnectionError>> + Send
     where
         Self: Sized;
@@ -2498,12 +2498,12 @@ impl DeviceSession for ClientNetconf {
     }
 }
 
-/// Ouvre des sessions vers un équipement.
+/// Opens sessions to a device.
 pub trait Connector: Send + Sync {
-    /// Type de session rendu.
+    /// Session type returned.
     type Session: DeviceSession;
 
-    /// Ouvre une session (connexion, vérification de la clé d'hôte, authentification, `<hello>`).
+    /// Opens a session (connection, host key check, authentication, `<hello>`).
     fn open(
         &self,
         target: &SshTarget,
@@ -2511,7 +2511,7 @@ pub trait Connector: Send + Sync {
     ) -> impl Future<Output = Result<Self::Session, ConnectionError>> + Send;
 }
 
-/// Connecteur réel : SSH (`russh`) puis `<hello>`.
+/// Real connector: SSH (`russh`) then `<hello>`.
 #[derive(Debug, Clone)]
 pub struct NetconfConnector {
     _client_capabilities: Vec<String>,
@@ -2520,7 +2520,7 @@ pub struct NetconfConnector {
 }
 
 impl NetconfConnector {
-    /// Connecteur d'un profil : délais du profil, réglages calculés à chaque ouverture.
+    /// Connector of a profile: timeouts of the profile, settings computed at each opening.
     pub fn per_profile(profile: DeviceProfile) -> NetconfConnector {
         NetconfConnector {
             _client_capabilities: vec![CAP_BASE_1_0.to_owned(), CAP_BASE_1_1.to_owned()],
@@ -2529,7 +2529,7 @@ impl NetconfConnector {
         }
     }
 
-    /// Connecteur avec `base:1.0`, `base:1.1` et les délais par défaut.
+    /// Connector with `base:1.0`, `base:1.1` and the default timeouts.
     pub fn new() -> NetconfConnector {
         NetconfConnector {
             _client_capabilities: vec![CAP_BASE_1_0.to_owned(), CAP_BASE_1_1.to_owned()],
@@ -2538,7 +2538,7 @@ impl NetconfConnector {
         }
     }
 
-    /// Règle les délais (par exemple ceux d'un profil).
+    /// Sets the timeouts (for example those of a profile).
     pub fn with_timeouts(self, timeouts: TransportTimeouts) -> NetconfConnector {
         NetconfConnector {
             _timeouts: timeouts,
@@ -2546,7 +2546,7 @@ impl NetconfConnector {
         }
     }
 
-    /// Remplace les capacités annoncées par le client.
+    /// Replaces the capabilities announced by the client.
     pub fn with_client_capabilities(self, capabilities: Vec<String>) -> NetconfConnector {
         NetconfConnector {
             _client_capabilities: capabilities,
@@ -2711,11 +2711,11 @@ mod tests {
         assert!(c.announcement(CAP_CANDIDATE));
         assert!(!c.announcement("urn:inconnue"));
 
-        // Paramètre répété -> rejeté
+        // Repeated parameter -> rejected
         let repeated = vec!["urn:ietf:params:netconf:capability:yang-library:1.1?revision=2019-01-04&revision=2019-01-05&content-id=id1".to_owned()];
         assert!(Capabilities::from_uris(&repeated).is_err());
 
-        // Pourcentage mal formé -> rejeté
+        // Malformed percentage -> rejected
         let percent_bad = vec!["urn:ietf:params:netconf:capability:yang-library:1.1?revision=2019-01-%ZZ&content-id=id1".to_owned()];
         assert!(Capabilities::from_uris(&percent_bad).is_err());
     }
@@ -2845,7 +2845,7 @@ mod tests {
         assert_eq!(body, b"<ok/>");
     }
 
-    // Test unitaire interne : constructeurs du connecteur.
+    // Internal unit test: connector constructors.
     // exigence: BRIEF-TEST-1
     #[test]
     fn netconf_connector_builders() {
@@ -2890,7 +2890,7 @@ mod tests {
         assert_eq!(enriched_empty, "<config xmlns:a=\"urn:a\"/>");
     }
 
-    // Test unitaire interne : accesseurs client et trait SessionEquipement.
+    // Internal unit test: client accessors and SessionEquipement trait.
     // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn client_netconf_accessors_and_session_trait() {
@@ -2962,7 +2962,7 @@ mod tests {
         assert!(s.contains("<data>valeur-imbriquee</data>"));
         assert!(s.contains("<data/>"));
 
-        // Un <data/> enfant direct rend une charge vide
+        // A direct child <data/> returns an empty payload
         let empty_direct = b"<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><data/></rpc-reply>";
         let empty_result = extract_data_with_namespaces(empty_direct, "eq", "get").unwrap();
         assert!(empty_result.is_empty());
@@ -2971,15 +2971,15 @@ mod tests {
     // exigence: RFC6241-4.1-MUST-2
     #[test]
     fn verify_response_ok_prefixed_and_rpc_error_in_data() {
-        // Préfixe nc:ok/ permis
+        // nc:ok/ prefix allowed
         let ok_pref = b"<nc:rpc-reply xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><nc:ok/></nc:rpc-reply>";
         assert!(verify_response_ok(ok_pref, "eq", "test").is_ok());
 
-        // <ok/> dans <data> ne doit pas être pris pour un succès
+        // <ok/> inside <data> must not be taken for a success
         let bogus_ok = b"<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><data><ok/></data></rpc-reply>";
         assert!(verify_response_ok(bogus_ok, "eq", "test").is_err());
 
-        // <rpc-error> dans <data> ne doit pas compter comme erreur RPC
+        // <rpc-error> inside <data> must not count as an RPC error
         let bogus_err = b"<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><data><system><rpc-error><error-message>fake</error-message></rpc-error></system></data></rpc-reply>";
         let errs = extract_rpc_errors(bogus_err).expect("analyse valide");
         assert!(

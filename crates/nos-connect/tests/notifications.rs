@@ -1,4 +1,4 @@
-//! Tests verrouillés des notifications NETCONF et de leur répartiteur borné.
+//! Locked tests of NETCONF notifications and of their bounded dispatcher.
 
 use std::collections::VecDeque;
 use std::future::Future;

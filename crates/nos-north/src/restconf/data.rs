@@ -1,41 +1,41 @@
-//! Ressources de données RESTCONF (contrat de WP402, J4) : `/restconf/data`, méthodes `GET`, `HEAD`,
-//! `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` (RFC 8040 §3.5, §4), lecture de l'URI, corps d'erreur.
+//! RESTCONF data resources (contract of WP402, J4): `/restconf/data`, methods `GET`, `HEAD`,
+//! `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` (RFC 8040 §3.5, §4), reading of the URI, error body.
 //!
-//! # Cycle d'une requête
+//! # Request cycle
 //!
-//! 1. Le routeur de `restconf.rs` (WP427) authentifie le client (`401` sinon), borne l'URI
-//!    (`ListenerLimits::max_uri_length`, `414`), les en-têtes (`max_headers_size`, `431`) et le
-//!    corps (`message_max_size`, `413`), puis appelle [`process`] avec la [`RestconfRequest`].
-//! 2. L'URI est analysé **en deux passes** : [`extract_device`] (pure) repère
-//!    `devices/device=<id>/config` ; le routeur charge alors le schéma de cet équipement
-//!    (`Core::schema_device`) ; [`parse_uri`] décode ensuite avec le schéma préchargé.
-//! 3. Une lecture appelle `Core::read_config` ou `read_state`, puis encode le chemin demandé. Une
-//!    écriture appelle `Core::prepare_plan` puis `apply_plan` : **une**
-//!    transaction M4, **sans passer par `candidate`** (qui est partagé et protégé par les verrous).
-//!    Le comportement est celui de `RFC8040-1.4-MUST-1` (validation puis commit aussitôt). Message
-//!    de commit `restconf <MÉTHODE> <uri>` ; la réponse porte `Nos-Transaction-Id`. Un verrou
-//!    NETCONF ou un commit confirmé d'une autre session refuse avec `409`.
-//! 4. Une erreur devient un corps `ietf-restconf:errors` ([`error_response`]) avec le statut de
-//!    `errors::status_http`. Une réponse plus grande que `max_response_size` est remplacée par une
-//!    erreur `too-big`.
+//! 1. The router of `restconf.rs` (WP427) authenticates the client (`401` otherwise), bounds the URI
+//!    (`ListenerLimits::max_uri_length`, `414`), the headers (`max_headers_size`, `431`) and the
+//!    body (`message_max_size`, `413`), then calls [`process`] with the [`RestconfRequest`].
+//! 2. The URI is parsed **in two passes**: [`extract_device`] (pure) locates
+//!    `devices/device=<id>/config`; the router then loads the schema of this device
+//!    (`Core::schema_device`); [`parse_uri`] then decodes with the preloaded schema.
+//! 3. A read calls `Core::read_config` or `read_state`, then encodes the requested path. A write
+//!    calls `Core::prepare_plan` then `apply_plan`: **one**
+//!    M4 transaction, **without going through `candidate`** (which is shared and protected by locks).
+//!    The behavior is that of `RFC8040-1.4-MUST-1` (validation then immediate commit). Commit message
+//!    `restconf <MÉTHODE> <uri>`; the response carries `Nos-Transaction-Id`. A NETCONF lock or a confirmed commit from
+//!    another session refuses with `409`.
+//! 4. An error becomes an `ietf-restconf:errors` body ([`error_response`]) with the status of
+//!    `errors::status_http`. A response larger than `max_response_size` is replaced by a
+//!    `too-big` error.
 //!
-//! # En-têtes
+//! # Headers
 //!
-//! `OPTIONS` répond `Allow` (et `Accept-Patch: application/yang-data+json, application/yang-data+xml`
-//! pour une ressource de données). Un `405` porte aussi `Allow`. Les réponses de lecture portent
-//! `Cache-Control: no-cache`. `ETag` et `Last-Modified` accompagnent la configuration.
-//! `Last-Modified` reflète le dernier commit global de configuration ; les erreurs d'historique sont
-//! propagées au client sous forme générique.
+//! `OPTIONS` answers `Allow` (and `Accept-Patch: application/yang-data+json, application/yang-data+xml`
+//! for a data resource). A `405` also carries `Allow`. Read responses carry
+//! `Cache-Control: no-cache`. `ETag` and `Last-Modified` accompany the configuration.
+//! `Last-Modified` reflects the last global configuration commit; history errors are propagated to the
+//! client in generic form.
 //!
-//! # Statuts
+//! # Statuses
 //!
-//! Ressource absente (`GET`, `HEAD`, `PATCH`, `DELETE`) : `404` + `invalid-value`, **y compris** une
-//! liste ou liste de feuilles du schéma sans entrée (RFC 8040 §4.3). NSO répond `204` à ce dernier
-//! cas : l'écart est une question ouverte, à comparer par le scénario n° 06 de WP424T. `POST` d'un
-//! enfant existant : `409` + `data-exists`. `Content-Type` absent avec un corps : `400` ; type
-//! inconnu : `415` ; méthode non permise : `405`.
+//! Absent resource (`GET`, `HEAD`, `PATCH`, `DELETE`): `404` + `invalid-value`, **including** a
+//! list or leaf-list of the schema without an entry (RFC 8040 §4.3). NSO responds `204` to this last
+//! case: the gap is an open question, to be compared with scenario no. 06 of WP424T. `POST` of an
+//! existing child: `409` + `data-exists`. `Content-Type` absent with a body: `400`; unknown type: `415`;
+//! method not allowed: `405`.
 //!
-//! Corps : WP412 (lecture) et WP414 (écriture).
+//! Body: WP412 (read) and WP414 (write).
 //!
 //! ```no_run
 //! use nos_north::restconf::data::{process, RestconfRequest};
@@ -72,7 +72,7 @@ use crate::tls::{
     NorthCommitOptions, ReadVersion,
 };
 
-/// Format d'un corps RESTCONF.
+/// Format of a RESTCONF body.
 ///
 /// ```
 /// use nos_north::restconf::data::BodyFormat;
@@ -88,7 +88,7 @@ pub enum BodyFormat {
 }
 
 impl BodyFormat {
-    /// Le type de média. Fonction écrite.
+    /// The media type. Hand-written function.
     ///
     /// ```
     /// use nos_north::restconf::data::BodyFormat;
@@ -103,11 +103,11 @@ impl BodyFormat {
     }
 }
 
-/// Une requête RESTCONF reçue (déjà authentifiée, corps déjà borné).
+/// A received RESTCONF request (already authenticated, body already bounded).
 ///
-/// Le `Debug` est écrit à la main : il ne montre **ni en-têtes ni corps** (`Authorization`, cookies,
-/// valeurs de configuration), seulement la méthode, l'URI sans requête, le nombre d'en-têtes, la
-/// taille du corps et l'identité.
+/// The `Debug` is hand-written: it shows **neither headers nor body** (`Authorization`, cookies,
+/// configuration values), only the method, the URI without query, the number of headers, the
+/// body size and the identity.
 ///
 /// ```
 /// use nos_north::restconf::data::RestconfRequest;
@@ -127,20 +127,20 @@ impl BodyFormat {
 /// ```
 #[derive(Clone)]
 pub struct RestconfRequest {
-    /// Méthode.
+    /// Method.
     pub method: HttpMethod,
-    /// URI brut : chemin et requête (`/restconf/data/...?depth=2`).
+    /// Raw URI: path and query (`/restconf/data/...?depth=2`).
     pub uri: String,
-    /// En-têtes (noms comparés sans tenir compte de la casse).
+    /// Headers (names compared case-insensitively).
     pub in_headers: Vec<(String, String)>,
-    /// Corps (vide sans corps).
+    /// Body (empty if no body).
     pub body: Vec<u8>,
-    /// Identité authentifiée du client.
+    /// Authenticated identity of the client.
     pub identity: Identity,
 }
 
 impl std::fmt::Debug for RestconfRequest {
-    /// Méthode, chemin sans paramètres, nombre d'en-têtes, taille du corps, identité.
+    /// Method, path without parameters, header count, body size, identity.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RequeteRestconf")
             .field("methode", &self.method)
@@ -153,7 +153,7 @@ impl std::fmt::Debug for RestconfRequest {
 }
 
 impl RestconfRequest {
-    /// Valeur du premier en-tête de ce nom (casse ignorée). Fonction écrite.
+    /// Value of the first header with this name (case ignored). Hand-written function.
     ///
     /// ```
     /// use nos_north::restconf::data::RestconfRequest;
@@ -170,8 +170,8 @@ impl RestconfRequest {
     }
 }
 
-/// Une réponse RESTCONF à envoyer. Le `Debug` écrit le statut et les tailles, jamais le corps ni les
-/// valeurs d'en-têtes (`Set-Cookie`, `ETag`).
+/// A RESTCONF response to send. The `Debug` writes the status and the sizes, never the body nor the
+/// header values (`Set-Cookie`, `ETag`).
 ///
 /// ```
 /// use nos_north::restconf::data::RestconfResponse;
@@ -181,17 +181,17 @@ impl RestconfRequest {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct RestconfResponse {
-    /// Statut HTTP.
+    /// HTTP status.
     pub status: u16,
-    /// En-têtes (`Content-Type`, `ETag`, `Last-Modified`, `Location`, `Allow`, `Accept-Patch`,
+    /// Headers (`Content-Type`, `ETag`, `Last-Modified`, `Location`, `Allow`, `Accept-Patch`,
     /// `Cache-Control`, `Nos-Transaction-Id`...).
     pub in_headers: Vec<(String, String)>,
-    /// Corps.
+    /// Body.
     pub body: Vec<u8>,
 }
 
 impl std::fmt::Debug for RestconfResponse {
-    /// Statut, nombre d'en-têtes, taille du corps.
+    /// Status, header count, body size.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReponseRestconf")
             .field("statut", &self.status)
@@ -202,7 +202,7 @@ impl std::fmt::Debug for RestconfResponse {
 }
 
 impl RestconfResponse {
-    /// Réponse sans en-tête ni corps. Fonction écrite.
+    /// Response without headers or body. Hand-written function.
     ///
     /// ```
     /// use nos_north::restconf::data::RestconfResponse;
@@ -218,7 +218,7 @@ impl RestconfResponse {
     }
 }
 
-/// Ce qu'un URI désigne dans l'espace `/restconf`.
+/// What a URI designates in the `/restconf` space.
 ///
 /// ```
 /// use nos_north::restconf::data::RestconfResource;
@@ -227,22 +227,22 @@ impl RestconfResponse {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestconfResource {
-    /// `/restconf` : la ressource API (traitée par `discovery`).
+    /// `/restconf`: the API resource (handled by `discovery`).
     ApiRoot,
-    /// `/restconf/data` et dessous : le datastore (cible `NorthboundTarget::Server` avec le chemin vide) ou
-    /// un nœud.
+    /// `/restconf/data` and below: the datastore (target `NorthboundTarget::Server` with the empty path) or
+    /// a node.
     Data(NorthboundTarget),
-    /// `/restconf/operations` : la liste des RPC.
+    /// `/restconf/operations`: the list of RPCs.
     Operations,
-    /// `/restconf/operations/<module>:<rpc>` : une RPC (le chemin est un chemin du serveur).
+    /// `/restconf/operations/<module>:<rpc>`: an RPC (the path is a server path).
     Rpc(NorthboundTarget),
-    /// `/restconf/yang-library-version`, `/restconf/data/ietf-restconf-monitoring:...` : traitées par
+    /// `/restconf/yang-library-version`, `/restconf/data/ietf-restconf-monitoring:...`: handled by
     /// `discovery`.
     Discovery,
 }
 
-/// Résultat de la première passe de l'analyse d'URI : où se trouve, s'il y en a un, le montage d'un
-/// équipement.
+/// Result of the first pass of URI parsing: where the mount of a
+/// device, if any, is located.
 ///
 /// ```
 /// use nos_north::restconf::data::ExtractionUri;
@@ -252,17 +252,17 @@ pub enum RestconfResource {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractionUri {
-    /// L'équipement visé et la partie de l'URI après `config` (déjà décodée en pourcentage), ou
-    /// `None` si l'URI reste dans l'arbre du serveur.
+    /// The targeted device and the part of the URI after `config` (already percent-decoded), or
+    /// `None` if the URI stays in the server tree.
     pub device: Option<(DeviceId, String)>,
 }
 
-/// **Première passe**, pure et sans schéma : repère `devices/device=<id>/config` dans l'URI (sans la
-/// requête `?...`) et rend l'identifiant décodé de l'équipement et le reste de l'URI. Le routeur
-/// charge ensuite le schéma de l'équipement. Fonction pure (cible de fuzzing). Identifiant
-/// invalide : `Protocol` (`invalid-value`, `400`). Corps : WP412.
+/// **First pass**, pure and schema-less: locates `devices/device=<id>/config` in the URI (without the
+/// query `?...`) and returns the decoded device identifier and the rest of the URI. The router
+/// then loads the device schema. Pure function (fuzzing target). Invalid identifier:
+/// `Protocol` (`invalid-value`, `400`). Body: WP412.
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// [`NorthError::Protocol`].
 ///
@@ -301,16 +301,16 @@ pub fn extract_device(uri: &str) -> Result<ExtractionUri, NorthError> {
     Ok(ExtractionUri { device: None })
 }
 
-/// **Seconde passe** : décode un URI RESTCONF **sans** la requête (`?...`) avec les schémas déjà
-/// chargés. `schema_device` est `Some` si et seulement si [`extract_device`] a trouvé un
-/// équipement ; la partie avant `config` est résolue dans `schema_server`, celle après dans le schéma
-/// de l'équipement. Fonction pure (lecteur de fuzzing, aucun accès au cœur).
+/// **Second pass**: decodes a RESTCONF URI **without** the query (`?...`) with the schemas already
+/// loaded. `schema_device` is `Some` if and only if [`extract_device`] found a
+/// device; the part before `config` is resolved in `schema_server`, the part after in the schema
+/// of the device. Pure function (fuzzing reader, no access to the core).
 ///
-/// Règles : encodage en pourcentage (RFC 3986), clés de liste séparées par `,`, préfixe de module sur
-/// le premier nœud et quand le module change (RFC 8040 §3.5.3). Une clé fausse, un nœud inconnu ou un
-/// schéma d'équipement absent donnent `Protocol` (`invalid-value`, ressource cible absente : `404`).
+/// Rules: percent-encoding (RFC 3986), list keys separated by `,`, module prefix on
+/// the first node and when the module changes (RFC 8040 §3.5.3). A wrong key, an unknown node or a
+/// missing device schema give `Protocol` (`invalid-value`, target resource absent: `404`).
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// [`NorthError::Protocol`].
 ///
@@ -384,9 +384,9 @@ pub fn parse_uri(
     Ok(RestconfResource::Data(northbound_target))
 }
 
-/// Point d'entrée des ressources de données : répartit par méthode vers [`read`], [`create`],
-/// [`replace`], [`modify`], [`delete`] ; `OPTIONS` répond `Allow`. Une méthode non permise sur
-/// la ressource : `405` avec `Allow`. Ne rend jamais d'erreur Rust : toute erreur devient une
+/// Entry point for data resources: dispatches by method to [`read`], [`create`],
+/// [`replace`], [`modify`], [`delete`]; `OPTIONS` replies `Allow`. A method not allowed on
+/// the resource: `405` with `Allow`. Never returns a Rust error: every error becomes a
 /// [`RestconfResponse`].
 ///
 /// ```no_run
@@ -487,9 +487,9 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
     rep
 }
 
-/// `GET` et `HEAD` : lit un nœud ou le datastore, selon les paramètres (`content`, `depth`, `fields`,
-/// `exclude`, `with-defaults`), avec `ETag` et `Last-Modified` pour une ressource de configuration.
-/// Tout nœud absent, liste ou liste de feuilles sans entrée comprises : `404` + `invalid-value`.
+/// `GET` and `HEAD`: reads a node or the datastore, depending on the parameters (`content`, `depth`, `fields`,
+/// `exclude`, `with-defaults`), with `ETag` and `Last-Modified` for a configuration resource.
+/// Any absent node, including list or leaf-list without entries: `404` + `invalid-value`.
 ///
 /// ```no_run
 /// use nos_north::restconf::data::{read, RestconfRequest};
@@ -688,9 +688,9 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
             }
         }
     }
-    // Last-Modified est la date du dernier commit global du datastore. Si l'historique ne peut pas
-    // être lu, une lecture sans précondition est servie sans ETag ni Last-Modified (en-têtes
-    // facultatifs) ; avec une précondition, l'erreur est rendue au client.
+    // Last-Modified is the date of the last global commit of the datastore. If the history cannot
+    // be read, an unconditional read is served without ETag or Last-Modified (optional headers);
+    // with a precondition, the error is returned to the client.
     let (etag, last_modified) = match version_http(context, &request.identity).await {
         Ok((version_http, last_modified)) => (
             fingerprint_http(
@@ -1433,8 +1433,8 @@ fn position_insertion(
         .map_err(|error| data_error(error, false))
 }
 
-/// `POST` de création d'un enfant (RFC 8040 §4.4.1) : `201` + `Location`. Enfant existant : `409` +
-/// `data-exists`. Les actions RESTCONF sont gérées dans `operations` (WP413), hors de cette fonction.
+/// `POST` of child creation (RFC 8040 §4.4.1): `201` + `Location`. Existing child: `409` +
+/// `data-exists`. RESTCONF actions are handled in `operations` (WP413), outside this function.
 ///
 /// ```no_run
 /// use nos_north::restconf::data::{create, RestconfRequest};
@@ -1509,8 +1509,8 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
         Ok(None) => return absent(request),
         Err(e) => return error_response(&e, SituationHttp::General, format),
     };
-    // Un conteneur sans présence vide n'existe pas dans l'arbre mais existe pour RFC 8040 : seule
-    // l'instance la plus proche (entrée de liste) doit exister.
+    // An empty presence-less container does not exist in the tree but exists for RFC 8040: only
+    // the closest instance (list entry) must exist.
     if let Some(anchor) = ancestor_instance(&path)
         && running.obtain(&anchor).is_none()
     {
@@ -1564,8 +1564,8 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
     .await
 }
 
-/// `PUT` : remplace ou crée la ressource (`201` si créée, `204` sinon). Corps et URI doivent désigner
-/// la même ressource (`InvalidValue` du codec : `400`). `If-Match` / `If-Unmodified-Since` faux :
+/// `PUT`: replaces or creates the resource (`201` if created, `204` otherwise). Body and URI must designate
+/// the same resource (`InvalidValue` of the codec: `400`). `If-Match` / `If-Unmodified-Since` false:
 /// `412`.
 ///
 /// ```no_run
@@ -1579,7 +1579,7 @@ pub async fn replace(context: &ListenersContext, request: &RestconfRequest) -> R
     write(context, request, false).await
 }
 
-/// `PATCH` de fusion en texte simple (RFC 8040 §4.6.1) : `204`. Ressource absente : `404`.
+/// `PATCH` merge in plain text (RFC 8040 §4.6.1): `204`. Resource absent: `404`.
 ///
 /// ```no_run
 /// use nos_north::restconf::data::{modify, RestconfRequest};
@@ -1592,7 +1592,7 @@ pub async fn modify(context: &ListenersContext, request: &RestconfRequest) -> Re
     write(context, request, true).await
 }
 
-/// `DELETE` : `204`. Ressource absente : `404` + `invalid-value`.
+/// `DELETE`: `204`. Resource absent: `404` + `invalid-value`.
 ///
 /// ```no_run
 /// use nos_north::restconf::data::{delete, RestconfRequest};
@@ -1674,11 +1674,11 @@ pub async fn delete(context: &ListenersContext, request: &RestconfRequest) -> Re
     .await
 }
 
-/// Construit la réponse d'erreur RESTCONF (`ietf-restconf:errors`, RFC 8040 §7.1,
-/// `RFC8040-7.1-MUST-1`) au format demandé : statut tiré de `errors::status_http`, type de contenu
-/// de l'erreur, tous les champs de l'erreur (`error-type`, `error-tag`, `error-app-tag`,
-/// `error-path`, `error-message`, `error-info`), `WWW-Authenticate: Basic realm="nos"` pour un `401`,
-/// `Allow` pour un `405`. Aucun secret dans le corps. Partagée par `data`, `operations` et
+/// Builds the RESTCONF error response (`ietf-restconf:errors`, RFC 8040 §7.1,
+/// `RFC8040-7.1-MUST-1`) in the requested format: status taken from `errors::status_http`, content type
+/// of the error, all error fields (`error-type`, `error-tag`, `error-app-tag`,
+/// `error-path`, `error-message`, `error-info`), `WWW-Authenticate: Basic realm="nos"` for a `401`,
+/// `Allow` for a `405`. No secret in the body. Shared by `data`, `operations` and
 /// `discovery`.
 ///
 /// ```no_run
@@ -2931,8 +2931,8 @@ fn instance_post_path(
     })
 }
 
-/// L'entrée de liste (pas avec prédicat) la plus proche, en remontant depuis `path` lui-même ;
-/// `None` si le chemin ne traverse que des conteneurs.
+/// The closest list entry (not with a predicate), walking up from `path` itself;
+/// `None` if the path only traverses containers.
 fn ancestor_instance(path: &DataPath) -> Option<DataPath> {
     let mut current = path.clone();
     while !current.is_root() {
@@ -3123,7 +3123,7 @@ fn etag_condition_matches(condition: &str, etag: &str, weak: bool) -> bool {
     })
 }
 
-/// Version globale bornée : historique lu une fois, puis empreinte constante en taille.
+/// Bounded global version: history read once, then a fixed-size fingerprint.
 async fn version_http(
     ctx: &ListenersContext,
     identity: &Identity,
@@ -3452,7 +3452,7 @@ mod tests {
         assert_eq!(response.status, 400);
     }
 
-    // Une date géante reçue d'un client est invalide et sera ignorée par les préconditions RFC.
+    // A huge date received from a client is invalid and will be ignored by the RFC preconditions.
     // exigence: BRIEF-TEST-7
     #[test]
     fn date_http_refuses_years_out_of_limits_without_overflow() {
@@ -3463,7 +3463,7 @@ mod tests {
         assert_eq!(date_seconds("Fri, 01 Jan 1969 00:00:00 GMT"), None);
     }
 
-    // Les écritures montées lisent la racine de l'équipement concerné.
+    // Mounted writes read the root of the device concerned.
     // exigence: RFC8040-4.3-MUST-2
     #[test]
     fn root_target_keeps_device() {
@@ -3475,7 +3475,7 @@ mod tests {
         assert_eq!(root_target_read(&target), target);
     }
 
-    // Les entités faibles correspondent à If-None-Match, mais pas à If-Match.
+    // Weak entity tags match If-None-Match, but not If-Match.
     // exigence: RFC8040-3.4.1.2-MUST-1
     #[test]
     fn weak_etags_and_conditional_lists() {
@@ -3508,7 +3508,7 @@ mod tests {
         );
     }
 
-    // Une mauvaise forme du segment device ne doit pas élargir la détection du montage.
+    // A malformed device segment must not widen mount detection.
     // exigence: RFC8040-3.5.3-MUST-1
     #[test]
     fn extraction_device_requires_ncs_module_and_device_prefix() {
@@ -3528,7 +3528,7 @@ mod tests {
         assert!(decode_percent("%+A").is_err());
     }
 
-    // Authentification refusée ne donne jamais un message distinctif au client.
+    // A denied authentication never gives the client a distinctive message.
     // exigence: RFC8040-7.1-MUST-1
     #[test]
     fn authentication_error_is_generic() {
@@ -3541,7 +3541,7 @@ mod tests {
         assert!(!body.contains("nom ou secret erroné"));
     }
 
-    // Le format XML d'erreur conserve chemin, app-tag et info de protocole.
+    // The XML error format keeps path, app-tag and protocol info.
     // exigence: RFC8040-7.1-MUST-1
     #[test]
     fn xml_error_preserves_rfc_fields() {
@@ -3560,7 +3560,7 @@ mod tests {
         assert!(body.contains("<error-info><hint>corriger</hint></error-info>"));
     }
 
-    // L'extraction suit chaque niveau du chemin au lieu d'une recherche récursive par nom.
+    // Extraction follows each level of the path instead of a recursive search by name.
     // exigence: RFC8040-4.3-MUST-4
     #[test]
     fn selection_json_does_not_take_homonym_member_other_parent() {
@@ -3570,7 +3570,7 @@ mod tests {
         assert_eq!(selected, serde_json::json!({"name":1}));
     }
 
-    // Paramètres inconnus ou hors domaine : erreur de protocole 400.
+    // Unknown or out-of-range parameters: protocol error 400.
     // exigence: RFC8040-4.3-MUST-1
     #[test]
     fn parameters_rfc8040_refuse_unknown_and_invalid_values() {
@@ -3581,7 +3581,7 @@ mod tests {
         assert!(validate_uri_parameters("/restconf/data?insert=before", HttpMethod::Post).is_err());
     }
 
-    // Le chemin d'instance POST extrait les clés numériques comme des valeurs lexicales YANG.
+    // The POST instance path extracts numeric keys as YANG lexical values.
     // exigence: RFC8040-4.4.1-MUST-3
     #[test]
     fn location_post_form_instance_with_whole_key() {
@@ -3921,7 +3921,7 @@ mod tests {
         )
     }
 
-    // PATCH à la racine conserve les frères absents du corps et ajoute les présents.
+    // PATCH at the root keeps siblings absent from the body and adds the present ones.
     // exigence: RFC8040-4.6-MUST-1
     #[test]
     fn patch_root_merges_instead_of_replace() {
@@ -3950,7 +3950,7 @@ mod tests {
         assert!(json.contains("new"));
     }
 
-    // Le XML d'une ressource imbriquée est décodé dans le contexte URI et un autre nœud est rejeté.
+    // The XML of a nested resource is decoded in the URI context and another node is rejected.
     // exigence: RFC8040-4.5-MUST-4
     #[test]
     fn xml_body_put_is_anchored_on_resource_uri() {
@@ -3988,7 +3988,7 @@ mod tests {
         );
     }
 
-    // Un corps XML ne peut être utilisé pour écrire un frère situé ailleurs que dans l'URI.
+    // An XML body cannot be used to write a sibling located outside the URI.
     // exigence: RFC8040-4.3-MUST-9
     #[test]
     fn reading_device_cannot_use_server_target() {
@@ -4005,7 +4005,7 @@ mod tests {
         )));
     }
 
-    // content=config exclut toujours l'état ; nonconfig sélectionne l'état seul.
+    // content=config always excludes state; nonconfig selects state only.
     // exigence: RFC8040-4.3-MUST-1
     #[test]
     fn content_selects_configuration_and_state_separately() {
@@ -4015,7 +4015,7 @@ mod tests {
         assert!(!must_include_state(Content::Config, true));
     }
 
-    // La conversion XML contextualisée permet de calculer la Location depuis l'arbre POST.
+    // Context-aware XML conversion allows computing the Location from the POST tree.
     // exigence: RFC8040-4.4.1-MUST-3
     // exigence: RFC8040-4.4.1-MUST-1
     #[test]
@@ -4047,7 +4047,7 @@ mod tests {
         );
     }
 
-    // Les erreurs techniques n'envoient pas le détail au client ; le journal garde l'erreur.
+    // Technical errors do not send details to the client; the log keeps the error.
     // exigence: RFC8040-7.1-MUST-1
     #[test]
     fn data_non_validation_errors_are_generic() {
@@ -4062,7 +4062,7 @@ mod tests {
         assert!(!body.contains("ex-rest:secret"));
     }
 
-    // CheminInconnu est l'erreur de lecture qui autorise une création par PUT.
+    // CheminInconnu is the read error that allows creation by PUT.
     // exigence: RFC8040-4.3-MUST-9
     #[test]
     fn unknown_path_is_missing_resource() {
@@ -4076,7 +4076,7 @@ mod tests {
         assert!(!absent_path_error(&other));
     }
 
-    // Allow reflète les méthodes de la ressource qui a produit le 405.
+    // Allow reflects the methods of the resource that produced the 405.
     // exigence: RFC8040-4.1-MUST-1
     #[test]
     fn allow_is_computed_per_path() {
@@ -4094,7 +4094,7 @@ mod tests {
         );
     }
 
-    // Les éléments d'erreur XML suivent l'ordre du YANG et ne contiennent pas error-severity.
+    // XML error elements follow the YANG order and do not contain error-severity.
     // exigence: RFC8040-7.1-MUST-1
     #[test]
     fn envelope_xml_error_follows_yang_order_without_severity() {
@@ -4115,7 +4115,7 @@ mod tests {
         assert!(!body.contains("error-severity"));
     }
 
-    // Un ETag varie avec le montage, le format, content et with-defaults.
+    // An ETag varies with the mount, the format, content and with-defaults.
     // exigence: RFC8040-3.4.1.2-MUST-2
     #[test]
     fn etag_varies_with_target_and_representation() {
@@ -4163,7 +4163,7 @@ mod tests {
         assert_ne!(base, scoped);
     }
 
-    // Le middleware ne prétend pas filtrer depth/fields tant que son parseur n'est pas intégré.
+    // The middleware does not claim to filter depth/fields until its parser is integrated.
     // exigence: RFC8040-4.3-MUST-1
     #[test]
     fn unapplied_filters_refused() {
@@ -4171,7 +4171,7 @@ mod tests {
         assert!(validate_uri_parameters("/restconf/data?fields=top", HttpMethod::Get).is_ok());
     }
 
-    // Les clés d'URI sont typées/canonisées et une liste intermédiaire doit avoir ses clés.
+    // URI keys are typed/canonicalized and an intermediate list must have its keys.
     // exigence: RFC8040-3.5.3-MUST-9
     #[test]
     fn uri_path_canonizes_keys_and_rejects_intermediate_list_without_key() {
@@ -4208,7 +4208,7 @@ mod tests {
         }
     }
 
-    // NACM autorise la racine mais refuse le chemin de données demandé.
+    // NACM allows the root but denies the requested data path.
     // exigence: RFC8040-4.3-MUST-1
     #[tokio::test]
     async fn get_request_denied_by_nacm_on_target_path() {
@@ -4229,7 +4229,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&response.body).contains("access-denied"));
     }
 
-    // Un PUT XML de la ressource refuse tout frère qui ne se trouve pas sous son URI.
+    // An XML PUT on the resource rejects any sibling not located under its URI.
     // exigence: RFC8040-4.5-MUST-2
     #[tokio::test]
     async fn put_xml_request_refuses_injected_sibling_resources() {
@@ -4267,7 +4267,7 @@ mod tests {
         );
     }
 
-    // Les clés parentales ajoutées par l'enveloppe XML ne comptent pas comme enfants POST.
+    // Parent keys added by the XML envelope do not count as POST children.
     // exigence: RFC8040-4.4.1-MUST-1
     #[tokio::test]
     async fn post_xml_request_counts_children_excluding_parent_keys() {
@@ -4301,7 +4301,7 @@ mod tests {
         );
     }
 
-    // Un POST ne crée pas implicitement un parent absent.
+    // A POST does not implicitly create a missing parent.
     // exigence: RFC8040-4.4-MUST-1
     #[tokio::test]
     async fn post_request_returns_404_if_parent_missing() {
@@ -4326,8 +4326,8 @@ mod tests {
         );
     }
 
-    // Un POST dans un conteneur sans présence encore vide crée l'entrée (RFC 8040 §4.4.1) au lieu
-    // de répondre 404 : le conteneur existe même sans enfant.
+    // A POST into a presence-less container still empty creates the entry (RFC 8040 §4.4.1) instead
+    // of replying 404: the container exists even without a child.
     // exigence: BRIEF-TEST-2
     #[tokio::test]
     async fn post_request_in_empty_container_creates() {
@@ -4352,8 +4352,8 @@ mod tests {
             ),
         )
         .await;
-        // Le cœur factice refuse tout plan (500) : ce qui compte est que la requête n'est plus
-        // arrêtée en 404 et qu'un plan de création a bien été demandé.
+        // The fake core refuses every plan (500): what matters is that the request is no longer
+        // stopped with 404 and that a creation plan was indeed requested.
         assert_ne!(
             response.status,
             404,
@@ -4367,7 +4367,7 @@ mod tests {
         );
     }
 
-    /// Contexte dont le cœur factice ne sait pas lire l'historique.
+    /// Context whose fake core cannot read the history.
     fn history_context_outage(
         schema: std::sync::Arc<nos_yang::context::YangContext>,
     ) -> crate::tls::ListenersContext {
@@ -4386,8 +4386,8 @@ mod tests {
         )
     }
 
-    // Historique illisible : un GET sans précondition est servi (200, sans ETag ni
-    // Last-Modified) ; avec `If-Match`, l'erreur est rendue au client.
+    // Unreadable history: an unconditional GET is served (200, without ETag nor
+    // Last-Modified); with `If-Match`, the error is returned to the client.
     // exigence: BRIEF-TEST-2
     #[tokio::test]
     async fn get_request_without_history_served_without_etag() {
@@ -4412,7 +4412,7 @@ mod tests {
         assert_ne!(response.status, 200, "précondition sans historique acceptée");
     }
 
-    // Un GET XML d'une instance de liste ne compte pas ses frères hors prédicat URI.
+    // An XML GET of a list instance does not count its siblings outside the URI predicate.
     // exigence: RFC8040-4.3-MUST-5
     #[tokio::test]
     async fn get_xml_request_instance_does_not_count_siblings() {
@@ -4453,7 +4453,7 @@ mod tests {
         assert!(!String::from_utf8_lossy(&response.body).contains("frere"));
     }
 
-    // POST respecte If-None-Match, ignore If-Modified-Since et accepte l'ETag GET en If-Match fort.
+    // POST honors If-None-Match, ignores If-Modified-Since and accepts the GET ETag in a strong If-Match.
     // exigence: RFC8040-3.4.1.2-MUST-1
     #[tokio::test]
     async fn post_and_put_requests_evaluate_preconditions_per_http() {
@@ -4517,7 +4517,7 @@ mod tests {
         assert_ne!(process(&context, &post).await.status, 412);
     }
 
-    // Le contrôle data-exists POST utilise le chemin d'instance porté par l'arbre décodé.
+    // The POST data-exists check uses the instance path carried by the decoded tree.
     // exigence: RFC8040-4.4.1-MUST-4
     #[tokio::test]
     async fn post_request_device_detected_instance_already_existing() {
@@ -4680,7 +4680,7 @@ mod tests {
         );
     }
 
-    // La validation fields sur une cible d'entrée de liste enlève les prédicats avant le schéma.
+    // Fields validation on a list entry target strips predicates before the schema.
     // exigence: RFC8040-4.8-MUST-1
     #[tokio::test]
     async fn get_fields_on_list_entry_validates_schema_target() {
@@ -4718,7 +4718,7 @@ mod tests {
         assert_eq!(json["ex-rest:item"][0]["id"], 42);
     }
 
-    // L'index des sélections garde un résultat exact sur une liste réaliste de 20 000 entrées.
+    // The selection index keeps an exact result on a realistic list of 20,000 entries.
     // exigence: NSO-NB-RCPARAM-05
     #[tokio::test]
     async fn get_fields_on_twenty_thousand_entries_keeps_exact_field() {
@@ -4767,7 +4767,7 @@ mod tests {
         })));
     }
 
-    // Une entrée de liste absente ne devient pas une ressource vide à la lecture.
+    // A missing list entry does not become an empty resource on read.
     // exigence: RFC8040-4.8-MUST-1
     #[tokio::test]
     async fn get_list_entry_absent_returns_404() {
@@ -4792,7 +4792,7 @@ mod tests {
         );
     }
 
-    // Les sélecteurs d'une entrée de liste terminent même si l'index contient un cycle.
+    // List entry selectors terminate even if the index contains a cycle.
     // exigence: NSO-NB-RCPARAM-06
     #[tokio::test]
     async fn exclude_on_instance_list_does_not_loop() {
@@ -4845,7 +4845,7 @@ mod tests {
         }
     }
 
-    // exclude applique la validation de fields, y compris son joker, avant de filtrer.
+    // exclude applies fields validation, including its wildcard, before filtering.
     // exigence: NSO-NB-RCPARAM-06
     #[tokio::test]
     async fn exclude_validates_schema_and_accepts_wildcard() {
@@ -4881,7 +4881,7 @@ mod tests {
         assert_eq!(invalid.status, 400);
     }
 
-    // Une collection absente filtrée en XML ne produit pas d'entrée fictive.
+    // A missing collection filtered in XML does not produce a fake entry.
     // exigence: RFC8040-4.8-MUST-1
     #[tokio::test]
     async fn absent_list_filtered_xml_is_empty_body() {
@@ -4902,7 +4902,7 @@ mod tests {
         }
     }
 
-    // Une feuille absente est 404, tandis qu'une collection liste absente encode [].
+    // A missing leaf is 404, while a missing list collection encodes [].
     // exigence: RFC8040-4.8-MUST-1
     #[tokio::test]
     async fn empty_target_leaf_missing_404_and_list_missing_empty_array() {
@@ -4935,7 +4935,7 @@ mod tests {
         assert_eq!(json["ex-rest:item"], serde_json::json!([]));
     }
 
-    // PUT conserve insert=first pour déplacer une entrée déjà présente.
+    // PUT keeps insert=first to move an entry already present.
     // exigence: RFC8040-4.5-MUST-5
     #[tokio::test]
     async fn put_insert_first_on_existing_entry_is_applied() {
@@ -4997,7 +4997,7 @@ mod tests {
         assert_eq!(calls_plan.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    // POST résout les points à clé composite et les apostrophes encodées par le vrai lecteur URI.
+    // POST resolves composite-key points and apostrophes encoded by the real URI reader.
     // exigence: RFC8040-4.8.6-MUST-1
     #[tokio::test]
     async fn point_composite_and_apostrophe_pass_through_process() {

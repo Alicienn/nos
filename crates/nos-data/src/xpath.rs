@@ -1,116 +1,116 @@
-//! Évaluation XPath 1.0 sur l'arbre de données (contrat de WP201, J2).
+//! XPath 1.0 evaluation on the data tree (contract of WP201, J2).
 //!
-//! L'évaluateur est écrit en Rust, sur l'arbre typé [`DataTree`] de M2 : on n'utilise pas celui
-//! de libyang à l'exécution. Il sert à la validation complète (`must`, `when`, `leafref`, voir
-//! [`crate::validation`]) et, en J3, aux templates de services.
+//! The evaluator is written in Rust, on the typed tree [`DataTree`] of M2: we do not use the one
+//! of libyang at run time. It serves for full validation (`must`, `when`, `leafref`, see
+//! [`crate::validation`]) and, in J3, for service templates.
 //!
-//! L’évaluateur suit le contrat de WP201. Les constructeurs et accesseurs de [`Prefixes`],
-//! [`XPathLimits`] et [`XPathContext`] sont également définis ici.
+//! The evaluator follows the contract of WP201. The constructors and accessors of [`Prefixes`],
+//! [`XPathLimits`] and [`XPathContext`] are also defined here.
 //!
-//! # Règles
+//! # Rules
 //!
-//! - **Arbre accessible** : l'arbre fourni à [`XPathContext::new`], tel quel (RFC 7950 §6.4.1).
-//!   Les nœuds marqués « défaut » y sont des nœuds comme les autres ; l'évaluateur n'invente aucun
-//!   défaut (la validation lui donne `full_form`, voir [`crate::validation`]). Exception du
-//!   RFC 7950 §6.4.1 : un conteneur sans `presence` dont le parent existe **existe** dans l'arbre
-//!   accessible, même vide : un pas qui le désigne le trouve (chemin normalisé), `string()` rend `""`.
-//!   Un **masque** retire des nœuds de l'arbre accessible ([`XPathContext::with_masked_nodes`] :
-//!   le nœud et ses descendants disparaissent) ou les remplace par un nœud factice
-//!   ([`XPathContext::with_dummy_nodes`] : sans valeur ni enfant). Ils servent à l'évaluation
-//!   d'un `when` (RFC 7950 §7.21.5 : l'arbre accessible exclut les nœuds dont le `when` est faux,
-//!   et l'arbre est « tentativement » modifié pour le `when` lui-même).
-//! - **Ordre** : tout ensemble de nœuds est rendu sans doublon, dans l'**ordre du document**, c'est
-//!   l'ordre de l'arbre (I5 de WP102 : clés, puis nœuds dans l'ordre du schéma, entrées
-//!   `ordered-by system` triées par clés, entrées `ordered-by user` dans l'ordre de l'utilisateur).
-//!   Aucune règle ne doit en dépendre (RFC 7950 §6.4) ; le projet l'impose quand même.
-//! - **Noms** : `path_prefix:name` désigne le nœud de ce nom du module que la table [`Prefixes`] associe
-//!   au préfixe. Un nom **sans préfixe** appartient à l'espace de noms du **nœud courant**
-//!   (`current()`, RFC 7950 §6.4.1) : c'est le module de ce nœud ; si le nœud courant est la
-//!   racine, il désigne un nœud de ce nom dans n'importe quel module. Les axes `attribute` et
-//!   `namespace` rendent toujours l'ensemble vide (un arbre de données n'a ni attribut ni espace
-//!   de noms).
-//! - **`name()`, `local-name()`, `namespace-uri()`** (premier nœud en ordre du document ; sans
-//!   argument : le nœud de contexte ; ensemble vide ou racine : `""`) : `local-name()` est le nom du
-//!   nœud ; `name()` est `module:name` (nom du module YANG, pas son préfixe : même forme que les
-//!   chemins de WP102) ; `namespace-uri()` est l'espace de noms du module du nœud.
-//! - **Valeur-chaîne d'une feuille** (`string()`, comparaisons) : forme canonique du type effectif.
-//!   `identityref` : `path_prefix:name` avec le préfixe déclaré par le module qui définit l'identité
-//!   (`InfoModule::path_prefix`) ; `instance-identifier` : la forme texte du chemin de M2 (noms de
-//!   modules comme préfixes) ; `union` : forme canonique du membre retenu (la `DataValue` porte déjà
-//!   le type effectif) ; `bits` : les noms des bits positionnés séparés par une espace, dans l'ordre
-//!   des positions ; `enumeration` : le nom ; `empty` : `""`.
-//! - **Fonctions** : les 27 fonctions de base de XPath 1.0 (`id()` rend toujours l'ensemble vide,
-//!   `lang()` toujours faux), puis celles de RFC 7950 §10 (`current()`, `re-match()`, `deref()`,
-//!   `derived-from()`, `derived-from-or-self()`, `enum-value()`, `bit-is-set()`). Les fonctions
-//!   propres à NSO (`sort-by`, `compare`, `max`, `min`) ne sont **pas** fournies : elles s'ajoutent
-//!   par [`XPathContext::with_function`] (J3). Une fonction ajoutée ne remplace jamais une fonction
-//!   de base : la fonction de base gagne.
-//! - **Limites** : [`XPathLimits`], appliquées **par expression** (le compteur d'étapes repart de
-//!   zéro à chaque appel d'`evaluate`) ; tout dépassement rend [`XPathError::LimitExceeded`].
-//!   Les parenthèses et appels sont analysés récursivement, mais bornés par `depth` ; configurer
-//!   une valeur exceptionnellement haute expose le parseur à la taille de pile du thread. Aucune
-//!   expression dans les limites par défaut ne provoque de `panic!` ni de boucle sans fin.
+//! - **Accessible tree**: the tree given to [`XPathContext::new`], as is (RFC 7950 §6.4.1).
+//!   Nodes marked “default” there are nodes like the others; the evaluator invents no
+//!   default (validation gives it `full_form`, see [`crate::validation`]). Exception of
+//!   RFC 7950 §6.4.1: a container without `presence` whose parent exists **exists** in the
+//!   accessible tree, even empty: a step that designates it finds it (normalized path), `string()` returns `""`.
+//!   A **mask** removes nodes from the accessible tree ([`XPathContext::with_masked_nodes`]:
+//!   the node and its descendants disappear) or replaces them with a dummy node
+//!   ([`XPathContext::with_dummy_nodes`]: with no value or child). They serve to evaluate
+//!   a `when` (RFC 7950 §7.21.5: the accessible tree excludes nodes whose `when` is false,
+//!   and the tree is “tentatively” modified for the `when` itself).
+//! - **Order**: any set of nodes is returned without duplicates, in **document order**, that is
+//!   the order of the tree (I5 of WP102: keys, then nodes in schema order, `ordered-by system` entries
+//!   sorted by keys, `ordered-by user` entries in the user's order).
+//!   No rule must depend on it (RFC 7950 §6.4); the project imposes it anyway.
+//! - **Names**: `path_prefix:name` designates the node of that name in the module that the table [`Prefixes`] maps
+//!   to the prefix. A name **without prefix** belongs to the namespace of the **current node**
+//!   (`current()`, RFC 7950 §6.4.1): it is that node's module; if the current node is the
+//!   root, it designates a node of that name in any module. The `attribute` and
+//!   `namespace` axes always return the empty set (a data tree has no attribute or namespace
+//!   nodes).
+//! - **`name()`, `local-name()`, `namespace-uri()`** (first node in document order; without
+//!   argument: the context node; empty set or root: `""`): `local-name()` is the name of the
+//!   node; `name()` is `module:name` (YANG module name, not its prefix: same form as
+//!   the paths of WP102); `namespace-uri()` is the namespace of the node's module.
+//! - **String value of a leaf** (`string()`, comparisons): canonical form of the effective type.
+//!   `identityref`: `path_prefix:name` with the prefix declared by the module that defines the identity
+//!   (`InfoModule::path_prefix`); `instance-identifier`: the text form of the M2 path (module names
+//!   as prefixes); `union`: canonical form of the chosen member (the `DataValue` already carries
+//!   the effective type); `bits`: the names of the set bits separated by a space, in position order;
+//!   `enumeration`: the name; `empty`: `""`.
+//! - **Functions**: the 27 base functions of XPath 1.0 (`id()` always returns the empty set,
+//!   `lang()` always false), then those of RFC 7950 §10 (`current()`, `re-match()`, `deref()`,
+//!   `derived-from()`, `derived-from-or-self()`, `enum-value()`, `bit-is-set()`). The functions
+//!   specific to NSO (`sort-by`, `compare`, `max`, `min`) are **not** provided: they are added
+//!   by [`XPathContext::with_function`] (J3). An added function never replaces a base function:
+//!   the base function wins.
+//! - **Limits**: [`XPathLimits`], applied **per expression** (the step counter restarts from
+//!   zero at each call of `evaluate`); any overrun returns [`XPathError::LimitExceeded`].
+//!   Parentheses and calls are parsed recursively, but bounded by `depth`; setting
+//!   an exceptionally high value exposes the parser to the thread stack size. No
+//!   expression within the default limits causes `panic!` nor an endless loop.
 //!
-//! # Tableau « fonction → erreurs possibles »
+//! # Table “function → possible errors”
 //!
-//! | Fonction | Erreurs |
+//! | Function | Errors |
 //! |---|---|
-//! | [`Expression::parse`], [`Expression::parse_with_limits`] | `Syntax` (position en octets), `UnknownPrefix` (préfixe absent de la table), `LimitExceeded` (`TextLength`, `Depth`) |
-//! | [`Expression::evaluate`] | `NodeUnknown` (nœud de contexte absent de l'arbre), `UnknownPrefix` (le module associé au préfixe n'est pas dans le schéma), `UnknownFunction`, `AbsentVariable`, `Type` (mauvais nombre ou type d'arguments, ensemble de nœuds attendu), `LimitExceeded` (`Depth`, `Steps`, `SetSize`, `TextLength`) |
-//! | [`Expression::evaluate_boolean`] | celles d'`evaluate` |
-//! | [`Expression::evaluate_nodes`] | celles d'`evaluate`, et `Type` si le résultat n'est pas un ensemble de nœuds |
-//! | [`XPathValue::as_chain`], [`XPathValue::in_count`] | `NodeUnknown` (un chemin de l'ensemble n'est plus dans l'arbre du contexte) |
-//! | [`XPathValue::as_boolean`] | aucune |
+//! | [`Expression::parse`], [`Expression::parse_with_limits`] | `Syntax` (position in bytes), `UnknownPrefix` (prefix absent from the table), `LimitExceeded` (`TextLength`, `Depth`) |
+//! | [`Expression::evaluate`] | `NodeUnknown` (context node absent from the tree), `UnknownPrefix` (the module associated with the prefix is not in the schema), `UnknownFunction`, `AbsentVariable`, `Type` (wrong number or type of arguments, node set expected), `LimitExceeded` (`Depth`, `Steps`, `SetSize`, `TextLength`) |
+//! | [`Expression::evaluate_boolean`] | those of `evaluate` |
+//! | [`Expression::evaluate_nodes`] | those of `evaluate`, and `Type` if the result is not a node set |
+//! | [`XPathValue::as_chain`], [`XPathValue::in_count`] | `NodeUnknown` (a path of the set is no longer in the context's tree) |
+//! | [`XPathValue::as_boolean`] | none |
 //!
 //! # Invariants
 //!
-//! - **X1** déterminisme : mêmes expression, arbre, contexte et limites, même résultat (et même
-//!   erreur).
-//! - **X2** un ensemble de nœuds est sans doublon et en ordre du document.
-//! - **X3** aucune panique et aucune boucle sans fin, quelle que soit l'expression (BRIEF-TEST-7) ;
-//!   toute limite donne `LimitExceeded`.
-//! - **X4** l'évaluation ne modifie pas l'arbre (elle ne peut pas : elle n'a qu'un `&DataTree`).
-//! - **X5** `parse` est pur : il ne lit aucun arbre ; ses erreurs ne dépendent que du texte, de la
-//!   table de préfixes et des limites.
-//! - **X6** `evaluate_boolean(e, c)` vaut `evaluate(e, c)?.as_boolean()`.
-//! - **X7** pour une expression qui n'utilise ni variable ni fonction ajoutée, le résultat ne dépend
-//!   pas de l'ordre dans lequel les sous-expressions sont calculées.
+//! - **X1** determinism: same expression, tree,
+//!   context and limits, same result (and same error).
+//! - **X2** a node set is without duplicates and in document order.
+//! - **X3** no panic and no endless loop, whatever the expression (BRIEF-TEST-7);
+//!   any limit gives `LimitExceeded`.
+//! - **X4** evaluation does not modify the tree (it cannot: it only has a `&DataTree`).
+//! - **X5** `parse` is pure: it reads no tree; its errors depend only on the text, of the
+//!   prefix table and the limits.
+//! - **X6** `evaluate_boolean(e, c)` equals `evaluate(e, c)?.as_boolean()`.
+//! - **X7** for an expression that uses neither variable nor added function, the result does not depend
+//!   on the order in which sub-expressions are computed.
 //!
-//! # Cas limites tranchés
+//! # Decided edge cases
 //!
-//! | Cas | Résultat |
+//! | Case | Result |
 //! |---|---|
-//! | chemin qui ne trouve rien (`/a/b`, `b` absent) | `Nodes(vec![])`, jamais une erreur |
-//! | nœud de contexte absent de l'arbre | `NodeUnknown` (la racine existe toujours, même pour un arbre vide) |
-//! | nom absent du schéma | ensemble vide (comme XPath 1.0 : un test de nom ne trouve rien) |
-//! | préfixe absent de la table | `UnknownPrefix` à l'analyse |
-//! | préfixe dont le module n'est pas dans le schéma | `UnknownPrefix` à l'évaluation |
-//! | `count()` d'un ensemble vide | `Count(0.0)` |
-//! | `string()` d'un ensemble vide | `Chain("")` |
-//! | `string()` d'un ensemble de plusieurs nœuds | la valeur-chaîne du premier, en ordre du document |
-//! | `string()` d'une feuille | sa forme canonique ; `true` / `false` pour un booléen ; `""` pour `empty` |
-//! | `string()` d'un conteneur, d'une liste ou d'une entrée de liste | concaténation, en ordre du document, des formes canoniques des feuilles descendantes (comme XPath 1.0 sur du texte) ; `""` s'il n'y en a pas |
-//! | `number()` d'une chaîne qui n'est pas un nombre | `Count(NaN)` |
-//! | `boolean()` d'un ensemble vide, de `""`, de `0`, de `NaN` | `false` |
-//! | `1 div 0` | `Count(+infini)`, jamais une erreur |
-//! | `derived-from(n, 'x')` : aucun nœud de `n` n'est une `identityref` dérivée de `x` (RFC 7950 §10.4.1 : « any node ») | `false` |
-//! | `derived-from(n, 'x')` avec `n` ensemble vide | `false` |
-//! | `derived-from()` ou `derived-from-or-self()` dont l'identité (`'path_prefix:name'`, préfixe de la table, ou module où l'expression est écrite sans préfixe) est inconnue du schéma, y compris un préfixe calculé à l'évaluation | `Type` |
-//! | `derived-from-or-self(n, 'x')` avec `n` = `x` | `true` |
-//! | `deref(n)` : le premier nœud de `n` n'est ni `leafref` ni `instance-identifier` (RFC 7950 §10.3.1) | ensemble vide (pas une erreur) |
-//! | `deref(n)` : `leafref` | les nœuds désignés par le `path` qui ont la même valeur que le premier nœud |
-//! | `deref(n)` : `instance-identifier` | le nœud désigné, s'il existe, sinon ensemble vide |
-//! | `deref(n)` : `n` ensemble vide | ensemble vide |
-//! | `re-match(s, pattern)` | le motif doit couvrir toute la chaîne (ancré) ; motif invalide : `Type` |
-//! | `enum-value(n)` : le premier nœud de `n` n'est pas une feuille `enumeration`, ou `n` vide (RFC 7950 §10.5.1) | `Count(NaN)` |
-//! | `bit-is-set(n, 'b')` : le premier nœud de `n` n'est pas une feuille `bits`, ou `n` vide (§10.6.1) | `false` |
-//! | `name()` d'un ensemble vide, de la racine | `Chain("")` |
-//! | nœud masqué ([`XPathContext::with_masked_nodes`]) | absent de tout ensemble, de `count()` et des axes |
-//! | nœud factice ([`XPathContext::with_dummy_nodes`]) | présent, `string()` vaut `""`, aucun enfant |
-//! | conteneur sans `presence` vide dont le parent existe | présent dans l'arbre accessible (RFC 7950 §6.4.1) |
-//! | conteneur virtuel absent de l'arbre stocké | trié après les nœuds stockés ; ses axes `following` et `preceding` ne trouvent pas de rang |
-//! | `current()` | le nœud de contexte donné à `XPathContext::new`, même dans un prédicat |
-//! | variable `$x` non définie | `AbsentVariable` |
+//! | path that finds nothing (`/a/b`, `b` absent) | `Nodes(vec![])`, never an error |
+//! | context node absent from the tree | `NodeUnknown` (the root always exists, even for an empty tree) |
+//! | name absent from the schema | empty set (as XPath 1.0: a name test finds nothing) |
+//! | prefix absent from the table | `UnknownPrefix` at parse time |
+//! | prefix whose module is not in the schema | `UnknownPrefix` at evaluation |
+//! | `count()` of an empty set | `Count(0.0)` |
+//! | `string()` of an empty set | `Chain("")` |
+//! | `string()` of a set of several nodes | the string value of the first, in document order |
+//! | `string()` of a leaf | its canonical form; `true` / `false` for a boolean; `""` for `empty` |
+//! | `string()` of a container, a list or a list entry | concatenation, in document order, of the canonical forms of the descendant leaves (as XPath 1.0 on text); `""` if there are none |
+//! | `number()` of a string that is not a number | `Count(NaN)` |
+//! | `boolean()` of an empty set, of `""`, of `0`, of `NaN` | `false` |
+//! | `1 div 0` | `Count(+infini)`, never an error |
+//! | `derived-from(n, 'x')`: no node of `n` is a `identityref` derived from `x` (RFC 7950 §10.4.1: “any node”) | `false` |
+//! | `derived-from(n, 'x')` with `n` empty set | `false` |
+//! | `derived-from()` or `derived-from-or-self()` whose identity (`'path_prefix:name'`, prefix of the table, or module where the expression is written without prefix) is unknown to the schema, including a prefix computed at evaluation | `Type` |
+//! | `derived-from-or-self(n, 'x')` with `n` = `x` | `true` |
+//! | `deref(n)`: the first node of `n` is neither `leafref` nor `instance-identifier` (RFC 7950 §10.3.1) | empty set (not an error) |
+//! | `deref(n)`: `leafref` | the nodes designated by the `path` that have the same value as the first node |
+//! | `deref(n)`: `instance-identifier` | the designated node, if it exists, otherwise empty set |
+//! | `deref(n)`: `n` empty set | empty set |
+//! | `re-match(s, pattern)` | the pattern must match the whole string (anchored); invalid pattern: `Type` |
+//! | `enum-value(n)`: the first node of `n` is not a `enumeration` leaf, or `n` is empty (RFC 7950 §10.5.1) | `Count(NaN)` |
+//! | `bit-is-set(n, 'b')`: the first node of `n` is not a `bits` leaf, or `n` is empty (§10.6.1) | `false` |
+//! | `name()` of an empty set, of the root | `Chain("")` |
+//! | masked node ([`XPathContext::with_masked_nodes`]) | absent from every set, from `count()` and from the axes |
+//! | dummy node ([`XPathContext::with_dummy_nodes`]) | present, `string()` is `""`, no children |
+//! | container without `presence` empty whose parent exists | present in the accessible tree (RFC 7950 §6.4.1) |
+//! | virtual container absent from the stored tree | sorted after the stored nodes; its `following` and `preceding` axes find no rank |
+//! | `current()` | the context node given to `XPathContext::new`, even in a predicate |
+//! | undefined variable `$x` | `AbsentVariable` |
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -125,15 +125,15 @@ use crate::errors::XPathError;
 use crate::errors::XPathLimit;
 use crate::value::DataValue;
 
-/// Table des préfixes d'une expression : préfixe → nom de module (RFC 7950 §6.4.1).
+/// Prefix table of an expression: prefix → module name (RFC 7950 §6.4.1).
 ///
-/// Une expression de modèle YANG est écrite dans un module ; M1 donne la table de ce module (ses
-/// `import` plus son propre préfixe, voir la demande à M1 de la proposition de contrat). Un
-/// préfixe absent de la table est une erreur ([`XPathError::UnknownPrefix`], RFC 7950 §6.4,
-/// `RFC7950-6.4-MUST-2`). Le **module courant** est celui où l'expression est écrite : il ne sert
-/// qu'à résoudre une identité sans préfixe dans `derived-from()` et `derived-from-or-self()` (RFC
-/// 7950 §10.4.1). Il ne sert **pas** aux noms de nœuds : un nom de nœud sans préfixe appartient au
-/// module du nœud courant (RFC 7950 §6.4.1, voir la doc du module).
+/// A YANG model expression is written in a module; M1 gives the table of this module (its
+/// `import` plus its own prefix, see the request to M1 in the contract proposal). An
+/// unknown prefix in the table is an error ([`XPathError::UnknownPrefix`], RFC 7950 §6.4,
+/// `RFC7950-6.4-MUST-2`). The **current module** is the one where the expression is written: it serves
+/// only to resolve an unprefixed identity in `derived-from()` and `derived-from-or-self()` (RFC
+/// 7950 §10.4.1). It is **not** used for node names: an unprefixed node name belongs to the
+/// module of the current node (RFC 7950 §6.4.1, see the module doc).
 ///
 /// ```
 /// use nos_data::xpath::Prefixes;
@@ -150,7 +150,7 @@ pub struct Prefixes {
 }
 
 impl Prefixes {
-    /// Table vide, sans module courant.
+    /// Empty table, no current module.
     ///
     /// ```
     /// use nos_data::xpath::Prefixes;
@@ -161,7 +161,7 @@ impl Prefixes {
         Prefixes::default()
     }
 
-    /// Ajoute `path_prefix` → `module` (un préfixe déjà présent est remplacé).
+    /// Adds `path_prefix` → `module` (an already present prefix is replaced).
     ///
     /// ```
     /// use nos_data::xpath::Prefixes;
@@ -174,7 +174,7 @@ impl Prefixes {
         self
     }
 
-    /// Fixe le module courant (celui où l'expression est écrite).
+    /// Sets the current module (the one where the expression is written).
     ///
     /// ```
     /// use nos_data::xpath::Prefixes;
@@ -187,7 +187,7 @@ impl Prefixes {
         self
     }
 
-    /// Module associé à `path_prefix`, s'il y en a un.
+    /// Module associated with `path_prefix`, if there is one.
     ///
     /// ```
     /// use nos_data::xpath::Prefixes;
@@ -198,7 +198,7 @@ impl Prefixes {
         self.table.get(path_prefix).map(String::as_str)
     }
 
-    /// Module courant, s'il y en a un.
+    /// Current module, if there is one.
     ///
     /// ```
     /// use nos_data::xpath::Prefixes;
@@ -210,14 +210,14 @@ impl Prefixes {
     }
 }
 
-/// Limites d'une analyse et d'une évaluation (aucune expression ne boucle ni ne mange la mémoire).
+/// Limits of a parse and an evaluation (no expression loops or eats all the memory).
 ///
-/// Les limites s'appliquent **par expression** : chaque appel d'`Expression::evaluate` (donc chaque
-/// `must`, chaque `when`, chaque `path` de la validation) a ses propres compteurs ; elles ne
-/// bornent pas le total d'une validation.
+/// The limits apply **per expression**: each call of `Expression::evaluate` (so each
+/// `must`, each `when`, each `path` of the validation) has its own counters; they do not
+/// bound the total of a validation.
 ///
-/// Valeurs par défaut (provisoires, révisées après le fuzzing de WP220) : `depth` 64,
-/// `steps` 10 000 000, `set_size` 1 000 000, `text_length` 65 536. Un dépassement donne
+/// Default values (provisional, revised after the fuzzing of WP220): `depth` 64,
+/// `steps` 10,000,000, `set_size` 1,000,000, `text_length` 65,536. An overrun gives
 /// [`XPathError::LimitExceeded`].
 ///
 /// ```
@@ -229,30 +229,30 @@ impl Prefixes {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct XPathLimits {
-    /// Imbrication maximale des sous-expressions, contrôlée à l'analyse et à l'évaluation. Chaque
-    /// parenthèse de groupe `( ... )`, chaque prédicat `[ ... ]` et chaque liste d'arguments d'un
-    /// appel de fonction ouvre **un niveau** ; une expression sans imbrication est au niveau 0 ; une
-    /// suite à plat (`a/b/c`, `1 + 2 + 3`) ne compte pas. Frontière : la limite N accepte la
-    /// profondeur N et refuse N + 1 (avec 64 : 64 parenthèses imbriquées passent, 65 donnent
-    /// `LimitExceeded`). La même frontière vaut pour les trois autres limites.
+    /// Maximum nesting of sub-expressions, checked at parse and at evaluation. Each
+    /// group parenthesis `( ... )`, each predicate `[ ... ]` and each argument list of a
+    /// function call opens **one level**; an expression without nesting is at level 0; a
+    /// flat sequence (`a/b/c`, `1 + 2 + 3`) does not count. Boundary: the limit N accepts the
+    /// depth N and refuses N + 1 (with 64: 64 nested parentheses pass, 65 give
+    /// `LimitExceeded`). The same boundary applies to the three other limits.
     pub depth: usize,
-    /// Nombre maximal d'étapes d'évaluation (un nœud examiné par un pas, une opération, un appel
-    /// de fonction comptent chacun pour une étape) : N étapes passent, la N + 1-ième donne
+    /// Maximum number of evaluation steps (one node examined by a step, one operation, one function
+    /// call each count for one step): N steps pass, the N + 1-th gives
     /// `LimitExceeded`.
     pub steps: u64,
-    /// Nombre maximal de nœuds dans un ensemble de nœuds, résultat intermédiaire compris : un
-    /// ensemble de N nœuds passe, N + 1 donne `LimitExceeded`.
+    /// Maximum number of nodes in a node set, intermediate result included: a
+    /// set of N nodes passes, N + 1 gives `LimitExceeded`.
     pub set_size: usize,
-    /// Longueur maximale, en octets : N octets passent, N + 1 donnent `LimitExceeded`. **À
-    /// l'analyse** (`Expression::parse_with_limits`, ou `parse` avec les limites par défaut),
-    /// elle borne le texte de l'expression. **À l'évaluation**, elle borne seulement les chaînes
-    /// calculées (résultats de `concat`, `substring`, `string`, etc.) et jamais le texte de
-    /// l'expression déjà analysée, même si le contexte d'évaluation a des limites plus basses.
+    /// Maximum length, in bytes: N bytes pass, N + 1 give `LimitExceeded`. **At parse**
+    /// (`Expression::parse_with_limits`, or `parse` with the default limits), it bounds the text of the
+    /// expression. **At evaluation**, it only bounds computed strings
+    /// (results of `concat`, `substring`, `string`, etc.) and never the text of the expression
+    /// already parsed, even if the evaluation context has lower limits.
     pub text_length: usize,
 }
 
 impl Default for XPathLimits {
-    /// Les valeurs par défaut décrites plus haut.
+    /// The default values described above.
     ///
     /// ```
     /// use nos_data::xpath::XPathLimits;
@@ -269,7 +269,7 @@ impl Default for XPathLimits {
     }
 }
 
-/// Résultat d'une évaluation : un des quatre types de XPath 1.0.
+/// Result of an evaluation: one of the four XPath 1.0 types.
 ///
 /// ```
 /// use nos_data::xpath::XPathValue;
@@ -279,25 +279,25 @@ impl Default for XPathLimits {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub enum XPathValue {
-    /// Ensemble de nœuds : chemins normalisés des nœuds de l'arbre, sans doublon, en ordre du
-    /// document. La racine est le chemin vide.
+    /// Node set: normalized paths of the tree's nodes, without duplicates, in
+    /// document order. The root is the empty path.
     Nodes(Vec<DataPath>),
-    /// Chaîne.
+    /// String.
     Chain(String),
-    /// Nombre (flottant 64 bits IEEE 754, comme XPath 1.0).
+    /// Number (64-bit IEEE 754 float, as in XPath 1.0).
     Count(f64),
-    /// Booléen.
+    /// Boolean.
     Boolean(bool),
 }
 
 impl XPathValue {
-    /// Conversion `string()` de XPath 1.0. Un ensemble de nœuds donne la valeur-chaîne de son
-    /// premier nœud (voir les cas limites du module) ; un nombre entier s'écrit sans partie
-    /// décimale (`2`, pas `2.0`), `NaN` s'écrit `NaN`, l'infini `Infinity` / `-Infinity` ; un
-    /// booléen `true` / `false`.
+    /// XPath 1.0 `string()` conversion. A node set gives the string value of its
+    /// first node (see the edge cases of the module); an integer number is written without a
+    /// decimal part (`2`, not `2.0`), `NaN` is written `NaN`, infinity `Infinity` / `-Infinity`; a
+    /// boolean `true` / `false`.
     ///
-    /// Erreur : [`XPathError::NodeUnknown`] si un chemin de l'ensemble n'est pas dans l'arbre du
-    /// contexte.
+    /// Error: [`XPathError::NodeUnknown`] if a path of the set is
+    /// not in the context's tree.
     ///
     /// ```no_run
     /// use nos_data::xpath::{XPathContext, XPathValue};
@@ -324,10 +324,10 @@ impl XPathValue {
         }
     }
 
-    /// Conversion `number()` de XPath 1.0 : une chaîne qui n'est pas un nombre donne `NaN` ; un
-    /// booléen donne 1 ou 0 ; un ensemble de nœuds passe par `as_chain`.
+    /// XPath 1.0 `number()` conversion: a string that is not a number gives `NaN`; a
+    /// boolean gives 1 or 0; a node set goes through `as_chain`.
     ///
-    /// Erreur : [`XPathError::NodeUnknown`] comme `as_chain`.
+    /// Error: [`XPathError::NodeUnknown`] as `as_chain`.
     ///
     /// ```no_run
     /// use nos_data::xpath::{XPathContext, XPathValue};
@@ -347,8 +347,8 @@ impl XPathValue {
         }
     }
 
-    /// Conversion `boolean()` de XPath 1.0 : ensemble non vide, chaîne non vide, nombre ni 0 ni
-    /// `NaN`. Ne lit aucun arbre.
+    /// XPath 1.0 `boolean()` conversion: non-empty set, non-empty string, number neither 0 nor
+    /// `NaN`. Reads no tree.
     ///
     /// ```no_run
     /// use nos_data::xpath::XPathValue;
@@ -367,12 +367,12 @@ impl XPathValue {
     }
 }
 
-/// Fonction XPath ajoutée par l'appelant (point d'extension pour les fonctions de NSO de J3 :
-/// `sort-by`, `compare`, `max`, `min`, `NSO-TEMPLATE-FONCTION-03`, `-04`). J2 n'en fournit aucune.
+/// Function added by the caller (extension point for NSO functions of J3:
+/// `sort-by`, `compare`, `max`, `min`, `NSO-TEMPLATE-FONCTION-03`, `-04`). J2 provides none.
 ///
-/// `call` reçoit le contexte de l'appel (sans modifier l'arbre) et les arguments déjà évalués ;
-/// elle rend une valeur ou une [`XPathError`] (`Type` pour un mauvais argument). Elle doit être
-/// déterministe et ne pas paniquer.
+/// `call` receives the context of the call (without modifying the tree) and the already evaluated arguments;
+/// it returns a value or a [`XPathError`] (`Type` for a bad argument). It must be
+/// deterministic and not panic.
 ///
 /// ```no_run
 /// use nos_data::errors::XPathError;
@@ -393,7 +393,7 @@ impl XPathValue {
 /// }
 /// ```
 pub trait XPathFunction: fmt::Debug + Send + Sync {
-    /// Appelle la fonction avec ses arguments.
+    /// Calls the function with its arguments.
     ///
     /// ```no_run
     /// use nos_data::xpath::{XPathContext, XPathFunction, XPathValue};
@@ -408,7 +408,7 @@ pub trait XPathFunction: fmt::Debug + Send + Sync {
     ) -> Result<XPathValue, XPathError>;
 }
 
-/// Expression XPath 1.0 analysée : le texte, la table de préfixes et sa forme compilée (privée).
+/// Parsed XPath 1.0 expression: the text, the prefix table and its compiled form (private).
 ///
 /// ```no_run
 /// use nos_data::xpath::{Expression, Prefixes};
@@ -1130,19 +1130,19 @@ impl<'a> Parser<'a> {
 }
 
 impl Expression {
-    /// Analyse `text` avec les limites par défaut ([`XPathLimits::default`]).
+    /// Parses `text` with the default limits ([`XPathLimits::default`]).
     ///
-    /// XPath 1.0 complet : les 13 axes, les prédicats, les opérateurs (`or`, `and`, `=`, `!=`, `<`,
-    /// `<=`, `>`, `>=`, `+`, `-`, `*`, `div`, `mod`, `|`, `-` unaire), les littéraux, les variables
-    /// `$name`, les appels de fonction. Les préfixes viennent de `prefixes` ; un préfixe absent est
-    /// une erreur (`RFC7950-6.4-MUST-2`, `RFC7950-6.4-MUST-3`). Les noms de fonctions ne sont
-    /// **pas** contrôlés ici (une fonction ajoutée par `with_function` n'est connue qu'à
-    /// l'évaluation) : `UnknownFunction` ne vient que d'`evaluate`.
+    /// Full XPath 1.0: the 13 axes, predicates, operators (`or`, `and`, `=`, `!=`, `<`,
+    /// `<=`, `>`, `>=`, `+`, `-`, `*`, `div`, `mod`, `|`, `-` unary), literals, variables
+    /// `$name`, function calls. Prefixes come from `prefixes`; an unknown prefix is
+    /// an error (`RFC7950-6.4-MUST-2`, `RFC7950-6.4-MUST-3`). Function names are
+    /// **not** checked here (a function added by `with_function` is only known
+    /// at evaluation): `UnknownFunction` comes only from `evaluate`.
     ///
-    /// Erreurs : `Syntax { position, reason }` (position = décalage en octets UTF-8 du premier
-    /// caractère fautif, égal à la longueur du texte si l'expression se termine trop tôt ; le texte
-    /// vide est une erreur à la position 0), `UnknownPrefix`,
-    /// `LimitExceeded { Depth | TextLength }`. Complexité O(longueur du texte).
+    /// Errors: `Syntax { position, reason }` (position = byte offset in UTF-8 of the first
+    /// faulty character, equal to the text length if the expression ends too early; empty text
+    /// is an error at position 0), `UnknownPrefix`,
+    /// `LimitExceeded { Depth | TextLength }`. Complexity O(text length).
     ///
     /// ```no_run
     /// use nos_data::xpath::{Expression, Prefixes};
@@ -1157,8 +1157,8 @@ impl Expression {
         Self::parse_with_limits(text, prefixes, &XPathLimits::default())
     }
 
-    /// Comme [`Expression::parse`] avec des limites choisies (`text_length` borne le texte,
-    /// `depth` l'imbrication).
+    /// Like [`Expression::parse`], with chosen limits (`text_length` bounds the text,
+    /// `depth` the nesting).
     ///
     /// ```no_run
     /// use nos_data::xpath::{Expression, XPathLimits, Prefixes};
@@ -1197,7 +1197,7 @@ impl Expression {
         })
     }
 
-    /// Texte de l'expression, tel que reçu.
+    /// Text of the expression, as received.
     ///
     /// ```no_run
     /// # fn exemple(e: &nos_data::xpath::Expression) { let _t: &str = e.text(); }
@@ -1206,7 +1206,7 @@ impl Expression {
         &self.text
     }
 
-    /// Table de préfixes de l'expression.
+    /// Prefix table of the expression.
     ///
     /// ```no_run
     /// # fn exemple(e: &nos_data::xpath::Expression) { let _p = e.prefixes(); }
@@ -1215,9 +1215,9 @@ impl Expression {
         &self.prefixes
     }
 
-    /// Évalue l'expression : le nœud de contexte est celui du contexte (position 1, taille 1).
+    /// Evaluates the expression: the context node is that of the context (position 1, size 1).
     ///
-    /// Erreurs : voir le tableau du module. Complexité : bornée par `limits.steps`.
+    /// Errors: see the module table. Complexity: bounded by `limits.steps`.
     ///
     /// ```no_run
     /// use nos_data::xpath::{XPathContext, Expression, XPathValue};
@@ -1258,7 +1258,7 @@ impl Expression {
         }
     }
 
-    /// Évalue puis convertit par `boolean()` : c'est le résultat d'un `must` ou d'un `when`.
+    /// Evaluates then converts by `boolean()`: this is the result of a `must` or a `when`.
     ///
     /// ```no_run
     /// # fn exemple(e: &nos_data::xpath::Expression, c: &nos_data::xpath::XPathContext<'_>) {
@@ -1269,8 +1269,8 @@ impl Expression {
         Ok(self.evaluate(context)?.as_boolean())
     }
 
-    /// Évalue et rend l'ensemble de nœuds (sans doublon, en ordre du document). `Type` si le
-    /// résultat n'est pas un ensemble de nœuds.
+    /// Evaluates and returns the node set (without duplicates, in document order). `Type` if the
+    /// result is not a node set.
     ///
     /// ```no_run
     /// # fn exemple(e: &nos_data::xpath::Expression, c: &nos_data::xpath::XPathContext<'_>) {
@@ -1288,8 +1288,8 @@ impl Expression {
     }
 }
 
-/// Contexte d'évaluation : l'arbre accessible, le nœud de contexte, les variables, les fonctions
-/// ajoutées et les limites.
+/// Evaluation context: the accessible tree, the context node, the variables, the added
+/// functions and the limits.
 ///
 /// ```no_run
 /// use nos_data::path::DataPath;
@@ -1315,9 +1315,9 @@ pub struct XPathContext<'a> {
 }
 
 impl<'a> XPathContext<'a> {
-    /// Contexte sur `tree` avec `context_node` comme nœud de contexte (la racine : chemin vide),
-    /// sans variable ni fonction ajoutée, avec les limites par défaut. Aucun contrôle ici : un
-    /// nœud de contexte absent de l'arbre est signalé à l'évaluation (`NodeUnknown`).
+    /// Context on `tree` with `context_node` as context node (the root: empty path),
+    /// without added variable or function, with the default limits. No check here: a context
+    /// node absent from the tree is reported at evaluation (`NodeUnknown`).
     ///
     /// ```no_run
     /// use nos_data::path::DataPath;
@@ -1342,8 +1342,8 @@ impl<'a> XPathContext<'a> {
         }
     }
 
-    /// Définit la variable `$name` (sans le `$`) ; une variable déjà définie est remplacée. Usage :
-    /// templates de J3.
+    /// Defines the variable `$name` (without the `$`); an already defined variable is replaced. Usage:
+    /// J3 templates.
     ///
     /// ```no_run
     /// use nos_data::xpath::XPathValue;
@@ -1357,7 +1357,7 @@ impl<'a> XPathContext<'a> {
         self
     }
 
-    /// Remplace les limites.
+    /// Replaces the limits.
     ///
     /// ```no_run
     /// use nos_data::xpath::XPathLimits;
@@ -1371,8 +1371,8 @@ impl<'a> XPathContext<'a> {
         self
     }
 
-    /// Ajoute la fonction `name` (sans préfixe) ; une fonction de même nom est remplacée. Elle ne
-    /// remplace jamais une fonction de base ni de RFC 7950 §10.
+    /// Adds the function `name` (without prefix); a function of the same name is replaced. It never
+    /// replaces a base function nor one of RFC 7950 §10.
     ///
     /// ```no_run
     /// use std::sync::Arc;
@@ -1391,12 +1391,12 @@ impl<'a> XPathContext<'a> {
         self
     }
 
-    /// Retire de l'arbre accessible les nœuds de `paths` **et leurs descendants** (ils ne sont plus
-    /// trouvés par aucun pas, aucun axe, aucune fonction). Un chemin absent de l'arbre est ignoré.
-    /// Règle de RFC 7950 §7.21.5 : l'arbre accessible exclut les nœuds dont le `when` est faux ; pour
-    /// un `when` d'un `uses`, `augment`, `choice` ou `case`, l'arbre est aussi modifié « tentativement »
-    /// en retirant les instances des nœuds ajoutés par cet énoncé. Appels répétés : les masques
-    /// s'additionnent.
+    /// Removes from the accessible tree the nodes of `paths` **and their descendants** (they are no longer
+    /// found by any step, any axis, any function). A path absent from the tree is ignored.
+    /// Rule of RFC 7950 §7.21.5: the accessible tree excludes nodes whose `when` is false; for
+    /// a `when` of a `uses`, `augment`, `choice` or `case`, the tree is also modified "tentatively"
+    /// by removing the instances of the nodes added by this statement. Repeated calls: the masks
+    /// add up.
     ///
     /// ```no_run
     /// use nos_data::path::DataPath;
@@ -1410,11 +1410,11 @@ impl<'a> XPathContext<'a> {
         self
     }
 
-    /// Remplace dans l'arbre accessible chaque nœud de `paths` par un **nœud factice** : même nom,
-    /// sans valeur ni enfant. Règle de RFC 7950 §7.21.5 pour le `when` d'un nœud de données :
-    /// le nœud de contexte est un nœud factice. Un chemin **absent** de l'arbre est **ignoré** (rien
-    /// n'est créé) : la validation de J2 n'évalue que des nœuds présents. Un masque l'emporte sur un
-    /// nœud factice.
+    /// Replaces in the accessible tree each node of `paths` with a **dummy node**: same name,
+    /// no value or child. Rule of RFC 7950 §7.21.5 for the `when` of a data node:
+    /// the context node is a dummy node. An **absent** path is **ignored** (nothing
+    /// is created): the validation of J2 only evaluates nodes that are present. A mask takes precedence over a
+    /// dummy node.
     ///
     /// ```no_run
     /// use nos_data::path::DataPath;
@@ -1428,7 +1428,7 @@ impl<'a> XPathContext<'a> {
         self
     }
 
-    /// Les chemins masqués.
+    /// The masked paths.
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { let _m = c.masked_nodes(); }
@@ -1437,7 +1437,7 @@ impl<'a> XPathContext<'a> {
         &self.masks
     }
 
-    /// Les chemins remplacés par un nœud factice.
+    /// The paths replaced by a dummy node.
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { let _f = c.dummy_nodes(); }
@@ -1446,7 +1446,7 @@ impl<'a> XPathContext<'a> {
         &self.dummies
     }
 
-    /// L'arbre accessible.
+    /// The accessible tree.
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { let _a = c.tree(); }
@@ -1455,7 +1455,7 @@ impl<'a> XPathContext<'a> {
         self.tree
     }
 
-    /// Le nœud de contexte (aussi la valeur de `current()`).
+    /// The context node (also the value of `current()`).
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { let _n = c.context_node(); }
@@ -1464,7 +1464,7 @@ impl<'a> XPathContext<'a> {
         &self.node
     }
 
-    /// Les limites en vigueur.
+    /// The limits in force.
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { let _l = c.limits(); }
@@ -1473,7 +1473,7 @@ impl<'a> XPathContext<'a> {
         &self.limits
     }
 
-    /// Valeur de la variable `$name`, si elle est définie.
+    /// Value of the variable `$name`, if it is defined.
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { assert!(c.variable("absente").is_none()); }
@@ -1482,7 +1482,7 @@ impl<'a> XPathContext<'a> {
         self.variables.get(name)
     }
 
-    /// Fonction ajoutée de ce nom, si elle existe.
+    /// Added function of this name, if it exists.
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { assert!(c.function("absente").is_none()); }
@@ -1912,7 +1912,7 @@ fn evaluate_step(
             next.extend(axis_nodes);
         }
         if only && !inverse_axis {
-            // Un seul point de départ et un axe vers l'avant : déjà en ordre du document, sans doublon.
+            // A single starting point and a forward axis: already in document order, without duplicates.
         } else {
             sort_set(&mut next, c, st)?;
         }
@@ -2119,7 +2119,7 @@ fn node_test(path: &DataPath, t: &TestXPath, c: &XPathContext<'_>, p: &Prefixes)
     match t {
         TestXPath::All | TestXPath::Node => true,
         TestXPath::AllOfModule(pre) => p.module(pre) == Some(v.module()),
-        // Les valeurs des feuilles ne sont pas des nœuds texte autonomes dans l'arbre YANG.
+        // Leaf values are not standalone text nodes in the YANG tree.
         TestXPath::Text | TestXPath::Comment | TestXPath::ProcessingInstruction => false,
         TestXPath::Name(pre, name) => {
             if v.name() != name {
@@ -2133,8 +2133,8 @@ fn node_test(path: &DataPath, t: &TestXPath, c: &XPathContext<'_>, p: &Prefixes)
     }
 }
 
-/// Enfants accessibles de `n` qui passent le test `t`, dans l'ordre de l'arbre (puis les conteneurs
-/// sans présence absents de l'arbre). Aucun chemin n'est construit pour un enfant écarté.
+/// Accessible children of `n` that pass the `t` test, in tree order (then the presence-less containers
+/// absent from the tree). No path is built for a discarded child.
 fn tested_children(
     n: &DataPath,
     t: &TestXPath,
@@ -2198,7 +2198,7 @@ fn tested_children(
     Ok(out)
 }
 
-/// Le test de nom `t` accepte-t-il un nœud de nom local `name` et de module `module` ?
+/// Does the name test `t` accept a node with local name `name` and module `module`?
 fn name_matches(
     t: &TestXPath,
     name: &str,
@@ -2229,7 +2229,7 @@ fn context_module<'a>(c: &XPathContext<'a>) -> Option<&'a str> {
     }
 }
 
-/// Trie un ensemble en ordre du document et retire les doublons.
+/// Sorts a set in document order and removes duplicates.
 fn sort_set(
     l: &mut Vec<DataPath>,
     c: &XPathContext<'_>,
@@ -2883,8 +2883,8 @@ fn identity_from_text(
     Ok(c.tree.schema().identity(module, name))
 }
 
-// Assertions de compilation : ces types passent d'un fil à l'autre (validation parallèle par
-// équipement, lecture concurrente).
+// Compile-time assertions: these types pass from one thread to another (parallel validation
+// per device, concurrent reading).
 const _: fn() = || {
     fn sendable<T: Send + Sync>() {}
     sendable::<Expression>();

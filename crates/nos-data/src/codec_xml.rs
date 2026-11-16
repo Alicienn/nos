@@ -1,106 +1,106 @@
-//! Codec XML des données YANG, avec `quick-xml` (contrat de WP102).
+//! XML codec for YANG data, with `quick-xml` (WP102 contract).
 //!
-//! Quatre fonctions : [`decoder_xml`] et [`encoder_xml`] pour les arbres de données (`<data>`,
-//! `<config>`), [`decoder_edition_xml`] et [`encoder_edition_xml`] pour les éditions
-//! (`<edit-config>`). Invariants :
+//! Four functions: [`decoder_xml`] and [`encoder_xml`] for data trees (`<data>`,
+//! `<config>`), [`decoder_edition_xml`] and [`encoder_edition_xml`] for edits
+//! (`<edit-config>`). Invariants:
 //!
-//! - **I12** `decoder_xml(encoder_xml(a)) == a`, et `encoder_xml` est stable (ré-encoder l'arbre
-//!   décodé de la sortie donne les mêmes octets). Le décodage se fait avec `scope: All` si l'arbre
-//!   contient des nœuds `config false` (avec `Config` ils sont refusés : `NodeNotConfig`), et avec
-//!   `attribute_default: true` si l'encodage a eu `mark_defaults: true` (les marques font alors
-//!   l'aller-retour) ;
-//! - **I13** pour une édition canonique `e` (voir `merge.rs`) :
-//!   `decoder_edition_xml(schema, encoder_edition_xml(&e, o)?.as_bytes(), d) == e` (égalité de
-//!   `Edition`, c'est-à-dire des `roots`). Exceptions connues : un nœud `delete` / `remove` portant
-//!   `value: Some(Chain(""))` (relu avec `None`, voir le décodeur) ; une édition dont une valeur de
-//!   `yang:key` / `yang:value` contient à la fois `'` et `"` (l'encodage échoue, voir
-//!   [`encoder_edition_xml`]) ; une édition non canonique.
+//! - **I12** `decoder_xml(encoder_xml(a)) == a`, and `encoder_xml` is stable (re-encoding the tree
+//!   decoded from the output gives the same bytes). Decoding
+//!   is done with `scope: All` if the tree contains `config false` nodes (with
+//!   `Config` they are rejected: `NodeNotConfig`), and with `attribute_default: true` if the
+//!   encoding had `mark_defaults: true` (the marks then make the round trip);
+//! - **I13** for a canonical edit `e` (see `merge.rs`):
+//!   `decoder_edition_xml(schema, encoder_edition_xml(&e, o)?.as_bytes(), d) == e` (equality of
+//!   `Edition`, that is, of the `roots`). Known exceptions: a `delete` / `remove` node carrying
+//!   `value: Some(Chain(""))` (read back with `None`, see the decoder); an edit where a value of
+//!   `yang:key` / `yang:value` contains both `'` and `"` (the encoding fails, see
+//!   [`encoder_edition_xml`]); a non-canonical edit.
 //!
-//! Précondition de [`encoder_xml`] : l'arbre respecte I1 (toutes ses valeurs sont conformes). M1 ne
-//! dit rien d'un `instance-identifier` dont une valeur de clé mêle `'` et `"` (non représentable en
-//! XPath 1.0) : `DataValue::conforms_to` de `nos-data` le refuse (`InvalidValue`), donc un arbre valide
-//! n'en contient pas et la sortie n'est jamais fausse.
+//! Precondition of [`encoder_xml`]: the tree respects I1 (all its values are conformant). M1 says
+//! nothing about a `instance-identifier` whose key value mixes `'` and `"` (not representable in
+//! XPath 1.0): `DataValue::conforms_to` of `nos-data` rejects it (`InvalidValue`), so a valid tree
+//! does not contain one, and the output is never wrong.
 //!
-//! # Entrée
+//! # Input
 //!
-//! - Une suite d'éléments de premier niveau, ou un seul `<config>` / `<data>` de l'espace de noms
-//!   `urn:ietf:params:xml:ns:netconf:base:1.0` qui les contient. Si le premier élément est cette
-//!   enveloppe, c'est le seul élément de premier niveau (sinon `XmlMalformed`). Une enveloppe vide, ou
-//!   un document sans élément (octets vides ou blancs), donne un arbre (une édition) vide.
-//! - UTF-8 obligatoire (un BOM UTF-8 est toléré) ; une déclaration XML est acceptée si son
-//!   `encoding` est absent ou vaut `UTF-8` (sans tenir compte de la casse), sinon `XmlMalformed`.
-//! - `<!DOCTYPE` : `ForbiddenDoctype`. Seules les cinq entités prédéfinies et les références de
-//!   caractères sont reconnues ; toute autre entité : `XmlMalformed`. Les sections CDATA sont du texte.
-//!   Commentaires et instructions de traitement sont ignorés.
-//! - Profondeur d'imbrication supérieure à `max_depth` : `ExcessiveDepth`. Le décodeur ne
-//!   doit jamais paniquer, quelle que soit l'entrée.
-//! - L'espace de noms de chaque élément est résolu par les `xmlns` en portée ; il désigne le module
-//!   (`YangContext::module_by_namespace`). Inconnu : `UnknownNamespace` (ou élément ignoré
-//!   avec `Unknowns::Ignore`). Un élément enfant peut changer d'espace de noms (`augment`).
-//! - Élément inconnu sous son parent : `UnknownPath` (ou ignoré, avec son contenu, avec
-//!   `Unknowns::Ignore`). Attribut inconnu : `UnknownAttribute` (ou ignoré avec `Ignore`) ; les
-//!   déclarations `xmlns` sont toujours permises.
-//! - Texte d'une feuille pris tel quel, sans suppression d'espaces. Texte non blanc dans un
-//!   conteneur ou une liste, ou élément enfant ouvert dans une feuille ou liste de feuilles :
-//!   `IncompatibleKind`. Ordre des contrôles : lorsqu'un élément enfant s'ouvre sous un parent
-//!   de genre feuille ou liste de feuilles, l'incompatibilité de genre (`IncompatibleKind`) est
-//!   contrôlée et rejetée en priorité, avant même la vérification de l'espace de noms de l'enfant
-//!   (y compris si son espace de noms est inconnu ou si l'option `Unknowns::Ignore` est active).
-//!   Blancs entre éléments ignorés.
-//! - Valeur invalide : `InvalidValue`. Entrée de liste sans toutes ses clés : `MissingKeys`.
-//!   Clés acceptées à n'importe quelle place dans l'entrée. Même nœud deux fois (feuille, conteneur,
-//!   entrée de même clés, entrée de liste de feuilles de même valeur) : `DuplicatedItem`. Nœuds de
-//!   plusieurs cas d'un choix : `MultipleCases`. Nœud `config false` avec `scope: Config` :
-//!   `NodeNotConfig`.
-//! - Valeurs qui dépendent du XML : une `identityref` `pref:name` (préfixe lié par un `xmlns` en
-//!   portée à un espace de noms de module ; sans préfixe : espace de noms par défaut en portée) est
-//!   traduite en `module:name` avant `DataValue::from_lexical` ; un préfixe non lié donne
-//!   `InvalidValue`. Un `instance-identifier` voit chaque `pref:name` traduit en `module:name`, y
-//!   compris dans les prédicats (RFC 7950 §9.13.2).
+//! - A sequence of top-level elements, or a single `<config>` / `<data>` element of the namespace
+//!   `urn:ietf:params:xml:ns:netconf:base:1.0` that contains them. If the first element is that
+//!   wrapper, it is the only top-level element (otherwise `XmlMalformed`). An empty wrapper, or
+//!   a document with no element (empty or blank bytes), gives an empty tree (an edit).
+//! - UTF-8 is mandatory (a UTF-8 BOM is tolerated); an XML declaration is accepted if its
+//!   `encoding` is absent or equals `UTF-8` (case-insensitive), otherwise `XmlMalformed`.
+//! - `<!DOCTYPE`: `ForbiddenDoctype`. Only the five predefined entities and character references are
+//!   recognized; any other entity: `XmlMalformed`. CDATA sections are text.
+//!   Comments and processing instructions are ignored.
+//! - Nesting depth greater than `max_depth`: `ExcessiveDepth`. The decoder
+//!   must never panic, whatever the input.
+//! - The namespace of each element is resolved through the `xmlns` in scope; it designates the module
+//!   (`YangContext::module_by_namespace`). Unknown: `UnknownNamespace` (or element ignored
+//!   with `Unknowns::Ignore`). A child element may change namespace (`augment`).
+//! - Unknown element under its parent: `UnknownPath` (or ignored, with its content, with
+//!   `Unknowns::Ignore`). Unknown attribute: `UnknownAttribute` (or ignored with `Ignore`); the
+//!   `xmlns` declarations are always allowed.
+//! - Leaf text taken as is, without whitespace removal. Non-blank
+//!   text in a container or list, or an open child element in a leaf or
+//!   leaf-list: `IncompatibleKind`. Order of checks: when a child element opens under
+//!   a parent of leaf or leaf-list kind, the kind mismatch (`IncompatibleKind`) is
+//!   checked and rejected first, before even the child's namespace
+//!   check (including if its namespace is unknown or if the option `Unknowns::Ignore`
+//!   is active). Whitespace between ignored elements.
+//! - Invalid value: `InvalidValue`. List entry without all its keys:
+//!   `MissingKeys`. Keys accepted at any position in the entry. Same node
+//!   twice (leaf, container, list entry with the same keys,
+//!   leaf-list entry with the same value): `DuplicatedItem`. Nodes of several
+//!   cases of a choice: `MultipleCases`. Node `config false` with `scope: Config`: `NodeNotConfig`.
+//! - Values that depend on the XML: a `identityref` `pref:name` (prefix bound by a
+//!   `xmlns` in scope to a module namespace; without prefix: default
+//!   namespace in scope) is translated into `module:name` before `DataValue::from_lexical`; an
+//!   unbound prefix gives `InvalidValue`. A `instance-identifier` sees each `pref:name` translated into
+//!   `module:name`, including in the predicates (RFC 7950 §9.13.2).
 //!
-//! # Sortie canonique (octet pour octet)
+//! # Canonical output (byte for byte)
 //!
-//! - Pas de déclaration XML. Guillemets doubles. Aucun espace superflu dans une balise.
-//! - Chaque élément de premier niveau, et chaque élément qui change de module par rapport à son
-//!   parent, porte `xmlns="<space de names du module>"`. Les autres n'en portent pas.
-//! - Les préfixes dont une valeur a besoin (`identityref`, `instance-identifier`) sont déclarés sur
-//!   l'élément feuille lui-même sous la forme `xmlns:<préfixed YANG du module>="<space de names>"`
-//!   (préfixe de `InfoModule::path_prefix`) ; si deux modules d'une même valeur ont le même préfixe, le
-//!   second reçoit le préfixe suivi de `2`, puis `3`... dans l'ordre de première utilisation. Dans un
-//!   `instance-identifier`, tous les noms (pas et clés des prédicats) sont préfixés. Une
-//!   `identityref` est écrite `préfixed:name`.
-//! - **Préfixes réservés** : `nc`, `yang`, `wd`, `xml` et `xmlns` ne sont jamais attribués à un module.
-//!   Si le préfixe YANG d'un module est l'un d'eux (ou ressemble à un préfixe déjà pris dans la
-//!   même valeur), la règle de collision s'applique : on ajoute `2`, puis `3`... (`nc` donne `nc2`).
-//! - **`yang:key` et `yang:value`** (éditions) : leurs valeurs `identityref` s'écrivent `préfixed:name`
-//!   et `instance-identifier` comme dans un texte de feuille (noms préfixés) ; les `xmlns:préfixed`
-//!   nécessaires sont déclarés **sur l'élément qui porte l'attribut** (donc triés avec ses autres
-//!   `xmlns:*`). Au décodage, les préfixes sont résolus avec les `xmlns` en portée sur cet élément et
-//!   traduits en `module:name` avant `from_lexical`. Les noms de clés de `yang:key` sont écrits sans
-//!   préfixe ; au décodage, un préfixe doit désigner le module de la liste. L'ordre des clés dans
-//!   `yang:key` est imposé : il doit suivre strictement l'ordre de la clause `key` du schéma YANG.
-//! - **Littéraux de `yang:key` / `yang:value`** : syntaxe XPath 1.0, sans échappement : valeur entre
-//!   apostrophes, ou entre guillemets si elle contient une apostrophe. Une valeur qui contient les
-//!   deux sortes de guillemets n'est pas représentable : au décodage `InvalidAttribute` ; à
-//!   l'encodage `encoder_edition_xml` rend `Err(InvalidAttribute)` (jamais une sortie fausse).
-//! - Les préfixes `nc` (`urn:ietf:params:xml:ns:netconf:base:1.0`), `yang`
-//!   (`urn:ietf:params:xml:ns:yang:1`) et `wd` (`urn:ietf:params:xml:ns:netconf:default:1.0`) sont
-//!   déclarés sur l'élément de premier niveau dont un descendant (ou lui-même) en a besoin.
-//! - Ordre des attributs : `xmlns`, puis les `xmlns:*` triés par préfixe (ordre des octets), puis
+//! - No XML declaration. Double quotes. No superfluous space in a tag.
+//! - Each top-level element, and each element that changes module relative to its
+//!   parent, carries `xmlns="<space de names du module>"`. The others do not carry any.
+//! - The prefixes that a value needs (`identityref`, `instance-identifier`) are declared
+//!   on the leaf element itself in the form `xmlns:<préfixed YANG du module>="<space de names>"` (prefix of `InfoModule::path_prefix`);
+//!   if two modules of the same value have the same prefix, the
+//!   second gets the prefix followed by `2`, then `3`... in
+//!   order of first use. In a `instance-identifier`, all names (steps and predicate
+//!   keys) are prefixed. A `identityref` is written `préfixed:name`.
+//! - **Reserved prefixes**: `nc`, `yang`, `wd`, `xml` and `xmlns` are never assigned to a module.
+//!   If the YANG prefix of a module is one of them (or resembles a prefix already taken in the
+//!   same value), the collision rule applies: we add `2`, then `3`... (`nc` gives `nc2`).
+//! - **`yang:key` and `yang:value`** (edits): their values `identityref` are written `préfixed:name`
+//!   and `instance-identifier` as in a leaf text (prefixed names); the
+//!   necessary `xmlns:préfixed` are declared **on the element that carries the attribute** (hence sorted with its other
+//!   `xmlns:*`). On decoding, prefixes are resolved with the `xmlns` in scope on this element and
+//!   translated into `module:name` before `from_lexical`. The key names of `yang:key` are written without
+//!   prefix; on decoding, a prefix must designate the module of the list. The order of keys in
+//!   `yang:key` is imposed: it must strictly follow the order of the `key` clause of the YANG schema.
+//! - **`yang:key` / `yang:value` literals**: XPath 1.0 syntax, without escaping: value between
+//!   apostrophes, or between quotes if it contains an apostrophe. A value that contains both
+//!   kinds of quotes is not representable: on decoding `InvalidAttribute`; on
+//!   encoding `encoder_edition_xml` returns `Err(InvalidAttribute)` (never a wrong output).
+//! - The `nc` prefixes (`urn:ietf:params:xml:ns:netconf:base:1.0`), `yang`
+//!   (`urn:ietf:params:xml:ns:yang:1`) and `wd` (`urn:ietf:params:xml:ns:netconf:default:1.0`) are
+//!   declared on the top-level element of which a descendant (or the element itself) needs them.
+//! - Attribute order: `xmlns`, then the `xmlns:*` sorted by prefix (byte order), then
 //!   `nc:operation`, `yang:insert`, `yang:key` / `yang:value`, `wd:default`.
-//! - Échappement : `&` `<` `>` dans le texte ; `&` `<` `"` dans les attributs ; `\r` écrit `&#13;`
-//!   (texte et attributs). Rien d'autre n'est échappé.
-//! - Élément sans contenu : `<name/>` (conteneur sans enfant, feuille `empty`, chaîne vide).
-//! - Ordre des enfants : I5. Une liste `ordered-by user` suit l'ordre de l'arbre.
-//! - Mode indenté (`indentation: Some(n)`) : un élément par ligne, `n` espaces par niveau,
-//!   séparateur `\n`, pas de `\n` final ; une feuille tient sur une ligne. Mode compact : aucune
-//!   espace ni `\n`.
-//! - `Envelope::Config` / `Data` : `<config xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">…</config>`
-//!   (`data` de même). Arbre vide sans envelope : chaîne vide ; avec envelope : `<data xmlns="…"/>`.
-//! - `mark_defaults: true` : les nœuds `is_default()` portent `wd:default="true"` (RFC 6243 §6).
-//!   Sinon, la marque n'est pas écrite.
+//! - Escaping: `&` `<` `>` in text; `&` `<` `"` in attributes; `\r` is written `&#13;`
+//!   (text and attributes). Nothing else is escaped.
+//! - Element without content: `<name/>` (container without child, leaf `empty`, empty string).
+//! - Child order: I5. A `ordered-by user` list follows the order of the tree.
+//! - Indented mode (`indentation: Some(n)`): one element per line, `n` spaces per level,
+//!   separator `\n`, no `\n` at the end; a leaf fits on one line. Compact mode: no
+//!   space nor `\n`.
+//! - `Envelope::Config` / `Data`: `<config xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">…</config>`
+//!   (`data` likewise). Empty tree without wrapper: empty string; with wrapper: `<data xmlns="…"/>`.
+//! - `mark_defaults: true`: the `is_default()` nodes carry `wd:default="true"` (RFC 6243 §6).
+//!   Otherwise, the mark is not written.
 //!
-//! Exemples chiffrés : proposition de contrat, §« codec XML ».
+//! Worked examples: contract proposal, section "XML codec".
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -122,7 +122,7 @@ const NS_YANG_1: &str = "urn:ietf:params:xml:ns:yang:1";
 const NS_WITH_DEFAULTS: &str = "urn:ietf:params:xml:ns:netconf:default:1.0";
 const RESERVED_PREFIXES: &[&str] = &["nc", "yang", "wd", "xml", "xmlns"];
 
-/// Que faire des éléments et attributs inconnus du schéma.
+/// What to do with elements and attributes unknown to the schema.
 ///
 /// ```
 /// use nos_data::codec_xml::Unknowns;
@@ -131,14 +131,14 @@ const RESERVED_PREFIXES: &[&str] = &["nc", "yang", "wd", "xml", "xmlns"];
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Unknowns {
-    /// Erreur (`UnknownPath`, `UnknownNamespace`, `UnknownAttribute`).
+    /// Error (`UnknownPath`, `UnknownNamespace`, `UnknownAttribute`).
     #[default]
     Reject,
-    /// Ignorer l'élément (avec son contenu) ou l'attribut.
+    /// Ignore the element (with its content) or the attribute.
     Ignore,
 }
 
-/// Enveloppe NETCONF écrite autour des données.
+/// NETCONF wrapper written around the data.
 ///
 /// ```
 /// use nos_data::codec_xml::Envelope;
@@ -147,13 +147,13 @@ pub enum Unknowns {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Envelope {
-    /// `<config>` (contenu d'un `<edit-config>` ou d'un `<copy-config>`).
+    /// `<config>` (content of a `<edit-config>` or of a `<copy-config>`).
     Config,
-    /// `<data>` (réponse à `<get>` / `<get-config>`).
+    /// `<data>` (response to `<get>` / `<get-config>`).
     Data,
 }
 
-/// Options de décodage.
+/// Decoding options.
 ///
 /// ```
 /// use nos_data::codec_xml::{Unknowns, DecodingOptions};
@@ -164,21 +164,21 @@ pub enum Envelope {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DecodingOptions {
-    /// `Config` : un nœud `config false` est refusé (`NodeNotConfig`). `All` : permis.
+    /// `Config`: a `config false` node is rejected (`NodeNotConfig`). `All`: allowed.
     pub scope: Scope,
-    /// Traitement des éléments et attributs inconnus. **Recommandation : `Reject` pour toute
-    /// synchronisation ou détection d'écarts** (un élément ignoré est une donnée perdue en silence) ;
-    /// `Ignore` est réservé à l'exploration, avec les fonctions `*_detaille` qui rendent la liste
-    /// des éléments ignorés.
+    /// Handling of unknown elements and attributes. **Recommendation: `Reject` for any
+    /// sync or drift detection** (an ignored element is data silently lost);
+    /// `Ignore` is reserved for exploration, with the `*_detaille` functions which return the list
+    /// of ignored elements.
     pub unknown_fields: Unknowns,
-    /// Lire l'attribut `wd:default` des **arbres** (RFC 6243 §6, valeurs `true`, `false`, `1`, `0`,
-    /// autre : `InvalidAttribute`) : `true` / `1` marque le nœud par `define_default` (sa valeur doit
-    /// être un défaut effectif du nœud, sinon `InvalidValue`). Si `false`, l'attribut est traité
-    /// comme un attribut inconnu. **Éditions** : en J1, `wd:default` est toujours refusé
-    /// (`UnknownAttribute`), quelle que soit cette option (RFC 6243 §2.3.3 ne concerne que les
-    /// serveurs ; à reprendre si un équipement l'exige).
+    /// Read the `wd:default` attribute of **trees** (RFC 6243 §6, values `true`, `false`, `1`, `0`,
+    /// other: `InvalidAttribute`): `true` / `1` marks the node with `define_default` (its value must
+    /// be an effective default of the node, otherwise `InvalidValue`). If `false`, the attribute is treated
+    /// as an unknown attribute. **Edits**: in J1, `wd:default` is always rejected
+    /// (`UnknownAttribute`), whatever this option (RFC 6243 §2.3.3 only concerns
+    /// servers; to revisit if a device requires it).
     pub attribute_default: bool,
-    /// Imbrication maximale des éléments (l'envelope ne compte pas).
+    /// Maximum nesting of elements (the wrapper does not count).
     pub max_depth: usize,
 }
 
@@ -194,7 +194,7 @@ impl Default for DecodingOptions {
     }
 }
 
-/// Options d'encodage.
+/// Encoding options.
 ///
 /// ```
 /// use nos_data::codec_xml::EncodingOptions;
@@ -204,15 +204,15 @@ impl Default for DecodingOptions {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct EncodingOptions {
-    /// `None` : compact. `Some(n)` : indenté de `n` espaces par niveau.
+    /// `None`: compact. `Some(n)`: indented by `n` spaces per level.
     pub indentation: Option<u8>,
-    /// Enveloppe à écrire, ou `None`.
+    /// Wrapper to write, or `None`.
     pub envelope: Option<Envelope>,
-    /// Écrire `wd:default="true"` sur les nœuds marqués (arbres seulement).
+    /// Write `wd:default="true"` on marked nodes (trees only).
     pub mark_defaults: bool,
 }
 
-/// Élément ou attribut ignoré par un décodage avec `Unknowns::Ignore`.
+/// Element or attribute ignored by a decoding with `Unknowns::Ignore`.
 ///
 /// ```
 /// use nos_data::path::DataPath;
@@ -228,19 +228,19 @@ pub struct EncodingOptions {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ElementIgnore {
-    /// Chemin du nœud qui contenait l'élément ignoré (pour un attribut : du nœud qui le portait ; la
-    /// racine pour un élément de premier niveau).
+    /// Path of the node that contained the ignored element (for an attribute: of the node that carried it; the
+    /// root for a top-level element).
     pub parent: DataPath,
-    /// URI de l'espace de noms ; chaîne vide s'il n'y en a pas.
+    /// Namespace URI; empty string if there is none.
     pub space: String,
-    /// Nom local de l'élément ou de l'attribut.
+    /// Local name of the element or attribute.
     pub name: String,
-    /// `true` pour un attribut, `false` pour un élément.
+    /// `true` for an attribute, `false` for an element.
     pub is_attribute: bool,
 }
 
 // -------------------------------------------------------------------------------------------------
-// Gestion des espaces de noms XML et préfixes
+// XML namespace handling and prefixes
 // -------------------------------------------------------------------------------------------------
 
 #[derive(Default, Clone)]
@@ -300,7 +300,7 @@ impl SpacesTracking {
 }
 
 // -------------------------------------------------------------------------------------------------
-// Échappements et allocations de préfixes
+// Escaping and prefix allocation
 // -------------------------------------------------------------------------------------------------
 
 fn escape_text(s: &str) -> String {
@@ -752,7 +752,7 @@ fn parse_yang_key(
 }
 
 // -------------------------------------------------------------------------------------------------
-// Arbre intermédiaire pour le décodage
+// Intermediate tree for decoding
 // -------------------------------------------------------------------------------------------------
 
 enum ReadData<'s> {
@@ -845,7 +845,7 @@ fn update_edition_paths(
 }
 
 // -------------------------------------------------------------------------------------------------
-// Décodeur principal
+// Main decoder
 // -------------------------------------------------------------------------------------------------
 
 struct Decoder<'s> {
@@ -1319,7 +1319,7 @@ impl<'s> Decoder<'s> {
                 }
                 None
             } else {
-                // Pour Liste et ListeFeuilles, validé dans fermer_element
+                // For List and LeafList, validated in fermer_element
                 None
             }
         } else {
@@ -2245,21 +2245,21 @@ fn parse_xml_flow<'s>(
 }
 
 // -------------------------------------------------------------------------------------------------
-// Fonctions publiques de décodage
+// Public decoding functions
 // -------------------------------------------------------------------------------------------------
 
-/// Décode des données XML en arbre (règles d'entrée dans la documentation du module).
+/// Decodes XML data into a tree (input rules in the module documentation).
 ///
-/// Ordre des contrôles pour chaque élément : espace de noms (`UnknownNamespace`), nom
-/// (`UnknownPath`), puis `NodeNotConfig` (portée), puis `IncompatibleKind` (genre non pris en
-/// charge ou contenu incohérent), puis attributs, puis valeur (`InvalidValue`).
+/// Order of checks for each element: namespace (`UnknownNamespace`), name
+/// (`UnknownPath`), then `NodeNotConfig` (scope), then `IncompatibleKind` (unsupported kind or
+/// inconsistent content), then attributes, then value (`InvalidValue`).
 ///
-/// Les nœuds `wd:default` ne sont lus que si `options.attribute_default`. Avec `Unknowns::Ignore`,
-/// les éléments et attributs ignorés ne sont pas signalés (voir [`decode_xml_detailed`]).
-/// Complexité O(taille du document) ; lecture en flux, la pile de contexte est bornée par
+/// Nodes `wd:default` are only read if `options.attribute_default`. With `Unknowns::Ignore`,
+/// ignored elements and attributes are not reported (see [`decode_xml_detailed`]).
+/// Complexity O(document size); streaming read, the context stack is bounded by
 /// `max_depth`.
 ///
-/// Erreurs : `XmlMalformed`, `ForbiddenDoctype`, `ExcessiveDepth`, `UnknownNamespace`,
+/// Errors: `XmlMalformed`, `ForbiddenDoctype`, `ExcessiveDepth`, `UnknownNamespace`,
 /// `UnknownPath`, `MissingKeys`, `InvalidValue`, `IncompatibleKind`, `DuplicatedItem`,
 /// `MultipleCases`, `NodeNotConfig`, `UnknownAttribute`, `InvalidAttribute`.
 ///
@@ -2280,8 +2280,8 @@ pub fn decoder_xml(
     Ok(tree)
 }
 
-/// Comme [`decoder_xml`], et rend en plus la liste des éléments et attributs ignorés (toujours vide
-/// avec `Unknowns::Reject`), dans l'ordre du document.
+/// Same as [`decoder_xml`], and also returns the list of ignored elements and attributes (always empty
+/// with `Unknowns::Reject`), in document order.
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{decode_xml_detailed, Unknowns, DecodingOptions};
@@ -2301,8 +2301,8 @@ pub fn decode_xml_detailed(
 
     let mut viewed_roots = HashSet::new();
     for root in dec.tree_roots {
-        // Une liste (ou liste de feuilles) de premier niveau a plusieurs entrées : le doublon se
-        // juge sur les clés (ou la valeur), comme sous un parent (`verify_choice_and_duplicate`).
+        // A top-level list (or leaf-list) has several entries: the duplicate is
+        // judged on the keys (or the value), as under a parent (`verify_choice_and_duplicate`).
         let step = match &root {
             ReadData::ListEntry {
                 module, name, keys, ..
@@ -2338,32 +2338,32 @@ pub fn decode_xml_detailed(
     Ok((tree, dec.ignored_fields))
 }
 
-/// Décode une édition `<edit-config>` (contenu d'un `<config>`). Mêmes règles d'entrée que
-/// [`decoder_xml`], plus :
+/// Decodes an edit `<edit-config>` (content of a `<config>`). Same input rules as
+/// [`decoder_xml`], plus:
 ///
-/// - attributs permis : `nc:operation` (espace de noms `urn:ietf:params:xml:ns:netconf:base:1.0`
-///   obligatoire ; un `operation` sans espace de noms est un attribut inconnu), `yang:insert`,
-///   `yang:key`, `yang:value` (espace de noms `urn:ietf:params:xml:ns:yang:1`) ; `wd:default` est
-///   refusé (`UnknownAttribute`, voir `DecodingOptions::attribute_default`) ;
-/// - `operation` : `merge`, `replace`, `create`, `delete`, `remove` (sinon `InvalidAttribute`) ;
-/// - `insert` : `first`, `last`, `before`, `after` (sinon `InvalidAttribute`), permis seulement sur
-///   une entrée de liste ou de liste de feuilles `ordered-by user` (sinon `UnknownAttribute`) ;
-///   `before` / `after` exigent `key` (liste) ou `value` (liste de feuilles) : `MissingAttribute` ;
-///   `key` ou `value` sans `before` / `after`, ou du mauvais genre : `UnknownAttribute` ; `key` doit
-///   donner exactement les clés de la liste sous la forme `[key='v']...` (noms avec ou sans
-///   préfixe : le préfixe doit désigner le module de la liste ; littéraux XPath 1.0 sans échappement
-///   ; valeurs `identityref` / `instance-identifier` traduites comme dans le texte d'une feuille),
-///   valeurs valides pour les types : sinon `InvalidAttribute` (y compris pour une valeur qui
-///   mélange `'` et `"` dans un littéral) ;
-/// - l'attribut `operation` sur l'envelope elle-même est refusé (`UnknownAttribute`) ;
-/// - les feuilles clés d'une entrée sont replacées en tête, dans l'ordre de `key` (E2) ; une clé
-///   manquante : `MissingKeys` ; le prédicat du chemin de l'entrée est construit à partir d'elles ;
-/// - un élément `delete` / `remove` de feuille sans texte donne `value: None` ; avec texte,
-///   `Some(..)` ; les autres feuilles ont toujours `Some(..)` (texte vide inclus) ;
-/// - la valeur de `yang:key` n'est contrôlée contre l'existence de l'entrée qu'à l'application
-///   (`InstanceMissing`).
+/// - allowed attributes: `nc:operation` (namespace `urn:ietf:params:xml:ns:netconf:base:1.0`
+///   required; an `operation` without namespace is an unknown attribute), `yang:insert`,
+///   `yang:key`, `yang:value` (namespace `urn:ietf:params:xml:ns:yang:1`); `wd:default` is
+///   rejected (`UnknownAttribute`, see `DecodingOptions::attribute_default`);
+/// - `operation`: `merge`, `replace`, `create`, `delete`, `remove` (otherwise `InvalidAttribute`);
+/// - `insert`: `first`, `last`, `before`, `after` (otherwise `InvalidAttribute`), allowed only on
+///   a list or leaf-list entry `ordered-by user` (otherwise `UnknownAttribute`);
+///   `before` / `after` require `key` (list) or `value` (leaf-list): `MissingAttribute`;
+///   `key` or `value` without `before` / `after`, or of the wrong kind: `UnknownAttribute`; `key` must
+///   give exactly the keys of the list in the form `[key='v']...` (names with or without
+///   prefix: the prefix must designate the module of the list; XPath 1.0 literals without escaping;
+///   `identityref` / `instance-identifier` values translated as in leaf text),
+///   values valid for the types: otherwise `InvalidAttribute` (including for a value that
+///   mixes `'` and `"` in a literal);
+/// - the attribute `operation` on the wrapper itself is rejected (`UnknownAttribute`);
+/// - the key leaves of an entry are moved to the front, in the order of `key` (E2); a missing key:
+///   `MissingKeys`; the predicate of the entry's path is built from them;
+/// - an empty `delete` / `remove` leaf element gives `value: None`; with text,
+///   `Some(..)`; the other leaves always have `Some(..)` (empty text included);
+/// - the value of `yang:key` is only checked against the
+///   existence of the entry at application (`InstanceMissing`).
 ///
-/// L'édition rendue est canonique (voir `merge.rs`) et vérifie I13.
+/// The rendered edit is canonical (see `merge.rs`) and verifies I13.
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{decoder_edition_xml, DecodingOptions};
@@ -2381,7 +2381,7 @@ pub fn decoder_edition_xml(
     Ok(ed)
 }
 
-/// Comme [`decoder_edition_xml`], et rend en plus les éléments et attributs ignorés.
+/// As [`decoder_edition_xml`], and also renders the ignored elements and attributes.
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{decode_xml_edition_detailed, DecodingOptions};
@@ -2404,7 +2404,7 @@ pub fn decode_xml_edition_detailed(
 }
 
 // -------------------------------------------------------------------------------------------------
-// Fonctions d'encodage
+// Encoding functions
 // -------------------------------------------------------------------------------------------------
 
 fn view_needs_wd(view: &NodeView<'_>) -> bool {
@@ -2756,8 +2756,8 @@ fn write_tree_node(
     }
 }
 
-/// Encode un arbre en XML canonique (règles de sortie dans la documentation du module). Ne peut pas
-/// échouer (précondition : I1, voir le module). Déterministe. Complexité O(n).
+/// Encodes a tree as canonical XML (output rules in the module documentation). Cannot
+/// fail (precondition: I1, see the module). Deterministic. Complexity O(n).
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{encoder_xml, EncodingOptions};
@@ -2998,20 +2998,20 @@ fn write_revision_node(
     Ok(())
 }
 
-/// Encode une édition en XML canonique : mêmes règles que [`encoder_xml`], plus `nc:operation`
-/// (valeur de `OperationKind::xml_name`), `yang:insert` (`first`, `last`, `before`, `after`) et
-/// `yang:key` (forme `[key='v'][cle2='w']`, noms de clés **sans préfixe**, littéraux XPath 1.0 : entre
-/// apostrophes ou, si la valeur en contient une, entre guillemets ; le `"` est écrit `&quot;` dans
-/// l'attribut) / `yang:value` (valeur canonique). Les enfants sont écrits dans l'ordre de `roots`
-/// / `children` ; le champ `mark_defaults` est ignoré. Une valeur `None` donne un élément sans
-/// texte.
+/// Encodes an edit as canonical XML: same rules as [`encoder_xml`], plus `nc:operation`
+/// (value of `OperationKind::xml_name`), `yang:insert` (`first`, `last`, `before`, `after`) and
+/// `yang:key` (form `[key='v'][cle2='w']`, key names **without prefix**, XPath 1.0 literals: between
+/// apostrophes or, if the value contains one, between double quotes; the `"` is written `&quot;` in
+/// the attribute) / `yang:value` (canonical value). Children are written in the order of `roots`
+/// / `children`; the field `mark_defaults` is ignored. A `None` value gives an element without
+/// text.
 ///
-/// **Rend un `Result`** (écart avec une signature qui rendrait `String`, choix de WP102 : jamais de
-/// sortie fausse). Erreur `InvalidAttribute { path, attribute: "key" | "value", value }` si une
-/// valeur de `yang:key` / `yang:value` contient à la fois `'` et `"` (non représentable en
-/// XPath 1.0), et `InvalidValue` si le texte d'une feuille `instance-identifier` mêle les deux
-/// sortes de guillemets dans une valeur de clé. Une édition non canonique donne une sortie sans
-/// garantie. Vérifie I13.
+/// **Returns a `Result`** (departure from a signature that would return `String`, choice of WP102: never a
+/// wrong output). Error `InvalidAttribute { path, attribute: "key" | "value", value }` if a
+/// value of `yang:key` / `yang:value` contains both `'` and `"` (not representable in
+/// XPath 1.0), and `InvalidValue` if the text of a `instance-identifier` leaf mixes both
+/// kinds of quotes in a key value. A non-canonical edit gives an output without
+/// guarantee. Checks I13.
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{encoder_edition_xml, EncodingOptions};
@@ -3076,7 +3076,7 @@ pub fn encoder_edition_xml(
 }
 
 // -------------------------------------------------------------------------------------------------
-// Tests unitaires du module
+// Unit tests of the module
 // -------------------------------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -3096,14 +3096,14 @@ mod tests {
         assert_eq!(s.default_space(), "urn:test:racine");
         assert_eq!(s.resolve_prefix("p"), Some("urn:test:p1"));
 
-        // Masquage dans une portée imbriquée
+        // Shadowing in a nested scope
         s.open();
         s.bind_prefix("p".to_owned(), "urn:test:p2".to_owned());
         s.fix_by_default("urn:test:imbrique".to_owned());
         assert_eq!(s.default_space(), "urn:test:imbrique");
         assert_eq!(s.resolve_prefix("p"), Some("urn:test:p2"));
 
-        // Dépilement : restauration de la portée parent
+        // Popping: restoration of the parent scope
         s.close();
         assert_eq!(s.default_space(), "urn:test:racine");
         assert_eq!(s.resolve_prefix("p"), Some("urn:test:p1"));
@@ -3138,7 +3138,7 @@ mod tests {
         let ctx = Arc::new(ctx);
         let two = r#"<vpn xmlns="urn:t-racines"><name>a</name><desc>x</desc></vpn><vpn xmlns="urn:t-racines"><name>b</name></vpn><tag xmlns="urn:t-racines">p</tag><tag xmlns="urn:t-racines">q</tag>"#;
         let tree = decoder_xml(&ctx, two.as_bytes(), &DecodingOptions::default()).unwrap();
-        // 2 entrées (clé + desc pour a, clé pour b) et 2 valeurs de liste de feuilles
+        // 2 entries (key + desc for a, key for b) and 2 leaf-list values
         assert_eq!(tree.size(), 7);
 
         let same_key = r#"<vpn xmlns="urn:t-racines"><name>a</name></vpn><vpn xmlns="urn:t-racines"><name>a</name></vpn>"#;
@@ -3200,7 +3200,7 @@ mod tests {
         spaces.open();
         spaces.bind_prefix("tk".to_owned(), "urn:test:key".to_owned());
 
-        // Clés valides avec apostrophes et guillemets
+        // Valid keys with apostrophes and quotes
         let k1 =
             parse_yang_key("[nom='alpha'][id='12']", list_schema, &spaces, &cur_path, &ctx).unwrap();
         assert_eq!(
@@ -3225,15 +3225,15 @@ mod tests {
             _ => panic!("attendu Cles"),
         }
 
-        // Clé invalide : séparateur manquant
+        // Invalid key: missing separator
         assert!(parse_yang_key("[nom]", list_schema, &spaces, &cur_path, &ctx).is_err());
-        // Clé invalide : pas de délimiteur de chaîne
+        // Invalid key: no string delimiter
         assert!(parse_yang_key("[nom=alpha]", list_schema, &spaces, &cur_path, &ctx).is_err());
-        // Clé invalide : guillemet non fermé
+        // Invalid key: unclosed quote
         assert!(parse_yang_key("[nom='alpha]", list_schema, &spaces, &cur_path, &ctx).is_err());
-        // Clé invalide : crochet non fermé
+        // Invalid key: unclosed bracket
         assert!(parse_yang_key("[nom='alpha'", list_schema, &spaces, &cur_path, &ctx).is_err());
-        // Clé invalide : mauvais préfixe
+        // Invalid key: wrong prefix
         assert!(
             parse_yang_key(
                 "[inconnu:nom='a'][id='1']",
@@ -3244,7 +3244,7 @@ mod tests {
             )
             .is_err()
         );
-        // Clé invalide : nombre de clés incorrect
+        // Invalid key: incorrect key count
         assert!(parse_yang_key("[nom='a']", list_schema, &spaces, &cur_path, &ctx).is_err());
     }
 
@@ -3307,30 +3307,30 @@ mod tests {
         spaces.bind_prefix("ti".to_owned(), "urn:test:iid".to_owned());
         spaces.fix_by_default("urn:test:iid".to_owned());
 
-        // Doit commencer par /
+        // Must start with /
         assert!(translate_instance_identifier_lexical("sans-slash", &spaces, &cur_path, &ctx).is_err());
-        // Prédicat non fermé
+        // Unclosed predicate
         assert!(
             translate_instance_identifier_lexical("/ti:cible[k='v'", &spaces, &cur_path, &ctx).is_err()
         );
-        // Préfixe non déclaré
+        // Undeclared prefix
         assert!(
             translate_instance_identifier_lexical("/inconnu:cible", &spaces, &cur_path, &ctx).is_err()
         );
-        // Prédicat avec préfixe non déclaré
+        // Predicate with undeclared prefix
         assert!(
             translate_instance_identifier_lexical("/ti:cible[inc:k='v']", &spaces, &cur_path, &ctx)
                 .is_err()
         );
-        // Résolution valide sans préfixe d'étape (utilise namespace par défaut)
+        // Valid resolution without step prefix (uses default namespace)
         let translation =
             translate_instance_identifier_lexical("/cible[k='v']", &spaces, &cur_path, &ctx).unwrap();
         assert_eq!(translation, "/test-iid:cible[k='v']");
-        // Prédicat de positionnel / leaf-list
+        // Positional / leaf-list predicate
         let translation_pos =
             translate_instance_identifier_lexical("/ti:cible[.='v']", &spaces, &cur_path, &ctx).unwrap();
         assert_eq!(translation_pos, "/test-iid:cible[.='v']");
-        // Traduction dans resoudre_valeur_texte
+        // Translation in resoudre_valeur_texte
         let res = resolve_text_value(s_leaf, "simple", &spaces, &cur_path, &ctx).unwrap();
         assert_eq!(res, "simple");
     }
@@ -3380,7 +3380,7 @@ mod tests {
             format!("<data xmlns=\"{NS_NETCONF_BASE}\"/>")
         );
 
-        // Édition avec insertion leaf-list et enveloppe
+        // Edit with leaf-list insertion and wrapper
         let child_tag = DataPath::root().join(Step::new_value(
             Some("test-ed"),
             "tags",
@@ -3424,7 +3424,7 @@ mod tests {
         .unwrap();
         assert!(xml_data.contains("</data>"));
 
-        // Position Dernier, Avant et Apres avec Predicat::Valeur
+        // Positions Dernier, Avant and Apres with Predicat::Valeur
         let child_tag2 = DataPath::root().join(Step::new_value(
             Some("test-ed"),
             "tags",
@@ -3486,13 +3486,13 @@ mod tests {
                 .unwrap(),
         );
 
-        // Encodage non supporté dans la déclaration
+        // Unsupported encoding in the declaration
         let bad_encoding =
             b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><mot xmlns=\"urn:test:err\">x</mot>";
         let err1 = decoder_xml(&ctx, bad_encoding, &DecodingOptions::default());
         assert!(matches!(err1, Err(DataError::XmlMalformed { .. })));
 
-        // Entité non échappée / invalide
+        // Unescaped / invalid entity
         let bad_entity = b"<mot xmlns=\"urn:test:err\">&inconnue;</mot>";
         let err2 = decoder_xml(&ctx, bad_entity, &DecodingOptions::default());
         assert!(matches!(err2, Err(DataError::XmlMalformed { .. })));
@@ -3532,7 +3532,7 @@ mod tests {
         spaces.bind_prefix("ti2".to_owned(), "urn:test:iid2".to_owned());
         let cur_path = DataPath::root();
 
-        // Caractères inattendus après le chemin : doit être refusé
+        // Unexpected characters after the path: must be rejected
         let err_junk = translate_instance_identifier_lexical(
             "/ti2:element[nom='alpha'] junk",
             &spaces,
@@ -3544,7 +3544,7 @@ mod tests {
             Err(DataError::InvalidValue { .. })
         ));
 
-        // Crochet fermant ']' à l'intérieur de la valeur entre guillemets
+        // Closing bracket ']' inside a quoted value
         let ok_bracket =
             translate_instance_identifier_lexical("/ti2:element[nom='a]b']", &spaces, &cur_path, &ctx)
                 .unwrap();
@@ -3653,12 +3653,12 @@ mod tests {
         };
 
         let xml = encoder_edition_xml(&edition, &EncodingOptions::default()).unwrap();
-        // L'élément doit déclarer le préfixe XML pour le module de l'identité
+        // The element must declare the XML prefix for the module of the identity
         assert!(xml.contains("xmlns:tmid=\"urn:test:mod:id\""));
         assert!(xml.contains("yang:key=\"[proto='tmid:tcp']\""));
         assert!(xml.contains("yang:value=\"tmid:tcp\""));
 
-        // Aller-retour décodage
+        // Decode round trip
         let (ed_relue, _) =
             decode_xml_edition_detailed(&ctx, xml.as_bytes(), &DecodingOptions::default())
                 .unwrap();
@@ -3693,7 +3693,7 @@ mod tests {
                 .unwrap(),
         );
 
-        // Décodage avec préfixe résolu en module:nom
+        // Decoding with a resolved prefix to module:name
         let xml_ok = format!(
             r#"<protos xmlns="urn:test:mod:id2" xmlns:tmid2="urn:test:mod:id2" xmlns:yang="{NS_YANG_1}" yang:insert="before" yang:value="tmid2:udp">tmid2:udp</protos>"#
         );
@@ -3707,7 +3707,7 @@ mod tests {
             })
         );
 
-        // Valeur invalide pour yang:value : doit rendre AttributInvalide
+        // Invalid value for yang:value: must return AttributInvalide
         let xml_err = format!(
             r#"<protos xmlns="urn:test:mod:id2" xmlns:yang="{NS_YANG_1}" yang:insert="before" yang:value="non-existant">udp</protos>"#
         );
@@ -3836,14 +3836,14 @@ mod tests {
 
         let xml = encoder_edition_xml(&edition, &EncodingOptions::default()).unwrap();
 
-        // Vérification des xmlns déclarés et des attributs yang:key et yang:value
+        // Check of declared xmlns and of the yang:key and yang:value attributes
         assert!(xml.contains("xmlns:tgt=\"urn:test:target\""));
         assert!(xml.contains("xmlns:yang=\"urn:ietf:params:xml:ns:yang:1\""));
         assert!(xml.contains("xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\""));
         assert!(xml.contains("yang:key=\"[cible-ref='/tgt:cible/tgt:nom']\""));
         assert!(xml.contains("yang:value=\"/tgt:cible/tgt:nom\""));
 
-        // Aller-retour décodage et égalité stricte de l'édition
+        // Decode round trip and strict equality of the edit
         let (ed_relue, _) =
             decode_xml_edition_detailed(&ctx, xml.as_bytes(), &DecodingOptions::default())
                 .unwrap();
@@ -3921,7 +3921,7 @@ mod tests {
         };
 
         let xml = encoder_edition_xml(&ed, &EncodingOptions::default()).unwrap();
-        // xmlns:abc vient avant xmlns:nc dans l'ordre alphabétique
+        // xmlns:abc comes before xmlns:nc in alphabetical order
         let pos_abc = xml.find("xmlns:abc=").unwrap();
         let pos_nc = xml.find("xmlns:nc=").unwrap();
         assert!(pos_abc < pos_nc);
@@ -3967,7 +3967,7 @@ mod tests {
             ..Default::default()
         };
         let xml = encoder_xml(&tree, &opts);
-        // xmlns:abc vient avant xmlns:wd dans l'ordre alphabétique
+        // xmlns:abc comes before xmlns:wd in alphabetical order
         let pos_abc = xml.find("xmlns:abc=").unwrap();
         let pos_wd = xml.find("xmlns:wd=").unwrap();
         assert!(pos_abc < pos_wd);
@@ -3979,7 +3979,7 @@ mod tests {
     fn test_reread_format_value_with_prefixes_predicate_value_quotes() {
         let prefixes = BTreeMap::new();
 
-        // Valeur sans guillemet : entourée d'apostrophes
+        // Value without quotes: enclosed in apostrophes
         let ch1 = DataPath::root().join(Step::new_value(
             Some("m"),
             "items",
@@ -3989,7 +3989,7 @@ mod tests {
             format_value_with_prefixes(&DataValue::InstanceIdentifier(ch1), &prefixes).unwrap();
         assert_eq!(xml1, "/m:items[.='simple']");
 
-        // Valeur avec apostrophe : entourée de guillemets doubles
+        // Value with an apostrophe: enclosed in double quotes
         let ch2 = DataPath::root().join(Step::new_value(
             Some("m"),
             "items",
@@ -3999,7 +3999,7 @@ mod tests {
             format_value_with_prefixes(&DataValue::InstanceIdentifier(ch2), &prefixes).unwrap();
         assert_eq!(xml2, "/m:items[.=\"val'quote\"]");
 
-        // Valeur avec les deux : doit échouer
+        // Value with both: must fail
         let ch3 = DataPath::root().join(Step::new_value(
             Some("m"),
             "items",
@@ -4028,7 +4028,7 @@ mod tests {
         );
 
         let opts = DecodingOptions::default();
-        // Texte avant l'élément racine
+        // Text before the root element
         let res1 = decoder_xml(
             &ctx,
             b"junk <val xmlns=\"urn:test:root:text\">ok</val>",
@@ -4036,7 +4036,7 @@ mod tests {
         );
         assert!(matches!(res1, Err(DataError::XmlMalformed { .. })));
 
-        // Texte après l'élément racine
+        // Text after the root element
         let res2 = decoder_xml(
             &ctx,
             b"<val xmlns=\"urn:test:root:text\">ok</val> junk",
@@ -4044,7 +4044,7 @@ mod tests {
         );
         assert!(matches!(res2, Err(DataError::XmlMalformed { .. })));
 
-        // Texte direct dans l'enveloppe
+        // Direct text in the wrapper
         let res3 = decoder_xml(
             &ctx,
             b"<config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">junk<val xmlns=\"urn:test:root:text\">ok</val></config>",

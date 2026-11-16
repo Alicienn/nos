@@ -1,9 +1,9 @@
-//! Paramètres de requête RESTCONF (contrat de WP402, J4) : `content`, `depth`, `fields`, `exclude`,
-//! `with-defaults`, `insert`, `point` (RFC 8040 §4.8 ; `exclude` est l'extension de NSO,
-//! `NSO-NB-RCPARAM-06`). Le paramètre `params` de NSO est reporté à J6.
+//! RESTCONF query parameters (contract of WP402, J4): `content`, `depth`, `fields`, `exclude`,
+//! `with-defaults`, `insert`, `point` (RFC 8040 §4.8; `exclude` is the NSO extension,
+//! `NSO-NB-RCPARAM-06`). The NSO parameter `params` is deferred to J6.
 //!
-//! Lecteur **pur** (aucun cœur, aucun réseau) : [`parse`] est appelée par `data` et se fuzze
-//! seule. Corps : WP413.
+//! **Pure** reader (no core, no network): [`parse`] is called by `data` and is fuzzed
+//! on its own. Body: WP413.
 //!
 //! ```no_run
 //! use nos_north::restconf::request::{parse, TargetKind, HttpMethod};
@@ -23,7 +23,7 @@ const REQUEST_SIZE_MAX: usize = 8 * 1024;
 const FIELDS_MAX_DEPTH: usize = 64;
 const SELECTOR_COUNT_MAX: usize = 1024;
 
-/// Méthode HTTP d'une requête RESTCONF.
+/// HTTP method of a RESTCONF request.
 ///
 /// ```
 /// use nos_north::restconf::request::HttpMethod;
@@ -40,7 +40,7 @@ pub enum HttpMethod {
     Post,
     /// `PUT`.
     Put,
-    /// `PATCH` (fusion de données en texte simple, RFC 8040 §4.6.1).
+    /// `PATCH` (plain-text data merge, RFC 8040 §4.6.1).
     Patch,
     /// `DELETE`.
     Delete,
@@ -49,7 +49,7 @@ pub enum HttpMethod {
 }
 
 impl HttpMethod {
-    /// Lit le nom d'une méthode (majuscules exactes). `None` pour toute autre. Fonction écrite.
+    /// Reads the name of a method (exact uppercase). `None` for any other. Hand-written function.
     ///
     /// ```
     /// use nos_north::restconf::request::HttpMethod;
@@ -71,7 +71,7 @@ impl HttpMethod {
     }
 }
 
-/// Genre de la ressource visée : les paramètres permis en dépendent.
+/// Kind of the targeted resource: the allowed parameters depend on it.
 ///
 /// ```
 /// use nos_north::restconf::request::TargetKind;
@@ -80,15 +80,15 @@ impl HttpMethod {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetKind {
-    /// Le datastore ou un nœud de données (`/restconf/data/...`).
+    /// The datastore or a data node (`/restconf/data/...`).
     Data,
-    /// Une RPC ou une action (`POST`).
+    /// An RPC or an action (`POST`).
     Operation,
-    /// La découverte et le monitoring (aucun paramètre sauf `depth`, `fields`).
+    /// Discovery and monitoring (no parameter except `depth`, `fields`).
     Discovery,
 }
 
-/// Valeur de `content`.
+/// Value of `content`.
 ///
 /// ```
 /// use nos_north::restconf::request::Content;
@@ -97,17 +97,17 @@ pub enum TargetKind {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Content {
-    /// `config` : données de configuration seulement.
+    /// `config`: configuration data only.
     Config,
-    /// `nonconfig` : données d'état seulement.
+    /// `nonconfig`: state data only.
     NotConfig,
-    /// `all` : les deux (défaut).
+    /// `all`: both (default).
     #[default]
     All,
 }
 
-/// Position d'une insertion (`insert`, `point`) dans une liste ou une liste de feuilles ordonnée par
-/// l'utilisateur (RFC 8040 §4.8.5).
+/// Position of an insertion (`insert`, `point`) in a list or leaf-list ordered by
+/// the user (RFC 8040 §4.8.5).
 ///
 /// ```
 /// use nos_north::restconf::request::PositionInsertion;
@@ -118,16 +118,16 @@ pub enum Content {
 pub enum PositionInsertion {
     /// `first`.
     First,
-    /// `last` (défaut).
+    /// `last` (default).
     Last,
-    /// `before`, avec `point`.
+    /// `before`, with `point`.
     Before(DataPath),
-    /// `after`, avec `point`.
+    /// `after`, with `point`.
     After(DataPath),
 }
 
-/// Un sélecteur de `fields` ou `exclude` : un chemin de noms séparés par `/`, suivi de sous-sélecteurs
-/// entre parenthèses séparés par `;` (`a/b(c;d/e)`).
+/// A selector of `fields` or `exclude`: a path of names separated by `/`, followed by sub-selectors
+/// in parentheses separated by `;` (`a/b(c;d/e)`).
 ///
 /// ```
 /// use nos_north::restconf::request::FieldItem;
@@ -137,13 +137,13 @@ pub enum PositionInsertion {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldItem {
-    /// Noms (avec préfixe de module éventuel) du chemin.
+    /// Names (with optional module prefix) of the path.
     pub path: Vec<String>,
-    /// Sous-sélecteurs.
+    /// Sub-selectors.
     pub sub: Vec<FieldItem>,
 }
 
-/// Les paramètres reconnus d'une requête, dans une forme décodée.
+/// The recognized parameters of a request, in decoded form.
 ///
 /// ```
 /// use nos_north::restconf::request::RequestParameters;
@@ -155,31 +155,31 @@ pub struct FieldItem {
 pub struct RequestParameters {
     /// `content`.
     pub content: Content,
-    /// `depth` : `None` pour `unbounded` ou absent ; sinon 1 à 65 535.
+    /// `depth`: `None` for `unbounded` or absent; otherwise 1 to 65,535.
     pub depth: Option<u16>,
-    /// `fields` : ne garder que ces nœuds.
+    /// `fields`: keep only these nodes.
     pub fields: Option<Vec<FieldItem>>,
-    /// `exclude` (NSO) : retirer ces nœuds. Même syntaxe que `fields`.
+    /// `exclude` (NSO): remove these nodes. Same syntax as `fields`.
     pub exclude: Option<Vec<FieldItem>>,
-    /// `with-defaults` : `None` si absent (le mode de base `explicit` s'applique).
+    /// `with-defaults`: `None` if absent (the base mode `explicit` applies).
     pub with_defaults: Option<DefaultMode>,
-    /// `insert` (et `point`).
+    /// `insert` (and `point`).
     pub insertion: Option<PositionInsertion>,
 }
 
-/// Décode la partie requête d'un URI (après `?`, sans le `?`), selon la méthode et le genre de
-/// ressource.
+/// Decodes the query part of a URI (after `?`, without the `?`), according to the method and the kind of
+/// resource.
 ///
-/// Règles : un paramètre inconnu, répété, ou non permis pour cette méthode / ce genre, une valeur
-/// hors domaine, un `point` sans `insert` ou un `insert` `before` / `after` sans `point` donnent
-/// `Protocol` (`invalid-value`, `400`, `RFC8040-4.8`). `exclude` et `fields` ensemble sont refusés.
-/// `filter` et `start-time` (flux d'événements) sont **refusés** en `400` avant J7. Les ressources de
-/// découverte (`TargetKind::Discovery`) n'acceptent que `depth` et `fields`.
-/// Les valeurs sont décodées en pourcentage (UTF-8). Aucune entrée ne fait paniquer le lecteur.
+/// Rules: an unknown, repeated, or not-allowed parameter for this method / kind, a value
+/// out of range, a `point` without `insert` or a `insert` `before` / `after` without `point` give
+/// `Protocol` (`invalid-value`, `400`, `RFC8040-4.8`). `exclude` and `fields` together are refused.
+/// `filter` and `start-time` (event streams) are **refused** in `400` before J7. Discovery resources
+/// (`TargetKind::Discovery`) accept only `depth` and `fields`.
+/// Values are percent-decoded (UTF-8). No input makes the reader panic.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`NorthError::Protocol`] comme ci-dessus.
+/// [`NorthError::Protocol`] as above.
 ///
 /// ```no_run
 /// use nos_north::restconf::request::{parse, TargetKind, HttpMethod};
@@ -253,7 +253,7 @@ pub fn parse(
                     "first" => PositionInsertion::First,
                     "last" => PositionInsertion::Last,
                     "before" | "after" => {
-                        // Le point est remplacé par son chemin résolu après l'analyse des paires.
+                        // The point is replaced by its resolved path after parsing the pairs.
                         if value == "before" {
                             PositionInsertion::Before(DataPath::root())
                         } else {

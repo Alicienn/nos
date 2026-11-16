@@ -1,4 +1,4 @@
-//! Lecture des modèles YANG (libyang 3 via yang3), cachée derrière le contrat de M1.
+//! Reading of YANG models (libyang 3 via yang3), hidden behind the M1 contract.
 
 pub mod library;
 pub mod context;

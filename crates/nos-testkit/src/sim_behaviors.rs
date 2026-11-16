@@ -1,7 +1,7 @@
-//! Réglages du simulateur : latence, pannes, particularités, générateur de configuration.
+//! Simulator settings: latency, faults, quirks, configuration generator.
 //!
-//! Contrat de WP016 et extensions J2 de WP223. Aucune particularité de marque n'est écrite
-//! en dur : elles viennent de fichiers de comportements (YAML).
+//! Contract of WP016 and J2 extensions of WP223. No vendor-specific quirk is hardcoded:
+//! they come from behavior files (YAML).
 
 use std::time::Duration;
 
@@ -13,16 +13,16 @@ use crate::sim_store::{
     LightPath, ListDefinition, NS_NETCONF_BASE, NodeXml, LightSchema, TagError,
 };
 
-/// Générateur pseudo-aléatoire déterministe, sans dépendance externe.
+/// Deterministic pseudo-random generator, with no external dependency.
 ///
-/// Même graine, même suite de valeurs.
+/// Same seed, same sequence of values.
 #[derive(Debug, Clone)]
 pub struct Random {
     state: u64,
 }
 
 impl Random {
-    /// Crée un générateur à partir d'une graine.
+    /// Creates a generator from a seed.
     ///
     /// ```no_run
     /// use nos_testkit::sim_behaviors::Random;
@@ -32,7 +32,7 @@ impl Random {
         Random { state: seed }
     }
 
-    /// Valeur suivante de la suite.
+    /// Next value of the sequence.
     ///
     /// ```no_run
     /// use nos_testkit::sim_behaviors::Random;
@@ -41,7 +41,7 @@ impl Random {
     /// assert_eq!(a.next(), b.next());
     /// ```
     pub fn next(&mut self) -> u64 {
-        // SplitMix64 : accepte toute graine (y compris 0) et donne une suite variée.
+        // SplitMix64: accepts any seed (including 0) and gives a varied sequence.
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.state;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -49,9 +49,9 @@ impl Random {
         z ^ (z >> 31)
     }
 
-    /// Valeur suivante ramenée dans l'intervalle fermé `[min, max]`.
+    /// Next value brought back into the closed interval `[min, max]`.
     ///
-    /// Si `min > max`, les bornes sont échangées.
+    /// If `min > max`, the bounds are swapped.
     ///
     /// ```no_run
     /// use nos_testkit::sim_behaviors::Random;
@@ -63,28 +63,28 @@ impl Random {
         let (min, max) = if min > max { (max, min) } else { (min, max) };
         let drift = u128::from(max - min) + 1;
         let offset = u128::from(self.next()) % drift;
-        // `offset < drift <= 2^64` : la conversion ne peut pas échouer.
+        // `offset < drift <= 2^64`: the conversion cannot fail.
         min.saturating_add(u64::try_from(offset).unwrap_or(u64::MAX))
     }
 }
 
-/// Latence ajoutée avant chaque réponse. `Default` (dérivé) : aucune latence.
+/// Latency added before each response. `Default` (derived): no latency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Latency {
-    /// Délai fixe.
+    /// Fixed delay.
     pub fixed: Duration,
-    /// Gigue : un délai tiré entre 0 et cette valeur est ajouté.
+    /// Jitter: a delay drawn between 0 and this value is added.
     pub jitter: Duration,
-    /// Délai ajouté par Kio de réponse.
+    /// Delay added per KiB of response.
     pub by_kio: Duration,
 }
 
 impl Latency {
-    /// Calcule le délai pour une réponse de `bytes_size` octets.
+    /// Computes the delay for a response of `bytes_size` bytes.
     ///
-    /// Résultat : `fixed` + gigue tirée avec `random` + `by_kio` pour chaque Kio entamé. La
-    /// gigue est tirée dans `[0, jitter]` (en nanosecondes) ; sans gigue, `random` n'est pas
-    /// consommé. Le calcul **sature** à `Duration::MAX` au lieu de déborder.
+    /// Result: `fixed` + jitter drawn with `random` + `by_kio` for each started KiB. The
+    /// jitter is drawn in `[0, jitter]` (in nanoseconds); without jitter, `random` is not
+    /// consumed. The computation **saturates** at `Duration::MAX` instead of overflowing.
     ///
     /// ```no_run
     /// use nos_testkit::sim_behaviors::{Random, Latency};
@@ -106,80 +106,80 @@ impl Latency {
     }
 }
 
-/// Quand une panne se déclenche.
+/// When a fault triggers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trigger {
-    /// À chaque occasion : à chaque RPC reçu, sauf si l'effet est `RefuseConnection`
-    /// (alors à chaque connexion).
+    /// On every occasion: on each RPC received, unless the effect is `RefuseConnection`
+    /// (then on each connection).
     Always,
-    /// Après `n` RPC normaux : le `n+1`-ième déclenche. Le compteur est **par simulateur**
-    /// (toutes sessions confondues), pas par connexion.
+    /// After `n` normal RPCs: the `n+1`-th triggers. The counter is **per simulator**
+    /// (all sessions combined), not per connection.
     AfterMessages(u64),
-    /// Sur une opération choisie, désignée par son nom local (`commit`, `edit-config`...).
+    /// On a chosen operation, designated by its local name (`commit`, `edit-config`...).
     ///
-    /// C'est l'injection d'erreurs sur une opération, avec l'effet `RpcError`. Les étapes
-    /// précises d'une opération (« après réception du `commit`, avant la réponse ») arrivent
-    /// en J2 (WP203, WP223).
+    /// This is error injection on an operation, with the effect `RpcError`. The precise steps
+    /// of an operation ("after receipt of `commit`, before the response") come
+    /// in J2 (WP203, WP223).
     Operation(String),
-    /// Après `n` connexions acceptées (compteur par simulateur) : la `n+1`-ième déclenche,
-    /// au moment de la connexion.
+    /// After `n` accepted connections (per-simulator counter): the `n+1`-th triggers,
+    /// at the moment of the connection.
     AfterConnections(u64),
-    /// **J2 (WP203)** : à une étape précise du traitement d'une opération (`commit`, `edit-config`...) :
-    /// `FailuresState::on_step`. L'effet est appliqué à ce moment-là, une fois que le magasin a (ou n'a
-    /// pas encore) changé selon l'étape. YAML : `declencheur: {etape: {operation: commit, etape:
+    /// **J2 (WP203)**: at a precise step of processing an operation (`commit`, `edit-config`...):
+    /// `FailuresState::on_step`. The effect is applied at that moment, once the store has (or has not yet)
+    /// changed according to the step. YAML: `declencheur: {etape: {operation: commit, etape:
     /// applique}}`.
     Step {
-        /// Nom local de l'opération.
+        /// Local name of the operation.
         operation: String,
-        /// Étape visée.
+        /// Targeted step.
         step: OperationStep,
     },
 }
 
-/// Ce que fait une panne quand elle se déclenche.
+/// What a fault does when it triggers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// Coupe la connexion TCP sans fermeture propre.
+    /// Cuts the TCP connection without a clean close.
     CutConnection,
-    /// Ne répond pas, mais garde la connexion ouverte.
+    /// Does not respond, but keeps the connection open.
     Silent,
-    /// Répond par une `<rpc-error>` de `error-type` `protocol`, de sévérité `error`, avec
-    /// ce `tag` et ce `message`, au lieu du traitement normal (le magasin n'est pas modifié).
+    /// Replies with an `<rpc-error>` of `error-type` `protocol`, with severity `error`, with
+    /// this `tag` and this `message`, instead of normal processing (the store is not modified).
     RpcError {
-        /// Code `error-tag` renvoyé.
+        /// Returned code `error-tag`.
         tag: TagError,
-        /// Texte de `error-message`.
+        /// Text of `error-message`.
         message: String,
     },
-    /// Attend avant de répondre.
+    /// Waits before replying.
     Timeout(Duration),
-    /// Refuse la connexion (à l'ouverture de la session).
+    /// Refuses the connection (when the session opens).
     RefuseConnection,
-    /// Répond normalement, puis ferme la connexion.
+    /// Replies normally, then closes the connection.
     CloseAfterResponse,
 }
 
-/// Nombre de déclenchements d'une panne.
+/// Number of triggers of a fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Repetition {
-    /// Une seule fois, puis la panne est épuisée.
+    /// Only once, then the fault is exhausted.
     Once,
-    /// À chaque fois que le déclencheur est vrai.
+    /// Every time the trigger is true.
     Always,
 }
 
-/// Une panne : un déclencheur, un effet, une répétition.
+/// A fault: a trigger, an effect, a repetition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
-    /// Quand la panne se déclenche.
+    /// When the fault triggers.
     pub trigger: Trigger,
-    /// Ce qui se passe.
+    /// What happens.
     pub effect: Effect,
-    /// Combien de fois.
+    /// How many times.
     pub repetition: Repetition,
 }
 
-/// Suivi de l'état des pannes d'un simulateur (compteurs de messages, de connexions).
+/// Tracking of the fault state of a simulator (message and connection counters).
 #[derive(Debug, Clone)]
 pub struct FailuresState {
     outages: Vec<FailureTracking>,
@@ -187,7 +187,7 @@ pub struct FailuresState {
     connections: u64,
 }
 
-/// Une panne et son état d'épuisement.
+/// A fault and its exhaustion state.
 #[derive(Debug, Clone)]
 struct FailureTracking {
     failure: Failure,
@@ -195,7 +195,7 @@ struct FailureTracking {
 }
 
 impl FailuresState {
-    /// Crée le suivi pour une liste de pannes.
+    /// Creates the tracking for a list of faults.
     ///
     /// ```no_run
     /// use nos_testkit::sim_behaviors::FailuresState;
@@ -215,9 +215,9 @@ impl FailuresState {
         }
     }
 
-    /// À appeler à chaque connexion : renvoie l'effet à appliquer, s'il y en a un. Les pannes
-    /// concernées sont celles de déclencheur `AfterConnections` et celles de déclencheur
-    /// `Always` avec l'effet `RefuseConnection`. Compte la connexion.
+    /// To call on each connection: returns the effect to apply, if any. The faults
+    /// concerned are those with trigger `AfterConnections` and those with trigger
+    /// `Always` and effect `RefuseConnection`. Counts the connection.
     ///
     /// ```no_run
     /// use nos_testkit::sim_behaviors::FailuresState;
@@ -234,11 +234,11 @@ impl FailuresState {
         })
     }
 
-    /// À appeler à chaque RPC reçu, avec le nom local de l'opération : renvoie l'effet à
-    /// appliquer, s'il y en a un. Les pannes concernées sont celles de déclencheur
-    /// `AfterMessages`, `Operation` et `Always` (hors `RefuseConnection`). Compte le
-    /// message. Si plusieurs pannes se déclenchent, la première de la liste l'emporte ; une
-    /// panne `Once` est épuisée dès qu'elle est renvoyée.
+    /// To call on each RPC received, with the local name of the operation: returns the effect to
+    /// apply, if any. The faults concerned are those with trigger
+    /// `AfterMessages`, `Operation` and `Always` (excluding `RefuseConnection`). Counts the
+    /// message. If several faults trigger, the first in the list wins; a
+    /// `Once` fault is exhausted as soon as it is returned.
     ///
     /// ```no_run
     /// use nos_testkit::sim_behaviors::FailuresState;
@@ -256,10 +256,10 @@ impl FailuresState {
         })
     }
 
-    /// **J2 (WP203)** : à appeler à chaque étape de chaque opération ; rend l'effet d'une panne
-    /// `Trigger::Step { operation, step }` correspondante et non épuisée (`Once` s'épuise ici).
-    /// Ne compte aucun message (le compteur d'`AfterMessages` ne bouge pas) et ne déclenche jamais les
-    /// autres déclencheurs.
+    /// **J2 (WP203)**: to call at each step of each operation; returns the effect of a matching, non-exhausted
+    /// `Trigger::Step { operation, step }` fault (`Once` is exhausted here).
+    /// Counts no message (the `AfterMessages` counter does not move) and never triggers the
+    /// other triggers.
     ///
     /// ```no_run
     /// use nos_testkit::sim_behaviors::{OperationStep, FailuresState};
@@ -272,8 +272,8 @@ impl FailuresState {
 }
 
 impl FailuresState {
-    /// Première panne non épuisée dont le déclencheur est vrai ; une panne `Once` est
-    /// épuisée dès qu'elle est renvoyée.
+    /// First non-exhausted fault whose trigger is true; a `Once` fault is
+    /// exhausted as soon as it is returned.
     fn first_one(&mut self, triggers: impl Fn(&Trigger, &Effect) -> bool) -> Option<Effect> {
         let tracked = self
             .outages
@@ -286,27 +286,27 @@ impl FailuresState {
     }
 }
 
-/// Particularités d'un équipement imitées par le simulateur. `Default` (dérivé) : aucune.
+/// Device quirks imitated by the simulator. `Default` (derived): none.
 ///
-/// Chaque champ `Some`/non vide remplace la valeur de la configuration du simulateur.
+/// Each `Some`/non-empty field replaces the value in the simulator configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Quirks {
-    /// Remplace les capacités supplémentaires annoncées.
+    /// Replaces the additional capabilities announced.
     pub capabilities: Option<Vec<String>>,
-    /// Remplace les versions de base annoncées.
+    /// Replaces the announced base versions.
     pub versions_base: Option<Vec<VersionBase>>,
-    /// Remplace `with_candidate`.
+    /// Replaces `with_candidate`.
     pub with_candidate: Option<bool>,
-    /// Remplace `running_modifiable`.
+    /// Replaces `running_modifiable`.
     pub running_modifiable: Option<bool>,
-    /// Préfixe d'espace de noms utilisé dans les réponses (`<nc:rpc-reply>`).
+    /// Namespace prefix used in responses (`<nc:rpc-reply>`).
     pub prefix_response: Option<String>,
-    /// Attributs ajoutés à chaque `<rpc-reply>` (paires nom, valeur).
+    /// Attributes added to each `<rpc-reply>` (name, value pairs).
     pub attributes_response: Vec<(String, String)>,
 }
 
 impl Quirks {
-    /// Applique les particularités à une configuration de simulateur.
+    /// Applies the quirks to a simulator configuration.
     ///
     /// ```no_run
     /// use nos_testkit::sim_behaviors::Quirks;
@@ -333,15 +333,15 @@ impl Quirks {
     }
 }
 
-/// Étape précise du traitement d'une opération par le simulateur (J2, WP203) : permet une panne
-/// **entre** deux moments d'une même opération (par exemple coupure après l'application d'un `commit`
-/// et avant sa réponse). YAML : `received`, `applied`, `avant_reponse`.
+/// Precise step of an operation's processing by the simulator (J2, WP203): allows a fault
+/// **between** two moments of the same operation (for example a cut after applying a `commit`
+/// and before its response). YAML: `received`, `applied`, `avant_reponse`.
 ///
-/// | Étape | Moment | Effet de la panne sur le magasin |
+/// | Step | Moment | Effect of the fault on the store |
 /// |---|---|---|
-/// | `Received` | message reçu, **rien appliqué** | inchangé |
-/// | `Applied` | opération **appliquée** au magasin, réponse pas encore construite | modifié |
-/// | `BeforeResponse` | réponse construite, **pas encore envoyée** | modifié |
+/// | `Received` | message received, **nothing applied** | unchanged |
+/// | `Applied` | operation **applied** to the store, response not yet built | modified |
+/// | `BeforeResponse` | response built, **not yet sent** | modified |
 ///
 /// ```
 /// use nos_testkit::sim_behaviors::OperationStep;
@@ -350,17 +350,17 @@ impl Quirks {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OperationStep {
-    /// Après réception, avant tout traitement.
+    /// After receipt, before any processing.
     Received,
-    /// Après application au magasin, avant la réponse.
+    /// After applying to the store, before the response.
     Applied,
-    /// Réponse prête, avant l'envoi.
+    /// Response ready, before sending.
     BeforeResponse,
 }
 
-/// Réglages J2 du simulateur qui ne tiennent pas dans [`Quirks`] (dont les littéraux des tests
-/// de J1 ne doivent pas casser). `None` : valeur de la configuration (voir `ConfigSimulator`).
-/// YAML, sous `quirks` : `with_confirmed_commit`, `with_validate`, `ignore_timer`.
+/// J2 simulator settings that do not fit in [`Quirks`] (including the J1 test literals
+/// that must not break). `None`: configuration value (see `ConfigSimulator`).
+/// YAML, under `quirks`: `with_confirmed_commit`, `with_validate`, `ignore_timer`.
 ///
 /// ```
 /// use nos_testkit::sim_behaviors::QuirksJ2;
@@ -369,17 +369,17 @@ pub enum OperationStep {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct QuirksJ2 {
-    /// Annonce et gère `:confirmed-commit:1.1` (`persist`, `persist-id`, `cancel-commit`).
+    /// Announces and manages `:confirmed-commit:1.1` (`persist`, `persist-id`, `cancel-commit`).
     pub with_confirmed_commit: Option<bool>,
-    /// Annonce et gère `:validate:1.1`.
+    /// Announces and manages `:validate:1.1`.
     pub with_validate: Option<bool>,
-    /// Le minuteur d'un commit confirmé **ne revient jamais** (équipement qui ne se remet pas en
-    /// arrière tout seul : sert aux tests de reprise).
+    /// The timer of a confirmed commit **never comes back** (device that does not roll back
+    /// on its own: used for recovery tests).
     pub ignore_timer: Option<bool>,
 }
 
 impl QuirksJ2 {
-    /// Applique ces réglages à une configuration de simulateur (les `None` ne changent rien).
+    /// Applies these settings to a simulator configuration (the `None` change nothing).
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_testkit::sim_behaviors::QuirksJ2, c: &mut nos_testkit::sim_netconf::ConfigSimulator) {
@@ -404,34 +404,34 @@ impl QuirksJ2 {
     }
 }
 
-/// Ensemble des réglages d'un simulateur. `Default` (dérivé) : neutre.
+/// All the settings of a simulator. `Default` (derived): neutral.
 ///
-/// Neutre = aucune latence, aucune panne, aucune particularité, graine 0.
+/// Neutral = no latency, no fault, no quirk, seed 0.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Behaviors {
-    /// Latence des réponses.
+    /// Response latency.
     pub latency: Latency,
-    /// Pannes à injecter.
+    /// Faults to inject.
     pub outages: Vec<Failure>,
-    /// Particularités imitées.
+    /// Quirks imitated.
     pub quirks: Quirks,
-    /// Graine de l'aléa (gigue).
+    /// Random seed (jitter).
     pub seed: u64,
 }
 
 impl Behaviors {
-    /// Lit des comportements **et** les réglages J2 (`QuirksJ2`) d'un même YAML. Mêmes clés
-    /// que [`Behaviors::from_yaml`] plus, sous `quirks`, `with_confirmed_commit`,
-    /// `with_validate`, `ignore_timer` (booléens).
+    /// Reads behaviors **and** the J2 settings (`QuirksJ2`) of the same YAML. Same keys
+    /// as [`Behaviors::from_yaml`] plus, under `quirks`, `with_confirmed_commit`,
+    /// `with_validate`, `ignore_timer` (booleans).
     ///
-    /// `from_yaml` de J1 garde sa signature ; **à partir de WP223 il accepte aussi** le déclencheur
-    /// `trigger: {step: {operation: commit, step: applied}}` (valeur de `Trigger::Step`) ;
-    /// il refuse toujours les clés J2 de `quirks` (J1 intact).
+    /// `from_yaml` from J1 keeps its signature; **from WP223 it also accepts** the trigger
+    /// `trigger: {step: {operation: commit, step: applied}}` (value of `Trigger::Step`);
+    /// it still always refuses the J2 keys of `quirks` (J1 intact).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`BehaviorsError::Yaml`] ou [`BehaviorsError::DataValue`] (`step: middle`, opération
-    /// vide, booléen mal écrit : le champ fautif est nommé).
+    /// [`BehaviorsError::Yaml`] or [`BehaviorsError::DataValue`] (`step: middle`, empty
+    /// operation, malformed boolean: the faulty field is named).
     ///
     /// ```no_run
     /// use nos_testkit::sim_behaviors::Behaviors;
@@ -509,18 +509,18 @@ impl Behaviors {
         Ok((behaviors, j2))
     }
 
-    /// Lit des comportements au format YAML.
+    /// Reads behaviors from YAML format.
     ///
-    /// Clés fixées : `seed`, `latency` (`fixe_ms`, `gigue_ms`, `par_kio_ms`), `outages`
+    /// Fixed keys: `seed`, `latency` (`fixe_ms`, `gigue_ms`, `par_kio_ms`), `outages`
     /// (`trigger`, `effect`, `repetition`), `quirks` (`capabilities`,
     /// `versions_base`, `with_candidate`, `running_modifiable`, `prefix_response`,
-    /// `attributes_response`). Toute clé absente prend la valeur neutre. Le `tag` d'une
-    /// erreur RPC utilise les textes de l'annexe A de RFC 6241. Détail dans le contrat.
+    /// `attributes_response`). Any absent key takes the neutral value. The `tag` of an
+    /// RPC error uses the texts of RFC 6241 Appendix A. Details in the contract.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`BehaviorsError::Yaml`] (YAML invalide) ou [`BehaviorsError::DataValue`]
-    /// (valeur inconnue : tag, version de base, déclencheur...).
+    /// [`BehaviorsError::Yaml`] (invalid YAML) or [`BehaviorsError::DataValue`]
+    /// (unknown value: tag, base version, trigger...).
     ///
     /// ```no_run
     /// use nos_testkit::sim_behaviors::Behaviors;
@@ -557,42 +557,42 @@ impl Behaviors {
     }
 }
 
-/// Erreur de lecture d'un fichier de comportements.
+/// Error reading a behavior file.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BehaviorsError {
-    /// Le YAML est invalide.
+    /// The YAML is invalid.
     #[error("comportements : YAML invalide : {message}")]
     Yaml {
-        /// Message de l'analyseur YAML.
+        /// YAML parser message.
         message: String,
     },
-    /// Une valeur n'est pas permise.
+    /// A value is not allowed.
     #[error("comportements : champ « {field} » : {reason}")]
     DataValue {
-        /// Le champ fautif.
+        /// The faulty field.
         field: String,
-        /// Pourquoi la valeur est refusée.
+        /// Why the value is refused.
         reason: String,
     },
 }
 
-/// Générateur de configuration synthétique, de taille réglable.
+/// Synthetic configuration generator, with adjustable size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConfigGenerator {
-    /// Nombre de lignes visé (lignes de `NodeXml::serialize_indented`).
+    /// Target number of lines (lines of `NodeXml::serialize_indented`).
     pub target_lines: usize,
-    /// Graine : même graine, même sortie.
+    /// Seed: same seed, same output.
     pub seed: u64,
 }
 
 impl ConfigGenerator {
-    /// Génère une configuration et son schéma léger.
+    /// Generates a configuration and its lightweight schema.
     ///
-    /// La configuration est un élément `<data>` (espace de noms de base NETCONF) prêt pour
-    /// `ConfigSimulator.config_initial` (après `Arc::new`).
+    /// The configuration is an `<data>` element (NETCONF base namespace) ready for
+    /// `ConfigSimulator.config_initial` (after `Arc::new`).
     ///
-    /// Espace de noms : `urn:nosopensource:testkit:synthetique`. Le nombre de lignes de
-    /// `serialize_indented` est compris entre `target_lines` et `target_lines + 9`.
+    /// Namespace: `urn:nosopensource:testkit:synthetique`. The number of lines of
+    /// `serialize_indented` is between `target_lines` and `target_lines + 9`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_behaviors::ConfigGenerator;
@@ -613,22 +613,22 @@ impl ConfigGenerator {
             }],
             leaf_lists: Vec::new(),
         };
-        // 0 et 1 : configuration vide (une ligne).
+        // 0 and 1: empty configuration (one line).
         if self.target_lines <= 1 {
             return (config, schema);
         }
-        // `<data>` + `<interfaces>` = 4 lignes ; une entrée de `f` feuilles en prend `2 + f`.
-        // Une entrée minimale (une feuille, 3 lignes) est toujours présente : de 2 à 7 lignes
-        // demandées, le résultat en a 7 (dépassement au plus de 5).
+        // `<data>` + `<interfaces>` = 4 lines; an entry of `f` leaves takes `2 + f`.
+        // A minimal entry (one leaf, 3 lines) is always present: for 2 to 7 lines
+        // requested, the result has 7 (overshoot of at most 5).
         let remains = self.target_lines.saturating_sub(4);
         let full_entries = remains / LINES_FULL_ENTRY;
         let residue = remains % LINES_FULL_ENTRY;
         let mut leaves = vec![FULL_ENTRY_LEAVES; full_entries];
         match residue {
             0 if full_entries > 0 => {}
-            // Une entrée de `residue - 2` feuilles tombe juste.
+            // An entry of `residue - 2` leaves lands exactly.
             3..=5 => leaves.push(residue - 2),
-            // 1 ou 2 lignes manquantes (ou rien du tout) : entrée minimale.
+            // 1 or 2 missing lines (or none at all): minimal entry.
             _ => leaves.push(1),
         }
         let mut random = Random::new(self.seed);
@@ -640,14 +640,14 @@ impl ConfigGenerator {
     }
 }
 
-/// Espace de noms de la configuration synthétique.
+/// Namespace of the synthetic configuration.
 const NS_SYNTHETIC: &str = "urn:nosopensource:testkit:synthetique";
-/// Feuilles d'une entrée complète : `name`, `mtu`, `description`, `active`.
+/// Leaves of a complete entry: `name`, `mtu`, `description`, `active`.
 const FULL_ENTRY_LEAVES: usize = 4;
-/// Lignes d'une entrée complète (ouverture, fermeture, feuilles).
+/// Lines of a complete entry (opening, closing, leaves).
 const LINES_FULL_ENTRY: usize = FULL_ENTRY_LEAVES + 2;
 
-/// Entrée de la liste `interface` ayant `leaves` feuilles (au moins la clé `name`).
+/// Entry of the list `interface` having `leaves` leaves (at least the key `name`).
 fn entry(number_value: usize, leaves: usize, random: &mut Random) -> NodeXml {
     let ns = Some(NS_SYNTHETIC);
     let mut node = NodeXml::element(ns, "interface")
@@ -684,7 +684,7 @@ fn table<'a>(value: &'a Value, field: &str) -> Result<&'a Mapping, BehaviorsErro
         .ok_or_else(|| invalid(field, "une table (clé: valeur) est attendue"))
 }
 
-/// Refuse les clés inconnues (une faute de frappe ne doit pas passer pour « neutre »).
+/// Refuses unknown keys (a typo must not pass for 'neutral').
 fn verify_keys(
     table: &Mapping,
     field: &str,
@@ -764,7 +764,7 @@ fn read_failure(value: &Value, field: &str) -> Result<Failure, BehaviorsError> {
     let effect = t
         .get("effet")
         .ok_or_else(|| invalid(&format!("{field}.effet"), "champ obligatoire"))?;
-    // Défaut prudent : une panne qui n'a pas dit « toujours » ne se déclenche qu'une fois.
+    // Safe default: a fault that did not say 'always' triggers only once.
     let repetition = match t.get("repetition") {
         None => Repetition::Once,
         Some(v) => match text(v, &format!("{field}.repetition"))? {
@@ -785,7 +785,7 @@ fn read_failure(value: &Value, field: &str) -> Result<Failure, BehaviorsError> {
     })
 }
 
-/// Lit une valeur de la forme `name` ou `{name: argument}` : renvoie le nom et l'argument.
+/// Reads a value of the form `name` or `{name: argument}`: returns the name and the argument.
 fn form<'a>(
     value: &'a Value,
     field: &str,
@@ -964,7 +964,7 @@ fn read_quirks(value: &Value) -> Result<Quirks, BehaviorsError> {
 }
 
 fn read_version(value: &Value, field: &str) -> Result<VersionBase, BehaviorsError> {
-    // `1.0` écrit sans guillemets est un nombre pour YAML : on l'accepte aussi.
+    // `1.0` written without quotes is a number for YAML: it is accepted too.
     let version = match value {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
@@ -998,8 +998,8 @@ mod tests {
 
     #[test]
     fn random_reference_sequence_splitmix64() {
-        // Valeurs publiées de SplitMix64 pour la graine 0 : l'aléa ne change pas d'une version
-        // à l'autre, donc les gigues et les configurations générées restent reproductibles.
+        // Published SplitMix64 values for seed 0: the randomness does not change from one version
+        // to the next, so the jitters and generated configurations stay reproducible.
         let mut a = Random::new(0);
         assert_eq!(a.next(), 0xE220_A839_7B1D_CDAF);
         assert_eq!(a.next(), 0x6E78_9E6A_A1B9_65F4);
@@ -1009,7 +1009,7 @@ mod tests {
     #[test]
     fn random_between_full_and_exchanged_bound() {
         let mut a = Random::new(3);
-        // Intervalle complet de u64 : pas de débordement.
+        // Full u64 interval: no overflow.
         let _ = a.between(0, u64::MAX);
         let v = a.between(10, 5);
         assert!((5..=10).contains(&v));
@@ -1246,8 +1246,8 @@ mod tests {
 
     #[test]
     fn generator_line_count_exact_or_minor_excess() {
-        // Une entrée complète prend 6 lignes, `<data>` et `<interfaces>` 4 : le reste de la
-        // division par 6 donne le dépassement (0 pour un reste de 0, 3, 4 ou 5).
+        // A complete entry takes 6 lines, `<data>` and `<interfaces>` take 4: the remainder of the
+        // division by 6 gives the overshoot (0 for a remainder of 0, 3, 4 or 5).
         for target in 10..=70usize {
             let (config, _) = ConfigGenerator {
                 target_lines: target,
@@ -1265,7 +1265,7 @@ mod tests {
 
     #[test]
     fn generator_leaves_of_entries() {
-        // 4 + 6 (pleine) + 3 (reste 3 : une entrée à une feuille) lignes.
+        // 4 + 6 (full) + 3 (remainder 3: an entry with one leaf) lines.
         let (config, _) = ConfigGenerator {
             target_lines: 13,
             seed: 1,
@@ -1276,7 +1276,7 @@ mod tests {
         assert_eq!(leaves, vec![4, 1]);
         let names: Vec<&str> = entries[0].children.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, vec!["name", "mtu", "description", "actif"]);
-        // Reste de 4 : une entrée de 2 feuilles (nom, mtu) ; reste de 5 : 3 feuilles.
+        // Remainder 4: an entry with 2 leaves (name, mtu); remainder 5: 3 leaves.
         for (target, expected) in [(8usize, vec![2usize]), (9, vec![3])] {
             let (config, _) = ConfigGenerator {
                 target_lines: target,

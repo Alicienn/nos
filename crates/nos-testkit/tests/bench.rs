@@ -1,10 +1,10 @@
-//! Tests d'acceptation verrouillés de WP019 : squelette des mesures (`bench`), objectifs du brief,
-//! détection de recul de 5 % et binaire `nos-bench`.
+//! Locked acceptance tests of WP019: measurement skeleton (`bench`), brief objectives,
+//! 5 % regression detection and binary `nos-bench`.
 //!
-//! Ces tests ne s'appuient que sur les signatures publiques du contrat
-//! (`contrats/nos-testkit/testkit.md`, §10, §11 et §13). Ils échouent tant que WP019 n'est pas écrit.
-//! Les fichiers d'entrée sont écrits par les tests dans un dossier temporaire ; seuls
-//! `bench/objectives.yaml` et `bench/scenarios/small.yaml` sont lus dans le dépôt.
+//! These tests rely only on the public signatures of the contract
+//! (`contrats/nos-testkit/testkit.md`, §10, §11 and §13). They fail until WP019 is written.
+//! The input files are written by the tests into a temporary folder; only
+//! `bench/objectives.yaml` and `bench/scenarios/small.yaml` are read from the repository.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -60,7 +60,7 @@ fn results(profile: Profile, machine: &str, measures: Vec<Measure>) -> MeasureRe
     }
 }
 
-/// Résultats « petit » de la machine `m` avec une seule mesure `m1` (un échantillon).
+/// "Small" results of machine `m` with a single `m1` measurement (one sample).
 fn single(direction: MeasureDirection, value: f64) -> MeasureResults {
     results(Profile::Small, "m", vec![measure("m1", direction, &[value])])
 }
@@ -81,7 +81,7 @@ fn file_objectives_delivered() -> PathBuf {
     root_repository().join("bench").join("objectifs.yaml")
 }
 
-/// Les 13 lignes du tableau FIXÉ : (id, mesure, seuil, unité, sens).
+/// The 13 rows of the FIXED table: (id, measurement, threshold, unit, direction).
 fn fixed_array() -> Vec<(&'static str, &'static str, f64, &'static str, MeasureDirection)> {
     vec![
         ("BRIEF-PERF-1", "ecarts_10000_inchanges", 120.0, "s", PP),
@@ -131,8 +131,8 @@ fn write_text(path: &Path, text: &str) -> Result<(), std::io::Error> {
     std::fs::write(path, text)
 }
 
-/// Écrit à la main un fichier de résultats (trois échantillons identiques par mesure), pour ne
-/// pas dépendre de `MeasureResults::write`.
+/// Writes by hand a results file (three identical samples
+/// per measurement), so as not to depend on `MeasureResults::write`.
 fn write_reference(
     path: &Path,
     profile: &str,
@@ -154,7 +154,7 @@ struct Output {
     text: String,
 }
 
-/// Lance `nos-bench` dans `cwd`. `NOS_BENCH_MACHINE` est retirée de l'environnement sauf si `env_machine` la fixe.
+/// Runs `nos-bench` in `cwd`. `NOS_BENCH_MACHINE` is removed from the environment unless `env_machine` sets it.
 fn launch(
     args: &[String],
     cwd: &Path,
@@ -185,7 +185,7 @@ fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_string()).collect()
 }
 
-// ------------------------------------------------------------------ objectifs
+// ------------------------------------------------------------------ objectives
 
 #[test]
 fn brief_objectives() -> Res {
@@ -210,7 +210,7 @@ fn brief_objectives() -> Res {
         assert_eq!(o.direction, *direction, "sens de {nom_mesure}");
         assert_eq!(o.milestone, "J8", "jalon de {nom_mesure}");
     }
-    // Chaque BRIEF-PERF-1 à 9 apparaît au moins une fois.
+    // Each BRIEF-PERF-1 to 9 appears at least once.
     for n in 1..=9 {
         let id = format!("BRIEF-PERF-{n}");
         assert!(objectives.iter().any(|o| o.id == id), "{id} absent");
@@ -306,7 +306,7 @@ fn absent_files_give_read() -> Res {
     Ok(())
 }
 
-// ------------------------------------------------------------------ médiane
+// ------------------------------------------------------------------ median
 
 #[test]
 fn median_odd_even_empty() {
@@ -318,7 +318,7 @@ fn median_odd_even_empty() {
     assert_eq!(measure("m", PG, &[]).median(), None);
 }
 
-// ------------------------------------------------------------------ écart relatif
+// ------------------------------------------------------------------ relative difference
 
 #[test]
 fn relative_drift_direction() {
@@ -327,10 +327,10 @@ fn relative_drift_direction() {
     assert!(near(relative_drift(100.0, 105.0, PP), 0.05));
     assert!(near(relative_drift(100.0, 95.0, PG), 0.05));
     assert!(near(relative_drift(100.0, 90.0, PP), -0.10));
-    // Sens inversés : une valeur plus grande est une amélioration pour `PG`, un recul pour `PP`.
+    // Inverted directions: a larger value is an improvement for `PG`, a regression for `PP`.
     assert!(near(relative_drift(100.0, 105.0, PG), -0.05));
     assert!(near(relative_drift(100.0, 95.0, PP), -0.05));
-    // Valeurs calculées à la main.
+    // Values computed by hand.
     assert!(near(relative_drift(8.0, 10.0, PP), 0.25));
     assert!(near(relative_drift(8.0, 6.0, PG), 0.25));
     assert!(near(relative_drift(200.0, 100.0, PP), -0.5));
@@ -382,12 +382,12 @@ proptest! {
     }
 }
 
-// ------------------------------------------------------------------ détection de recul
+// ------------------------------------------------------------------ regression detection
 
 #[test]
 fn regression_exactly_5() -> Res {
     // exigence: BRIEF-PERF-10
-    // 5,0 % passe, dans les deux sens de mesure.
+    // 5.0 % passes, in both measurement directions.
     let regressions = detect_regressions(&single(PP, 100.0), &single(PP, 105.0), 0.05)?;
     assert!(
         regressions.is_empty(),
@@ -398,7 +398,7 @@ fn regression_exactly_5() -> Res {
         regressions.is_empty(),
         "95 contre 100 (plus grand meilleur) : {regressions:?}"
     );
-    // Autres valeurs à exactement 5 %, calculées à la main : 4/80 et 10/200.
+    // Other values at exactly 5 %, computed by hand: 4/80 and 10/200.
     let regressions = detect_regressions(&single(PP, 80.0), &single(PP, 84.0), 0.05)?;
     assert!(regressions.is_empty(), "84 contre 80 : {regressions:?}");
     let regressions = detect_regressions(&single(PG, 200.0), &single(PG, 190.0), 0.05)?;
@@ -420,14 +420,14 @@ fn regression_beyond_5() -> Res {
     let drift = regressions[0].relative_drift.ok_or("écart relatif absent")?;
     assert!((drift - 0.0501).abs() < 1e-9, "écart {drift}");
 
-    // Sens « plus grand meilleur » : 94,99 contre 100 est un recul de 5,01 %.
+    // "Higher is better" direction: 94.99 against 100 is a 5.01 % regression.
     let regressions = detect_regressions(&single(PG, 100.0), &single(PG, 94.99), 0.05)?;
     assert_eq!(regressions.len(), 1, "{regressions:?}");
     assert_eq!(regressions[0].new_value, Some(94.99));
     let drift = regressions[0].relative_drift.ok_or("écart relatif absent")?;
     assert!((drift - 0.0501).abs() < 1e-9, "écart {drift}");
 
-    // Autre référence : 10,02 / 200 = 5,01 %.
+    // Other reference: 10.02 / 200 = 5.01 %.
     let regressions = detect_regressions(&single(PP, 200.0), &single(PP, 210.02), 0.05)?;
     assert_eq!(regressions.len(), 1, "{regressions:?}");
     Ok(())
@@ -452,7 +452,7 @@ fn regression_threshold_parameter() -> Res {
 #[test]
 fn regression_median_not_average() -> Res {
     // exigence: BRIEF-PERF-10
-    // Médiane 100 des deux côtés ; la moyenne de la nouvelle campagne serait 400.
+    // Median 100 on both sides; the mean of the new campaign would be 400.
     let reference = results(
         Profile::Small,
         "m",
@@ -465,7 +465,7 @@ fn regression_median_not_average() -> Res {
     );
     assert!(detect_regressions(&reference, &new, 0.05)?.is_empty());
 
-    // Médiane 100 contre 100 ; la moyenne de la référence serait 67, celle de la nouvelle 100.
+    // Median 100 against 100; the mean of the reference would be 67, that of the new one 100.
     let reference = results(
         Profile::Small,
         "m",
@@ -478,7 +478,7 @@ fn regression_median_not_average() -> Res {
     );
     assert!(detect_regressions(&reference, &new, 0.05)?.is_empty());
 
-    // Échantillons non triés : médiane de [300, 200, 100] = 200, ni le premier ni le dernier.
+    // Unsorted samples: median of [300, 200, 100] = 200, neither the first nor the last.
     let reference = results(
         Profile::Small,
         "m",
@@ -491,7 +491,7 @@ fn regression_median_not_average() -> Res {
     );
     assert!(detect_regressions(&reference, &new, 0.05)?.is_empty());
 
-    // Médiane de [300, 230, 100] = 230 contre 200 : recul de 15 %.
+    // Median of [300, 230, 100] = 230 against 200: a 15 % regression.
     let reference = results(Profile::Small, "m", vec![measure("m1", PP, &[200.0])]);
     let new = results(
         Profile::Small,
@@ -533,10 +533,10 @@ fn several_measures_only_regressions_listed() -> Res {
         Profile::Big,
         "m",
         vec![
-            measure("a", PP, &[120.0]), // recul (20 %)
-            measure("b", PP, &[105.0]), // 5 % exactement : pas un recul
-            measure("c", PG, &[80.0]),  // recul (20 %)
-            measure("d", PG, &[500.0]), // amélioration
+            measure("a", PP, &[120.0]), // regression (20 %)
+            measure("b", PP, &[105.0]), // 5 % exactly: not a regression
+            measure("c", PG, &[80.0]),  // regression (20 %)
+            measure("d", PG, &[500.0]), // improvement
         ],
     );
     let regressions = detect_regressions(&reference, &new, 0.05)?;
@@ -590,8 +590,8 @@ fn measure_new() -> Res {
 #[test]
 fn regression_reference_zero() -> Res {
     // exigence: BRIEF-PERF-10
-    // Objectifs « zéro » du brief (équipements non concernés touchés, coupures) : toute valeur
-    // au-dessus de 0 est un recul, 0 contre 0 n'en est pas un.
+    // "Zero" objectives of the brief (non-concerned devices touched, outages): any value above 0
+    // is a regression; 0 against 0 is not one.
     assert!(detect_regressions(&single(PP, 0.0), &single(PP, 0.0), 0.05)?.is_empty());
     assert!(detect_regressions(&single(PG, 0.0), &single(PG, 0.0), 0.05)?.is_empty());
     let regressions = detect_regressions(&single(PP, 0.0), &single(PP, 1.0), 0.05)?;
@@ -626,13 +626,13 @@ fn reference_incompatible() {
         Err(BenchError::ReferenceIncompatible { .. })
     ));
 
-    // Le commit est informatif : il ne rend pas la référence incompatible.
+    // The commit is informational: it does not make the reference incompatible.
     let mut other_commit = reference.clone();
     other_commit.commit = "autre-commit".to_string();
     assert_eq!(detect_regressions(&reference, &other_commit, 0.05), Ok(vec![]));
 }
 
-// ------------------------------------------------------------------ format des résultats
+// ------------------------------------------------------------------ results format
 
 #[test]
 fn round_trip_results() -> Res {
@@ -675,7 +675,7 @@ fn round_trip_results() -> Res {
         "deux écritures du même contenu"
     );
 
-    // Récriture du fichier relu : mêmes octets.
+    // Rewriting of the re-read file: same bytes.
     let reread = MeasureResults::do_load(&first)?;
     let third = folder.join("troisieme.yaml");
     reread.write(&third)?;
@@ -747,7 +747,7 @@ fn measures_results_sorted_by_id() -> Res {
     let ids: Vec<&str> = reread.measures.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, vec!["alpha", "milieu", "zeta"]);
 
-    // Le même contenu dans un autre ordre donne le même fichier.
+    // The same content in another order gives the same file.
     let other = results(
         Profile::Small,
         "m",
@@ -785,7 +785,7 @@ fn error_results() -> Res {
         Err(BenchError::Yaml { .. })
     ));
 
-    // Écrire dans un dossier au lieu d'un fichier est impossible.
+    // Writing into a folder instead of a file is impossible.
     let r = results(Profile::Small, "m", vec![]);
     assert!(matches!(
         r.write(&folder),
@@ -794,7 +794,7 @@ fn error_results() -> Res {
     Ok(())
 }
 
-// ------------------------------------------------------------------ scénarios
+// ------------------------------------------------------------------ scenarios
 
 #[test]
 fn scenario_small_ledger() -> Res {
@@ -843,7 +843,7 @@ fn scenario_small_ledger() -> Res {
         );
     }
 
-    // Les identifiants de mesure sont uniques (clé de la détection de recul).
+    // Measurement identifiers are unique (key of the regression detection).
     let mut ids: Vec<&str> = scenario.measures.iter().map(|d| d.id.as_str()).collect();
     ids.sort_unstable();
     let prior = ids.len();
@@ -998,7 +998,7 @@ async fn execute_memory_and_edition_reduced() -> Res {
     Ok(())
 }
 
-// ------------------------------------------------------------------ état des objectifs
+// ------------------------------------------------------------------ objectives status
 
 #[test]
 fn objectives_state_reached_not_reached_not_measured() {
@@ -1016,12 +1016,12 @@ fn objectives_state_reached_not_reached_not_measured() {
         Profile::Small,
         "m",
         vec![
-            measure("m_ok", PP, &[8.0, 9.0, 100.0]), // médiane 9 ; la moyenne (39) dépasserait le seuil
-            measure("m_ko", PP, &[11.0, 12.0, 13.0]), // médiane 12
-            measure("m_egal_pp", PP, &[10.0]),       // égalité comprise
-            measure("m_egal_pg", PG, &[5.0, 5.0, 5.0]), // égalité comprise
-            measure("m_sous_pg", PG, &[4.99]),       // sous le seuil
-            measure("m_vide", PP, &[]),              // aucun échantillon
+            measure("m_ok", PP, &[8.0, 9.0, 100.0]), // median 9; the mean (39) would exceed the threshold
+            measure("m_ko", PP, &[11.0, 12.0, 13.0]), // median 12
+            measure("m_egal_pp", PP, &[10.0]),       // equality included
+            measure("m_egal_pg", PG, &[5.0, 5.0, 5.0]), // equality included
+            measure("m_sous_pg", PG, &[4.99]),       // below the threshold
+            measure("m_vide", PP, &[]),              // no sample
             measure("hors_objectif", PP, &[1.0]),
         ],
     );
@@ -1054,7 +1054,7 @@ fn objectives_state_thresholds_brief() -> Res {
     // exigence: BRIEF-PERF-6, BRIEF-PERF-9
     let objectives = load_objectives(&file_objectives_delivered())?;
 
-    // Rien de mesuré : les 13 objectifs, dans l'ordre du fichier, désignés par leur mesure.
+    // Nothing measured: the 13 objectives, in file order, designated by their measure.
     let empty = results(Profile::Big, "m", vec![]);
     let states = objectives_state(&empty, &objectives);
     assert_eq!(states.len(), 13);
@@ -1063,7 +1063,7 @@ fn objectives_state_thresholds_brief() -> Res {
         assert_eq!(state, &ObjectiveState::NotMeasured);
     }
 
-    // Seuils exacts du brief : 30 s pour le démarrage, ratio 5 pour les écarts.
+    // Exact thresholds from the brief: 30 s for startup, ratio 5 for drift.
     let r = results(
         Profile::Big,
         "m",
@@ -1100,9 +1100,9 @@ fn objectives_state_thresholds_brief() -> Res {
     Ok(())
 }
 
-// ------------------------------------------------------------------ binaire nos-bench
+// ------------------------------------------------------------------ binary nos-bench
 
-/// Prépare un dossier de travail avec le scénario réduit ; rend (dossier, chemin du scénario).
+/// Prepares a working directory with the reduced scenario; returns (directory, scenario path).
 fn prepare(name: &str) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
     let folder = folder_temp(name)?;
     let scenario = folder.join("scenario.yaml");
@@ -1150,7 +1150,7 @@ fn binary_machine_default_and_option() -> Res {
     let (folder, scenario) = prepare("bin_machine")?;
     let sc = path_text(&scenario)?;
 
-    // Sans `--machine` : la variable NOS_BENCH_MACHINE.
+    // Without `--machine`: the NOS_BENCH_MACHINE variable.
     let from_env = folder.join("env.yaml");
     let output = launch(
         &args(&[
@@ -1169,7 +1169,7 @@ fn binary_machine_default_and_option() -> Res {
         "machine-env"
     );
 
-    // `--machine` l'emporte sur la variable.
+    // `--machine` takes precedence over the variable.
     let from_option = folder.join("option.yaml");
     let output = launch(
         &args(&[
@@ -1221,7 +1221,7 @@ fn binary_default_output() -> Res {
 fn binary_without_regression_with_reference() -> Res {
     // exigence: BRIEF-PERF-10
     let (folder, scenario) = prepare("bin_sans_recul")?;
-    // Référence 1 000 000 de fois plus grande : la nouvelle campagne est une amélioration.
+    // Reference 1 000 000 times larger: the new campaign is an improvement.
     let reference = folder.join("reference.yaml");
     write_reference(
         &reference,
@@ -1255,7 +1255,7 @@ fn binary_regression() -> Res {
     let (folder, scenario) = prepare("bin_recul")?;
     let sc = path_text(&scenario)?;
 
-    // Première campagne, sans référence.
+    // First campaign, without reference.
     let first = folder.join("premier.yaml");
     let output = launch(
         &args(&[
@@ -1272,7 +1272,7 @@ fn binary_regression() -> Res {
     )?;
     assert_eq!(output.code, 0, "{}", output.text);
 
-    // Référence fabriquée : médianes 10 fois meilleures (plus petites si « plus petit meilleur »).
+    // Fabricated reference: medians 10 times better (smaller if "smaller is better").
     let mut reference = MeasureResults::do_load(&first)?;
     for m in &mut reference.measures {
         let factor = if m.direction == PP { 0.1 } else { 10.0 };
@@ -1309,8 +1309,8 @@ fn binary_default_reference_biggest_number() -> Res {
     // exigence: BRIEF-PERF-10
     let (folder, scenario) = prepare("bin_reference_defaut")?;
     let milestones = folder.join("bench").join("resultats");
-    // j2 et j9 : références sans recul possible ; j10 : référence que rien ne peut battre.
-    // Seul le plus grand numéro (10, et non « j9 » par ordre alphabétique) donne un recul.
+    // j2 and j9: references where no regression is possible; j10: a reference nothing can beat.
+    // Only the highest number (10, and not "j9" in alphabetical order) gives a regression check.
     for (name, value) in [("j2", 1.0e9), ("j9", 1.0e9), ("j10", 1.0e-9)] {
         std::fs::create_dir_all(milestones.join(name))?;
         write_reference(
@@ -1344,7 +1344,7 @@ fn binary_incompatible() -> Res {
     let sc = path_text(&scenario)?;
     let file_output = path_text(&folder.join("sortie.yaml"))?;
 
-    // Autre machine.
+    // Other machine.
     let other_machine = folder.join("autre_machine.yaml");
     write_reference(
         &other_machine,
@@ -1369,7 +1369,7 @@ fn binary_incompatible() -> Res {
     )?;
     assert_eq!(output.code, 3, "{}", output.text);
 
-    // Autre profil, même machine.
+    // Other profile, same machine.
     let other_profile = folder.join("autre_profil.yaml");
     write_reference(
         &other_profile,
@@ -1400,7 +1400,7 @@ fn binary_incompatible() -> Res {
 fn binary_usage() -> Res {
     // exigence: BRIEF-PERF-11
     let folder = folder_temp("bin_usage")?;
-    // Ni `--small` ni `--bulk` : erreur d'usage (code 2) dont le message rappelle les deux profils.
+    // Neither `--small` nor `--bulk`: usage error (code 2) whose message recalls both profiles.
     let output = launch(&[], &folder, None)?;
     assert_eq!(output.code, 2, "{}", output.text);
     assert!(
@@ -1451,7 +1451,7 @@ fn binary_files_absent() -> Res {
     // exigence: BRIEF-PERF-11
     let (folder, scenario) = prepare("bin_fichiers_absents")?;
 
-    // Scénario absent : erreur d'exécution (code 2) qui nomme le fichier.
+    // Missing scenario: execution error (code 2) that names the file.
     let output = launch(
         &args(&[
             "--petit",
@@ -1470,7 +1470,7 @@ fn binary_files_absent() -> Res {
         output.text
     );
 
-    // Référence absente : erreur (code 2), pas « aucune référence » ni référence incompatible.
+    // Missing reference: error (code 2), not "no reference" nor an incompatible reference.
     let output = launch(
         &args(&[
             "--petit",

@@ -1,38 +1,38 @@
-//! Utilisateurs locaux du serveur (contrat de WP402, J4) : création, suppression, changement de mot de
-//! passe, vérification, clés publiques SSH, liste. Empreintes `argon2id` (`NSO-OPS-AAA-01` à `-03`,
-//! `BRIEF-SEC-5` : aucun mot de passe en clair, nulle part).
+//! Local server users (contract of WP402, J4): creation, deletion, password change,
+//! verification, SSH public keys, list. Fingerprints `argon2id` (`NSO-OPS-AAA-01` to `-03`,
+//! `BRIEF-SEC-5`: no plaintext password, anywhere).
 //!
-//! # Règles
+//! # Rules
 //!
-//! - Nom : 1 à 64 caractères parmi `[A-Za-z0-9._-]`, sans `-` au début (représentable en XML,
-//!   `RFC6242-3-MUST-1`) : [`validate_name`].
-//! - Mot de passe : non vide, au plus 1 024 octets : [`validate_password`]. Un mot de passe trop
-//!   long est refusé **avant tout hachage** (sinon c'est un moyen de ralentir le serveur). Jamais
-//!   écrit dans un journal, une erreur ou un `Debug`.
-//! - Empreinte : `argon2id` avec sel aléatoire de 16 octets par utilisateur, sortie de 32 octets,
-//!   paramètres **fixés** : [`ARGON2_MEMORY_KIO`] (19 456 Kio), [`ARGON2_ITERATIONS`] (2),
-//!   [`ARGON2_PARALLELISM`] (1), valeurs minimales recommandées par l'OWASP. Ils sont écrits dans
-//!   l'empreinte (format PHC), donc les empreintes plus anciennes restent vérifiables.
-//! - Un nom **inconnu** coûte le même calcul qu'un mot de passe faux : la vérification se fait contre
-//!   une empreinte factice de mêmes paramètres ([`UserBase::verify_fingerprint`] avec `None`).
-//!   [`verification_count_argon2`] le prouve.
-//! - **Aucun verrou n'est tenu pendant `argon2`** : l'authentificateur copie l'empreinte sous le
-//!   verrou de lecture ([`UserBase::fingerprint`]), relâche le verrou, puis calcule (dans
-//!   `spawn_blocking`, au plus `computations_argon2_concurrent` à la fois).
-//! - Comparaisons de secrets en temps constant : [`equality_constant_time`].
+//! - Name: 1 to 64 characters among `[A-Za-z0-9._-]`, without `-` at the start (representable in XML,
+//!   `RFC6242-3-MUST-1`): [`validate_name`].
+//! - Password: non-empty, at most 1 024 bytes: [`validate_password`]. A password that is
+//!   too long is refused **before any hashing** (otherwise it is a way to
+//!   slow the server down). Never written to a log, an error or a `Debug`.
+//! - Fingerprint: `argon2id` with a random 16-byte salt per user, 32-byte output, **fixed** parameters:
+//!   [`ARGON2_MEMORY_KIO`] (19 456 KiB), [`ARGON2_ITERATIONS`] (2),
+//!   [`ARGON2_PARALLELISM`] (1), minimum values recommended by OWASP. They are written into the fingerprint
+//!   (PHC format), so older fingerprints remain verifiable.
+//! - An **unknown** name costs the same computation as a wrong password: verification is done
+//!   against a dummy fingerprint with the same parameters ([`UserBase::verify_fingerprint`] with `None`).
+//!   [`verification_count_argon2`] proves it.
+//! - **No lock is held during `argon2`**: the authenticator copies the fingerprint under the read lock
+//!   ([`UserBase::fingerprint`]), releases the lock, then computes (in
+//!   `spawn_blocking`, at most `computations_argon2_concurrent` at a time).
+//! - Secret comparisons in constant time: [`equality_constant_time`].
 //!
-//! # Fichier, rechargement, verrou (choix pour WP425)
+//! # File, reload, lock (choices for WP425)
 //!
-//! La base vit dans un fichier du dossier de données, droits `0600`, écrit par remplacement atomique
-//! (fichier temporaire puis `rename`). **Rechargement** : avant chaque vérification, au plus une fois
-//! par seconde, l'authentificateur compare la date de modification et la taille du fichier ; s'ils
-//! ont changé (par exemple parce que la commande `nos-server user ...` d'un autre processus a
-//! écrit), il recharge ([`UserBase::reload_if_modified`]) et vide le cache. **Verrou de
-//! fichier** : toute écriture prend un verrou exclusif (`std::fs::File::lock`) sur un fichier voisin
-//! `<path>.lock`, relit le fichier sous le verrou, applique le changement, écrit, relâche : deux
-//! processus ne perdent donc pas leurs changements. WP425 suit ces deux règles.
+//! The database lives in a file in the data folder, rights `0600`, written by atomic
+//! replacement (temporary file then `rename`). **Reload**: before each verification, at
+//! most once per second, the authenticator compares the file's modification date and
+//! size; if they changed (for example because the `nos-server user ...` command of another process
+//! wrote to it), it reloads ([`UserBase::reload_if_modified`]) and clears the cache. **File lock**: every write
+//! takes an exclusive lock (`std::fs::File::lock`) on an adjacent file `<path>.lock`, rereads the file under
+//! the lock, applies the change, writes, and releases: two processes therefore do
+//! not lose their changes. WP425 follows these two rules.
 //!
-//! Corps : WP425.
+//! Body: WP425.
 //!
 //! ```
 //! use nos_north::users::{validate_password, validate_name};
@@ -54,30 +54,30 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::errors::NorthError;
 use crate::tls::{Authenticator, Identity, Method, Listener, CertificateNameRule};
 
-/// Nombre maximal de caractères d'un nom d'utilisateur.
+/// Maximum number of characters in a user name.
 pub const NAME_MAX: usize = 64;
 
-/// Nombre maximal d'octets d'un mot de passe.
+/// Maximum number of bytes in a password.
 pub const PASSWORD_MAX: usize = 1_024;
 
-/// Mémoire d'`argon2id`, en kibioctets (19 Mio).
+/// `argon2id` memory, in kibibytes (19 MiB).
 pub const ARGON2_MEMORY_KIO: u32 = 19_456;
 
-/// Nombre de passes d'`argon2id`.
+/// Number of `argon2id` passes.
 pub const ARGON2_ITERATIONS: u32 = 2;
 
-/// Parallélisme d'`argon2id`.
+/// Parallelism of `argon2id`.
 pub const ARGON2_PARALLELISM: u32 = 1;
 
-/// Nombre maximal d'entrées du cache des mots de passe vérifiés.
+/// Maximum number of entries in the cache of verified passwords.
 pub const CACHE_MAX_ENTRIES: usize = 1_024;
 
-/// Vérifie un nom d'utilisateur. Fonction écrite.
+/// Verifies a user name. Function written.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`NorthError::InvalidUserName`] : vide, plus de 64 caractères, caractère hors
-/// `[A-Za-z0-9._-]`, ou `-` au début.
+/// [`NorthError::InvalidUserName`]: empty, more than 64 characters, character outside
+/// `[A-Za-z0-9._-]`, or `-` at the start.
 ///
 /// ```
 /// use nos_north::users::validate_name;
@@ -109,12 +109,12 @@ pub fn validate_name(name: &str) -> Result<(), NorthError> {
     Ok(())
 }
 
-/// Vérifie un mot de passe **avant** de le hacher. Fonction écrite. Le message ne recopie pas le mot
-/// de passe.
+/// Verifies a password **before** hashing it. Function written. The message does not repeat
+/// the password.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`NorthError::InvalidUserName`] : vide, ou plus de 1 024 octets.
+/// [`NorthError::InvalidUserName`]: empty, or more than 1 024 bytes.
 ///
 /// ```
 /// use nos_north::users::validate_password;
@@ -136,10 +136,10 @@ pub fn validate_password(password: &str) -> Result<(), NorthError> {
     Ok(())
 }
 
-/// Compare deux suites d'octets en temps constant par rapport à leur contenu : le temps ne dépend que
-/// de la longueur la plus grande, jamais de la position de la première différence. Des longueurs
-/// différentes donnent `false`. À utiliser pour toute comparaison de secret ou d'empreinte. Fonction
-/// écrite.
+/// Compares two byte sequences in constant time with respect to their content: the time depends
+/// only on the greater length, never on the position of the first difference. Different lengths
+/// give `false`. To be used for any secret or fingerprint comparison. Function
+/// written.
 ///
 /// ```
 /// use nos_north::users::equality_constant_time;
@@ -159,7 +159,7 @@ pub fn equality_constant_time(a: &[u8], b: &[u8]) -> bool {
     difference == 0
 }
 
-/// Nombre de calculs `argon2id` faits depuis le démarrage du processus.
+/// Number of `argon2id` computations done since process start.
 pub fn verification_count_argon2() -> u64 {
     ARGON2_COUNTER.load(Ordering::Relaxed)
 }
@@ -174,9 +174,9 @@ struct User {
     keys: Vec<String>,
 }
 
-/// La base des utilisateurs du serveur.
+/// The server's user database.
 ///
-/// Le `Debug` écrit le nombre d'utilisateurs, jamais une empreinte.
+/// The `Debug` writes the number of users, never a fingerprint.
 pub struct UserBase {
     users: BTreeMap<String, User>,
     path: Option<PathBuf>,
@@ -185,7 +185,7 @@ pub struct UserBase {
 }
 
 impl UserBase {
-    /// Construit une base vide en mémoire.
+    /// Builds an empty database in memory.
     pub fn empty() -> UserBase {
         UserBase {
             users: BTreeMap::new(),
@@ -195,7 +195,7 @@ impl UserBase {
         }
     }
 
-    /// Ouvre la base JSON dédiée aux utilisateurs. Un fichier absent représente une base vide.
+    /// Opens the JSON database dedicated to users. An absent file represents an empty database.
     pub fn open(path: &Path) -> Result<UserBase, NorthError> {
         let mut base = UserBase {
             users: BTreeMap::new(),
@@ -301,7 +301,7 @@ impl UserBase {
         Ok(())
     }
 
-    /// Recharge le fichier si sa date ou sa taille a changé depuis la dernière lecture.
+    /// Reloads the file if its date or size changed since the last read.
     pub fn reload_if_modified(&mut self) -> Result<bool, NorthError> {
         let Some(path) = self.path.as_ref() else {
             return Ok(false);
@@ -398,7 +398,7 @@ impl UserBase {
         outcome
     }
 
-    /// Crée un utilisateur avec une empreinte `argon2id`.
+    /// Creates a user with a `argon2id` fingerprint.
     pub fn create(&mut self, name: &str, password: &str) -> Result<(), NorthError> {
         validate_name(name)?;
         validate_password(password)?;
@@ -420,7 +420,7 @@ impl UserBase {
         })
     }
 
-    /// Supprime un utilisateur et ses clés publiques.
+    /// Deletes a user and its public keys.
     pub fn delete(&mut self, name: &str) -> Result<(), NorthError> {
         self.modify(|us| {
             if us.remove(name).is_some() {
@@ -433,7 +433,7 @@ impl UserBase {
         })
     }
 
-    /// Change le mot de passe d'un utilisateur.
+    /// Changes a user's password.
     pub fn change_password(
         &mut self,
         name: &str,
@@ -452,12 +452,12 @@ impl UserBase {
         })
     }
 
-    /// Copie l'empreinte PHC, ou `None` si le nom est inconnu.
+    /// Copies the PHC fingerprint, or `None` if the name is unknown.
     pub fn fingerprint(&self, name: &str) -> Option<String> {
         self.users.get(name).map(|u| u.fingerprint.clone())
     }
 
-    /// Vérifie une empreinte `argon2id`, avec coût factice pour un nom inconnu.
+    /// Verifies a `argon2id` fingerprint, with dummy cost for an unknown name.
     pub fn verify_fingerprint(fingerprint: Option<&str>, password: &str) -> bool {
         let fictitious =
             FAKE_FINGERPRINT.get_or_init(|| compute_hash("valeur-factice-pour-cout-constant").ok());
@@ -488,7 +488,7 @@ impl UserBase {
         outcome && !unknown_entry
     }
 
-    /// Ajoute une clé publique SSH valide au compte.
+    /// Adds a valid SSH public key to the account.
     pub fn add_public_key(&mut self, name: &str, openssh_key: &str) -> Result<(), NorthError> {
         let canonical_form = canonize_key(openssh_key).map_err(|_| NorthError::Usage {
             message: "clé publique SSH invalide".to_owned(),
@@ -506,7 +506,7 @@ impl UserBase {
         })
     }
 
-    /// Retire une clé correspondant à son empreinte OpenSSH SHA-256.
+    /// Removes a key matching its OpenSSH SHA-256 fingerprint.
     pub fn delete_public_key(&mut self, name: &str, fingerprint: &str) -> Result<(), NorthError> {
         self.modify(|us| {
             let u = us
@@ -526,7 +526,7 @@ impl UserBase {
         })
     }
 
-    /// Liste les empreintes SHA-256 des clés publiques triées.
+    /// Lists the SHA-256 fingerprints of public keys, sorted.
     pub fn public_keys(&self, name: &str) -> Result<Vec<String>, NorthError> {
         let u = self
             .users
@@ -539,7 +539,7 @@ impl UserBase {
         Ok(v)
     }
 
-    /// Dit si une clé publique présentée est connue du compte.
+    /// Says whether a presented public key is known to the account.
     pub fn known_public_key(&self, name: &str, openssh_key: &str) -> bool {
         let Some(u) = self.users.get(name) else {
             return false;
@@ -547,7 +547,7 @@ impl UserBase {
         u.keys.iter().any(|c| equal_key(c, openssh_key))
     }
 
-    /// Liste les noms d'utilisateurs triés.
+    /// Lists user names, sorted.
     pub fn list_entries(&self) -> Vec<String> {
         self.users.keys().cloned().collect()
     }
@@ -683,7 +683,7 @@ fn equal_key(a: &str, b: &str) -> bool {
     equality_constant_time(&ba, &bb)
 }
 
-/// L'authentificateur local utilise la base et valide les noms de certificats configurés.
+/// The local authenticator uses the database and validates the configured certificate names.
 type PasswordCacheEntries = (HashMap<[u8; 32], (Instant, [u8; 32])>, VecDeque<[u8; 32]>);
 type PasswordCache = Mutex<PasswordCacheEntries>;
 
@@ -705,7 +705,7 @@ fn insert_cached_key(cache: &mut PasswordCacheEntries, key: [u8; 32], value: [u8
     cache.0.insert(key, (Instant::now(), value));
 }
 
-/// Authentificateur local des mots de passe, clés SSH et certificats clients.
+/// Local authenticator for passwords, SSH keys and client certificates.
 pub struct LocalAuthenticator {
     base: Arc<RwLock<UserBase>>,
     rules: Vec<CertificateNameRule>,
@@ -721,7 +721,7 @@ pub struct LocalAuthenticator {
     last_reread: Mutex<Instant>,
 }
 impl LocalAuthenticator {
-    /// Crée un authentificateur local, cache borné et concurrence de hachage réglable.
+    /// Creates a local authenticator, with a bounded cache and adjustable hashing concurrency.
     pub fn new(
         base: Arc<RwLock<UserBase>>,
         rules: Vec<CertificateNameRule>,
@@ -745,7 +745,7 @@ impl LocalAuthenticator {
         }
     }
 
-    /// Construit l'authentificateur ou renvoie l'erreur de génération d'aléa / d'empreinte.
+    /// Builds the authenticator or returns the random-generation or fingerprint-generation error.
     pub fn try_new(
         base: Arc<RwLock<UserBase>>,
         rules: Vec<CertificateNameRule>,
@@ -1012,7 +1012,7 @@ fn auth_denial() -> NorthError {
 
 #[cfg(test)]
 mod tests {
-    // Un fichier d'utilisateurs modifiable par d'autres comptes est refusé au chargement.
+    // A users file modifiable by other accounts is refused at load.
     // exigence: BRIEF-SEC-1
     #[cfg(unix)]
     #[test]
@@ -1035,7 +1035,7 @@ mod tests {
 
     use super::*;
 
-    // Le nom combine une séquence atomique et huit octets du générateur système.
+    // The name combines an atomic sequence and eight bytes from the system generator.
     // exigence: NSO-OPS-AAA-02
     #[test]
     fn writing_cleans_temporary_and_generates_unique_names() {
@@ -1059,7 +1059,7 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
-    // Chaque expiration retire aussi son entrée FIFO; le cache reste borné après une longue série.
+    // Each expiry also removes its FIFO entry; the cache stays bounded after a long series.
     // exigence: NSO-OPS-AAA-03
     #[test]
     fn ten_thousand_expirations_keep_table_and_queue_coherent() {
@@ -1075,7 +1075,7 @@ mod tests {
         assert!(cache.1.is_empty());
     }
 
-    // Le constructeur prépare l'empreinte factice avant toute vérification.
+    // The constructor prepares the dummy fingerprint before any verification.
     // exigence: BRIEF-TECH-13
     #[test]
     fn builder_precomputes_dummy_argon2id_fingerprint() {
@@ -1091,7 +1091,7 @@ mod tests {
         assert!(verify_phc_load(&auth.fingerprint_fake).is_ok());
     }
 
-    // Une source d'entropie absente remonte une erreur au lieu d'une clé nulle.
+    // A missing entropy source returns an error instead of a null key.
     // exigence: BRIEF-SEC-5
     #[test]
     fn random_failure_is_propagated() {
@@ -1101,7 +1101,7 @@ mod tests {
         assert!(fill_random(&path, &mut key).is_err());
     }
 
-    // L'instant de relecture reste valide même si le recul ne peut être représenté.
+    // The reread instant remains valid even if the step back cannot be represented.
     // exigence: NSO-OPS-AAA-01
     #[test]
     fn initial_reread_instant_is_bounded() {
@@ -1109,7 +1109,7 @@ mod tests {
         assert!(reread_instant_initial(now) <= now);
     }
 
-    // Le chargement refuse un algorithme différent ou des paramètres trop coûteux.
+    // Loading refuses a different algorithm or parameters that are too costly.
     // exigence: BRIEF-TECH-13
     #[test]
     fn loading_rejects_algorithm_and_phc_parameters_out_of_bounds() {
@@ -1121,7 +1121,7 @@ mod tests {
         assert!(verify_phc_load(&giant_memory).is_err());
     }
 
-    // La longueur explicite sépare les frontières nom / mot de passe.
+    // The explicit length separates the name / password boundaries.
     // exigence: NSO-OPS-AAA-03
     #[test]
     fn fingerprint_cache_prefix_length_of_name() {

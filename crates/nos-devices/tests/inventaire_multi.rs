@@ -1,11 +1,11 @@
-//! Tests d'acceptation (WP215T) de l'inventaire de plusieurs équipements : modification, historique,
-//! volume, concurrence, format de la fiche (tags 1 et 2) et cible SSH à identifiants chiffrés.
+//! Acceptance tests (WP215T) for the inventory of several devices: modification, history,
+//! volume, concurrency, record format (tags 1 and 2) and SSH target with encrypted credentials.
 //!
-//! Écrits contre l'API publique du contrat WP203 (`Inventory::modify`, `DeviceModification`,
-//! `CredentialsSource::Digits`, `ssh_target_with`). Les secrets et les clés sont tirés au hasard.
-//! Les tests de J1 qui n'échoueraient pas avec les squelettes (ajout, doublon, profil inconnu,
-//! retrait) font aussi intervenir un équipement à identifiants chiffrés, pour rester rouges tant que
-//! WP215 n'est pas écrit.
+//! Written against the public API of contract WP203 (`Inventory::modify`, `DeviceModification`,
+//! `CredentialsSource::Digits`, `ssh_target_with`). Secrets and keys are drawn at random.
+//! The J1 tests that would not fail with the stubs (addition, duplicate, unknown profile,
+//! removal) also involve a device with encrypted credentials, so that they stay red until
+//! WP215 is written.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -46,20 +46,20 @@ const MODULE_YANG: &str = r#"module nos-wp215t {
 "#;
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (no unwrap nor expect)
 // ---------------------------------------------------------------------------------------
 
-/// Déballe un `Result` en citant le contexte.
+/// Unwraps a `Result`, citing the context.
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
     outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-/// Déballe un `Option` en citant le contexte.
+/// Unwraps a `Option`, citing the context.
 fn present<T>(value: Option<T>, context: &str) -> T {
     value.unwrap_or_else(|| panic!("{context} : absent"))
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `path_prefix`.
+/// Random (hexadecimal) string prefixed with `path_prefix`.
 fn random(path_prefix: &str) -> String {
     let mut output = String::from(path_prefix);
     for o in random_bytes(16) {
@@ -91,7 +91,7 @@ fn key() -> MasterKey {
     MasterKey::from_bytes(bytes)
 }
 
-/// Dossier temporaire supprimé à la fin du test.
+/// Temporary directory removed at the end of the test.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -124,7 +124,7 @@ fn timestamp(n: u64) -> Timestamp {
     Timestamp(1_700_000_000_000 + n)
 }
 
-/// Équipement à identifiants par variables d'environnement (format J1, tag 1).
+/// Device with credentials from environment variables (J1 format, tag 1).
 fn device(name: &str) -> Device {
     ok(
         Device::new(
@@ -141,7 +141,7 @@ fn device(name: &str) -> Device {
     )
 }
 
-/// Identifiants chiffrés pour `name` avec `key`.
+/// Encrypted credentials for `name` with `key`.
 fn digits(
     name: &str,
     key: &MasterKey,
@@ -154,7 +154,7 @@ fn digits(
     )
 }
 
-/// Équipement à identifiants chiffrés (tag 2).
+/// Device with encrypted credentials (tag 2).
 fn device_encrypted(name: &str, c: EncryptedCredentials) -> Device {
     let mut e = device(name);
     e.identifiers = CredentialsSource::Digits(c);
@@ -177,7 +177,7 @@ fn schema() -> Arc<YangContext> {
     Arc::new(ok(builder.compile(), "compilation du module"))
 }
 
-/// Écrit une config d'un nœud pour `eq` directement dans le magasin ; rend le numéro du commit.
+/// Writes a node config for `eq` directly into the store; returns the commit number.
 fn write_config(store: &Store, schema: &Arc<YangContext>, eq: &DeviceId) -> CommitNumber {
     let empty = DataTree::new(Arc::clone(schema));
     let mut full = DataTree::new(Arc::clone(schema));
@@ -214,7 +214,7 @@ fn modify_port(port: u16) -> DeviceModification {
 }
 
 // ---------------------------------------------------------------------------------------
-// Ajout, lecture (comportement de J1 conservé)
+// Addition, reading (J1 behaviour kept)
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-DEVICE-ARBRE-01
@@ -223,7 +223,7 @@ fn inv_add_three_list_sorted_find() {
     let store = ok(Store::in_memory(), "magasin");
     let inventory = Inventory::on(&store);
     let key = key();
-    // dans le désordre ; le deuxième a des identifiants chiffrés
+    // out of order; the second one has encrypted credentials
     ok(
         inventory.add(device("r3"), &profiles(), "alice", timestamp(1)),
         "r3",
@@ -295,7 +295,7 @@ fn inv_unknown_profile() {
     }
     assert!(ok(inventory.list_entries(), "lister").is_empty());
     assert_eq!(ok(store.last_commit(), "dernier"), None);
-    // le même équipement avec un profil connu et des identifiants chiffrés est accepté
+    // the same device with a known profile and encrypted credentials is accepted
     let key = key();
     ok(
         inventory.add(
@@ -485,7 +485,7 @@ fn inv_modify_invalid_field_writes_nothing() {
         );
         assert_eq!(record(&store, "r1"), record_before, "{name} : fiche intacte");
     }
-    // un champ invalide l'emporte sur un profil inconnu (ordre des contrôles du contrat)
+    // an invalid field takes precedence over an unknown profile (order of the contract's checks)
     let m = DeviceModification {
         port: Some(0),
         profile: Some("inexistant".to_owned()),
@@ -495,7 +495,7 @@ fn inv_modify_invalid_field_writes_nothing() {
         inventory.modify(&id("r1"), m, &profiles(), "alice", timestamp(3)),
         Err(DeviceError::InvalidModification { .. })
     ));
-    // les bornes valides passent : port 1, port 65535, hôte de 255 octets
+    // valid bounds pass: port 1, port 65535, host of 255 bytes
     for m in [
         modify_port(1),
         modify_port(65535),
@@ -535,7 +535,7 @@ fn inv_modify_unknown_profile() {
     }
     assert_eq!(ok(store.last_commit(), "dernier"), prior);
     assert_eq!(record(&store, "r1"), record_before);
-    // un profil connu est accepté
+    // a known profile is accepted
     let m = DeviceModification {
         profile: Some(OTHER_PROFILE.to_owned()),
         ..DeviceModification::default()
@@ -562,7 +562,7 @@ fn inv_modify_without_change_no_commit() {
     );
     let last = ok(store.last_commit(), "dernier");
     let record_before = record(&store, "r1");
-    // la fiche écrite par J1 est au format de J1 : tag 1
+    // the record written by J1 is in J1 format: tag 1
     assert_eq!(record_before, encode_record(&r1));
 
     let identical_items = DeviceModification {
@@ -613,7 +613,7 @@ fn inv_modify_keeps_capabilities_and_credentials() {
         inventory.memorize_capabilities(&id("r1"), &capabilities, "alice", timestamp(2)),
         "capacités",
     );
-    // identifiants chiffrés par une modification
+    // encrypted credentials via a modification
     let c = digits("r1", &key, "admin", "secret");
     let m = DeviceModification {
         identifiers: Some(CredentialsSource::Digits(c.clone())),
@@ -636,7 +636,7 @@ fn inv_modify_keeps_capabilities_and_credentials() {
         CredentialsSource::Digits(c.clone())
     );
 
-    // une modification du port ne touche ni aux capacités ni aux identifiants
+    // a port modification touches neither the capabilities nor the credentials
     ok(
         inventory.modify(
             &id("r1"),
@@ -660,7 +660,7 @@ fn inv_modify_keeps_capabilities_and_credentials() {
         }
         other => panic!("identifiants chiffrés attendus, reçu {other}"),
     }
-    // et réciproquement, remplacer les identifiants garde les capacités et le port
+    // and conversely, replacing the credentials keeps the capabilities and the port
     let m = DeviceModification {
         identifiers: Some(CredentialsSource::Digits(digits(
             "r1",
@@ -786,7 +786,7 @@ fn inv_thousand_devices() {
     let store = ok(Store::in_memory(), "magasin");
     let inventory = Inventory::on(&store);
     let key = key();
-    // 1 000 noms, insérés dans un ordre mélangé (7919 est premier avec 1 000)
+    // 1 000 names, inserted in a shuffled order (7919 is coprime with 1 000)
     for i in 0..1000u64 {
         let k = (i * 7919) % 1000;
         let name = format!("r{k:04}");
@@ -869,7 +869,7 @@ fn inv_concurrent_modifications_without_loss() {
         assert_eq!(reread.host, host, "tour {k} : hôte perdu");
         assert_eq!(reread.port, port, "tour {k} : port perdu");
     }
-    // 1 ajout + 2 modifications par tour
+    // 1 addition + 2 modifications per round
     assert_eq!(
         ok(store.last_commit(), "dernier"),
         Some(CommitNumber(1 + 2 * u64::from(turns)))
@@ -877,16 +877,16 @@ fn inv_concurrent_modifications_without_loss() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Format de la fiche
+// Record format
 // ---------------------------------------------------------------------------------------
 
-/// Texte au format de la fiche : longueur u32 LE puis octets.
+/// Text in the record format: u32 LE length then bytes.
 fn text(output: &mut Vec<u8>, s: &str) {
     output.extend_from_slice(&(s.len() as u32).to_le_bytes());
     output.extend_from_slice(s.as_bytes());
 }
 
-/// Décalage de l'octet de tag de la source dans la fiche de `e` (après le profil).
+/// Offset of the source tag byte in the record of `e` (after the profile).
 fn tag_position(e: &Device) -> usize {
     5 + 1 + (4 + e.id.as_str().len()) + (4 + e.host.len()) + 2 + (4 + e.profile.len())
 }
@@ -908,8 +908,8 @@ fn inv_record_encrypted_round_trip() {
             "secret en clair dans la fiche"
         );
     }
-    // format : magie, version 1, nom, hôte, port, profil, tag 2, longueur u32 LE, chiffré, empreinte,
-    // capacités
+    // format: magic, version 1, name, host, port, profile, tag 2, u32 LE length, ciphertext, fingerprint,
+    // capabilities
     let mut expected = b"NOSEQ".to_vec();
     expected.push(1);
     text(&mut expected, "r1");
@@ -924,7 +924,7 @@ fn inv_record_encrypted_round_trip() {
     text(&mut expected, "urn:a");
     assert_eq!(bytes, expected);
 
-    // une fiche sans identifiants chiffrés garde exactement le format de J1 (tag 1)
+    // a record without encrypted credentials keeps exactly the J1 format (tag 1)
     let j1 = device("r1");
     let mut expected_j1 = b"NOSEQ".to_vec();
     expected_j1.push(1);
@@ -938,7 +938,7 @@ fn inv_record_encrypted_round_trip() {
     text(&mut expected_j1, &j1.fingerprint_host);
     expected_j1.extend_from_slice(&0u32.to_le_bytes());
     assert_eq!(encode_record(&j1), expected_j1);
-    // et la fiche stockée par l'inventaire après un aller-retour est celle-là
+    // and the record stored by the inventory after a round trip is that one
     let store = ok(Store::in_memory(), "magasin");
     let inventory = Inventory::on(&store);
     ok(
@@ -974,19 +974,19 @@ fn inv_record_unknown_tag_refused() {
         m[tag] = other;
         assert!(refused(&m), "tag {other}");
     }
-    // tronquée à chaque longueur (au milieu du chiffré aussi)
+    // truncated at each length (in the middle of the ciphertext too)
     for cut in 0..bytes.len() {
         assert!(refused(&bytes[..cut]), "tronquée à {cut} octets");
     }
-    // octets en trop
+    // extra bytes
     let mut too_much = bytes.clone();
     too_much.push(0);
     assert!(refused(&too_much), "octet en trop");
-    // longueur du chiffré annoncée démesurée
+    // announced ciphertext length excessive
     let mut huge = bytes.clone();
     huge[tag + 1..tag + 5].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(refused(&huge), "longueur démesurée");
-    // longueur annoncée plus petite que le chiffré : les octets restants ne forment plus une fiche
+    // announced length smaller than the ciphertext: the remaining bytes no longer form a record
     let mut short_entry = bytes.clone();
     let is_true = u32::from_le_bytes([
         bytes[tag + 1],
@@ -1030,7 +1030,7 @@ fn inv_target_ssh_encrypted_without_key() {
         !debug.contains(&password),
         "Debug de la cible : {debug}"
     );
-    // une autre clé ne déchiffre pas
+    // another key does not decrypt
     assert!(matches!(
         Inventory::ssh_target_with(&e, &self::key()),
         Err(DeviceError::DecryptionImpossible { .. })

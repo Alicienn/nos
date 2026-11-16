@@ -1,26 +1,26 @@
-//! Export de la configuration dans Git (J7 ; contrat WP701 §3, corps WP719).
+//! Export of the configuration to Git (J7; contract WP701 §3, body WP719).
 //!
-//! Chaque commit du magasin donne **au plus un** commit Git sur une branche dédiée d'un dépôt
-//! **local** (`BRIEF-SIG-3`). L'export est **asynchrone** : le commit du magasin n'attend jamais Git
-//! ([`GitFileExport`]).
+//! Each store commit gives **at most one** Git commit on a
+//! dedicated branch of a **local** repository (`BRIEF-SIG-3`). The export is
+//! **asynchronous**: the store commit never waits for Git ([`GitFileExport`]).
 //!
-//! # Disposition
+//! # Layout
 //!
-//! - `devices/<name>.xml` : config de l'équipement, XML canonique (`encoder_xml`, enveloppe
-//!   `<config>`, indentation de 2 espaces, `\n` final) ;
-//! - `services/<type>/<id>.xml` : données d'une instance de service ; `<type>` et `<id>` passent
-//!   par [`encode_component`] ;
-//! - `.nos-export` : fichier UTF-8 canonique `version=1\ncommit=<u64>\n`, inclus dans chaque
-//!   commit qui modifie l'export. C'est un index vérifiable ; la vérité est la ligne `nos-commit:`
-//!   du dernier commit Git.
+//! - `devices/<name>.xml`: device config, canonical XML (`encoder_xml`, envelope
+//!   `<config>`, 2-space indentation, `\n` final);
+//! - `services/<type>/<id>.xml`: data of a service instance; `<type>` and `<id>` go
+//!   through [`encode_component`];
+//! - `.nos-export`: canonical UTF-8 file `version=1\ncommit=<u64>\n`, included in each
+//!   commit that changes the export. It is a verifiable index;
+//!   the truth is the `nos-commit:` line of the last Git commit.
 //!
-//! # Garanties
+//! # Guarantees
 //!
-//! - aucun réseau : aucun `remote`, ni `push` ni `fetch`, aucun processus `git` (crate `gix`) ;
-//! - historique additif : jamais de réécriture ; un retour arrière est un nouveau commit ;
-//! - aucun secret : masquage puis contrôle ([`DisposeFiles::prepare`],
-//!   [`GitError::SecretDetected`]) ;
-//! - déterminisme : même [`ConfigTree`] → mêmes octets et mêmes objets Git.
+//! - no network: no `remote`, nor `push` nor `fetch`, no `git` process (crate `gix`);
+//! - additive history: never a rewrite; a rollback is a new commit;
+//! - no secret: masking then check ([`DisposeFiles::prepare`],
+//!   [`GitError::SecretDetected`]);
+//! - determinism: same [`ConfigTree`] → same bytes and same Git objects.
 //!
 //! ```
 //! use nos_store::git_export::{device_file_path, encode_component};
@@ -68,8 +68,8 @@ fn sensitive_path(path: &nos_data::path::DataPath, rules: &MaskingRules) -> bool
     if rules.is_sensitive(&path.to_string()) {
         return true;
     }
-    // Les clés d'infrastructure sont souvent nommées en français dans les modèles YANG.
-    // Comparer des mots entiers évite de classer par erreur « client » comme une clé.
+    // Infrastructure keys are often named in French in YANG models.
+    // Comparing whole words avoids wrongly classifying "client" as a key.
     path.steps().iter().any(|step| {
         step
             .name
@@ -113,7 +113,7 @@ fn xml_tree(
 }
 
 fn xml_bound_size(tree: &DataTree) -> Result<usize, GitError> {
-    // Estimation conservatrice effectuée avant l'allocation de la chaîne XML.
+    // Conservative estimate made before allocating the XML string.
     let mut size = 64usize;
     for (_, n) in tree.browse() {
         let name = n.name().len();
@@ -162,25 +162,25 @@ fn xml_bound_size(tree: &DataTree) -> Result<usize, GitError> {
     Ok(size)
 }
 
-/// Dossier des fichiers d'équipements.
+/// Folder of device files.
 pub const DEVICES_FOLDER: &str = "equipements";
 
-/// Dossier des fichiers de services.
+/// Folder of service files.
 pub const SERVICES_FOLDER: &str = "services";
 
-/// Fichier d'indice du dernier export.
+/// Index file of the last export.
 pub const METADATA_FILE: &str = ".nos-export";
 
-/// Branche d'export par défaut.
+/// Default export branch.
 pub const BRANCH_DEFAULT: &str = "nos-config";
 
-/// Préfixe de la ligne du message qui porte le numéro de commit du magasin.
+/// Prefix of the message line that carries the store commit number.
 pub const LINE_COMMIT: &str = "nos-commit: ";
 
-/// Préfixe de la ligne qui porte l'identifiant de transaction.
+/// Prefix of the line that carries the transaction identifier.
 pub const LINE_TRANSACTION: &str = "nos-transaction: ";
 
-/// Préfixe de la ligne qui porte l'identifiant de trace.
+/// Prefix of the line that carries the trace identifier.
 pub const LINE_TRACE: &str = "nos-trace: ";
 
 fn extract_number(message: &[u8]) -> Result<Option<CommitNumber>, GitError> {
@@ -295,30 +295,30 @@ fn read_internal_branch(export: &ExportGit, branch: &str) -> Result<DisposeFiles
     Ok(output)
 }
 
-/// Longueur maximale d'un composant encodé (octets).
+/// Maximum length of an encoded component (bytes).
 pub const COMPONENT_MAX: usize = 255;
 
-/// Nombre maximal de fichiers suivis par lecture de branche.
+/// Maximum number of tracked files per branch read.
 pub const BRANCH_FILES_MAX: usize = 20_000;
 
-/// Taille maximale d'un fichier lu dans une branche, contrôlée avant allocation.
+/// Maximum size of a file read from a branch, checked before allocation.
 pub const BRANCH_FILE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-/// Taille totale maximale d'une branche importée, contrôlée avant lecture complète.
+/// Maximum total size of an imported branch, checked before the full read.
 pub const BRANCH_MAX_BYTES: usize = 256 * 1024 * 1024;
 
-/// Nombre maximal de fichiers acceptés dans une préparation d'export.
+/// Maximum number of files accepted in an export preparation.
 pub const EXPORT_FILES_MAX: usize = 20_000;
 
-/// Taille maximale d'un fichier produit par une préparation d'export.
+/// Maximum size of a file produced by an export preparation.
 pub const EXPORT_FILE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-/// Taille totale maximale d'une préparation d'export.
+/// Maximum total size of an export preparation.
 pub const EXPORT_MAX_BYTES: usize = 256 * 1024 * 1024;
 
-/// Encode un composant de chemin : octets hors `[A-Za-z0-9._-]` écrits `%XX` (hexadécimal
-/// majuscule). Pure. Le refus de `.`, `..`, du vide et des composants trop longs est fait par
-/// [`DisposeFiles::prepare`].
+/// Encodes a path component: bytes outside `[A-Za-z0-9._-]` written `%XX`
+/// (uppercase hexadecimal). Pure. The refusal of `.`, `..`,
+/// of empty and of overly long components is done by [`DisposeFiles::prepare`].
 ///
 /// ```
 /// assert_eq!(nos_store::git_export::encode_component("l3vpn"), "l3vpn");
@@ -336,7 +336,7 @@ pub fn encode_component(text: &str) -> String {
     output
 }
 
-/// Chemin relatif du fichier d'un équipement : `devices/<name>.xml`.
+/// Relative path of a device's file: `devices/<name>.xml`.
 ///
 /// ```
 /// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
@@ -348,7 +348,7 @@ pub fn device_file_path(device: &DeviceId) -> String {
     format!("{DEVICES_FOLDER}/{device}.xml")
 }
 
-/// Identifiant d'une instance de service.
+/// Identifier of a service instance.
 ///
 /// ```
 /// use nos_store::git_export::IdService;
@@ -357,14 +357,14 @@ pub fn device_file_path(device: &DeviceId) -> String {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IdService {
-    /// Type (nom du point de service).
+    /// Type (service point name).
     pub type_service: String,
-    /// Clé de l'instance, en texte.
+    /// Key of the instance, as text.
     pub instance: String,
 }
 
 impl IdService {
-    /// Chemin relatif : `services/<type encodé>/<instance encodée>.xml`.
+    /// Relative path: `services/<type encodé>/<instance encodée>.xml`.
     pub fn file_path(&self) -> String {
         format!(
             "{SERVICES_FOLDER}/{}/{}.xml",
@@ -374,12 +374,12 @@ impl IdService {
     }
 }
 
-/// Contenu à exporter. `None` = retiré (le fichier est supprimé).
+/// Content to export. `None` = removed (the file is deleted).
 #[derive(Clone, Default)]
 pub struct ConfigTree {
-    /// Configs d'équipements.
+    /// Device configs.
     pub devices: BTreeMap<DeviceId, Option<DataTree>>,
-    /// Données d'instances de services.
+    /// Service instance data.
     pub services: BTreeMap<IdService, Option<DataTree>>,
 }
 
@@ -392,18 +392,18 @@ impl std::fmt::Debug for ConfigTree {
     }
 }
 
-/// Ce que donne un commit du magasin à exporter.
+/// What a store commit gives to export.
 #[derive(Clone)]
 pub struct SnapshotConfig {
-    /// Commit du magasin.
+    /// Store commit.
     pub commit: CommitNumber,
-    /// Heure du commit (date du commit Git).
+    /// Commit time (Git commit date).
     pub timestamp: Timestamp,
-    /// Identifiant de transaction, si connu.
+    /// Transaction identifier, if known.
     pub transaction: Option<String>,
-    /// Identifiant de trace, si connu.
+    /// Trace identifier, if known.
     pub trace: Option<String>,
-    /// Ce qui a changé (ou tout, pour un premier export).
+    /// What changed (or everything, for a first export).
     pub tree: ConfigTree,
 }
 
@@ -419,12 +419,12 @@ impl std::fmt::Debug for SnapshotConfig {
     }
 }
 
-/// Fichiers exacts à écrire et à supprimer (chemins relatifs, triés).
+/// Exact files to write and to delete (relative paths, sorted).
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct DisposeFiles {
-    /// Fichiers écrits : chemin relatif → octets.
+    /// Files written: relative path → bytes.
     pub files: BTreeMap<String, Vec<u8>>,
-    /// Fichiers supprimés.
+    /// Deleted files.
     pub deleted_items: BTreeSet<String>,
 }
 
@@ -438,15 +438,15 @@ impl std::fmt::Debug for DisposeFiles {
 }
 
 impl DisposeFiles {
-    /// Calcule les fichiers : vérifie les nombres et tailles prévisibles avant sérialisation ou
-    /// allocation, encode XML canonique, masque, puis contrôle qu'aucune feuille sensible n'a gardé
-    /// sa valeur. Au plus [`EXPORT_FILES_MAX`] fichiers, [`EXPORT_FILE_MAX_BYTES`] par
-    /// fichier et [`EXPORT_MAX_BYTES`] au total. Pure et déterministe.
+    /// Computes the files: checks the predictable counts and sizes before
+    /// serialization or allocation, encodes canonical XML, masks, then
+    /// checks that no sensitive leaf kept its value. At most [`EXPORT_FILES_MAX`] files,
+    /// [`EXPORT_FILE_MAX_BYTES`] per file and [`EXPORT_MAX_BYTES`] in total. Pure and deterministic.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `InvalidPath` (composant vide, `.`, `..`, plus de [`COMPONENT_MAX`] octets),
-    /// `LimitExceeded` (plafond par nombre/fichier/total avant sérialisation ou allocation),
+    /// `InvalidPath` (empty component, `.`, `..`, more than [`COMPONENT_MAX`] bytes),
+    /// `LimitExceeded` (cap by count/file/total before serialization or allocation),
     /// `SecretDetected`, `Encoding`.
     ///
     /// ```no_run
@@ -577,7 +577,7 @@ impl DisposeFiles {
     }
 }
 
-/// Réglages de l'export.
+/// Export settings.
 ///
 /// ```
 /// use nos_store::git_export::ConfigExportGit;
@@ -587,17 +587,17 @@ impl DisposeFiles {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConfigExportGit {
-    /// Dossier du dépôt (créé s'il n'existe pas).
+    /// Repository folder (created if it does not exist).
     pub repository: PathBuf,
-    /// Branche d'export.
+    /// Export branch.
     pub branch: String,
-    /// Règles de masquage.
+    /// Masking rules.
     pub masking: MaskingRules,
-    /// Capacité de la file (1 à 65 536).
+    /// Queue capacity (1 to 65,536).
     pub capability_queue: usize,
-    /// Nom du committeur (le serveur).
+    /// Committer name (the server).
     pub committer_name: String,
-    /// Courriel du committeur.
+    /// Committer email.
     pub committer_email: String,
 }
 
@@ -614,7 +614,7 @@ impl std::fmt::Debug for ConfigExportGit {
 }
 
 impl ConfigExportGit {
-    /// Réglages par défaut pour ce dépôt.
+    /// Default settings for this repository.
     pub fn new_value(repository: PathBuf) -> ConfigExportGit {
         ConfigExportGit {
             repository,
@@ -627,14 +627,14 @@ impl ConfigExportGit {
     }
 }
 
-/// Résultat de l'export d'un commit.
+/// Result of exporting a commit.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ExportReport {
-    /// Commit du magasin exporté.
+    /// Exported store commit.
     pub commit_nos: CommitNumber,
-    /// Identifiant (hexadécimal) du commit Git ; `None` : aucun fichier changé, pas de commit.
+    /// Identifier (hexadecimal) of the Git commit; `None`: no file changed, no commit.
     pub commit_git: Option<String>,
-    /// Fichiers écrits ou supprimés, triés.
+    /// Files written or deleted, sorted.
     pub modified_files: Vec<String>,
 }
 
@@ -648,18 +648,18 @@ impl std::fmt::Debug for ExportReport {
     }
 }
 
-/// Source des commits à exporter (fournie par le serveur, au-dessus du magasin et des schémas).
+/// Source of the commits to export (provided by the server, on top of the store and the schemas).
 pub trait SnapshotSource: Send + Sync {
-    /// Dernier commit du magasin (`None` : magasin vide).
+    /// Last store commit (`None`: empty store).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`GitError::Source`].
     fn last_commit(&self) -> Result<Option<CommitNumber>, GitError>;
 
-    /// Contenu du commit `number_value` (changements de ce commit, avec auteur et message).
+    /// Content of commit `number_value` (changes of this commit, with author and message).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`GitError::Source`].
     fn snapshot(
@@ -668,13 +668,13 @@ pub trait SnapshotSource: Send + Sync {
     ) -> Result<(SnapshotConfig, ActorIdentity, String), GitError>;
 }
 
-/// Observateur appelé par l'export (mesures ; les tests y simulent une écriture lente).
+/// Observer called by the export (measurements; the tests simulate a slow write with it).
 pub trait ExportObserver: Send + Sync {
-    /// Appelé juste avant d'écrire le commit Git de `commit`.
+    /// Called just before writing the Git commit of `commit`.
     fn before_write(&self, commit: CommitNumber);
 }
 
-/// L'export synchrone. `Send + Sync`.
+/// The synchronous export. `Send + Sync`.
 ///
 /// ```no_run
 /// use nos_store::git_export::{ConfigExportGit, ExportGit};
@@ -703,11 +703,11 @@ const _: fn() = || {
 };
 
 impl ExportGit {
-    /// Ouvre (ou crée, sans `remote`) le dépôt.
+    /// Opens (or creates, without `remote`) the repository.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `InvalidRepository`, `AbsentBranch` (dépôt non vide sans la branche).
+    /// `InvalidRepository`, `AbsentBranch` (non-empty repository without the branch).
     ///
     /// ```no_run
     /// # fn exemple() -> Result<(), nos_store::errors::GitError> {
@@ -752,7 +752,7 @@ impl ExportGit {
         })
     }
 
-    /// Les réglages.
+    /// The settings.
     ///
     /// ```no_run
     /// # fn exemple(e: &nos_store::git_export::ExportGit) { let _ = &e.config().branch; }
@@ -761,7 +761,7 @@ impl ExportGit {
         &self._config
     }
 
-    /// Ajoute un observateur.
+    /// Adds an observer.
     ///
     /// ```no_run
     /// # fn exemple(e: nos_store::git_export::ExportGit, o: std::sync::Arc<dyn nos_store::git_export::ExportObserver>) {
@@ -773,11 +773,11 @@ impl ExportGit {
         self
     }
 
-    /// Exporte un commit : un commit Git (auteur = `actor.user`, date = horodatage, message
-    /// puis lignes `nos-commit:`, `nos-transaction:`, `nos-trace:`). Aucun fichier changé : aucun
-    /// commit Git.
+    /// Exports a commit: a Git commit (author = `actor.user`,
+    /// date = timestamp, message then lines `nos-commit:`, `nos-transaction:`,
+    /// `nos-trace:`). No file changed: no Git commit.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Repository`, `Conflict`, `Write`, `SecretDetected`, `Locked`, `InvalidPath`, `Encoding`.
     ///
@@ -920,10 +920,10 @@ impl ExportGit {
         })
     }
 
-    /// Derniers exports d'une branche (défaut : celle de l'export), du plus récent au plus ancien,
-    /// au plus `limit`.
+    /// Latest exports of a branch (default: that of the export), from newest to oldest,
+    /// up to `limit`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Repository`, `Read`.
     ///
@@ -975,9 +975,9 @@ impl ExportGit {
         Ok(output)
     }
 
-    /// Dernier commit du magasin exporté (ligne `nos-commit:` de la tête de la branche).
+    /// Last commit of the exported store (line `nos-commit:` of the branch head).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Repository`, `Read`.
     ///
@@ -990,12 +990,12 @@ impl ExportGit {
         Ok(self.list_entries(None, 1)?.first().map(|r| r.commit_nos))
     }
 
-    /// Exporte, dans l'ordre, chaque commit après [`ExportGit::last_exported`] jusqu'au dernier
-    /// de la source ; s'arrête à la première erreur (ni trou, ni doublon).
+    /// Exports, in order, each commit after [`ExportGit::last_exported`] up to the last one
+    /// of the source; stops at the first error (no gap, no duplicate).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Celles d'[`ExportGit::export`], `Source`.
+    /// Those of [`ExportGit::export`], `Source`.
     ///
     /// ```no_run
     /// # fn exemple(e: &nos_store::git_export::ExportGit, s: &dyn nos_store::git_export::SnapshotSource) -> Result<(), nos_store::errors::GitError> {
@@ -1023,17 +1023,17 @@ impl ExportGit {
         Ok(results)
     }
 
-    /// Fichiers `devices/` et `services/` d'une autre branche locale (propositions, WP720),
-    /// ainsi que la métadonnée canonique `.nos-export` qui est validée et ignorée. Tout autre
-    /// fichier est refusé. Les bornes s'appliquent aux seuls fichiers de configuration.
-    /// Refuse avant allocation si elle contient plus de [`BRANCH_FILES_MAX`] fichiers, si un
-    /// fichier dépasse [`BRANCH_FILE_MAX_BYTES`] ou si le total dépasse
+    /// Files `devices/` and `services/` of another local branch (proposals, WP720),
+    /// as well as the canonical metadata `.nos-export`, which is validated and ignored. Any other
+    /// file is refused. The bounds apply to configuration files only.
+    /// Refuses before allocation if it contains more than [`BRANCH_FILES_MAX`] files, if a
+    /// file exceeds [`BRANCH_FILE_MAX_BYTES`], or if the total exceeds
     /// [`BRANCH_MAX_BYTES`].
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `AbsentBranch`, `Read`, `InvalidPath` (fichier hors des dossiers autorisés ou
-    /// métadonnée invalide), `LimitExceeded`.
+    /// `AbsentBranch`, `Read`, `InvalidPath` (file outside the allowed folders or invalid
+    /// metadata), `LimitExceeded`.
     ///
     /// ```no_run
     /// # fn exemple(e: &nos_store::git_export::ExportGit) -> Result<(), nos_store::errors::GitError> {
@@ -1046,7 +1046,7 @@ impl ExportGit {
     }
 }
 
-/// File bornée qui exporte en tâche de fond (`tokio`). `submit` ne bloque jamais.
+/// Bounded queue that exports in the background (`tokio`). `submit` never blocks.
 ///
 /// ```no_run
 /// # async fn exemple(e: std::sync::Arc<nos_store::git_export::ExportGit>, s: std::sync::Arc<dyn nos_store::git_export::SnapshotSource>) -> Result<(), nos_store::errors::GitError> {
@@ -1064,11 +1064,11 @@ pub struct GitFileExport {
 }
 
 impl GitFileExport {
-    /// Lance la tâche (dans le runtime `tokio` courant) ; elle commence par `catch_up`.
+    /// Starts the task (in the current `tokio` runtime); it begins with `catch_up`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `QueueStopped` (pas de runtime).
+    /// `QueueStopped` (no runtime).
     pub fn start(
         export: Arc<ExportGit>,
         source: Arc<dyn SnapshotSource>,
@@ -1108,10 +1108,10 @@ impl GitFileExport {
         })
     }
 
-    /// Signale un commit à exporter, sans attendre. File pleine : le numéro est oublié et la tâche
-    /// rattrapera (rien n'est perdu).
+    /// Signals a commit to export, without waiting. Queue full: the number is forgotten
+    /// and the task will catch up (nothing is lost).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `QueueStopped`.
     pub fn submit(&self, commit: CommitNumber) -> Result<(), GitError> {
@@ -1125,16 +1125,16 @@ impl GitFileExport {
         }
     }
 
-    /// Nombre de commits en retard (mesure `nos_git_retard_commits`).
+    /// Number of commits behind (measure `nos_git_retard_commits`).
     pub fn delay(&self) -> u64 {
         self.delay.load(Ordering::Relaxed)
     }
 
-    /// Vide la file, rattrape, puis arrête la tâche.
+    /// Empties the queue, catches up, then stops the task.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// La dernière erreur d'export, ou `QueueStopped`.
+    /// The last export error, or `QueueStopped`.
     pub async fn stop(self) -> Result<(), GitError> {
         self.sender
             .send(None)

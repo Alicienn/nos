@@ -1,42 +1,42 @@
 //!
-//! Implémentation de WP018 (contrat WP014, précisions du §14).
+//! Implementation of WP018 (contract WP014, details of §14).
 //!
-//! Dossier de capture (format fixé) :
+//! Capture folder (fixed format):
 //!
-//! - `config/<device>.xml` : configuration lue sur l'équipement ;
-//! - `plan/<device>.xml` : contenu `<config>` qui sera ou a été envoyé (par exemple
-//!   tiré du dry-run `native` de NSO) ;
-//! - `exchanges/<device>.yaml` : journal au format de
-//!   [`crate::sim_netconf::log_to_yaml`] (vue **équipement** : `received` = reçu par
-//!   l'équipement).
+//! - `config/<device>.xml`: configuration read from the device;
+//! - `plan/<device>.xml`: `<config>` content that will be or has been sent (for example
+//!   taken from the NSO dry-run `native`);
+//! - `exchanges/<device>.yaml`: log in the format of
+//!   [`crate::sim_netconf::log_to_yaml`] (**device** view: `received` = received by
+//!   the device).
 //!
-//! `config/` contient des éléments `<data>`, `plan/` des éléments `<config>` (voir
+//! `config/` contains `<data>` items, `plan/` contains `<config>` items (see
 //! `crate::sim_store`).
 //!
-//! # Chemins des différences et appariement des frères (convention fixée)
+//! # Difference paths and sibling matching (fixed convention)
 //!
-//! - Le `path` d'une [`Difference`] est la suite des noms locaux depuis la racine,
-//!   séparés par `/`, **sans nommer la racine** (`<data>` ou `<config>`) :
-//!   `/interfaces/interface[name='e2']/mtu`. C'est la syntaxe de
-//!   [`crate::sim_store::Selector`], donc une règle `ignore` s'écrit en copiant
-//!   le chemin d'une différence. Une règle couvre aussi toute la sous-arborescence du nœud.
-//! - Quand plusieurs frères portent le même nom, ils sont **appariés** entre `a` et `b` par
-//!   la valeur de leur premier enfant feuille (identifiant présumé, comme la clé d'une liste
-//!   YANG) ; le prédicat est `[<name de ce first child>='<value>']`. Sans enfant feuille,
-//!   ils sont appariés par leur rang après tri canonique, et le prédicat est `[n]` (rang à
-//!   partir de 1).
-//! - Pour les échanges, le `path` commence par `#<rank du message>` (à partir de 1, parmi
-//!   les messages comparés), par exemple `#3/get-config`.
-//! - Un équipement présent d'un seul côté donne une différence au chemin `/`.
+//! - The `path` of a [`Difference`] is the sequence of local names from the root,
+//!   separated by `/`, **without naming the root** (`<data>` or `<config>`):
+//!   `/interfaces/interface[name='e2']/mtu`. This is the syntax of
+//!   [`crate::sim_store::Selector`], so a `ignore` rule is written by copying
+//!   the path of a difference. A rule also covers the whole subtree of the node.
+//! - When several siblings share the same name, they are **matched** between `a` and `b` by
+//!   the value of their first leaf child (presumed identifier, like the key of a YANG
+//!   list); the predicate is `[<name de ce first child>='<value>']`. Without a leaf child,
+//!   they are matched by their rank after canonical sorting, and the predicate is `[n]` (rank
+//!   starting at 1).
+//! - For exchanges, the `path` starts with `#<rank du message>` (starting at 1, among the
+//!   compared messages), for example `#3/get-config`.
+//! - A device present on only one side gives a difference at path `/`.
 //!
-//! # Choix de mise en oeuvre
+//! # Implementation choices
 //!
-//! - Un attribut qui diffère a pour chemin celui de son élément suivi de `/@name`.
-//! - Pour les échanges, une règle `ignore` s'applique au chemin **sans** le segment
-//!   `#<rank>` (donc `/edit-config/...`).
-//! - Sous une liste ordonnée, seuls les enfants directs du nœud désigné gardent leur ordre.
-//! - Un message d'échange dont le XML est illisible est comparé comme un texte brut (aucune
-//!   erreur, aucun `panic!`).
+//! - An attribute that differs has as its path that of its element followed by `/@name`.
+//! - For exchanges, a `ignore` rule applies to the path **without** the segment
+//!   `#<rank>` (so `/edit-config/...`).
+//! - Under an ordered list, only the direct children of the designated node keep their order.
+//! - An exchange message whose XML is unreadable is compared as raw text (no
+//!   error, no `panic!`).
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -50,43 +50,43 @@ use yaml_serde::{Mapping, Value};
 use crate::sim_netconf::{LogMessage, Direction, log_from_yaml, log_to_yaml};
 use crate::sim_store::{XmlError, SelectorStep, NodeXml, Selector};
 
-/// Aspect comparé.
+/// Compared aspect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Aspect {
-    /// Configuration lue sur l'équipement.
+    /// Configuration read from the device.
     Config,
-    /// Échanges NETCONF reçus par l'équipement.
+    /// NETCONF exchanges received by the device.
     Exchanges,
-    /// Plan envoyé (contenu de `<config>`).
+    /// Sent plan (content of `<config>`).
     Plan,
 }
 
-/// Une règle « ignorer » : toute différence sous ce chemin est écartée, avec sa justification.
+/// An « ignore » rule: any difference under this path is discarded, with its justification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IgnoreRule {
-    /// Sélecteur (`Selector`, syntaxe `/a/b[c='v']/d`).
+    /// Selector (`Selector`, `/a/b[c='v']/d` syntax).
     pub path: String,
-    /// Pourquoi on ignore ce chemin (obligatoire).
+    /// Why this path is ignored (mandatory).
     pub reason: String,
-    /// Décision de l'humain qui accepte la différence (obligatoire).
+    /// Decision of the human who accepts the difference (mandatory).
     pub decision: String,
 }
 
-/// Règles de comparaison. Les clés YAML sont les noms des champs.
+/// Comparison rules. The YAML keys are the field names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComparisonRules {
-    /// Différences écartées, avec raison et décision.
+    /// Discarded differences, with reason and decision.
     pub ignore: Vec<IgnoreRule>,
-    /// Sélecteurs sous lesquels l'ordre des enfants compte (listes `ordered-by user`).
+    /// Selectors under which the order of children matters (`ordered-by user` lists).
     pub ordered_lists: Vec<String>,
-    /// Noms locaux d'attributs retirés avant comparaison.
+    /// Local names of attributes removed before comparison.
     pub ignored_attributes: Vec<String>,
-    /// Noms locaux d'opérations retirés des échanges comparés.
+    /// Local names of operations removed from the compared exchanges.
     pub ignored_operations: Vec<String>,
 }
 
 impl Default for ComparisonRules {
-    /// Règles par défaut : `ignored_attributes` contient `message-id`, rien d'autre.
+    /// Default rules: `ignored_attributes` contains `message-id`, nothing else.
     ///
     /// ```no_run
     /// use nos_testkit::comparison::ComparisonRules;
@@ -126,14 +126,14 @@ struct RawRules {
 }
 
 impl ComparisonRules {
-    /// Lit des règles au format YAML.
+    /// Reads rules in YAML format.
     ///
-    /// Une clé absente prend sa valeur par défaut (`ignored_attributes` : `message-id`).
+    /// An absent key takes its default value (`ignored_attributes`: `message-id`).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ComparisonError::Rules`] si le YAML est invalide, ou si une règle `ignore` n'a
-    /// ni `reason` ni `decision`.
+    /// [`ComparisonError::Rules`] if the YAML is invalid, or if a `ignore` rule has
+    /// neither `reason` nor `decision`.
     ///
     /// ```no_run
     /// use nos_testkit::comparison::ComparisonRules;
@@ -192,10 +192,10 @@ impl ComparisonRules {
 }
 
 // ---------------------------------------------------------------------------------------
-// Règles préparées et canonicalisation
+// Prepared rules and canonicalization
 // ---------------------------------------------------------------------------------------
 
-/// Règles analysées une fois pour toutes (les sélecteurs invalides sont écartés).
+/// Rules parsed once and for all (invalid selectors are discarded).
 struct Compiled {
     ignore: Vec<(Selector, String)>,
     ordered_values: Vec<Selector>,
@@ -225,8 +225,8 @@ impl Compiled {
         }
     }
 
-    /// Normalise sans trier les frères (l'ordre du document est gardé). Un arbre déjà
-    /// normal est emprunté, pas copié.
+    /// Normalizes without sorting siblings (document order is kept). An already
+    /// normal tree is borrowed, not copied.
     fn normalize<'n>(&self, node: &'n NodeXml) -> Cow<'n, NodeXml> {
         if self.is_normal(node) {
             return Cow::Borrowed(node);
@@ -271,7 +271,7 @@ impl Compiled {
     }
 }
 
-/// Une étape de sélecteur désigne-t-elle ce nœud ?
+/// Does a selector step designate this node?
 fn corresponds(step: &SelectorStep, node: &NodeXml) -> bool {
     node.name == step.name
         && step.predicate.as_ref().is_none_or(|(key, value)| {
@@ -327,7 +327,7 @@ fn own_text(node: &NodeXml) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Ordre total sur des nœuds déjà canoniques.
+/// Total order on already canonical nodes.
 fn compare_nodes(a: &NodeXml, b: &NodeXml) -> Ordering {
     a.namespace_names
         .cmp(&b.namespace_names)
@@ -354,11 +354,11 @@ fn compare_nodes(a: &NodeXml, b: &NodeXml) -> Ordering {
         })
 }
 
-/// Met un arbre sous forme canonique, pour comparer sans faux écarts.
+/// Puts a tree into canonical form, to compare without false differences.
 ///
-/// Espaces de noms par URI (pas par préfixe), attributs triés, textes sans espaces autour,
-/// nœuds de texte blancs retirés, frères triés sauf sous un chemin de `ordered_lists`,
-/// attributs de `ignored_attributes` retirés.
+/// Namespaces by URI (not by prefix), attributes sorted, texts without surrounding spaces,
+/// blank text nodes removed, siblings sorted except under a `ordered_lists` path,
+/// `ignored_attributes` attributes removed.
 ///
 /// ```no_run
 /// use nos_testkit::comparison::{canonicalize, ComparisonRules};
@@ -373,53 +373,53 @@ pub fn canonicalize(node: &NodeXml, rules: &ComparisonRules) -> NodeXml {
 }
 
 // ---------------------------------------------------------------------------------------
-// Différences
+// Differences
 // ---------------------------------------------------------------------------------------
 
-/// Côté d'une comparaison.
+/// Side of a comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
-    /// La capture `a`.
+    /// The `a` capture.
     A,
-    /// La capture `b`.
+    /// The `b` capture.
     B,
 }
 
-/// Nature d'une différence.
+/// Nature of a difference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Nature {
-    /// Présent dans `b` seulement.
+    /// Present in `b` only.
     AbsentInA,
-    /// Présent dans `a` seulement.
+    /// Present in `a` only.
     AbsentInB,
-    /// Valeur de texte ou d'attribut différente.
+    /// Text or attribute value different.
     DifferentValue {
-        /// Valeur côté `a`.
+        /// Value on the `a` side.
         a: String,
-        /// Valeur côté `b`.
+        /// Value on the `b` side.
         b: String,
     },
-    /// Mêmes éléments dans un ordre différent (sous une liste ordonnée).
+    /// Same elements in a different order (under an ordered list).
     DifferentOrder,
-    /// Message en trop dans les échanges d'un côté.
+    /// Extra message in the exchanges of one side.
     MessageTooLarge {
-        /// Le côté qui a le message en trop.
+        /// The side that has the extra message.
         side: Side,
-        /// Position (à partir de 0) du premier message en trop.
+        /// Position (starting at 0) of the first extra message.
         index: usize,
     },
 }
 
-/// Une différence trouvée.
+/// A difference found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Difference {
-    /// Aspect concerné.
+    /// Aspect concerned.
     pub aspect: Aspect,
-    /// Nom de l'équipement.
+    /// Device name.
     pub device: String,
-    /// Chemin de la différence (`/` pour un équipement présent d'un seul côté).
+    /// Path of the difference (`/` for a device present on one side only).
     pub path: String,
-    /// Nature de la différence.
+    /// Nature of the difference.
     pub nature: Nature,
 }
 
@@ -458,7 +458,7 @@ fn format_path(path_prefix: &str, segments: &[Segment]) -> String {
     output
 }
 
-/// Un sélecteur de règle couvre-t-il ce chemin (lui-même ou un ancêtre) ?
+/// Does a rule selector cover this path (itself or an ancestor)?
 fn covers(selector: &Selector, segments: &[Segment]) -> bool {
     selector.steps.len() <= segments.len()
         && selector
@@ -482,7 +482,7 @@ fn qualified_name(node: &NodeXml) -> String {
     }
 }
 
-/// Moteur de comparaison de deux arbres déjà normalisés.
+/// Comparison engine for two already normalized trees.
 struct Engine<'a> {
     aspect: Aspect,
     device: &'a str,
@@ -496,7 +496,7 @@ struct Engine<'a> {
 type Entry<'x> = (usize, &'x NodeXml);
 type Key<'x> = (&'x str, &'x str);
 
-/// Entrées appariées par rang, regroupées par clé.
+/// Entries matched by rank, grouped by key.
 #[derive(Default)]
 struct GroupRanks<'x> {
     index: HashMap<Option<Key<'x>>, usize>,
@@ -688,7 +688,7 @@ impl<'a> Engine<'a> {
             );
             return;
         }
-        // Clés dupliquées d'un côté ou de l'autre : appariées par rang.
+        // Duplicate keys on one side or the other: matched by rank.
         let keys_a: Vec<Option<Key<'_>>> = group.a.iter().map(|e| key_of(e.1)).collect();
         let keys_b: Vec<Option<Key<'_>>> = group.b.iter().map(|e| key_of(e.1)).collect();
         let mut counts: HashMap<Key<'_>, (usize, usize)> = HashMap::new();
@@ -800,7 +800,7 @@ impl<'a> Engine<'a> {
     }
 }
 
-/// Enregistre la paire et dit si les deux sous-arbres sont strictement identiques.
+/// Records the pair and says whether the two subtrees are strictly identical.
 fn identical_items(
     a: Option<&Entry<'_>>,
     b: Option<&Entry<'_>>,
@@ -815,7 +815,7 @@ fn identical_items(
     }
 }
 
-/// Trie des entrées par la forme canonique de leur sous-arbre.
+/// Sorts entries by the canonical form of their subtree.
 fn sort_canonical(entries: &mut Vec<Entry<'_>>) {
     if entries.len() < 2 {
         return;
@@ -834,7 +834,7 @@ fn sort_canonical(entries: &mut Vec<Entry<'_>>) {
     *entries = with_form.into_iter().map(|(_, e)| e).collect();
 }
 
-/// Les paires gardent-elles le même ordre des deux côtés ?
+/// Do the pairs keep the same order on both sides?
 fn order_preserved(pairs: &mut [(usize, usize)]) -> bool {
     pairs.sort_unstable();
     pairs.windows(2).all(|w| match w {
@@ -843,10 +843,10 @@ fn order_preserved(pairs: &mut [(usize, usize)]) -> bool {
     })
 }
 
-/// Compare deux arbres XML et liste les différences.
+/// Compares two XML trees and lists the differences.
 ///
-/// Les deux arbres sont canonicalisés avec `rules` ; les différences couvertes par une
-/// règle `ignore` n'apparaissent pas ici (voir [`compare_captures`] pour les voir).
+/// Both trees are canonicalized with `rules`; the differences covered by an
+/// `ignore` rule do not appear here (see [`compare_captures`] to see them).
 ///
 /// ```no_run
 /// use nos_testkit::comparison::{compare_xml, Aspect, ComparisonRules};
@@ -874,14 +874,14 @@ pub fn compare_xml(
 // Captures
 // ---------------------------------------------------------------------------------------
 
-/// Dossier de capture lu en mémoire.
+/// Capture folder read in memory.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Capture {
-    /// Configurations lues, par équipement.
+    /// Configurations read, per device.
     pub config: BTreeMap<String, NodeXml>,
-    /// Plans, par équipement.
+    /// Plans, per device.
     pub plan: BTreeMap<String, NodeXml>,
-    /// Échanges, par équipement.
+    /// Exchanges, per device.
     pub exchanges: BTreeMap<String, Vec<LogMessage>>,
 }
 
@@ -899,7 +899,7 @@ fn writing(path: &Path, e: &std::io::Error) -> ComparisonError {
     }
 }
 
-/// Fichiers `*.<extension>` d'un sous-dossier facultatif, triés, avec leur nom d'équipement.
+/// `*.<extension>` files from an optional subfolder, sorted, with their device name.
 fn files_of(
     folder: &Path,
     extension: &str,
@@ -939,7 +939,7 @@ fn create_folder(folder: &Path) -> Result<(), ComparisonError> {
     std::fs::create_dir_all(folder).map_err(|e| writing(folder, &e))
 }
 
-/// Chemin d'un fichier de capture ; refuse un nom d'équipement qui sortirait du dossier.
+/// Path of a capture file; refuses a device name that would leave the folder.
 fn file_of(
     folder: &Path,
     sub_folder: &str,
@@ -966,11 +966,11 @@ fn write_text(file: &Path, text: &str) -> Result<(), ComparisonError> {
 }
 
 impl Capture {
-    /// Lit un dossier de capture (sous-dossiers `config`, `plan`, `exchanges` facultatifs).
+    /// Reads a capture folder (optional subfolders `config`, `plan`, `exchanges`).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ComparisonError::Read`], [`ComparisonError::Xml`] ou
+    /// [`ComparisonError::Read`], [`ComparisonError::Xml`] or
     /// [`ComparisonError::Log`].
     ///
     /// ```no_run
@@ -1004,11 +1004,11 @@ impl Capture {
         Ok(capture)
     }
 
-    /// Écrit la capture dans un dossier (créé si besoin), au format décrit en tête de module.
+    /// Writes the capture into a folder (created if needed), in the format described at the top of the module.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ComparisonError::Write`] si un dossier ou un fichier ne peut pas être écrit.
+    /// [`ComparisonError::Write`] if a folder or a file cannot be written.
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -1033,7 +1033,7 @@ impl Capture {
 }
 
 // ---------------------------------------------------------------------------------------
-// Comparaison de captures
+// Capture comparison
 // ---------------------------------------------------------------------------------------
 
 fn single_side(device: &str, aspect: Aspect, nature: Nature) -> Difference {
@@ -1076,7 +1076,7 @@ fn compare_trees(
     }
 }
 
-/// Messages reçus par l'équipement, sans `<hello>` ni opérations ignorées, normalisés.
+/// Messages received by the device, without `<hello>` and without ignored operations, normalized.
 fn messages_comparables(log: &[LogMessage], rules: &Compiled) -> Vec<NodeXml> {
     let mut messages = Vec::new();
     for message in log.iter().filter(|m| m.direction == Direction::Received) {
@@ -1153,13 +1153,13 @@ fn compare_exchanges(
     }
 }
 
-/// Compare deux captures sur les aspects demandés.
+/// Compares two captures on the requested aspects.
 ///
-/// Les échanges sont les messages reçus par l'équipement (`Direction::Received`), sans le `<hello>`,
-/// comparés **dans l'ordre**, après retrait des opérations de `ignored_operations`. Seul
-/// le champ `xml` de chaque message est comparé (après canonicalisation) : `bytes`,
-/// `session_id` et `instant_ms` sont **ignorés** (les trames 1.0 et 1.1 diffèrent). Un
-/// équipement présent d'un seul côté donne une différence au chemin `/`.
+/// The exchanges are the messages received by the device (`Direction::Received`), without the `<hello>`,
+/// compared **in order**, after removing the operations of `ignored_operations`. Only
+/// the `xml` field of each message is compared (after canonicalization): `bytes`,
+/// `session_id` and `instant_ms` are **ignored** (1.0 and 1.1 frames differ). A
+/// device present on only one side gives a difference at path `/`.
 ///
 /// ```no_run
 /// use nos_testkit::comparison::{compare_captures, Aspect, Capture, ComparisonRules};
@@ -1202,17 +1202,17 @@ pub fn compare_captures(
 }
 
 // ---------------------------------------------------------------------------------------
-// Rapport
+// Report
 // ---------------------------------------------------------------------------------------
 
-/// Résultat d'une comparaison de captures.
+/// Result of a capture comparison.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComparisonReport {
-    /// Aspects comparés.
+    /// Compared aspects.
     pub aspects: Vec<Aspect>,
-    /// Différences non couvertes par une règle.
+    /// Differences not covered by a rule.
     pub differences: Vec<Difference>,
-    /// Différences écartées, avec la raison de la règle qui les écarte.
+    /// Discarded differences, with the reason of the rule that discards them.
     pub ignored_entries: Vec<(Difference, String)>,
 }
 
@@ -1291,7 +1291,7 @@ fn difference_yaml(difference: &Difference, reason: Option<&str>) -> Value {
 }
 
 impl ComparisonReport {
-    /// `true` s'il n'y a aucune différence (les différences ignorées ne comptent pas).
+    /// `true` if there is no difference (ignored differences do not count).
     ///
     /// ```no_run
     /// # fn f(report: &nos_testkit::comparison::ComparisonReport) {
@@ -1304,7 +1304,7 @@ impl ComparisonReport {
         self.differences.is_empty()
     }
 
-    /// Texte lisible : une ligne par différence, puis les différences ignorées avec leur raison.
+    /// Readable text: one line per difference, then the ignored differences with their reason.
     ///
     /// ```no_run
     /// # fn f(report: &nos_testkit::comparison::ComparisonReport) {
@@ -1334,15 +1334,15 @@ impl ComparisonReport {
         output
     }
 
-    /// Rapport en YAML. Clés fixées :
+    /// Report in YAML. Fixed keys:
     ///
-    /// - `identical` : booléen (`is_identical()`) ;
-    /// - `aspects` : liste de `config` | `exchanges` | `plan` ;
-    /// - `differences` : liste de `{aspect, device, path, nature, ...}` ;
-    /// - `ignored_entries` : même forme plus `reason`.
+    /// - `identical`: boolean (`is_identical()`);
+    /// - `aspects`: list of `config` | `exchanges` | `plan`;
+    /// - `differences`: list of `{aspect, device, path, nature, ...}`;
+    /// - `ignored_entries`: same shape plus `reason`.
     ///
-    /// `nature` vaut `absent_dans_a`, `absent_dans_b`, `valeur_differente` (avec les clés
-    /// `a` et `b`), `ordre_different` ou `message_en_trop` (avec `side` : `a` | `b`, et
+    /// `nature` is `absent_dans_a`, `absent_dans_b`, `valeur_differente` (with the keys
+    /// `a` and `b`), `ordre_different` or `message_en_trop` (with `side`: `a` | `b`, and
     /// `index`).
     ///
     /// ```no_run
@@ -1379,45 +1379,45 @@ impl ComparisonReport {
     }
 }
 
-/// Erreur de comparaison.
+/// Comparison error.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ComparisonError {
-    /// Un fichier ou un dossier n'a pas pu être lu.
+    /// A file or a folder could not be read.
     #[error("lecture de {path:?} impossible : {reason}")]
     Read {
-        /// Le chemin concerné.
+        /// The path concerned.
         path: PathBuf,
         /// Cause.
         reason: String,
     },
-    /// Un fichier ou un dossier n'a pas pu être écrit.
+    /// A file or a folder could not be written.
     #[error("écriture de {path:?} impossible : {reason}")]
     Write {
-        /// Le chemin concerné.
+        /// The path concerned.
         path: PathBuf,
         /// Cause.
         reason: String,
     },
-    /// Un fichier XML est invalide.
+    /// An XML file is invalid.
     #[error("XML invalide dans {path:?} : {error}")]
     Xml {
-        /// Le fichier concerné.
+        /// The file concerned.
         path: PathBuf,
-        /// L'erreur d'analyse.
+        /// The parsing error.
         error: XmlError,
     },
-    /// Les règles sont invalides.
+    /// The rules are invalid.
     #[error("règles de comparaison invalides : {message}")]
     Rules {
-        /// Description du problème.
+        /// Description of the problem.
         message: String,
     },
-    /// Un journal d'échanges est invalide.
+    /// An exchange log is invalid.
     #[error("journal invalide dans {path:?} : {message}")]
     Log {
-        /// Le fichier concerné.
+        /// The file concerned.
         path: PathBuf,
-        /// Description du problème.
+        /// Description of the problem.
         message: String,
     },
 }
@@ -1462,7 +1462,7 @@ mod tests {
             }
         );
         assert!(compare(a, a).is_empty());
-        // Entrée en trop avec la clé dupliquée.
+        // Extra entry with the duplicated key.
         let c =
             "<d><l><e><n>x</n><v>1</v></e><e><n>x</n><v>2</v></e><e><n>x</n><v>9</v></e></l></d>";
         let differences = compare(a, c);
@@ -1590,7 +1590,7 @@ mod tests {
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].nature, Nature::DifferentOrder);
         assert_eq!(d[0].path, "/acl/regles");
-        // Un absent n'est pas un changement d'ordre.
+        // A missing item is not an order change.
         let d = seq(&["1", "3"]);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].nature, Nature::AbsentInA);
@@ -1622,11 +1622,11 @@ mod tests {
     fn matching_keys_and_ranks_limited() {
         let e = |n: &str, v: &str| format!("<e><n>{n}</n><v>{v}</v></e>");
         let doc = |entries: &[String]| format!("<d><l>{}</l></d>", entries.concat());
-        // Un frère d'un côté, deux de l'autre : rien n'est perdu.
+        // One sibling on one side, two on the other: nothing is lost.
         let d = compare(&doc(&[e("x", "1")]), &doc(&[e("x", "1"), e("y", "2")]));
         assert_eq!(paths(&d), vec!["/l/e[n='y']".to_string()], "{d:?}");
         assert_eq!(d[0].nature, Nature::AbsentInA);
-        // Clé unique d'un côté, dupliquée de l'autre (dans les deux sens).
+        // Unique key on one side, duplicated on the other (in both directions).
         let one = doc(&[e("x", "1")]);
         let two = doc(&[e("x", "1"), e("x", "2")]);
         let d = compare(&one, &two);
@@ -1635,7 +1635,7 @@ mod tests {
         let d = compare(&two, &one);
         assert_eq!(paths(&d), vec!["/l/e[2]".to_string()], "{d:?}");
         assert_eq!(d[0].nature, Nature::AbsentInB);
-        // Le tri canonique rend l'appariement par rang indépendant de l'ordre.
+        // The canonical sort makes rank matching independent of order.
         let without_key = |a: &str, b: &str| {
             format!("<d><l><e><s><x>{a}</x></s></e><e><s><x>{b}</x></s></e></l></d>")
         };
@@ -1672,7 +1672,7 @@ mod tests {
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].nature, Nature::DifferentOrder);
         assert_eq!(d[0].path, "/acl[nom='x']/regles");
-        // Une autre valeur de la clé, ou un autre enfant de même texte, ne suffit pas.
+        // Another value of the key, or another child with the same text, is not enough.
         let other = xml(
             "<d><acl><nom>y</nom><regles><r><i>1</i></r><r><i>2</i></r></regles></acl><acl><autre>x</autre><regles><r><i>1</i></r><r><i>2</i></r></regles></acl></d>",
         );
@@ -1725,7 +1725,7 @@ mod tests {
         let r = compare_captures(&a, &b, &rules, &aspects);
         assert_eq!(r.differences.len(), 1, "{:?}", r.differences);
         assert_eq!(r.differences[0].path, "#1");
-        // Journaux vides : identiques ; un équipement d'un seul côté.
+        // Empty logs: identical; a device on one side only.
         let empty = exchanges(Vec::new());
         assert!(compare_captures(&empty, &empty, &rules, &aspects).is_identical());
         let r = compare_captures(&a, &Capture::default(), &rules, &aspects);
@@ -1734,7 +1734,7 @@ mod tests {
         assert_eq!(r.differences[0].nature, Nature::AbsentInB);
         let r = compare_captures(&Capture::default(), &a, &rules, &aspects);
         assert_eq!(r.differences[0].nature, Nature::AbsentInA);
-        // Un message en trop du côté a, sur un journal vide en face.
+        // An extra message on side a, against an empty log on the other side.
         let r = compare_captures(&a, &empty, &rules, &aspects);
         assert_eq!(
             r.differences[0].nature,
@@ -1778,7 +1778,7 @@ mod tests {
                 "{name:?}"
             );
         }
-        // Un « dossier » qui est un fichier : erreur, pas de panique.
+        // A « folder » that is a file: error, no panic.
         let file = folder.join("fichier");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(&file, "x").unwrap();
@@ -1876,7 +1876,7 @@ mod tests {
     // exigence: BRIEF-TEST-5
     #[test]
     fn perf_compare_50000_lines() {
-        // 12 500 interfaces de 4 feuilles : plus de 50 000 lignes.
+        // 12 500 interfaces of 4 leaves: more than 50 000 lines.
         let a = big_config(12_500, false);
         let b = big_config(12_500, true);
         let lines = a.serialize_indented().lines().count();

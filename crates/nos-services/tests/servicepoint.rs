@@ -1,14 +1,14 @@
-//! Tests d'acceptation verrouillés (WP319T) : le registre des points de service de `nos-services`,
-//! selon le contrat WP302 §8 (version finale).
+//! Locked acceptance tests (WP319T): the service point registry of `nos-services`,
+//! according to contract WP302 §8 (final version).
 //!
-//! Le registre relie un point de service à **une seule** implémentation : un template seul (service
-//! sans code) ou un rappel Rust. Les modèles et les templates ci-dessous sont inventés et écrits dans
-//! ce fichier ; seuls les noms imposés par l'interopérabilité (racine `config-template`, attribut
-//! `servicepoint`, noms `devices`, `device`, `name`, `config`) sont repris. Aucun fichier de fixture.
+//! The registry links a service point to **a single** implementation: a template alone (service
+//! without code) or a Rust callback. The models and templates below are invented and written in
+//! this file; only the names imposed by interoperability (root `config-template`, attribute
+//! `servicepoint`, names `devices`, `device`, `name`, `config`) are kept. No fixture file.
 //!
-//! Points laissés libres (le contrat ne les fixe pas, les tests ne les regardent donc pas) : le texte
-//! des messages d'erreur, l'ordre dans lequel deux fils concurrents passent, le contenu du `Debug` de
-//! `Implementation` au-delà de sa nature.
+//! Points left free (the contract does not fix them, so the tests do not look at them): the text
+//! of the error messages, the order in which two competing threads pass, the content of the `Debug` of
+//! `Implementation` beyond its nature.
 
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,7 +25,7 @@ use nos_services::template::evaluation::{
 use nos_services::template::{OperationTemplate, Template};
 use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
-/// Petit modèle de données pour fabriquer un contexte de rappel (inventé).
+/// Small data model to build a callback context (invented).
 const T_EMPTY: &str = r#"
 module t-vide {
   yang-version 1.1; namespace "urn:nos:test:vide"; prefix tv;
@@ -33,7 +33,7 @@ module t-vide {
 }
 "#;
 
-// --- Aides (aucune assertion ici : elles sont toutes dans les tests) ---
+// --- Helpers (no assertion here: they are all in the tests) ---
 
 trait Expected<T> {
     fn expected(self) -> T;
@@ -65,7 +65,7 @@ fn p(text: &str) -> DataPath {
     DataPath::parse(text).expected()
 }
 
-/// Fournisseur sans aucun équipement : les rappels de ces tests ne s'en servent pas.
+/// Provider with no devices at all: the callbacks of these tests do not use it.
 struct WithoutDevice;
 
 impl SchemasProvider for WithoutDevice {
@@ -82,14 +82,14 @@ impl SchemasProvider for WithoutDevice {
     }
 }
 
-/// Rappel de test : compte ses appels et rend toujours le même effet, marqué par `brand`.
+/// Test callback: counts its calls and always returns the same effect, marked by `brand`.
 struct TestCallback {
     calls: Arc<AtomicUsize>,
     brand: &'static str,
 }
 
 impl TestCallback {
-    /// Rappel prêt à enregistrer, avec son compteur d'appels.
+    /// Callback ready to register, with its call counter.
     fn new(brand: &'static str) -> (Arc<dyn ServiceCallback>, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let callback: Arc<dyn ServiceCallback> = Arc::new(TestCallback {
@@ -117,7 +117,7 @@ fn effect(brand: &str) -> DeviceEffect {
     }
 }
 
-/// Source d'un template minimal ; `attributes` s'ajoute à la racine (` servicepoint="vpn-p1"`...).
+/// Source of a minimal template; `attributes` is added to the root (` servicepoint="vpn-p1"`...).
 fn source(attributes: &str) -> String {
     format!(
         r#"<config-template xmlns="http://tail-f.com/ns/config/1.0"{attributes}>
@@ -142,7 +142,7 @@ fn template_point(name: &str, point: &str) -> Template {
     template(name, &format!(r#" servicepoint="{point}""#))
 }
 
-/// Le rappel d'une implémentation, ou `None` pour un template seul.
+/// The callback of an implementation, or `None` for a template alone.
 fn callback_of(i: Implementation) -> Option<Arc<dyn ServiceCallback>> {
     match i {
         Implementation::Callback(r) => Some(r),
@@ -150,7 +150,7 @@ fn callback_of(i: Implementation) -> Option<Arc<dyn ServiceCallback>> {
     }
 }
 
-/// Le nom du template d'une implémentation, ou `None` pour un rappel.
+/// The template name of an implementation, or `None` for a callback.
 fn template_name(i: &Implementation) -> Option<String> {
     match i {
         Implementation::OnlyTemplate(t) => Some(t.name().to_owned()),
@@ -201,7 +201,7 @@ fn servicepoint_callback_rust() {
     registry
         .record("p", Implementation::Callback(callback))
         .expected();
-    // Enregistrer ne l'appelle pas.
+    // Registering does not call it.
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     let obtained = callback_of(registry.obtain("p").expected());
@@ -216,7 +216,7 @@ fn servicepoint_callback_rust() {
     assert_eq!(calls.load(Ordering::SeqCst), 1, "invoqué une seule fois");
     assert_eq!(effects, Effects::new(vec![effect("fait")]));
     assert_eq!(effects.effects().len(), 1);
-    // Par défaut un rappel dépend de « tout ».
+    // By default a callback depends on "everything".
     assert_eq!(obtained.dependencies(), vec!["/".to_owned()]);
     assert_eq!(registry.points(), vec!["p".to_owned()]);
 }
@@ -237,7 +237,7 @@ fn servicepoint_conflict_recording() {
         "PointServiceDejaEnregistre attendu, obtenu {denial:?}"
     );
 
-    // Le premier reste en place : c'est lui qui répond.
+    // The first one stays in place: it is the one that answers.
     let obtained = callback_of(registry.obtain("p").expected());
     assert!(obtained.is_some());
     let Some(obtained) = obtained else { return };
@@ -254,7 +254,7 @@ fn servicepoint_conflict_recording() {
 // exigence: NSO-TEMPLATE-STRUCTURE-14
 #[test]
 fn servicepoint_conflict_between_template_and_callback() {
-    // Un template seul d'abord, puis un rappel sur le même point.
+    // A template alone first, then a callback on the same point.
     let a = ServicePointRegistry::new();
     a.record_template(template_point("gabarits/vpn", "vpn-p1"))
         .expected();
@@ -267,7 +267,7 @@ fn servicepoint_conflict_between_template_and_callback() {
     let remains = a.obtain("vpn-p1").expected();
     assert_eq!(template_name(&remains), Some("gabarits/vpn".to_owned()));
 
-    // Un rappel d'abord, puis un template (par `record_template`).
+    // A callback first, then a template (by `record_template`).
     let b = ServicePointRegistry::new();
     let (callback, _) = TestCallback::new("rappel");
     b.record("vpn-p1", Implementation::Callback(callback))
@@ -282,7 +282,7 @@ fn servicepoint_conflict_between_template_and_callback() {
         Implementation::Callback(_)
     ));
 
-    // Un rappel d'abord, puis un template seul donné directement à `record`.
+    // A callback first, then a template alone given directly to `record`.
     let c = ServicePointRegistry::new();
     let (callback, _) = TestCallback::new("rappel");
     c.record("vpn-p1", Implementation::Callback(callback))
@@ -298,7 +298,7 @@ fn servicepoint_conflict_between_template_and_callback() {
         Implementation::Callback(_)
     ));
 
-    // Deux templates sur le même point : même règle.
+    // Two templates on the same point: same rule.
     let d = ServicePointRegistry::new();
     d.record_template(template_point("gabarits/premier", "vpn-p1"))
         .expected();
@@ -321,7 +321,7 @@ fn servicepoint_point_unknown() {
         "registre vide : {empty:?}"
     );
 
-    // Même réponse quand le registre contient d'autres points.
+    // Same answer when the registry contains other points.
     let (callback, _) = TestCallback::new("autre");
     registry
         .record("present", Implementation::Callback(callback))
@@ -333,7 +333,7 @@ fn servicepoint_point_unknown() {
     );
     assert!(registry.obtain("present").is_ok());
 
-    // Un nom vide n'est jamais enregistré : il est rendu comme un point inconnu.
+    // An empty name is never registered: it is returned as an unknown point.
     let (callback, _) = TestCallback::new("vide");
     let denial = registry.record("", Implementation::Callback(callback));
     assert!(
@@ -358,7 +358,7 @@ fn servicepoint_points_sorted() {
         vec!["a".to_owned(), "m".to_owned(), "z".to_owned()]
     );
 
-    // Les templates se rangent dans le même ordre.
+    // Templates are ordered the same way.
     registry
         .record_template(template_point("gabarits/b", "b"))
         .expected();
@@ -399,7 +399,7 @@ fn servicepoint_template_callback_type_rejected() {
     );
     assert!(registry.points().is_empty(), "rien n'est enregistré");
 
-    // L'erreur de type de rappel passe avant celle du conflit : le point est déjà pris.
+    // The callback type error takes precedence over the conflict error: the point is already taken.
     registry
         .record_template(template_point("gabarits/vpn", "vpn-p9"))
         .expected();
@@ -425,8 +425,8 @@ fn servicepoint_recordings_concurrent() {
         let (rappel_a, appels_a) = TestCallback::new("a");
         let (rappel_b, appels_b) = TestCallback::new("b");
 
-        // Huit fils enregistrent chacun un point distinct ; deux fils se disputent « dispute ».
-        // Chaque fil rend 1 (enregistré), 2 (PointServiceDejaEnregistre) ou 0 (autre résultat).
+        // Eight threads each register a distinct point; two threads compete for "dispute".
+        // Each thread returns 1 (registered), 2 (PointServiceDejaEnregistre) or 0 (other result).
         let (distinct_items, disputed) = std::thread::scope(|s| {
             let mut distinct_children = Vec::new();
             for i in 0..8 {
@@ -473,13 +473,13 @@ fn servicepoint_recordings_concurrent() {
             "tour {turn} : exactement un fil réussit, l'autre reçoit PointServiceDejaEnregistre"
         );
 
-        // Les huit points distincts et le point disputé sont là, triés.
+        // The eight distinct points and the disputed point are there, sorted.
         let mut expected_all: Vec<String> = (0..8).map(|i| format!("p{i}")).collect();
         expected_all.push("dispute".to_owned());
         expected_all.sort();
         assert_eq!(registry.points(), expected_all, "tour {turn}");
 
-        // L'implémentation gardée est celle du fil gagnant.
+        // The guarded implementation is that of the winning thread.
         let kept = callback_of(registry.obtain("dispute").expected());
         assert!(kept.is_some());
         let Some(kept) = kept else { return };

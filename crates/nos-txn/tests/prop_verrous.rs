@@ -1,9 +1,9 @@
-//! Propriétés (`proptest`, WP214T) des verrous fins : équipements disjoints jamais bloqués,
-//! exclusion mutuelle, absence d'interblocage et de famine, état vide au repos.
+//! Properties (`proptest`, WP214T) of fine-grained locks: disjoint devices never blocked,
+//! mutual exclusion, no deadlock and no starvation, empty state at rest.
 //!
-//! Runtime `tokio` **multi-fil** (un par cas). « Tenir un temps borné » = rendre la main quelques
-//! fois (`yield_now`) : aucune horloge réelle n'est lue pour tenir un verrou. Les bornes de temps
-//! (`timeout`) ne servent qu'à transformer un interblocage en échec du test.
+//! **Multi-thread** `tokio` runtime (one per case). "Holding for a bounded time" = yielding a few
+//! times (`yield_now`): no real clock is read to hold a lock. The time bounds
+//! (`timeout`) only serve to turn a deadlock into a test failure.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -36,12 +36,12 @@ fn key(i: usize) -> Result<DeviceId, TestCaseError> {
     DeviceId::new(&format!("k{i}")).map_err(failure)
 }
 
-/// Indices des clés décrites par un masque de bits (bit `i` : clé `ki`).
+/// Indices of the keys described by a bit mask (bit `i`: key `ki`).
 fn indices(masked: u8) -> Vec<usize> {
     (0..KEY_COUNT).filter(|i| masked & (1 << i) != 0).collect()
 }
 
-/// Ensemble de clés décrit par un masque de bits.
+/// Set of keys described by a bit mask.
 fn set(masked: u8) -> Result<BTreeSet<DeviceId>, TestCaseError> {
     indices(masked).into_iter().map(key).collect()
 }
@@ -56,8 +56,8 @@ async fn hold(yields: usize) {
     }
 }
 
-/// Une tâche : acquiert `keys` (sans délai), vérifie l'exclusion sur `counters`, tient `yields`
-/// tours, libère.
+/// A task: acquires `keys` (without delay), checks exclusion on `counters`, holds `yields`
+/// turns, releases.
 fn task_exclusion(
     v: LockManager,
     keys: BTreeSet<DeviceId>,
@@ -91,7 +91,7 @@ proptest! {
     fn prop_equipements_differents_ne_se_bloquent_jamais(
         assignment in proptest::collection::vec(0u8..3, 1..=KEY_COUNT),
     ) {
-        // clé i : 0 = aucune, 1 = E1, 2 = E2 (disjoints par construction)
+        // key i: 0 = none, 1 = E1, 2 = E2 (disjoint by construction)
         let mut m1 = 0u8;
         let mut m2 = 0u8;
         for (i, a) in assignment.iter().enumerate() {
@@ -104,7 +104,7 @@ proptest! {
         let v = LockManager::new();
         let outcome = rt.block_on(async {
             let g1 = v.acquire(&e1, t(1), Some(Duration::ZERO)).await.map_err(failure)?;
-            // T1 tient E1 jusqu'à la fin du test : T2 doit obtenir E2 sans attendre un instant
+            // T1 holds E1 until the end of the test: T2 must obtain E2 without waiting an instant
             let g2 = tokio::time::timeout(BOUND, v.acquire(&e2, t(2), Some(Duration::ZERO)))
                 .await
                 .map_err(failure)?
@@ -160,7 +160,7 @@ proptest! {
     fn prop_pas_d_interblocage(
         tasks in proptest::collection::vec((0u8..32, 0usize..4, 0u8..32), 2..=12),
     ) {
-        // chaque tâche prend un premier ensemble puis, après l'avoir rendu, un second
+        // each task takes a first set then, after releasing it, a second
         let rt = runtime()?;
         let v = LockManager::new();
         let outputs = rt.block_on(async {
@@ -205,7 +205,7 @@ proptest! {
         let v = LockManager::new();
         let (rw, outputs) = rt.block_on(async {
             let s = set(expected_value)?;
-            // un détenteur tient tout S ; la tâche attendue W se met en file derrière lui
+            // a holder holds all of S; the expected task W gets queued behind it
             let h0 = v.acquire(&s, t(1), Some(Duration::ZERO)).await.map_err(failure)?;
             let vw = v.clone();
             let w = tokio::spawn(async move {
@@ -214,7 +214,7 @@ proptest! {
                 drop(g);
                 Ok::<(), TxnError>(())
             });
-            // attendre que W soit dans la file avant le flux (elle est « plus ancienne »)
+            // wait until W is in the queue before the flow (it is "older")
             let start = tokio::time::timeout(BOUND, async {
                 while v.state().waits.is_empty() {
                     tokio::task::yield_now().await;
@@ -222,7 +222,7 @@ proptest! {
             })
             .await;
             start.map_err(|_| TestCaseError::fail("W n'est jamais entrée dans la file"))?;
-            // flux de demandes plus récentes, qui se répètent
+            // flow of more recent requests, which repeat
             let mut hs = Vec::new();
             for (n, (masked, yields, turns)) in flow.iter().enumerate() {
                 let v = v.clone();
@@ -265,7 +265,7 @@ proptest! {
             1..=12,
         ),
     ) {
-        // certaines tâches sont annulées après un nombre quelconque de tours
+        // some tasks are cancelled after any number of turns
         let rt = runtime()?;
         let v = LockManager::new();
         rt.block_on(async {
@@ -286,7 +286,7 @@ proptest! {
                 if let Some(turns) = cancellation {
                     hold(turns).await;
                     h.abort();
-                    // annulée ou déjà finie : les deux sont permis
+                    // cancelled or already finished: both are allowed
                     let _ = tokio::time::timeout(BOUND, h)
                         .await
                         .map_err(|_| TestCaseError::fail("tâche bloquée"))?;

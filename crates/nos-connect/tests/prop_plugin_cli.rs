@@ -1,7 +1,7 @@
-//! Propriétés (`proptest`) de la session CLI supervisée (WP516T, contrat WP501 §2.5).
+//! Properties (`proptest`) of the supervised CLI session (WP516T, WP501 contract §2.5).
 //!
-//! Le faux équipement est inventé ici : il rend des octets quelconques puis se tait. Aucun fichier
-//! `proptest-regressions/` : un cas de régression trouvé devient un test ordinaire.
+//! The fake device is invented here: it returns arbitrary bytes, then goes silent. No `proptest-regressions/`
+//! file: a regression case found becomes an ordinary test.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -72,7 +72,7 @@ proptest! {
         bytes in proptest::collection::vec(any::<u8>(), 0..512),
         echappements in proptest::collection::vec(0u8..4, 0..8),
     ) {
-        // Octets quelconques, plus des séquences ANSI et des contrôles injectés.
+        // Arbitrary bytes, plus ANSI sequences and injected control characters.
         let mut flow = bytes.clone();
         for e in echappements {
             match e {
@@ -86,7 +86,7 @@ proptest! {
         prop_assert!(own(&s), "sortie non nettoyée : {:?}", s);
         prop_assert!(!s.contains('\x1b'));
 
-        // Même flux lu par la session : jamais de panique, et une sortie rendue est propre.
+        // Same stream read by the session: never a panic, and a rendered output is clean.
         let mut avec_invite = flow.clone();
         avec_invite.extend_from_slice(b"\r\nrouteur#");
         let (mut sess, _) = session(vec![avec_invite]);
@@ -123,7 +123,7 @@ proptest! {
         let masquee = mask_line(&line, &[]);
         prop_assert!(!masquee.contains(&secret), "{:?}", masquee);
         prop_assert!(masquee.contains("***"));
-        // Une ligne quelconque ne fait jamais paniquer le masquage.
+        // An arbitrary line never makes the masking panic.
         let m = mask_line(&quelconque, &["enable".to_owned()]);
         prop_assert!(m.chars().count() <= quelconque.chars().count() + 3 || m.contains("***"));
     }

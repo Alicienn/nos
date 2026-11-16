@@ -1,4 +1,4 @@
-//! Mesures du moteur de recalcul sur un monde en mémoire, sans connexion réseau.
+//! Measurements of the recalculation engine on an in-memory world, without network connection.
 
 use std::collections::BTreeMap;
 use std::hint::black_box;

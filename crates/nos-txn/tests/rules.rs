@@ -1,6 +1,6 @@
-//! Tests d'acceptation des règles de sécurité transactionnelles (WP717T).
+//! Acceptance tests for the transactional security rules (WP717T).
 //!
-//! Les noms de modules, équipements et configurations ci-dessous sont inventés pour ces tests.
+//! The module, device and configuration names below are invented for these tests.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -564,7 +564,7 @@ fn test_rule_blocking_send_network() {
         assert_eq!(global_outcome(&verdicts), Issue::Blocked);
         assert_eq!(blocking_rules(&verdicts), vec!["shutdown"]);
     }
-    // Le branchement PlanBloque/avec_regles du §4.5 est absent du squelette présent sur cette branche.
+    // The PlanBloque/avec_regles wiring of §4.5 is absent from the skeleton present on this branch.
 }
 
 // exigence: BRIEF-PRUD-2

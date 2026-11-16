@@ -1,15 +1,15 @@
-//! Tests d'acceptation (WP121T) de l'inventaire d'un équipement : déclarer, relire, retirer, et ne
-//! jamais stocker ni afficher un mot de passe.
+//! Acceptance tests (WP121T) for a device's inventory: add, read back, remove, and never
+//! store nor display a password.
 //!
-//! Écrits contre les signatures et la documentation du contrat `contrats/nos-devices/` (WP105),
-//! sans lire `src/` au-delà des signatures publiques. Là où la spec du paquet et le contrat
-//! divergent, le test suit le contrat (voir `agentwork/reports/wp121t.md`).
+//! Written against the signatures and the documentation of contract `contrats/nos-devices/` (WP105),
+//! without reading `src/` beyond the public signatures. Where the package spec and the contract
+//! diverge, the test follows the contract (see `agentwork/reports/wp121t.md`).
 //!
-//! Secrets : l'édition 2024 interdit `set_var` sans `unsafe` (`unsafe_code = "forbid"`). Les
-//! tests qui ont besoin de variables d'environnement relancent donc le binaire de test sur un seul
-//! test (`--exact`) avec des variables posées par `Command::env` ; les valeurs sont tirées au
-//! hasard par le processus parent, jamais écrites en dur. Le processus parent vérifie que
-//! l'enfant a réussi ; l'enfant porte les vraies assertions.
+//! Secrets: the 2024 edition forbids `set_var` without `unsafe` (`unsafe_code = "forbid"`). The
+//! tests that need environment variables therefore re-run the test binary on a single
+//! test (`--exact`) with variables set by `Command::env`; the values are drawn at
+//! random by the parent process, never written in plain text. The parent process checks that
+//! the child succeeded; the child carries the real assertions.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -55,20 +55,20 @@ const MODULE_YANG: &str = r#"module nos-wp121t {
 "#;
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (no unwrap nor expect)
 // ---------------------------------------------------------------------------------------
 
-/// Déballe un `Result` en citant le contexte.
+/// Unwraps a `Result`, citing the context.
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
     outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-/// Déballe un `Option` en citant le contexte.
+/// Unwraps a `Option`, citing the context.
 fn present<T>(value: Option<T>, context: &str) -> T {
     value.unwrap_or_else(|| panic!("{context} : absent"))
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `path_prefix`, tirée à l'exécution.
+/// Random (hexadecimal) string prefixed with `path_prefix`, drawn at runtime.
 fn random(path_prefix: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -85,7 +85,7 @@ fn random(path_prefix: &str) -> String {
     output
 }
 
-/// Dossier temporaire supprimé à la fin du test.
+/// Temporary directory removed at the end of the test.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -106,14 +106,14 @@ impl Drop for Folder {
     }
 }
 
-/// Valeurs d'identifiants posées par le processus parent dans l'environnement de l'enfant.
+/// Credential values set by the parent process in the child's environment.
 struct Credentials {
     user: String,
     password: String,
 }
 
-/// Dans l'enfant : rend les identifiants posés par le parent. Dans le parent : relance le binaire
-/// de test sur `test` seul, avec deux variables aléatoires, et rend la sortie de l'enfant.
+/// In the child: returns the credentials set by the parent. In the parent: re-runs the test binary
+/// on `test` only, with two random variables, and returns the child's output.
 fn in_child(test: &str) -> Result<Credentials, Output> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Ok(Credentials {
@@ -131,12 +131,12 @@ fn in_child(test: &str) -> Result<Credentials, Output> {
     Err(ok(output, "lancement du test enfant"))
 }
 
-/// L'enfant a réussi et a bien exécuté exactement un test (un filtre qui ne trouve rien échoue).
+/// The child succeeded and ran exactly one test (a filter that matches nothing fails).
 fn succeeded(output: &Output) -> bool {
     output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed")
 }
 
-/// Texte de diagnostic d'un enfant.
+/// Diagnostic text of a child.
 fn text(output: &Output) -> String {
     format!(
         "{}\n{}",
@@ -179,7 +179,7 @@ fn timestamp(n: u64) -> Timestamp {
     Timestamp(1_700_000_000_000 + n)
 }
 
-/// Écrit une config d'un nœud pour `r1` directement dans le magasin (par le journal).
+/// Writes a node config for `r1` directly into the store (via the log).
 fn write_config(store: &Store, schema: &Arc<YangContext>, eq: &DeviceId) {
     let empty = DataTree::new(Arc::clone(schema));
     let mut full = DataTree::new(Arc::clone(schema));
@@ -202,7 +202,7 @@ fn write_config(store: &Store, schema: &Arc<YangContext>, eq: &DeviceId) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Inventaire
+// Inventory
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-DEVICE-ARBRE-01
@@ -227,7 +227,7 @@ async fn inventory_add_reread() {
         inventory.add(r1.clone(), &profiles(), "alice", timestamp(1)),
         "ajouter",
     );
-    // un ajout est un commit du journal
+    // an addition is a commit to the log
     assert_eq!(ok(store.last_commit(), "dernier"), Some(number_value));
     assert_eq!(number_value, CommitNumber(1));
 
@@ -258,7 +258,7 @@ async fn inventory_invalid_name() {
             other => panic!("nom {name:?} : NomInvalide attendue, reçu {other:?}"),
         }
     }
-    // 64 caractères : accepté (limite du contrat)
+    // 64 characters: accepted (contract limit)
     let limit = "a".repeat(64);
     assert!(device_name(&limit).is_ok());
 }
@@ -281,13 +281,13 @@ async fn inventory_duplicate_name() {
         Err(DeviceError::Duplicate { id: duplicate }) => assert_eq!(duplicate.as_str(), "r1"),
         other => panic!("Doublon attendue, reçu {other:?}"),
     }
-    // le premier est inchangé et rien n'est écrit
+    // the first is unchanged and nothing is written
     assert_eq!(
         present(ok(inventory.obtain(&id("r1")), "obtenir"), "r1"),
         first
     );
     assert_eq!(ok(store.last_commit(), "dernier"), last);
-    // le nom est sensible à la casse
+    // the name is case-sensitive
     assert!(
         inventory
             .add(device("R1"), &profiles(), "alice", timestamp(3))
@@ -337,7 +337,7 @@ async fn inventory_invalid_fields() {
         None,
         "rien n'est écrit"
     );
-    // les noms de variables valides (lettre ou `_`, puis lettres, chiffres, `_`) sont acceptés
+    // valid variable names (a letter or `_`, then letters, digits, `_`) are accepted
     let mut valid = device("r2");
     valid.identifiers = CredentialsSource::Environment {
         user: "_u1".to_owned(),
@@ -467,7 +467,7 @@ async fn inventory_secret_never_stored() {
             inventory.add(r1.clone(), &profiles(), "alice", timestamp(1)),
             "ajouter",
         );
-        // la lecture des identifiants et la mémorisation des capacités ne stockent rien de secret
+        // reading the credentials and caching the capabilities store nothing secret
         let target = ok(Inventory::ssh_target(&r1), "cible SSH");
         assert_eq!(target.user, ids.user);
         ok(
@@ -499,7 +499,7 @@ async fn inventory_variable_absent() {
             return;
         }
     };
-    // la variable du mot de passe n'est pas posée (nom aléatoire), celle de l'utilisateur l'est
+    // the password variable is not set (random name), the user one is
     let absent = random("NOS_WP121T_ABSENTE_").to_uppercase();
     let r1 = ok(
         Device::new(
@@ -524,14 +524,14 @@ async fn inventory_variable_absent() {
         }
         other => panic!("IdentifiantsAbsents attendue, reçu {other:?}"),
     }
-    // l'erreur n'affiche aucune valeur
+    // the error displays no value
     let message = match Inventory::ssh_target(&r1) {
         Err(e) => format!("{e} {e:?}"),
         Ok(_) => panic!("la variable est absente"),
     };
     assert!(!message.contains(&ids.user));
 
-    // l'utilisateur est lu avant le mot de passe : sa variable absente est nommée en premier
+    // the user is read before the password: its missing variable is named first
     let without_user = random("NOS_WP121T_ABSENTE_").to_uppercase();
     let r2 = ok(
         Device::new(
@@ -566,7 +566,7 @@ async fn inventory_secret_never_displayed() {
     };
     let r1 = device("r1");
     let target = ok(Inventory::ssh_target(&r1), "cible SSH");
-    // les identifiants sont bien résolus : l'utilisateur est celui de l'environnement
+    // the credentials are indeed resolved: the user is the one from the environment
     assert_eq!(target.user, ids.user);
     assert_eq!(target.host, "192.0.2.10");
     assert_eq!(target.port, 830);

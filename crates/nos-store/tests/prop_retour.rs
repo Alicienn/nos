@@ -1,8 +1,8 @@
-//! Propriétés (WP213T) : retour en arrière de `nos-store` (contrat WP202, § 4.6, invariants R2 à R11).
+//! Properties (WP213T): rollback of `nos-store` (WP202 contract, § 4.6, invariants R2 to R11).
 //!
-//! Le module YANG `example-rt` est inventé pour ces tests. Une suite de 2 à 8 versions est engendrée sur
-//! 1 à 3 équipements ; un petit modèle en mémoire (interface -> feuille -> valeur) sert d'oracle.
-//! Le magasin n'écrit pas le retour : l'étape finale est simulée avec `validate_commit`.
+//! The YANG module `example-rt` is invented for these tests. A sequence of 2 to 8 versions is generated over
+//! 1 to 3 devices; a small in-memory model (interface -> leaf -> value) serves as the oracle.
+//! The store does not write the rollback: the final step is simulated with `validate_commit`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -67,7 +67,7 @@ fn n(x: u64) -> CommitNumber {
     CommitNumber(x)
 }
 
-/// Modèle d'une config : interface -> (feuille -> valeur).
+/// Model of a config: interface -> (leaf -> value).
 type Model = BTreeMap<String, BTreeMap<String, String>>;
 
 fn tree_of(m: &Model) -> DataTree {
@@ -87,7 +87,7 @@ fn applied(tree: &DataTree, d: &Difference) -> DataTree {
     copy
 }
 
-/// Un modèle non vide : 1 à 3 interfaces, chacune avec 1 ou 2 feuilles.
+/// A non-empty model: 1 to 3 interfaces, each with 1 or 2 leaves.
 fn strategy_model() -> impl Strategy<Value = Model> {
     prop::collection::btree_map(
         prop::sample::select(INTERFACES.to_vec()).prop_map(str::to_owned),
@@ -100,7 +100,7 @@ fn strategy_model() -> impl Strategy<Value = Model> {
     )
 }
 
-/// 2 à 8 versions ; chaque version donne, pour les 3 équipements, un modèle ou rien.
+/// 2 to 8 versions; each version gives, for the 3 devices, a model or nothing.
 fn strategy_sequence() -> impl Strategy<Value = Vec<Vec<Option<Model>>>> {
     prop::collection::vec(
         prop::collection::vec(prop::option::of(strategy_model()), 3),
@@ -116,13 +116,13 @@ fn proptest_config() -> ProptestConfig {
     }
 }
 
-/// Magasin et oracle.
+/// Store and oracle.
 struct Scenario {
     store: Store,
     last: u64,
     versions: BTreeMap<String, u64>,
     models: BTreeMap<String, Model>,
-    /// Par commit (indice = numéro - 1) : ce qui a été écrit.
+    /// Per commit (index = number - 1): what was written.
     writes_done: Vec<Vec<(String, Model)>>,
 }
 
@@ -150,7 +150,7 @@ impl Scenario {
         self.last = number_value.0;
     }
 
-    /// Un commit qui écrit la config de chaque équipement donné.
+    /// A commit that writes the config of each given device.
     fn write(&mut self, ops: &[(String, Model)]) {
         let mut changes = Vec::new();
         let number_value = self.last + 1;
@@ -175,8 +175,8 @@ impl Scenario {
         self.writes_done.push(ops.to_vec());
     }
 
-    /// Construit la suite : les versions sans changement sont sautées. La première version écrit
-    /// toujours `r1`.
+    /// Builds the sequence: versions without change are skipped. The first version
+    /// always writes `r1`.
     fn from_sequence(sequence: &[Vec<Option<Model>>]) -> Scenario {
         let mut s = Scenario::new();
         for (i, version) in sequence.iter().enumerate() {
@@ -204,7 +204,7 @@ impl Scenario {
         s
     }
 
-    /// Écrit des différences telles quelles (étape finale d'un retour).
+    /// Writes diffs as is (final step of a rollback).
     fn write_differences(
         &mut self,
         message: &str,
@@ -223,7 +223,7 @@ impl Scenario {
         self.validate(message, changes);
     }
 
-    /// Modèle de `e` à la version `k` (dernière écriture à ou avant `k`).
+    /// Model of `e` at version `k` (last write at or before `k`).
     fn model_a(&self, e: &str, k: u64) -> Option<&Model> {
         let mut current = None;
         for notes in self.writes_done.iter().take(k as usize) {
@@ -253,7 +253,7 @@ impl Scenario {
         )
     }
 
-    /// Équipements qui ont une config à la version `k`.
+    /// Devices that have a config at version `k`.
     fn present_at(&self, k: u64) -> Vec<&'static str> {
         DEVICES
             .iter()
@@ -262,7 +262,7 @@ impl Scenario {
             .collect()
     }
 
-    /// Applique un retour préparé (seulement les différences non vides).
+    /// Applies a prepared rollback (only the non-empty diffs).
     fn apply_return(&mut self, p: &PrepareReturn, target: u64) {
         let ops: Vec<_> = p
             .devices
@@ -304,7 +304,7 @@ proptest! {
         let p = s.prepare(k, &ReturnScope::All);
         let expected_all: Vec<String> = s.present_at(k).iter().map(|e| (*e).to_owned()).collect();
         prop_assert_eq!(device_names(&p), expected_all);
-        // Un équipement sans config à la cible, mais avec une config aujourd'hui, est ignoré.
+        // A device with no config at the target, but with a config today, is ignored.
         let ignores_attendus: Vec<String> = s
             .present_at(nc)
             .into_iter()
@@ -319,7 +319,7 @@ proptest! {
             prop_assert_eq!(&desired, &tree_of(s.model_a(&e, k).unwrap_or(&Model::new())));
             prop_assert_eq!(&r.target, &desired);
             prop_assert_eq!(applied(&s.has_version(&e, nc), &r.difference), desired.clone());
-            // Différence entre l'arbre obtenu et la cible : vide.
+            // Diff between the obtained tree and the target: empty.
             let remains = succeeded(diff(&applied(&s.has_version(&e, nc), &r.difference), &desired), "différence");
             prop_assert!(remains.is_empty());
         }
@@ -397,8 +397,8 @@ proptest! {
         let mut s = Scenario::from_sequence(&sequence);
         let k = choice.index(s.last as usize) as u64 + 1;
         let p = s.prepare(k, &ReturnScope::All);
-        // Une écriture quelconque entre la préparation et la vérification : une feuille d'un
-        // équipement qui a une config.
+        // Any write between preparation and verification:
+        // a leaf of a device that has a config.
         let existing_nodes = s.present_at(s.last);
         let w = existing_nodes[who.index(existing_nodes.len())];
         let mut new = s.models.get(w).cloned().unwrap_or_default();
@@ -409,7 +409,7 @@ proptest! {
         prop_assume!(s.models.get(w) != Some(&new));
         s.write(&[(w.to_owned(), new)]);
         let chemin_ecrit = cur_path(&format!("{ROOT}/interface[name='{interface}']/{leaf}"));
-        // Refus attendu si et seulement si la branche d'un chemin touché contient la feuille écrite.
+        // Refusal expected if and only if the branch of a touched path contains the written leaf.
         let refus_attendu = p
             .devices
             .iter()
@@ -440,7 +440,7 @@ proptest! {
                 let found_entry = s.has_version(&e, s.last);
                 prop_assert_eq!(&c.device, &r.device);
                 prop_assert_eq!(c.base, n(s.versions.get(&e).copied().unwrap_or(0)));
-                // R11 : la cible est la config trouvée plus la différence du retour.
+                // R11: the target is the config found plus the diff of the rollback.
                 prop_assert_eq!(&c.target, &applied(&found_entry, &r.difference));
                 if c.base == r.current_version {
                     prop_assert_eq!(&c.target, &r.target);

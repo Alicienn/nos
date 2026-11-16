@@ -1,4 +1,4 @@
-//! Serveur RESTCONF (RFC 8040).
+//! RESTCONF server (RFC 8040).
 
 pub mod discovery;
 pub mod data;
@@ -23,7 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Extension, Router};
 
-/// Construit le routeur RESTCONF, qui partage les gestionnaires de découverte, données et opérations.
+/// Builds the RESTCONF router, which shares the discovery, data and operations handlers.
 pub fn router(context: Arc<ListenersContext>) -> Router {
     Router::new()
         .fallback(any(process_http))
@@ -143,8 +143,8 @@ async fn process_http(
         );
     }
 
-    // La ressource publique ne dépend ni de l'identité ni du corps. Répondre ici empêche un
-    // client anonyme de retenir un permis HTTPS pendant la lecture d'un corps lent ou volumineux.
+    // The public resource depends neither on identity nor on the body. Replying here prevents an
+    // anonymous client from holding an HTTPS permit while a slow or large body is read.
     if host_meta {
         if matches!(
             request.method(),
@@ -362,10 +362,10 @@ fn http_error(error: NorthError, status: u16) -> Response {
     to_http(r)
 }
 
-/// Réponse canonique pour une cible absente ou masquée par NACM.
+/// Canonical response for an absent target or a target hidden by NACM.
 ///
-/// Les deux cas passent par cette même construction afin d'avoir le même statut, corps et en-têtes
-/// visibles (RFC 8341 §5). L'appelant ne fournit ni chemin ni identifiant à cette fonction.
+/// Both cases go through this same construction so as to have the same status, body and visible
+/// headers (RFC 8341 §5). The caller supplies neither path nor identifier to this function.
 pub fn response_invisible_target() -> Response {
     let error = NorthError::Protocol {
         error_type: crate::errors::ErrorType::Application,
@@ -427,7 +427,7 @@ fn decoder_basic(header: &str) -> Option<(String, String)> {
     Some((user.to_owned(), pass.to_owned()))
 }
 
-/// Serveur HTTPS RESTCONF en cours d'exécution.
+/// Running HTTPS RESTCONF server.
 #[derive(Debug)]
 pub struct HttpsServer {
     address: SocketAddr,
@@ -435,18 +435,18 @@ pub struct HttpsServer {
     task: tokio::task::JoinHandle<()>,
 }
 impl HttpsServer {
-    /// Adresse réellement écoutée.
+    /// Address actually listened on.
     pub fn local_address(&self) -> SocketAddr {
         self.address
     }
-    /// Arrête l'écoute et termine les connexions en cours.
+    /// Stops listening and ends the ongoing connections.
     pub async fn stop(self) {
         let _ = self.stopping.send(());
         let _ = tokio::time::timeout(Duration::from_secs(10), self.task).await;
     }
 }
 
-/// Démarre le serveur HTTPS avec TLS obligatoire.
+/// Starts the HTTPS server with mandatory TLS.
 pub async fn start_https(
     address: SocketAddr,
     tls_config: &ConfigTls,
@@ -484,7 +484,7 @@ pub async fn start_https(
                         }
                     };
                     let Ok(permit) = max_connections.clone().try_acquire_owned() else { continue };
-                    // Sans TCP_NODELAY, Nagle et l'ACK retardé ajoutent ~40 ms par échange (WP530).
+                    // Without TCP_NODELAY, Nagle and delayed ACK add ~40 ms per exchange (WP530).
                     if socket.set_nodelay(true).is_err() {
                         continue;
                     }
@@ -546,10 +546,10 @@ pub async fn start_https(
     })
 }
 
-/// Configuration des trois portes d'entrée.
+/// Configuration of the three listeners.
 #[derive(Debug, Clone)]
 pub struct ConfigListeners {
-    /// Adresse HTTPS.
+    /// HTTPS address.
     pub https_address: SocketAddr,
     /// Configuration TLS.
     pub tls: ConfigTls,
@@ -559,7 +559,7 @@ pub struct ConfigListeners {
     pub cli: ConfigSsh,
 }
 
-/// Ensemble des trois serveurs en cours d'exécution.
+/// Set of the three servers running.
 #[derive(Debug)]
 pub struct Listeners {
     https: HttpsServer,
@@ -567,19 +567,19 @@ pub struct Listeners {
     cli: crate::netconf_server::session::SshServer,
 }
 impl Listeners {
-    /// Adresse HTTPS effectivement écoutée.
+    /// HTTPS address actually listened on.
     pub fn https_address(&self) -> SocketAddr {
         self.https.local_address()
     }
-    /// Adresse NETCONF effectivement écoutée.
+    /// NETCONF address actually listened on.
     pub fn netconf_address(&self) -> SocketAddr {
         self.netconf.local_address()
     }
-    /// Adresse CLI effectivement écoutée.
+    /// CLI address actually listened on.
     pub fn cli_address(&self) -> SocketAddr {
         self.cli.local_address()
     }
-    /// Arrête les trois portes.
+    /// Stops the three listeners.
     pub async fn stop(self) {
         self.cli.stop().await;
         self.netconf.stop().await;
@@ -587,7 +587,7 @@ impl Listeners {
     }
 }
 
-/// Démarre HTTPS, NETCONF puis CLI, et nettoie les portes déjà ouvertes si un démarrage échoue.
+/// Starts HTTPS, NETCONF then CLI, and cleans up the listeners already open if a start fails.
 pub async fn start_listeners(
     config: &ConfigListeners,
     context: Arc<ListenersContext>,

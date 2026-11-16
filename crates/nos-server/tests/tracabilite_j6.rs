@@ -1,7 +1,7 @@
-//! Traçabilité de l'ordre de validation des transactions.
+//! Traceability of the transaction validation order.
 //!
-//! Le contrat de compatibilité WP601 §10 mentionne l'exigence sans remplacer la décision de
-//! compatibilité J2 : le contrat WP201 §1 et §6 dit explicitement que l'ordre des phases de NSO
-//! n'est pas reproduit.
+//! The compatibility contract WP601 §10 mentions the requirement without replacing the J2 compatibility
+//! decision: the WP201 contract §1 and §6 explicitly states that the NSO phase order
+//! is not reproduced.
 
-// exigence-na: NSO-TXN-VALIDATION-02 Contrat WP201 §1 et §6 : la validation NOS a lieu au commit, mais l'ordre des phases de validation NSO n'est explicitement pas reproduit ; WP601 §10 ne définit pas de dérogation.
+// exigence-na: NSO-TXN-VALIDATION-02 WP201 contract §1 and §6: NOS validation takes place at commit, but the NSO validation phase order is explicitly not reproduced; WP601 §10 defines no exception.

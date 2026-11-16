@@ -1,20 +1,20 @@
-//! Erreurs typées de `nos-data` (contrat de WP102).
+//! Typed errors of `nos-data` (contract of WP102).
 //!
-//! [`DataError`] est l'unique type d'erreur des opérations sur les données. Chaque variante
-//! sait dire quel `error-tag` NETCONF (RFC 6241 annexe A) et quel `error-app-tag` (RFC 7950 §15)
-//! elle produit : M6 et M7 s'en servent pour construire un `<rpc-error>` sans table de
-//! correspondance de leur côté.
+//! [`DataError`] is the sole error type for data operations. Each variant
+//! knows which NETCONF `error-tag` (RFC 6241 annex A) and which `error-app-tag` (RFC 7950 §15)
+//! it produces: M6 and M7 use them to build a `<rpc-error>` without a mapping table on
+//! their side.
 //!
-//! # Table des étiquettes
+//! # Tag table
 //!
-//! | Variante | `error-tag` | `error-app-tag` |
+//! | Variant | `error-tag` | `error-app-tag` |
 //! |---|---|---|
 //! | `SyntaxPath` | `invalid-value` | — |
 //! | `UnknownPath` | `unknown-element` | — |
 //! | `UnknownNamespace` | `unknown-namespace` | — |
 //! | `MissingKeys` | `missing-element` | — |
 //! | `InvalidPredicate` | `bad-element` | — |
-//! | `InvalidValue` | `invalid-value` | `label_app` (toujours `None` en J1) |
+//! | `InvalidValue` | `invalid-value` | `label_app` (always `None` in J1) |
 //! | `IncompatibleKind` | `bad-element` | — |
 //! | `ImmutableKey` | `invalid-value` | — |
 //! | `MultipleCases` | `bad-element` | — |
@@ -35,31 +35,31 @@
 //! | `Conflict` | `operation-failed` | — |
 //! | `SchemaDifferent` | `operation-failed` | — |
 //! | `InvalidCapability` | `invalid-value` | — |
-//! | `Validation` | celle de la première erreur du rapport (`operation-failed` si le rapport est vide) | celle de la première erreur |
+//! | `Validation` | that of the first error of the report (`operation-failed` if the report is empty) | that of the first error |
 //! | `Schema(YangError::InvalidValue)` | `invalid-value` | — |
 //! | `Schema(YangError::NodeMissing)` | `unknown-element` | — |
 //! | `Schema(other)` | `operation-failed` | — |
 //!
-//! Pour [`ValidationKind`] : `MissingMandatory` `missing-element` ; `MissingMandatoryChoice`
-//! `data-missing` avec `missing-choice` (RFC 7950 §15.6) ; `NodeNotConfig` `bad-element` ;
-//! `NodeUnknown` `unknown-element` ; `InvalidValue` `invalid-value` ; `MissingKey`
+//! For [`ValidationKind`]: `MissingMandatory` `missing-element`; `MissingMandatoryChoice`
+//! `data-missing` with `missing-choice` (RFC 7950 §15.6); `NodeNotConfig` `bad-element`;
+//! `NodeUnknown` `unknown-element`; `InvalidValue` `invalid-value`; `MissingKey`
 //! `missing-element`.
 //!
-//! Ajouts de J2 (WP201, corps à écrire par WP211) pour [`ValidationKind`] :
+//! Additions from J2 (WP201, body to be written by WP211) for [`ValidationKind`]:
 //!
-//! | Genre | `error-tag` | `error-app-tag` par défaut | RFC 7950 |
+//! | Kind | `error-tag` | `error-app-tag` default | RFC 7950 |
 //! |---|---|---|---|
-//! | `MustViolation` | `operation-failed` | `must-violation` (ou celui du modèle, voir `final_application_label`) | §15.4 |
-//! | `WhenFalse` | `operation-failed` | — | §7.21.5 (aucune erreur normalisée) |
+//! | `MustViolation` | `operation-failed` | `must-violation` (or the model's, see `final_application_label`) | §15.4 |
+//! | `WhenFalse` | `operation-failed` | — | §7.21.5 (no standardized error) |
 //! | `InstanceRequired` | `data-missing` | `instance-required` | §15.5 |
 //! | `NonUniqueValue` | `operation-failed` | `data-not-unique` | §15.1 |
 //! | `TooFewElements` | `operation-failed` | `too-few-elements` | §15.3 |
 //! | `TooManyElements` | `operation-failed` | `too-many-elements` | §15.2 |
 //! | `InvalidExpression` | `operation-failed` | — | §6.4 |
-//! | `SchemaDifferent` | `operation-failed` | — | (RFC 6241 annexe A) |
+//! | `SchemaDifferent` | `operation-failed` | — | (RFC 6241 annex A) |
 //!
-//! [`XPathError`] (erreur de l'évaluateur de [`crate::xpath`]) n'a pas d'étiquette NETCONF : elle ne
-//! sort jamais telle quelle vers un client, la validation la convertit en `InvalidExpression`.
+//! [`XPathError`] (error of the evaluator of [`crate::xpath`]) has no NETCONF tag: it never
+//! goes out as is to a client; validation converts it into `InvalidExpression`.
 
 use std::fmt;
 
@@ -69,9 +69,9 @@ use thiserror::Error;
 
 use crate::path::DataPath;
 
-/// Genre d'une erreur trouvée par la validation (voir [`crate::validation`]).
+/// Kind of an error found by validation (see [`crate::validation`]).
 ///
-/// L'ordre `Ord` est celui de la déclaration des variantes, puis des champs.
+/// The `Ord` order is that of the declaration of the variants, then of the fields.
 ///
 /// ```
 /// use nos_data::errors::ValidationKind;
@@ -82,113 +82,113 @@ use crate::path::DataPath;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ValidationKind {
-    /// Une feuille `mandatory true` manque (RFC 7950 §7.6.5). `path` de l'erreur : celui du nœud
-    /// sous lequel la feuille devrait se trouver (chemin vide pour une feuille de premier niveau).
+    /// A `mandatory true` leaf is missing (RFC 7950 §7.6.5). `path` of the error: that of the node
+    /// under which the leaf should be (empty path for a top-level leaf).
     MissingMandatory {
-        /// Nom de la feuille manquante.
+        /// Name of the missing leaf.
         name: String,
     },
-    /// Un `choice` `mandatory true` n'a aucun cas présent (RFC 7950 §7.9.4, §15.6). `path` de
-    /// l'erreur : celui du nœud sous lequel le choix se trouve.
+    /// A `choice` `mandatory true` has no case present (RFC 7950 §7.9.4, §15.6). `path` of
+    /// the error: that of the node under which the choice is.
     MissingMandatoryChoice {
-        /// Nom du choix.
+        /// Name of the choice.
         name: String,
     },
-    /// Un nœud `config false` est présent alors que la portée est `Config`.
+    /// A `config false` node is present while its scope is `Config`.
     NodeNotConfig,
-    /// Le nœud n'existe pas dans le schéma (revalidation dans un autre contexte).
+    /// The node does not exist in the schema (revalidation in another context).
     NodeUnknown,
-    /// La valeur n'est plus valide pour le type du nœud (revalidation dans un autre contexte).
+    /// The value is no longer valid for the node's type (revalidation in another context).
     InvalidValue {
-        /// Valeur en forme canonique de l'ancien contexte.
+        /// Value in canonical form of the old context.
         value: String,
-        /// La règle violée (celle de `YangError::InvalidValue`).
+        /// The rule violated (that of `YangError::InvalidValue`).
         reason: String,
     },
-    /// Une entrée de liste n'a pas toutes ses clés (revalidation : une clé a été ajoutée au
-    /// modèle). `path` de l'erreur : celui de l'entrée.
+    /// A list entry does not have all its keys (revalidation: a key was added to the
+    /// model). `path` of the error: that of the entry.
     MissingKey {
-        /// Nom de la clé manquante.
+        /// Name of the missing key.
         name: String,
     },
-    /// Un `must` du modèle est faux (RFC 7950 §7.5.3, §15.4). `path` de l'erreur : le nœud qui
-    /// porte le `must`. Le `message` de l'[`ValidationError`] est l'`error-message` du modèle
-    /// s'il existe, sinon un message par défaut.
+    /// A `must` of the model is false (RFC 7950 §7.5.3, §15.4). `path` of the error: the node that
+    /// carries the `must`. The `message` of the [`ValidationError`] is the `error-message` of the model
+    /// if it exists, otherwise a default message.
     MustViolation {
-        /// Texte de l'expression du `must`, tel qu'écrit dans le modèle.
+        /// Text of the expression of the `must`, as written in the model.
         expression: String,
-        /// `error-message` du modèle, s'il existe.
+        /// `error-message` of the model, if it exists.
         model_message: Option<String>,
-        /// `error-app-tag` du modèle, s'il existe (il remplace `must-violation`).
+        /// `error-app-tag` of the model, if it exists (it replaces `must-violation`).
         app_model_label: Option<String>,
     },
-    /// Un nœud est présent alors que son `when` est faux (RFC 7950 §7.21.5, §8.1). `path` de
-    /// l'erreur : le nœud présent.
+    /// A node is present while its `when` is false (RFC 7950 §7.21.5, §8.1). `path` of
+    /// the error: the node present.
     WhenFalse {
-        /// Texte de l'expression du `when`.
+        /// Text of the expression of the `when`.
         expression: String,
     },
-    /// Un `leafref` (ou un `instance-identifier`) avec `require-instance true` désigne une
-    /// instance absente (RFC 7950 §9.9, §15.5). `path` de l'erreur : la feuille.
+    /// A `leafref` (or a `instance-identifier`) with `require-instance true` designates an
+    /// absent instance (RFC 7950 §9.9, §15.5). `path` of the error: the leaf.
     InstanceRequired {
-        /// Valeur de la feuille, en forme canonique.
+        /// Value of the leaf, in canonical form.
         value: String,
     },
-    /// Deux entrées de liste ont les mêmes valeurs pour une clause `unique` (RFC 7950 §7.8.3,
-    /// §15.1). `path` de l'erreur : l'entrée la plus tardive en ordre du document.
+    /// Two list entries have the same values for a `unique` clause (RFC 7950 §7.8.3,
+    /// §15.1). `path` of the error: the entry latest in document order.
     ///
-    /// Format du `message` de l'[`ValidationError`] (fixé, les tests peuvent le comparer) :
+    /// Format of the `message` of the [`ValidationError`] (fixed, tests may compare it):
     /// `unicité violée : les entrées {other_entry} and {path} ont les mêmes values purpose {leaves}`,
-    /// où `{leaves}` est la liste des chemins des feuilles de la clause **relatifs à l'entrée**
-    /// (comme écrits dans le modèle, par exemple `serial` ou `a/b`), séparés par `, `. Le message
-    /// cite donc les deux entrées.
+    /// where `{leaves}` is the list of the paths of the clause's leaves **relative to the entry**
+    /// (as written in the model, for example `serial` or `a/b`), separated by `, `. The message
+    /// therefore cites both entries.
     NonUniqueValue {
-        /// Chemin de la première entrée du groupe, en ordre du document.
+        /// Path of the first entry of the group, in document order.
         other_entry: DataPath,
-        /// Chemins (absolus, normalisés) des feuilles de la clause pour l'entrée fautive, dans
-        /// l'ordre de la clause du modèle (`error-info` de RFC 7950 §15.1 : les feuilles en cause).
+        /// Paths (absolute, normalized) of the clause's leaves for the faulty entry, in
+        /// the order of the model clause (`error-info` of RFC 7950 §15.1: the leaves involved).
         leaves: Vec<DataPath>,
     },
-    /// Une liste ou liste de feuilles a moins d'entrées que `min-elements` (RFC 7950 §7.7.5,
-    /// §15.3). `path` de l'erreur : celui du nœud sous lequel la liste devrait se trouver.
+    /// A list or leaf-list has fewer entries than `min-elements` (RFC 7950 §7.7.5,
+    /// §15.3). `path` of the error: that of the node under which the list should be.
     TooFewElements {
-        /// Nom de la liste ou liste de feuilles.
+        /// Name of the list or leaf-list.
         name: String,
-        /// Valeur de `min-elements`.
+        /// Value of `min-elements`.
         minimum: u32,
-        /// Nombre d'entrées trouvées.
+        /// Number of entries found.
         found: u32,
     },
-    /// Une liste ou liste de feuilles a plus d'entrées que `max-elements` (RFC 7950 §7.7.6, §15.2).
-    /// `path` de l'erreur : celui du nœud sous lequel la liste se trouve.
+    /// A list or leaf-list has more entries than `max-elements` (RFC 7950 §7.7.6, §15.2).
+    /// `path` of the error: that of the node under which the list is.
     TooManyElements {
-        /// Nom de la liste ou liste de feuilles.
+        /// Name of the list or leaf-list.
         name: String,
-        /// Valeur de `max-elements`.
+        /// Value of `max-elements`.
         maximum: u32,
-        /// Nombre d'entrées trouvées.
+        /// Number of entries found.
         found: u32,
     },
-    /// Une expression XPath du modèle (`must`, `when`, `path`) est invalide ou ne peut pas être
-    /// évaluée : erreur du modèle, pas des données (`XPathError` convertie en texte, ou
-    /// dépendance circulaire entre `when`, RFC 7950 §7.21.5). `path` de l'erreur : le nœud
-    /// concerné.
+    /// An XPath expression of the model (`must`, `when`, `path`) is invalid or cannot be
+    /// evaluated: model error, not data error (`XPathError` converted to text, or
+    /// circular dependency between `when`, RFC 7950 §7.21.5). `path` of the error: the node
+    /// concerned.
     InvalidExpression {
-        /// Cause, jamais vide.
+        /// Cause, never empty.
         reason: String,
     },
-    /// L'arbre et la différence ne viennent pas du même jeu de modèles (`validate_modifications`).
-    /// `path` de l'erreur : la racine.
+    /// The tree and the diff do not come from the same set of models (`validate_modifications`).
+    /// `path` of the error: the root.
     SchemaDifferent {
-        /// Empreinte du schéma de l'arbre (premier argument).
+        /// Fingerprint of the tree's schema (first argument).
         expected: SchemaFingerprint,
-        /// Empreinte du schéma de la différence.
+        /// Fingerprint of the diff's schema.
         found: SchemaFingerprint,
     },
 }
 
 impl ValidationKind {
-    /// Valeur de `error-tag` (RFC 6241 annexe A) pour ce genre.
+    /// Value of `error-tag` (RFC 6241 annex A) for this kind.
     ///
     /// ```
     /// use nos_data::errors::ValidationKind;
@@ -216,10 +216,10 @@ impl ValidationKind {
         }
     }
 
-    /// Valeur de `error-app-tag` (RFC 7950 §15), si le genre en a une.
+    /// Value of `error-app-tag` (RFC 7950 §15), if the kind has one.
     ///
-    /// **Attention** : cette méthode rend l'étiquette par défaut du genre (`&'static str`) et
-    /// **ignore** l'`error-app-tag` du modèle d'un `must` : pour construire une réponse, utiliser
+    /// **Warning**: this method returns the default tag of the kind (`&'static str`) and
+    /// **ignores** the `error-app-tag` of the model of a `must`: to build a response, use
     /// [`ValidationKind::final_application_label`] (`RFC7950-15.4-MUST-1`).
     ///
     /// ```
@@ -239,9 +239,9 @@ impl ValidationKind {
         }
     }
 
-    /// `error-app-tag` final : celui du modèle pour un `must` qui en a un (`app_model_label`),
-    /// sinon celui de [`ValidationKind::application_label`]. Existe parce que ce dernier rend
-    /// un `&'static str` (signature de J1, inchangée) et ne peut pas porter un texte du modèle.
+    /// Final `error-app-tag`: that of the model for a `must` that has one (`app_model_label`),
+    /// otherwise that of [`ValidationKind::application_label`]. Exists because the latter returns
+    /// a `&'static str` (J1 signature, unchanged) and cannot carry model text.
     ///
     /// ```no_run
     /// use nos_data::errors::ValidationKind;
@@ -266,11 +266,11 @@ impl ValidationKind {
     }
 }
 
-/// Une erreur de validation : où, quoi, et un message lisible.
+/// A validation error: where, what, and a readable message.
 ///
-/// `message` est une phrase qui nomme le chemin, la valeur éventuelle et la cause ; son texte exact
-/// n'est pas figé (les tests ne le comparent pas). L'ordre `Ord` compare `path`, puis `kind`,
-/// puis `message`.
+/// `message` is a sentence that names the path, the value if any, and the cause; its exact text
+/// is not fixed (the tests do not compare it). The order `Ord` compares `path`, then `kind`,
+/// then `message`.
 ///
 /// ```
 /// use nos_data::path::DataPath;
@@ -285,16 +285,16 @@ impl ValidationKind {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ValidationError {
-    /// Chemin du nœud en cause (voir chaque [`ValidationKind`]).
+    /// Path of the node at issue (see each [`ValidationKind`]).
     pub path: DataPath,
-    /// Ce qui est faux.
+    /// What is wrong.
     pub kind: ValidationKind,
-    /// Phrase lisible, jamais vide.
+    /// Readable sentence, never empty.
     pub message: String,
 }
 
 impl ValidationError {
-    /// `error-tag` de cette erreur (celui de son genre).
+    /// The `error-tag` of this error (the one for its kind).
     ///
     /// ```
     /// use nos_data::path::DataPath;
@@ -311,10 +311,10 @@ impl ValidationError {
         self.kind.netconf_label()
     }
 
-    /// `error-app-tag` de cette erreur (celui de son genre).
+    /// The `error-app-tag` of this error (the one for its kind).
     ///
-    /// **Attention** : ignore l'`error-app-tag` du modèle d'un `must` ; pour construire une réponse,
-    /// utiliser [`ValidationError::final_application_label`] (`RFC7950-15.4-MUST-1`).
+    /// **Warning**: ignores the `error-app-tag` of the model of a `must`; to build a response,
+    /// use [`ValidationError::final_application_label`] (`RFC7950-15.4-MUST-1`).
     ///
     /// ```
     /// use nos_data::path::DataPath;
@@ -331,9 +331,9 @@ impl ValidationError {
         self.kind.application_label()
     }
 
-    /// `error-app-tag` final de cette erreur : celui du modèle s'il existe (`must` avec
-    /// `error-app-tag`), sinon celui de [`ValidationError::application_label`]. C'est cette
-    /// méthode que M6 et M8 appellent pour construire un `<rpc-error>` (RFC 7950 §15.4,
+    /// The final `error-app-tag` of this error: the model's one if it exists (`must` with
+    /// `error-app-tag`), otherwise that of [`ValidationError::application_label`]. It is this
+    /// method that M6 and M8 call to build a `<rpc-error>` (RFC 7950 §15.4,
     /// `RFC7950-15.4-MUST-1`).
     ///
     /// ```no_run
@@ -346,10 +346,10 @@ impl ValidationError {
     }
 }
 
-/// Résultat complet d'une validation : **toutes** les erreurs, pas seulement la première.
+/// Complete result of a validation: **all** errors, not just the first.
 ///
-/// Invariants garantis par `validate` et `revalidate_in` : le rapport rendu en `Err` n'est jamais
-/// vide ; `errors` est trié (ordre `Ord` de [`ValidationError`]) et sans doublon exact.
+/// Invariants guaranteed by `validate` and `revalidate_in`: the report returned in `Err` is never
+/// empty; `errors` is sorted (order `Ord` of [`ValidationError`]) and free of exact duplicates.
 ///
 /// ```
 /// use nos_data::errors::ValidationReport;
@@ -360,12 +360,12 @@ impl ValidationError {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ValidationReport {
-    /// Les erreurs, triées.
+    /// The errors, sorted.
     pub errors: Vec<ValidationError>,
 }
 
 impl ValidationReport {
-    /// `true` s'il n'y a aucune erreur.
+    /// `true` if there are no errors.
     ///
     /// ```
     /// use nos_data::errors::ValidationReport;
@@ -376,7 +376,7 @@ impl ValidationReport {
         self.errors.is_empty()
     }
 
-    /// La première erreur (dans l'ordre trié), si elle existe.
+    /// The first error (in sorted order), if there is one.
     ///
     /// ```
     /// use nos_data::errors::ValidationReport;
@@ -389,7 +389,7 @@ impl ValidationReport {
 }
 
 impl fmt::Display for ValidationReport {
-    /// Une ligne par erreur : `<path> : <message>`, séparées par `\n`. Rapport vide :
+    /// One line per error: `<path> : <message>`, separated by `\n`. Empty report:
     /// `validation without error`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.errors.is_empty() {
@@ -407,7 +407,7 @@ impl fmt::Display for ValidationReport {
 
 impl std::error::Error for ValidationReport {}
 
-/// Limite de [`crate::xpath::XPathLimits`] qui a été dépassée.
+/// Limit of [`crate::xpath::XPathLimits`] that was exceeded.
 ///
 /// ```
 /// use nos_data::errors::XPathLimit;
@@ -431,8 +431,8 @@ pub enum XPathLimit {
     TextLength,
 }
 
-/// Erreur de l'analyse ou de l'évaluation d'une expression XPath (voir [`crate::xpath`], qui donne
-/// le tableau « fonction → erreurs »).
+/// Error from parsing or evaluating an XPath expression (see [`crate::xpath`], which gives
+/// the table of "function → errors").
 ///
 /// ```
 /// use nos_data::errors::XPathError;
@@ -445,58 +445,58 @@ pub enum XPathLimit {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum XPathError {
-    /// L'expression est mal formée.
+    /// The expression is malformed.
     #[error("expression XPath mal formée à l'octet {position} : {reason}")]
     Syntax {
-        /// Décalage en octets UTF-8 du premier caractère fautif (longueur du texte si
-        /// l'expression se termine trop tôt).
+        /// UTF-8 byte offset of the first faulty character (length of the text if
+        /// the expression ends too early).
         position: usize,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
-    /// Un préfixe n'est pas dans la table (RFC 7950 §6.4) ou son module n'est pas dans le schéma.
+    /// A prefix is not in the table (RFC 7950 §6.4) or its module is not in the schema.
     #[error("préfixe XPath inconnu : « {path_prefix} »")]
     UnknownPrefix {
-        /// Le préfixe fautif.
+        /// The faulty prefix.
         path_prefix: String,
     },
-    /// Appel d'une fonction qui n'existe pas (ni de base, ni de RFC 7950 §10, ni ajoutée).
+    /// Call to a function that does not exist (neither built-in, nor from RFC 7950 §10, nor added).
     #[error("fonction XPath inconnue : « {name} »")]
     UnknownFunction {
-        /// Nom de la fonction.
+        /// Name of the function.
         name: String,
     },
-    /// Une variable `$name` n'est pas définie.
+    /// A variable `$name` is not defined.
     #[error("variable XPath absente : « ${name} »")]
     AbsentVariable {
-        /// Nom de la variable, sans le `$`.
+        /// Name of the variable, without the `$`.
         name: String,
     },
-    /// Mauvais type ou mauvais nombre d'arguments, ou ensemble de nœuds attendu.
+    /// Wrong type or wrong number of arguments, or node set expected.
     #[error("erreur de type XPath : {reason}")]
     Type {
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
-    /// Une limite de [`crate::xpath::XPathLimits`] est dépassée.
+    /// A limit of [`crate::xpath::XPathLimits`] is exceeded.
     #[error("limite XPath dépassée : {limit}")]
     LimitExceeded {
-        /// La limite dépassée.
+        /// The limit that was exceeded.
         limit: XPathLimit,
     },
-    /// Le nœud de contexte (ou un nœud d'un ensemble) n'est pas dans l'arbre.
+    /// The context node (or a node of a set) is not in the tree.
     #[error("nœud XPath absent de l'arbre : {path}")]
     NodeUnknown {
-        /// Chemin du nœud.
+        /// Path of the node.
         path: DataPath,
     },
 }
 
-/// Erreur d'une opération de `nos-data`.
+/// Error from an operation of `nos-data`.
 ///
-/// `Debug + Clone + PartialEq + Eq`, pas de `#[non_exhaustive]`. Les messages (`Display`) disent le
-/// chemin, la valeur et la cause. Les variantes ci-dessous sont **définitives** pour J1 ; le tableau
-/// des étiquettes est dans la documentation du module.
+/// `Debug + Clone + PartialEq + Eq`, not `#[non_exhaustive]`. The messages (`Display`) state the
+/// path, the value and the cause. The variants below are **final** for J1; the table
+/// of labels is in the module documentation.
 ///
 /// ```
 /// use nos_data::errors::DataError;
@@ -507,255 +507,255 @@ pub enum XPathError {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum DataError {
-    /// Un chemin texte est mal formé.
+    /// A text path is malformed.
     #[error("chemin « {text} » mal formé à l'octet {position} : {reason}")]
     SyntaxPath {
-        /// Le texte reçu, tel quel.
+        /// The text received, as is.
         text: String,
-        /// Décalage en octets UTF-8 (à partir de 0) du premier caractère fautif ; égal à la
-        /// longueur du texte si le chemin se termine trop tôt.
+        /// UTF-8 byte offset (starting at 0) of the first faulty character; equal to the
+        /// length of the text if the path ends too early.
         position: usize,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
 
-    /// Un chemin bien formé désigne un nœud absent du schéma (nom ou module inconnu, nœud d'un
-    /// `choice` mal placé...).
+    /// A well-formed path designates a node absent from the schema (unknown name or module, node of a
+    /// `choice` misplaced...).
     #[error("nœud inconnu dans le schéma : {path}")]
     UnknownPath {
-        /// Le chemin fautif (jusqu'au pas inconnu compris).
+        /// The faulty path (up to and including the unknown step).
         path: DataPath,
     },
 
-    /// Un espace de noms XML ne correspond à aucun module implémenté.
+    /// An XML namespace matches no implemented module.
     #[error("espace de noms inconnu : « {space} »")]
     UnknownNamespace {
-        /// En XML : l'URI reçue, chaîne vide pour un élément sans espace de noms. En JSON : le nom du
-        /// module reçu comme préfixe du membre (RFC 7951 §4), chaîne vide pour un membre de premier
-        /// niveau sans préfixe.
+        /// In XML: the URI received, empty string for an element without namespace. In JSON: the name of the
+        /// module received as prefix of the member (RFC 7951 §4), empty string for a top-level member
+        /// without prefix.
         space: String,
     },
 
-    /// Une entrée de liste n'a pas toutes ses clés (RFC 7950 §9.13, §7.8.6, §8.3.1).
+    /// A list entry lacks some of its keys (RFC 7950 §9.13, §7.8.6, §8.3.1).
     #[error("clés manquantes pour {path} : {}", .keys.join(", "))]
     MissingKeys {
-        /// Chemin de l'entrée (ou de la liste si le prédicat manque entièrement).
+        /// Path of the entry (or of the list if the predicate is missing altogether).
         path: DataPath,
-        /// Noms des clés absentes, dans l'ordre de `key` (`"."` pour une liste de feuilles).
+        /// Names of the missing keys, in the order of `key` (`"."` for a leaf-list).
         keys: Vec<String>,
     },
 
-    /// Un prédicat ne convient pas au nœud (nom de clé inconnu, clé répétée, prédicat sur un
-    /// conteneur ou une feuille, `[.='v']` sur une liste, clés sur une liste de feuilles...).
+    /// A predicate does not suit the node (unknown key name, repeated key, predicate on a
+    /// container or a leaf, `[.='v']` on a list, keys on a leaf-list...).
     #[error("prédicat invalide sur {path} : {reason}")]
     InvalidPredicate {
-        /// Chemin du pas fautif.
+        /// Path of the faulty step.
         path: DataPath,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
 
-    /// Une valeur ne respecte pas le type de la feuille (RFC 7950 §8.1, §8.3.1).
+    /// A value does not respect the type of the leaf (RFC 7950 §8.1, §8.3.1).
     ///
-    /// Le chemin est celui de l'instance quand elle est connue ; pour `DataValue::from_lexical` il
-    /// est celui du nœud de schéma, sans prédicat.
+    /// The path is that of the instance when it is known; for `DataValue::from_lexical` it
+    /// is that of the schema node, without predicate.
     #[error("valeur « {value} » invalide pour {path} : {reason}")]
     InvalidValue {
-        /// Chemin de la feuille.
+        /// Path of the leaf.
         path: DataPath,
-        /// La valeur reçue, telle quelle (texte).
+        /// The value received, as is (text).
         value: String,
-        /// La règle violée, jamais vide.
+        /// The rule violated, never empty.
         reason: String,
-        /// `error-app-tag` associé à la contrainte violée. **Toujours `None` en J1** : M1 n'expose
-        /// pas les `error-app-tag` des énoncés `range`, `length` et `pattern`.
+        /// `error-app-tag` associated with the violated constraint. **Always `None` in J1**: M1 does not expose
+        /// the `error-app-tag` of the statements `range`, `length` and `pattern`.
         label_app: Option<String>,
     },
 
-    /// Le nœud n'a pas le genre attendu par l'opération (valeur sur un conteneur, conteneur sans
-    /// valeur, liste sans clé, `anydata`, `rpc`...).
+    /// The node does not have the kind expected by the operation (value on a container, container without
+    /// value, list without key, `anydata`, `rpc`...).
     #[error("genre de nœud incompatible pour {path} : {reason}")]
     IncompatibleKind {
-        /// Chemin du nœud.
+        /// Path of the node.
         path: DataPath,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
 
-    /// Tentative de changer ou de supprimer seule la clé d'une entrée de liste (RFC 7950 §7.8.2).
+    /// Attempt to change or delete only the key of a list entry (RFC 7950 §7.8.2).
     #[error("la clé {path} ne peut être ni modifiée ni supprimée seule")]
     ImmutableKey {
-        /// Chemin de la feuille clé.
+        /// Path of the key leaf.
         path: DataPath,
     },
 
-    /// Des nœuds de plusieurs cas d'un même `choice` sont présents (RFC 7950 §8.1, §8.3.1).
+    /// Nodes from several cases of the same `choice` are present (RFC 7950 §8.1, §8.3.1).
     #[error("plusieurs cas du même choix présents sous {path}")]
     MultipleCases {
-        /// Chemin du nœud parent du choix.
+        /// Path of the parent node of the choice.
         path: DataPath,
     },
 
-    /// Le même nœud apparaît deux fois (feuille, conteneur, entrée de liste ou de liste de
-    /// feuilles).
+    /// The same node appears twice (leaf, container, list entry or leaf-list
+    /// entry).
     #[error("élément dupliqué : {path}")]
     DuplicatedItem {
-        /// Chemin du second exemplaire.
+        /// Path of the second occurrence.
         path: DataPath,
     },
 
-    /// Un nœud `config false` est présent alors que seule la configuration est permise.
+    /// A `config false` node is present although only configuration is allowed.
     #[error("le nœud {path} n'est pas de la configuration")]
     NodeNotConfig {
-        /// Chemin du nœud.
+        /// Path of the node.
         path: DataPath,
     },
 
-    /// `create` sur un nœud qui existe (RFC 6241 §7.2, RFC 7950 §7.6.7, §8.3.2).
+    /// `create` on a node that exists (RFC 6241 §7.2, RFC 7950 §7.6.7, §8.3.2).
     #[error("les données existent déjà : {path}")]
     ExistingData {
-        /// Chemin du nœud.
+        /// Path of the node.
         path: DataPath,
     },
 
-    /// `delete` (ou niveau absent avec l'opération par défaut `none`) sur un nœud absent.
+    /// `delete` (or absent level with the default operation `none`) on a node that is absent.
     #[error("données absentes : {path}")]
     MissingData {
-        /// Chemin du nœud.
+        /// Path of the node.
         path: DataPath,
     },
 
-    /// `insert="before"` ou `"after"` vise une entrée qui n'existe pas (RFC 7950 §15.7).
+    /// `insert="before"` or `"after"` targets an entry that does not exist (RFC 7950 §15.7).
     #[error("l'entrée de référence {reference} n'existe pas sous {path}")]
     InstanceMissing {
-        /// Chemin de l'entrée à placer.
+        /// Path of the entry to place.
         path: DataPath,
-        /// Texte du prédicat de référence, par exemple `[id='2']` ou `[.='v']`.
+        /// Text of the reference predicate, for example `[id='2']` or `[.='v']`.
         reference: String,
     },
 
-    /// Un attribut n'est pas permis ici (par exemple `insert` hors d'une liste `ordered-by user`,
+    /// An attribute is not allowed here (for example `insert` outside a list `ordered-by user`,
     /// RFC 7950 §8.3.1).
     #[error("attribut « {attribute} » inconnu ou interdit sur {path}")]
     UnknownAttribute {
-        /// Chemin de l'élément.
+        /// Path of the element.
         path: DataPath,
-        /// Nom de l'attribut (`operation`, `insert`, `key`, `value`, `default`...).
+        /// Name of the attribute (`operation`, `insert`, `key`, `value`, `default`...).
         attribute: String,
     },
 
-    /// Un attribut obligatoire manque (`key` ou `value` avec `insert="before"` / `"after"`).
+    /// A mandatory attribute is missing (`key` or `value` with `insert="before"` / `"after"`).
     #[error("attribut « {attribute} » manquant sur {path}")]
     MissingAttribute {
-        /// Chemin de l'élément.
+        /// Path of the element.
         path: DataPath,
-        /// Nom de l'attribut manquant.
+        /// Name of the missing attribute.
         attribute: String,
     },
 
-    /// La valeur d'un attribut est invalide (opération inconnue, `insert` inconnu, `key` qui ne
-    /// convient pas aux clés de la liste, RFC 7950 §8.3.1).
+    /// The value of an attribute is invalid (unknown operation, unknown `insert`, `key` that does not
+    /// suit the keys of the list, RFC 7950 §8.3.1).
     #[error("valeur « {value} » invalide pour l'attribut « {attribute} » sur {path}")]
     InvalidAttribute {
-        /// Chemin de l'élément.
+        /// Path of the element.
         path: DataPath,
-        /// Nom de l'attribut.
+        /// Name of the attribute.
         attribute: String,
-        /// La valeur reçue.
+        /// The value received.
         value: String,
     },
 
-    /// Le XML est mal formé ou n'est pas de l'UTF-8 (RFC 6241 §3).
+    /// The XML is malformed or is not UTF-8 (RFC 6241 §3).
     #[error("XML mal formé (ligne {line}, colonne {column}) : {reason}")]
     XmlMalformed {
-        /// Ligne (à partir de 1) ; `0` si la position est inconnue.
+        /// Line (starting at 1); `0` if the position is unknown.
         line: u32,
-        /// Colonne en caractères (à partir de 1) ; `0` si la position est inconnue.
+        /// Column in characters (starting at 1); `0` if the position is unknown.
         column: u32,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
 
-    /// Le document contient `<!DOCTYPE` (RFC 6241 §3.2).
+    /// The document contains `<!DOCTYPE` (RFC 6241 §3.2).
     #[error("déclaration de type de document interdite")]
     ForbiddenDoctype,
 
-    /// L'imbrication des éléments dépasse `DecodingOptions::max_depth`.
+    /// The nesting of elements exceeds `DecodingOptions::max_depth`.
     #[error("profondeur d'imbrication supérieure à {limit}")]
     ExcessiveDepth {
-        /// La limite appliquée.
+        /// The limit applied.
         limit: usize,
     },
 
-    /// Le JSON est mal formé ou n'est pas de l'UTF-8 (RFC 7951 §5, RFC 7493). Ajout de J4 (WP401).
+    /// The JSON is malformed or is not UTF-8 (RFC 7951 §5, RFC 7493). Added in J4 (WP401).
     #[error("JSON mal formé (ligne {line}, colonne {column}) : {reason}")]
     JsonMalformed {
-        /// Ligne (à partir de 1) ; `0` si la position est inconnue.
+        /// Line (starting at 1); `0` if the position is unknown.
         line: u32,
-        /// Colonne en caractères (à partir de 1) ; `0` si la position est inconnue.
+        /// Column in characters (starting at 1); `0` if the position is unknown.
         column: u32,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
 
-    /// Un même objet JSON contient deux fois le même nom de membre (I-JSON, RFC 7493 §2.3).
-    /// Ajout de J4 (WP401).
+    /// A single JSON object contains the same member name twice (I-JSON, RFC 7493 §2.3).
+    /// Added in J4 (WP401).
     #[error("membre JSON en double « {name} » sous {path}")]
     DuplicateJsonMember {
-        /// Chemin du nœud dont l'objet contient le doublon (racine pour le premier niveau).
+        /// Path of the node whose object contains the duplicate (root for the top level).
         path: DataPath,
-        /// Le nom du membre tel qu'écrit (avec son préfixe de module éventuel).
+        /// The member name as written (with its module prefix, if any).
         name: String,
     },
 
-    /// Le texte reçu dépasse la taille maximale permise. Ajout de J4 (WP401).
+    /// The text received exceeds the maximum permitted size. Added in J4 (WP401).
     #[error("texte supérieur à {limit} octets")]
     ExcessiveSize {
-        /// La limite appliquée, en octets.
+        /// The limit applied, in bytes.
         limit: usize,
     },
 
-    /// L'état de l'arbre ne correspond pas à ce que la différence ou l'opération attend (valeur
-    /// `prior` différente, nœud à créer déjà présent, nœud à supprimer absent ou différent...).
+    /// The state of the tree does not match what the diff or the operation expects (`prior` value
+    /// different, node to create already present, node to delete absent or different...).
     #[error("conflit sur {path} : {reason}")]
     Conflict {
-        /// Chemin du nœud en conflit.
+        /// Path of the conflicting node.
         path: DataPath,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
 
-    /// Deux objets ne viennent pas du même jeu de modèles (empreintes différentes).
+    /// Two objects do not come from the same set of models (different fingerprints).
     #[error("schémas différents : attendu {expected}, trouvé {found}")]
     SchemaDifferent {
-        /// Empreinte du schéma de l'objet principal (premier argument).
+        /// Fingerprint of the schema of the main object (first argument).
         expected: SchemaFingerprint,
-        /// Empreinte du schéma de l'autre objet.
+        /// Fingerprint of the schema of the other object.
         found: SchemaFingerprint,
     },
 
-    /// La validation a échoué ; le rapport contient toutes les erreurs.
+    /// Validation failed; the report contains all the errors.
     #[error("validation échouée : {0}")]
     Validation(ValidationReport),
 
-    /// Erreur venue du contrat de M1 (autre que `InvalidValue`, convertie en
+    /// Error coming from the contract of M1 (other than `InvalidValue`, converted into
     /// [`DataError::InvalidValue`]).
     #[error("erreur de schéma : {0}")]
     Schema(YangError),
 
-    /// Une URI de capacité `with-defaults` est mal formée (RFC 6243 §4.3). Ajout de WP102 à la
-    /// liste de la spécification (voir la proposition de contrat).
+    /// A capability URI `with-defaults` is malformed (RFC 6243 §4.3). Added WP102 to the
+    /// specification list (see the contract proposal).
     #[error("capacité with-defaults invalide « {uri} » : {reason}")]
     InvalidCapability {
-        /// L'URI reçue, telle quelle.
+        /// The URI received, as is.
         uri: String,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
 }
 
 impl DataError {
-    /// Valeur de `error-tag` (RFC 6241 annexe A) : voir le tableau du module.
+    /// Value of `error-tag` (RFC 6241 Appendix A): see the module's table.
     ///
     /// ```
     /// use nos_data::errors::DataError;
@@ -803,8 +803,8 @@ impl DataError {
         }
     }
 
-    /// Valeur de `error-app-tag` (RFC 7950 §15) : `missing-instance` pour `InstanceMissing`,
-    /// `label_app` pour `InvalidValue`, celle de la première erreur pour `Validation`, sinon
+    /// Value of `error-app-tag` (RFC 7950 §15): `missing-instance` for `InstanceMissing`,
+    /// `label_app` for `InvalidValue`, that of the first error for `Validation`, otherwise
     /// `None`.
     ///
     /// ```
@@ -828,7 +828,7 @@ impl DataError {
         }
     }
 
-    /// Chemin du nœud en cause, pour les variantes qui en ont un (`None` pour `SyntaxPath`,
+    /// Path of the node at issue, for the variants that have one (`None` for `SyntaxPath`,
     /// `UnknownNamespace`, `XmlMalformed`, `ForbiddenDoctype`, `ExcessiveDepth`,
     /// `JsonMalformed`, `ExcessiveSize`, `SchemaDifferent`, `Validation`, `Schema`, `InvalidCapability`).
     ///
@@ -874,7 +874,7 @@ impl DataError {
     }
 }
 
-// Assertions de compilation : ces types passent d'un fil à l'autre.
+// Compile-time assertions: these types can be sent from one thread to another.
 const _: fn() = || {
     fn sendable<T: Send + Sync>() {}
     sendable::<XPathError>();

@@ -1,17 +1,17 @@
-//! Templates XML au format NSO : types de l'arbre analysé (contrat de WP302).
+//! XML templates in NSO format: types of the parsed tree (contract of WP302).
 //!
-//! - [`analysis`] (WP313) : `Template::parse`, lit le XML, développe les macros ;
-//! - [`evaluation`] (WP314) : `Template::apply`, produit les effets par équipement.
+//! - [`analysis`] (WP313): `Template::parse`, reads the XML, expands the macros;
+//! - [`evaluation`] (WP314): `Template::apply`, produces the effects per device.
 //!
-//! Les champs de [`Template`] sont privés à ce module (visibles de `analysis` et `evaluation`).
-//! Syntaxe exacte de chaque instruction : proposition §3.2.
+//! The fields of [`Template`] are private to this module (visible from `analysis`
+//! and `evaluation`). The exact syntax of each instruction: proposal §3.2.
 
 use crate::errors::{TemplateError, PositionTemplate};
 
 pub mod analysis;
 pub mod evaluation;
 
-/// Type de rappel d'un template (attribut `cbtype` de la racine). Seul `Create` est évalué en J3.
+/// Callback type of a template (`cbtype` attribute of the root). Only `Create` is evaluated in J3.
 ///
 /// ```
 /// use nos_services::template::CallbackType;
@@ -20,15 +20,15 @@ pub mod evaluation;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallbackType {
-    /// `create` (défaut).
+    /// `create` (default).
     Create,
-    /// `pre-modification` (hors J3).
+    /// `pre-modification` (outside J3).
     PreModification,
-    /// `post-modification` (hors J3).
+    /// `post-modification` (outside J3).
     PostModification,
 }
 
-/// Opération d'un élément (attribut `tags`) et d'un effet.
+/// Operation of an element (`tags` attribute) and of an effect.
 ///
 /// ```
 /// use nos_services::template::OperationTemplate;
@@ -37,7 +37,7 @@ pub enum CallbackType {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OperationTemplate {
-    /// `merge` (défaut).
+    /// `merge` (default).
     Merge,
     /// `replace`.
     Replacement,
@@ -49,7 +49,7 @@ pub enum OperationTemplate {
     Deletion,
 }
 
-/// Morceau d'une valeur : texte statique ou expression `{...}`.
+/// Piece of a value: static text or `{...}` expression.
 ///
 /// ```
 /// use nos_services::template::ValueSegment;
@@ -59,19 +59,19 @@ pub enum OperationTemplate {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValueSegment {
-    /// Texte tel quel.
+    /// Text as is.
     Static(String),
-    /// Expression XPath (le texte entre accolades, sans espaces de bord) et la position de son `{`.
+    /// XPath expression (the text between braces, without edge spaces) and the position of its `{`.
     Expression {
-        /// Texte de l'expression.
+        /// Text of the expression.
         text: String,
-        /// Position de l'accolade ouvrante.
+        /// Position of the opening brace.
         position: PositionTemplate,
     },
 }
 
-/// Une expression XPath d'instruction (`foreach`, `copy-tree`, `set-root-node`, `set-context-node`,
-/// condition de `for`).
+/// An instruction XPath expression (`foreach`, `copy-tree`, `set-root-node`, `set-context-node`,
+/// condition of `for`).
 ///
 /// ```
 /// # fn exemple(e: &nos_services::template::ExpressionTemplate) {
@@ -80,13 +80,13 @@ pub enum ValueSegment {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpressionTemplate {
-    /// Texte de l'expression (sans les accolades ni les espaces de bord).
+    /// Text of the expression (without braces or edge spaces).
     pub text: String,
-    /// Position de l'accolade ouvrante.
+    /// Position of the opening brace.
     pub position: PositionTemplate,
 }
 
-/// Affectation `name = value` de `set` ou d'une clause de `for`.
+/// Assignment `name = value` of `set` or of a clause of `for`.
 ///
 /// ```
 /// # fn exemple(a: &nos_services::template::TemplateAssignment) {
@@ -95,13 +95,13 @@ pub struct ExpressionTemplate {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TemplateAssignment {
-    /// Nom de la variable, sans `$`.
+    /// Name of the variable, without `$`.
     pub name: String,
-    /// Valeur (texte et expressions).
+    /// Value (text and expressions).
     pub value: Vec<ValueSegment>,
 }
 
-/// Position d'insertion demandée par l'attribut `insert`.
+/// Insertion position requested by the `insert` attribute.
 ///
 /// ```
 /// use nos_services::template::InsertionTemplate;
@@ -114,13 +114,13 @@ pub enum InsertionTemplate {
     First,
     /// `insert="last"`.
     Last,
-    /// `insert="before"` avec `value`.
+    /// `insert="before"` with `value`.
     Before(Vec<ValueSegment>),
-    /// `insert="after"` avec `value`.
+    /// `insert="after"` with `value`.
     After(Vec<ValueSegment>),
 }
 
-/// Attributs de traitement d'un élément du template (les autres attributs sont refusés).
+/// Processing attributes of a template element (the other attributes are refused).
 ///
 /// ```
 /// use nos_services::template::TemplateAttributes;
@@ -136,13 +136,13 @@ pub struct TemplateAttributes {
     pub operation_children: Option<OperationTemplate>,
     /// `inherit`.
     pub inheritance: Option<bool>,
-    /// `insert` (avec `value`).
+    /// `insert` (with `value`).
     pub insertion: Option<InsertionTemplate>,
-    /// `guard` (littéral ou expression).
+    /// `guard` (literal or expression).
     pub guard: Option<Vec<ValueSegment>>,
 }
 
-/// Genre d'argument d'un bloc `if-ned-id*`.
+/// Kind of argument of a `if-ned-id*` block.
 ///
 /// ```
 /// use nos_services::template::NedIdKind;
@@ -151,13 +151,13 @@ pub struct TemplateAttributes {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NedIdKind {
-    /// `if-ned-id` / `elif-ned-id` : liste d'identifiants.
+    /// `if-ned-id` / `elif-ned-id`: list of identifiers.
     Credentials,
-    /// `if-ned-id-match` / `elif-ned-id-match` : expression régulière.
+    /// `if-ned-id-match` / `elif-ned-id-match`: regular expression.
     Pattern,
 }
 
-/// Instruction de traitement analysée. `position` : celle du `<?` d'ouverture.
+/// Parsed processing instruction. `position`: that of the opening `<?`.
 ///
 /// ```
 /// use nos_services::template::InstructionTemplate;
@@ -174,90 +174,90 @@ pub enum InstructionTemplate {
     Set {
         /// Variable.
         name: String,
-        /// Valeur.
+        /// Value.
         value: Vec<ValueSegment>,
         /// Position.
         position: PositionTemplate,
     },
-    /// `if` / `elif` / `else` / `end`. Chaque branche : la condition (exactement un segment
-    /// `Expression`) et son corps.
+    /// `if` / `elif` / `else` / `end`. Each branch: the condition (exactly one `Expression` segment)
+    /// and its body.
     If {
-        /// Branches `if` puis `elif`.
+        /// Branches `if` then `elif`.
         branches: Vec<(Vec<ValueSegment>, Vec<NodeTemplate>)>,
-        /// Corps du `else`.
+        /// Body of the `else`.
         otherwise: Option<Vec<NodeTemplate>>,
         /// Position.
         position: PositionTemplate,
     },
     /// `<?foreach {expr}?> ... <?end?>`.
     ForEach {
-        /// Ensemble de nœuds parcouru.
+        /// Set of nodes traversed.
         expression: ExpressionTemplate,
-        /// Corps.
+        /// Body.
         body: Vec<NodeTemplate>,
         /// Position.
         position: PositionTemplate,
     },
     /// `<?for init; {condition}; step?> ... <?end?>`.
     For {
-        /// Clause d'initialisation (facultative).
+        /// Initialization clause (optional).
         initialization: Option<TemplateAssignment>,
-        /// Condition de poursuite (obligatoire).
+        /// Continuation condition (required).
         condition: ExpressionTemplate,
-        /// Clause de pas (facultative).
+        /// Step clause (optional).
         step: Option<TemplateAssignment>,
-        /// Corps.
+        /// Body.
         body: Vec<NodeTemplate>,
         /// Position.
         position: PositionTemplate,
     },
     /// `<?copy-tree {expr}?>`.
     TreeCopy {
-        /// Source (exactement un nœud).
+        /// Source (exactly one node).
         expression: ExpressionTemplate,
         /// Position.
         position: PositionTemplate,
     },
     /// `<?set-root-node {expr}?>`.
     ChangeRoot {
-        /// Nouvelle racine (exactement un nœud).
+        /// New root (exactly one node).
         expression: ExpressionTemplate,
         /// Position.
         position: PositionTemplate,
     },
     /// `<?set-context-node {expr}?>`.
     ChangeContext {
-        /// Nouveau nœud de contexte (exactement un nœud).
+        /// New context node (exactly one node).
         expression: ExpressionTemplate,
         /// Position.
         position: PositionTemplate,
     },
     /// `<?save-context name?>`.
     SaveContext {
-        /// Nom.
+        /// Name.
         name: String,
         /// Position.
         position: PositionTemplate,
     },
     /// `<?switch-context name?>`.
     SwitchContext {
-        /// Nom.
+        /// Name.
         name: String,
         /// Position.
         position: PositionTemplate,
     },
-    /// Bloc `if-ned-id*` : reconnu à l'analyse, refusé à l'évaluation (`InstructionNotSupported`, J6).
+    /// `if-ned-id*` block: recognized at parse time, rejected at evaluation (`InstructionNotSupported`, J6).
     IfNedId {
-        /// Branches : genre, argument tel qu'écrit, corps.
+        /// Branches: kind, argument as written, body.
         branches: Vec<(NedIdKind, String, Vec<NodeTemplate>)>,
-        /// Corps du `else`.
+        /// Body of the `else`.
         otherwise: Option<Vec<NodeTemplate>>,
         /// Position.
         position: PositionTemplate,
     },
 }
 
-/// Nœud de l'arbre analysé. Il n'y a **pas** de nœud de macro : les macros sont développées.
+/// Node of the parsed tree. There are **no** macro nodes: macros are expanded.
 ///
 /// ```
 /// use nos_services::template::NodeTemplate;
@@ -270,32 +270,32 @@ pub enum InstructionTemplate {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeTemplate {
-    /// Élément de config.
+    /// Config element.
     Element {
-        /// Nom local.
+        /// Local name.
         name: String,
-        /// Espace de noms effectif (hérité du parent si l'élément n'en déclare pas).
+        /// Effective namespace (inherited from the parent if the element does not declare one).
         namespace: String,
-        /// Attributs de traitement.
+        /// Processing attributes.
         attributes: TemplateAttributes,
-        /// Enfants dans l'ordre du document.
+        /// Children in document order.
         children: Vec<NodeTemplate>,
-        /// Position du `<`.
+        /// Position of the `<`.
         position: PositionTemplate,
     },
-    /// Texte d'une feuille (espaces de bord retirés), découpé en segments. Un texte fait seulement
-    /// d'espaces, à côté d'éléments enfants, n'est pas gardé.
+    /// Text of a leaf (edge spaces removed), split into segments. Text made only
+    /// of spaces, next to child elements, is not kept.
     Text {
-        /// Segments dans l'ordre.
+        /// Segments in order.
         segments: Vec<ValueSegment>,
-        /// Position du premier caractère du texte.
+        /// Position of the first character of the text.
         position: PositionTemplate,
     },
-    /// Instruction de traitement.
+    /// Processing instruction.
     Instruction(InstructionTemplate),
 }
 
-/// Définition d'une macro : texte brut, développé à chaque `expand` (aucune validation avant).
+/// Macro definition: raw text, expanded at each `expand` (no validation before).
 ///
 /// ```
 /// # fn exemple(d: &nos_services::template::DefinitionMacro) {
@@ -304,17 +304,17 @@ pub enum NodeTemplate {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionMacro {
-    /// Nom de la macro.
+    /// Name of the macro.
     pub name: String,
-    /// Paramètres dans l'ordre, avec leur valeur par défaut éventuelle.
+    /// Parameters in order, with their default value if any.
     pub parameters: Vec<(String, Option<String>)>,
-    /// Corps tel qu'écrit entre `macro` et `endmacro`.
+    /// Body as written between `macro` and `endmacro`.
     pub body: String,
-    /// Position du `<?macro`.
+    /// Position of the `<?macro`.
     pub position: PositionTemplate,
 }
 
-/// Template analysé (immuable, `Send + Sync`).
+/// Parsed template (immutable, `Send + Sync`).
 ///
 /// ```no_run
 /// use nos_services::template::Template;
@@ -337,54 +337,54 @@ pub struct Template {
 }
 
 impl Template {
-    /// Nom donné à l'analyse. Fonction écrite.
+    /// Name given to the parse. Function written.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Attribut `servicepoint` de la racine. Fonction écrite.
+    /// `servicepoint` attribute of the root. Function written.
     pub fn servicepoint(&self) -> Option<&str> {
         self.servicepoint.as_deref()
     }
 
-    /// Attribut `cbtype` de la racine (`Create` par défaut). Fonction écrite.
+    /// `cbtype` attribute of the root (`Create` by default). Function written.
     pub fn callback_type(&self) -> CallbackType {
         self.callback_type
     }
 
-    /// Noms des macros définies, dans l'ordre des définitions. Fonction écrite.
+    /// Names of the defined macros, in definition order. Function written.
     pub fn macros(&self) -> Vec<String> {
         self.macros.clone()
     }
 
-    /// Racine de l'arbre : un `NodeTemplate::Element` nommé `config-template`. Fonction écrite.
+    /// Root of the tree: a `NodeTemplate::Element` named `config-template`. Function written.
     pub fn root(&self) -> &NodeTemplate {
         &self.root
     }
 
-    /// Textes de **toutes** les expressions XPath, dans l'ordre du document, sans doublon exact
-    /// (la première occurrence reste). Si le template contient `set-root-node`, `set-context-node` ou
-    /// `switch-context`, la liste contient aussi le texte `/` (dépendance « tout », décision B3). Sert au
-    /// recalcul (WP318). Fonction écrite.
+    /// Texts of **all** XPath expressions, in document order, without exact duplicates
+    /// (the first occurrence is kept). If the template contains `set-root-node`, `set-context-node` or
+    /// `switch-context`, the list also contains the text `/` ("all" dependency, decision B3). Used for
+    /// recomputation (WP318). Function written.
     pub fn dependencies(&self) -> Vec<String> {
         self.dependencies.clone()
     }
 
-    /// Définitions de macros du template (texte brut), pour `Template::parse_with_macros`.
-    /// Fonction écrite.
+    /// Macro definitions of the template (raw text), for `Template::parse_with_macros`.
+    /// Function written.
     pub fn definitions_macros(&self) -> Vec<DefinitionMacro> {
         self.definitions_macros.clone()
     }
 
-    /// Déclarations `xmlns:préfixed="space"` du document, valables pour tout le template (un même
-    /// préfixe lié à deux espaces est refusé à l'analyse). Sert à résoudre les préfixes XPath.
-    /// Fonction écrite.
+    /// `xmlns:préfixed="space"` declarations of the document, valid for the whole template (the same
+    /// prefix bound to two namespaces is rejected at parse time). Used to resolve XPath prefixes.
+    /// Function written.
     pub fn prefixes_declares(&self) -> Vec<(String, String)> {
         self.prefixes.clone()
     }
 }
 
-/// Garde de compilation : les types publics de ce module sont `Send + Sync`.
+/// Compile guard: the public types of this module are `Send + Sync`.
 const fn verify_send_sync<T: Send + Sync>() {}
 const _: () = {
     verify_send_sync::<Template>();

@@ -1,12 +1,12 @@
-//! Tests d'acceptation verrouillés (WP120T) : moteur de profils déclaratifs de `nos-connect`.
+//! Locked acceptance tests (WP120T): declarative profile engine of `nos-connect`.
 //!
-//! Aucun réseau. Les profils et les `<hello>` de test sont écrits à la main dans
-//! `tests/fixtures/profile/` (marque fictive `exemple`, aucun modèle constructeur). Les tests
-//! `profil_sros_du_depot_*` et `profile_no_secret` lisent le dossier `profiles/` du dépôt, écrit
-//! par WP120.
+//! No network. The profiles and the test `<hello>` are written by hand in
+//! `tests/fixtures/profile/` (fictitious brand `exemple`, no vendor model). The tests
+//! `profil_sros_du_depot_*` and `profile_no_secret` read the folder `profiles/` of the repository, written
+//! by WP120.
 //!
-//! Là où la spec du paquet et le contrat `contrats/nos-connect/connect.md` divergent, ces tests
-//! suivent le contrat (voir le rapport du paquet).
+//! Where the package spec and the contract `contrats/nos-connect/connect.md` diverge, these tests
+//! follow the contract (see the package report).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ use nos_data::defaults::DefaultMode;
 use nos_data::merge::{DefaultOperation, Deletion};
 
 // ---------------------------------------------------------------------------------------
-// Aides (sans unwrap ni expect : le lint du workspace vise aussi les fichiers de tests)
+// Helpers (no unwrap or expect: the workspace lint also targets test files)
 // ---------------------------------------------------------------------------------------
 
 fn fixtures() -> PathBuf {
@@ -71,7 +71,7 @@ fn registry_of(names: &[&str]) -> ProfileRegistry {
     registry
 }
 
-/// Tous les fichiers sous `root` (récursif, ordre stable). Un dossier absent donne une liste vide.
+/// All files under `root` (recursive, stable order). A missing folder gives an empty list.
 fn files_under(root: &Path) -> Vec<PathBuf> {
     let mut outcome = Vec::new();
     let mut to_see = vec![root.to_path_buf()];
@@ -92,8 +92,8 @@ fn files_under(root: &Path) -> Vec<PathBuf> {
     outcome
 }
 
-/// Lignes `clusteré: value` d'un texte YAML dont le nom de clé évoque un secret et dont la valeur est
-/// littérale (ni vide, ni `~`, ni `null`).
+/// Lines `clusteré: value` of a YAML text whose key name suggests a secret and whose value is literal
+/// (neither empty, nor `~`, nor `null`).
 fn secrets_literals(text: &str) -> Vec<String> {
     let mut found_all = Vec::new();
     for line in text.lines() {
@@ -119,7 +119,7 @@ fn secrets_literals(text: &str) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Chargement et validation du format
+// Loading and validation of the format
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-PROD-3
@@ -276,7 +276,7 @@ fn profile_patterns_with_star() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Reconnaissance par le <hello>
+// Recognition by the <hello>
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-PROD-3
@@ -351,7 +351,7 @@ fn profile_registry_rejects_same_name_twice() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Réglages effectifs
+// Effective settings
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-PROD-3
@@ -412,7 +412,7 @@ fn profile_target_running_without_writable_running() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Valeurs par défaut (RFC 6243)
+// Default values (RFC 6243)
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6243-2-MUST-1, RFC6243-4.3-MUST-1, NSO-DEVICE-DEFAUTS-06
@@ -470,7 +470,7 @@ fn profile_malformed_capacity_defaults_rejected() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Profil Nokia SR OS du dépôt (écrit par WP120)
+// Nokia SR OS profile of the repository (written by WP120)
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-PROD-3, BRIEF-PROD-5
@@ -535,7 +535,7 @@ fn profile_sros_repository_without_vendor_model() {
 // exigence: BRIEF-PROD-3
 #[test]
 fn profile_no_secret() {
-    // Le détecteur reconnaît bien ce qu'il doit refuser.
+    // The detector does recognize what it must refuse.
     assert!(!secrets_literals("mot_de_passe: abc").is_empty());
     assert!(!secrets_literals("  cle_privee: \"x\"").is_empty());
     assert!(secrets_literals("mot_de_passe: ~\nname: ok").is_empty());

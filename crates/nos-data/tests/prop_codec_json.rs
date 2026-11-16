@@ -1,7 +1,7 @@
-//! Propriétés du codec JSON de `nos-data` (WP410T) : aller-retour, UTF-8 sans doublon, noms
-//! qualifiés, cohérence avec le codec XML, encodage déterministe, métadonnée `default`, robustesse
-//! face à des entrées hostiles. Les modules YANG d'exemple (`example-network`, `example-extra`) sont écrits par
-//! le projet, dans ce fichier ; ils sont identiques à ceux de `tests/codec_json.rs`.
+//! Properties of the JSON codec of `nos-data` (WP410T): round trip, UTF-8 without duplicates,
+//! qualified names, consistency with the XML codec, deterministic encoding, `default`
+//! metadata, robustness against hostile inputs. The sample YANG modules (`example-network`, `example-extra`) are
+//! written by the project, in this file; they are identical to those of `tests/codec_json.rs`.
 
 #[cfg(test)]
 mod tests {
@@ -115,7 +115,7 @@ module ex-extra {
 }
 "#;
 
-    /// Étiquettes NETCONF permises pour une erreur de lecture (contrat WP401, section 4).
+    /// NETCONF error tags allowed for a read error (WP401 contract, section 4).
     const READ_LABELS: [&str; 8] = [
         "malformed-message",
         "unknown-element",
@@ -215,9 +215,9 @@ module ex-extra {
         }
     }
 
-    // ------------------------------------------------------------ générateurs
+    // ------------------------------------------------------------ generators
 
-    /// Texte libre : caractères à échapper en JSON, accents, symboles, plan supplémentaire.
+    /// Free text: characters to escape in JSON, accents, symbols, supplementary plane.
     fn text() -> impl Strategy<Value = String> {
         "[a-zA-Z0-9 \"\\\\é€😀\n\t/:<>&']{0,12}"
     }
@@ -226,7 +226,7 @@ module ex-extra {
         "[a-zA-Z0-9 \"\\\\é€😀\n\t/:<>&']{1,8}"
     }
 
-    /// Texte sans caractère que XML normalise ou refuse (pour la comparaison avec le codec XML).
+    /// Text without any character that XML normalises or rejects (for the comparison with the XML codec).
     fn xml_text() -> impl Strategy<Value = String> {
         "[a-zA-Z0-9<>&\"'é][a-zA-Z0-9 <>&\"'é]{0,10}"
     }
@@ -353,8 +353,8 @@ module ex-extra {
         spec_with(xml_text().boxed(), xml_text().boxed())
     }
 
-    /// Construit l'arbre d'une spécification. `inverse` renverse l'ordre d'insertion des
-    /// collections `ordered-by system` ; les collections `ordered-by user` gardent leur ordre.
+    /// Builds the tree of a specification. `inverse` reverses the insertion order
+    /// of the collections `ordered-by system`; the collections `ordered-by user` keep their order.
     fn build(s: &Spec, inverse: bool) -> DataTree {
         let mut a = empty();
         let r = network();
@@ -420,7 +420,7 @@ module ex-extra {
             let v = if *count {
                 DataValue::Uint8(*n)
             } else {
-                // une lettre en tête : jamais lue comme un nombre par le membre `uint8`
+                // a letter first: never read as a number by the member `uint8`
                 DataValue::Chain(format!("x{text}"))
             };
             set(&mut a, &son(&r, "valeur"), v);
@@ -512,7 +512,7 @@ module ex-extra {
         a
     }
 
-    // ------------------------------------------------- vérificateur de doublons
+    // ------------------------------------------------- duplicate checker
 
     fn blanks(b: &[u8], i: &mut usize) {
         while *i < b.len() && matches!(b[*i], b' ' | b'\n' | b'\r' | b'\t') {
@@ -520,8 +520,8 @@ module ex-extra {
         }
     }
 
-    /// Lit une chaîne JSON à partir du guillemet ouvrant et rend son texte brut (échappements
-    /// non interprétés : deux orthographes d'un même nom restent distinctes, ce qui suffit ici).
+    /// Reads a JSON string from the opening quote and returns its raw text (escapes not
+    /// interpreted: two spellings of the same name stay distinct, which is enough here).
     fn read_string(b: &[u8], i: &mut usize) -> Option<Vec<u8>> {
         if b.get(*i) != Some(&b'"') {
             return None;
@@ -542,8 +542,8 @@ module ex-extra {
         None
     }
 
-    /// `Some(true)` : valeur bien formée sans membre en double ; `Some(false)` : doublon ;
-    /// `None` : texte mal formé.
+    /// `Some(true)`: well-formed value without duplicate
+    /// member; `Some(false)`: duplicate; `None`: malformed text.
     fn without_duplicate_value(b: &[u8], i: &mut usize) -> Option<bool> {
         blanks(b, i);
         match *b.get(*i)? {
@@ -624,9 +624,9 @@ module ex-extra {
         r == Some(true) && i == b.len()
     }
 
-    // --------------------------------------------------- générateur d'entrées hostiles
+    // --------------------------------------------------- hostile input generator
 
-    /// Un JSON quelconque, déjà écrit en texte, avec des noms de membres du schéma d'exemple.
+    /// Any JSON, already written as text, with member names from the sample schema.
     #[derive(Debug, Clone)]
     enum Day {
         Reads(String),
@@ -751,7 +751,7 @@ module ex-extra {
         })
     }
 
-    /// Un document valide et riche, point de départ des mutations.
+    /// A valid and rich document, starting point of the mutations.
     const BASE: &str = concat!(
         r#"{"ex-reseau:reseau":{"description":"coeur","mtu":1500,"debit":"9000000000","#,
         r#""ratio":"3.5","mode":"auto","options":"rapide","rafale":[null],"#,
@@ -788,8 +788,8 @@ module ex-extra {
         v
     }
 
-    /// Passe `bytes` à tous les décodeurs : aucun ne panique, chaque erreur a une étiquette de la
-    /// liste fermée du contrat, et un arbre lu se réécrit puis se relit à l'identique.
+    /// Passes `bytes` to all decoders: none panics, each error has a label from the closed list
+    /// of the contract, and a tree that is read back is rewritten then reread identically.
     fn attempt(bytes: &[u8]) -> Result<(), TestCaseError> {
         let strict = JsonDecodingOptions {
             max_depth: 3,
@@ -848,7 +848,7 @@ module ex-extra {
         Ok(())
     }
 
-    // ---------------------------------------------- arbres pour la métadonnée default
+    // ---------------------------------------------- trees for the default metadata
 
     #[derive(Debug, Clone)]
     struct DefaultsSpec {
@@ -873,8 +873,8 @@ module ex-extra {
             })
     }
 
-    /// Toutes les valeurs par défaut en usage sont présentes (marquées ou posées) : l'arbre est donc
-    /// sa propre « forme complète ».
+    /// All default values in use are present (marked or set):
+    /// the tree is therefore its own "complete form".
     fn build_defaults(s: &DefaultsSpec) -> DataTree {
         let mut a = empty();
         let r = network();
@@ -922,7 +922,7 @@ module ex-extra {
         a
     }
 
-    // ------------------------------------------------------------- propriétés
+    // ------------------------------------------------------------- properties
 
     proptest! {
         #![proptest_config(config())]
@@ -944,7 +944,7 @@ module ex-extra {
                 &decode_all(),
             );
             prop_assert_eq!(reread.as_ref(), Ok(&a));
-            // réencoder l'arbre relu donne les mêmes octets
+            // re-encoding the re-read tree gives the same bytes
             if let Ok(reread) = reread {
                 prop_assert_eq!(encoder_json(&reread, &options), text);
             }
@@ -975,13 +975,13 @@ module ex-extra {
             for (name, value) in root {
                 prop_assert!(name.contains(':'), "membre de premier niveau non qualifié : {}", name);
                 prop_assert_eq!(name.as_str(), "ex-reseau:reseau");
-                // dessous : nom simple, sauf le membre ajouté par l'autre module
+                // below: simple name, except the member added by the other module
                 let inner = value.as_object().unwrap();
                 for (key, sub) in inner {
                     if key.contains(':') {
                         prop_assert_eq!(key.as_str(), "ex-extra:bande");
                     }
-                    // les objets des listes n'ont que des noms simples
+                    // the objects of the lists only have simple names
                     if let Some(entries) = sub.as_array() {
                         for entry in entries {
                             if let Some(object_value) = entry.as_object() {
@@ -1026,7 +1026,7 @@ module ex-extra {
             for options in [encode_all(None, false), encode_all(Some(2), false), encode_all(None, true)] {
                 prop_assert_eq!(encoder_json(&a, &options), encoder_json(&b, &options));
             }
-            // et deux appels sur le même arbre donnent les mêmes octets
+            // and two calls on the same tree give the same bytes
             prop_assert_eq!(
                 encoder_json(&a, &encode_all(None, false)),
                 encoder_json(&a, &encode_all(None, false))
@@ -1049,7 +1049,7 @@ module ex-extra {
             let reread = decoder_json(&ctx(), text.as_bytes(), &JsonDecodingContext::Data, &reading);
             prop_assert_eq!(reread.as_ref(), Ok(&a));
             if let Ok(reread) = reread {
-                // les marques reviennent nœud par nœud (l'égalité les ignore)
+                // the marks come back node by node (equality ignores them)
                 for (path, view) in a.browse() {
                     let reread_entry = reread.obtain(&path);
                     prop_assert!(reread_entry.is_some(), "nœud perdu : {}", path);
@@ -1059,7 +1059,7 @@ module ex-extra {
                 }
                 prop_assert_eq!(encoder_json(&reread, &options), text.clone());
             }
-            // sans l'option, la métadonnée est refusée dès qu'un nœud est marqué
+            // without the option, the metadata is refused as soon as a node is marked
             if a.browse().any(|(_, v)| v.is_default()) {
                 let without = decoder_json(
                     &ctx(),

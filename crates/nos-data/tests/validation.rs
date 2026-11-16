@@ -1,18 +1,18 @@
-//! Tests d'acceptation (WP115T) : validation minimale (`validate`) et revalidation dans un nouveau
-//! schéma (`revalidate_in`) de `nos_data::validation`.
+//! Acceptance tests (WP115T): minimal validation (`validate`)
+//! and revalidation in a new schema (`revalidate_in`) of `nos_data::validation`.
 //!
-//! Les propriétés (L17, L18) sont dans `prop_validation.rs`. Les modules YANG sont inventés.
+//! The properties (L17, L18) are in `prop_validation.rs`. The YANG modules are invented.
 //!
-//! Écarts à la spec WP115T, tranchés en faveur du contrat accepté (`contrats/nos-data/data.md` et
-//! documentation de `validation.rs`) :
-//! - le `path` d'une erreur « obligatoire manquant » est celui du nœud **sous lequel** la feuille
-//!   devrait se trouver (son parent, conteneurs sans présence traversés), pas celui de la feuille ;
-//!   le nom de la feuille est dans le genre ;
-//! - `revalidate_in` ne lance les contrôles de `validate` que si la reconstruction est sans erreur :
-//!   le rapport de L11 à L14 ne contient donc **pas** l'erreur de `owner` (L15), et celui de
-//!   L16 contient 4 erreurs, pas 5.
+//! Spec deviations from WP115T, settled in favour of the
+//! accepted contract (`contrats/nos-data/data.md` and documentation of `validation.rs`):
+//! - the `path` of a "missing mandatory" error is that of the node **under which**
+//!   the leaf should be (its parent, presence-less containers traversed), not that
+//!   of the leaf; the name of the leaf is in the error kind;
+//! - `revalidate_in` runs the checks of `validate` only if the reconstruction is
+//!   error-free: the report of L11 to L14 therefore does **not** contain
+//!   the error of `owner` (L15), and that of L16 contains 4 errors, not 5.
 //!
-//! Notation : `i(n)` est le chemin `/t-data:root/interface[name='n']`.
+//! Notation: `i(n)` is the path `/t-data:root/interface[name='n']`.
 
 use std::sync::{Arc, OnceLock};
 
@@ -81,8 +81,8 @@ module t-valid {
 }
 "#;
 
-/// `t-data` en révision 2 : même nom et même espace de noms, autre révision. `@OBLIG@` est remplacé
-/// par `mandatory true;` ou par rien (variante qui permet une revalidation sans erreur).
+/// `t-data` in revision 2: same name and same namespace, other revision. `@OBLIG@` is replaced
+/// by `mandatory true;` or by nothing (variant that allows a revalidation without error).
 const T_DATA_R2: &str = r#"
 module t-donnees {
   yang-version 1.1; namespace "urn:nos:test:donnees"; prefix td;
@@ -146,25 +146,25 @@ fn build(modules: &[&str]) -> Arc<YangContext> {
     Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
 }
 
-/// Contexte V : `t-data` + `t-valid`.
+/// Context V: `t-data` + `t-valid`.
 fn ctx_v() -> Arc<YangContext> {
     static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| build(&[T_DATA, T_VALID])))
 }
 
-/// `t-data` révision 1 seul.
+/// `t-data` revision 1 only.
 fn ctx_r1() -> Arc<YangContext> {
     static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| build(&[T_DATA])))
 }
 
-/// `t-data` révision 2, avec `owner` obligatoire.
+/// `t-data` revision 2, with `owner` mandatory.
 fn ctx_r2() -> Arc<YangContext> {
     static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| build(&[&T_DATA_R2.replace("@OBLIG@", "mandatory true;")])))
 }
 
-/// `t-data` révision 2, `owner` facultatif.
+/// `t-data` revision 2, `owner` optional.
 fn ctx_r2_optional() -> Arc<YangContext> {
     static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| build(&[&T_DATA_R2.replace("@OBLIG@", "")])))
@@ -190,12 +190,12 @@ fn created(a: &mut DataTree, path: &str) {
     succeeded(a.create(&cur_path(path)), path);
 }
 
-/// Arbre vide dans V.
+/// Empty tree in V.
 fn tree_empty_v() -> DataTree {
     DataTree::new(ctx_v())
 }
 
-/// Arbre minimal valide dans V : `system/contact` seul.
+/// Minimal valid tree in V: `system/contact` only.
 fn tree_v() -> DataTree {
     let mut a = tree_empty_v();
     txt(&mut a, "/t-valid:systeme/contact", "ops@example");
@@ -223,7 +223,7 @@ fn report_of<T>(r: Result<T, ValidationReport>, what: &str) -> ValidationReport 
     }
 }
 
-/// Genre d'erreur attendu, sans les textes que le contrat laisse libres (`reason`, `message`).
+/// Expected error kind, without the texts that the contract leaves free (`reason`, `message`).
 #[derive(Debug, Clone, Copy)]
 enum G {
     Mandatory(&'static str),
@@ -234,7 +234,7 @@ enum G {
     Key(&'static str),
 }
 
-/// Forme comparable d'un genre : (discriminant et argument, `error-tag`, `error-app-tag`).
+/// Comparable form of a kind: (discriminant and argument, `error-tag`, `error-app-tag`).
 type Code = (String, &'static str, Option<&'static str>);
 
 fn code_expected(g: G) -> Code {
@@ -258,17 +258,17 @@ fn code_obtained(g: &ValidationKind) -> (String, Option<&'static str>) {
         ValidationKind::NodeUnknown => ("inconnu".to_owned(), None),
         ValidationKind::InvalidValue { value, .. } => (format!("valeur:{value}"), None),
         ValidationKind::MissingKey { name } => (format!("cle:{name}"), None),
-        // Variantes ajoutées en J2 (WP201) : jamais attendues par ces tests ; un code distinct fait échouer
-        // la comparaison si l'une d'elles apparaît.
-        // Inaccessible tant que les variantes J2 ne sont pas fusionnées ; autorisé pour ce seul bras.
+        // Variants added in J2 (WP201): never expected by these tests; a distinct
+        // code makes the comparison fail if one of them appears. Unreachable as
+        // long as the J2 variants are not merged; allowed for this arm only.
         #[allow(unreachable_patterns)]
         other => (format!("autre:{other:?}"), None),
     };
     (code, app)
 }
 
-/// Vérifie que le rapport contient **exactement** `expected` (chemin, genre, étiquettes), trié par
-/// chemin, sans doublon, avec un message non vide. Les chemins attendus sont tous distincts.
+/// Checks that the report contains **exactly** `expected` (path, kind, labels), sorted by path,
+/// without duplicates, with a non-empty message. The expected paths are all distinct.
 fn verify(r: &ValidationReport, expected: Vec<(String, G)>, what: &str) {
     let mut expected: Vec<(DataPath, Code)> = expected
         .into_iter()
@@ -326,7 +326,7 @@ fn l01_tree_valid() {
     txt(&mut a, "/t-valid:services/port-tcp", "830");
     txt(&mut a, "/t-valid:options/a1", "x");
     must_be_valid(&a, "arbre complet");
-    // La portée Tout accepte aussi un arbre valide.
+    // The Any scope also accepts a valid tree.
     assert!(
         validate(
             &a,
@@ -352,7 +352,7 @@ fn l02_mandatory_root() {
         "arbre vide",
     );
 
-    // Même résultat quand le conteneur existe (autre feuille présente) mais pas `contact`.
+    // Same result when the container exists (another leaf present) but not `contact`.
     let mut b = tree_empty_v();
     txt(&mut b, "/t-valid:systeme/fuseau", "UTC");
     let r = report_of(validate_config(&b), "systeme sans contact");
@@ -382,12 +382,12 @@ fn l03_mandatory_in_entry() {
 // exigence: RFC7950-7.6.5-MUST-3
 #[test]
 fn l04_mandatory_under_presence() {
-    // `watch` absent : `threshold` n'est pas exigé.
+    // `watch` absent: `threshold` is not required.
     let mut a = tree_v();
     created(&mut a, &i("a"));
     must_be_valid(&a, "surveillance absent");
 
-    // `watch` présent sans `threshold` : erreur sous `watch`.
+    // `watch` present without `threshold`: error under `watch`.
     let mut b = tree_v();
     created(&mut b, &format!("{}/surveillance", i("a")));
     let r = report_of(validate_config(&b), "surveillance vide");
@@ -398,7 +398,7 @@ fn l04_mandatory_under_presence() {
         "surveillance vide",
     );
 
-    // `watch` avec une autre feuille mais sans `threshold` : même erreur.
+    // `watch` with another leaf but without `threshold`: same error.
     txt(&mut b, &format!("{}/surveillance/periode", i("a")), "60");
     let r = report_of(validate_config(&b), "surveillance sans seuil");
     assert_eq!(r.errors.len(), 1);
@@ -408,7 +408,7 @@ fn l04_mandatory_under_presence() {
         "surveillance sans seuil",
     );
 
-    // Avec `threshold` : valide.
+    // With `threshold`: valid.
     txt(&mut b, &format!("{}/surveillance/seuil", i("a")), "5");
     must_be_valid(&b, "surveillance complet");
 }
@@ -417,10 +417,10 @@ fn l04_mandatory_under_presence() {
 // exigence: RFC7950-7.6.5-MUST-2
 #[test]
 fn l05_mandatory_in_case() {
-    // Aucun nœud du choix `mode` : pas d'erreur.
+    // No node of the choice `mode`: no error.
     must_be_valid(&tree_v(), "options absent");
 
-    // `a2` (cas `a`) sans `a1` : erreur sous `options`.
+    // `a2` (case `a`) without `a1`: error under `options`.
     let mut a = tree_v();
     txt(&mut a, "/t-valid:options/a2", "y");
     let r = report_of(validate_config(&a), "a2 sans a1");
@@ -431,16 +431,16 @@ fn l05_mandatory_in_case() {
         "a2 sans a1",
     );
 
-    // `a1` ajouté : valide.
+    // `a1` added: valid.
     txt(&mut a, "/t-valid:options/a1", "x");
     must_be_valid(&a, "cas a complet");
 
-    // `b1` (cas `b`) : `a1` n'est pas exigé.
+    // `b1` (case `b`): `a1` is not required.
     let mut b = tree_v();
     txt(&mut b, "/t-valid:options/b1", "z");
     must_be_valid(&b, "cas b");
 
-    // `a1` seul : valide.
+    // `a1` alone: valid.
     let mut c = tree_v();
     txt(&mut c, "/t-valid:options/a1", "x");
     must_be_valid(&c, "a1 seul");
@@ -450,10 +450,10 @@ fn l05_mandatory_in_case() {
 // exigence: RFC7950-7.9.4-MUST-1, RFC7950-15.6-MUST-1
 #[test]
 fn l06_mandatory_choice() {
-    // `services` absent : pas d'erreur.
+    // `services` absent: no error.
     must_be_valid(&tree_v(), "services absent");
 
-    // `services` présent sans aucun cas : erreur de choix obligatoire.
+    // `services` present without any case: mandatory choice error.
     let mut a = tree_v();
     created(&mut a, "/t-valid:services");
     let r = report_of(validate_config(&a), "services vide");
@@ -465,7 +465,7 @@ fn l06_mandatory_choice() {
     assert_eq!(r.errors[0].netconf_label(), "data-missing");
     assert_eq!(r.errors[0].application_label(), Some("missing-choice"));
 
-    // Un nœud de l'un ou l'autre cas suffit.
+    // A node of either case is enough.
     let mut b = tree_v();
     txt(&mut b, "/t-valid:services/port-tcp", "830");
     must_be_valid(&b, "cas tcp");
@@ -475,7 +475,7 @@ fn l06_mandatory_choice() {
 }
 
 // L07
-// exigence-na: RFC7950-8.1-MUST-6 portée config : règle propre au contrat de nos-data, pas une exigence de la RFC
+// exigence-na: RFC7950-8.1-MUST-6 config scope: rule specific to the nos-data contract, not a requirement of the RFC
 #[test]
 fn l07_scope_config() {
     let mut a = tree_v();
@@ -496,7 +496,7 @@ fn l07_scope_config() {
         "portée Config",
     );
 
-    // Par défaut, la portée est Config.
+    // By default, the scope is Config.
     let r = report_of(validate_config(&a), "portée par défaut");
     verify(
         &r,
@@ -504,7 +504,7 @@ fn l07_scope_config() {
         "portée par défaut",
     );
 
-    // Portée Tout : les nœuds config false sont permis.
+    // Any scope: config false nodes are allowed.
     assert!(
         validate(
             &a,
@@ -538,16 +538,16 @@ fn l08_all_errors_sorted() {
         "quatre défauts",
     );
 
-    // Déterminisme : mêmes entrées, même rapport.
+    // Determinism: same inputs, same report.
     let r2 = report_of(validate_config(&a), "quatre défauts, deuxième appel");
     assert_eq!(r, r2);
 }
 
 // L09
-// exigence-na: RFC7950-15.6-MUST-1 étiquette d'ErreurDonnees::Validation : règle propre au contrat de nos-data
+// exigence-na: RFC7950-15.6-MUST-1 label of ErreurDonnees::Validation: rule specific to the nos-data contract
 #[test]
 fn l09_report_in_error_data() {
-    // Deux erreurs d'étiquettes différentes : la première du rapport donne l'étiquette.
+    // Two errors with different labels: the first one in the report gives the label.
     let mut a = tree_empty_v();
     created(&mut a, "/t-valid:services");
     let r = report_of(validate_config(&a), "deux défauts");
@@ -599,7 +599,7 @@ fn l10_revalidate_same_schema() {
     assert_eq!(a2.size(), a.size());
 }
 
-// L10 (suite : les nœuds marqués « défaut » sont ignorés, même dans le même schéma)
+// L10 (continued: nodes marked "default" are ignored, even in the same schema)
 // exigence: RFC7950-8.1-MUST-6
 #[test]
 fn l10b_revalidate_ignores_marks() {
@@ -621,7 +621,7 @@ fn l10b_revalidate_ignores_marks() {
     assert!(a2.obtain(&cur_path(&format!("{}/mtu", i("a")))).is_none());
 }
 
-/// Arbre de `t-data` révision 1 avec une interface `a` acceptable en révision 2.
+/// Tree of `t-data` revision 1 with an interface `a` acceptable in revision 2.
 fn tree_r1_compatible() -> DataTree {
     let mut a = tree_r1();
     txt(&mut a, &format!("{}/mtu", i("a")), "1400");
@@ -630,8 +630,8 @@ fn tree_r1_compatible() -> DataTree {
     a
 }
 
-/// Revalidation fautive en révision 2 : le rapport ne contient que les erreurs de reconstruction (le
-/// contrat ne lance les contrôles de `validate` qu'après une reconstruction sans erreur).
+/// Faulty revalidation in revision 2: the report contains only the reconstruction errors
+/// (the contract runs the checks of `validate` only after an error-free reconstruction).
 fn revalidate_to_r2(a: &DataTree, what: &str) -> ValidationReport {
     report_of(revalidate_in(a, &ctx_r2()), what)
 }
@@ -652,7 +652,7 @@ fn l11_revalidate_restricted_range() {
 }
 
 // L12
-// exigence-na: RFC7950-8.1-MUST-6 nœud retiré du modèle : cas propre à la revalidation de nos-data
+// exigence-na: RFC7950-8.1-MUST-6 node removed from the model: case specific to the nos-data revalidation
 #[test]
 fn l12_revalidate_removed_node() {
     let mut a = tree_r1_compatible();
@@ -702,7 +702,7 @@ fn l14_revalidate_added_key() {
 // exigence: RFC7950-7.6.5-MUST-1
 #[test]
 fn l15_revalidate_mandatory_new() {
-    // Reconstruction sans erreur : les contrôles de `validate` s'exécutent dans le nouveau schéma.
+    // Error-free reconstruction: the checks of `validate` run in the new schema.
     let a = tree_r1_compatible();
     let r = report_of(revalidate_in(&a, &ctx_r2()), "proprietaire absent");
     assert_eq!(r.errors.len(), 1);
@@ -712,7 +712,7 @@ fn l15_revalidate_mandatory_new() {
         "proprietaire absent",
     );
 
-    // Un arbre vide donne la même erreur : `root` est un conteneur sans présence.
+    // An empty tree gives the same error: `root` is a presence-less container.
     let r = report_of(revalidate_in(&tree_r1(), &ctx_r2()), "arbre vide");
     assert_eq!(r.errors.len(), 1);
     verify(
@@ -746,7 +746,7 @@ fn l16_revalidate_all_errors() {
     );
 }
 
-// L19 (cas ajouté : revalidation réussie dans un nouveau schéma)
+// L19 (case added: successful revalidation in a new schema)
 // exigence: RFC7950-8.1-MUST-6
 #[test]
 fn l19_revalidate_to_compatible_schema() {
@@ -769,7 +769,7 @@ fn l19_revalidate_to_compatible_schema() {
     );
 }
 
-// L19 (suite : les défauts de l'ancien modèle sont ignorés)
+// L19 (continued: defaults of the old model are ignored)
 // exigence: RFC7950-8.1-MUST-6
 #[test]
 fn l19b_revalidate_ignores_old_model_defaults() {

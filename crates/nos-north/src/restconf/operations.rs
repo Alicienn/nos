@@ -1,4 +1,4 @@
-//! RPC et actions RESTCONF. Les opérations exécutées passent par la façade `Core`.
+//! RESTCONF RPCs and actions. Executed operations go through the `Core` facade.
 
 use std::sync::Arc;
 
@@ -14,8 +14,8 @@ use super::request::HttpMethod;
 use crate::errors::{NorthError, ErrorLabel, SituationHttp, ErrorType};
 use crate::tls::{NorthboundTarget, ListenersContext};
 
-/// Traite une requête sur `/restconf/operations[/...]` : `GET` de la liste, `POST` d'une RPC.
-/// Les erreurs du schéma et du cœur sont rendues au format RESTCONF.
+/// Handles a request on `/restconf/operations[/...]`: `GET` of the list, `POST` of an RPC.
+/// Schema and core errors are returned in RESTCONF format.
 pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> RestconfResponse {
     let path = request.uri.split('?').next().unwrap_or_default();
     if path == "/restconf/operations" || path == "/restconf/operations/" {
@@ -49,7 +49,7 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
     execute(context, request, NorthboundTarget::Server(operation), schema).await
 }
 
-/// Exécute une action portée par un nœud de données, avec ses clés de liste.
+/// Executes an action carried by a data node, with its list keys.
 pub async fn execute_action(
     context: &ListenersContext,
     request: &RestconfRequest,
@@ -66,7 +66,7 @@ pub async fn execute_action(
     ) {
         return error_response(&e, SituationHttp::General, format_output(request));
     }
-    // Les actions `ncs:devices/device` sont déclarées et exécutées sur le schéma serveur.
+    // The `ncs:devices/device` actions are declared and executed on the server schema.
     execute_authorized(
         context,
         request,

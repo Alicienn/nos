@@ -1,4 +1,4 @@
-//! Migration en ligne des configurations entre deux empreintes de schéma.
+//! Online migration of configurations between two schema fingerprints.
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -243,7 +243,7 @@ fn convert<'a>(
             }
         }
     }
-    // Toute feuille obligatoire absente et sans défaut bloque la migration.
+    // Any mandatory leaf that is absent and has no default blocks the migration.
     for root in target.roots() {
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
@@ -349,39 +349,39 @@ fn persist(
     )
 }
 
-/// Périmètre des équipements convertis par un plan.
+/// Scope of the devices converted by a plan.
 #[derive(Debug, Clone)]
 pub enum MigrationScope {
-    /// Tous les équipements qui possèdent une configuration.
+    /// All devices that have a configuration.
     All,
-    /// La liste exacte des équipements concernés.
+    /// The exact list of devices concerned.
     Devices(Vec<DeviceId>),
 }
 
-/// Renommage explicite d'un chemin YANG vers un autre.
+/// Explicit rename of a YANG path to another one.
 #[derive(Debug, Clone)]
 pub struct Rename {
-    /// Chemin présent dans l'ancien schéma.
+    /// Path present in the old schema.
     pub de: DataPath,
-    /// Chemin présent dans le nouveau schéma.
+    /// Path present in the new schema.
     pub to: DataPath,
 }
 
-/// Description immuable de la conversion à préparer.
+/// Immutable description of the conversion to prepare.
 #[derive(Debug, Clone)]
 pub struct PlanMigration {
-    /// Empreinte du schéma source.
+    /// Fingerprint of the source schema.
     pub old: SchemaFingerprint,
-    /// Empreinte du schéma cible.
+    /// Fingerprint of the target schema.
     pub new: SchemaFingerprint,
-    /// Équipements inclus dans la migration.
+    /// Devices included in the migration.
     pub scope: MigrationScope,
-    /// Renommages fournis par l'administrateur.
+    /// Renames provided by the administrator.
     pub renames: Vec<Rename>,
 }
 
 impl PlanMigration {
-    /// Crée un plan; un renommage vers un chemin absent du schéma cible est incompatible.
+    /// Creates a plan; a rename to a path absent from the target schema is incompatible.
     pub fn new(
         old: SchemaFingerprint,
         new: SchemaFingerprint,
@@ -397,94 +397,94 @@ impl PlanMigration {
     }
 }
 
-/// Nature d'un changement entre les deux modèles.
+/// Nature of a change between the two models.
 #[derive(Debug, Clone)]
 pub enum ChangeKind {
-    /// Une nouvelle feuille reçoit sa valeur par défaut.
+    /// A new leaf receives its default value.
     AddWithDefault {
-        /// Valeur inscrite pour satisfaire le nouveau modèle.
+        /// Value written to satisfy the new model.
         value: String,
     },
-    /// Un chemin a disparu du schéma cible.
+    /// A path has disappeared from the target schema.
     Deletion,
-    /// La représentation typée du chemin a changé.
+    /// The typed representation of the path has changed.
     ConversionType {
         /// Type source.
         de: String,
-        /// Type cible.
+        /// Target type.
         to: String,
     },
-    /// Le chemin a été déplacé selon le plan.
+    /// The path was moved according to the plan.
     Rename {
-        /// Chemin cible du renommage explicite.
+        /// Target path of the explicit rename.
         to: DataPath,
     },
 }
 
-/// Changement de modèle que le rapport présente à l'administrateur.
+/// Model change that the report presents to the administrator.
 #[derive(Debug, Clone)]
 pub struct ModelChange {
-    /// Chemin concerné.
+    /// Path concerned.
     pub path: DataPath,
-    /// Conversion proposée.
+    /// Proposed conversion.
     pub kind: ChangeKind,
 }
 
-/// Cause qui empêche la conversion d'une configuration.
+/// Cause that prevents the conversion of a configuration.
 #[derive(Debug, Clone)]
 pub enum ProblemKind {
-    /// Une feuille obligatoire n'a pas de valeur par défaut.
+    /// A mandatory leaf has no default value.
     MandatoryWithoutDefault,
-    /// La valeur enregistrée ne respecte pas le nouveau type.
+    /// The stored value does not respect the new type.
     ValueOutOfType {
-        /// Valeur textuelle qui ne passe pas la validation cible.
+        /// Textual value that fails the target validation.
         value: String,
     },
-    /// Le nouveau type n'accepte pas la forme textuelle de l'ancienne valeur.
+    /// The new type does not accept the textual form of the old value.
     NonConvertibleType,
-    /// Une clé de liste a changé et ne permet plus d'identifier la même entrée.
+    /// A list key has changed and no longer identifies the same entry.
     ChangedKey,
 }
 
-/// Problème de compatibilité identifié pour un équipement et un chemin.
+/// Compatibility problem identified for a device and a path.
 #[derive(Debug, Clone)]
 pub struct MigrationProblem {
-    /// Équipement dont la configuration est concernée.
+    /// Device whose configuration is concerned.
     pub device: DeviceId,
-    /// Chemin qui ne peut pas être converti.
+    /// Path that cannot be converted.
     pub path: DataPath,
-    /// Cause de l'incompatibilité.
+    /// Cause of the incompatibility.
     pub kind: ProblemKind,
 }
 
-/// Résultat sans écriture de l'analyse de compatibilité.
+/// Result without write of the compatibility analysis.
 #[derive(Debug, Clone)]
 pub struct CompatibilityReport {
-    /// Vrai si toutes les configurations visées sont convertibles.
+    /// True if all the targeted configurations are convertible.
     pub compatible: bool,
-    /// Modifications de schéma relevées.
+    /// Schema changes found.
     pub changes: Vec<ModelChange>,
-    /// Problèmes qui bloquent le lancement.
+    /// Problems that block the launch.
     pub problems: Vec<MigrationProblem>,
-    /// Nombre d'équipements dans le périmètre.
+    /// Number of devices in scope.
     pub affected_devices: u64,
-    /// Nombre de nœuds retirés.
+    /// Number of nodes removed.
     pub removed_nodes: u64,
 }
 
-/// Limites appliquées avant chaque lot de conversion.
+/// Limits applied before each conversion batch.
 #[derive(Debug, Clone)]
 pub struct OptionsMigration {
-    /// Nombre maximal d'équipements dans un lot (défaut 50, maximum 1000).
+    /// Maximum number of devices in a batch (default 50, maximum 1000).
     pub devices_per_batch: usize,
-    /// Pause entre les lots pour réduire la pression sur les écritures nord.
+    /// Pause between batches to reduce pressure on northbound writes.
     pub pause_between_batches: Duration,
-    /// Durée maximale d'un lot, par défaut une seconde.
+    /// Maximum duration of a batch, default one second.
     pub batch_max_duration: Duration,
 }
 
 impl Default for OptionsMigration {
-    /// Rend les limites par défaut du contrat J8.
+    /// Returns the default limits of the J8 contract.
     fn default() -> Self {
         Self {
             devices_per_batch: 50,
@@ -495,7 +495,7 @@ impl Default for OptionsMigration {
 }
 
 impl OptionsMigration {
-    /// Refuse des bornes hors contrat et toute échéance qui déborde avant de commencer un lot.
+    /// Refuses bounds outside the contract, and any deadline that overflows before starting a batch.
     pub fn verify(&self) -> Result<(), StorageError> {
         if self.devices_per_batch == 0
             || self.devices_per_batch > 1000
@@ -516,45 +516,45 @@ impl OptionsMigration {
     }
 }
 
-/// État durable ou transitoire de la migration.
+/// Durable or transitional state of the migration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MigrationState {
-    /// Le contrôle de compatibilité est terminé, aucun lot n'est écrit.
+    /// The compatibility check is finished, no batch is written.
     Prepared,
-    /// La migration a commencé et son curseur est persisté.
+    /// The migration has started and its cursor is persisted.
     InProgress {
-        /// Nombre de lots déjà appliqués.
+        /// Number of batches already applied.
         done_batches: u64,
-        /// Nombre total de lots planifiés.
+        /// Total number of planned batches.
         total_batches: u64,
-        /// Nombre d'équipements convertis.
+        /// Number of devices converted.
         migrated_devices: u64,
     },
-    /// Tous les équipements du périmètre utilisent le nouveau schéma.
+    /// All devices in scope use the new schema.
     Terminated,
-    /// Les équipements déjà migrés ont été reconvertis.
+    /// Devices already migrated have been converted again.
     WasCancelled,
-    /// Une interruption a empêché de poursuivre; compteurs durables du dernier lot réussi.
+    /// An interruption prevented continuing; durable counters of the last successful batch.
     Interrupted {
-        /// Lots convertis et validés avant interruption.
+        /// Batches converted and validated before the interruption.
         done_batches: u64,
-        /// Nombre total de lots prévus.
+        /// Total number of planned batches.
         total_batches: u64,
-        /// Équipements convertis et validés avant interruption.
+        /// Devices converted and validated before the interruption.
         migrated_devices: u64,
     },
-    /// Annulation en cours; le curseur désigne les lots inversés durablement.
+    /// Rollback in progress; the cursor designates the batches durably reversed.
     CancellationInProgress {
-        /// Lots inversés et validés.
+        /// Batches reversed and validated.
         cancelled_batches: u64,
-        /// Nombre total de lots à inverser.
+        /// Total number of batches to reverse.
         total_batches: u64,
-        /// Équipements reconvertis et validés.
+        /// Devices reconverted and validated.
         cancelled_devices: u64,
     },
 }
 
-/// Contrôle et exécution d'une migration de schéma.
+/// Control and execution of a schema migration.
 #[derive(Debug)]
 pub struct Migration {
     report: CompatibilityReport,
@@ -568,7 +568,7 @@ pub struct Migration {
 }
 
 impl Migration {
-    /// Analyse la portée et prépare un rapport sans écrire dans le magasin.
+    /// Analyzes the scope and prepares a report without writing to the store.
     pub fn prepare(
         store: Arc<Store>,
         old: Arc<YangContext>,
@@ -624,7 +624,7 @@ impl Migration {
                 Err(e) => return Err(e),
             }
         }
-        // Les changements de modèle sont présentés à partir des feuilles déclarées dans le schéma source.
+        // Model changes are presented from the leaves declared in the source schema.
         for root in old.roots() {
             let mut stack = vec![root];
             while let Some(n) = stack.pop() {
@@ -677,13 +677,13 @@ impl Migration {
         })
     }
 
-    /// Rend le rapport calculé par [`Migration::prepare`].
+    /// Returns the report computed by [`Migration::prepare`].
     pub fn report(&self) -> &CompatibilityReport {
         let _ = (&self.old, &self.new, &self.plan);
         &self.report
     }
 
-    /// Lance la migration si le rapport est compatible et persiste son état initial.
+    /// Launches the migration if the report is compatible, and persists its initial state.
     pub fn launch(&self, options: OptionsMigration) -> Result<(), StorageError> {
         options.verify()?;
         if !self.report.compatible {
@@ -767,7 +767,7 @@ impl Migration {
         ])
     }
 
-    /// Convertit et valide le prochain lot comme un commit atomique.
+    /// Converts and validates the next batch as an atomic commit.
     pub fn execute_batch(&self) -> Result<MigrationState, StorageError> {
         if self.ids.is_empty() {
             return Ok(MigrationState::Terminated);
@@ -831,7 +831,7 @@ impl Migration {
         }
     }
 
-    /// Rend l'état courant de la migration.
+    /// Returns the current state of the migration.
     pub fn state(&self) -> Result<MigrationState, StorageError> {
         if self.ids.is_empty() {
             return Ok(MigrationState::Terminated);
@@ -860,7 +860,7 @@ impl Migration {
         }
     }
 
-    /// Recharge l'état durable et prépare la reprise de la migration.
+    /// Reloads the durable state and prepares the resumption of the migration.
     pub fn resume(
         store: Arc<Store>,
         old: Arc<YangContext>,
@@ -885,7 +885,7 @@ impl Migration {
         Ok(migration)
     }
 
-    /// Reconduit les lots déjà écrits vers l'ancien schéma, lot par lot.
+    /// Replays the batches already written back to the old schema, batch by batch.
     pub fn cancel(&self) -> Result<(), StorageError> {
         loop {
             let mut p = do_load(&self.store)?;
@@ -955,7 +955,7 @@ impl Migration {
         }
     }
 
-    /// Lit une configuration convertie en mémoire dans le schéma cible.
+    /// Reads a configuration converted in memory into the target schema.
     pub fn read_config_during(
         &self,
         id: &DeviceId,
@@ -987,7 +987,7 @@ impl Migration {
         }
     }
 
-    /// Rend l'empreinte à utiliser pour écrire la configuration de cet équipement.
+    /// Returns the fingerprint to use to write the configuration of this device.
     pub fn schema_of(&self, id: &DeviceId) -> Result<SchemaFingerprint, StorageError> {
         if matches!(self.store.read_config(id, &self.new), Ok(Some(_))) {
             Ok(self.new.fingerprint())

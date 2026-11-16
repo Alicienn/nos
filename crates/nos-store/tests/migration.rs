@@ -1,4 +1,4 @@
-//! Scénarios verrouillés pour la migration de configurations entre deux schémas YANG.
+//! Locked scenarios for the migration of configurations between two YANG schemas.
 
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -101,8 +101,8 @@ module ex-mig {
 }
 "#;
 
-// Correction de l'orchestrateur (WP826) : le schéma cible porte une révision, sinon son empreinte
-// (nom + révision des modules) est celle de MODULE_V1.
+// Orchestrator fix (WP826): the target schema carries a revision, otherwise its fingerprint
+// (name + revision of the modules) is that of MODULE_V1.
 fn module_v2(variant: char) -> String {
     let mtu_type = if variant == 'E' { "uint8" } else { "uint16" };
     let mtu_default = match variant {
@@ -790,7 +790,7 @@ fn mig_write_failure_during_batch_state_intact() -> Outcome<()> {
     let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('A')?;
-    // Correction de l'orchestrateur (WP826) : 120 équipements, pour que le deuxième lot de 50 soit un lot du milieu.
+    // Orchestrator fix (WP826): 120 devices, so that the second batch of 50 is a middle batch.
     let ids = devices(&store, &a, 120, 1500, 100)?;
     let gateway = Arc::new(TestGateway::new_value(Arc::clone(&store))?);
     store.attach_replication(gateway.clone())?;

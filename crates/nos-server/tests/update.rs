@@ -1,4 +1,4 @@
-//! Tests d’acceptation de la mise à jour progressive d’une grappe.
+//! Acceptance tests for the progressive update of a cluster.
 
 use std::{
     error::Error,

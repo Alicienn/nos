@@ -1,11 +1,11 @@
-//! Propriétés du client gNMI de `nos-connect` (WP510T) : le décodage de messages, de chemins et de
-//! valeurs ne panique jamais et ne rend que des erreurs typées ; aller-retour protobuf exact ;
-//! la projection d'une édition en `SetRequest` respecte l'ordre `delete`, `replace`, `update`, et
-//! ce qui est encodé redonne le plan (`BRIEF-SIG-1`).
+//! Properties of the gNMI client of `nos-connect` (WP510T): decoding of messages, paths and values
+//! never panics and returns only typed errors; exact protobuf round trip; projection of an
+//! edit into `SetRequest` respects the order `delete`, `replace`, `update`, and what is encoded yields
+//! back the plan (`BRIEF-SIG-1`).
 //!
-//! Les modules YANG et les valeurs sont inventés pour ces tests. Chaque bloc `proptest!` fixe
-//! `failure_persistence: None`. Ces propriétés sont rouges tant que `decoder_message_gnmi` & co
-//! (WP510) sont des squelettes (`unimplemented!`).
+//! The YANG modules and values are invented for these tests. Each `proptest!` block sets
+//! `failure_persistence: None`. These properties stay red as long as `decoder_message_gnmi` & co
+//! (WP510) are skeletons (`unimplemented!`).
 
 #[cfg(test)]
 mod tests {
@@ -68,7 +68,7 @@ module t-reseau {
         }
     }
 
-    // ------------------------------------------------------------------ stratégies
+    // ------------------------------------------------------------------ strategies
 
     fn origin() -> impl Strategy<Value = GnmiOrigin> {
         prop_oneof![
@@ -220,7 +220,7 @@ module t-reseau {
         fn z01_propriete_decodeur_proptest(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
             for kind in KINDS {
                 let r = decoder_message_gnmi(&bytes, kind);
-                // Jamais de panique ; seule erreur permise : `InvalidGnmiResponse`.
+                // Never a panic; the only permitted error: `InvalidGnmiResponse`.
                 assert!(
                     matches!(r, Ok(_) | Err(ConnectionError::InvalidGnmiResponse { .. })),
                     "{kind:?} : {r:?}"
@@ -234,7 +234,7 @@ module t-reseau {
             for o in [GnmiOrigin::Native, GnmiOrigin::Openconfig] {
                 match GnmiPath::parse(&text, o) {
                     Ok(c) => {
-                        // Bornes de `GnmiLimits` respectées par tout chemin accepté.
+                        // Bounds of `GnmiLimits` respected by every accepted path.
                         assert!(c.elements.len() <= 64);
                         assert!(c.elements.iter().all(|e| !e.name.is_empty() && e.name.len() <= 256));
                         assert!(c.elements.iter().all(|e| e.keys.values().all(|v| v.len() <= 1024)));
@@ -282,9 +282,9 @@ module t-reseau {
             let decode = decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest)
                 .expect("décodage de ce qui vient d'être encodé");
             assert_eq!(decode, message);
-            // Encodage déterministe.
+            // Deterministic encoding.
             assert_eq!(encoder_message_gnmi(&message).expect("encodage"), bytes);
-            // Le texte affiché d'un chemin s'analyse en le même chemin.
+            // The displayed text of a path parses back to the same path.
             for c in plan.deletions.iter().chain(plan.updates.iter().map(|m| &m.path)) {
                 let reread = GnmiPath::parse(&c.to_string(), c.origin.clone());
                 assert_eq!(reread.as_ref().ok(), Some(c), "{c}");
@@ -359,14 +359,14 @@ module t-reseau {
                 5 => Some(oc(vec![vlan("v31")])),
                 _ => None,
             }).collect();
-            // Suppressions et mises à jour : dans l'ordre de l'édition ; un seul remplacement au plus.
+            // Deletions and updates: in edit order; at most one replacement.
             assert_eq!(plan.deletions, attendu_suppr);
             let chemins_maj: Vec<GnmiPath> = plan.updates.iter().map(|m| m.path.clone()).collect();
             assert_eq!(chemins_maj, attendu_maj);
             assert_eq!(plan.replacements.len(), usize::from(chosen_items.contains(&2)));
             assert_eq!(plan.operation_count(), chosen_items.len());
             assert_eq!(plan.is_empty(), chosen_items.is_empty());
-            // Ce qui est encodé redonne le plan (le plan affiché est ce qui part).
+            // What is encoded yields back the plan (the displayed plan is what is sent).
             let message = MessageGnmi::WriteRequest(plan);
             let bytes = encoder_message_gnmi(&message).expect("encodage");
             assert_eq!(

@@ -1,42 +1,42 @@
-//! Valeurs typées des feuilles YANG (contrat de WP102).
+//! Typed values of YANG leaves (contract of WP102).
 //!
-//! Une [`DataValue`] est toujours **conservée en forme canonique** (RFC 7950 §9.1). `Eq`, `Hash` et
-//! `Ord` dérivés comparent les variantes et leurs valeurs : l'ordre est numérique dans une variante
-//! entière et sert au tri des listes « système ». Une `DataValue` n'entre dans un arbre que si elle est conforme au type
-//! de la feuille (invariant I1) ; toute vérification passe par `NodeSchema::canonize` de M1.
+//! A [`DataValue`] is always **kept in canonical form** (RFC 7950 §9.1). Derived `Eq`, `Hash` and
+//! `Ord` compare variants and their values: the order is numeric within an integer variant
+//! and is used to sort "system" lists. A `DataValue` enters a tree only if it conforms to the type
+//! of the leaf (invariant I1); every check goes through `NodeSchema::canonize` of M1.
 //!
-//! # Aller-retour (I14)
+//! # Round trip (I14)
 //!
-//! Pour une union chevauchante, la variante peut changer à la relecture XML : `Chain("42")` et
-//! `Uint8(42)` restent distinctes comme `DataValue`. Les comparaisons dans l'arbre et le diff utilisent
-//! la forme canonique du type de feuille pour traiter ces variantes comme équivalentes. L'analyse
-//! XML choisit toujours le premier membre accepté selon RFC 7950 §9.12 (et le JSON suit RFC 7951 §6.10).
-//! `decimal64` (même `mantissa` et même `digits`),
-//! `identityref` (`module:name`), `instance-identifier` (voir la limite ci-dessous) et `bits` (ordre
-//! des positions). La forme canonique n'est pas nécessairement injective pour les branches d'une
+//! For an overlapping union, the variant may change on XML re-reading: `Chain("42")` and
+//! `Uint8(42)` remain distinct like `DataValue`. Comparisons in the tree and the diff use
+//! the canonical form of the leaf type to treat these variants as equivalent. XML parsing
+//! always chooses the first member accepted according to RFC 7950 §9.12 (and JSON follows RFC 7951 §6.10).
+//! `decimal64` (same `mantissa` and same `digits`),
+//! `identityref` (`module:name`), `instance-identifier` (see the limit below) and `bits` (order
+//! of the positions). The canonical form is not necessarily injective for the branches of a
 //! union.
 //!
-//! # Limite : `instance-identifier`
+//! # Limit: `instance-identifier`
 //!
-//! `NodeSchema` ne donne pas accès au `YangContext`. `DataValue::from_lexical` ne peut donc
-//! normaliser un `instance-identifier` (clés dans l'ordre de `key`, valeurs canoniques, toutes les
-//! clés présentes) que si le chemin part du **même nœud de premier niveau** que la feuille ; sinon
-//! il garde les clés telles que M1 les a vérifiées (modules renseignés à chaque pas, rien de plus).
-//! La normalisation complète se fait à l'écriture dans un arbre, qui a le contexte :
-//! `DataTree::define_text` normalise, `define_leaf` et `define_default` refusent
-//! (`InvalidValue`) une valeur qui n'est pas déjà normalisée. Hors de l'arbre, deux
-//! `instance-identifier` équivalents vers un autre nœud de premier niveau peuvent donc être
-//! différents pour `==`.
+//! `NodeSchema` does not give access to the `YangContext`. `DataValue::from_lexical` can therefore
+//! normalize a `instance-identifier` (keys in the order of `key`, canonical values, all
+//! keys present) only if the path starts from the **same top-level node** as the leaf; otherwise
+//! it keeps the keys as M1 verified them (modules filled in at each step, nothing more).
+//! Full normalization is done on writing into a tree, which has the context:
+//! `DataTree::define_text` normalizes, and `define_leaf` and `define_default` refuse
+//! (`InvalidValue`) a value that is not already normalized. Outside the tree, two
+//! equivalent `instance-identifier` pointing to another top-level node may therefore
+//! be different for `==`.
 //!
-//! # Choix de la variante
+//! # Choosing the variant
 //!
-//! `DataValue::from_lexical` choisit la variante d'après `CanonicalValue::kind` (le type
-//! **effectif** : cible d'un `leafref`, membre retenu d'une `union`) :
+//! `DataValue::from_lexical` chooses the variant based on `CanonicalValue::kind` (the
+//! **effective** type: target of a `leafref`, selected member of a `union`):
 //!
-//! | `TypeKind` | Variante |
+//! | `TypeKind` | Variant |
 //! |---|---|
-//! | `Int8` à `Int64`, `Uint8` à `Uint64` | `Int8` à `Int64`, `Uint8` à `Uint64` |
-//! | `Decimal64 { digits }` | `Decimal64 { mantissa, digits }` (mantisse = valeur × 10^chiffres) |
+//! | `Int8` to `Int64`, `Uint8` to `Uint64` | `Int8` to `Int64`, `Uint8` to `Uint64` |
+//! | `Decimal64 { digits }` | `Decimal64 { mantissa, digits }` (mantissa = value × 10^digits) |
 //! | `Chain` | `Chain` |
 //! | `Boolean` | `Boolean` |
 //! | `Enumeration` | `Enumeration(name)` |
@@ -45,7 +45,7 @@
 //! | `Identityref` | `Identityref(Identity)` |
 //! | `Empty` | `Empty` |
 //! | `InstanceIdentifier` | `InstanceIdentifier(path normalisé)` |
-//! | `Leafref`, `Union` | jamais (remplacés par le type effectif) |
+//! | `Leafref`, `Union` | never (replaced by the effective type) |
 
 use nos_yang::context::Identity;
 use nos_yang::errors::YangError;
@@ -54,10 +54,10 @@ use nos_yang::schema::{TypeKind, NodeSchema, CanonicalValue};
 use crate::path::{DataPath, Step, resolve_steps};
 use crate::errors::DataError;
 
-/// Valeur d'une feuille ou d'une entrée de liste de feuilles, en forme canonique.
+/// Value of a leaf or of a leaf-list entry, in canonical form.
 ///
-/// `Eq`, `Hash` et `Ord` dérivés préservent l'identité de variante et l'ordre naturel des valeurs.
-/// Les comparaisons dépendantes du type de feuille traitent spécialement les unions dans l'arbre.
+/// `Eq`, `Hash` and `Ord` derived types preserve the variant identity and the natural order of values.
+/// Comparisons that depend on the leaf type treat unions specially in the tree.
 ///
 /// ```
 /// use nos_data::value::DataValue;
@@ -84,30 +84,30 @@ pub enum DataValue {
     Uint32(u32),
     /// `uint64`.
     Uint64(u64),
-    /// `decimal64` : la valeur est `mantissa / 10^digits`, avec `digits` égal au
-    /// `fraction-digits` du type de la feuille.
+    /// `decimal64`: the value is `mantissa / 10^digits`, with `digits` equal to the
+    /// `fraction-digits` of the leaf's type.
     Decimal64 {
-        /// Valeur multipliée par `10^digits`.
+        /// Value multiplied by `10^digits`.
         mantissa: i64,
-        /// `fraction-digits` (1 à 18).
+        /// `fraction-digits` (1 to 18).
         digits: u8,
     },
     /// `string`.
     Chain(String),
     /// `boolean`.
     Boolean(bool),
-    /// `enumeration` : le nom de la valeur.
+    /// `enumeration`: the name of the value.
     Enumeration(String),
-    /// `bits` : les noms des bits positionnés, triés par position croissante, sans doublon.
+    /// `bits`: the names of the set bits, sorted by increasing position, without duplicates.
     Bits(Vec<String>),
-    /// `binary` : les octets décodés.
+    /// `binary`: the decoded bytes.
     Binary(Vec<u8>),
-    /// `identityref` : l'identité (module qui la définit et nom).
+    /// `identityref`: the identity (defining module and name).
     Identityref(Identity),
     /// `empty`.
     Empty,
-    /// `instance-identifier` : chemin (noms de modules comme préfixes), normalisé par l'arbre à
-    /// l'écriture.
+    /// `instance-identifier`: path (module names as prefixes), normalized by the tree on
+    /// writing.
     InstanceIdentifier(DataPath),
 }
 
@@ -132,19 +132,18 @@ pub(crate) fn equal_for_node(node: NodeSchema<'_>, a: &DataValue, b: &DataValue)
 }
 
 impl DataValue {
-    /// Lit `text` (forme lexicale **interne** de M1 : `module:name` pour une `identityref`, noms de
-    /// modules dans les `instance-identifier`) avec le type de la feuille `node`.
+    /// Reads `text` (**internal** lexical form of M1: `module:name` for a `identityref`, module names in the `instance-identifier`)
+    /// with the leaf type `node`.
     ///
-    /// Passe par `NodeSchema::canonize` : aucune règle de type n'est réimplémentée ici. Pour
-    /// `InstanceIdentifier`, le texte canonisé est ensuite analysé, puis normalisé **seulement si**
-    /// le chemin part du même nœud de premier niveau que la feuille (voir la limite dans la
-    /// documentation du module : sinon, clés et valeurs gardées telles que M1 les a vérifiées, et
-    /// c'est l'arbre qui normalise à l'écriture).
-    ///
-    /// Erreurs : `ValeurInvalide { chemin: chemin de schéma du nœud sans prédicat, valeur: texte,
+    /// Goes through `NodeSchema::canonize`: no type rule is reimplemented here. For
+    /// `InstanceIdentifier`, the canonicalized text is then parsed, and normalized **only if**
+    /// the path starts from the same top-level node as the leaf (see the limit in the
+    /// module documentation: otherwise, keys and values are kept as M1 verified them, and
+    /// the tree normalizes on writing).
+    /// Errors: `ValeurInvalide { chemin: schema path of the node without predicate, valeur: text,
     /// raison, etiquette_app: None }` when M1 refused current value (or que le nœud n'est nor `Feuille`
-    /// ni `LeavesList`) ; `Schema(..)` pour toute autre erreur de M1. Aucune panique, y compris
-    /// pour un texte contenant NUL.
+    /// nor `LeavesList`); `Schema(..)` for any other M1 error. No panic, including
+    /// for a text containing NUL.
     ///
     /// ```no_run
     /// use nos_data::value::DataValue;
@@ -162,12 +161,12 @@ impl DataValue {
         DataValue::from_canonical(node, &canonical_form)
     }
 
-    /// Forme canonique texte (la même que `CanonicalValue::text` de M1) :
-    /// entiers en décimal sans `+` ni zéro de tête ; `Decimal64` avec au moins un chiffre avant et
-    /// après la virgule et sans zéro final superflu (`mantissa` 700, `digits` 2 donne `7.0` ;
-    /// 150 donne `1.5`) ; `Chain` et `Enumeration` inchangées ; `Boolean` `true` / `false` ;
-    /// `Bits` noms séparés par un espace ; `Binary` base64 standard avec remplissage, sans espace ;
-    /// `Identityref` `module:name` ; `Empty` chaîne vide ; `InstanceIdentifier` la forme texte de
+    /// Text canonical form (the same as `CanonicalValue::text` of M1):
+    /// integers in decimal without `+` or leading zeros; `Decimal64` with at least one digit before and
+    /// after the decimal point and without superfluous trailing zeros (`mantissa` 700, `digits` 2 gives `7.0`;
+    /// 150 gives `1.5`); `Chain` and `Enumeration` unchanged; `Boolean` `true` / `false`;
+    /// `Bits` names separated by a space; `Binary` standard base64 with padding, no spaces;
+    /// `Identityref` `module:name`; `Empty` empty string; `InstanceIdentifier` the text form of
     /// `DataPath` (`Display`).
     ///
     /// ```no_run
@@ -197,7 +196,7 @@ impl DataValue {
         }
     }
 
-    /// Genre de type que cette valeur représente (`Decimal64` garde ses `digits`).
+    /// Kind of type that this value represents (`Decimal64` keeps its `digits`).
     ///
     /// ```no_run
     /// use nos_data::value::DataValue;
@@ -229,14 +228,14 @@ impl DataValue {
         }
     }
 
-    /// Vérifie que la valeur est valide pour la feuille `node` **et** sous sa forme canonique :
-    /// `node.canonize(&self.canonical_form())` doit réussir, rendre le même texte et la même variante,
-    /// sauf pour une `Chain` d'union préalablement choisie depuis JSON : RFC 7951 choisit la
-    /// branche selon la forme JSON, tandis que `from_lexical` conserve l'ordre de RFC 7950 §9.12.
+    /// Checks that the value is valid for the leaf `node` **and** in its canonical form:
+    /// `node.canonize(&self.canonical_form())` must succeed, return the same text and the same variant,
+    /// except for a union `Chain` previously chosen from JSON: RFC 7951 chooses the
+    /// branch according to the JSON form, whereas `from_lexical` keeps the order of RFC 7950 §9.12.
     ///
-    /// Erreurs : `InvalidValue` (type, plage, longueur, motif... ; variante qui ne correspond
-    /// pas au type effectif de la valeur canonisée ; `InstanceIdentifier` dont une valeur de clé mêle
-    /// `'` et `"`, refus propre à `nos-data` car non représentable en XML).
+    /// Errors: `InvalidValue` (type, range, length, pattern... ; variant that does not match the
+    /// effective type of the canonicalized value; `InstanceIdentifier` whose key value mixes
+    /// `'` and `"`, a refusal specific to `nos-data` because it cannot be represented in XML).
     ///
     /// ```no_run
     /// use nos_data::value::DataValue;
@@ -285,8 +284,8 @@ impl DataValue {
         Ok(())
     }
 
-    /// Construit la valeur à partir du résultat de `NodeSchema::canonize` : la variante suit
-    /// `CanonicalValue::kind`, le contenu est lu dans `CanonicalValue::text`.
+    /// Builds the value from the result of `NodeSchema::canonize`: the variant follows
+    /// `CanonicalValue::kind`, the content is read from `CanonicalValue::text`.
     pub(crate) fn from_canonical(
         node: NodeSchema<'_>,
         canonical_form: &CanonicalValue,
@@ -332,8 +331,8 @@ impl DataValue {
     }
 }
 
-/// Détermine si une branche `string` de l'union accepte la valeur JSON sous forme de chaîne.
-/// L'analyse lexicale XML continue d'utiliser `from_lexical`, qui suit l'ordre YANG des branches.
+/// Determines whether a `string` branch of the union accepts the JSON value as a string.
+/// XML lexical parsing still uses `from_lexical`, which follows the YANG order of the branches.
 fn union_accepts_string(node: NodeSchema<'_>, text: &str) -> bool {
     fn branch_accepted(
         kind: TypeKind,
@@ -360,9 +359,9 @@ fn union_accepts_string(node: NodeSchema<'_>, text: &str) -> bool {
                 if !accepted_length {
                     return false;
                 }
-                // Les motifs sont validés par libyang pendant la canonicalisation normale. Si un
-                // autre membre a déjà gagné cette canonicalisation, nous ne pouvons pas conclure
-                // qu'un motif de cette branche est satisfait à partir des seules métadonnées.
+                // Patterns are validated by libyang during normal canonicalization. If another
+                // member has already won this canonicalization, we cannot conclude
+                // that a pattern of this branch is satisfied from the metadata alone.
                 leaf_type.patterns().is_empty()
                     || node
                         .canonize(text)
@@ -388,8 +387,8 @@ fn union_accepts_string(node: NodeSchema<'_>, text: &str) -> bool {
         .any(|member| branch_accepted(member.kind(), member, node, text))
 }
 
-/// Chemin de schéma d'un nœud, sous forme de `DataPath` sans prédicat (le `path` des erreurs
-/// `InvalidValue` de `from_lexical`).
+/// Schema path of a node, in the form of `DataPath` without predicate (the `path` of the
+/// `InvalidValue` errors of `from_lexical`).
 pub(crate) fn node_path(node: NodeSchema<'_>) -> DataPath {
     let mut steps = Vec::new();
     let mut current = if node.kind().is_data_node() {
@@ -405,7 +404,7 @@ pub(crate) fn node_path(node: NodeSchema<'_>) -> DataPath {
     DataPath::from_steps(steps)
 }
 
-/// Erreur `InvalidValue` d'une feuille du schéma (sans `label_app`, voir le contrat).
+/// `InvalidValue` error of a leaf of the schema (without `label_app`, see the contract).
 pub(crate) fn invalid(
     node: NodeSchema<'_>,
     text: &str,
@@ -419,7 +418,7 @@ pub(crate) fn invalid(
     }
 }
 
-/// Convertit une erreur de M1 : `InvalidValue` devient celle de `nos-data`, le reste est enveloppé.
+/// Converts an M1 error: `InvalidValue` becomes that of `nos-data`, the rest is wrapped.
 fn convert_error(node: NodeSchema<'_>, text: &str, error: YangError) -> DataError {
     match error {
         YangError::InvalidValue { reason, .. } => invalid(node, text, reason),
@@ -427,7 +426,7 @@ fn convert_error(node: NodeSchema<'_>, text: &str, error: YangError) -> DataErro
     }
 }
 
-/// Lit une mantisse dans la forme canonique `[-]integer.décimales` d'un `decimal64`.
+/// Reads a mantissa in the canonical form `[-]integer.décimales` of a `decimal64`.
 fn read_decimal(text: &str, digits: u8) -> Option<i64> {
     let (negative, remains) = match text.strip_prefix('-') {
         Some(r) => (true, r),
@@ -452,8 +451,8 @@ fn read_decimal(text: &str, digits: u8) -> Option<i64> {
     i64::try_from(if negative { -absolute_value } else { absolute_value }).ok()
 }
 
-/// Forme canonique d'un `decimal64` : au moins un chiffre de chaque côté de la virgule, pas de zéro
-/// final superflu.
+/// Canonical form of a `decimal64`: at least one digit on each side of the decimal point, no
+/// superfluous trailing zero.
 fn format_decimal(mantissa: i64, digits: u8) -> String {
     let signed = if mantissa < 0 { "-" } else { "" };
     let mut absolute_value = mantissa.unsigned_abs().to_string();
@@ -470,7 +469,7 @@ fn format_decimal(mantissa: i64, digits: u8) -> String {
 const ALPHABET_BASE64: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// Base64 standard (RFC 4648 §4) avec remplissage.
+/// Standard base64 (RFC 4648 §4) with padding.
 fn encoder_base64(bytes: &[u8]) -> String {
     let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for block in bytes.chunks(3) {
@@ -503,7 +502,7 @@ fn value_base64(c: u8) -> Option<u8> {
     }
 }
 
-/// Décode du base64 standard avec remplissage (la forme canonique de M1 : sans espace).
+/// Decodes standard base64 with padding (the canonical form of M1: no spaces).
 fn decoder_base64(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     if !bytes.len().is_multiple_of(4) {
@@ -528,7 +527,7 @@ fn decoder_base64(text: &str) -> Option<Vec<u8>> {
     Some(output)
 }
 
-/// Nœud de premier niveau qui contient `node` (le nœud lui-même s'il est de premier niveau).
+/// Top-level node that contains `node` (the node itself if it is top-level).
 fn vertex(node: NodeSchema<'_>) -> NodeSchema<'_> {
     let mut current = node;
     while let Some(parent) = current.parent_data() {
@@ -537,11 +536,11 @@ fn vertex(node: NodeSchema<'_>) -> NodeSchema<'_> {
     current
 }
 
-/// Lit un `instance-identifier` canonisé par M1 : analyse puis normalisation (voir
+/// Reads a `instance-identifier` canonicalized by M1: parsing then normalization (see
 /// `normalize_instance`).
 ///
-/// Une valeur de clé qui mêle apostrophe et guillemet n'arrive jamais ici : le littéral XPath 1.0 n'a
-/// pas d'échappement, M1 la refuse (`InvalidValue`), et `conforms_to` la refuse donc aussi.
+/// A key value that mixes apostrophe and quote never reaches this point: the XPath 1.0 literal has
+/// no escaping, M1 refuses it (`InvalidValue`), and `conforms_to` therefore refuses it too.
 fn read_instance(node: NodeSchema<'_>, text: &str) -> Result<DataValue, DataError> {
     let denial = |reason: String| invalid(node, text, reason);
     let path = DataPath::parse(text).map_err(|e| denial(e.to_string()))?;
@@ -549,13 +548,13 @@ fn read_instance(node: NodeSchema<'_>, text: &str) -> Result<DataValue, DataErro
     Ok(DataValue::InstanceIdentifier(normalized))
 }
 
-/// Normalise le chemin d'un `instance-identifier` (modules à chaque pas, clés dans l'ordre de `key`,
-/// valeurs canoniques) **quand il part du même nœud de premier niveau que la feuille**.
+/// Normalizes the path of a `instance-identifier` (modules at each step, keys in the order of `key`,
+/// canonical values) **when it starts from the same top-level node as the leaf**.
 ///
-/// Limite : `NodeSchema` ne donne pas accès au `YangContext`, donc les autres nœuds de premier
-/// niveau sont hors d'atteinte. Un chemin qui en désigne un autre est gardé tel que M1 l'a vérifié
-/// (nœuds existants), avec le module de chaque pas renseigné : ni l'ordre des clés ni la forme
-/// canonique des valeurs ne sont contrôlés (voir la question du rapport de WP112).
+/// Limit: `NodeSchema` does not give access to the `YangContext`, so the other top-level
+/// nodes are out of reach. A path that designates another one is kept as M1 verified it
+/// (existing nodes), with the module of each step filled in: neither the key order nor the
+/// canonical form of the values is checked (see the question in the WP112 report).
 fn normalize_instance(
     node: NodeSchema<'_>,
     path: DataPath,
@@ -576,7 +575,7 @@ fn normalize_instance(
     ))
 }
 
-/// Schéma partagé par les tests unitaires des trois fichiers (module inventé).
+/// Schema shared by the unit tests of the three files (invented module).
 #[cfg(test)]
 pub(crate) mod attempts {
     use std::sync::{Arc, OnceLock};
@@ -646,7 +645,7 @@ mod tests {
     use crate::path::Predicate;
 
     fn node(path: &str) -> NodeSchema<'static> {
-        // Le contexte de test vit pour toute la durée du processus.
+        // The test context lives for the whole process.
         static C: std::sync::OnceLock<&'static nos_yang::context::YangContext> =
             std::sync::OnceLock::new();
         let ctx = C.get_or_init(|| {
@@ -726,7 +725,7 @@ mod tests {
             assert_eq!(v.canonical_form(), expected);
             assert_eq!(read_decimal(expected, digits), Some(mantissa), "{expected}");
         }
-        // Zéros finaux acceptés à la lecture, refus des formes non canoniques.
+        // Trailing zeros accepted on reading, non-canonical forms refused.
         assert_eq!(read_decimal("1.50", 3), Some(1500));
         assert_eq!(read_decimal("1.5", 2), Some(150));
         for text in [
@@ -861,7 +860,7 @@ mod tests {
             other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
         }
         assert!(DataValue::Uint8(1).conforms_to(container).is_err());
-        // Chemin d'un nœud d'un autre module de premier niveau et d'un nœud sous un choix.
+        // Path of a node of another top-level module and of a node under a choice.
         assert_eq!(
             node_path(node("/t-unite:racine/interface/mtu")).to_string(),
             "/t-unite:racine/interface/mtu"
@@ -877,14 +876,14 @@ mod tests {
     fn instance_identifier_normalized_and_refused() {
         let target = node("/t-unite:racine/ref");
         let read = |t: &str| DataValue::from_lexical(target, t);
-        // Clés remises dans l'ordre de `key`, valeurs canoniques.
+        // Keys put back in the order of `key`, canonical values.
         let v = read("/t-unite:racine/voisin[vrf='r'][adresse='+7']").expect("valide");
         assert_eq!(
             v.canonical_form(),
             "/t-unite:racine/voisin[adresse='7'][vrf='r']"
         );
         assert_eq!(v.conforms_to(target), Ok(()));
-        // Clé manquante, nom de clé inconnu, clé répétée : refusés.
+        // Missing key, unknown key name, repeated key: refused.
         for t in [
             "/t-unite:racine/voisin[adresse='7']",
             "/t-unite:racine/voisin[adresse='7'][vrf='r'][x='1']",
@@ -896,7 +895,7 @@ mod tests {
                 "{t}"
             );
         }
-        // Une valeur de clé qui mêle apostrophe et guillemet n'est pas représentable.
+        // A key value that mixes apostrophe and quote is not representable.
         let mixed = "/t-unite:racine/interface[nom=\"a'b\\\"c\"]";
         assert!(matches!(
             read(mixed),
@@ -914,24 +913,24 @@ mod tests {
             mix.conforms_to(target),
             Err(DataError::InvalidValue { .. })
         ));
-        // Une valeur avec une seule sorte de guillemet reste valide et fait l'aller-retour.
+        // A value with only one kind of quote remains valid and round-trips.
         let simple = read("/t-unite:racine/interface[nom=\"a'b\"]").expect("valide");
         assert_eq!(simple.canonical_form(), "/t-unite:racine/interface[nom=\"a'b\"]");
         assert_eq!(
             DataValue::from_lexical(target, &simple.canonical_form()),
             Ok(simple)
         );
-        // Mélange dans une liste de feuilles.
+        // Mix in a leaf-list.
         assert!(read("/t-unite:racine/interface[nom='a']/groupes[.=\"x'y\\\"z\"]").is_err());
-        // Chemin qui part d'un autre nœud de premier niveau : gardé tel que M1 l'a vérifié, avec les
-        // modules renseignés.
+        // Path that starts from another top-level node: kept as M1 verified it, with the
+        // modules filled in.
         let other = read("/t-unite:autre/ordonnee[id='3']/v").expect("valide");
         assert_eq!(other.canonical_form(), "/t-unite:autre/ordonnee[id='3']/v");
         let from_other = node("/t-unite:autre/cible");
         let v =
             DataValue::from_lexical(from_other, "/t-unite:racine/regle[seq='1']").expect("valide");
         assert_eq!(v.canonical_form(), "/t-unite:racine/regle[seq='1']");
-        // conforme_a refuse un chemin non normalisé.
+        // conforme_a refuses a non-normalized path.
         let not_normalized = DataValue::InstanceIdentifier(DataPath::from_steps(vec![
             Step::simple(Some("t-unite"), "racine"),
             Step::new_value(

@@ -1,18 +1,18 @@
-//! Tests d'acceptation verrouillés (WP123T) : calcul du plan d'une transaction pour un équipement
-//! (`nos-txn::plan`, contrat WP106).
+//! Locked acceptance tests (WP123T): computation of the plan of a transaction for one device
+//! (`nos-txn::plan`, contract WP106).
 //!
-//! Aucun réseau, aucun banc : le plan ne se connecte pas. Le module de test `t-plan` (avec son
-//! augmentation `t-plan-aug`) et le module `example-conf` de l'exemple d'affichage sont inventés et écrits
-//! ci-dessous. Les réglages effectifs sont construits par l'API de `nos-connect` (profil YAML et
-//! capacités du `<hello>` écrits dans ce fichier). Les octets attendus suivent la sortie canonique
-//! du codec XML de `nos-data` (contrat WP102) : compact, sans enveloppe, `xmlns` sur les éléments de
-//! premier niveau, `nc` et `yang` déclarés là où un descendant en a besoin.
+//! No network, no testbed: the plan does not connect. The test module `t-plan` (with its
+//! augmentation `t-plan-aug`) and the module `example-conf` of the display example are invented and written
+//! below. The effective settings are built by the API of `nos-connect` (YAML profile and
+//! capabilities of the `<hello>` written in this file). The expected bytes follow the canonical output
+//! of the XML codec of `nos-data` (contract WP102): compact, no envelope, `xmlns` on top-level elements,
+//! `nc` and `yang` declared where a descendant needs them.
 //!
-//! Choix de ce fichier là où la spec du paquet et le contrat divergent : le contrat l'emporte
-//! (`CheckSync`, cible `candidate` sans verrou refusée, empreinte `v2`, `Plan::display`).
-//! Une valeur hors plage (`mtu` = 10) ou une entrée sans clé ne peut pas être construite dans un
-//! `DataTree` (invariants I1 et I2 de `nos-data`) : le refus a lieu à la construction de B, avant
-//! tout plan ; seule une feuille `mandatory` absente atteint `compute_plan` (voir `plan_target_invalid_denied`).
+//! Choice made in this file where the package spec and the contract diverge: the contract prevails
+//! (`CheckSync`, target `candidate` without lock refused, fingerprint `v2`, `Plan::display`).
+//! An out-of-range value (`mtu` = 10) or an entry without key cannot be built in a
+//! `DataTree` (invariants I1 and I2 of `nos-data`): the refusal happens at the construction of B, before
+//! any plan; only a missing `mandatory` leaf reaches `compute_plan` (see `plan_target_invalid_denied`).
 
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
@@ -45,7 +45,7 @@ use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 use sha2::{Digest, Sha256};
 
 // ---------------------------------------------------------------------------------------
-// Modules YANG de test
+// Test YANG modules
 // ---------------------------------------------------------------------------------------
 
 const T_PLAN: &str = r#"
@@ -97,7 +97,7 @@ const NC: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
 const YNS: &str = "urn:ietf:params:xml:ns:yang:1";
 
 // ---------------------------------------------------------------------------------------
-// Aides (sans unwrap ni expect : le lint du workspace vise aussi les fichiers de tests)
+// Helpers (no unwrap or expect: the workspace lint also targets test files)
 // ---------------------------------------------------------------------------------------
 
 trait Expected<T> {
@@ -130,13 +130,13 @@ fn compile(modules: &[&str]) -> Arc<YangContext> {
     Arc::new(c.compile().expected())
 }
 
-/// Contexte `t-plan` + `t-plan-aug`.
+/// Context `t-plan` + `t-plan-aug`.
 fn ctx() -> Arc<YangContext> {
     static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
     CTX.get_or_init(|| compile(&[T_PLAN, T_PLAN_AUG])).clone()
 }
 
-/// Contexte `t-plan` seul (empreinte de schéma différente de `ctx()`).
+/// Context `t-plan` alone (schema fingerprint different from `ctx()`).
 fn ctx_base() -> Arc<YangContext> {
     static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
     CTX.get_or_init(|| compile(&[T_PLAN])).clone()
@@ -151,22 +151,22 @@ fn p(text: &str) -> DataPath {
     DataPath::parse(text).expected()
 }
 
-/// Chemin de l'interface `n`.
+/// Path of interface `n`.
 fn i(n: &str) -> String {
     format!("/t-plan:interface[nom='{n}']")
 }
 
-/// Chemin de la feuille `f` de l'interface `n`.
+/// Path of leaf `f` of interface `n`.
 fn l(n: &str, f: &str) -> String {
     format!("{}/{f}", i(n))
 }
 
-/// Chemin de la règle `k`.
+/// Path of rule `k`.
 fn r(k: u32) -> String {
     format!("/t-plan:regle[id='{k}']")
 }
 
-/// Constructeur d'arbre chaîné.
+/// Chained tree builder.
 struct Ar(DataTree);
 
 impl Ar {
@@ -174,13 +174,13 @@ impl Ar {
         Ar(DataTree::new(Arc::clone(ctx)))
     }
 
-    /// Feuille (ou entrée de liste de feuilles) avec son texte.
+    /// Leaf (or leaf-list entry) with its text.
     fn f(mut self, path: &str, text: &str) -> Ar {
         self.0.define_text(&p(path), text).expected();
         self
     }
 
-    /// Entrée de liste ou conteneur à présence, sans contenu.
+    /// List entry or presence container, with no content.
     fn e(mut self, path: &str) -> Ar {
         self.0.create(&p(path)).expected();
         self
@@ -191,7 +191,7 @@ impl Ar {
     }
 }
 
-/// La config enregistrée de départ : `eth0` (description, mtu, actif) et `eth1` (description).
+/// The starting stored config: `eth0` (description, mtu, enabled) and `eth1` (description).
 fn base_a(ctx: &Arc<YangContext>) -> Ar {
     Ar::new(ctx)
         .f(&l("eth0", "description"), "ancienne")
@@ -242,7 +242,7 @@ read_filters:
     )
 }
 
-/// Capacités du `<hello>` de test.
+/// Capabilities of the test `<hello>`.
 fn capabilities(candidate: bool, validate: bool, writable_running: bool) -> Capabilities {
     let mut uris = vec![
         "urn:ietf:params:netconf:base:1.0".to_owned(),
@@ -280,7 +280,7 @@ fn settings(
     profile.effective_settings(caps).expected()
 }
 
-/// `candidate`, verrou, `validate` annoncé, suppression `delete`, mode `trim`.
+/// `candidate`, lock, announced `validate`, deletion `delete`, mode `trim`.
 fn reg_candidate() -> EffectiveSettings {
     settings(
         "candidate",
@@ -292,7 +292,7 @@ fn reg_candidate() -> EffectiveSettings {
     )
 }
 
-/// `running` (le profil demande aussi `validate`, annoncé : il doit rester ignoré).
+/// `running` (the profile also requests `validate`, announced: it must remain ignored).
 fn reg_running(lock: bool) -> EffectiveSettings {
     settings(
         "running",
@@ -364,7 +364,7 @@ fn lp(bytes: &[u8]) -> Vec<u8> {
     v
 }
 
-/// Implémentation de référence du format `v2` du §2.5 du contrat (suite d'octets puis SHA-256).
+/// Reference implementation of the `v2` format of §2.5 of the contract (byte sequence then SHA-256).
 struct EntryV2<'a> {
     device: &'a str,
     version_base: u64,
@@ -428,7 +428,7 @@ fn fingerprint_of_plan(p: &Plan) -> String {
 }
 
 // ---------------------------------------------------------------------------------------
-// Plan vide
+// Empty plan
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-DRYRUN-01, BRIEF-SIG-1
@@ -438,7 +438,7 @@ fn plan_empty_if_no_change() {
     let a = base_a(&c).end();
     let r = reg_candidate();
 
-    // B = A : aucune étape, natif vide, résumé « aucun changement ».
+    // B = A: no steps, empty native, summary "no change".
     let empty = plan(&a, &a.clone(), &r);
     assert!(empty.steps.is_empty());
     assert!(empty.load.is_empty());
@@ -446,17 +446,17 @@ fn plan_empty_if_no_change() {
     assert!(empty.is_empty());
     assert_eq!(empty.summary(), "aucun changement\n");
 
-    // B ne diffère de A que par une valeur par défaut posée explicitement (mtu = 1500).
+    // B differs from A only by a default value set explicitly (mtu = 1500).
     let b = base_a(&c).f(&l("eth1", "mtu"), "1500").end();
 
-    // Mode `Reduce` : la forme réduite retire le défaut des deux côtés, le plan est vide.
+    // `Reduce` mode: the reduced form strips the default on both sides, the plan is empty.
     let reduced = plan(&a, &b, &r);
     assert!(reduced.steps.is_empty());
     assert!(reduced.load.is_empty());
     let drift = compare(&a, &b, DefaultMode::Reduce).expected();
     assert_eq!(reduced.steps.is_empty(), drift.is_empty());
 
-    // Mode `Explicit` : une feuille posée explicitement à son défaut est une vraie différence.
+    // `Explicit` mode: a leaf explicitly set to its default is a real difference.
     let mut r_explicit = reg_candidate();
     r_explicit.defaults_mode = DefaultMode::Explicit;
     let explicit = plan(&a, &b, &r_explicit);
@@ -465,7 +465,7 @@ fn plan_empty_if_no_change() {
     let drift = compare(&a, &b, DefaultMode::Explicit).expected();
     assert_eq!(explicit.steps.is_empty(), drift.is_empty());
 
-    // Mode `Explicit` : un défaut marqué (posé par le serveur) côté A n'est pas une différence.
+    // `Explicit` mode: a default marked (set by the server) on side A is not a difference.
     let mut has_brand = a.clone();
     has_brand
         .define_default(&p(&l("eth1", "mtu")), DataValue::Uint16(1500))
@@ -478,7 +478,7 @@ fn plan_empty_if_no_change() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Octets du document edit-config
+// Bytes of the edit-config document
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-SIG-1
@@ -588,7 +588,7 @@ fn plan_user_order_insert() {
     let c = ctx();
     let a = Ar::new(&c).e(&r(1)).e(&r(2)).e(&r(3)).end();
 
-    // L'entrée 3 passe avant l'entrée 1 : `before` et la clé de l'entrée 1, en forme XPath.
+    // Entry 3 comes before entry 1: `before` and the key of entry 1, in XPath form.
     let b = Ar::new(&c).e(&r(3)).e(&r(1)).e(&r(2)).end();
     let p = plan(&a, &b, &reg_candidate());
     let expected = format!(
@@ -596,7 +596,7 @@ fn plan_user_order_insert() {
     );
     assert_eq!(xml(&p), expected);
 
-    // L'entrée 1 passe en dernier : `last`, sans clé.
+    // Entry 1 comes last: `last`, without key.
     let b2 = Ar::new(&c).e(&r(2)).e(&r(3)).e(&r(1)).end();
     let p2 = plan(&a, &b2, &reg_candidate());
     let attendu2 =
@@ -608,7 +608,7 @@ fn plan_user_order_insert() {
 #[test]
 fn plan_keys_first() {
     let c = ctx();
-    // `description` est déclarée avant la clé `name` dans le module.
+    // `description` is declared before key `name` in the module.
     let a = Ar::new(&c)
         .f(&l("eth2", "description"), "a")
         .f(&l("eth2", "mtu"), "1400")
@@ -625,7 +625,7 @@ fn plan_keys_first() {
     assert!(key < pos(&text, "<description>b</description>"));
     assert!(key < pos(&text, "<mtu>1300</mtu>"));
     assert!(key < pos(&text, "<actif>true</actif>"));
-    // Les autres enfants suivent dans l'ordre du schéma.
+    // The other children follow in schema order.
     assert!(pos(&text, "<description>") < pos(&text, "<mtu>"));
     assert!(pos(&text, "<mtu>") < pos(&text, "<actif>"));
 }
@@ -663,15 +663,15 @@ fn plan_namespaces() {
     let b = Ar::new(&c).f(&color("eth0"), "bleu").end();
     let p = plan(&a, &b, &reg_candidate());
     let text = xml(&p);
-    // L'élément du module d'augmentation porte son espace de noms, pas celui du parent.
+    // The element of the augmenting module carries its own namespace, not the parent's.
     assert!(text.contains(&format!(r#"<couleur xmlns="{NS_AUG}">bleu</couleur>"#)));
     assert!(!text.contains("<couleur>"));
-    // Le premier niveau porte l'espace de noms du module de l'interface.
+    // The top level carries the namespace of the interface module.
     assert!(text.starts_with(&format!(r#"<interface xmlns="{NS}""#)));
-    // `nc` est lié à l'espace de noms de base de NETCONF, une seule fois, pour `operation`.
+    // `nc` is bound to the NETCONF base namespace, once only, for `operation`.
     assert_eq!(text.matches(&format!(r#"xmlns:nc="{NC}""#)).count(), 1);
     assert!(text.contains(r#"<description nc:operation="delete"/>"#));
-    // Le document se relit avec le schéma et donne l'édition du plan.
+    // The document reads back with the schema and yields the plan edition.
     let reread_entry = decoder_edition_xml(&c, &p.load, &DecodingOptions::default()).expected();
     assert_eq!(reread_entry, p.revision_sent);
 }
@@ -712,7 +712,7 @@ fn plan_deletion_per_profile() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Étapes selon les réglages
+// Steps according to the settings
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6241-8.3.4.1-MUST-2, NSO-TXN-HORSBANDE-01
@@ -752,12 +752,12 @@ fn plan_running_steps() {
     use PlanStep::*;
     use IdDatastore::Running;
 
-    // Sans verrou : le contrôle de synchro est en tête ; ni `commit` ni `validate`.
+    // Without lock: the sync check is first; neither `commit` nor `validate`.
     let without = plan(&a, &b, &reg_running(false));
     assert_eq!(without.steps, vec![CheckSync, Edit(Running)]);
     assert_eq!(without.target, Running);
 
-    // Avec verrou : `lock`, contrôle de synchro, `edit-config`, `unlock`.
+    // With lock: `lock`, sync check, `edit-config`, `unlock`.
     let with = plan(&a, &b, &reg_running(true));
     assert_eq!(
         with.steps,
@@ -778,7 +778,7 @@ fn plan_without_validate_if_absent() {
     let c = ctx();
     let a = base_a(&c).end();
     let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
-    // Le profil demande `validate`, la capacité n'est pas annoncée.
+    // The profile requests `validate`, the capability is not announced.
     let r = settings(
         "candidate",
         true,
@@ -828,7 +828,7 @@ fn plan_candidate_without_lock_denied() {
     let c = ctx();
     let a = base_a(&c).end();
     let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
-    // `:candidate` annoncée, profil `candidate` sans verrou : refusé, avec ou sans `validate`.
+    // `:candidate` announced, profile `candidate` without lock: refused, with or without `validate`.
     for validate in [true, false] {
         let r = settings(
             "candidate",
@@ -858,8 +858,8 @@ fn plan_target_impossible() {
     let a = base_a(&c).end();
     let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
 
-    // Profil `candidate`, `<hello>` sans `:candidate` : les réglages eux-mêmes sont refusés (WP104),
-    // il n'y a donc aucun plan.
+    // Profile `candidate`, `<hello>` without `:candidate`: the settings themselves are refused (WP104),
+    // so there is no plan.
     let profile = DeviceProfile::from_yaml(&profile_yaml(
         "candidate",
         true,
@@ -878,7 +878,7 @@ fn plan_target_impossible() {
         )),
     }
 
-    // Une cible autre que `running` ou `candidate` est refusée par le plan lui-même.
+    // A target other than `running` or `candidate` is refused by the plan itself.
     let mut r = reg_running(true);
     r.target = IdDatastore::Startup;
     let e = error(calc(&a, &b, &r));
@@ -894,7 +894,7 @@ fn plan_target_impossible() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Refus avant tout plan
+// Refusal before any plan
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC7950-8.1-MUST-6, RFC7950-8.1-MUST-7, RFC7950-7.6.5-MUST-3
@@ -903,8 +903,8 @@ fn plan_target_invalid_denied() {
     let c = ctx();
     let a = base_a(&c).end();
 
-    // Valeur hors plage (mtu = 10, plage 68..9000) : B ne peut pas être construite, l'erreur donne
-    // le chemin ; aucun plan n'existe.
+    // Out-of-range value (mtu = 10, range 68..9000): B cannot be built, the error gives
+    // the path; no plan exists.
     let mut b = a.clone();
     match b.define_text(&p(&l("eth0", "mtu")), "10") {
         Err(DataError::InvalidValue { path, .. }) => {
@@ -913,7 +913,7 @@ fn plan_target_invalid_denied() {
         other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
     }
 
-    // Entrée de liste sans sa clé : refusée à la construction, avec le chemin.
+    // List entry without its key: refused at construction, with the path.
     match b.define_text(&p("/t-plan:interface/description"), "sans clé") {
         Err(DataError::MissingKeys { path, .. })
         | Err(DataError::InvalidPredicate { path, .. }) => {
@@ -922,7 +922,7 @@ fn plan_target_invalid_denied() {
         other => panic!("clé manquante attendue, obtenu {other:?}"),
     }
 
-    // Feuille `mandatory` absente : B se construit, `compute_plan` la refuse et donne le chemin.
+    // Leaf `mandatory` absent: B builds, `compute_plan` refuses it and gives the path.
     let invalid = base_a(&c).e("/t-plan:sonde").end();
     let e = error(calc(&a, &invalid, &reg_candidate()));
     match e {
@@ -935,7 +935,7 @@ fn plan_target_invalid_denied() {
         other => panic!("ValidationRefusee attendue, obtenu {other:?}"),
     }
 
-    // Même quand A et B sont égales : B invalide reste refusée (contrat, §2.4).
+    // Even when A and B are equal: invalid B remains refused (contract, §2.4).
     let e = error(calc(&invalid, &invalid.clone(), &reg_candidate()));
     assert!(matches!(e, TxnError::ValidationDenied(_)));
 }
@@ -991,7 +991,7 @@ fn plan_base_version() {
     let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
     let r = reg_candidate();
 
-    // `compute_plan` : la version de la copie fournie.
+    // `compute_plan`: the version of the supplied copy.
     let p7 = compute_plan(&id(), &stored(&a, 7), &b, &r).expected();
     let p12 = compute_plan(&id(), &stored(&a, 12), &b, &r).expected();
     assert_eq!(p7.version_base, CommitNumber(7));
@@ -999,8 +999,8 @@ fn plan_base_version() {
     assert_eq!(p7.device, id());
     assert_ne!(p7.fingerprint, p12.fingerprint);
 
-    // `prepare_plan` : la version de la copie lue dans le magasin, pour une config voulue ou une
-    // édition (même charge).
+    // `prepare_plan`: the version of the copy read from the store, for a target config or an
+    // edition (same payload).
     let store = Store::in_memory().expected();
     add_r1(&store);
     let from_empty = diff(&DataTree::new(Arc::clone(&c)), &a).expected();
@@ -1053,7 +1053,7 @@ fn plan_base_version() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Empreinte
+// Fingerprint
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-SIG-1
@@ -1064,13 +1064,13 @@ fn plan_fingerprint() {
     let b = base_a(&c).f(&l("eth0", "description"), "aaa").end();
     let r = reg_candidate();
 
-    // Deux plans identiques : même empreinte, identifiants différents (l'`id` n'entre pas).
+    // Two identical plans: same fingerprint, different identifiers (the `id` is not included).
     let p1 = plan(&a, &b, &r);
     let p2 = plan(&a, &b, &r);
     assert_eq!(p1.fingerprint, p2.fingerprint);
     assert_ne!(p1.id, p2.id);
 
-    // Un octet de différence dans la charge.
+    // One byte of difference in the payload.
     let b_other = base_a(&c).f(&l("eth0", "description"), "aab").end();
     let p3 = plan(&a, &b_other, &r);
     assert_eq!(p3.load.len(), p1.load.len());
@@ -1078,7 +1078,7 @@ fn plan_fingerprint() {
     assert_ne!(p3.load, p1.load);
     assert_ne!(p3.fingerprint, p1.fingerprint);
 
-    // Seul le schéma diffère (mêmes octets) : A et B sont construites sur un autre contexte.
+    // Only the schema differs (same bytes): A and B are built on another context.
     let cb = ctx_base();
     let a_base = base_a(&cb).end();
     let b_base = base_a(&cb).f(&l("eth0", "description"), "aaa").end();
@@ -1088,7 +1088,7 @@ fn plan_fingerprint() {
     assert_ne!(p_schema.fingerprint_schema, p1.fingerprint_schema);
     assert_ne!(p_schema.fingerprint, p1.fingerprint);
 
-    // Seul `defaults_mode` diffère (même normalisation, mêmes octets).
+    // Only `defaults_mode` differs (same normalization, same bytes).
     let mut r_mode = reg_candidate();
     r_mode.defaults_mode = DefaultMode::ReportAll;
     let p_mode = plan(&a, &b, &r_mode);
@@ -1097,7 +1097,7 @@ fn plan_fingerprint() {
     assert_eq!(p_mode.defaults_mode, DefaultMode::ReportAll);
     assert_ne!(p_mode.fingerprint, p1.fingerprint);
 
-    // Seul `default-operation` diffère.
+    // Only `default-operation` differs.
     let mut r_op = reg_candidate();
     r_op.default_operation = DefaultOperation::Replacement;
     let p_op = plan(&a, &b, &r_op);
@@ -1106,7 +1106,7 @@ fn plan_fingerprint() {
     assert_eq!(p_op.default_operation, DefaultOperation::Replacement);
     assert_ne!(p_op.fingerprint, p1.fingerprint);
 
-    // La version de base et l'équipement comptent aussi.
+    // The base version and the device also count.
     let p_version = compute_plan(&id(), &stored(&a, 13), &b, &r).expected();
     assert_ne!(p_version.fingerprint, p1.fingerprint);
     let other_id = DeviceId::new("r2").expected();
@@ -1120,8 +1120,8 @@ fn plan_fingerprint_vector_v2() {
     use PlanStep::*;
     use IdDatastore::{Candidate, Running};
 
-    // Vecteur fixe : le format `v2` du §2.5 du contrat, calculé hors du code (SHA-256 de la suite
-    // d'octets). Si le format change, ces constantes cessent d'être égales.
+    // Fixed vector: the `v2` format of §2.5 of the contract, computed outside the code (SHA-256 of the
+    // byte sequence). If the format changes, these constants stop being equal.
     let load = br#"<conf xmlns="urn:example:conf"><interface><nom>eth0</nom><description>nouvelle</description></interface></conf>"#;
     let complete = fingerprint_v2(&EntryV2 {
         device: "r1",
@@ -1159,7 +1159,7 @@ fn plan_fingerprint_vector_v2() {
         "bd044db46899190d2b0fb08c146b0e58777c4193b1b92e528ea83d2631892de4"
     );
 
-    // Le plan calculé a exactement l'empreinte du format `v2` appliqué à ses propres champs.
+    // The computed plan has exactly the fingerprint of the `v2` format applied to its own fields.
     let c = ctx();
     let a = base_a(&c).end();
     let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
@@ -1173,17 +1173,17 @@ fn plan_fingerprint_vector_v2() {
             hex.chars()
                 .all(|cur_path| cur_path.is_ascii_digit() || ('a'..='f').contains(&cur_path))
         );
-        // `Display` puis `FromStr` redonnent la même empreinte (majuscules acceptées).
+        // `Display` then `FromStr` give the same fingerprint (uppercase accepted).
         assert_eq!(hex.parse::<PlanFingerprint>().expected(), p.fingerprint);
         assert_eq!(
             hex.to_uppercase().parse::<PlanFingerprint>().expected(),
             p.fingerprint
         );
     }
-    // Un plan vide a aussi une empreinte, calculée sur des étapes et une charge vides.
+    // An empty plan also has a fingerprint, computed over empty steps and an empty payload.
     let p_empty = plan(&a, &a.clone(), &reg_candidate());
     assert_eq!(p_empty.fingerprint.to_string(), fingerprint_of_plan(&p_empty));
-    // Texte mal formé : erreur typée.
+    // Malformed text: typed error.
     let refused_items = [
         "ab".repeat(31),
         "zz".repeat(32),
@@ -1199,7 +1199,7 @@ fn plan_fingerprint_vector_v2() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Affichage et contenu du plan
+// Plan display and content
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-SIG-1
@@ -1219,9 +1219,9 @@ fn plan_debug_without_configuration() {
         assert!(!text.contains("<description>"));
         assert!(!text.contains("<interface"));
         assert!(!text.contains("xmlns"));
-        // Les octets de la charge ne sont pas listés (« <i » = 60, 105).
+        // The payload bytes are not listed ("<i" = 60, 105).
         assert!(!text.contains("60, 105"));
-        // Seule la taille de la charge est montrée.
+        // Only the payload size is shown.
         assert!(text.contains(&format!("octets_charge: {}", p.load.len())));
     }
 }
@@ -1241,7 +1241,7 @@ fn plan_display_text() {
     let r = reg_candidate();
     let p = plan(&a, &b, &r);
 
-    // Le natif de l'exemple du §2.6.
+    // The native form of the §2.6 example.
     let native = r#"<conf xmlns="urn:example:conf"><interface><nom>eth0</nom><description>nouvelle</description></interface><interface><nom>lo1</nom><mtu>1400</mtu></interface></conf>"#;
     assert_eq!(xml(&p), native);
 
@@ -1257,7 +1257,7 @@ fn plan_display_text() {
     );
     assert_eq!(p.display(), expected);
 
-    // Plan vide : `étapes : none_one`, `none change`, pas de section `native`.
+    // Empty plan: `étapes : none_one`, `none change`, no `native` section.
     let empty = plan(&a, &a.clone(), &r);
     let text = empty.display();
     let expected_empty = format!(
@@ -1286,7 +1286,7 @@ fn plan_readable_summary() {
     assert!(lines.contains(&format!("+ {} = nouvelle", l("eth0", "description")).as_str()));
     assert!(lines.contains(&format!("+ {} = boucle", l("lo1", "description")).as_str()));
     assert!(lines.contains(&format!("+ {} = 1400", l("lo1", "mtu")).as_str()));
-    // Chaque ligne est un `+`, un `-` ou un `>` ; rien sur ce qui ne change pas.
+    // Each line is a `+`, a `-` or a `>`; nothing about what does not change.
     assert!(
         lines
             .iter()
@@ -1309,7 +1309,7 @@ fn plan_native_identical_to_bytes() {
     assert!(!p.load.is_empty());
     assert_eq!(p.native(), p.load.as_slice());
 
-    // Le texte « natif » de l'affichage est la charge, octet pour octet, plus un `\n`.
+    // The "native" text of the display is the payload, byte for byte, plus a `\n`.
     let text = p.display();
     let (_, native) = match text.split_once("\nnatif :\n") {
         Some(x) => x,
@@ -1319,7 +1319,7 @@ fn plan_native_identical_to_bytes() {
     expected.push(b'\n');
     assert_eq!(native.as_bytes(), expected.as_slice());
 
-    // La charge est l'encodage compact, sans enveloppe, de l'édition du plan.
+    // The payload is the compact, unwrapped encoding of the plan edition.
     let encoded = encoder_edition_xml(&p.revision_sent, &EncodingOptions::default()).expected();
     assert_eq!(encoded.as_bytes(), p.load.as_slice());
     assert!(!p.load.starts_with(b"<?xml"));
@@ -1347,7 +1347,7 @@ fn plan_deterministic() {
         assert_eq!(other.difference, first.difference);
     }
 
-    // B construite dans deux ordres d'insertion : mêmes octets, même empreinte.
+    // B built in two insertion orders: same bytes, same fingerprint.
     let b1 = Ar::new(&c)
         .f(&l("eth0", "description"), "nouvelle")
         .f(&l("eth0", "mtu"), "1400")

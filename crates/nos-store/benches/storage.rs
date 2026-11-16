@@ -1,5 +1,5 @@
-//! Mesures déterministes des opérations S1 à S7 du banc J2.
-//! NOS_STOCKAGE_SCENARIO=gros active les volumes nocturnes; défaut: petit.
+//! Deterministic measurements of operations S1 to S7 of the J2 bench.
+//! NOS_STOCKAGE_SCENARIO=gros enables the nightly volumes; default: small.
 
 use std::cell::RefCell;
 use std::error::Error;
@@ -380,7 +380,7 @@ fn vmhwm_kib() -> R<u64> {
 fn rocks_options(cache: usize) -> rocksdb::Options {
     let mut options = rocksdb::Options::default();
     options.create_if_missing(true);
-    // Budget comparable à redb : deux buffers max, chacun à un quart, plus 50 % de cache.
+    // Budget comparable to redb: two buffers max, each at a quarter, plus 50% cache.
     options.set_max_write_buffer_number(2);
     options.set_write_buffer_size((cache / 4) * 1024 * 1024);
     let mut block = rocksdb::BlockBasedOptions::default();

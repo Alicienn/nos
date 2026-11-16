@@ -1,29 +1,29 @@
-//! Tests d'acceptation verrouillés (WP411T) : socle TLS (`rustls`) et authentification des portes
-//! HTTPS de `nos-north` (`tls.rs`).
+//! Locked acceptance tests (WP411T): TLS base (`rustls`) and authentication of the HTTPS
+//! listeners of `nos-north` (`tls.rs`).
 //!
-//! Écrits contre le CONTRAT FINAL WP402 (§ 2 « Socle commun », § 10) : `config_server`,
+//! Written against the FINAL WP402 CONTRACT (§ 2 "Common base", § 10): `config_server`,
 //! `name_from_certificate`, `ConfigTls`, `Identity`, `Authenticator`.
 //!
-//! # Montage
+//! # Setup
 //!
-//! - Certificats et clés **générés pendant le test** par `rcgen` (autorité, certificat serveur,
-//!   certificats clients), écrits dans un dossier temporaire unique supprimé par une garde `Drop`
-//!   (clé privée en `0600`). Aucun secret dans le dépôt ; mots de passe tirés au hasard.
-//! - Un petit serveur HTTPS de test (`tokio-rustls`, HTTP/1.1 minimal écrit ici) est monté avec
-//!   `config_server` : il lit l'en-tête `Authorization` (Basic) ou le certificat client, appelle
-//!   un `Authenticator`, et répond `200` ou `401` (`WWW-Authenticate: Basic`). Il rend à un
-//!   « gestionnaire » (la liste `identities`) chaque `Identity` obtenue. Tous les tests qui le
-//!   montent passent par `config_server` : ils sont rouges tant que WP411 n'est pas écrit.
-//! - Le client est `tokio-rustls` (TLS 1.2 ou 1.3 au choix) ; TLS 1.0 et 1.1, que `rustls` ne sait
-//!   pas parler, sont testés avec un `ClientHello` écrit à la main.
+//! - Certificates and keys **generated during the test** by `rcgen` (authority, server certificate,
+//!   client certificates), written to a unique temporary folder deleted by a `Drop` guard
+//!   (private key in `0600`). No secret in the repository; passwords drawn at random.
+//! - A small test HTTPS server (`tokio-rustls`, minimal HTTP/1.1 written here) is set up with
+//!   `config_server`: it reads the `Authorization` header (Basic) or the client certificate, calls
+//!   a `Authenticator`, and answers `200` or `401` (`WWW-Authenticate: Basic`). It hands to a
+//!   "handler" (the list `identities`) each `Identity` obtained. All tests that set it up
+//!   go through `config_server`: they are red as long as WP411 is not written.
+//! - The client is `tokio-rustls` (TLS 1.2 or 1.3 at choice); TLS 1.0 and 1.1, which `rustls` cannot
+//!   speak, are tested with a `ClientHello` written by hand.
 //!
-//! # Écarts et choix (voir aussi le rapport `agentwork/reports/wp411t.md`)
+//! # Deviations and choices (see also the report `agentwork/reports/wp411t.md`)
 //!
-//! - Les tests HTTP utilisent un **authentificateur de test** (`AuthTest`, en mémoire) : le corps de
-//!   `LocalAuthenticator` est écrit par WP425, qui vient **après** WP411. Le nom tiré du
-//!   certificat passe, lui, par le vrai `name_from_certificate`.
-//! - T-22 et T-23 (cache d'identité) sont repris par WP425T (le cache vit dans
-//!   `LocalAuthenticator`) : leur code est dans le rapport `agentwork/reports/wp411t.md`.
+//! - The HTTP tests use a **test authenticator** (`AuthTest`, in memory): the body of
+//!   `LocalAuthenticator` is written by WP425, which comes **after** WP411. The name taken from the
+//!   certificate, however, goes through the real `name_from_certificate`.
+//! - T-22 and T-23 (identity cache) are taken over by WP425T (the cache lives in
+//!   `LocalAuthenticator`): their code is in the report `agentwork/reports/wp411t.md`.
 
 #[cfg(test)]
 mod tests {
@@ -55,12 +55,12 @@ mod tests {
     use tokio_rustls::{TlsAcceptor, TlsConnector};
 
     // ------------------------------------------------------------------------------------------
-    // Outils généraux
+    // General tools
     // ------------------------------------------------------------------------------------------
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    /// Dossier temporaire unique, supprimé à la fin du test.
+    /// Unique temporary folder, deleted at the end of the test.
     struct Folder(PathBuf);
 
     impl Folder {
@@ -90,8 +90,8 @@ mod tests {
         }
     }
 
-    /// Texte hexadécimal « aléatoire » (horloge, processus, compteur) : mots de passe et marques
-    /// de test, jamais écrits dans le dépôt.
+    /// "Random" hexadecimal text (clock, process, counter): passwords and test markers,
+    /// never written to the repository.
     fn random_hex(bytes: usize) -> String {
         let mut state = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -145,7 +145,7 @@ mod tests {
         output
     }
 
-    /// Décodage strict (sans espace) ; `None` si invalide.
+    /// Strict decoding (no whitespace); `None` if invalid.
     fn base64_decoder(text: &str) -> Option<Vec<u8>> {
         let bytes = text.as_bytes();
         if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
@@ -179,7 +179,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------------------------
-    // Certificats de test (rcgen)
+    // Test certificates (rcgen)
     // ------------------------------------------------------------------------------------------
 
     struct Authority {
@@ -203,7 +203,7 @@ mod tests {
     type Date = (i32, u8, u8);
     type Period = (Date, Date);
 
-    /// Un certificat feuille et sa clé privée (PKCS#8, DER).
+    /// A leaf certificate and its private key (PKCS#8, DER).
     struct Leaf {
         pem: String,
         der: Vec<u8>,
@@ -255,7 +255,7 @@ mod tests {
         SanType::Rfc822Name(name.try_into().unwrap())
     }
 
-    /// Environnement d'un serveur : fichiers de config et ce qu'il faut au client.
+    /// Environment of a server: config files and what the client needs.
     struct Env {
         _folder: Folder,
         config: ConfigTls,
@@ -285,7 +285,7 @@ mod tests {
         }
     }
 
-    /// Serveur qui accepte des certificats clients signés par une autorité propre à ce test.
+    /// Server that accepts client certificates signed by an authority specific to this test.
     fn env_with_clients(rules: Vec<CertificateNameRule>, require: bool) -> Env {
         let mut env = env_server();
         let ca_clients = new_authority("Autorite des clients");
@@ -334,11 +334,11 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------------------------
-    // Authentificateur de test (en mémoire) et serveur HTTPS de test
+    // Test authenticator (in memory) and test HTTPS server
     // ------------------------------------------------------------------------------------------
 
-    /// Authentificateur en mémoire : mots de passe en clair (valeurs de test), nom de certificat tiré
-    /// par le vrai `name_from_certificate`.
+    /// In-memory authenticator: passwords in clear text (test values), certificate name taken
+    /// by the real `name_from_certificate`.
     struct AuthTest {
         users: Vec<(String, String)>,
         rules: Vec<CertificateNameRule>,
@@ -430,8 +430,8 @@ mod tests {
         }
     }
 
-    /// Monte le serveur avec `config_server(&env.config)` : `None` pour `auth` donne une route
-    /// ouverte (écouteur de métriques), `Some` une route protégée.
+    /// Sets up the server with `config_server(&env.config)`: `None` for `auth` gives an open route
+    /// (metrics listener), `Some` a protected route.
     async fn serve(env: &Env, auth: Option<Arc<dyn Authenticator>>) -> Server {
         let config = config_server(&env.config).unwrap();
         serve_config(config, auth).await
@@ -473,7 +473,7 @@ mod tests {
         boot.windows(needle.len()).position(|f| f == needle)
     }
 
-    /// Valeur (octets) de l'en-tête `name` (en minuscules) de la requête, s'il existe.
+    /// Value (bytes) of the header `name` (in lower case) of the request, if it exists.
     fn value_header<'a>(head: &'a [u8], name: &str) -> Option<&'a [u8]> {
         let mut lines = head.split(|&o| o == b'\n');
         lines.next()?;
@@ -511,7 +511,7 @@ mod tests {
             let (name, password) = text.split_once(':')?;
             let (name, password) = (name.to_owned(), password.to_owned());
             let auth = auth.clone();
-            // Un plantage du code testé doit faire échouer le test, pas passer pour un refus.
+            // A crash of the tested code must make the test fail, not pass as a refusal.
             return tokio::task::spawn_blocking(move || {
                 auth.verify_password(&name, &password, ip, Listener::Restconf)
                     .ok()
@@ -584,7 +584,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------------------------
-    // Client de test
+    // Test client
     // ------------------------------------------------------------------------------------------
 
     struct Response {
@@ -614,9 +614,9 @@ mod tests {
         }
     }
 
-    /// Connexion TLS, envoi de `request`, lecture jusqu'à la fin. `Err` : poignée de main refusée.
-    /// Une erreur de lecture après coup (alerte reçue après une poignée de main TLS 1.3) laisse
-    /// simplement `bytes` vide.
+    /// TLS connection, sending of `request`, reading until the end. `Err`: handshake refused.
+    /// A read error afterwards (alert received after a TLS 1.3 handshake) simply leaves
+    /// `bytes` empty.
     async fn exchange(
         address: SocketAddr,
         client: Arc<ClientConfig>,
@@ -673,7 +673,7 @@ mod tests {
         .into_bytes()
     }
 
-    /// `true` si la connexion a été refusée : poignée de main en erreur, ou aucune donnée HTTP.
+    /// `true` if the connection was refused: handshake in error, or no HTTP data.
     fn denied(outcome: &io::Result<Response>) -> bool {
         match outcome {
             Err(_) => true,
@@ -684,7 +684,7 @@ mod tests {
     const LOCAL: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 
     // ------------------------------------------------------------------------------------------
-    // Chiffrement
+    // Encryption
     // ------------------------------------------------------------------------------------------
 
     // exigence: RFC8040-2.1-MUST-1
@@ -717,8 +717,8 @@ mod tests {
         assert_eq!(response.status(), Some(200));
     }
 
-    /// `ClientHello` écrit à la main : `version` est la version annoncée par le client (TLS 1.0 :
-    /// `0x0301`, TLS 1.1 : `0x0302`), sans extension `supported_versions`.
+    /// `ClientHello` written by hand: `version` is the version announced by the client (TLS 1.0:
+    /// `0x0301`, TLS 1.1: `0x0302`), without the `supported_versions` extension.
     fn client_hello(version: u16) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(&version.to_be_bytes());
@@ -824,7 +824,7 @@ mod tests {
     // exigence: BRIEF-SEC-1
     #[test]
     fn tls_startup_refused_without_hardware() {
-        // Ni certificat ni clé : fichiers absents.
+        // Neither certificate nor key: files absent.
         let folder = Folder::new();
         let config =
             ConfigTls::new_value(folder.0.join("absent.pem"), folder.0.join("absent.cle"));
@@ -833,7 +833,7 @@ mod tests {
             Some(NorthError::Tls { .. })
         ));
 
-        // Fichiers présents mais vides : pas de repli.
+        // Files present but empty: no fallback.
         let empty_cert = folder.write("vide.pem", b"", 0o644);
         let empty_key = folder.write("vide.cle", b"", 0o600);
         let config = ConfigTls::new_value(empty_cert, empty_key);
@@ -842,7 +842,7 @@ mod tests {
             Some(NorthError::Tls { .. })
         ));
 
-        // Certificat sans clé, et clé sans certificat.
+        // Certificate without key, and key without certificate.
         let env = env_server();
         let mut without_key = env.config.clone();
         without_key.private_key = folder.0.join("absente.cle");
@@ -857,7 +857,7 @@ mod tests {
             Some(NorthError::Tls { .. })
         ));
 
-        // Config contradictoire (`ConfigTls::verify` est appelée d'abord) : refus typé.
+        // Contradictory config (`ConfigTls::verify` is called first): typed refusal.
         let mut contradictory = env.config.clone();
         contradictory.require_client_certificate = true;
         assert!(matches!(
@@ -865,7 +865,7 @@ mod tests {
             Some(NorthError::Tls { .. })
         ));
 
-        // Le matériel valide, lui, est accepté.
+        // The valid material, for its part, is accepted.
         assert!(config_server(&env.config).is_ok());
     }
 
@@ -938,13 +938,13 @@ mod tests {
             config_server(&config).err(),
             Some(NorthError::Tls { .. })
         ));
-        // Contrôle : avec la bonne clé, le même certificat est accepté.
+        // Control: with the right key, the same certificate is accepted.
         let correct = folder.write("bonne.cle", server.pem_key.as_bytes(), 0o600);
         assert!(config_server(&ConfigTls::new_value(certificate, correct)).is_ok());
     }
 
     // ------------------------------------------------------------------------------------------
-    // Authentification du client
+    // Client authentication
     // ------------------------------------------------------------------------------------------
 
     // exigence: RFC8040-2.5-MUST-1
@@ -1009,13 +1009,13 @@ mod tests {
         assert_eq!(wrong_password.status(), Some(401));
         assert_eq!(unknown_name.status(), Some(401));
         assert!(wrong_password.header("www-authenticate").is_some());
-        // Rien ne distingue « nom inconnu » de « mot de passe faux ».
+        // Nothing distinguishes "unknown name" from "wrong password".
         assert_eq!(wrong_password.body(), unknown_name.body());
         assert_eq!(
             wrong_password.header("www-authenticate"),
             unknown_name.header("www-authenticate")
         );
-        // Et l'erreur de l'authentificateur est la même dans les deux cas.
+        // And the authenticator's error is the same in both cases.
         let auth = auth_test(&[("alice", &password)], &[]);
         let e1 = auth.verify_password("alice", &bogus, LOCAL, Listener::Restconf);
         let e2 = auth.verify_password("inconnu", &password, LOCAL, Listener::Restconf);
@@ -1082,7 +1082,7 @@ mod tests {
                 "en-tête mal formé : {value:?}"
             );
         }
-        // Pas de plantage : une requête correcte réussit ensuite.
+        // No crash: a correct request then succeeds.
         let response = exchange(
             server.address,
             client,
@@ -1096,7 +1096,7 @@ mod tests {
     // exigence: RFC8040-2.5-MUST-3
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn auth_certificate_client_associated() {
-        // Règle « nom commun » : le certificat de CN `alice` donne l'utilisateur `alice`.
+        // "Common name" rule: the certificate with CN `alice` gives the user `alice`.
         let env = env_with_clients(vec![CertificateNameRule::CommonName], false);
         let ca = env.clients.as_ref().unwrap();
         let alice = leaf(ca, Some("alice"), vec![], true, None);
@@ -1110,7 +1110,7 @@ mod tests {
         assert_eq!(identities[0].name, "alice");
         assert_eq!(identities[0].method, Method::Certificate);
 
-        // Règle « empreinte » : le nom vient de la config, pas du certificat.
+        // "Fingerprint" rule: the name comes from the config, not from the certificate.
         let other = leaf(ca, Some("zzz"), vec![], true, None);
         let mut env2 = env_with_clients(
             vec![CertificateNameRule::Fingerprint {
@@ -1119,7 +1119,7 @@ mod tests {
             }],
             false,
         );
-        // Le certificat client doit être signé par l'autorité de CE serveur.
+        // The client certificate must be signed by the authority of THIS server.
         let other = leaf(
             env2.clients.as_ref().unwrap(),
             Some("zzz"),
@@ -1167,7 +1167,7 @@ mod tests {
     // exigence: RFC8040-2.5-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn auth_certificate_without_rule() {
-        // Aucune règle ne correspond (empreinte d'un autre certificat) : pas d'identité, `401`.
+        // No rule matches (fingerprint of another certificate): no identity, `401`.
         let env = env_with_clients(
             vec![CertificateNameRule::Fingerprint {
                 fingerprint_hex: "00".repeat(32),
@@ -1185,7 +1185,7 @@ mod tests {
         assert!(response.header("www-authenticate").is_some());
         assert!(server.identities().is_empty());
 
-        // Règle « nom commun » qui donne un nom que le serveur ne connaît pas : `401` aussi.
+        // "Common name" rule that gives a name the server does not know: `401` too.
         let env = env_with_clients(vec![CertificateNameRule::CommonName], false);
         let ca = env.clients.as_ref().unwrap();
         let mallory = leaf(ca, Some("mallory"), vec![], true, None);
@@ -1219,7 +1219,7 @@ mod tests {
         );
         assert!(server.identities().is_empty());
 
-        // Contrôle : avec un certificat valide, le même serveur répond.
+        // Control: with a valid certificate, the same server responds.
         let ca = env.clients.as_ref().unwrap();
         let alice = leaf(ca, Some("alice"), vec![], true, None);
         let with = all_clients(&env, Some(&alice));
@@ -1227,7 +1227,7 @@ mod tests {
         assert_eq!(response.status(), Some(200));
     }
 
-    /// Certificat d'essai : CN, SAN dans l'ordre donné.
+    /// Test certificate: CN, SAN in the order given.
     fn certificate_for_names(cn: Option<&str>, without: Vec<SanType>) -> Vec<u8> {
         let ca = new_authority("Autorite des noms");
         leaf(&ca, cn, without, true, None).der
@@ -1244,19 +1244,19 @@ mod tests {
             name: name.to_owned(),
         };
 
-        // Règle « empreinte » : le nom de la config.
+        // "Fingerprint" rule: the name from the config.
         assert_eq!(
             name_from_certificate(&der, &[fingerprint(&correct, "compte-ops")]),
             Some("compte-ops".to_owned())
         );
-        // Une empreinte qui ne correspond pas : aucune identité.
+        // A fingerprint that does not match: no identity.
         assert_eq!(
             name_from_certificate(&der, &[fingerprint(&other, "intrus")]),
             None
         );
-        // Aucune règle : aucune identité.
+        // No rule: no identity.
         assert_eq!(name_from_certificate(&der, &[]), None);
-        // La première règle qui correspond gagne.
+        // The first rule that matches wins.
         assert_eq!(
             name_from_certificate(
                 &der,
@@ -1278,7 +1278,7 @@ mod tests {
             ),
             Some("alice".to_owned())
         );
-        // Une règle qui ne correspond pas est sautée : la suivante donne le nom.
+        // A rule that does not match is skipped: the next one gives the name.
         assert_eq!(
             name_from_certificate(
                 &der,
@@ -1303,12 +1303,12 @@ mod tests {
             name_from_certificate(&alice, &[CertificateNameRule::CommonName]),
             Some("alice".to_owned())
         );
-        // Un nom commun différent donne un autre nom, jamais `alice`.
+        // A different common name gives another name, never `alice`.
         let bob = certificate_for_names(Some("bob"), vec![]);
         let name = name_from_certificate(&bob, &[CertificateNameRule::CommonName]);
         assert_eq!(name, Some("bob".to_owned()));
         assert!(name != Some("alice".to_owned()));
-        // Pas de nom commun : aucune identité.
+        // No common name: no identity.
         let without_cn = certificate_for_names(None, vec![san_dns("alice")]);
         assert_eq!(
             name_from_certificate(&without_cn, &[CertificateNameRule::CommonName]),
@@ -1329,7 +1329,7 @@ mod tests {
             ],
         );
         let san = |g| CertificateNameRule::FirstSan(g);
-        // Le premier SAN du genre demandé.
+        // The first SAN of the requested kind.
         assert_eq!(
             name_from_certificate(&der, &[san(PlaintextKind::Rfc822)]),
             Some("alice@example.org".to_owned())
@@ -1342,13 +1342,13 @@ mod tests {
             name_from_certificate(&der, &[san(PlaintextKind::Ip)]),
             Some("192.0.2.7".to_owned())
         );
-        // Le premier SAN, quel qu'en soit le genre : dans l'ordre du certificat.
+        // The first SAN, whatever its kind: in the order of the certificate.
         assert_eq!(
             name_from_certificate(&der, &[CertificateNameRule::AlternativeName]),
             Some("hote.example.org".to_owned())
         );
 
-        // Aucun SAN du genre : la règle suivante s'applique.
+        // No SAN of the kind: the following rule applies.
         let without_mail = certificate_for_names(Some("alice"), vec![san_dns("hote.example.org")]);
         assert_eq!(
             name_from_certificate(&without_mail, &[san(PlaintextKind::Rfc822)]),
@@ -1365,7 +1365,7 @@ mod tests {
             name_from_certificate(&without_mail, &[san(PlaintextKind::Rfc822), san(PlaintextKind::Dns)]),
             Some("hote.example.org".to_owned())
         );
-        // Aucun SAN du tout.
+        // No SAN at all.
         let bare = certificate_for_names(Some("alice"), vec![]);
         assert_eq!(
             name_from_certificate(&bare, &[CertificateNameRule::AlternativeName]),
@@ -1415,7 +1415,7 @@ mod tests {
             "identité reçue : {:?}",
             identities[1]
         );
-        // RESTCONF n'a pas de session.
+        // RESTCONF has no session.
         assert_eq!(identities[0].session, None);
     }
 
@@ -1461,7 +1461,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------------------------
-    // Robustesse
+    // Robustness
     // ------------------------------------------------------------------------------------------
 
     struct Bench {
@@ -1474,7 +1474,7 @@ mod tests {
 
     static BENCH: OnceLock<Bench> = OnceLock::new();
 
-    /// Un serveur et un client partagés par tous les cas des propriétés.
+    /// A server and a client shared by all cases of the properties.
     fn bench() -> &'static Bench {
         BENCH.get_or_init(|| {
             let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1529,7 +1529,7 @@ mod tests {
                 proptest::collection::vec(any::<u8>(), 8_000..70_000),
             ]
         ) {
-            // CR et LF couperaient l'en-tête : le reste est quelconque.
+            // CR and LF would break the header: the rest is arbitrary.
             let value: Vec<u8> = bytes
                 .into_iter()
                 .map(|o| if o == b'\r' || o == b'\n' { b' ' } else { o })
@@ -1580,7 +1580,7 @@ mod tests {
             "statut {status:?}"
         );
         assert!(response.bytes.len() < 4096, "réponse bornée");
-        // Même chose pour un mot de passe de 1 Mio.
+        // Same thing for a 1 MiB password.
         let long_password = "b".repeat(mib);
         let response = exchange(
             server.address,
@@ -1596,7 +1596,7 @@ mod tests {
         );
         assert!(start.elapsed() < Duration::from_secs(25), "refus trop lent");
         assert!(server.identities().is_empty());
-        // Le serveur répond toujours ensuite.
+        // The server still responds afterwards.
         let ok = exchange(server.address, client, &get(Some(&basic("alice", "x"))))
             .await
             .unwrap();
@@ -1606,11 +1606,11 @@ mod tests {
     // exigence: BRIEF-SEC-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn tls_metrics_refused_plain_accepted_tls() {
-        // Écouteur de métriques monté avec la même config TLS, sans authentification.
+        // Metrics listener set up with the same TLS config, without authentication.
         let env = env_server();
         let server = serve(&env, None).await;
 
-        // En clair : aucune donnée HTTP, connexion fermée.
+        // In clear: no HTTP data, connection closed.
         let mut tcp = TcpStream::connect(server.address).await.unwrap();
         tcp.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .await
@@ -1633,7 +1633,7 @@ mod tests {
         );
         assert!(find(&received, b"metriques").is_none());
 
-        // En TLS avec le certificat de test : accepté.
+        // In TLS with the test certificate: accepted.
         let client = all_clients(&env, None);
         let response = exchange(server.address, client, &get(None)).await.unwrap();
         assert_eq!(response.status(), Some(200));

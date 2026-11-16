@@ -1,59 +1,59 @@
-//! Détection des écarts entre la copie gardée et l'équipement (contrat WP105, J1).
+//! Drift detection between the kept copy and the device (contract WP105, J1).
 //!
-//! Équivalent de `check-sync` (en phase ou non, `NSO-DEVICE-CHECKSYNC-03`) et de `compare-config`
-//! (le détail de chaque différence, `NSO-DEVICE-COMPARE-01`, `NSO-DEVICE-COMPARE-02`) : les deux
-//! utilisent la **même fonction** ([`verify_drifts`]) ; l'appelant (la CLI) choisit l'affichage.
-//! J1 relit toute la config de l'équipement ; la lecture incrémentale (empreintes, compteurs de
-//! changement) est réservée à J2 et J8.
+//! Equivalent of `check-sync` (in sync or not, `NSO-DEVICE-CHECKSYNC-03`) and of `compare-config`
+//! (the detail of each difference, `NSO-DEVICE-COMPARE-01`, `NSO-DEVICE-COMPARE-02`): both
+//! use the **same function** ([`verify_drifts`]); the caller (the CLI) chooses the display.
+//! J1 rereads the whole device config; incremental reading (fingerprints, change
+//! counters) is reserved for J2 and J8.
 //!
-//! ## États
+//! ## States
 //!
-//! | [`SyncState`] | Sens | Équivalent NSO |
+//! | [`SyncState`] | Meaning | NSO equivalent |
 //! |---|---|---|
-//! | `InPhase` | la différence est vide | `in-sync` |
-//! | `Drift` | la différence n'est pas vide | `out-of-sync` |
-//! | `NeverSynced` | aucune copie gardée : l'équipement est déclaré mais aucun `sync-from` n'a réussi (`NSO-DEVICE-CHECKSYNC-04`) | `unknown` |
+//! | `InPhase` | the difference is empty | `in-sync` |
+//! | `Drift` | the difference is not empty | `out-of-sync` |
+//! | `NeverSynced` | no kept copy: the device is declared but no `sync-from` has succeeded (`NSO-DEVICE-CHECKSYNC-04`) | `unknown` |
 //!
-//! `error` de NSO est une [`DeviceError`] (équipement injoignable, réponse illisible…) : on ne
-//! rend **jamais** `InPhase` quand l'équipement n'a pas répondu. `locked` et `unsupported` n'existent
-//! pas en J1. `NeverSynced` est un **état** (`Ok`), pas une erreur ; la différence est alors vide
-//! (pas un « écart complet ») et l'équipement n'est pas contacté.
+//! `error` of NSO is a [`DeviceError`] (device unreachable, unreadable reply…): we
+//! **never** return `InPhase` when the device did not answer. `locked` and `unsupported` do not
+//! exist in J1. `NeverSynced` is a **state** (`Ok`), not an error; the difference is then empty
+//! (not a "full drift") and the device is not contacted.
 //!
-//! ## Valeurs par défaut (`NSO-DEVICE-DEFAUTS-02` à `NSO-DEVICE-DEFAUTS-04`)
+//! ## Default values (`NSO-DEVICE-DEFAUTS-02` to `NSO-DEVICE-DEFAUTS-04`)
 //!
-//! Avant de comparer, [`compare`] ramène les deux côtés à la même forme selon le mode effectif
-//! (`EffectiveSettings::defaults_mode`, qui vient du profil ou du `with-defaults` de l'équipement) :
+//! Before comparing, [`compare`] brings both sides to the same form according to the effective mode
+//! (`EffectiveSettings::defaults_mode`, which comes from the profile or the device's `with-defaults`):
 //!
-//! | Mode | Normalisation | Raison |
+//! | Mode | Normalization | Reason |
 //! |---|---|---|
-//! | `Reduce` (`trim`) | `reduced_form` des deux côtés | une feuille égale à son défaut compte comme absente (`RFC6243-2.2-MUST-1`, `RFC6243-2.2.1-MUST-1`, `RFC6243-3.2-MUST-1`) |
-//! | `ReportAll` (`report-all`) | `reduced_form` des deux côtés | le défaut affiché par l'équipement est accepté (`RFC6243-2.1.1-MUST-1`, `RFC6243-3.1-MUST-1`) |
-//! | `ReportAllBrands` (`report-all-tagged`) | `reduced_form` des deux côtés | idem |
-//! | `Explicit` (`explicit`) | `explicit_form` des deux côtés | la présence compte (`RFC6243-2.3-MUST-1`, `RFC6243-2.3.1-MUST-1`) |
+//! | `Reduce` (`trim`) | `reduced_form` on both sides | a leaf equal to its default counts as absent (`RFC6243-2.2-MUST-1`, `RFC6243-2.2.1-MUST-1`, `RFC6243-3.2-MUST-1`) |
+//! | `ReportAll` (`report-all`) | `reduced_form` on both sides | the default shown by the device is accepted (`RFC6243-2.1.1-MUST-1`, `RFC6243-3.1-MUST-1`) |
+//! | `ReportAllBrands` (`report-all-tagged`) | `reduced_form` on both sides | same |
+//! | `Explicit` (`explicit`) | `explicit_form` on both sides | presence counts (`RFC6243-2.3-MUST-1`, `RFC6243-2.3.1-MUST-1`) |
 //!
-//! `reduced_form` ou `explicit_form` est **toujours** appelée avant `diff` (rappel du contrat
-//! `nos-data` : `diff` compte les nœuds marqués comme des nœuds ordinaires). Les listes
-//! `ordered-by system` sont triées par `nos-data` (leur ordre ne compte pas, `RFC7950-7.7.7.1-SHOULD-1`) ;
-//! l'ordre d'une liste `ordered-by user` compte et donne un changement `Moved`
+//! `reduced_form` or `explicit_form` is **always** called before `diff` (reminder of the contract
+//! `nos-data`: `diff` counts nodes marked as ordinary nodes). Lists
+//! `ordered-by system` are sorted by `nos-data` (their order does not count, `RFC7950-7.7.7.1-SHOULD-1`);
+//! the order of a `ordered-by user` list counts and yields a `Moved` change
 //! (`RFC7950-7.8.5-MUST-1`).
 //!
-//! ## Sens et ordre
+//! ## Direction and order
 //!
-//! La différence va de la **copie gardée vers l'équipement** : `Created` = présent sur l'équipement
-//! seulement (ligne `+`), `Deleted` = présent dans la copie seulement (ligne `-`), `ModifiedValue`
-//! (`-` ancienne valeur de la copie puis `+` valeur de l'équipement), `Moved` (ordre différent).
-//! Le sens est celui de `compare-config` : une ligne `+` existe sur l'équipement et manque dans
-//! l'outil (`NSO-DEVICE-COMPARE-02`). Un seul changement par chemin (granularité de `nos-data`).
+//! The difference goes from the **kept copy to the device**: `Created` = present on the device
+//! only (line `+`), `Deleted` = present in the copy only (line `-`), `ModifiedValue`
+//! (`-` old copy value then `+` device value), `Moved` (different order).
+//! The direction is that of `compare-config`: a `+` line exists on the device and is missing in
+//! the tool (`NSO-DEVICE-COMPARE-02`). One change per path (granularity of `nos-data`).
 //!
 //! ## Performance (`BRIEF-PERF-1`)
 //!
-//! `compare` est la fonction mesurée par `benches/drifts.rs` (WP122). Pour `n` nœuds côté copie et
-//! `m` côté équipement : deux normalisations en `O(n + m)` (une copie de chaque arbre) puis `diff` en
-//! `O(n log n)` (liste `ordered-by user` : voir `nos-data`). Mémoire de pointe : les deux arbres
-//! normalisés en plus des deux d'origine. **Raccourci permis** (WP122, sortie identique) : dans
-//! les modes autres qu'`Explicit`, si `kept == read_data` (égalité sémantique de `nos-data`, `O(n)` sans
-//! allocation ; elle ignore les marques et la normalisation ne dépend pas d'elles), la différence est
-//! vide sans normaliser. Il est **interdit** en mode `Explicit`, où une marque change le résultat.
+//! `compare` is the function measured by `benches/drifts.rs` (WP122). For `n` nodes on the copy side and
+//! `m` on the device side: two normalizations in `O(n + m)` (one copy of each tree) then `diff` in
+//! `O(n log n)` (`ordered-by user` list: see `nos-data`). Peak memory: the two trees
+//! normalized in addition to the two originals. **Shortcut allowed** (WP122, identical output): in
+//! modes other than `Explicit`, if `kept == read_data` (semantic equality of `nos-data`, `O(n)` without
+//! allocation; it ignores the marks and normalization does not depend on them), the difference is
+//! empty without normalizing. It is **forbidden** in `Explicit` mode, where a mark changes the result.
 //!
 //! ```no_run
 //! use nos_devices::drifts::{verify_drifts, SyncState};
@@ -87,7 +87,7 @@ use crate::errors::DeviceError;
 use crate::inventory::{Device, Inventory};
 use crate::sync::read_device_config;
 
-/// État de synchronisation d'un équipement (voir le tableau du module).
+/// Sync state of a device (see the module table).
 ///
 /// ```
 /// use nos_devices::drifts::SyncState;
@@ -98,16 +98,16 @@ use crate::sync::read_device_config;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SyncState {
-    /// La copie gardée et l'équipement sont égaux après normalisation.
+    /// The kept copy and the device are equal after normalization.
     InPhase,
-    /// Au moins une différence.
+    /// At least one difference.
     Drift,
-    /// Aucune copie gardée.
+    /// No kept copy.
     NeverSynced,
 }
 
 impl SyncState {
-    /// Valeur de `check-sync` de NSO (`NSO-DEVICE-CHECKSYNC-03`) : `in-sync`, `out-of-sync`,
+    /// Value of `check-sync` of NSO (`NSO-DEVICE-CHECKSYNC-03`): `in-sync`, `out-of-sync`,
     /// `unknown`.
     ///
     /// ```
@@ -122,10 +122,10 @@ impl SyncState {
     }
 }
 
-/// Résultat de [`verify_drifts`].
+/// Result of [`verify_drifts`].
 ///
-/// Invariants : `state == InPhase` si et seulement si `difference.is_empty()` et une copie existe ;
-/// `NeverSynced` implique `difference` vide et `version_reference == None`.
+/// Invariants: `state == InPhase` if and only if `difference.is_empty()` and a copy exists;
+/// `NeverSynced` implies `difference` empty and `version_reference == None`.
 ///
 /// ```no_run
 /// # fn exemple(report: nos_devices::drifts::DriftReport) {
@@ -136,17 +136,17 @@ impl SyncState {
 /// ```
 #[derive(Debug, Clone)]
 pub struct DriftReport {
-    /// En phase, écart ou jamais synchronisé.
+    /// In sync, drift, or never synchronized.
     pub state: SyncState,
-    /// De la copie gardée vers l'équipement, après normalisation des défauts (ordre de `diff`).
+    /// From the kept copy to the device, after normalization of defaults (order of `diff`).
     pub difference: Difference,
-    /// Version de la copie gardée qui a servi de référence (`ConfigStored::version`), lue avant la
-    /// lecture de l'équipement ; `None` si jamais synchronisé.
+    /// Version of the kept copy used as reference (`ConfigStored::version`), read before the
+    /// device read; `None` if never synchronized.
     pub version_reference: Option<CommitNumber>,
 }
 
 impl DriftReport {
-    /// `true` si `state == InPhase`.
+    /// `true` if `state == InPhase`.
     ///
     /// ```no_run
     /// # fn exemple(report: nos_devices::drifts::DriftReport) {
@@ -157,8 +157,8 @@ impl DriftReport {
         self.state == SyncState::InPhase
     }
 
-    /// Les changements triés par chemin (`DataPath::cmp`, ordre stable : deux exécutions sur les
-    /// mêmes entrées donnent la même liste). Chaque chemin n'apparaît qu'une fois.
+    /// The changes sorted by path (`DataPath::cmp`, stable order: two runs on the
+    /// same inputs give the same list). Each path appears only once.
     ///
     /// ```no_run
     /// # fn exemple(report: &nos_devices::drifts::DriftReport) {
@@ -172,23 +172,23 @@ impl DriftReport {
         list
     }
 
-    /// Texte à la façon de `compare-config` : **vide** quand il n'y a aucune différence
-    /// (`NSO-DEVICE-COMPARE-01`). Sinon, pour chaque changement dans l'ordre de
-    /// [`sorted_changes`](RapportEcarts::changements_tries), des lignes terminées par `\n` :
+    /// Text in the style of `compare-config`: **empty** when there is no difference
+    /// (`NSO-DEVICE-COMPARE-01`). Otherwise, for each change in the order of
+    /// [`sorted_changes`](RapportEcarts::changements_tries), lines ending with `\n`:
     ///
-    /// - `ModifiedValue` : `- <path> = <former>` puis `+ <path> = <new_value>` (valeurs en
-    ///   forme canonique, `DataValue::canonical_form`) ;
-    /// - `Created` : une ligne `+ <path> = <value>` par feuille et par entrée de liste de feuilles
-    ///   du sous-arbre créé, dans l'ordre de l'arbre ; un nœud sans feuille (conteneur à
-    ///   `presence`) : `+ <path>` ;
-    /// - `Deleted` : même règle avec `-` ;
-    /// - `Moved` : `> <path> : <prior> -> <after>` où la position s'écrit `first`, `last`,
-    ///   `prior <entrée>` ou `after <entrée>` (`<entrée>` : le prédicat comme dans un chemin, par
-    ///   exemple `[id='3']`).
+    /// - `ModifiedValue`: `- <path> = <former>` then `+ <path> = <new_value>` (values in
+    ///   canonical form, `DataValue::canonical_form`);
+    /// - `Created`: one `+ <path> = <value>` line per leaf and per leaf-list entry
+    ///   of the created subtree, in tree order; a node without a leaf (container with
+    ///   `presence`): `+ <path>`;
+    /// - `Deleted`: same rule with `-`;
+    /// - `Moved`: `> <path> : <prior> -> <after>` where the position is written `first`, `last`,
+    ///   `prior <entrée>` or `after <entrée>` (`<entrée>`: the predicate as in a path, for
+    ///   example `[id='3']`).
     ///
-    /// `+` : présent sur l'équipement seulement ; `-` : présent dans la copie gardée seulement
-    /// (`NSO-DEVICE-COMPARE-02`). Un chemin s'écrit comme `DataPath::to_string`. Aucun en-tête,
-    /// aucune couleur.
+    /// `+`: present on the device only; `-`: present in the kept copy only
+    /// (`NSO-DEVICE-COMPARE-02`). A path is written as `DataPath::to_string`. No header,
+    /// no color.
     ///
     /// ```no_run
     /// # fn exemple(report: &nos_devices::drifts::DriftReport) {
@@ -244,7 +244,7 @@ impl DriftReport {
     }
 }
 
-/// Écrit la valeur d'un prédicat selon la syntaxe XPath RFC/YANG.
+/// Writes the value of a predicate according to the RFC/YANG XPath syntax.
 fn format_literal(output: &mut String, val: &str) {
     if val.contains('\'') {
         output.push('"');
@@ -262,7 +262,7 @@ fn format_literal(output: &mut String, val: &str) {
     }
 }
 
-/// Produit le prédicat au format texte comme dans un chemin (`[k='v']` ou `[.='v']`).
+/// Produces the predicate in text format as in a path (`[k='v']` or `[.='v']`).
 fn format_predicate(pred: &Predicate) -> String {
     let mut s = String::new();
     match pred {
@@ -285,7 +285,7 @@ fn format_predicate(pred: &Predicate) -> String {
     s
 }
 
-/// Formate une position de liste ordonnée par l'utilisateur pour l'affichage de diff.
+/// Formats a user-ordered list position for diff display.
 fn format_position(pos: &Position) -> String {
     match pos {
         Position::First => "premier".to_owned(),
@@ -295,7 +295,7 @@ fn format_position(pos: &Position) -> String {
     }
 }
 
-/// Parcourt récursivement un sous-arbre dans l'ordre de l'arbre pour en extraire toutes les feuilles.
+/// Recursively walks a subtree in tree order to extract all its leaves.
 fn collect_leaves_sub_tree<'a>(
     view: NodeView<'a>,
     leaves: &mut Vec<(DataPath, &'a DataValue)>,
@@ -314,7 +314,7 @@ fn collect_leaves_sub_tree<'a>(
     }
 }
 
-/// Émet les lignes texte correspondant à un sous-arbre créé ou supprimé.
+/// Emits the text lines corresponding to a created or deleted subtree.
 fn write_sub_tree(
     output: &mut String,
     signed: &str,
@@ -341,17 +341,17 @@ fn write_sub_tree(
     }
 }
 
-/// Compare la copie gardée et la config lue de l'équipement : **fonction pure** (aucune
-/// entrée-sortie, aucun état). Normalise selon `mode` (tableau du module) puis calcule
-/// `diff(kept, read_data)` : de la copie vers l'équipement. Complexité et raccourci permis : voir
-/// « Performance » dans la documentation du module.
+/// Compares the kept copy and the config read from the device: **pure function** (no
+/// I/O, no state). Normalizes according to `mode` (module table) then computes
+/// `diff(kept, read_data)`: from the copy to the device. Complexity and allowed shortcut: see
+/// "Performance" in the module documentation.
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// `DataError::SchemaDifferent { expected: fingerprint de kept, found: fingerprint de read_data }`
-/// si les deux arbres n'ont pas la même empreinte de schéma (vérifiée avant tout travail). La fonction
-/// ne connaît pas l'équipement : elle rend l'erreur de `nos-data` telle quelle ; `verify_drifts` la
-/// range dans [`DeviceError::Data`].
+/// if the two trees do not have the same schema fingerprint (checked before any work). The function
+/// does not know the device: it returns the error of `nos-data` as is; `verify_drifts`
+/// files it under [`DeviceError::Data`].
 ///
 /// ```no_run
 /// # use nos_data::{tree::DataTree, defaults::DefaultMode};
@@ -386,26 +386,26 @@ pub fn compare(
     diff(&norm_gardee, &norm_lue)
 }
 
-/// Vérifie l'écart sur une session déjà ouverte. **Ne modifie rien** : ni la copie, ni l'historique
-/// (le magasin n'est lu que par un instantané). Séquence :
+/// Checks the drift on an already open session. **Modifies nothing**: neither the copy nor the history
+/// (the store is only read through a snapshot). Sequence:
 ///
-/// 1. fiche absente → [`DeviceError::UnknownDevice`] (aucune connexion utilisée) ;
-/// 2. copie absente → `Ok(DriftReport { state: NeverSynced, difference: empty, version_reference: None })`,
-///    sans lire l'équipement ;
-/// 3. réglages : ceux de la session (`session.settings()`) priment ; `settings` sert si la session
-///    n'en a pas (`warn` sans contenu s'ils diffèrent) ; aucun des deux : [`DeviceError::IncompatibleProfile`] ;
-/// 4. [`crate::sync::read_device_config`] (racines du profil seulement :
-///    un changement hors de ces racines n'est pas un écart) ;
-/// 5. [`compare`] avec `settings.defaults_mode` ; `InPhase` si la différence est vide, sinon `Drift`.
+/// 1. record absent → [`DeviceError::UnknownDevice`] (no connection used);
+/// 2. copy absent → `Ok(DriftReport { state: NeverSynced, difference: empty, version_reference: None })`,
+///    without reading the device;
+/// 3. settings: those of the session (`session.settings()`) take precedence; `settings` is used if the session
+///    has none (`warn` without content if they differ); neither: [`DeviceError::IncompatibleProfile`];
+/// 4. [`crate::sync::read_device_config`] (profile roots only:
+///    a change outside these roots is not a drift);
+/// 5. [`compare`] with `settings.defaults_mode`; `InPhase` if the difference is empty, otherwise `Drift`.
 ///
-/// La copie est lue (étapes 1 et 2, un seul instantané) **avant** la lecture de l'équipement ; la
-/// version lue est `version_reference`. Une synchronisation concurrente entre les deux n'est pas
-/// détectée en J1.
+/// The copy is read (steps 1 and 2, a single snapshot) **before** reading the device; the
+/// version read is `version_reference`. A concurrent synchronization between the two is not
+/// detected in J1.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Celles de `read_device_config` ; [`DeviceError::Storage`] (dont `SchemaIncompatible`) ;
-/// [`DeviceError::Data`] (`SchemaDifferent`). Jamais `InPhase` en cas d'erreur.
+/// Those of `read_device_config`; [`DeviceError::Storage`] (including `SchemaIncompatible`);
+/// [`DeviceError::Data`] (`SchemaDifferent`). Never `InPhase` on error.
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -419,10 +419,10 @@ pub fn compare(
 /// println!("{}", report.state.nso_label());
 /// # Ok(()) }
 /// ```
-/// Charge la copie de référence de l'équipement dans un unique instantané de lecture du magasin.
+/// Loads the device's reference copy in a single read snapshot of the store.
 ///
-/// Renvoie `Ok(None)` si l'équipement est dans l'inventaire mais n'a jamais été synchronisé.
-/// Renvoie `Err(DeviceError::UnknownDevice)` si la fiche est absente.
+/// Returns `Ok(None)` if the device is in the inventory but has never been synchronized.
+/// Returns `Err(DeviceError::UnknownDevice)` if the record is absent.
 fn load_reference_copy(
     store: &Store,
     id: &DeviceId,
@@ -446,7 +446,7 @@ fn load_reference_copy(
         })
 }
 
-/// Exécute la détection d'écarts à partir d'une copie gardée déjà lue dans l'instantané initial.
+/// Runs drift detection from a kept copy already read in the initial snapshot.
 async fn verify_drifts_with_copy<S: DeviceSession>(
     session: &mut S,
     eq: &Device,
@@ -454,7 +454,7 @@ async fn verify_drifts_with_copy<S: DeviceSession>(
     schema: &Arc<YangContext>,
     copy: ConfigStored,
 ) -> Result<DriftReport, DeviceError> {
-    // 3. Détermination des réglages effectifs
+    // 3. Determination of effective settings
     let session_settings = session.settings().cloned();
     let effectives = match (&session_settings, settings) {
         (Some(s), Some(arg)) => {
@@ -476,10 +476,10 @@ async fn verify_drifts_with_copy<S: DeviceSession>(
         }
     };
 
-    // 4. Lecture de la config de l'équipement
+    // 4. Reading the device config
     let tree_read = read_device_config(&eq.id, session, &effectives, schema).await?;
 
-    // 5. Comparaison des configurations
+    // 5. Comparison of configurations
     let difference = compare(&copy.tree, &tree_read, effectives.defaults_mode).map_err(|e| {
         DeviceError::Data {
             device: eq.id.clone(),
@@ -500,26 +500,26 @@ async fn verify_drifts_with_copy<S: DeviceSession>(
     })
 }
 
-/// Vérifie l'écart sur une session déjà ouverte. **Ne modifie rien** : ni la copie, ni l'historique
-/// (le magasin n'est lu que par un instantané). Séquence :
+/// Checks the drift on an already open session. **Modifies nothing**: neither the copy nor the history
+/// (the store is only read through a snapshot). Sequence:
 ///
-/// 1. fiche absente → [`DeviceError::UnknownDevice`] (aucune connexion utilisée) ;
-/// 2. copie absente → `Ok(DriftReport { state: NeverSynced, difference: empty, version_reference: None })`,
-///    sans lire l'équipement ;
-/// 3. réglages : ceux de la session (`session.settings()`) priment ; `settings` sert si la session
-///    n'en a pas (`warn` sans contenu s'ils diffèrent) ; aucun des deux : [`DeviceError::IncompatibleProfile`] ;
-/// 4. [`crate::sync::read_device_config`] (racines du profil seulement :
-///    un changement hors de ces racines n'est pas un écart) ;
-/// 5. [`compare`] avec `settings.defaults_mode` ; `InPhase` si la différence est vide, sinon `Drift`.
+/// 1. record absent → [`DeviceError::UnknownDevice`] (no connection used);
+/// 2. copy absent → `Ok(DriftReport { state: NeverSynced, difference: empty, version_reference: None })`,
+///    without reading the device;
+/// 3. settings: those of the session (`session.settings()`) take precedence; `settings` is used if the session
+///    has none (`warn` without content if they differ); neither: [`DeviceError::IncompatibleProfile`];
+/// 4. [`crate::sync::read_device_config`] (profile roots only:
+///    a change outside these roots is not a drift);
+/// 5. [`compare`] with `settings.defaults_mode`; `InPhase` if the difference is empty, otherwise `Drift`.
 ///
-/// La copie est lue (étapes 1 et 2, un seul instantané) **avant** la lecture de l'équipement ; la
-/// version lue est `version_reference`. Une synchronisation concurrente entre les deux n'est pas
-/// détectée en J1.
+/// The copy is read (steps 1 and 2, a single snapshot) **before** reading the device; the
+/// version read is `version_reference`. A concurrent synchronization between the two is not
+/// detected in J1.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Celles de `read_device_config` ; [`DeviceError::Storage`] (dont `SchemaIncompatible`) ;
-/// [`DeviceError::Data`] (`SchemaDifferent`). Jamais `InPhase` en cas d'erreur.
+/// Those of `read_device_config`; [`DeviceError::Storage`] (including `SchemaIncompatible`);
+/// [`DeviceError::Data`] (`SchemaDifferent`). Never `InPhase` on error.
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -554,16 +554,16 @@ pub async fn verify_drifts_on_session<S: DeviceSession>(
     verify_drifts_with_copy(session, eq, settings, schema, copy).await
 }
 
-/// Vérifie l'écart d'un équipement (`check-sync` et `compare-config`, `NSO-DEVICE-CHECKSYNC-06` :
-/// l'équipement est désigné par son nom). Mêmes étapes que
-/// [`verify_drifts_on_session`], avec ouverture de la connexion **après** les étapes 1 et 2
-/// (pas de connexion pour `UnknownDevice` ni `NeverSynced`) puis fermeture de la session
-/// (une erreur de fermeture est journalisée en `warn`, jamais rendue).
+/// Checks the drift of a device (`check-sync` and `compare-config`, `NSO-DEVICE-CHECKSYNC-06`:
+/// the device is designated by its name). Same steps as
+/// [`verify_drifts_on_session`], with the connection opened **after** steps 1 and 2
+/// (no connection for `UnknownDevice` or `NeverSynced`), then closing the session
+/// (a close error is logged at `warn`, never returned).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Celles de `verify_drifts_on_session`, plus [`DeviceError::AbsentCredentials`] et
-/// [`DeviceError::Connection`] (équipement injoignable : erreur typée qui nomme l'équipement).
+/// Those of `verify_drifts_on_session`, plus [`DeviceError::AbsentCredentials`] and
+/// [`DeviceError::Connection`] (device unreachable: typed error that names the device).
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -584,7 +584,7 @@ pub async fn verify_drifts<C: Connector>(
     schema: &Arc<YangContext>,
     store: &Store,
 ) -> Result<DriftReport, DeviceError> {
-    // 1 et 2. Fiche et copie lues dans un seul instantané avant la connexion
+    // 1 and 2. Record and copy read in a single snapshot before the connection
     let copy = match load_reference_copy(store, &eq.id, schema)? {
         Some(c) => c,
         None => {
@@ -838,11 +838,11 @@ mod tests {
         b.define_leaf(&child_name, DataValue::Chain("routeur".to_owned()))
             .expect("définition");
 
-        // En mode Reduire : la feuille à sa valeur par défaut compte comme absente
+        // In Reduire mode: the leaf at its default value counts as absent
         let diff_reduce = compare(&a, &b, DefaultMode::Reduce).expect("comparer");
         assert!(diff_reduce.is_empty());
 
-        // En mode Explicite : la présence compte
+        // In Explicite mode: presence counts
         let diff_explicit = compare(&a, &b, DefaultMode::Explicit).expect("comparer");
         assert_eq!(diff_explicit.changes().len(), 1);
         assert_eq!(diff_explicit.changes()[0].path, child_mtu);
@@ -866,11 +866,11 @@ mod tests {
         b.define_leaf(&child_name, DataValue::Chain("eth0".to_owned()))
             .expect("définition");
 
-        // En mode Reduire : debit = 1000 est retiré, seule la clé subsiste des deux côtés -> en phase
+        // In Reduire mode: debit = 1000 is removed, only the key remains on both sides -> in sync
         let diff_reduce = compare(&a, &b, DefaultMode::Reduce).expect("comparer");
         assert!(diff_reduce.is_empty());
 
-        // En mode Explicite : debit = 1000 est présent dans a, absent de b -> écart
+        // In Explicite mode: debit = 1000 is present in a, absent from b -> drift
         let diff_explicit = compare(&a, &b, DefaultMode::Explicit).expect("comparer");
         assert_eq!(diff_explicit.changes().len(), 1);
         assert_eq!(diff_explicit.changes()[0].path, child_throughput);
@@ -889,11 +889,11 @@ mod tests {
 
         let b = DataTree::new(Arc::clone(&ctx));
 
-        // En mode Reduire : la feuille du cas par défaut égale à son défaut est retirée
+        // In Reduire mode: the default-case leaf equal to its default is removed
         let diff_reduce = compare(&a, &b, DefaultMode::Reduce).expect("comparer");
         assert!(diff_reduce.is_empty());
 
-        // En mode Explicite : présent dans a, absent de b
+        // In Explicite mode: present in a, absent from b
         let diff_explicit = compare(&a, &b, DefaultMode::Explicit).expect("comparer");
         assert_eq!(diff_explicit.changes().len(), 1);
         assert_eq!(diff_explicit.changes()[0].path, child_v4);
@@ -995,7 +995,7 @@ mod tests {
         assert_eq!(format_position(&pos5), "avant [k=\"a'b\"]");
     }
 
-    // Test unitaire interne : contrat nos-data de comparaison entre schémas identiques uniquement.
+    // Internal unit test: nos-data contract of comparison between identical schemas only.
     // exigence: BRIEF-TEST-1
     #[test]
     fn compare_schemas_different() {
@@ -1112,7 +1112,7 @@ mod tests {
         tx.validate("alice".to_owned(), "synchro".to_owned(), Timestamp(101))
             .expect("commit");
 
-        // session.reglages() est None et l'argument reglages est None -> ProfilIncompatible
+        // session.reglages() is None and the reglages argument is None -> ProfilIncompatible
         let res = verify_drifts_on_session(&mut session, &eq, None, &ctx, &store).await;
         assert!(matches!(
             res,
@@ -1120,7 +1120,7 @@ mod tests {
         ));
     }
 
-    // Test unitaire interne : priorité aux réglages de la session en cas de discordance d'arguments.
+    // Internal unit test: session settings take precedence when arguments disagree.
     // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn verify_drifts_on_session_different_settings_session_priority() {
@@ -1173,7 +1173,7 @@ mod tests {
         assert_eq!(report.state, SyncState::InPhase);
     }
 
-    // Test unitaire interne : non-régression robustesse à la fermeture de session.
+    // Internal unit test: non-regression robustness on session close.
     // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn verify_drifts_connector_close_error_does_not_block() {
@@ -1218,7 +1218,7 @@ mod tests {
             config_response: b"<params xmlns=\"urn:test:ecarts\"/>".to_vec(),
             settings: Some(settings.clone()),
             capabilities: Capabilities::default(),
-            closing_ok: false, // Échec de fermeture
+            closing_ok: false, // Close failure
         };
         let connector = MockConnector {
             session: std::sync::Mutex::new(Some(session)),
@@ -1340,7 +1340,7 @@ mod tests {
             )
             .expect("ajouter");
 
-        // Commit 1 (version 1) : configuration initiale avec nom = "initial"
+        // Commit 1 (version 1): initial configuration with name = "initial"
         let child_name = DataPath::parse("/test-ecarts:params/nom").expect("chemin");
         let mut tree_v1 = DataTree::new(Arc::clone(&ctx));
         tree_v1
@@ -1363,7 +1363,7 @@ mod tests {
             )
             .expect("commit 1");
 
-        // Pendant la lecture de l'équipement, un commit concurrent (commit 2) modifie la config en magasin
+        // While the device is being read, a concurrent commit (commit 2) modifies the config in the store
         let store_clone = Arc::clone(&store);
         let dev_id_clone = eq.id.clone();
         let ctx_clone = Arc::clone(&ctx);
@@ -1403,12 +1403,12 @@ mod tests {
             })),
         };
 
-        // L'équipement renvoie "initial" (égal à la copie du commit 1).
-        // Grâce à l'instantané unique chargé au départ :
-        // - la copie comparée est celle de la version 1 ("initial") ;
-        // - la version_reference retournée est la version 1 ;
-        // - le rapport est en phase (car l'équipement a aussi "initial").
-        // Si le magasin avait été relu après, il aurait comparé avec "concurrent" (version 2) et trouvé un écart !
+        // The device returns "initial" (equal to the commit 1 copy).
+        // Thanks to the single snapshot loaded at the start:
+        // - the compared copy is that of version 1 ("initial");
+        // - the returned version_reference is version 1;
+        // - the report is in sync (since the device also has "initial").
+        // If the store had been reread afterwards, it would have compared with "concurrent" (version 2) and found a drift!
         let report = verify_drifts_on_session(&mut session, &eq, None, &ctx, &store)
             .await
             .expect("succès");

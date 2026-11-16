@@ -1,14 +1,14 @@
-//! Tests d'acceptation (WP016T) : flotte de simulateurs dans un seul processus (noms,
-//! adresses, ports, surcharges, configuration partagée, mille équipements, mémoire bornée).
+//! Acceptance tests (WP016T): fleet of simulators in a single process (names,
+//! addresses, ports, overloads, shared configuration, a thousand devices, bounded memory).
 //!
-//! Ces tests tournent sous Linux ou WSL2. Ils sont exécutés l'un après l'autre dans le
-//! processus (verrou commun) pour que les mesures de mémoire et de durée ne se gênent pas.
-//! Les mille équipements demandent une limite de descripteurs de fichiers d'au moins 4 096
-//! (`ulimit -n 4096`) : `fleet_files_limit` le vérifie et échoue sinon.
+//! These tests run under Linux or WSL2. They are run one after the other in the
+//! process (common lock) so that the memory and duration measurements do not interfere.
+//! A thousand devices require a file descriptor limit of at least 4,096
+//! (`ulimit -n 4096`): `fleet_files_limit` checks it and fails otherwise.
 //!
-//! Le client SSH ci-dessous est volontairement brut : sous-système `netconf`, trames
-//! `]]>]]>` découpées par le test, sans `client_netconf` (WP017). Les identifiants sont
-//! générés à l'exécution.
+//! The raw SSH client below is deliberately bare: subsystem `netconf`, frames
+//! `]]>]]>` split by the test, without `client_netconf` (WP017). The identifiers are
+//! generated at run time.
 
 use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
@@ -32,10 +32,10 @@ const HELLO_CLIENT: &str = "<hello xmlns=\"urn:ietf:params:xml:ns:netconf:base:1
 const MIB: u64 = 1024 * 1024;
 const KIO: u64 = 1024;
 
-/// Un seul test de ce fichier tourne à la fois dans le processus.
+/// Only one test of this file runs at a time in the process.
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-// ---------------------------------------------------------------- aides générales
+// ---------------------------------------------------------------- general helpers
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -107,7 +107,7 @@ fn config_fleet(
     }
 }
 
-/// Démarre une flotte de `count` équipements, config initiale d'une ligne de données.
+/// Starts a fleet of `count` devices, initial configuration of one data line.
 async fn fleet_simple(count: usize) -> Res<(FleetHandle, Id, Arc<NodeXml>)> {
     let id = identifiers();
     let initial = Arc::new(config_initial()?);
@@ -145,7 +145,7 @@ fn memory() -> Res<u64> {
         .ok_or_else(|| "mémoire résidente indisponible (Linux ou WSL2 requis)".into())
 }
 
-// ---------------------------------------------------------------- réponses XML
+// ---------------------------------------------------------------- XML responses
 
 fn parse(text: &str) -> Res<NodeXml> {
     Ok(NodeXml::parse(text)?)
@@ -169,7 +169,7 @@ fn data(response: &NodeXml) -> Option<&NodeXml> {
     response.child(Some(NS_NETCONF_BASE), "data")
 }
 
-// ---------------------------------------------------------------- client SSH brut
+// ---------------------------------------------------------------- raw SSH client
 
 struct Host;
 
@@ -276,8 +276,8 @@ impl Ssh {
         }
     }
 
-    /// Lit le `<hello>` du serveur, envoie celui du client (base 1.0 seulement) et renvoie
-    /// le texte du `<hello>` du serveur.
+    /// Reads the server's `<hello>`, sends the client's (base 1.0 only) and returns
+    /// the text of the server's `<hello>`.
     async fn hello(&mut self) -> Res<String> {
         let server = wait(
             self.read(Duration::from_secs(10)).await,
@@ -287,7 +287,7 @@ impl Ssh {
         Ok(server)
     }
 
-    /// Envoie un `<rpc>` et renvoie son `message-id`.
+    /// Sends a `<rpc>` and returns its `message-id`.
     async fn send_rpc(&mut self, body: &str) -> Res<String> {
         self.counter += 1;
         let identifier = self.counter.to_string();
@@ -297,7 +297,7 @@ impl Ssh {
         Ok(identifier)
     }
 
-    /// Envoie un `<rpc>` et exige une réponse analysée, dans un délai de 10 s.
+    /// Sends a `<rpc>` and requires a parsed response, within a 10 s timeout.
     async fn rpc_response(&mut self, body: &str) -> Res<(String, NodeXml)> {
         let identifier = self.send_rpc(body).await?;
         let text = wait(self.read(Duration::from_secs(10)).await, body)?;
@@ -305,8 +305,8 @@ impl Ssh {
     }
 }
 
-/// Se connecte à un équipement, échange les `<hello>` et vérifie un `get-config` normal.
-/// Renvoie le temps mis par le `get-config`.
+/// Connects to a device, exchanges the `<hello>` and checks a normal `get-config`.
+/// Returns the time taken by the `get-config`.
 async fn query(
     address: SocketAddr,
     id: &Id,
@@ -344,7 +344,7 @@ async fn query(
     Ok((elapsed, data.children.clone()))
 }
 
-// ================================================================ petites flottes
+// ================================================================ small fleets
 
 // exigence: BRIEF-BANC-2
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -383,11 +383,11 @@ async fn fleet_responds() -> Res<()> {
     let _g = LOCK.lock().await;
     let (fleet, id, initial) = fleet_simple(10).await?;
     let devices = fleet.devices();
-    // Trois équipements : le premier, un du milieu, le dernier.
+    // Three devices: the first, one in the middle, the last.
     let mut queried = Vec::new();
     for position in [0, 4, 9] {
         let (name, address) = &devices[position];
-        // `query` vérifie le <hello>, le message-id et le contenu exact du get-config.
+        // `query` checks the <hello>, the message-id and the exact content of the get-config.
         query(*address, &id, &initial.children)
             .await
             .map_err(|e| format!("{name} : {e}"))?;
@@ -453,7 +453,7 @@ async fn fleet_configuration_invalid() -> Res<()> {
         "zéro équipement : Configuration attendue"
     );
 
-    // 65535 + 2 - 1 = 65536 : au-delà du dernier port.
+    // 65535 + 2 - 1 = 65536: beyond the last port.
     let too_high = Fleet::start(config_fleet(2, g, 65535, BTreeMap::new())).await;
     assert!(
         matches!(too_high, Err(SimulatorError::Configuration { .. })),
@@ -533,7 +533,7 @@ async fn fleet_config_shared_then_copied() -> Res<()> {
             "{other} doit garder la configuration initiale"
         );
     }
-    // Vérifié aussi de bout en bout, par le réseau.
+    // Also checked end to end, over the network.
     query(
         address_of(&fleet, "sim00002")?,
         &id,
@@ -541,7 +541,7 @@ async fn fleet_config_shared_then_copied() -> Res<()> {
     )
     .await?;
 
-    // La configuration commune n'a pas été modifiée en place et reste partagée.
+    // The shared configuration was not modified in place and remains shared.
     assert_eq!(*initial, reference_copy);
     assert!(
         Arc::strong_count(&initial) >= 3,
@@ -566,7 +566,7 @@ async fn fleet_stop() -> Res<()> {
             "{address} doit écouter avant l'arrêt"
         );
     }
-    // Une session ouverte pendant l'arrêt est fermée.
+    // A session opened during the shutdown is closed.
     let mut ssh = Ssh::connect(devices[0].1, &id).await?;
     ssh.hello().await?;
 
@@ -586,7 +586,7 @@ async fn fleet_stop() -> Res<()> {
     Ok(())
 }
 
-// ================================================================ mille équipements et mémoire
+// ================================================================ a thousand devices and memory
 
 // exigence: BRIEF-BANC-2, BRIEF-PERF-8
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -634,7 +634,7 @@ async fn fleet_thousand() -> Res<()> {
     assert_eq!(devices[0].0, "sim00001");
     assert_eq!(devices[999].0, "sim01000");
 
-    // Vingt équipements tirés au hasard répondent.
+    // Twenty randomly drawn devices respond.
     let mut drawn = HashSet::new();
     while drawn.len() < 20 {
         drawn.insert(usize::try_from(random_pick() % 1000)?);
@@ -654,7 +654,7 @@ async fn fleet_thousand() -> Res<()> {
 async fn fleet_memory_independent() -> Res<()> {
     let _g = LOCK.lock().await;
     let id = identifiers();
-    // Configuration assez grande pour qu'une copie par équipement dépasse la borne.
+    // Configuration large enough that one copy per device exceeds the bound.
     let (config, schema) = ConfigGenerator {
         target_lines: 4000,
         seed: 2,
@@ -691,7 +691,7 @@ async fn fleet_memory_independent() -> Res<()> {
 // exigence: BRIEF-PERF-8
 #[test]
 fn memory_linux() {
-    // Sous `cargo test` (threads), l'allocation de 64 Mio fausserait les autres mesures.
+    // Under `cargo test` (threads), the 64 MiB allocation would skew the other measurements.
     let _g = LOCK.blocking_lock();
     if !cfg!(target_os = "linux") {
         assert_eq!(resident_memory_bytes(), None);
@@ -709,7 +709,7 @@ fn memory_linux() {
         "mémoire résidente invraisemblable : {prior} octets"
     );
 
-    // C'est bien la mémoire résidente : 64 Mio touchés la font monter d'au moins 48 Mio.
+    // This is indeed the resident memory: 64 MiB touched makes it rise by at least 48 MiB.
     let block = std::hint::black_box(vec![1u8; usize::try_from(64 * MIB).unwrap_or(0)]);
     let during = resident_memory_bytes().unwrap_or(0);
     assert_eq!(block.len() as u64, 64 * MIB);
@@ -742,7 +742,7 @@ async fn fleet_files_limit() -> Res<()> {
         "augmenter ulimit -n à 4096 (limite actuelle : {limit}) : prérequis des flottes de mille équipements"
     );
 
-    // Avec cette limite, une flotte démarre bien.
+    // With this limit, a fleet starts correctly.
     let (fleet, _id, _initiale) = fleet_simple(8).await?;
     assert_eq!(fleet.count(), 8);
     fleet.stop().await;

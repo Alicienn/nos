@@ -1,4 +1,4 @@
-//! Recalcul partiel : l'index préfixé repère les services pouvant lire une donnée modifiée.
+//! Partial recalculation: the prefix index finds the services that may read a modified datum.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,7 +9,7 @@ use crate::cycle::{CycleServices, CycleEntry, OperationService, PlanService};
 use crate::errors::ServiceError;
 use crate::memory::{IdInstance, ServiceMemory};
 
-/// Index des dépendances déclarées par les templates et les rappels.
+/// Index of the dependencies declared by the templates and the callbacks.
 ///
 /// ```
 /// use nos_services::recalculation::RecalculationEngine;
@@ -24,15 +24,15 @@ pub struct RecalculationEngine {
 }
 
 impl RecalculationEngine {
-    /// Crée un moteur vide.
+    /// Creates an empty engine.
     pub fn new() -> RecalculationEngine {
         RecalculationEngine::default()
     }
 
-    /// Enregistre ou remplace les dépendances d'une instance.
+    /// Registers or replaces the dependencies of an instance.
     ///
-    /// Une dépendance absolue est indexée par son parent, car une expression peut traverser la clé
-    /// d'une entrée de liste.
+    /// An absolute dependency is indexed by its parent, because an expression may traverse the key
+    /// of a list entry.
     ///
     /// ```no_run
     /// # fn exemple(m: &mut nos_services::recalculation::RecalculationEngine, i: &nos_services::memory::IdInstance) {
@@ -87,7 +87,7 @@ impl RecalculationEngine {
         self.dependencies.insert(instance.clone(), paths);
     }
 
-    /// Retire une instance de l'index. Une instance inconnue ne produit aucun effet.
+    /// Removes an instance from the index. An unknown instance produces no effect.
     ///
     /// ```no_run
     /// # fn exemple(m: &mut nos_services::recalculation::RecalculationEngine, i: &nos_services::memory::IdInstance) {
@@ -116,10 +116,10 @@ impl RecalculationEngine {
         }
     }
 
-    /// Rend les instances de la mémoire à réévaluer pour les chemins modifiés.
+    /// Returns the instances in memory to re-evaluate for the modified paths.
     ///
-    /// L'index cherche les chemins préfixes et descendants dans des tables ordonnées ; il ne parcourt
-    /// pas toutes les instances mémorisées. Les résultats sont naturellement triés.
+    /// The index looks up prefix and descendant paths in ordered tables; it does not scan
+    /// all memorized instances. The results are naturally sorted.
     ///
     /// ```no_run
     /// # fn exemple(m: &nos_services::recalculation::RecalculationEngine, d: &nos_data::diff::Difference, mem: &nos_services::memory::ServiceMemory) {
@@ -141,15 +141,15 @@ impl RecalculationEngine {
         candidates
     }
 
-    /// Ajoute les opérations de recalcul nécessaires puis délègue un calcul unique au cycle.
+    /// Adds the necessary recalculation operations, then delegates a single calculation to the cycle.
     ///
-    /// Les suppressions sont choisies lorsque l'instance n'existe plus dans les données. Le cycle
-    /// garde les mémoires des autres instances et ne rend que les différences nettes non vides.
+    /// Deletions are chosen when the instance no longer exists in the data. The cycle
+    /// keeps the memories of the other instances and returns only the non-empty net differences.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Rend les erreurs de `CycleServices::compute`, notamment `UnknownServicePoint` si le schéma de
-    /// l'instance ne fournit pas de point de service.
+    /// Returns the errors of `CycleServices::compute`, notably `UnknownServicePoint` if the schema of the
+    /// instance does not provide a service point.
     ///
     /// ```no_run
     /// # fn exemple(m: &nos_services::recalculation::RecalculationEngine, c: &nos_services::cycle::CycleServices, e: &nos_services::cycle::CycleEntry<'_>, d: &nos_data::diff::Difference) -> Result<(), nos_services::errors::ServiceError> {
@@ -243,7 +243,7 @@ fn local_path(path: &DataPath) -> DataPath {
     )
 }
 
-/// Extrait les chemins absolus simples d'une expression, en retirant préfixes et prédicats.
+/// Extracts the simple absolute paths of an expression, removing prefixes and predicates.
 fn extract_absolute_paths(expression: &str) -> (Vec<DataPath>, bool) {
     let bytes = expression.as_bytes();
     let mut results = BTreeSet::new();
@@ -340,8 +340,8 @@ fn extract_absolute_paths(expression: &str) -> (Vec<DataPath>, bool) {
     (results.into_iter().collect(), absolute_unread)
 }
 
-/// La granularité n'est accordée qu'au sous-ensemble XPath dont les accès sont compris.
-/// Toute syntaxe inconnue reste indexée en plus comme dépendance totale.
+/// Granularity is only granted to the XPath subset whose accesses are understood.
+/// Any unknown syntax is additionally indexed as a total dependency.
 fn expression_authorized(expression: &str) -> bool {
     let bytes = expression.as_bytes();
     let mut position = 0;
@@ -447,9 +447,9 @@ fn expression_authorized(expression: &str) -> bool {
         }
         position += 1;
     }
-    // Les chemins relatifs ne sont fins que sous forme de noms simples ; les prédicats,
-    // remontées et axes relatifs peuvent lire ailleurs dans l'arbre. Les expressions scalaires
-    // (littéraux, nombres, comparaisons, booléens et fonctions connues) n'ont pas de slash.
+    // Relative paths are fine-grained only in the form of simple names; predicates,
+    // upward moves and relative axes may read elsewhere in the tree. Scalar expressions
+    // (literals, numbers, comparisons, booleans and known functions) have no slash.
     quote.is_none() && (absolute_path || (!predicate && !expression.trim().is_empty()))
 }
 

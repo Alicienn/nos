@@ -1,8 +1,8 @@
-//! Tests d'acceptation de `apply_edition` (WP114T, contrat WP102).
+//! Acceptance tests of `apply_edition` (WP114T, contract WP102).
 //!
-//! Le module de test `t-data` / `t-aug` est inventé (même texte que WP112T). Notation :
+//! The test module `t-data` / `t-aug` is invented (same text as WP112T). Notation:
 //! `i(n)` = `/t-data:root/interface[name='n']`, `r(k)` = `/t-data:root/rule[seq='k']`,
-//! `g(n, v)` = `i(n)/groups[.='v']`. « Inchangé » = l'arbre est égal (`==`) et `size()` est égale.
+//! `g(n, v)` = `i(n)/groups[.='v']`. "Unchanged" = the tree is equal (`==`) and `size()` is equal.
 
 use std::sync::{Arc, OnceLock};
 
@@ -69,8 +69,8 @@ module t-aug {
 
 const ROOT: &str = "/t-donnees:racine";
 
-/// Extraction qui fait échouer le test avec un message clair (les aides hors `#[test]` n'ont pas
-/// droit à `unwrap`).
+/// Extraction that makes the test fail with a clear
+/// message (helpers outside `#[test]` may not use `unwrap`).
 trait Expected<T> {
     fn expected(self) -> T;
 }
@@ -170,7 +170,7 @@ fn groups(n: &str, vs: &[&str]) -> DataTree {
     a
 }
 
-/// Valeurs de clé (ou de feuille) des enfants `name` de `parent`, dans l'ordre de l'arbre.
+/// Key (or leaf) values of the children `name` of `parent`, in tree order.
 fn order(a: &DataTree, parent: &str, name: &str) -> Vec<String> {
     let Some(v) = a.obtain(&p(parent)) else {
         return Vec::new();
@@ -202,7 +202,7 @@ fn value_of(a: &DataTree, path: &str) -> Option<DataValue> {
     a.obtain(&p(path)).and_then(|v| v.value().cloned())
 }
 
-/// Construit une édition canonique par `Edition::add`.
+/// Builds a canonical edit by `Edition::add`.
 struct Ed {
     e: Edition,
 }
@@ -246,13 +246,13 @@ fn ok(a: &mut DataTree, e: &Edition, d: DefaultOperation) {
     apply_edition(a, e, d).expected();
 }
 
-/// L'arbre égale l'attendu et compte le même nombre de nœuds.
+/// The tree equals the expected one and has the same node count.
 fn equal(a: &DataTree, expected: &DataTree) {
     assert_eq!(a, expected);
     assert_eq!(a.size(), expected.size());
 }
 
-/// L'édition échoue et l'arbre est strictement inchangé ; rend l'erreur.
+/// The edit fails and the tree is strictly unchanged; returns the error.
 fn rejection(a: &mut DataTree, e: &Edition, d: DefaultOperation) -> DataError {
     let prior = a.clone();
     let t = a.size();
@@ -482,7 +482,7 @@ fn f11_inherited_operation() {
 fn f12_child_operation_priority() {
     let mut base = empty();
     text(&mut base, &format!("{ROOT}/nom-hote"), "h");
-    // Entrée I(a) avec `merge` : créée, malgré le défaut `none`.
+    // Entry I(a) with `merge`: created, despite the default `none`.
     let mut a = base.clone();
     let e = Ed::new()
         .n(&i("a"), Some(OperationKind::Merge), None, None)
@@ -492,7 +492,7 @@ fn f12_child_operation_priority() {
     let mut expected = base.clone();
     text(&mut expected, &mtu_of("a"), "1400");
     equal(&a, &expected);
-    // Entrée I(b) sans opération et absente : `data-missing`, rien n'est créé (I(a) non plus).
+    // Entry I(b) with no operation and absent: `data-missing`, nothing is created (I(a) neither).
     let mut a = base.clone();
     let e = Ed::new()
         .n(&i("a"), Some(OperationKind::Merge), None, None)
@@ -520,7 +520,7 @@ fn f13_none_does_not_create_parents() {
     create(&mut expected, &i("a"));
     equal(&a, &expected);
     assert!(a.obtain(&p(&mtu_of("a"))).is_none());
-    // Même édition sur un arbre vide : le niveau absent le plus haut manque.
+    // Same edit on an empty tree: the highest missing level is missing.
     let mut empty_a = empty();
     let err = rejection(&mut empty_a, &e, DefaultOperation::NoneEntry);
     assert_eq!(err.netconf_label(), "data-missing");
@@ -576,7 +576,7 @@ fn f15_insert_list() {
         order(&a, ROOT, "regle"),
         list(&["5", "10", "15", "20", "25", "30"])
     );
-    // R(10) existante, last : déplacée, sans doublon, contenu gardé.
+    // R(10) existing, last: moved, no duplicate, content kept.
     let e = Ed::new()
         .n(&r(10), None, None, ins(Position::Last))
         .e;
@@ -589,7 +589,7 @@ fn f15_insert_list() {
         value_of(&a, &format!("{}/action", r(10))),
         Some(DataValue::Enumeration("refuser".to_owned()))
     );
-    // racine + 6 entrées de 2 nœuds + `action`.
+    // root + 6 entries of 2 nodes + `action`.
     assert_eq!(a.size(), 14);
 }
 
@@ -640,7 +640,7 @@ fn f16_insert_list_leaves() {
         order(&a, &parent, "groupes"),
         list(&["g5", "g15", "g20", "g25", "g30", "g10"])
     );
-    // racine + entrée (+ clé) + 6 entrées de liste de feuilles.
+    // root + entry (+ key) + 6 leaf-list entries.
     assert_eq!(a.size(), 9);
 }
 
@@ -701,7 +701,7 @@ fn f19_insert_reference_absent() {
 // exigence: RFC7950-7.8.6-MUST-1
 #[test]
 fn f20_insert_list_system() {
-    // Édition construite à la main : `Edition::add` refuse déjà cet attribut.
+    // Hand-built edit: `Edition::add` already refuses this attribute.
     let mut a = empty();
     text(&mut a, &mtu_of("a"), "1400");
     let entry = nd(
@@ -730,7 +730,7 @@ fn f20_insert_list_system() {
         }
         other => panic!("AttributInconnu attendue, obtenu {other:?}"),
     }
-    // Liste de feuilles `ordered-by system` (`labels`).
+    // Leaf-list `ordered-by system` (`labels`).
     let label = format!("{}/etiquettes[.='x']", i("a"));
     let entry = nd(
         &i("a"),
@@ -779,7 +779,7 @@ fn f21_element_order() {
         .e;
     ok(&mut a, &e, merge());
     assert_eq!(order(&a, ROOT, "regle"), list(&["3", "2", "1"]));
-    // Ordre inverse : au moment de traiter R(2), R(3) n'existe pas encore.
+    // Reverse order: when processing R(2), R(3) does not exist yet.
     let mut a = rules(&[1]);
     let e = Ed::new()
         .n(&r(2), None, None, ins(Position::After(keys(3))))
@@ -846,7 +846,7 @@ fn f24_choice_toggle() {
     text(&mut expected, &format!("{}/vlans[.='20']", i("a")), "20");
     equal(&a, &expected);
     assert!(a.obtain(&p(&format!("{}/vlan", i("a")))).is_none());
-    // Dans l'autre sens : écrire `vlan` supprime les `vlans`.
+    // In the other direction: writing `vlan` removes the `vlans`.
     let mut b = empty();
     text(&mut b, &format!("{}/vlans[.='20']", i("a")), "20");
     text(&mut b, &format!("{}/vlans[.='30']", i("a")), "30");
@@ -875,7 +875,7 @@ fn f25_empty_container_disappears() {
     ok(&mut a, &e, merge());
     assert!(a.is_empty());
     assert!(a.obtain(&p(ROOT)).is_none());
-    // Conteneur avec présence : il reste vide.
+    // Container with presence: it stays empty.
     let threshold = format!("{}/surveillance/seuil", i("a"));
     let mut a = empty();
     text(&mut a, &threshold, "5");
@@ -904,7 +904,7 @@ fn f26_default_explicit_mode() {
     ok(&mut a, &e, merge());
     assert!(a.obtain(&p(&path)).is_some_and(|v| !v.is_default()));
     assert_eq!(value_of(&a, &path), u16v(1500));
-    // Sur un arbre identique, `delete` d'un nœud marqué : il est absent.
+    // On an identical tree, `delete` of a marked node: it is absent.
     let mut b = empty();
     b.define_default(&p(&path), DataValue::Uint16(1500))
         .expected();
@@ -938,7 +938,7 @@ fn f27_schema_different() {
         }
         other => panic!("SchemaDifferent attendue, obtenu {other:?}"),
     }
-    // Édition vide du même schéma : rien ne change.
+    // Empty edit of the same schema: nothing changes.
     let prior = a.clone();
     ok(&mut a, &Edition::new_value(ctx()), merge());
     equal(&a, &prior);
@@ -949,7 +949,7 @@ fn f27_schema_different() {
 fn f28_deletion_leaf_with_value() {
     let mut a = empty();
     text(&mut a, &mtu_of("a"), "1400");
-    // `delete` avec une autre valeur : la donnée visée n'existe pas.
+    // `delete` with another value: the targeted data does not exist.
     let e = Ed::new()
         .n(
             &mtu_of("a"),
@@ -960,7 +960,7 @@ fn f28_deletion_leaf_with_value() {
         .e;
     let err = rejection(&mut a, &e, merge());
     assert_eq!(err.netconf_label(), "data-missing");
-    // `remove` avec une autre valeur : rien, sans erreur.
+    // `remove` with another value: nothing, without error.
     let prior = a.clone();
     let e = Ed::new()
         .n(
@@ -972,7 +972,7 @@ fn f28_deletion_leaf_with_value() {
         .e;
     ok(&mut a, &e, merge());
     equal(&a, &prior);
-    // Même valeur : suppression normale.
+    // Same value: normal deletion.
     let e = Ed::new()
         .n(
             &mtu_of("a"),
@@ -1017,7 +1017,7 @@ fn f30_deletion_leaf_list_entry() {
         .e;
     ok(&mut a, &e, merge());
     assert_eq!(order(&a, &i("a"), "groupes"), list(&["y"]));
-    // Une entrée absente donne `data-missing`.
+    // An absent entry gives `data-missing`.
     let e = Ed::new()
         .n(
             &g("a", "x"),

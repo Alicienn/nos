@@ -1,17 +1,17 @@
-//! Déploiement par vagues avec vérifications de santé (J7 ; contrat WP701 §5, corps WP718).
+//! Staged deployment with health checks (J7; contract WP701 §5, body WP718).
 //!
-//! Un déploiement est découpé en vagues ([`WaveDeployment::build`], pur). Chaque vague est
-//! **une** transaction de M4 appliquée en **commit confirmé** (`RFC6241-8.4.1-MUST-1` : sans
-//! confirmation, l'équipement revient seul), puis observée, contrôlée ([`HealthControl`]), et
-//! confirmée seulement si elle est saine. **Aucune vague N+1 ne commence avant la confirmation de
-//! la vague N** (`BRIEF-PRUD-1`). Un échec déclenche le retour selon [`FailurePolicy`] (défaut
-//! `WholeDeployment`) : `<cancel-commit>` de la vague en cours, puis retour **sélectif** des
-//! vagues confirmées, de la plus récente à la plus ancienne (`NSO-TXN-ROLLBACK-06`).
+//! A deployment is split into waves ([`WaveDeployment::build`], pure). Each wave is
+//! **one** M4 transaction applied as a **confirmed commit** (`RFC6241-8.4.1-MUST-1`: without
+//! confirmation, the device reverts by itself), then observed, checked ([`HealthControl`]), and
+//! confirmed only if healthy. **No wave N+1 starts before wave N is confirmed**
+//! (`BRIEF-PRUD-1`). A failure triggers the rollback according to [`FailurePolicy`] (default
+//! `WholeDeployment`): `<cancel-commit>` of the current wave, then **selective** rollback of the
+//! confirmed waves, from newest to oldest (`NSO-TXN-ROLLBACK-06`).
 //!
-//! L'état du déploiement est persisté (annexe `waves/<id>` du magasin) **avant** chaque envoi ;
-//! s'il ne peut pas l'être, rien n'est envoyé.
+//! The deployment state is persisted (annex `waves/<id>` of the store) **before** each send;
+//! if it cannot be persisted, nothing is sent.
 //!
-//! Spans `tracing` : [`WAVES_SCOPE`], [`WAVE_SCOPE`], [`HEALTH_CONTROL_SCOPE`],
+//! Spans `tracing`: [`WAVES_SCOPE`], [`WAVE_SCOPE`], [`HEALTH_CONTROL_SCOPE`],
 //! [`WAVE_DECISION_SCOPE`].
 //!
 //! ```
@@ -40,81 +40,81 @@ use crate::rules::RuleSet;
 use crate::tracked::IdTransaction;
 use crate::transaction::TransactionContext;
 
-/// Span d'un déploiement entier (champs `deployment`, `strategy`).
+/// Span of a whole deployment (fields `deployment`, `strategy`).
 pub const WAVES_SCOPE: &str = "vagues";
-/// Span d'une vague (champs `number_value`, `devices`).
+/// Span of a wave (fields `number_value`, `devices`).
 pub const WAVE_SCOPE: &str = "vague";
-/// Span d'une sonde (champs `device`, `probe`, `outcome`).
+/// Span of a probe (fields `device`, `probe`, `outcome`).
 pub const HEALTH_CONTROL_SCOPE: &str = "controle_sante";
-/// Span de la décision (confirmer ou revenir).
+/// Span of the decision (confirm or roll back).
 pub const WAVE_DECISION_SCOPE: &str = "decision_vague";
-/// Préfixe des annexes d'état des déploiements.
+/// Prefix of the deployment state annexes.
 pub const WAVE_ANNEX_PREFIX: &str = "vagues/";
-/// Nombre maximal d'équipements d'un déploiement.
+/// Maximum number of devices in a deployment.
 pub const DEVICES_MAX: usize = 10_000;
-/// Nombre maximal de vagues.
+/// Maximum number of waves.
 pub const WAVES_MAX: usize = 1000;
-/// Taille maximale encodée du plan inverse persistant, en octets par vague.
+/// Maximum encoded size of the persistent reverse plan, in bytes per wave.
 pub const MAX_INVERSE_PLAN_BYTES: usize = 64 * 1024 * 1024;
-/// Longueur maximale en octets de la raison d'échec persistée après masquage.
+/// Maximum length in bytes of the persisted failure reason after masking.
 pub const FAILURE_REASON_MAX_BYTES: usize = 1024;
 
-/// Découpage en vagues.
+/// Splitting into waves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WavesStrategy {
-    /// 1 équipement, puis 25 % du reste (arrondi au-dessus), puis le solde.
+    /// 1 device, then 25% of the rest (rounded up), then the remainder.
     Canary,
-    /// Vagues de `n` équipements (n ≥ 1).
+    /// Waves of `n` devices (n ≥ 1).
     FixedSize(usize),
-    /// Vagues de ⌈p % du total⌉ équipements (p de 1 à 100), au moins 1.
+    /// Waves of ⌈p % of the total⌉ devices (p from 1 to 100), at least 1.
     Percentage(u8),
-    /// Groupes explicites, dans l'ordre donné.
+    /// Explicit groups, in the given order.
     Groups(Vec<Vec<DeviceId>>),
 }
 
-/// Une vague.
+/// One wave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wave {
-    /// Numéro (1, 2…).
+    /// Number (1, 2, ...).
     pub number_value: usize,
-    /// Équipements de la vague.
+    /// Devices of the wave.
     pub devices: Vec<DeviceId>,
 }
 
-/// Le découpage : chaque équipement dans exactement une vague.
+/// The split: each device in exactly one wave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WavePlan {
-    /// Identifiant du déploiement.
+    /// Deployment identifier.
     pub id: IdTransaction,
-    /// Stratégie utilisée.
+    /// Strategy used.
     pub strategy: WavesStrategy,
-    /// Vagues dans l'ordre d'exécution.
+    /// Waves in execution order.
     pub waves: Vec<Wave>,
 }
 
-/// Plan de retour complet conservé avant le premier envoi réseau d'une vague.
+/// Full reverse plan kept before the first network send of a wave.
 #[derive(Clone)]
 pub struct PersistentInversePlan {
-    /// Déploiement auquel appartient ce plan.
+    /// Deployment to which this plan belongs.
     pub deployment: IdTransaction,
-    /// Vague dont il restaure la configuration précédente.
+    /// Wave whose previous configuration it restores.
     pub wave: usize,
-    /// Phase enregistrée qui autorise ou interdit le rejeu après arrêt.
+    /// Recorded phase that allows or forbids replay after a stop.
     pub fallback_phase: PersistentFallbackPhase,
-    /// Modifications inverses, indexées par équipement.
+    /// Inverse changes, indexed by device.
     pub modifications_inverse: BTreeMap<DeviceId, ModificationTarget>,
 }
 
-/// Phase persistée qui décide si le plan inverse d'un équipement sans commit confirmé est rejoué.
+/// Persisted phase that decides whether the reverse plan of a device without a confirmed commit is replayed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersistentFallbackPhase {
-    /// L'application a commencé ; après arrêt brutal, le retour doit être repris.
+    /// The application has started; after an abrupt stop, the rollback must be resumed.
     ApplicationInProgress,
-    /// L'application a échoué ou l'opérateur a annulé ; le retour doit être exécuté.
+    /// The application failed or the operator cancelled; the rollback must be executed.
     FailureOrCancel,
-    /// La vague est réussie et validée ; aucun retour automatique ne doit être exécuté.
+    /// The wave succeeded and was validated; no automatic rollback must be executed.
     Success,
-    /// Le retour a été confirmé.
+    /// The rollback was confirmed.
     RollbackConfirmed,
 }
 
@@ -128,38 +128,38 @@ impl std::fmt::Debug for PersistentInversePlan {
     }
 }
 
-/// Que faire quand une vague échoue.
+/// What to do when a wave fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailurePolicy {
-    /// Annuler la vague en cours et défaire toutes les vagues confirmées (défaut, prudence
-    /// maximale).
+    /// Cancel the current wave and undo all
+    /// confirmed waves (default, maximum caution).
     WholeDeployment,
-    /// Annuler la vague en cours seulement ; les vagues confirmées restent.
+    /// Cancel the current wave only; confirmed waves remain.
     WaveCurrent,
 }
 
-/// Réglages d'un déploiement.
+/// Deployment settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaveOptions {
-    /// `<confirm-timeout>` de chaque vague (1 s à 1 h ; défaut 600 s).
+    /// `<confirm-timeout>` of each wave (1 s to 1 h; default 600 s).
     pub confirmation_timeout: Duration,
-    /// Attente avant les sondes (0 à 1 h ; défaut 30 s).
+    /// Wait before the probes (0 to 1 h; default 30 s).
     pub observation_timeout: Duration,
-    /// Délai d'une sonde (1 ms à 10 min ; défaut 30 s) ; dépassé : échec.
+    /// Probe timeout (1 ms to 10 min; default 30 s); exceeded: failure.
     pub health_timeout: Duration,
-    /// Borne d'exécution réseau/applicative d'une vague avant confirmation (1 ms à 1 h).
+    /// Network/application execution bound of a wave before confirmation (1 ms to 1 h).
     pub max_application_timeout: Duration,
-    /// Borne du retour et d'une éventuelle annulation/réapplication (1 ms à 1 h).
+    /// Bound of the rollback and of any cancellation/reapplication (1 ms to 1 h).
     pub max_resumption_timeout: Duration,
-    /// Borne cumulée des RPC de confirmation/annulation (1 ms à 1 min).
+    /// Cumulative bound of the confirmation/cancel RPCs (1 ms to 1 min).
     pub max_rpc_confirmation_timeout: Duration,
-    /// Sondes en même temps (1 à 256 ; défaut 16).
+    /// Concurrent probes (1 to 256; default 16).
     pub parallelism_health: usize,
-    /// Pourcentage d'équipements malades toléré dans une vague (0 à 100 ; défaut 0).
+    /// Percentage of unhealthy devices tolerated in a wave (0 to 100; default 0).
     pub threshold_tolerance: u8,
-    /// Politique d'échec.
+    /// Failure policy.
     pub policy: FailurePolicy,
-    /// Attendre `resume` entre deux vagues.
+    /// Wait `resume` between two waves.
     pub pause_between_waves: bool,
 }
 
@@ -181,13 +181,13 @@ impl Default for WaveOptions {
 }
 
 impl WaveOptions {
-    /// Contrôle les bornes et vérifie par additions contrôlées que la fenêtre conservatrice
-    /// `observation + ceil(n/parallelism)*probe + application + resumption + confirmation` tient
-    /// strictement dans `confirmation_timeout` pour une vague de `device_count`.
+    /// Checks the bounds and verifies with checked
+    /// additions that the conservative window `observation + ceil(n/parallelism)*probe + application + resumption + confirmation`
+    /// fits strictly within `confirmation_timeout` for a wave of `device_count`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`WavesError::InvalidStrategy`] qui nomme le champ.
+    /// [`WavesError::InvalidStrategy`] naming the field.
     pub fn verify(&self, device_count: usize) -> Result<(), WavesError> {
         let invalid = |field: &str, reason: &str| WavesError::InvalidStrategy {
             field: field.to_owned(),
@@ -260,14 +260,14 @@ impl WaveOptions {
     }
 }
 
-/// Résultat d'une sonde (détail masqué et borné à 1 024 octets par l'exécuteur).
+/// Result of a probe (detail masked and bounded to 1,024 bytes by the executor).
 #[derive(Clone, PartialEq, Eq)]
 pub struct HealthResult {
-    /// `true` : sain. Toute sonde en erreur, expirée ou mal formée doit valoir `false`.
+    /// `true`: healthy. Any probe in error, expired or malformed must be `false`.
     pub healthy: bool,
-    /// Nom de la sonde.
+    /// Probe name.
     pub probe: String,
-    /// Détail masqué et borné à 1 024 octets avant stockage, audit ou rendu.
+    /// Detail masked and bounded to 1,024 bytes before storage, audit or rendering.
     pub detail: String,
 }
 
@@ -281,55 +281,55 @@ impl std::fmt::Debug for HealthResult {
     }
 }
 
-/// Erreur typée d'un contrôle de santé. Toutes les variantes comptent comme échec de santé.
+/// Typed error of a health check. All variants count as a health failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HealthError {
-    /// Échec de transport réseau.
+    /// Network transport failure.
     Transport,
-    /// Réponse ou protocole invalide.
+    /// Invalid response or protocol.
     Protocol,
-    /// La sonde n'a pas pu produire un résultat valide.
+    /// The probe could not produce a valid result.
     Probe,
-    /// Le délai contractuel a expiré.
+    /// The contractual timeout expired.
     TimeoutExceeded,
 }
 
-/// Futur rendu par une sonde ; une erreur typée n'est jamais assimilée à une santé valide.
+/// Future rendered by a probe; a typed error is never treated as valid health.
 pub type FutureHealth<'a> =
     Pin<Box<dyn Future<Output = Result<HealthResult, HealthError>> + Send + 'a>>;
 
-/// Sonde de santé fournie par l'appelant (ping, état BGP par XPath, sonde sur mesure…).
+/// Health probe supplied by the caller (ping, BGP state by XPath, custom probe...).
 pub trait HealthControl: Send + Sync {
-    /// Contrôle un équipement. L'exécuteur borne la durée par `health_timeout`.
+    /// Checks one device. The executor bounds the duration by `health_timeout`.
     fn check<'a>(&'a self, device: &'a DeviceId) -> FutureHealth<'a>;
 }
 
-/// État d'un déploiement.
+/// State of a deployment.
 #[derive(Clone, PartialEq, Eq)]
 pub enum DeploymentState {
-    /// Vague en cours d'application ou d'observation.
+    /// Wave being applied or observed.
     InProgress {
-        /// Numéro de vague.
+        /// Wave number.
         wave: usize,
     },
-    /// En pause entre deux vagues.
+    /// Paused between two waves.
     Paused {
-        /// Dernière vague confirmée.
+        /// Last confirmed wave.
         wave: usize,
     },
-    /// Toutes les vagues confirmées.
+    /// All waves confirmed.
     Finished,
-    /// Échec (retour effectué ou non, voir le rapport).
+    /// Failure (rollback done or not, see the report).
     Failed {
-        /// Raison masquée et limitée à [`FAILURE_REASON_MAX_BYTES`] octets avant persistance.
+        /// Reason masked and limited to [`FAILURE_REASON_MAX_BYTES`] bytes before persistence.
         reason: String,
     },
-    /// Déploiement interrompu dont le rejeu du plan inverse a échoué ; état et audit conservés.
+    /// Interrupted deployment whose reverse-plan replay failed; state and audit kept.
     Partial {
-        /// Identifiants des équipements dont l'état n'a pas pu être restauré.
+        /// Identifiers of the devices whose state could not be restored.
         devices: Vec<DeviceId>,
     },
-    /// Annulé par l'opérateur.
+    /// Cancelled by the operator.
     Cancelled,
 }
 
@@ -356,7 +356,7 @@ impl std::fmt::Debug for DeploymentState {
     }
 }
 
-/// Commandes de l'opérateur pendant un déploiement. Clonable, `Send + Sync`.
+/// Operator commands during a deployment. Cloneable, `Send + Sync`.
 #[derive(Debug, Clone)]
 pub struct WaveDriver {
     _internal: Arc<InternalControl>,
@@ -371,7 +371,7 @@ struct InternalControl {
 }
 
 impl WaveDriver {
-    /// Pilote neuf (sans pause demandée).
+    /// New driver (no pause requested).
     pub fn new() -> WaveDriver {
         WaveDriver {
             _internal: Arc::new(InternalControl {
@@ -383,7 +383,7 @@ impl WaveDriver {
         }
     }
 
-    /// Demande une pause après la vague en cours.
+    /// Requests a pause after the current wave.
     pub fn pause(&self) {
         self._internal.pause.store(true, Ordering::Release);
         let mut state = match self._internal.state.lock() {
@@ -396,7 +396,7 @@ impl WaveDriver {
         self._internal.notification.notify_one();
     }
 
-    /// Reprend après une pause.
+    /// Resumes after a pause.
     pub fn resume(&self) {
         self._internal.pause.store(false, Ordering::Release);
         let mut state = match self._internal.state.lock() {
@@ -409,7 +409,7 @@ impl WaveDriver {
         self._internal.notification.notify_one();
     }
 
-    /// Annule : la vague en cours est annulée (`<cancel-commit>`), puis la politique s'applique.
+    /// Cancels: the current wave is cancelled (`<cancel-commit>`), then the policy applies.
     pub fn cancel(&self) {
         self._internal.cancellation.store(true, Ordering::Release);
         if let Ok(mut state) = self._internal.state.lock() {
@@ -418,7 +418,7 @@ impl WaveDriver {
         self._internal.notification.notify_one();
     }
 
-    /// État courant.
+    /// Current state.
     pub fn state(&self) -> DeploymentState {
         match self._internal.state.lock() {
             Ok(state) => state.clone(),
@@ -433,63 +433,63 @@ impl Default for WaveDriver {
     }
 }
 
-/// Issue d'un équipement à la fin du déploiement.
+/// Outcome of a device at the end of the deployment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueDevice {
-    /// Nouvelle config confirmée.
+    /// New config confirmed.
     Confirmed,
-    /// Malade sous le seuil de tolérance : écarté, config d'origine.
+    /// Unhealthy below the tolerance threshold: set aside, original config.
     Isolate,
-    /// Revenu à la config d'origine.
+    /// Reverted to the original config.
     Restores,
-    /// Jamais touché (vague non lancée).
+    /// Never touched (wave not launched).
     NotTouched,
-    /// État inconnu (retour échoué).
+    /// Unknown state (rollback failed).
     Unknown,
 }
 
-/// Rapport d'un déploiement.
+/// Report of a deployment.
 #[derive(Debug, Clone)]
 pub struct WavesReport {
-    /// Identifiant du déploiement.
+    /// Deployment identifier.
     pub id: IdTransaction,
-    /// État final.
+    /// Final state.
     pub state: DeploymentState,
-    /// Vagues confirmées (numéros).
+    /// Confirmed waves (numbers).
     pub confirmed_waves: Vec<usize>,
-    /// Issue par équipement.
+    /// Outcome per device.
     pub devices: BTreeMap<DeviceId, IssueDevice>,
-    /// Résultats ou erreurs des sondes, par vague puis équipement.
+    /// Probe results or errors, per wave then per device.
     pub health: BTreeMap<usize, BTreeMap<DeviceId, Result<HealthResult, HealthError>>>,
 }
 
-/// Rapport de [`WaveDeployment::resume_after_stop`].
+/// Report of [`WaveDeployment::resume_after_stop`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WavesResumption {
-    /// Déploiements complètement rejoués et marqués échoués après leur restauration.
+    /// Deployments fully replayed and marked failed after their restoration.
     pub failed_items: Vec<IdTransaction>,
-    /// Déploiements dont une partie du plan inverse n'a pas pu être rejouée.
+    /// Deployments for which part of the reverse plan could not be replayed.
     pub partials: Vec<IdTransaction>,
 }
 
-/// L'exécuteur de déploiements.
+/// The deployment executor.
 pub struct WaveDeployment {
-    /// Modifications voulues, par équipement.
+    /// Intended changes, per device.
     pub modifications: BTreeMap<DeviceId, ModificationTarget>,
-    /// Réglages.
+    /// Settings.
     pub options: WaveOptions,
-    /// Règles évaluées sur le plan de chaque vague.
+    /// Rules evaluated on the plan of each wave.
     pub rules: Arc<RuleSet>,
-    /// Journal d'audit (début, décision, retour de chaque vague).
+    /// Audit log (start, decision, rollback of each wave).
     pub audit: Option<Arc<AuditLog>>,
-    /// Qui lance le déploiement.
+    /// Who launches the deployment.
     pub actor: ActorIdentity,
-    /// Pilote.
+    /// Driver.
     pub driver: WaveDriver,
 }
 
 impl std::fmt::Debug for WaveDeployment {
-    /// Tailles seulement.
+    /// Sizes only.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DeploiementVagues")
             .field("equipements", &self.modifications.len())
@@ -500,12 +500,12 @@ impl std::fmt::Debug for WaveDeployment {
 }
 
 impl WaveDeployment {
-    /// Découpe `devices` (triés et dédoublonnés, sauf `Groups` qui garde son ordre). Pure.
+    /// Splits `devices` (sorted and deduplicated, except `Groups` which keeps its order). Pure.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Un plan vide est rendu sans vague. `InvalidStrategy` (taille 0, pourcentage hors bornes, groupe vide, doublon,
-    /// plus de [`DEVICES_MAX`] équipements ou [`WAVES_MAX`] vagues), `UnknownTarget`.
+    /// An empty plan is returned without any wave. `InvalidStrategy` (size 0, percentage out of
+    /// bounds, empty group, duplicate, more than [`DEVICES_MAX`] devices or [`WAVES_MAX`] waves), `UnknownTarget`.
     ///
     /// ```no_run
     /// use nos_txn::waves::{WaveDeployment, WavesStrategy};
@@ -619,9 +619,9 @@ impl WaveDeployment {
         })
     }
 
-    /// Exécute le déploiement (séquence du contrat §5.2).
+    /// Executes the deployment (sequence of contract §5.2).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Application`, `HealthFailure`, `Rollback`, `RollbackFailed`, `Persistence`, `Rule`,
     /// `Rules`, `Cancelled`, `Audit`, `InvalidStrategy`.
@@ -644,13 +644,13 @@ impl WaveDeployment {
         })
     }
 
-    /// Après redémarrage, reprend uniquement les plans sans commit confirmé persistés en phase
-    /// `ApplicationInProgress` ou `FailureOrCancel`. Les vagues marquées `Success` ne sont jamais
-    /// annulées. Un rejeu incomplet est marqué `Partial`, audité et rendu dans
-    /// `WavesResumption::partials` ; aucun retour matériel n'est annoncé comme réussi sans confirmation
-    /// effective. La reprise est asynchrone et chaque appel réseau est borné par le contexte fourni.
+    /// After a restart, resumes only the plans without a confirmed commit persisted
+    /// in phase `ApplicationInProgress` or `FailureOrCancel`. Waves marked `Success` are never cancelled. An incomplete
+    /// replay is marked `Partial`, audited and returned in `WavesResumption::partials`; no hardware rollback is
+    /// announced as successful without effective confirmation. The resumption is
+    /// asynchronous and each network call is bounded by the context provided.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `Persistence`.
     pub async fn resume_after_stop<C: Connector>(

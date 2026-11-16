@@ -1,8 +1,8 @@
-//! Tests d'acceptation (WP223T) : pannes à une étape précise d'une opération (`Trigger::Step`),
-//! horloge manuelle, lecture YAML des réglages J2 (contrat WP203, § 8).
+//! Acceptance tests (WP223T): faults at a precise step of an operation (`Trigger::Step`),
+//! manual clock, reading of the J2 settings YAML (WP203 contract, § 8).
 //!
-//! Les sessions passent par la vraie session SSH du simulateur et le client de test (WP017).
-//! Le temps des commits confirmés est celui de l'horloge manuelle (`SimulatorHandle::advance`).
+//! The sessions go through the simulator's real SSH session and the test client (WP017).
+//! The time of confirmed commits is that of the manual clock (`SimulatorHandle::advance`).
 
 use std::collections::hash_map::RandomState;
 use std::future::Future;
@@ -31,7 +31,7 @@ const CONFIG_E1: &str = r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
 const SCHEMA: &str = "lists:\n  - path: /{urn:nos:test:ifs}interfaces/{urn:nos:test:ifs}interface\n    keys: [name]\n";
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect ; aucune assertion cachée)
+// General helpers (without unwrap or expect; no hidden assertion)
 // ---------------------------------------------------------------------------------------
 
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
@@ -150,7 +150,7 @@ struct SimTest {
 }
 
 impl SimTest {
-    /// Simulateur « par défaut de J2 », horloge manuelle, avec ces comportements.
+    /// Simulator "J2 default", manual clock, with these behaviors.
     async fn j2(behaviors: Behaviors) -> SimTest {
         SimTest::start(|c| {
             c.manual_clock = true;
@@ -186,7 +186,7 @@ impl SimTest {
         }
     }
 
-    /// Session dont chaque échange a ce délai maximal.
+    /// Session where each exchange has this maximum delay.
     async fn session_timeout(&self, timeout: Duration) -> SessionNetconf {
         let params = ConnectionParameters {
             host: "127.0.0.1".to_string(),
@@ -203,7 +203,7 @@ impl SimTest {
         )
     }
 
-    /// Session à délai court (2 s) : une panne `Silent` se voit vite.
+    /// Short-timeout session (2 s): a `Silent` fault shows up quickly.
     async fn session(&self) -> SessionNetconf {
         self.session_timeout(seconds(2)).await
     }
@@ -263,7 +263,7 @@ fn is_outage<T>(outcome: &Result<T, ClientError>) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------
-// Pannes à une étape (simulateur)
+// Faults at one step (simulator)
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-6
@@ -279,9 +279,9 @@ async fn failure_step_received_silent() {
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = a.commit().await;
     assert!(is_timeout(&r), "aucune réponse attendue, obtenu {r:?}");
-    // `Received` : rien n'est appliqué.
+    // `Received`: nothing is applied.
     assert_eq!(t.running(), initial());
-    // La session est restée ouverte.
+    // The session stayed open.
     assert_eq!(t.sim.sessions_open(), 1);
     t.stop().await;
 }
@@ -299,7 +299,7 @@ async fn failure_step_applied_outage() {
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = a.commit().await;
     assert!(is_outage(&r), "connexion coupée attendue, obtenu {r:?}");
-    // `Applied` : `running` est modifié, la réponse n'est jamais arrivée.
+    // `Applied`: `running` is modified, the response never arrived.
     assert_eq!(
         t.running_after(&pairs(&[("e1", "1600")])).await,
         pairs(&[("e1", "1600")])
@@ -350,7 +350,7 @@ async fn failure_step_once_then_normal() {
         t.running_after(&pairs(&[("e1", "1600")])).await,
         pairs(&[("e1", "1600")])
     );
-    // Autre session : le commit suivant est normal.
+    // Other session: the next commit is normal.
     let mut b = t.session().await;
     assert!(edit_candidate(&mut b, "e1", 1700).await.ok);
     let r = ok(b.commit().await, "second commit");
@@ -470,14 +470,14 @@ async fn failure_yaml_step() {
         Effect::CutConnection,
         Repetition::Once,
     )]);
-    // `from_yaml` (J1) accepte le déclencheur `step` à partir de WP223.
+    // `from_yaml` (J1) accepts the trigger `step` starting from WP223.
     let lu = ok(Behaviors::from_yaml(YAML_STEP), "depuis_yaml");
     assert_eq!(lu, expected);
-    // `from_yaml_j2` rend le même comportement et des particularités J2 neutres.
+    // `from_yaml_j2` returns the same behavior and neutral J2 quirks.
     let (lu_j2, quirks) = ok(Behaviors::from_yaml_j2(YAML_STEP), "depuis_yaml_j2");
     assert_eq!(lu_j2, expected);
     assert_eq!(quirks, QuirksJ2::default());
-    // Même effet que le réglage Rust : `running` modifié, connexion coupée.
+    // Same effect as the Rust setting: `running` modified, connection cut.
     let t = SimTest::j2(lu).await;
     let mut a = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
@@ -512,10 +512,10 @@ fn failure_yaml_step_invalid() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Coupure de session pendant un commit confirmé
+// Session cut during a confirmed commit
 // ---------------------------------------------------------------------------------------
 
-/// Commit confirmé (avec ou sans `persist`) dont la connexion est coupée juste après son application.
+/// Confirmed commit (with or without `persist`) whose connection is cut right after its application.
 async fn commit_confirmed_cut(persist: Option<&str>) -> SimTest {
     let t = SimTest::j2(with_failures(vec![failure(
         step("commit", OperationStep::Applied),
@@ -533,7 +533,7 @@ async fn commit_confirmed_cut(persist: Option<&str>) -> SimTest {
 // exigence: RFC6241-8.4.1-MUST-3
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failure_session_cut_commit_confirmed_with_persist() {
-    // Confirmé par une autre session avec le bon jeton : le changement reste.
+    // Confirmed by another session with the right token: the change stays.
     let t = commit_confirmed_cut(Some("jeton")).await;
     assert_eq!(t.wait_sessions(0).await, 0);
     assert_eq!(
@@ -554,7 +554,7 @@ async fn failure_session_cut_commit_confirmed_with_persist() {
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     t.stop().await;
 
-    // Non confirmé : retour à l'expiration seulement.
+    // Not confirmed: rollback at expiry only.
     let t = commit_confirmed_cut(Some("jeton")).await;
     assert_eq!(t.wait_sessions(0).await, 0);
     t.sim.advance(seconds(59));
@@ -568,7 +568,7 @@ async fn failure_session_cut_commit_confirmed_with_persist() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failure_session_cut_commit_confirmed_without_persist() {
     let t = commit_confirmed_cut(None).await;
-    // Fin de session : retour à l'état d'avant, sans avancer l'horloge.
+    // End of session: rollback to the previous state, without advancing the clock.
     let expected = initial();
     assert_eq!(t.running_after(&expected).await, expected);
     assert!(t.sim.confirmation_pending().is_none());
@@ -576,7 +576,7 @@ async fn failure_session_cut_commit_confirmed_without_persist() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Horloge manuelle
+// Manual clock
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-BANC-2
@@ -590,7 +590,7 @@ async fn manual_clock_advance() {
         "commit confirmé",
     );
     assert!(r.ok);
-    // Le temps réel ne fait rien avancer.
+    // Real time does not advance anything.
     tokio::time::sleep(Duration::from_millis(1300)).await;
     assert_eq!(
         t.running(),
@@ -598,7 +598,7 @@ async fn manual_clock_advance() {
         "l'horloge manuelle ne doit pas suivre le temps réel"
     );
     assert!(t.sim.confirmation_pending().is_some());
-    // `advance` fait bouger le minuteur, vite.
+    // `advance` moves the timer, quickly.
     let start = Instant::now();
     t.sim.advance(Duration::from_millis(900));
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
@@ -606,7 +606,7 @@ async fn manual_clock_advance() {
     assert_eq!(t.running(), initial());
     assert!(t.sim.confirmation_pending().is_none());
     assert!(start.elapsed() < seconds(1), "avancer doit être immédiat");
-    // Sans commit en attente, `advance` ne change rien.
+    // Without a pending commit, `advance` changes nothing.
     t.sim.advance(seconds(10_000));
     assert_eq!(t.running(), initial());
     assert_eq!(t.candidate(), initial());
@@ -639,7 +639,7 @@ async fn quirk_ignore_timer() {
     assert!(t.sim.confirmation_pending().is_some());
     t.stop().await;
 
-    // Même réglage par les particularités YAML.
+    // Same setting through the YAML quirks.
     let (c, p) = ok(
         Behaviors::from_yaml_j2("quirks:\n  ignorer_minuteur: true\n"),
         "depuis_yaml_j2",
@@ -676,7 +676,7 @@ async fn quirk_confirmed_commit_disabled() {
             ignore_timer: None,
         }
     );
-    // `from_yaml` de J1 refuse toujours les clés J2.
+    // `from_yaml` of J1 still refuses the J2 keys.
     assert!(Behaviors::from_yaml(text).is_err());
 
     let t = SimTest::start(|c| {
@@ -717,7 +717,7 @@ async fn quirk_confirmed_commit_disabled() {
 }
 
 // ---------------------------------------------------------------------------------------
-// EtatPannes::sur_etape (unitaire)
+// EtatPannes::sur_etape (unit)
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-6
@@ -735,7 +735,7 @@ fn on_step_distinguishes_operation_and_step() {
         e.on_step("commit", OperationStep::Applied),
         Some(Effect::CutConnection)
     );
-    // `Always` : se répète.
+    // `Always`: repeats.
     assert_eq!(
         e.on_step("commit", OperationStep::Applied),
         Some(Effect::CutConnection)
@@ -772,14 +772,14 @@ fn on_step_does_not_count_messages() {
             Repetition::Always,
         ),
     ]);
-    // `on_step` ne déclenche que les pannes `Step`, et ne fait pas avancer le compteur.
+    // `on_step` only triggers the `Step` faults, and does not advance the counter.
     assert_eq!(
         e.on_step("commit", OperationStep::Received),
         Some(Effect::CutConnection)
     );
     assert_eq!(e.on_step("autre", OperationStep::Received), None);
-    // `on_message` ne déclenche jamais une panne `Step` : le premier message est normal,
-    // le deuxième (`prior >= 1`) déclenche `AfterMessages(1)`.
+    // `on_message` never triggers a `Step` fault: the first message is normal,
+    // the second (`prior >= 1`) triggers `AfterMessages(1)`.
     assert_eq!(e.on_message("commit"), None);
     assert_eq!(e.on_message("commit"), Some(Effect::Silent));
     assert_eq!(e.on_message("commit"), None);
@@ -806,14 +806,14 @@ fn on_step_ignores_other_triggers() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Non-régression des déclencheurs de J0
+// Non-regression of the J0 triggers
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_regression_triggers_j0() {
-    // `Operation` : une erreur injectée sur `commit`, `running` inchangé, puis normal.
-    // Un déclencheur `Operation` ne se déclenche jamais à une étape (`on_step`).
+    // `Operation`: an error injected on `commit`, `running` unchanged, then normal.
+    // A `Operation` trigger never fires at a step (`on_step`).
     let mut state = FailuresState::new(&[failure(
         Trigger::Operation("commit".into()),
         Effect::Silent,
@@ -844,7 +844,7 @@ async fn no_regression_triggers_j0() {
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     t.stop().await;
 
-    // `AfterMessages(2)` : le troisième RPC reste sans réponse.
+    // `AfterMessages(2)`: the third RPC stays without response.
     let t = SimTest::j2(with_failures(vec![failure(
         Trigger::AfterMessages(2),
         Effect::Silent,
@@ -858,7 +858,7 @@ async fn no_regression_triggers_j0() {
     assert!(is_timeout(&r), "le troisième RPC devait rester muet : {r:?}");
     t.stop().await;
 
-    // `AfterConnections(1)` + `RefuseConnection` : la deuxième connexion est refusée.
+    // `AfterConnections(1)` + `RefuseConnection`: the second connection is refused.
     let t = SimTest::j2(with_failures(vec![failure(
         Trigger::AfterConnections(1),
         Effect::RefuseConnection,

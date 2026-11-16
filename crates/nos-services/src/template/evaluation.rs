@@ -1,8 +1,8 @@
-//! Évaluation des templates : de l'arbre analysé et des données d'une instance aux effets par
-//! équipement (contrat de WP302, corps de WP314).
+//! Evaluation of templates: from the parsed tree and an instance's data to the effects per
+//! device (contract of WP302, body of WP314).
 //!
-//! `Template::apply` est **pure et déterministe** : aucune entrée-sortie, aucune horloge, aucune
-//! structure à ordre aléatoire. Règles : proposition §3.3 à §3.6.
+//! `Template::apply` is **pure and deterministic**: no I/O, no clock, no
+//! structure with random order. Rules: proposal §3.3 to §3.6.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -18,8 +18,8 @@ use super::{InstructionTemplate, NodeTemplate, OperationTemplate, ValueSegment, 
 use crate::errors::{TemplateError, TemplateLimit, PositionTemplate};
 use crate::memory::DevicesState;
 
-/// Schémas et profils des équipements (sans connexion). Réalisé par `nos-server` (WP323) et par le bac
-/// à sable.
+/// Schemas and profiles of devices (no connection). Implemented by `nos-server` (WP323) and by the
+/// sandbox.
 ///
 /// ```no_run
 /// # fn exemple(f: &dyn nos_services::template::evaluation::SchemasProvider) {
@@ -29,15 +29,15 @@ use crate::memory::DevicesState;
 /// # }
 /// ```
 pub trait SchemasProvider: Send + Sync {
-    /// Schéma de l'équipement, ou `None` s'il est inconnu.
+    /// Schema of the device, or `None` if it is unknown.
     fn schema(&self, device: &str) -> Option<Arc<YangContext>>;
-    /// Profil (M6) de l'équipement, ou `None` s'il est inconnu. Pas de `ned-id` en J3.
+    /// Profile (M6) of the device, or `None` if it is unknown. No `ned-id` in J3.
     fn profile(&self, device: &str) -> Option<String>;
-    /// Tous les équipements connus, triés.
+    /// All known devices, sorted.
     fn devices(&self) -> Vec<String>;
 }
 
-/// Bornes d'une application de template (départ : 64, 100 000, 1 000 000).
+/// Bounds of a template application (starting values: 64, 100 000, 1 000 000).
 ///
 /// ```
 /// use nos_services::template::evaluation::TemplateLimits;
@@ -47,11 +47,11 @@ pub trait SchemasProvider: Send + Sync {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TemplateLimits {
-    /// Profondeur d'imbrication maximale à l'évaluation.
+    /// Maximum nesting depth at evaluation.
     pub depth: usize,
-    /// Nombre total de tours de `foreach` et de `for`.
+    /// Total number of iterations of `foreach` and `for`.
     pub iterations: usize,
-    /// Nombre d'effets.
+    /// Number of effects.
     pub effects: usize,
 }
 
@@ -66,7 +66,7 @@ impl Default for TemplateLimits {
     }
 }
 
-/// Position d'une insertion dans une liste `ordered-by user`.
+/// Position of an insertion in a `ordered-by user` list.
 ///
 /// ```
 /// use nos_services::template::evaluation::PositionInsertion;
@@ -75,22 +75,22 @@ impl Default for TemplateLimits {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PositionInsertion {
-    /// En tête.
+    /// At the head.
     First,
-    /// En queue.
+    /// At the tail.
     Last,
-    /// Juste avant l'entrée désignée.
+    /// Just before the designated entry.
     Before(Step),
-    /// Juste après l'entrée désignée.
+    /// Just after the designated entry.
     After(Step),
 }
 
-/// Un changement demandé à la config d'un équipement.
+/// A change requested to a device's config.
 ///
-/// `path` est relatif à la racine de config de l'équipement et se résout sur son schéma. Un effet est
-/// émis pour chaque conteneur de présence, entrée de liste, feuille et entrée de feuille-liste que le
-/// template traite (jamais pour un conteneur sans présence, sauf `Replacement` et `Deletion`).
-/// `value` n'existe que pour les feuilles et les entrées de feuille-liste.
+/// `path` is relative to the device's config root and is resolved against its schema. An effect is
+/// emitted for each presence container, list entry, leaf and leaf-list entry that the
+/// template processes (never for a non-presence container, except `Replacement` and `Deletion`).
+/// `value` exists only for leaves and leaf-list entries.
 ///
 /// ```
 /// use nos_services::template::evaluation::DeviceEffect;
@@ -109,19 +109,19 @@ pub enum PositionInsertion {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct DeviceEffect {
-    /// Équipement.
+    /// Device.
     pub device: String,
-    /// Chemin dans la config de l'équipement.
+    /// Path in the device's config.
     pub path: DataPath,
-    /// Opération.
+    /// Operation.
     pub operation: OperationTemplate,
-    /// Valeur de la feuille.
+    /// Value of the leaf.
     pub value: Option<DataValue>,
-    /// Position demandée (listes `ordered-by user`) ; `None` : ne pas déplacer.
+    /// Requested position (`ordered-by user` lists); `None`: do not move.
     pub insertion: Option<PositionInsertion>,
 }
 
-/// Une ligne de la trace (`debug template`, `NSO-TEMPLATE-DEBUG-01`).
+/// One line of the trace (`debug template`, `NSO-TEMPLATE-DEBUG-01`).
 ///
 /// ```
 /// # fn exemple(l: &nos_services::template::evaluation::TraceLine) {
@@ -130,15 +130,15 @@ pub struct DeviceEffect {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct TraceLine {
-    /// Position de l'expression.
+    /// Position of the expression.
     pub position: PositionTemplate,
-    /// Texte de l'expression.
+    /// Text of the expression.
     pub expression: String,
-    /// Résultat : la valeur texte, ou les chemins des nœuds séparés par `, `.
+    /// Result: the text value, or the node paths separated by `, `.
     pub outcome: String,
-    /// Nœud de contexte de l'évaluation.
+    /// Context node of the evaluation.
     pub context_node: DataPath,
-    /// Opération de l'élément englobant (`None` hors élément).
+    /// Operation of the enclosing item (`None` outside an item).
     pub operation: Option<OperationTemplate>,
 }
 
@@ -154,7 +154,7 @@ impl std::fmt::Debug for TraceLine {
     }
 }
 
-/// Résultat d'un template : les effets dans l'ordre d'émission, et la trace éventuelle.
+/// Result of a template: the effects in emission order, and the trace if any.
 ///
 /// ```
 /// use nos_services::template::evaluation::Effects;
@@ -171,7 +171,7 @@ pub struct Effects {
 }
 
 impl std::fmt::Debug for DeviceEffect {
-    /// Équipement, chemin, opération ; la valeur est seulement signalée (`BRIEF-SIG-4`, `BRIEF-SEC-5`).
+    /// Device, path, operation; the value is only reported (`BRIEF-SIG-4`, `BRIEF-SEC-5`).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EffetEquipement")
             .field("equipement", &self.device)
@@ -184,7 +184,7 @@ impl std::fmt::Debug for DeviceEffect {
 }
 
 impl std::fmt::Debug for Effects {
-    /// Tailles seulement (jamais de valeur de config).
+    /// Sizes only (never a config value).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Effets")
             .field("effets", &self.effects.len())
@@ -194,7 +194,7 @@ impl std::fmt::Debug for Effects {
 }
 
 impl Effects {
-    /// Construit sans contrôle (sert aux tests de la mémoire). Fonction écrite.
+    /// Built without check (used by the memory tests). Function written.
     pub fn new(effects: Vec<DeviceEffect>) -> Effects {
         Effects {
             effect_count_before_memory: 0,
@@ -204,8 +204,8 @@ impl Effects {
         }
     }
 
-    /// Ajoute les écritures du plan hors mémoire, avant puis après les effets ordinaires. Les
-    /// effets ordinaires restent accessibles par [`Effects::effects`]. Fonction écrite.
+    /// Adds the out-of-memory writes of the plan, before and after the ordinary effects. The
+    /// ordinary effects remain accessible through [`Effects::effects`]. Function written.
     pub fn with_out_of_memory_effects(
         mut self,
         prior: Vec<DeviceEffect>,
@@ -217,7 +217,7 @@ impl Effects {
         self
     }
 
-    /// Les écritures du plan dans leur ordre d'émission. Fonction écrite.
+    /// The plan's writes in their emission order. Function written.
     pub(crate) fn effects_of_plan(&self) -> impl Iterator<Item = &DeviceEffect> {
         self.effects_outside_memory[..self.effect_count_before_memory]
             .iter()
@@ -225,29 +225,29 @@ impl Effects {
             .chain(&self.effects_outside_memory[self.effect_count_before_memory..])
     }
 
-    /// Les écritures hors mémoire émises avant les effets ordinaires.
+    /// Out-of-memory writes emitted before the ordinary effects.
     pub(crate) fn effects_before_memory(&self) -> &[DeviceEffect] {
         &self.effects_outside_memory[..self.effect_count_before_memory]
     }
 
-    /// Les écritures hors mémoire émises après les effets ordinaires.
+    /// Out-of-memory writes emitted after the ordinary effects.
     pub(crate) fn effects_after_memory(&self) -> &[DeviceEffect] {
         &self.effects_outside_memory[self.effect_count_before_memory..]
     }
 
-    /// Ajoute la trace (WP314). Fonction écrite.
+    /// Adds the trace (WP314). Function written.
     pub fn with_trace(mut self, trace: Vec<TraceLine>) -> Effects {
         self.trace = trace;
         self
     }
 
-    /// Les effets enregistrés dans la mémoire, dans leur ordre d'émission. Fonction écrite.
+    /// The effects recorded in memory, in their emission order. Function written.
     pub fn effects(&self) -> &[DeviceEffect] {
         &self.effects
     }
 
-    /// Les effets groupés par équipement, **sans réordonner** à l'intérieur d'un groupe. Fonction
-    /// écrite.
+    /// The effects grouped by device, **without reordering** within a group. Function
+    /// written.
     pub fn by_device(&self) -> BTreeMap<String, Vec<DeviceEffect>> {
         let mut groups: BTreeMap<String, Vec<DeviceEffect>> = BTreeMap::new();
         for e in self.effects_of_plan() {
@@ -259,20 +259,20 @@ impl Effects {
         groups
     }
 
-    /// `true` si aucun effet. Fonction écrite.
+    /// `true` if no effect. Function written.
     pub fn is_empty(&self) -> bool {
         self.effects.is_empty() && self.effects_outside_memory.is_empty()
     }
 
-    /// La trace (vide sans `with_trace(true)`). Fonction écrite.
+    /// The trace (empty without `with_trace(true)`). Function written.
     pub fn trace(&self) -> &[TraceLine] {
         &self.trace
     }
 }
 
-/// Tout ce dont l'évaluation d'un template a besoin.
+/// Everything the evaluation of a template needs.
 ///
-/// Au départ, le nœud de contexte **et** la racine XPath sont l'instance (`NSO-TEMPLATE-CONTEXT-01`).
+/// Initially, the context node **and** the XPath root are the instance (`NSO-TEMPLATE-CONTEXT-01`).
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -295,9 +295,9 @@ pub struct TemplateContext<'a> {
 }
 
 impl<'a> TemplateContext<'a> {
-    /// Contexte pour l'instance `instance` de la vue de données `data`. Sans variable, sans config
-    /// d'équipement (les équipements sont vus **vides**), limites par défaut, sans trace. Fonction
-    /// écrite.
+    /// Context for instance `instance` of data view `data`. No variable,
+    /// no device config (devices are seen **empty**), default
+    /// limits, no trace. Function written.
     pub fn new(
         data: &'a DataTree,
         instance: DataPath,
@@ -316,42 +316,42 @@ impl<'a> TemplateContext<'a> {
         }
     }
 
-    /// Ajoute une variable (toujours une chaîne ; `""` : l'instruction qui la lit seule est ignorée).
-    /// Un nom déjà donné est remplacé. `DEVICE` et `TEMPLATE_NAME` sont définies par le moteur :
-    /// la valeur donnée ici est ignorée pour `TEMPLATE_NAME`, et pour `DEVICE` elle n'a d'effet qu'hors
-    /// d'une entrée `devices/device`. Fonction écrite.
+    /// Adds a variable (always a string; `""`: the instruction that reads it alone is ignored).
+    /// A name already given is replaced. `DEVICE` and `TEMPLATE_NAME` are defined by the engine: the value given
+    /// here is ignored for `TEMPLATE_NAME`, and for `DEVICE` it only has an effect outside an entry `devices/device`. Function
+    /// written.
     pub fn with_variable(mut self, name: &str, value: &str) -> TemplateContext<'a> {
         self.variables.insert(name.to_owned(), value.to_owned());
         self
     }
 
-    /// Donne la config existante de chaque équipement (nécessaire à `create`, `nocreate`, `delete` et
-    /// aux listes `ordered-by user`). Sans elle, les équipements sont vus vides. Fonction écrite.
+    /// Gives the existing config of each device (needed for `create`, `nocreate`, `delete` and the lists `ordered-by user`).
+    /// Without it, devices are seen empty. Function written.
     pub fn with_configs(mut self, configs: &'a DevicesState) -> TemplateContext<'a> {
         self.configs = Some(configs);
         self
     }
 
-    /// Préfixes supplémentaires pour les expressions (après ceux que le template déclare par `xmlns`).
-    /// Fonction écrite.
+    /// Additional prefixes for expressions (after those the template declares through `xmlns`).
+    /// Function written.
     pub fn with_prefixes(mut self, prefixes: Prefixes) -> TemplateContext<'a> {
         self.prefixes = prefixes;
         self
     }
 
-    /// Remplace les limites. Fonction écrite.
+    /// Replaces the limits. Function written.
     pub fn with_limits(mut self, limits: TemplateLimits) -> TemplateContext<'a> {
         self.limits = limits;
         self
     }
 
-    /// Active la trace de `Effects::trace`. Fonction écrite.
+    /// Enables the trace of `Effects::trace`. Function written.
     pub fn with_trace(mut self, active: bool) -> TemplateContext<'a> {
         self.trace = active;
         self
     }
 
-    /// Ajoute une fonction XPath (en plus de `nso_functions`). Fonction écrite.
+    /// Adds an XPath function (in addition to `nso_functions`). Function written.
     pub fn with_function(
         mut self,
         name: &str,
@@ -361,67 +361,67 @@ impl<'a> TemplateContext<'a> {
         self
     }
 
-    /// Vue de données. Fonction écrite.
+    /// Data view. Function written.
     pub fn data(&self) -> &'a DataTree {
         self.data
     }
 
-    /// Chemin de l'instance. Fonction écrite.
+    /// Instance path. Function written.
     pub fn instance(&self) -> &DataPath {
         &self.instance
     }
 
-    /// Fournisseur de schémas. Fonction écrite.
+    /// Schema provider. Function written.
     pub fn schemas(&self) -> &Arc<dyn SchemasProvider> {
         &self.schemas
     }
 
-    /// Valeur d'une variable donnée par `with_variable`. Fonction écrite.
+    /// Value of a variable given by `with_variable`. Function written.
     pub fn variable(&self, name: &str) -> Option<&str> {
         self.variables.get(name).map(String::as_str)
     }
 
-    /// Configs d'équipements données, s'il y en a. Fonction écrite.
+    /// Given device configs, if any. Function written.
     pub fn configs(&self) -> Option<&'a DevicesState> {
         self.configs
     }
 
-    /// Préfixes supplémentaires. Fonction écrite.
+    /// Additional prefixes. Function written.
     pub fn prefixes(&self) -> &Prefixes {
         &self.prefixes
     }
 
-    /// Limites. Fonction écrite.
+    /// Limits. Function written.
     pub fn limits(&self) -> TemplateLimits {
         self.limits
     }
 
-    /// `true` si la trace est active. Fonction écrite.
+    /// `true` if the trace is active. Function written.
     pub fn trace_active(&self) -> bool {
         self.trace
     }
 
-    /// Fonctions ajoutées, dans l'ordre. Fonction écrite.
+    /// Added functions, in order. Function written.
     pub fn functions(&self) -> &[(String, Arc<dyn XPathFunction>)] {
         &self.functions
     }
 }
 
 impl Template {
-    /// Applique le template à une instance : les effets par équipement, dans l'ordre du parcours du
-    /// document (puis des itérations). **Pure** : mêmes entrées, mêmes `Effects` dans le même ordre
-    /// (invariant `T1`). Contrôle d'abord, avant tout effet, les espaces de noms
-    /// (`UnknownNamespace`), le `cbtype` (`InstructionNotSupported`), les blocs `if-ned-id*`
-    /// (`InstructionNotSupported`) et tout élément hors de `devices/device/config`
-    /// (`NodeUnknown`, proposition §3.6).
+    /// Applies the template to an instance: the effects per
+    /// device, in document traversal order (then iteration
+    /// order). **Pure**: same inputs, same `Effects` in the same order
+    /// (invariant `T1`). First checks, before any effect, the
+    /// namespaces (`UnknownNamespace`), the `cbtype` (`InstructionNotSupported`), the blocks `if-ned-id*` (`InstructionNotSupported`) and
+    /// any element outside `devices/device/config` (`NodeUnknown`, proposal §3.6).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Dans l'ordre : contrôles statiques ci-dessus (ordre du document), puis, à l'évaluation et dans
-    /// l'ordre du parcours, la première rencontrée : `LimitExceeded`, `AbsentVariable`,
+    /// In order: the static checks above (document order), then, at evaluation and in traversal
+    /// order, the first one encountered: `LimitExceeded`, `AbsentVariable`,
     /// `ReservedVariable`, `ExpressionXPath`, `NonUniqueSet`, `UnknownContext`,
-    /// `UnknownDevice`, `NodeUnknown`, `InvalidValue`, `ExistingCreation`. Aucun effet partiel
-    /// n'est rendu.
+    /// `UnknownDevice`, `NodeUnknown`, `InvalidValue`, `ExistingCreation`. No partial effect
+    /// is returned.
     ///
     /// ```no_run
     /// # use nos_services::template::{Template, evaluation::TemplateContext};
@@ -450,9 +450,9 @@ impl Template {
     }
 }
 
-/// Les fonctions XPath propres à NSO fournies par le moteur : `sort-by`, `compare`, `max`, `min`
-/// (`NSO-TEMPLATE-FONCTION-03`, `-04` ; règles au §3.5 de la proposition). Enregistrées par
-/// `Template::apply` ; exposées pour les autres usages (validation, adaptateurs).
+/// The XPath functions specific to NSO provided by the engine: `sort-by`, `compare`, `max`, `min`
+/// (`NSO-TEMPLATE-FONCTION-03`, `-04`; rules in §3.5 of the proposal). Registered by
+/// `Template::apply`; exposed for other uses (validation, adapters).
 ///
 /// ```no_run
 /// let functions = nos_services::template::evaluation::nso_functions();
@@ -2080,7 +2080,7 @@ fn remove_predicates(path: &str) -> String {
     output
 }
 
-/// Garde de compilation : `Send + Sync`.
+/// Compilation guard: `Send + Sync`.
 const fn verify_send_sync<T: Send + Sync>() {}
 const _: () = {
     verify_send_sync::<TemplateContext<'static>>();

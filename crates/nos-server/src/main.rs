@@ -1,4 +1,4 @@
-//! Point d'entrée du binaire `nos-server` pour les commandes J1.
+//! Entry point of the `nos-server` binary for the J1 commands.
 
 use std::future::Future;
 use std::pin::Pin;

@@ -1,18 +1,18 @@
-//! Tests d'acceptation (WP124T) du suivi de bout en bout d'une transaction (`BRIEF-SIG-4`) : un
-//! span racine `transaction` et un span enfant par étape, un identifiant unique relié à l'historique,
-//! un événement `ERROR` à l'échec, aucun secret.
+//! Acceptance tests (WP124T) for end-to-end tracking of a transaction (`BRIEF-SIG-4`): one
+//! root span `transaction` and one child span per step, a unique identifier linked to the history,
+//! an event `ERROR` on failure, no secret.
 //!
-//! Écrits contre les signatures et la documentation du contrat `nos-txn` (WP106, §5), sans lire
-//! d'implémentation. Les spans et événements sont capturés par une couche `tracing-subscriber`
-//! écrite dans ce fichier. Équipement d'en face : le simulateur de `nos-testkit` (SSH réel, local),
-//! dans un processus enfant (les identifiants se lisent dans l'environnement ; l'édition 2024
-//! interdit `set_var` sans `unsafe`) ; `validate` est joué par un espion de session (le simulateur
-//! ne le connaît pas), comme dans `tests/application.rs`.
+//! Written against the signatures and the documentation of the contract `nos-txn` (WP106, §5), without reading
+//! any implementation. The spans and events are captured by a layer `tracing-subscriber`
+//! written in this file. Peer device: the simulator of `nos-testkit` (real SSH, local),
+//! in a child process (the credentials are read from the environment; the 2024 edition
+//! forbids `set_var` without `unsafe`); `validate` is played by a session spy (the simulator
+//! does not know it), as in `tests/application.rs`.
 //!
-//! `tracked_parse_message_four_formats` lit les quatre formats dans l'historique d'une vraie
-//! suite de transactions (échec, succès, clôture) plutôt que sur des textes fabriqués : la fonction
-//! `parse_message` est déjà écrite dans le squelette, un test qui ne ferait que l'appeler
-//! passerait avant le code ; ce test échoue tant que `apply_plan` ne fonctionne pas.
+//! `tracked_parse_message_four_formats` reads the four formats from the history of a real
+//! series of transactions (failure, success, closure) rather than from fabricated texts: the function
+//! `parse_message` is already written in the skeleton, a test that would only call it
+//! would pass before the code; this test fails as long as `apply_plan` does not work.
 
 use std::time::Duration;
 
@@ -96,7 +96,7 @@ const MODULE_YANG: &str = r#"module nos-wp124t {
 "#;
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (without unwrap or expect)
 // ---------------------------------------------------------------------------------------
 
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
@@ -107,7 +107,7 @@ fn present<T>(value: Option<T>, context: &str) -> T {
     value.unwrap_or_else(|| panic!("{context} : absent"))
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `path_prefix`.
+/// Random (hexadecimal) string prefixed with `path_prefix`.
 fn random(path_prefix: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -124,23 +124,23 @@ fn random(path_prefix: &str) -> String {
     output
 }
 
-/// Garde la valeur pour toute la durée du processus (test seulement : les poignées sont partagées
-/// avec les rappels de l'espion).
+/// Keeps the value for the whole process lifetime (test only: the handles are shared
+/// with the spy's callbacks).
 fn leak<T>(value: T) -> &'static T {
     Box::leak(Box::new(value))
 }
 
-/// Identifiants posés par le parent dans l'environnement de l'enfant.
+/// Credentials set by the parent in the child's environment.
 #[derive(Clone)]
 struct Credentials {
     user: String,
     password: String,
 }
 
-/// L'équipement lit ses identifiants dans l'environnement et l'édition 2024 interdit `set_var` sans
-/// `unsafe` : le test relance son propre binaire (`--exact`) avec des variables posées par
-/// `Command::env`. Dans l'enfant : rend les identifiants. Dans le parent : lance l'enfant, vérifie
-/// qu'il a réussi, rend `None`.
+/// The device reads its credentials from the environment, and the 2024 edition forbids `set_var` without
+/// `unsafe`: the test re-runs its own binary (`--exact`) with variables set by
+/// `Command::env`. In the child: returns the credentials. In the parent: runs the child, checks
+/// that it succeeded, returns `None`.
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
@@ -171,7 +171,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Données de test
+// Test data
 // ---------------------------------------------------------------------------------------
 
 fn element(name: &str) -> NodeXml {
@@ -185,7 +185,7 @@ fn interface(name: &str, description: &str, mtu: u32) -> NodeXml {
         .with_child(element("mtu").with_text(&mtu.to_string()))
 }
 
-/// `<conf>` avec un nom et les interfaces `(name, description, mtu)`.
+/// `<conf>` with a name and the interfaces `(name, description, mtu)`.
 fn conf(name: &str, interfaces: &[(&str, &str, u32)]) -> NodeXml {
     let mut c = element("conf").with_child(element("nom").with_text(name));
     for (n, d, m) in interfaces {
@@ -202,7 +202,7 @@ fn data(children: Vec<NodeXml>) -> NodeXml {
     d
 }
 
-/// Config de départ de l'équipement.
+/// Starting config of the device.
 fn config_departure() -> NodeXml {
     data(vec![conf(
         "routeur",
@@ -210,7 +210,7 @@ fn config_departure() -> NodeXml {
     )])
 }
 
-/// Config voulue : `eth0` change de description, `eth2` est créée.
+/// Desired config: `eth0` changes its description, `eth2` is created.
 fn wanted_config() -> NodeXml {
     data(vec![conf(
         "routeur",
@@ -222,7 +222,7 @@ fn wanted_config() -> NodeXml {
     )])
 }
 
-/// Autre config voulue (deuxième modification, à partir de `wanted_config`).
+/// Other desired config (second change, starting from `wanted_config`).
 fn wanted_config_second() -> NodeXml {
     data(vec![conf(
         "routeur",
@@ -242,7 +242,7 @@ fn schema() -> Arc<YangContext> {
     Arc::new(ok(builder.compile(), "compilation du module"))
 }
 
-/// Arbre de données des racines `conf` d'un `<data>` (ce que la copie contient après `sync-from`).
+/// Data tree of the roots `conf` of a `<data>` (what the copy contains after `sync-from`).
 fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     let xml: String = root
         .children
@@ -283,12 +283,12 @@ fn rpc_error_invalid_value() -> RpcError {
 }
 
 // ---------------------------------------------------------------------------------------
-// Espion : session et connecteur qui notent les opérations et portent des rappels de test
+// Spy: session and connector that record operations and carry test callbacks
 // ---------------------------------------------------------------------------------------
 
 type Callback = Arc<dyn Fn() + Send + Sync>;
 
-/// État partagé entre le banc et les sessions ouvertes par `apply_plan`.
+/// State shared between the testbed and the sessions opened by `apply_plan`.
 #[derive(Default)]
 struct Ctx {
     ops: Mutex<Vec<String>>,
@@ -312,8 +312,8 @@ impl Ctx {
     }
 }
 
-/// Session réelle (simulateur) enveloppée : le simulateur ne sait pas répondre à `validate`, donc
-/// l'espion le joue lui-même (sans rien envoyer) et peut le refuser.
+/// Wrapped real session (simulator): the simulator cannot answer `validate`, so
+/// the spy plays it itself (without sending anything) and can refuse it.
 struct Spy {
     inner: ClientNetconf,
     ctx: Arc<Ctx>,
@@ -441,10 +441,10 @@ impl Connector for SpyWatcher {
 }
 
 // ---------------------------------------------------------------------------------------
-// Banc : simulateur, magasin, inventaire à un équipement `r1`, profil
+// Testbed: simulator, store, inventory with one device `r1`, profile
 // ---------------------------------------------------------------------------------------
 
-/// Réglages d'un banc.
+/// Testbed settings.
 struct Params {
     departure: NodeXml,
     target: &'static str,
@@ -455,7 +455,7 @@ struct Params {
 }
 
 impl Params {
-    /// Profil `candidate` avec verrou et `validate`.
+    /// Profile `candidate` with lock and `validate`.
     fn candidate(departure: NodeXml) -> Params {
         Params {
             departure,
@@ -523,9 +523,9 @@ struct Bench {
 }
 
 impl Bench {
-    /// Banc avec une copie synchronisée : un premier simulateur (sans panne) sert à la
-    /// synchronisation, puis le simulateur de test (avec les pannes demandées, compteurs à zéro)
-    /// prend sa place pour l'application.
+    /// Testbed with a synchronized copy: a first simulator (no faults) is used for
+    /// synchronization, then the test simulator (with the requested faults, counters at zero)
+    /// takes its place for the application.
     async fn create(ids: Credentials, params: Params) -> Bench {
         let sim_sync = start_sim(&ids, &params, Vec::new()).await;
         let sim = leak(start_sim(&ids, &params, params.outages.clone()).await);
@@ -612,7 +612,7 @@ impl Bench {
         ok(self.profile.effective_settings(&capabilities), "réglages")
     }
 
-    /// `sync-from` de `r1` depuis `sim` (la copie devient la config de ce simulateur).
+    /// `sync-from` of `r1` from `sim` (the copy becomes this simulator's config).
     async fn sync_on(&self, sim: &SimulatorHandle) {
         let mut session = ok(
             self.connector().open(&self.target_of(sim), None).await,
@@ -644,7 +644,7 @@ impl Bench {
         )
     }
 
-    /// Marques de transaction du journal, de la plus récente à la plus ancienne.
+    /// Transaction marks in the log, from newest to oldest.
     fn marks(&self) -> Vec<TransactionMark> {
         ok(self.store.log(&LogFilter::default()), "journal")
             .iter()
@@ -652,7 +652,7 @@ impl Bench {
             .collect()
     }
 
-    /// Config voulue (un `<data>`) décodée.
+    /// Desired config (a `<data>`) decoded.
     fn tree(&self, root: &NodeXml) -> DataTree {
         tree_of(&self.schema, root)
     }
@@ -696,7 +696,7 @@ impl Bench {
         apply_plan(plan, &connector, &self.device(), self.store, options).await
     }
 
-    /// Écrit un commit sans changement (marqueur fabriqué à la main).
+    /// Writes a commit with no change (hand-made marker).
     fn marker(&self, message: &str) -> CommitNumber {
         ok(
             self.store.validate_commit(NewCommit {
@@ -711,10 +711,10 @@ impl Bench {
 }
 
 // ---------------------------------------------------------------------------------------
-// Capture des étendues et des événements `tracing` (couche écrite ici, sans dépendance de plus)
+// Capture of spans and events `tracing` (layer written here, with no extra dependency)
 // ---------------------------------------------------------------------------------------
 
-/// Une étendue vue par la capture.
+/// A span seen by the capture.
 #[derive(Clone, Debug)]
 struct SeenSpan {
     id: u64,
@@ -727,7 +727,7 @@ struct SeenSpan {
     duration: Option<std::time::Duration>,
 }
 
-/// Un événement vu par la capture.
+/// An event seen by the capture.
 #[derive(Clone, Debug)]
 struct SeenEvent {
     level: tracing::Level,
@@ -842,8 +842,8 @@ where
     }
 }
 
-/// Installe la capture pour le fil courant (les tests utilisent le moteur à un seul fil) ; la
-/// capture s'arrête quand la garde est détruite.
+/// Installs the capture for the current thread (the tests use the single-thread engine); the
+/// capture stops when the guard is dropped.
 fn install_capture() -> (Arc<CaptureState>, tracing::subscriber::DefaultGuard) {
     use tracing_subscriber::layer::SubscriberExt;
     let state = Arc::new(CaptureState::default());
@@ -852,10 +852,10 @@ fn install_capture() -> (Arc<CaptureState>, tracing::subscriber::DefaultGuard) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Aides propres à ces tests
+// Helpers specific to these tests
 // ---------------------------------------------------------------------------------------
 
-/// L'application doit réussir : rend le rapport et le numéro du commit final.
+/// The application must succeed: returns the report and the number of the final commit.
 fn applied(outcome: Result<ApplicationReport, TxnError>) -> (ApplicationReport, CommitNumber) {
     let report = ok(outcome, "application");
     match report.outcome {
@@ -864,7 +864,7 @@ fn applied(outcome: Result<ApplicationReport, TxnError>) -> (ApplicationReport, 
     }
 }
 
-/// L'application doit échouer : rend l'erreur.
+/// The application must fail: returns the error.
 fn failure(outcome: Result<ApplicationReport, TxnError>) -> TxnError {
     match outcome {
         Err(e) => e,
@@ -872,7 +872,7 @@ fn failure(outcome: Result<ApplicationReport, TxnError>) -> TxnError {
     }
 }
 
-/// Étendues enfants de la racine, dans l'ordre d'ouverture.
+/// Child spans of the root, in opening order.
 fn children(capture: &CaptureState) -> Vec<SeenSpan> {
     let mut v: Vec<SeenSpan> = capture
         .spans()
@@ -960,7 +960,7 @@ async fn tracked_steps_in_order() {
             .all(|s| s.parent.as_deref() == Some("transaction")),
         "enfants de la racine"
     );
-    // ouverts et fermés dans cet ordre
+    // opened and closed in this order
     let closings: Vec<Option<u64>> = steps.iter().map(|s| s.closed).collect();
     assert!(closings.iter().all(Option::is_some), "toutes fermées");
     assert!(
@@ -1057,7 +1057,7 @@ async fn tracked_duration_per_step() {
         checksum <= root_duration,
         "somme des étapes {checksum:?} > racine {root_duration:?}"
     );
-    // la chronologie du rapport suit les mêmes étapes
+    // the report's timeline follows the same steps
     assert!(!report.chronology.steps().is_empty());
 }
 
@@ -1092,7 +1092,7 @@ async fn tracked_no_secret() {
         return;
     };
     let secrets = [ids.password.clone(), ids.user.clone()];
-    // un succès puis un échec : tout ce que la capture voit
+    // a success then a failure: everything the capture sees
     let params = Params::candidate(config_departure())
         .with_failures(vec![failure_error_rpc("edit-config", Repetition::Once)]);
     let bench = Bench::create(ids, params).await;
@@ -1134,8 +1134,8 @@ async fn tracked_parse_message_four_formats() {
     let Some(ids) = parent_or_child("tracked_parse_message_four_formats") else {
         return;
     };
-    // les quatre formats viennent de vraies transactions : un échec (début puis échec), un succès,
-    // une clôture explicite
+    // the four formats come from real transactions: a failure (start then failure), a success,
+    // an explicit closure
     let params = Params::candidate(config_departure())
         .with_failures(vec![failure_error_rpc("edit-config", Repetition::Once)]);
     let bench = Bench::create(ids, params).await;
@@ -1148,7 +1148,7 @@ async fn tracked_parse_message_four_formats() {
     bench.marker(&start_message(id_closure, &bench.id(), &plan2.fingerprint));
     assert_eq!(bench.close("acquittement").len(), 1);
 
-    // du plus récent au plus ancien : clôture, succès, début, échec, début
+    // from newest to oldest: closure, success, start, failure, start
     let marks = bench.marks();
     assert_eq!(marks.len(), 6, "{marks:?}");
     assert_eq!(marks[0].id, id_closure);
@@ -1186,7 +1186,7 @@ async fn tracked_parse_message_four_formats() {
     assert_eq!(marks[5].id, plan1.id);
     assert!(matches!(marks[5].kind, BrandKind::Begin { .. }));
 
-    // un message d'utilisateur quelconque n'est reconnu comme aucun marqueur
+    // any ordinary user message is not recognized as any marker
     assert!(parse_message("sync-from r1").is_none());
     assert!(parse_message("j1\n\ntransaction pas-un-identifiant").is_none());
     assert!(

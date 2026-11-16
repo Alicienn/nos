@@ -1,14 +1,14 @@
-//! Tests d'acceptation (WP215T) des identifiants stockés **chiffrés** : chiffrement authentifié,
-//! clé maîtresse, absence de fuite (octets du magasin, `Debug`, `Display`, traces, erreurs) et
-//! intégrité.
+//! Acceptance tests (WP215T) for credentials stored **encrypted**: authenticated encryption,
+//! master key, no leakage (store bytes, `Debug`, `Display`, traces, errors) and
+//! integrity.
 //!
-//! Écrits contre l'API publique du contrat WP203 (`crates/nos-devices/src/identifiers.rs` et
-//! `inventory.rs`), sans deviner d'API absente. Tous les secrets et toutes les clés sont tirés au
-//! hasard à l'exécution : aucun vrai secret, aucune clé dans le dépôt.
+//! Written against the public API of contract WP203 (`crates/nos-devices/src/identifiers.rs` and
+//! `inventory.rs`), without guessing absent APIs. All secrets and all keys are drawn at random
+//! at runtime: no real secret, no key in the repository.
 //!
-//! L'édition 2024 interdit `set_var` (`unsafe_code = "forbid"`) : les tests qui lisent la clé dans
-//! l'environnement relancent le binaire de test sur un seul test (`--exact`) avec des variables
-//! posées par `Command::env`. Le parent vérifie que l'enfant a réussi ; l'enfant porte les vraies
+//! The 2024 edition forbids `set_var` (`unsafe_code = "forbid"`): the tests that read the key from
+//! the environment re-run the test binary on a single test (`--exact`) with variables
+//! set by `Command::env`. The parent checks that the child succeeded; the child carries the real
 //! assertions.
 
 use std::collections::hash_map::RandomState;
@@ -38,22 +38,22 @@ const VAR_KEY_HEX: &str = "NOS_WP215T_CLE_HEX";
 const LABEL_SIZE: usize = 16;
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (no unwrap nor expect)
 // ---------------------------------------------------------------------------------------
 
-/// Déballe un `Result` en citant le contexte.
+/// Unwraps a `Result`, citing the context.
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
     outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `path_prefix`, tirée à l'exécution.
+/// Random (hexadecimal) string prefixed with `path_prefix`, drawn at runtime.
 fn random(path_prefix: &str) -> String {
     let mut output = String::from(path_prefix);
     output.push_str(&hex(&random_bytes(16)));
     output
 }
 
-/// `n` octets tirés à l'exécution (pas de générateur cryptographique : ce sont des valeurs de test).
+/// `n` bytes drawn at runtime (no cryptographic generator: these are test values).
 fn random_bytes(n: usize) -> Vec<u8> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -92,7 +92,7 @@ fn from_hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Base 64 standard (avec `=`), écrit à la main pour ne pas dépendre de l'implémentation testée.
+/// Standard Base64 (with `=`), hand-written so as not to depend on the implementation under test.
 fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut output = String::new();
@@ -117,7 +117,7 @@ fn base64(bytes: &[u8]) -> String {
     output
 }
 
-/// Dossier temporaire supprimé à la fin du test.
+/// Temporary directory removed at the end of the test.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -163,7 +163,7 @@ fn device_encrypted(name: &str, digits: EncryptedCredentials) -> Device {
     )
 }
 
-/// Vrai si les deux clés chiffrent et déchiffrent de la même façon (la clé n'a ni `Clone` ni `Eq`).
+/// True if the two keys encrypt and decrypt in the same way (the key has neither `Clone` nor `Eq`).
 fn same_key(a: &MasterKey, b: &MasterKey) -> bool {
     let r1 = id("r1");
     let Ok(c) = encrypt("u", "p", a, &r1) else {
@@ -176,15 +176,15 @@ fn same_key(a: &MasterKey, b: &MasterKey) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------
-// Processus enfant (variables d'environnement)
+// Child process (environment variables)
 // ---------------------------------------------------------------------------------------
 
 fn is_child(test: &str) -> bool {
     std::env::var(VAR_CHILD).as_deref() == Ok(test)
 }
 
-/// Relance le binaire de test sur `test` seul. Les deux variables de clé héritées sont retirées ;
-/// `env` pose les autres.
+/// Re-runs the test binary on `test` only. The two inherited key variables are removed;
+/// `env` sets the others.
 fn launch_child(test: &str, env: &[(&str, String)]) -> Output {
     let exe = ok(std::env::current_exe(), "binaire de test");
     let mut command = Command::new(exe);
@@ -199,7 +199,7 @@ fn launch_child(test: &str, env: &[(&str, String)]) -> Output {
     ok(command.output(), "lancement du test enfant")
 }
 
-/// L'enfant a réussi et a bien exécuté exactement un test (un filtre qui ne trouve rien échoue).
+/// The child succeeded and ran exactly one test (a filter that matches nothing fails).
 fn succeeded(output: &Output) -> bool {
     output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed")
 }
@@ -212,7 +212,7 @@ fn text(output: &Output) -> String {
     )
 }
 
-/// Dans l'enfant : la clé attendue (octets passés en hexadécimal par le parent).
+/// In the child: the expected key (bytes passed in hexadecimal by the parent).
 fn expected_key() -> MasterKey {
     let bytes = from_hex(&ok(std::env::var(VAR_KEY_HEX), "clé attendue"));
     let mut key = [0u8; KEY_SIZE];
@@ -232,7 +232,7 @@ fn set_mode(path: &Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_mode(_path: &Path, _mode: u32) {}
 
-/// Écrit un fichier de clé (droits 0600) dans un nouveau dossier ; rend le dossier et le chemin.
+/// Writes a key file (permissions 0600) into a new directory; returns the directory and the path.
 fn key_file(content: &str) -> (Folder, PathBuf) {
     let folder = Folder::new();
     let file = folder.path().join("cle");
@@ -245,7 +245,7 @@ fn key_file(content: &str) -> (Folder, PathBuf) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Chiffrement
+// Encryption
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-SEC-2
@@ -256,7 +256,7 @@ fn id_encrypt_then_decrypt() {
     let user = random("u");
     let password = random("mdp");
     let digits = ok(encrypt(&user, &password, &key, &r1), "chiffrer");
-    // nonce ‖ (longueur u32 ‖ utilisateur ‖ longueur u32 ‖ mot de passe) ‖ étiquette
+    // nonce ‖ (u32 length ‖ user ‖ u32 length ‖ password) ‖ tag
     assert_eq!(
         digits.bytes().len(),
         NONCE_SIZE + 4 + user.len() + 4 + password.len() + LABEL_SIZE,
@@ -265,7 +265,7 @@ fn id_encrypt_then_decrypt() {
     let plain = ok(decrypt(&digits, &key, &r1), "déchiffrer");
     assert_eq!(plain.user(), user);
     assert_eq!(plain.password(), password);
-    // le chiffré relu depuis ses octets se déchiffre de la même façon
+    // the ciphertext read back from its bytes decrypts the same way
     let reread = EncryptedCredentials::from_bytes(digits.bytes().to_vec());
     assert_eq!(reread, digits);
     let clair2 = ok(decrypt(&reread, &key, &r1), "déchiffrer la copie");
@@ -299,7 +299,7 @@ fn id_secret_absent_in_plain_store() {
             ),
             "ajouter",
         );
-        // une modification ultérieure ne laisse pas non plus le secret dans l'historique
+        // a later change does not leave the secret in the history either
         let m = DeviceModification {
             port: Some(2022),
             ..DeviceModification::default()
@@ -342,7 +342,7 @@ fn id_secret_absent_in_plain_store() {
     }
     assert!(total > 0, "le magasin contient des octets");
 
-    // le secret est bien conservé (chiffré) : réouverture puis déchiffrement
+    // the secret is indeed kept (encrypted): reopen then decrypt
     let store = ok(
         Store::open(&file, StoreOptions::default()),
         "rouvrir",
@@ -371,13 +371,13 @@ fn id_two_different_encryptions() {
         .map(|c| c.bytes()[..NONCE_SIZE].to_vec())
         .collect();
     assert_eq!(nonces.len(), digits.len(), "nonces tous différents");
-    // tous se déchiffrent pourtant en la même valeur
+    // yet all decrypt to the same value
     for c in &digits {
         let plain = ok(decrypt(c, &key, &r1), "déchiffrer");
         assert_eq!(plain.user(), "admin");
         assert_eq!(plain.password(), "motdepasse");
     }
-    // le texte clair n'apparaît pas tel quel dans le chiffré
+    // the plaintext does not appear as-is in the ciphertext
     for c in &digits {
         assert!(
             !c.bytes().windows(10).any(|f| f == b"motdepasse"),
@@ -434,16 +434,16 @@ fn id_encrypted_from_other_device_refused() {
         encrypt("admin", "motdepasse", &key, &r1),
         "chiffrer pour r1",
     );
-    // pour r1 : bon
+    // for r1: good
     assert!(decrypt(&digits, &key, &r1).is_ok());
-    // pour r2 : refusé, même avec la bonne clé
+    // for r2: refused, even with the right key
     match decrypt(&digits, &key, &r2) {
         Err(DeviceError::DecryptionImpossible { device }) => {
             assert_eq!(device, r2);
         }
         other => panic!("DechiffrementImpossible attendue, reçu {other:?}"),
     }
-    // copié dans la fiche de r2 : la lecture de la cible SSH échoue de même
+    // copied into the record of r2: reading the SSH target fails the same way
     let eq2 = device_encrypted("r2", digits);
     match Inventory::ssh_target_with(&eq2, &key) {
         Err(DeviceError::DecryptionImpossible { device }) => {
@@ -454,7 +454,7 @@ fn id_encrypted_from_other_device_refused() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Clé maîtresse
+// Master key
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-SEC-5
@@ -480,7 +480,7 @@ fn id_key_absent() {
         other => panic!("CleMaitresseAbsente attendue, reçu {other:?}"),
     }
     assert!(error.to_string().contains(MASTER_KEY_VARIABLE));
-    // et l'usage d'une fiche chiffrée échoue tout de suite, en nommant l'équipement
+    // and using an encrypted record fails immediately, naming the device
     let eq = device_encrypted(
         "r1",
         EncryptedCredentials::from_bytes(random_bytes(48)),
@@ -528,7 +528,7 @@ fn id_key_invalid() {
             other => panic!("{name} : CleMaitresseInvalide attendue, reçu {other:?}"),
         }
     }
-    // l'alphabet est le standard (+ et /), pas celui des adresses (- et _)
+    // the alphabet is the standard one (+ and /), not the one for addresses (- and _)
     let more_slash = [0xFBu8; KEY_SIZE];
     let standard = base64(&more_slash);
     assert!(standard.contains('+') && standard.contains('/'));
@@ -545,7 +545,7 @@ fn id_key_invalid() {
         &key_standard,
         &MasterKey::from_bytes(more_slash)
     ));
-    // avec ou sans « = » final : acceptées, même clé
+    // with or without a final "=": accepted, same key
     let expected_value = MasterKey::from_bytes(valid);
     let with = base64(&valid);
     assert!(with.ends_with('='));
@@ -554,7 +554,7 @@ fn id_key_invalid() {
         let key = ok(MasterKey::from_base64(text), name);
         assert!(same_key(&key, &expected_value), "{name} : même clé");
     }
-    // une autre clé n'est pas la même
+    // another key is not the same
     let other = ok(
         MasterKey::from_base64(&base64(&random_key())),
         "autre clé",
@@ -610,7 +610,7 @@ fn id_key_variable_invalid_in_environment() {
 fn id_key_from_file() {
     let bytes = random_key();
     if !is_child("id_key_from_file") {
-        // saut de ligne final : ignoré
+        // final newline: ignored
         let (_folder, file) = key_file(&format!("{}\n", base64(&bytes)));
         let output = launch_child(
             "id_key_from_file",
@@ -627,7 +627,7 @@ fn id_key_from_file() {
     }
     let read_data = ok(MasterKey::from_environment(), "clé du fichier");
     assert!(same_key(&read_data, &expected_key()), "même clé que les octets");
-    // 0400 (lecture seule pour le propriétaire) est accepté aussi
+    // 0400 (read-only for the owner) is also accepted
     let path = PathBuf::from(ok(
         std::env::var(MASTER_KEY_FILE_VARIABLE),
         "chemin du fichier",
@@ -658,7 +658,7 @@ fn id_key_file_readable_by_all_refused() {
         assert!(succeeded(&output), "{}", text(&output));
         return;
     }
-    // droits 0600 : accepté (contrôle de départ)
+    // permissions 0600: accepted (starting check)
     assert!(MasterKey::from_environment().is_ok());
     let path = PathBuf::from(ok(
         std::env::var(MASTER_KEY_FILE_VARIABLE),
@@ -695,7 +695,7 @@ fn id_key_file_absent() {
         assert!(succeeded(&output), "{}", text(&output));
         return;
     }
-    // le fichier désigné n'existe pas : illisible, pas « absente »
+    // the designated file does not exist: unreadable, not "absent"
     assert!(matches!(
         MasterKey::from_environment(),
         Err(DeviceError::InvalidMasterKey { .. })
@@ -722,7 +722,7 @@ fn id_key_two_sources_refused() {
         assert!(succeeded(&output), "{}", text(&output));
         return;
     }
-    // chaque source est bonne, mais les deux ensemble sont ambiguës
+    // each source is fine, but both together are ambiguous
     assert!(matches!(
         MasterKey::from_environment(),
         Err(DeviceError::InvalidMasterKey { .. })
@@ -730,7 +730,7 @@ fn id_key_two_sources_refused() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Aucun secret visible
+// No visible secret
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-DEVICE-AUTHGROUP-13
@@ -808,7 +808,7 @@ fn id_debug_and_display_without_secret() {
     );
 }
 
-/// Tampon partagé qui reçoit tout ce que `tracing` écrit.
+/// Shared buffer that receives everything `tracing` writes.
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
 
@@ -854,7 +854,7 @@ fn id_traces_without_secret() {
     let digits = ok(encrypt(&user, &password, &key, &r1), "chiffrer");
     let plain = ok(decrypt(&digits, &key, &r1), "déchiffrer");
     assert_eq!(plain.password(), password);
-    // un échec de déchiffrement ne journalise rien de sensible non plus
+    // a decryption failure does not log anything sensitive either
     let other = MasterKey::from_bytes(random_key());
     assert!(decrypt(&digits, &other, &r1).is_err());
 
@@ -916,7 +916,7 @@ fn id_traces_without_secret() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Intégrité
+// Integrity
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-SEC-2
@@ -927,7 +927,7 @@ fn id_encrypted_modified_integrity_error() {
     let digits = ok(encrypt("admin", "motdepasse", &key, &r1), "chiffrer");
     let n = digits.bytes().len();
     assert!(n > NONCE_SIZE + LABEL_SIZE);
-    // un octet change, à chaque position (nonce, texte chiffré, étiquette)
+    // one byte changes, at each position (nonce, ciphertext, tag)
     for position in 0..n {
         for masked in [0x01u8, 0x80, 0xFF] {
             let mut bytes = digits.bytes().to_vec();
@@ -942,14 +942,14 @@ fn id_encrypted_modified_integrity_error() {
             }
         }
     }
-    // un octet de plus à la fin est refusé aussi
+    // one extra byte at the end is also refused
     let mut extend = digits.bytes().to_vec();
     extend.push(0);
     assert!(
         decrypt(&EncryptedCredentials::from_bytes(extend), &key, &r1).is_err(),
         "octet ajouté"
     );
-    // l'original reste lisible
+    // the original stays readable
     assert!(decrypt(&digits, &key, &r1).is_ok());
 }
 
@@ -968,7 +968,7 @@ fn id_encrypted_truncated() {
             Ok(_) => panic!("longueur {length} : un chiffré bidon a été accepté"),
         }
     }
-    // un vrai chiffré coupé, à chaque longueur
+    // a real ciphertext cut, at each length
     let digits = ok(encrypt("admin", "motdepasse", &key, &r1), "chiffrer");
     for cut in 0..digits.bytes().len() {
         let short = EncryptedCredentials::from_bytes(digits.bytes()[..cut].to_vec());
@@ -1000,7 +1000,7 @@ fn id_secret_empty() {
             ),
         }
     }
-    // borne haute : 1 024 octets acceptés, 1 025 refusés (pour chacun des deux champs)
+    // upper bound: 1 024 bytes accepted, 1 025 refused (for each of the two fields)
     let limit = "a".repeat(1024);
     let too_much = "a".repeat(1025);
     let c = ok(encrypt(&limit, &limit, &key, &r1), "1 024 octets");

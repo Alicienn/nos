@@ -1,4 +1,4 @@
-//! Scénarios d'acceptation NACM dérivés du contrat public WP703.
+//! NACM acceptance scenarios derived from the public WP703 contract.
 
 #[cfg(test)]
 mod tests {
@@ -813,9 +813,9 @@ module nacm-test {
             reason: "traitement autorise".to_owned(),
         };
 
-        // L'action autorisée franchit NACM : quel que soit le handler derrière (non raccordé avant WP721, demande
-        // acceptée et normalisée après WP721), le résultat n'est jamais un refus d'accès.
-        // Correction de l'orchestrateur (2026-11-15) : l'attente `Err(Execution)` contredisait WP721T.
+        // The authorized action passes NACM: whatever the handler behind it (not wired before WP721, request
+        // accepted and normalized after WP721), the result is never an access denial.
+        // Orchestrator correction (2026-11-15): the `Err(Execution)` expectation contradicted WP721T.
         let outcome = CommandsJ7::execute(command(), &context);
         assert_ne!(outcome, Err(CommandErrorJ7::AccessDenied));
         assert!(

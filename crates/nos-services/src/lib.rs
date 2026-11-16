@@ -1,4 +1,4 @@
-//! Services : templates XML au format NSO, mémoire de service, cycle de vie, recalcul.
+//! Services: templates in NSO format, service memory, lifecycle, recalculation.
 
 pub mod sandbox;
 pub mod cycle;

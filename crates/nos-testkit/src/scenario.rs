@@ -1,33 +1,33 @@
-//! Format et moteur de scénarios de bout en bout.
+//! Format and end-to-end scenario engine.
 //!
-//! Contrat de WP017 (moteur) et WP018 (action `compare`).
+//! Contract of WP017 (engine) and WP018 (action `compare`).
 //!
-//! Un scénario est un fichier YAML (clés fixées) :
+//! A scenario is a YAML file (fixed keys):
 //!
-//! - `version: 1`, `name` (`[a-z0-9_]+`), `description`, `requirements` (liste non vide
-//!   d'identifiants précis), `bench` (`true` si le scénario a besoin du banc Containerlab),
-//!   `variables` (valeurs non secrètes), `targets`, `steps` ;
-//! - cible `type: netconf` : `host`, `port`, `user`, `password` (obligatoirement
-//!   une référence `${VAR}` lue dans l'environnement), `fingerprint`, `timeout_s` ;
-//! - cible `type: simulator` : `config_initial`, `schema`, `capabilities`, `behaviors`
-//!   (chemins relatifs au fichier de scénario) ;
-//! - étape : `name` (unique), `target` (obligatoire pour les actions réseau seulement),
-//!   `session` (défaut `principal`), une seule clé d'action, `expected`, `capture_sub`,
+//! - `version: 1`, `name` (`[a-z0-9_]+`), `description`, `requirements` (non-empty list
+//!   of precise identifiers), `bench` (`true` if the scenario needs the Containerlab bench),
+//!   `variables` (non-secret values), `targets`, `steps`;
+//! - target `type: netconf`: `host`, `port`, `user`, `password` (must be
+//!   a `${VAR}` reference read from the environment), `fingerprint`, `timeout_s`;
+//! - target `type: simulator`: `config_initial`, `schema`, `capabilities`, `behaviors`
+//!   (paths relative to the scenario file);
+//! - step: `name` (unique), `target` (mandatory for network actions only),
+//!   `session` (default `principal`), a single action key, `expected`, `capture_sub`,
 //!   `timeout_s`.
 //!
-//! `${NAME}` est remplacé par `variables`, puis par l'environnement. Les nombres (`port`,
-//! `timeout_s`, `seconds`) peuvent être une référence `${VAR}` ([`ValueOrReference`]),
-//! résolue à l'exécution. Partout où un fichier est attendu, un chemin qui commence par
-//! `capture:` est lu dans le dossier de captures.
+//! `${NAME}` is replaced by `variables`, then by the environment. Numbers (`port`,
+//! `timeout_s`, `seconds`) may be a `${VAR}` reference ([`ValueOrReference`]),
+//! resolved at run time. Wherever a file is expected, a path that starts with
+//! `capture:` is read from the captures folder.
 //!
-//! # Qui contrôle quoi
+//! # Who checks what
 //!
-//! - [`Scenario::parse`] / [`Scenario::do_load`] : contrôles **structurels** (YAML,
-//!   `version != 1`, `name` mal formé, `requirements` vide, étape sans clé d'action, avec
-//!   plusieurs clés d'action ou avec une action inconnue, cible d'un type inconnu). Un
-//!   échec est `Err(ScenarioError::Invalid { problems })`.
-//! - [`Scenario::verify`] : contrôles **sémantiques** sur un scénario déjà valide, sans
-//!   réseau ni environnement.
+//! - [`Scenario::parse`] / [`Scenario::do_load`]: **structural** checks (YAML, `version != 1`, `name`
+//!   malformed, `requirements` empty, step without an action key, with
+//!   several action keys or with an unknown action, target
+//!   of an unknown type). A failure is `Err(ScenarioError::Invalid { problems })`.
+//! - [`Scenario::verify`]: **semantic** checks on an already valid scenario, without
+//!   network or environment.
 
 mod cli_ssh;
 mod jsonrpc;
@@ -62,107 +62,107 @@ use crate::sim_store::{
 };
 use serde_json::Value as JsonValue;
 
-/// Valeur littérale, ou référence `${VAR}` résolue à l'exécution (variables du scénario,
-/// puis environnement ; sinon [`ScenarioError::MissingVariable`]).
+/// Literal value, or `${VAR}` reference resolved at run time (scenario variables,
+/// then environment; otherwise [`ScenarioError::MissingVariable`]).
 ///
-/// En YAML : `port: 830` (valeur) ou `port: "${PORT_NSO}"` (référence).
+/// In YAML: `port: 830` (value) or `port: "${PORT_NSO}"` (reference).
 ///
-/// `Scenario::verify` contrôle que chaque référence a exactement le motif `${NAME}`
-/// (`NAME` en `[A-Za-z_][A-Za-z0-9_]*`). Si la valeur résolue à l'exécution ne se convertit
-/// pas dans le type attendu (port « abc », délai négatif...), `execute` renvoie
-/// [`ScenarioError::Execution`] (nom de l'étape et valeur fautive dans `reason`).
+/// `Scenario::verify` checks that each reference has exactly the pattern `${NAME}`
+/// (`NAME` in `[A-Za-z_][A-Za-z0-9_]*`). If the value resolved at run time does not convert
+/// to the expected type (port "abc", negative delay...), `execute` returns
+/// [`ScenarioError::Execution`] (step name and faulty value in `reason`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValueOrReference<T> {
-    /// Valeur littérale.
+    /// Literal value.
     DataValue(T),
-    /// Référence : le texte `${VAR}` tel qu'écrit.
+    /// Reference: the text `${VAR}` as written.
     Reference(String),
 }
 
-/// Cible `type: netconf` : un cible externe ou un simulateur déjà lancé.
+/// Target `type: netconf`: an external target or an already running simulator.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NetconfTarget {
-    /// Hôte (peut être une référence `${VAR}`).
+    /// Host (may be a `${VAR}` reference).
     pub host: String,
-    /// Port, ou référence `${VAR}`.
+    /// Port, or `${VAR}` reference.
     pub port: ValueOrReference<u16>,
-    /// Nom d'utilisateur (peut être une référence `${VAR}`).
+    /// User name (may be a `${VAR}` reference).
     pub user: String,
-    /// Référence `${VAR}` du mot de passe ; un littéral est invalide (`verify`).
+    /// `${VAR}` reference for the password; a literal is invalid (`verify`).
     pub password: String,
-    /// Empreinte attendue de la clé d'hôte (`SHA256:...`) ; `None` : tout accepter.
+    /// Expected host key fingerprint (`SHA256:...`); `None`: accept everything.
     pub fingerprint: Option<String>,
-    /// Délai maximal, en secondes (`None` : 30).
+    /// Maximum delay, in seconds (`None`: 30).
     pub timeout_s: Option<ValueOrReference<u64>>,
 }
 
-/// Cible `type: simulator` : un simulateur lancé dans le processus par le moteur, avec des
-/// identifiants aléatoires.
+/// Target `type: simulator`: a simulator started in the process
+/// by the engine, with random identifiers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimulatorTarget {
-    /// Fichier XML de la configuration initiale (élément `<data>`), relatif au scénario.
+    /// XML file of the initial configuration (element `<data>`), relative to the scenario.
     pub config_initial: Option<String>,
-    /// Fichier YAML du schéma léger, relatif au scénario.
+    /// YAML file of the light schema, relative to the scenario.
     pub schema: Option<String>,
-    /// Capacités supplémentaires annoncées.
+    /// Additional capabilities announced.
     pub capabilities: Vec<String>,
-    /// Fichier YAML des comportements, relatif au scénario.
+    /// YAML file of the behaviors, relative to the scenario.
     pub behaviors: Option<String>,
 }
 
-/// Cible HTTPS RESTCONF ou JSON-RPC, avec TLS vérifié et secret masqué en `Debug`.
+/// HTTPS RESTCONF or JSON-RPC target, with verified TLS and secret masked as `Debug`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpTarget {
-    /// Hôte du serveur.
+    /// Server host.
     pub host: String,
     /// Port HTTPS.
     pub port: ValueOrReference<u16>,
-    /// Utilisateur HTTP Basic.
+    /// HTTP Basic user.
     pub user: String,
-    /// Mot de passe (référence `${VAR}` en scénario).
+    /// Password (`${VAR}` reference in the scenario).
     pub password: String,
-    /// Autorité PEM ou empreinte SHA256 épinglée.
+    /// PEM authority or pinned SHA256 fingerprint.
     pub authority: Option<String>,
-    /// Empreinte SHA256 épinglée du certificat.
+    /// Pinned SHA256 fingerprint of the certificate.
     pub fingerprint: Option<String>,
 }
 
-/// Cible SSH interactive, empreinte de clé d'hôte obligatoire.
+/// Interactive SSH target, host key fingerprint mandatory.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SshTarget {
-    /// Hôte du serveur.
+    /// Server host.
     pub host: String,
     /// Port SSH.
     pub port: ValueOrReference<u16>,
-    /// Utilisateur SSH.
+    /// SSH user.
     pub user: String,
-    /// Mot de passe (référence `${VAR}` en scénario).
+    /// Password (`${VAR}` reference in the scenario).
     pub password: String,
-    /// Empreinte SHA256 de la clé d'hôte.
+    /// SHA256 fingerprint of the host key.
     pub fingerprint: Option<String>,
 }
 
-/// Une cible de scénario. `Debug` masque le mot de passe de [`NetconfTarget`].
+/// A scenario target. `Debug` masks the password of [`NetconfTarget`].
 #[derive(Clone, PartialEq, Eq)]
 pub enum Target {
-    /// Équipement NETCONF existant.
+    /// Existing NETCONF device.
     Netconf(NetconfTarget),
-    /// Simulateur lancé par le moteur.
+    /// Simulator started by the engine.
     Simulator(SimulatorTarget),
-    /// Simulateur gNMI local, lancé avec TLS temporaire.
+    /// Local gNMI simulator, started with temporary TLS.
     GnmiSimulator(GnmiSimulatorTarget),
     /// Client HTTPS.
     Http(HttpTarget),
-    /// Client SSH interactif.
+    /// Interactive SSH client.
     Ssh(SshTarget),
 }
 
-/// Réglages du simulateur gNMI de scénario.
+/// Settings of the scenario gNMI simulator.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct GnmiSimulatorTarget {
-    /// Données JSON RFC 7951 par origine.
+    /// RFC 7951 JSON data per origin.
     pub data_initial: BTreeMap<String, serde_json::Value>,
-    /// Mode du datastore (`standard`, `state-reflete` ou `reading-sole`).
+    /// Datastore mode (`standard`, `state-reflete` or `reading-sole`).
     pub mode_datastore: String,
 }
 
@@ -178,7 +178,7 @@ impl fmt::Debug for GnmiSimulatorTarget {
     }
 }
 
-/// Commande gNMI d'une étape. Le contenu n'apparaît jamais dans `Debug`.
+/// gNMI command of a step. The content never appears in `Debug`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct GnmiCommand(serde_json::Value);
 
@@ -229,80 +229,80 @@ impl fmt::Debug for Target {
     }
 }
 
-/// Contenu XML donné en ligne ou par fichier. Utilisé partout où le format YAML accepte du
-/// XML : `xml` / `file` d'un `rpc`, `config`, `filter`, `source` d'un `copy-config`,
-/// `contains_xml`, `equal_xml`.
+/// XML content given inline or by file. Used
+/// everywhere the YAML format accepts XML: `xml` / `file`
+/// of a `rpc`, `config`, `filter`, `source` of a `copy-config`, `contains_xml`, `equal_xml`.
 ///
-/// En YAML : une chaîne qui commence par `<` est du XML en ligne ; toute autre chaîne est
-/// un chemin de fichier (relatif au scénario, ou `capture:...`).
+/// In YAML: a string that starts with `<` is inline XML; any other string is
+/// a file path (relative to the scenario, or `capture:...`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceXml {
-    /// XML en ligne.
+    /// Inline XML.
     Xml(String),
-    /// Chemin d'un fichier (relatif au scénario, ou `capture:...`).
+    /// File path (relative to the scenario, or `capture:...`).
     File(String),
 }
 
-/// Ce que capture une étape `capture`.
+/// What a `capture` step captures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestedCapture {
-    /// Contenu de `<data>` lu sur la cible de l'étape.
+    /// Content of `<data>` read from the step's target.
     Config {
-        /// Datastore à lire.
+        /// Datastore to read.
         datastore: Datastore,
-        /// Filtre de sous-arbre facultatif.
+        /// Optional subtree filter.
         filter: Option<SourceXml>,
     },
-    /// Une partie de la réponse d'une étape précédente.
+    /// A part of the response of a previous step.
     Response {
-        /// Nom de l'étape.
+        /// Step name.
         step: String,
-        /// Sélecteur dans la réponse (`None` : toute la réponse).
+        /// Selector in the response (`None`: the whole response).
         selector: Option<String>,
-        /// Capturer le texte XML (`true`) plutôt que le texte des nœuds.
+        /// Capture the XML text (`true`) rather than the text of the nodes.
         xml_text: bool,
     },
-    /// Le journal des échanges de la session de l'étape, en vue **équipement**
-    /// (`Direction::Received` = reçu par l'équipement ; le moteur inverse les sens du journal du
-    /// client de test, qui est en vue client).
+    /// The exchange log of the step's session, from the **device** view
+    /// (`Direction::Received` = received by the device; the engine reverses the direction
+    /// of the test client's log, which is in client view).
     Log,
 }
 
-/// Action d'une étape (une seule par étape).
+/// Action of a step (only one per step).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Action {
-    /// Exécute une commande gNMI.
+    /// Runs a gNMI command.
     Gnmi {
-        /// Commande gNMI sérialisée, validée par le vérificateur.
+        /// Serialized gNMI command, validated by the checker.
         command: GnmiCommand,
     },
-    /// Audite un profil avec le kit de conformité.
+    /// Audits a profile with the compliance kit.
     Kit {
-        /// Dossier du profil, relatif au scénario.
+        /// Folder of the profile, relative to the scenario.
         profile: String,
-        /// Codes des contrôles à exécuter.
+        /// Codes of the checks to run.
         checks: Vec<String>,
     },
-    /// Ouvre la session.
+    /// Opens the session.
     Connect,
-    /// Envoie un RPC (contenu placé dans `<rpc>`).
+    /// Sends an RPC (content placed in `<rpc>`).
     Rpc {
-        /// Contenu du RPC.
+        /// Content of the RPC.
         content: SourceXml,
     },
     /// `<get-config>`.
     GetConfig {
         /// Datastore source.
         source: Datastore,
-        /// Filtre de sous-arbre facultatif.
+        /// Optional subtree filter.
         filter: Option<SourceXml>,
     },
     /// `<edit-config>`.
     EditConfig {
-        /// Datastore cible.
+        /// Target datastore.
         target: Datastore,
-        /// Contenu de `<config>`.
+        /// Content of `<config>`.
         config: SourceXml,
         /// `default-operation`.
         default_operation: OperationDefault,
@@ -311,29 +311,29 @@ pub enum Action {
     },
     /// `<copy-config>`.
     CopyConfig {
-        /// Datastore cible.
+        /// Target datastore.
         target: Datastore,
-        /// Contenu de `<source>` (par exemple `<running/>` ou `<config>...</config>`).
+        /// Content of `<source>` (for example `<running/>` or `<config>...</config>`).
         source: SourceXml,
     },
     /// `<delete-config>`.
     DeleteConfig {
-        /// Datastore supprimé.
+        /// Deleted datastore.
         datastore: Datastore,
     },
     /// `<lock>`.
     Lock {
-        /// Datastore verrouillé.
+        /// Locked datastore.
         datastore: Datastore,
     },
     /// `<unlock>`.
     Unlock {
-        /// Datastore déverrouillé.
+        /// Unlocked datastore.
         datastore: Datastore,
     },
     /// `<get>`.
     Get {
-        /// Filtre de sous-arbre facultatif.
+        /// Optional subtree filter.
         filter: Option<SourceXml>,
     },
     /// `<commit>`.
@@ -342,98 +342,98 @@ pub enum Action {
     DiscardChanges,
     /// `<close-session>`.
     CloseSession,
-    /// `<kill-session>` visant une autre session du scénario.
+    /// `<kill-session>` targeting another session of the scenario.
     KillSession {
-        /// Nom de la session à tuer.
+        /// Name of the session to kill.
         session_of: String,
     },
-    /// Capture dans le dossier de captures.
+    /// Capture in the captures folder.
     Capture {
-        /// Ce qu'on capture.
+        /// What is captured.
         content: RequestedCapture,
-        /// Chemin relatif dans le dossier de captures.
+        /// Relative path in the captures folder.
         to: String,
     },
-    /// Compare deux dossiers de capture.
+    /// Compares two capture folders.
     Compare {
-        /// Premier dossier.
+        /// First folder.
         a: String,
-        /// Second dossier.
+        /// Second folder.
         b: String,
-        /// Aspects comparés.
+        /// Aspects compared.
         aspects: Vec<Aspect>,
-        /// Fichier de règles (`None` : règles par défaut).
+        /// Rules file (`None`: default rules).
         rules: Option<String>,
     },
-    /// Attend un nombre de secondes.
+    /// Waits a number of seconds.
     Wait {
-        /// Durée, en secondes (ou référence `${VAR}`).
+        /// Duration, in seconds (or `${VAR}` reference).
         seconds: ValueOrReference<u64>,
     },
-    /// Lance un binaire `nos-*` du workspace.
+    /// Runs a `nos-*` binary of the workspace.
     Program {
-        /// Nom du binaire (uniquement `nos-*`).
+        /// Binary name (`nos-*` only).
         name: String,
         /// Arguments.
         arguments: Vec<String>,
     },
-    /// Requête RESTCONF.
+    /// RESTCONF request.
     Restconf {
-        /// Méthode HTTP.
+        /// HTTP method.
         method: String,
-        /// Chemin RESTCONF.
+        /// RESTCONF path.
         path: String,
-        /// Paramètres de requête.
+        /// Query parameters.
         parameters: BTreeMap<String, String>,
-        /// En-têtes HTTP.
+        /// HTTP headers.
         in_headers: BTreeMap<String, String>,
-        /// Corps facultatif.
+        /// Optional body.
         body: Option<HttpBody>,
     },
-    /// Appel JSON-RPC 2.0.
+    /// JSON-RPC 2.0 call.
     Jsonrpc {
-        /// Méthode JSON-RPC.
+        /// JSON-RPC method.
         method: String,
-        /// Paramètres JSON-RPC.
+        /// JSON-RPC parameters.
         parameters: JsonValue,
     },
-    /// Suite de commandes CLI dans une session SSH.
+    /// Series of CLI commands in an SSH session.
     CliSsh {
-        /// Commandes envoyées dans le terminal.
+        /// Commands sent to the terminal.
         lines: Vec<String>,
-        /// Délai par invite, en secondes.
+        /// Delay per prompt, in seconds.
         timeout_s: Option<u64>,
     },
-    /// Répète des branches réseau en parallèle.
+    /// Runs network branches in parallel.
     Parallel {
-        /// Nombre de répétitions du groupe.
+        /// Number of repetitions of the group.
         repetitions: u32,
-        /// Branches exécutées en concurrence.
+        /// Branches run concurrently.
         branches: Vec<Branch>,
     },
 }
 
-/// Corps HTTP de RESTCONF.
+/// RESTCONF HTTP body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpBody {
-    /// Valeur JSON sérialisée avant l'envoi.
+    /// JSON value serialized before sending.
     Json(JsonValue),
-    /// Document XML en ligne.
+    /// Inline XML document.
     Xml(String),
-    /// Chemin de fichier relatif au scénario.
+    /// File path relative to the scenario.
     File(String),
 }
 
-/// Une branche d'étape parallèle.
+/// A parallel step branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Branch {
-    /// Nom de cible.
+    /// Target name.
     pub target: String,
     /// Session logique.
     pub session: String,
-    /// Action réseau de cette branche.
+    /// Network action of this branch.
     pub action: Box<Action>,
-    /// Attente spécifique à cette branche.
+    /// Wait specific to this branch.
     pub expected: Option<Expected>,
 }
 
@@ -445,162 +445,162 @@ fn parallel_branch_valid(target: Option<&Target>, action: &Action) -> bool {
     )
 }
 
-/// Erreur attendue (`expected.error`).
+/// Expected error (`expected.error`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExpectedError {
-    /// `error-type` attendu.
+    /// Expected `error-type`.
     pub error_type: ErrorType,
-    /// `error-tag` attendu.
+    /// Expected `error-tag`.
     pub tag: TagError,
 }
 
-/// Résultat attendu d'une étape. `Default` (dérivé) : aucune attente.
+/// Expected result of a step. `Default` (derived): no expectation.
 ///
-/// **Sémantique des comparaisons XML.** Le XML « observé » est le contenu de `<data>`
-/// (sans l'élément `<data>` lui-même) pour `get` et `get-config`, et le contenu de
-/// `<rpc-reply>` (sans l'élément lui-même) pour toute autre action. Le XML attendu est un
-/// **élément racine** (un document XML) ; il est comparé à **chacun des enfants** du
-/// contenu observé, après canonicalisation (règles par défaut de `canonicalize`) :
-/// - `contains_xml` réussit si la racine attendue est **incluse comme sous-arbre** dans l'un
-///   de ces enfants (même élément, mêmes attributs et texte ; chaque enfant attendu existe
-///   dans l'observé ; l'observé peut avoir des nœuds en plus) ;
-/// - `equal_xml` exige que le contenu observé ait **exactement un enfant** et qu'il soit égal
-///   (canonique) au XML attendu. Pour comparer plusieurs enfants à la fois, envelopper le
-///   XML attendu dans `<data>` : il est alors comparé au contenu observé entier, enveloppé
-///   de la même façon.
+/// **XML comparison semantics.** The "observed" XML is the content of `<data>`
+/// (without the `<data>` element itself) for `get` and `get-config`, and the content of
+/// `<rpc-reply>` (without the element itself) for any other action. The expected XML is an
+/// **root element** (one XML document); it is compared with **each of the children** of the
+/// observed content, after canonicalization (default rules of `canonicalize`):
+/// - `contains_xml` succeeds if the expected root is **included as a subtree** in one
+///   of these children (same element, same attributes and text; each expected child exists
+///   in the observed; the observed may have extra nodes);
+/// - `equal_xml` requires the observed content to have **exactly one child** and to be equal
+///   (canonical) to the expected XML. To compare several children at once, wrap
+///   the expected XML in `<data>`: it is then compared with the entire observed content, wrapped
+///   the same way.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Expected {
-    /// La réponse est `<ok/>` ou des données sans `<rpc-error>` de sévérité `error`.
+    /// The response is `<ok/>`, or data without `<rpc-error>` of severity `error`.
     pub ok: bool,
-    /// Indique si le scénario a explicitement fourni `ok` (distinct de la valeur par défaut).
+    /// Indicates whether the scenario explicitly provided `ok` (distinct from the default value).
     pub ok_explicit: bool,
-    /// La réponse contient cette `<rpc-error>`.
+    /// The response contains this `<rpc-error>`.
     pub error: Option<ExpectedError>,
-    /// Le XML observé contient ce XML (inclusion de sous-arbre).
+    /// The observed XML contains this XML (subtree inclusion).
     pub contains_xml: Option<SourceXml>,
-    /// Le XML observé est égal à ce XML (après canonicalisation).
+    /// The observed XML is equal to this XML (after canonicalization).
     pub equal_xml: Option<SourceXml>,
-    /// Les capacités du serveur contiennent toutes ces chaînes.
+    /// The server capabilities contain all these strings.
     pub capabilities_contain: Vec<String>,
-    /// La connexion doit échouer.
+    /// The connection must fail.
     pub connection_failure: bool,
-    /// Le résultat d'une étape `compare` doit être identique.
+    /// The result of a `compare` step must be identical.
     pub identical: Option<bool>,
-    /// Code de sortie attendu d'une étape `program`.
+    /// Expected exit code of a `program` step.
     pub exit_code: Option<i32>,
-    /// La sortie d'une étape `program` contient chacun de ces textes.
+    /// The output of a `program` step contains each of these texts.
     pub output_contains: Vec<String>,
-    /// Valeurs JSON attendues pour une lecture gNMI.
+    /// Expected JSON values for a gNMI read.
     pub values: Option<Vec<serde_json::Value>>,
-    /// Code gRPC attendu, par exemple `NOT_FOUND`.
+    /// Expected gRPC code, for example `NOT_FOUND`.
     pub code_grpc: Option<String>,
-    /// Fragments attendus dans le message gRPC.
+    /// Expected fragments in the gRPC message.
     pub grpc_contains_message: Vec<String>,
-    /// Version gNMI attendue par `Capabilities`.
+    /// gNMI version expected by `Capabilities`.
     pub version_gnmi: Option<String>,
-    /// Encodages attendus parmi ceux de `Capabilities`.
+    /// Expected encodings among those of `Capabilities`.
     pub encodings_contain: Vec<String>,
-    /// Verdicts de contrôles attendus dans l'audit du profil.
+    /// Expected check verdicts in the profile audit.
     pub verdicts_kit: BTreeMap<String, String>,
-    /// Niveau de support attendu par l'audit.
+    /// Support level expected by the audit.
     pub level_reached: Option<String>,
-    /// Codes HTTP permis.
+    /// Allowed HTTP codes.
     pub status: Option<u16>,
-    /// Ensemble de codes HTTP permis.
+    /// Set of allowed HTTP codes.
     pub status_among: Vec<u16>,
-    /// En-têtes HTTP attendus.
+    /// Expected HTTP headers.
     pub in_headers_contain: BTreeMap<String, String>,
-    /// Sous-arbre JSON attendu.
+    /// Expected JSON subtree.
     pub json_body_contains: Option<JsonValue>,
-    /// JSON attendu exactement, fourni en fichier.
+    /// JSON expected exactly, provided in a file.
     pub json_body_equal: Option<String>,
-    /// XML HTTP attendu exactement.
+    /// Expected HTTP XML exactly.
     pub xml_body_equal: Option<String>,
-    /// Corps HTTP vide attendu.
+    /// Expected empty HTTP body.
     pub empty_body: bool,
-    /// Résultat JSON-RPC attendu contenant ce sous-arbre.
+    /// Expected JSON-RPC result containing this subtree.
     pub result_contains: Option<JsonValue>,
-    /// Type d'erreur JSON-RPC attendu.
+    /// Expected JSON-RPC error type.
     pub error_type: Option<String>,
-    /// Le serveur a posé un cookie de session.
+    /// The server set a session cookie.
     pub cookie_set: bool,
-    /// Cookie Secure et HttpOnly attendu.
+    /// Expected Secure and HttpOnly cookie.
     pub cookie_secured: bool,
-    /// Invite CLI attendue en fin d'étape.
+    /// Expected CLI prompt at the end of the step.
     pub prompt_final: Option<String>,
-    /// Durée maximale de l'étape en millisecondes.
+    /// Maximum step duration in milliseconds.
     pub max_duration_ms: Option<u64>,
 }
 
-/// Une étape d'un scénario.
+/// A step of a scenario.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
-    /// Nom, unique dans le scénario (`verify`).
+    /// Name, unique in the scenario (`verify`).
     pub name: String,
-    /// Nom de la cible. Obligatoire pour les actions réseau (`connect`, `rpc`,
+    /// Target name. Mandatory for network actions (`connect`, `rpc`,
     /// `get-config`, `edit-config`, `copy-config`, `delete-config`, `lock`, `unlock`, `get`,
-    /// `commit`, `discard-changes`, `close-session`, `kill-session`, `capture` de type
-    /// `config` ou `log`) : `verify` l'exige seulement pour elles.
+    /// `commit`, `discard-changes`, `close-session`, `kill-session`, `capture` of type
+    /// `config` or `log`): `verify` requires it only for them.
     pub target: Option<String>,
-    /// Nom de la session (défaut `principal`).
+    /// Session name (default `principal`).
     pub session: String,
     /// Action.
     pub action: Action,
-    /// Attente facultative.
+    /// Optional wait.
     pub expected: Option<Expected>,
-    /// Chemin de capture automatique de la réponse (facultatif).
+    /// Automatic capture path for the response (optional).
     pub capture_sub: Option<String>,
-    /// Délai maximal de l'étape, en secondes (ou référence `${VAR}`).
+    /// Maximum step delay, in seconds (or `${VAR}` reference).
     pub timeout_s: Option<ValueOrReference<u64>>,
-    /// Variables à retenir à partir de la réponse JSON-RPC.
+    /// Variables to retain from the JSON-RPC response.
     pub retain: BTreeMap<String, String>,
 }
 
-/// Un scénario chargé.
+/// A loaded scenario.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scenario {
-    /// Version du format (1).
+    /// Format version (1).
     pub version: u32,
-    /// Nom (`[a-z0-9_]+`).
+    /// Name (`[a-z0-9_]+`).
     pub name: String,
     /// Description.
     pub description: String,
-    /// Identifiants d'exigences couvertes (liste non vide).
+    /// Identifiers of covered requirements (non-empty list).
     pub requirements: Vec<String>,
-    /// `true` si le scénario a besoin du banc Containerlab.
+    /// `true` if the scenario needs the Containerlab bench.
     pub bench: bool,
-    /// Variables non secrètes.
+    /// Non-secret variables.
     pub variables: BTreeMap<String, String>,
-    /// Cibles, par nom.
+    /// Targets, by name.
     pub targets: BTreeMap<String, Target>,
-    /// Étapes, dans l'ordre.
+    /// Steps, in order.
     pub steps: Vec<Step>,
-    /// Dossier du fichier de scénario (base des chemins relatifs).
+    /// Folder of the scenario file (base for relative paths).
     pub folder: PathBuf,
 }
 
-/// Problème trouvé dans un scénario.
+/// Problem found in a scenario.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
-    /// Fichier concerné (`None` quand le texte vient de `Scenario::parse`, sans fichier).
+    /// File concerned (`None` when the text comes from `Scenario::parse`, with no file).
     pub path: Option<PathBuf>,
-    /// Étape concernée, s'il y en a une.
+    /// Step concerned, if any.
     pub step: Option<String>,
-    /// Description du problème.
+    /// Description of the problem.
     pub message: String,
 }
 
 impl Scenario {
-    /// Charge un scénario depuis un fichier : lit le fichier, puis appelle
-    /// [`Scenario::parse`] avec le dossier du fichier.
+    /// Loads a scenario from a file: reads the file, then calls
+    /// [`Scenario::parse`] with the folder of the file.
     ///
-    /// Les contrôles sont **structurels** seulement ; appeler [`Scenario::verify`] pour
-    /// les contrôles sémantiques. Les erreurs de `parse` reçoivent le `path` du fichier.
+    /// The checks are **structural** only; call [`Scenario::verify`] for
+    /// the semantic checks. Errors of `parse` receive the `path` of the file.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ScenarioError::Read`], [`ScenarioError::Yaml`] ou
-    /// [`ScenarioError::Invalid`] (avec `path: Some(file)`).
+    /// [`ScenarioError::Read`], [`ScenarioError::Yaml`] or
+    /// [`ScenarioError::Invalid`] (with `path: Some(file)`).
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -629,18 +629,18 @@ impl Scenario {
         Scenario::parse(&text, &folder).map_err(|e| with_path(e, path))
     }
 
-    /// Analyse le texte d'un scénario ; `folder` sert de base aux chemins relatifs.
+    /// Parses the text of a scenario; `folder` serves as the base for relative paths.
     ///
-    /// Contrôles **structurels** : YAML valide ; `version == 1` ; `name` conforme à
-    /// `[a-z0-9_]+` ; `requirements` non vide ; chaque étape a exactement **une** clé d'action,
-    /// connue ; chaque cible a un `type` connu. Aucun accès au disque, au réseau ni à
-    /// l'environnement.
+    /// **Structural** checks: valid YAML; `version == 1`; `name` conforming to
+    /// `[a-z0-9_]+`; `requirements` non-empty; each step has exactly **one** action key,
+    /// known; each target has a known `type`. No access to disk, network or
+    /// environment.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ScenarioError::Yaml`] pour du YAML illisible (`path: None`), ou
-    /// [`ScenarioError::Invalid`] avec `path: None` et la liste complète des problèmes
-    /// structurels.
+    /// [`ScenarioError::Yaml`] for unreadable YAML (`path: None`), or
+    /// [`ScenarioError::Invalid`] with `path: None` and the full list of
+    /// structural problems.
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -652,15 +652,15 @@ impl Scenario {
         parse_text(text, folder)
     }
 
-    /// Contrôle **sémantique** d'un scénario structurellement valide, sans réseau ni
-    /// environnement.
+    /// **Semantic** check of a structurally valid scenario, without network or
+    /// environment.
     ///
-    /// Vérifie : noms d'étapes uniques ; `target` présente et connue pour les actions
-    /// réseau ; sessions utilisées après leur `connect` ; captures (`capture:...`)
-    /// utilisées après l'étape qui les écrit ; références `${NAME}` de
-    /// [`ValueOrReference`] au bon motif ; fichiers référencés présents (hors
-    /// `capture:`) ; identifiants d'exigence bien formés ; mots de passe en `${...}` ;
-    /// programme `nos-*`. Un scénario sans problème donne une liste vide.
+    /// Verifies: unique step names; `target` present and known for network
+    /// actions; sessions used after their `connect`; captures (`capture:...`) used
+    /// after the step that writes them; `${NAME}` references of [`ValueOrReference`] with the
+    /// correct pattern; referenced files present (except `capture:`);
+    /// requirement identifiers well-formed; passwords in `${...}`; `nos-*`
+    /// program. A scenario with no problem gives an empty list.
     ///
     /// ```no_run
     /// # fn f(scenario: &nos_testkit::scenario::Scenario) {
@@ -673,11 +673,11 @@ impl Scenario {
         self.verify_internal()
     }
 
-    /// Charge les fichiers `*.yaml` d'un dossier (non récursif), par ordre alphabétique.
+    /// Loads the `*.yaml` files of a folder (non-recursive), in alphabetical order.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// L'erreur du premier fichier invalide, ou [`ScenarioError::Read`] pour le dossier.
+    /// The error of the first invalid file, or [`ScenarioError::Read`] for the folder.
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -706,18 +706,18 @@ impl Scenario {
         files.iter().map(|f| Scenario::do_load(f)).collect()
     }
 
-    /// Exécute le scénario.
+    /// Runs the scenario.
     ///
-    /// Les étapes sont jouées dans l'ordre ; après le premier échec, les suivantes sont
-    /// `NotExecuted`. Sessions et simulateurs sont fermés dans tous les cas.
+    /// Steps are played in order; after the first failure, the following ones are
+    /// `NotExecuted`. Sessions and simulators are closed in all cases.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ScenarioError::MissingVariable`] (variable absente de `variables` et de
-    /// `options.environment`), [`ScenarioError::Execution`] (cible injoignable, valeur
-    /// résolue qui ne se convertit pas, par exemple un port « abc ») ou
-    /// [`ScenarioError::Write`] (capture impossible à écrire). Une attente non
-    /// satisfaite n'est pas une erreur : elle est dans le rapport.
+    /// [`ScenarioError::MissingVariable`] (variable absent from `variables` and `options.environment`), [`ScenarioError::Execution`]
+    /// (target unreachable, resolved value that does not
+    /// convert, for example a port "abc") or [`ScenarioError::Write`]
+    /// (capture impossible to write). An unmet
+    /// expectation is not an error: it is in the report.
     ///
     /// ```no_run
     /// use nos_testkit::scenario::{OptionsExecution, Scenario};
@@ -738,22 +738,22 @@ impl Scenario {
     }
 }
 
-/// Options d'exécution d'un scénario.
+/// Execution options of a scenario.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionsExecution {
-    /// Dossier où écrire les captures.
+    /// Folder where the captures are written.
     pub folder_captures: PathBuf,
-    /// Variables d'environnement visibles par `${NAME}`.
+    /// Environment variables visible to `${NAME}`.
     pub environment: BTreeMap<String, String>,
-    /// Dossier des binaires `nos-*` ; `None` : celui du binaire courant.
+    /// Folder of the `nos-*` binaries; `None`: that of the current binary.
     pub folder_binaries: Option<PathBuf>,
 }
 
 impl OptionsExecution {
-    /// Options construites depuis l'environnement du processus.
+    /// Options built from the process environment.
     ///
-    /// `environment` reçoit toutes les variables du processus, `folder_captures` vaut
-    /// `NOS_CAPTURES` ou, à défaut, `target/captures`, `folder_binaries` vaut `None`.
+    /// `environment` receives all the process variables, `folder_captures` is
+    /// `NOS_CAPTURES` or, failing that, `target/captures`, `folder_binaries` is `None`.
     ///
     /// ```no_run
     /// use nos_testkit::scenario::OptionsExecution;
@@ -775,43 +775,43 @@ impl OptionsExecution {
     }
 }
 
-/// Statut d'une étape exécutée.
+/// Status of an executed step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepStatus {
-    /// L'étape a réussi.
+    /// The step succeeded.
     Successful,
-    /// L'étape a échoué ; le texte dit pourquoi.
+    /// The step failed; the text says why.
     Unsuccessful(String),
-    /// L'étape n'a pas été jouée (échec d'une étape précédente).
+    /// The step was not run (failure of a previous step).
     NotExecuted,
 }
 
-/// Résultat d'une étape.
+/// Result of a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepResult {
-    /// Nom de l'étape.
+    /// Step name.
     pub name: String,
-    /// Statut.
+    /// Status.
     pub status: StepStatus,
-    /// Durée, en millisecondes.
+    /// Duration, in milliseconds.
     pub duration_ms: u64,
 }
 
-/// Rapport d'un scénario exécuté.
+/// Report of an executed scenario.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScenarioReport {
-    /// Nom du scénario.
+    /// Name of the scenario.
     pub name: String,
-    /// `true` si toutes les étapes ont réussi.
+    /// `true` if all steps succeeded.
     pub succeeded: bool,
-    /// Résultat de chaque étape, dans l'ordre.
+    /// Result of each step, in order.
     pub steps: Vec<StepResult>,
 }
 
 impl ScenarioReport {
-    /// Rapport en YAML. Clés fixées : `name`, `succeeded` (booléen) et `steps`, liste de
-    /// `{name, status, duration_ms}` avec `status` = `reussie` | `failed` | `non_executee` ;
-    /// une étape `failed` a en plus la clé `message` (le texte de l'échec).
+    /// YAML report. Fixed keys: `name`, `succeeded` (boolean) and `steps`, list of
+    /// `{name, status, duration_ms}` with `status` = `reussie` | `failed` | `non_executee`;
+    /// a step `failed` additionally has the key `message` (the failure text).
     ///
     /// ```no_run
     /// # fn f(report: &nos_testkit::scenario::ScenarioReport) {
@@ -823,18 +823,18 @@ impl ScenarioReport {
     }
 }
 
-/// Code de sortie de `nos-scenario` pour un ensemble de résultats.
+/// Exit code of `nos-scenario` for a set of results.
 ///
-/// Code de chaque résultat, le plus grand l'emporte :
+/// Exit code of each result, the largest wins:
 ///
-/// | Résultat | Code |
+/// | Result | Code |
 /// |---|---|
-/// | `Ok(report)` avec `succeeded == true` | 0 |
-/// | `Ok(report)` avec `succeeded == false` (attente non satisfaite) | 1 |
-/// | `Err(Read)`, `Err(Yaml)`, `Err(Invalid)` (fichier invalide) | 2 |
+/// | `Ok(report)` with `succeeded == true` | 0 |
+/// | `Ok(report)` with `succeeded == false` (unmet expectation) | 1 |
+/// | `Err(Read)`, `Err(Yaml)`, `Err(Invalid)` (invalid file) | 2 |
 /// | `Err(MissingVariable)`, `Err(Execution)`, `Err(Write)` | 3 |
 ///
-/// Une liste vide donne 0.
+/// An empty list gives 0.
 ///
 /// ```no_run
 /// use nos_testkit::scenario::exit_code;
@@ -844,51 +844,51 @@ pub fn exit_code(results: &[Result<ScenarioReport, ScenarioError>]) -> i32 {
     results.iter().map(code_of).max().unwrap_or(0)
 }
 
-/// Erreur de chargement ou d'exécution d'un scénario.
+/// Error loading or running a scenario.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ScenarioError {
-    /// Un fichier ou un dossier n'a pas pu être lu.
+    /// A file or a directory could not be read.
     #[error("lecture de {path:?} impossible : {reason}")]
     Read {
-        /// Le chemin concerné.
+        /// The affected path.
         path: PathBuf,
         /// Cause.
         reason: String,
     },
-    /// Un fichier ou un dossier n'a pas pu être écrit (captures).
+    /// A file or a directory could not be written (captures).
     #[error("écriture de {path:?} impossible : {reason}")]
     Write {
-        /// Le chemin concerné.
+        /// The affected path.
         path: PathBuf,
         /// Cause.
         reason: String,
     },
-    /// Le YAML est invalide.
+    /// The YAML is invalid.
     #[error("YAML invalide (fichier {path:?}) : {message}")]
     Yaml {
-        /// Le fichier concerné (`None` : texte sans fichier).
+        /// The affected file (`None`: text without file).
         path: Option<PathBuf>,
-        /// Message de l'analyseur YAML.
+        /// YAML parser message.
         message: String,
     },
-    /// Le scénario est lisible mais invalide.
+    /// The scenario is readable but invalid.
     #[error("scénario invalide (fichier {path:?}) : {} problème(s)", .problems.len())]
     Invalid {
-        /// Le fichier concerné (`None` : texte sans fichier).
+        /// The affected file (`None`: text without file).
         path: Option<PathBuf>,
-        /// Les problèmes trouvés.
+        /// The problems found.
         problems: Vec<Problem>,
     },
-    /// Une variable `${NAME}` n'est définie nulle part.
+    /// A variable `${NAME}` is not defined anywhere.
     #[error("variable manquante : {name}")]
     MissingVariable {
-        /// Nom de la variable.
+        /// Variable name.
         name: String,
     },
-    /// Erreur pendant l'exécution d'une étape.
+    /// Error while running a step.
     #[error("exécution de l'étape {step} : {reason}")]
     Execution {
-        /// Nom de l'étape.
+        /// Step name.
         step: String,
         /// Cause.
         reason: String,
@@ -896,18 +896,18 @@ pub enum ScenarioError {
 }
 
 // ---------------------------------------------------------------------------------------
-// Lecture et analyse structurelle du YAML
+// Reading and structural parsing of the YAML
 // ---------------------------------------------------------------------------------------
 
-/// Préfixe d'un chemin lu dans le dossier de captures.
+/// Prefix of a path read from the captures directory.
 const CAPTURE_PREFIX: &str = "capture:";
-/// Délai de connexion par défaut d'une cible, en secondes.
+/// Default connection timeout of a target, in seconds.
 const DEFAULT_TIMEOUT_S: u64 = 30;
 const SCENARIO_SIZE_MAX: u64 = 8 * 1024 * 1024;
 const SCENARIO_FILE_SIZE_MAX: u64 = 4 * 1024 * 1024;
-/// Mots dont la présence dans un nom de variable en fait un secret (`***` dans les sorties).
+/// Words whose presence in a variable name makes it a secret (`***` in the outputs).
 const SECRET_WORDS: [&str; 5] = ["MOT_DE_PASSE", "PASSWORD", "SECRET", "TOKEN", "CLE"];
-/// Clés d'une étape qui ne sont pas des actions.
+/// Keys of a step that are not actions.
 const STEP_KEYS: [&str; 7] = [
     "name",
     "target",
@@ -917,7 +917,7 @@ const STEP_KEYS: [&str; 7] = [
     "timeout_s",
     "retenir",
 ];
-/// Clés d'action connues.
+/// Known action keys.
 const ACTION_KEYS: [&str; 23] = [
     "connecter",
     "rpc",
@@ -944,7 +944,7 @@ const ACTION_KEYS: [&str; 23] = [
     "kit",
 ];
 
-/// `true` si `name` est un identifiant de variable (`[A-Za-z_][A-Za-z0-9_]*`).
+/// `true` if `name` is a variable identifier (`[A-Za-z_][A-Za-z0-9_]*`).
 fn is_identifier(name: &str) -> bool {
     let mut characters = name.chars();
     characters
@@ -953,7 +953,7 @@ fn is_identifier(name: &str) -> bool {
         && characters.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// `true` si `text` est exactement une référence `${NAME}`.
+/// `true` if `text` is exactly one `${NAME}` reference.
 fn is_reference(text: &str) -> bool {
     text
         .strip_prefix("${")
@@ -961,7 +961,7 @@ fn is_reference(text: &str) -> bool {
         .is_some_and(is_identifier)
 }
 
-/// Texte d'un scalaire YAML (texte, nombre, booléen).
+/// Text of a YAML scalar (text, number, boolean).
 fn text_of(value: &Value) -> Option<String> {
     if let Some(text) = value.as_str() {
         return Some(text.to_string());
@@ -978,7 +978,7 @@ fn text_of(value: &Value) -> Option<String> {
     value.as_f64().map(|f| f.to_string())
 }
 
-/// Un identifiant d'exigence est-il bien formé (CATALOGUE §1.8) ?
+/// Is a requirement identifier well formed (CATALOGUE §1.8)?
 fn requirement_valid(id: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
     let parts: Vec<&str> = id.split('-').collect();
@@ -1030,10 +1030,10 @@ fn valid_subject(subject: &str) -> bool {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Collecte des problèmes pendant la lecture.
+/// Collects the problems found during reading.
 struct Read {
     problems: Vec<Problem>,
-    /// Étape en cours de lecture.
+    /// Step currently being read.
     step: Option<String>,
 }
 
@@ -1053,7 +1053,7 @@ impl Read {
         });
     }
 
-    /// Signale chaque clé de `table` absente de `known_entries`.
+    /// Reports each key of `table` missing from `known_entries`.
     fn unknown_keys(&mut self, table: &Mapping, known_entries: &[&str], context: &str) {
         for key in table.keys() {
             match key.as_str() {
@@ -1064,7 +1064,7 @@ impl Read {
         }
     }
 
-    /// Une table (ou `null`, pour une table vide) ; sinon un problème.
+    /// A table (or `null`, for an empty table); otherwise a problem.
     fn table<'a>(
         &mut self,
         value: &'a Value,
@@ -1170,7 +1170,7 @@ impl Read {
         }
     }
 
-    /// Nombre entier ou référence `${VAR}`.
+    /// Integer or `${VAR}` reference.
     fn count<T: TryFrom<u64>>(
         &mut self,
         value: &Value,
@@ -1224,7 +1224,7 @@ impl Read {
     }
 }
 
-/// Analyse un texte de scénario (contrôles structurels).
+/// Parses a scenario text (structural checks).
 fn parse_text(text: &str, folder: &Path) -> Result<Scenario, ScenarioError> {
     if text.len() as u64 > SCENARIO_SIZE_MAX {
         return Err(ScenarioError::Yaml {
@@ -1556,7 +1556,7 @@ fn read_step(rank: usize, value: &Value, reading: &mut Read) -> Option<Step> {
     };
     reading.step = Some(name.clone());
     let context = format!("étape « {name} »");
-    // une seule clé d'action, connue
+    // exactly one action key, known
     let mut actions: Vec<&str> = Vec::new();
     for key in table.keys() {
         match key.as_str() {
@@ -2320,14 +2320,14 @@ fn read_compare(table: &Mapping, context: &str, reading: &mut Read) -> Option<Ac
 }
 
 // ---------------------------------------------------------------------------------------
-// Contrôle sémantique
+// Semantic check
 // ---------------------------------------------------------------------------------------
 
-/// Suivi des captures écrites par les étapes déjà passées.
+/// Tracks the captures written by steps already run.
 #[derive(Default)]
 struct Captures {
     written_items: Vec<String>,
-    /// Une capture porte un nom calculé (`${...}`) : le contrôle ne peut plus conclure.
+    /// A capture has a computed name (`${...}`): the check can no longer conclude.
     dynamic_items: bool,
 }
 
@@ -2358,7 +2358,7 @@ fn remove_prefix(path: &str) -> &str {
     path.strip_prefix(CAPTURE_PREFIX).unwrap_or(path)
 }
 
-/// Un chemin de capture reste-t-il dans le dossier de captures ?
+/// Does a capture path stay within the captures directory?
 fn relative_path_on(path: &str) -> bool {
     let p = Path::new(path);
     !path.is_empty()
@@ -2907,10 +2907,10 @@ impl Scenario {
     }
 }
 
-/// Environnement transmis à un programme lancé par `program` : `PATH`, `HOME` et `LANG` (pris
-/// dans `options`, puis dans le processus ; `PATH` et `HOME` ont une valeur par défaut), plus les
-/// variables que le scénario nomme explicitement. Rien d'autre : les secrets de l'environnement
-/// du processus n'atteignent pas l'enfant.
+/// Environment passed to a program launched by `program`: `PATH`, `HOME` and `LANG` (taken
+/// from `options`, then from the process; `PATH` and `HOME` have a default value), plus the
+/// variables that the scenario explicitly names. Nothing else: the secrets of the process
+/// environment do not reach the child.
 fn program_environment(
     options: &BTreeMap<String, String>,
     named_items: &BTreeMap<String, String>,
@@ -2934,7 +2934,7 @@ fn program_environment(
     environment
 }
 
-/// Un programme est autorisé s'il s'appelle `nos-...` et ne contient aucun séparateur.
+/// A program is allowed if it is named `nos-...` and contains no separator.
 fn program_authorized(name: &str) -> bool {
     name.starts_with("nos-")
         && name.len() > 4
@@ -2947,16 +2947,16 @@ fn program_authorized(name: &str) -> bool {
 // Variables ${NOM}
 // ---------------------------------------------------------------------------------------
 
-/// Erreur de remplacement d'une référence `${NAME}`.
+/// Error substituting a `${NAME}` reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SubstitutionError {
-    /// La variable n'est définie nulle part.
+    /// The variable is not defined anywhere.
     Missing(String),
-    /// La référence est mal formée (imbriquée, non fermée, nom invalide).
+    /// The reference is malformed (nested, unclosed, invalid name).
     Syntax(String),
 }
 
-/// Remplace chaque `${NAME}` de `text` par la valeur que donne `value_of`.
+/// Replaces each `${NAME}` in `text` with the value given by `value_of`.
 fn substitute(
     text: &str,
     value_of: &dyn Fn(&str) -> Option<String>,
@@ -2994,7 +2994,7 @@ fn substitute(
     Ok(output)
 }
 
-/// Début d'un texte, pour les messages.
+/// Start of a text, for messages.
 fn extracted(text: &str) -> String {
     let short: String = text.chars().take(40).collect();
     if short.len() < text.len() {
@@ -3004,14 +3004,14 @@ fn extracted(text: &str) -> String {
     }
 }
 
-/// Remplace chaque valeur secrète de `secrets` par `***`.
+/// Replaces each secret value of `secrets` with `***`.
 fn mask_secrets(text: &str, secrets: &[String]) -> String {
     secrets.iter().fold(text.to_string(), |t, secret| {
         t.replace(secret.as_str(), "***")
     })
 }
 
-/// Remplace chaque occurrence exacte (en octets) d'un secret par `***`, sans toucher au reste.
+/// Replaces each exact occurrence (in bytes) of a secret with `***`, leaving the rest untouched.
 fn mask_secrets_bytes(content: &[u8], secrets: &[String]) -> Vec<u8> {
     let mut output = content.to_vec();
     for secret in secrets.iter().filter(|s| !s.is_empty()) {
@@ -3032,13 +3032,13 @@ fn mask_secrets_bytes(content: &[u8], secrets: &[String]) -> Vec<u8> {
     output
 }
 
-/// Le nom d'une variable désigne-t-il un secret ?
+/// Does the name of a variable designate a secret?
 fn secret_name(name: &str) -> bool {
     let uppercase_chars = name.to_uppercase();
     SECRET_WORDS.iter().any(|word| uppercase_chars.contains(word))
 }
 
-/// Tronque un texte long pour un message.
+/// Truncates a long text for a message.
 fn truncate(text: &str) -> String {
     const MAX: usize = 1500;
     if text.chars().count() > MAX {
@@ -3050,11 +3050,11 @@ fn truncate(text: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------------------
-// Comparaison de XML pour `contains_xml` et `equal_xml`
+// XML comparison for `contains_xml` and `equal_xml`
 // ---------------------------------------------------------------------------------------
 
-/// Forme canonique : texte rogné (vide = absent), attributs `message-id` retirés puis triés,
-/// enfants canoniques triés par leur sérialisation.
+/// Canonical form: text trimmed (empty = absent), attributes `message-id` removed then sorted,
+/// canonical children sorted by their serialization.
 fn canonical_form(node: &NodeXml) -> NodeXml {
     let text = node
         .text
@@ -3080,7 +3080,7 @@ fn canonical_form(node: &NodeXml) -> NodeXml {
     }
 }
 
-/// `expected` est-il inclus comme sous-arbre dans `observe` ? (arbres canoniques)
+/// Is `expected` included as a subtree in `observe`? (canonical trees)
 fn included(observe: &NodeXml, expected: &NodeXml) -> bool {
     observe.namespace_names == expected.namespace_names
         && observe.name == expected.name
@@ -3095,7 +3095,7 @@ fn included(observe: &NodeXml, expected: &NodeXml) -> bool {
             .all(|e| observe.children.iter().any(|o| included(o, e)))
 }
 
-/// Enveloppe les nœuds observés dans un `<data>` de même espace de noms que l'attendu.
+/// Wraps the observed nodes in a `<data>` in the same namespace as the expected one.
 fn wrap(observed_items: &[NodeXml], expected: &NodeXml) -> NodeXml {
     NodeXml {
         namespace_names: expected.namespace_names.clone(),
@@ -3128,7 +3128,7 @@ fn serialize_nodes(nodes: &[NodeXml]) -> String {
     nodes.iter().map(NodeXml::serialize).collect::<String>()
 }
 
-/// Retire la déclaration `<?xml ...?>` d'un document.
+/// Removes the `<?xml ...?>` declaration from a document.
 fn without_xml_declaration(text: &str) -> &str {
     let text = text.trim_start_matches('\u{feff}').trim();
     if text.starts_with("<?xml")
@@ -3139,8 +3139,8 @@ fn without_xml_declaration(text: &str) -> &str {
     text
 }
 
-/// Contenu d'un `<config>` : si le texte est un document `<data>` ou `<config>` de l'espace de
-/// noms NETCONF, ce sont ses enfants ; sinon le texte lui-même.
+/// Content of a `<config>`: if the text is a `<data>` or `<config>` document in the
+/// NETCONF namespace, these are its children; otherwise the text itself.
 fn content_of_config(text: &str) -> String {
     match NodeXml::parse(text) {
         Ok(root)
@@ -3157,14 +3157,14 @@ fn content_of_config(text: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------------------
-// Exécution
+// Execution
 // ---------------------------------------------------------------------------------------
 
-/// Issue d'une étape qui n'a pas réussi.
+/// Outcome of a step that did not succeed.
 enum Failure {
-    /// Une attente n'est pas satisfaite : l'étape est `Unsuccessful`.
+    /// An expectation is not met: the step is `Unsuccessful`.
     Waiting(String),
-    /// L'exécution ne peut pas continuer.
+    /// Execution cannot continue.
     Fatal(ScenarioError),
 }
 
@@ -3185,16 +3185,16 @@ fn waiting(reason: impl Into<String>) -> Failure {
     Failure::Waiting(reason.into())
 }
 
-/// Ce que l'on observe dans une réponse.
+/// What is observed in a response.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Observed {
-    /// Le contenu de `<data>`.
+    /// The content of `<data>`.
     Data,
-    /// Le contenu de `<rpc-reply>`.
+    /// The content of `<rpc-reply>`.
     Response,
 }
 
-/// Un simulateur lancé par le moteur.
+/// A simulator launched by the engine.
 struct SimulatorLaunched {
     handle: SimulatorHandle,
     user: String,
@@ -3205,11 +3205,11 @@ struct GnmiSimulatorLaunched {
     handle: Arc<crate::sim_gnmi::GnmiSimulatorHandle>,
 }
 
-/// État d'une exécution.
+/// State of an execution.
 struct Engine<'a> {
     scenario: &'a Scenario,
     options: &'a OptionsExecution,
-    /// Variables visibles : l'environnement, puis `variables` du scénario par-dessus.
+    /// Visible variables: the environment, then the scenario's `variables` on top.
     variables: BTreeMap<String, String>,
     secrets: Vec<String>,
     simulators: BTreeMap<String, SimulatorLaunched>,
@@ -3221,8 +3221,8 @@ struct Engine<'a> {
     sessions_ssh: BTreeMap<(String, String), cli_ssh::SessionCli>,
 }
 
-/// Chaîne hexadécimale imprévisible de `n` blocs de 16 chiffres (identifiants des simulateurs
-/// internes ; l'état aléatoire de la bibliothèque standard est initialisé par le système).
+/// Unpredictable hexadecimal string of `n` blocks of 16 digits (identifiers of the
+/// internal simulators; the standard library's random state is seeded by the system).
 fn random_hex_value(path_prefix: &str, blocks: usize) -> String {
     use std::hash::{BuildHasher, Hasher};
     let time = std::time::SystemTime::now()
@@ -3248,7 +3248,7 @@ impl<'a> Engine<'a> {
             .filter(|(name, value)| secret_name(name) && !value.is_empty())
             .map(|(_, value)| value.clone())
             .collect();
-        // une variable de scénario au nom secret citant `${NAME}` : sa valeur résolue est masquée
+        // a scenario variable with a secret name citing `${NAME}`: its resolved value is masked
         for (name, value) in &scenario.variables {
             if secret_name(name)
                 && let Ok(resolue) = substitute(value, &|n| variables.get(n).cloned())
@@ -3292,7 +3292,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Remplace les `${NAME}` d'un texte.
+    /// Replaces the `${NAME}` in a text.
     fn resolve(&self, text: &str, step: &Step) -> Result<String, Failure> {
         substitute(text, &|name| self.variables.get(name).cloned()).map_err(|e| match e {
             SubstitutionError::Missing(name) => {
@@ -3332,7 +3332,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Joue le scénario.
+    /// Runs the scenario.
     async fn step_through(&mut self) -> Result<ScenarioReport, ScenarioError> {
         let mut results: Vec<StepResult> = Vec::new();
         let mut failure = false;
@@ -3377,7 +3377,7 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Ferme les sessions puis arrête les simulateurs, quoi qu'il se soit passé.
+    /// Closes the sessions then stops the simulators, whatever happened.
     async fn clean(&mut self) {
         for (_, session) in std::mem::take(&mut self.sessions_ssh) {
             let _ = close_ssh_bound(session.close()).await;
@@ -3641,9 +3641,9 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    // --- entrées XML --------------------------------------------------------------------
+    // --- XML inputs --------------------------------------------------------------------
 
-    /// Lit un fichier du scénario ou de la capture.
+    /// Reads a file of the scenario or of the capture.
     fn read_file(&self, path: &str, step: &Step) -> Result<(String, bool), Failure> {
         let path = self.resolve(path, step)?;
         let (complete, capture) = match path.strip_prefix(CAPTURE_PREFIX) {
@@ -3678,13 +3678,13 @@ impl<'a> Engine<'a> {
         Ok((text, capture))
     }
 
-    /// Texte XML d'une source ; `(text, vient_d_un_fichier)`.
+    /// XML text of a source; `(text, vient_d_un_fichier)`.
     fn load_xml(&self, source: &SourceXml, step: &Step) -> Result<(String, bool), Failure> {
         match source {
             SourceXml::Xml(xml) => Ok((self.resolve(xml, step)?, false)),
             SourceXml::File(path) => {
                 let (text, capture) = self.read_file(path, step)?;
-                // une capture est lue telle quelle ; un fichier du scénario peut avoir des variables
+                // a capture is read as is; a scenario file may contain variables
                 let text = if capture {
                     text
                 } else {
@@ -3703,7 +3703,7 @@ impl<'a> Engine<'a> {
         filter.map(|f| self.xml_content(f, step)).transpose()
     }
 
-    /// Contenu de `<config>` d'un `edit-config`.
+    /// Content of `<config>` of a `edit-config`.
     fn config_content(&self, source: &SourceXml, step: &Step) -> Result<String, Failure> {
         let (text, file) = self.load_xml(source, step)?;
         Ok(if file {
@@ -3713,7 +3713,7 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Contenu de `<source>` d'un `copy-config`.
+    /// Content of `<source>` of a `copy-config`.
     fn source_copy(&self, source: &SourceXml, step: &Step) -> Result<String, Failure> {
         let (text, file) = self.load_xml(source, step)?;
         if !file {
@@ -3744,7 +3744,7 @@ impl<'a> Engine<'a> {
             .map_err(|e| execution(step, format!("{field} : XML attendu invalide ({e})")))
     }
 
-    // --- connexion ----------------------------------------------------------------------
+    // --- connection ----------------------------------------------------------------------
 
     async fn connect(&mut self, step: &Step) -> Result<(), Failure> {
         let target_name = self.target_name(step)?.to_string();
@@ -3836,7 +3836,7 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Lance le simulateur d'une cible `simulator` s'il ne l'est pas déjà.
+    /// Starts the simulator of a target `simulator` if it is not already running.
     async fn ensure_simulator(
         &mut self,
         name: &str,
@@ -3938,9 +3938,9 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    // --- réponses -----------------------------------------------------------------------
+    // --- responses -----------------------------------------------------------------------
 
-    /// Range la réponse d'un RPC, écrit la capture automatique et contrôle les attentes.
+    /// Stores the response of an RPC, writes the automatic capture and checks the expectations.
     fn after_response(
         &mut self,
         step: &Step,
@@ -4249,15 +4249,15 @@ impl<'a> Engine<'a> {
         for argument in arguments {
             arguments_resolved.push(self.resolve(argument, step)?);
         }
-        // environnement minimal : PATH, HOME, LANG, puis les variables nommées par le scénario
+        // minimal environment: PATH, HOME, LANG, then the variables named by the scenario
         let mut named_items = BTreeMap::new();
         for (key, value) in &self.scenario.variables {
             named_items.insert(key.clone(), self.resolve(value, step)?);
         }
         let environment = program_environment(&self.options.environment, &named_items);
-        // le dossier courant change : le binaire doit être désigné par un chemin absolu
+        // the current directory changes: the binary must be designated by an absolute path
         let path = std::path::absolute(&path).unwrap_or(path);
-        // un scénario donné par un nom de fichier seul a un dossier vide : c'est le dossier courant
+        // a scenario given by a bare file name has an empty directory: it is the current directory
         let folder_current = if self.scenario.folder.as_os_str().is_empty() {
             PathBuf::from(".")
         } else {
@@ -4280,9 +4280,9 @@ impl<'a> Engine<'a> {
                 )
             })?
             .map_err(|e| execution(step, format!("lancement de « {name} » impossible : {e}")))?;
-        // §17.2 : la sortie standard complète est capturée telle quelle, même en cas d'échec
+        // §17.2: the full standard output is captured as is, even on failure
         if let Some(to) = &step.capture_sub {
-            // §17.3 : un secret n'est jamais écrit dans une capture ; le reste est inchangé
+            // §17.3: a secret is never written to a capture; the rest is unchanged
             let masked = mask_secrets_bytes(&output.stdout, &self.secrets);
             self.write_capture_bytes(step, to, &masked)?;
         }
@@ -4318,7 +4318,7 @@ async fn close_ssh_bound<F: std::future::Future>(
     tokio::time::timeout(Duration::from_secs(2), closing).await
 }
 
-/// Le contenu observé dans une réponse (voir [`Expected`]).
+/// The content observed in a response (see [`Expected`]).
 fn observer(response: &RpcResponse, observe: Observed) -> Vec<NodeXml> {
     match observe {
         Observed::Data => response
@@ -4353,7 +4353,7 @@ fn error_summary(errors: &[RpcError]) -> String {
         .join(", ")
 }
 
-/// Le journal du client est en vue client ; le format de capture est en vue équipement.
+/// The client log is in client view; the capture format is in device view.
 fn device_view(log: Vec<LogMessage>) -> Vec<LogMessage> {
     log
         .into_iter()
@@ -4539,7 +4539,7 @@ mod wp426_tests {
 }
 
 // ---------------------------------------------------------------------------------------
-// Rapport
+// Report
 // ---------------------------------------------------------------------------------------
 
 #[derive(Serialize)]
@@ -4601,7 +4601,7 @@ fn code_of(outcome: &Result<ScenarioReport, ScenarioError>) -> i32 {
     }
 }
 
-/// Ajoute le chemin du fichier à une erreur d'analyse.
+/// Adds the file path to a parse error.
 fn with_path(error: ScenarioError, file: &Path) -> ScenarioError {
     match error {
         ScenarioError::Yaml {
@@ -5191,7 +5191,7 @@ mod tests {
     fn verification_accepted() {
         let steps = "  - {name: a, target: sim, connecter: {}}\n  - {name: b, target: sim, session: s2, connecter: {}}\n  - {name: c, target: sim, session: s2, kill-session: {session_de: principale}}\n  - {name: d, target: sim, capturer: {config: {datastore: running}, to: 'x/c.xml'}}\n  - {name: e, target: sim, capturer: {journal: {}, to: x/j.yaml}}\n  - {name: f, target: sim, rpc: {xml: '<get/>'}, capturer_sous: x/r.xml}\n  - {name: g, comparer: {a: 'capture:x', b: x/}}\n  - {name: h, target: sim, close-session: {}}\n  - {name: i, target: sim, capturer: {journal: {}, to: j2}}\n  - {name: k, target: sim, session: s2, edit-config: {target: running, config: 'capture:x/c.xml'}}\n  - {name: l, capturer: {reponse: {etape: f, selecteur: '/data'}, to: 'y/${Z}'}}\n  - {name: m, comparer: {a: 'dyn/${Q}', b: y}}\n";
         let p = problems_of(&with(&format!("{steps}\n")));
-        // h ferme la session principale, mais « i » ne lit que son journal ; k utilise s2
+        // h closes the main session, but 'i' only reads its log; k uses s2
         assert!(p.is_empty(), "{}", messages(&p));
     }
 
@@ -5386,7 +5386,7 @@ test -n \"$PATH\" || exit 5
         assert!(r.is_ok(), "{r:?}");
     }
 
-    /// Dossier temporaire avec un script `nos-t` ; renvoie `(folder, options)`.
+    /// Temporary directory with a script `nos-t`; returns `(folder, options)`.
     #[cfg(unix)]
     fn bench_program(
         script: &str,
@@ -5487,7 +5487,7 @@ test -n \"$PATH\" || exit 5
         let capture = std::fs::read_to_string(options.folder_captures.join("p.txt"));
         let _ = std::fs::remove_dir_all(&folder);
         let report = r.unwrap();
-        // le programme a bien reçu la valeur (code 9 et non 4), qui n'apparaît nulle part
+        // the program did receive the value (code 9, not 4), which appears nowhere
         let message = match &report.steps[0].status {
             StepStatus::Unsuccessful(m) => m.clone(),
             other => format!("statut inattendu : {other:?}"),
@@ -5578,7 +5578,7 @@ echo ok
             environment: BTreeMap::new(),
             folder_binaries: None,
         };
-        // formes mal fermées dans une valeur : erreur claire rattachée à l'étape
+        // malformed closing forms in a value: clear error attached to the step
         let s = scenario(&with(
             "  - {name: a, target: sim, connecter: {}}\n  - {name: b, target: sim, rpc: {xml: '<a>${X</a>'}}\n",
         ))
@@ -5588,14 +5588,14 @@ echo ok
             matches!(r, Err(ScenarioError::Execution { ref step, ref reason }) if step == "b" && reason.contains("non fermée")),
             "{r:?}"
         );
-        // étape qui dépasse son délai
+        // step that exceeds its timeout
         let s = scenario(&with("  - {name: a, wait: {secondes: 5}, timeout_s: 0}\n")).unwrap();
         let r = s.execute(&o).await;
         assert!(
             matches!(r, Err(ScenarioError::Execution { ref reason, .. }) if reason.contains("délai")),
             "{r:?}"
         );
-        // chemin de capture hors du dossier
+        // capture path outside the directory
         let s = scenario(&with(
             "  - {name: a, target: sim, connecter: {}}\n  - {name: b, target: sim, capturer: {journal: {}, to: '../x'}}\n",
         ))

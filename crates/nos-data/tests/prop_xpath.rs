@@ -1,9 +1,9 @@
-//! Propriétés (WP210T, `proptest`) de l'évaluation XPath de `nos_data::xpath`.
+//! Properties (WP210T, `proptest`) of the XPath evaluation of `nos_data::xpath`.
 //!
-//! Les modules YANG sont ceux de `xpath.rs` (recopiés : un fichier de test ne partage rien avec un
-//! autre). Les arbres ont de 0 à 6 entrées d'interface (jusqu'à une quarantaine de nœuds) et de 0 à
-//! 3 entrées de `example-yp`. Un cas qui échoue se recopie en test d'exemple dans `xpath.rs`
-//! (`failure_persistence: None`).
+//! The YANG modules are those of `xpath.rs` (copied: a test file shares
+//! nothing with another one). The trees have 0 to 6 interface
+//! entries (up to about forty nodes) and 0 to 3 entries of `example-yp`. A
+//! failing case is copied as an example test into `xpath.rs` (`failure_persistence: None`).
 
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
@@ -85,7 +85,7 @@ fn created(a: &mut DataTree, path: &str) {
     succeeded(a.create(&norm(a, path)), path);
 }
 
-/// Une entrée d'interface engendrée.
+/// A generated interface entry.
 #[derive(Debug, Clone)]
 struct Entry {
     name: u8,
@@ -95,7 +95,7 @@ struct Entry {
     tags: Vec<u8>,
 }
 
-/// Plan d'un arbre : entrées d'interface et entrées de `example-yp`.
+/// Plan of a tree: interface entries and entries of `example-yp`.
 #[derive(Debug, Clone)]
 struct Plan {
     entries: Vec<Entry>,
@@ -160,12 +160,12 @@ fn root(a: &DataTree) -> XPathContext<'_> {
     XPathContext::new(a, &DataPath::root())
 }
 
-/// Préfixe XPath d'un nom de module de test.
+/// XPath prefix of a test module name.
 fn prefix_of(module: &str) -> &'static str {
     if module == "ex-yp" { "yp" } else { "xp" }
 }
 
-/// Écrit un chemin normalisé comme une expression XPath absolue.
+/// Writes a normalised path as an absolute XPath expression.
 fn path_to_xpath(c: &DataPath) -> String {
     let mut s = String::new();
     for Step {
@@ -190,7 +190,7 @@ fn path_to_xpath(c: &DataPath) -> String {
     s
 }
 
-/// Expressions de la batterie : toutes rendent des ensembles de nœuds.
+/// Expressions of the battery: all return node sets.
 const SETS: [&str; 16] = [
     "//*",
     "//xp:interface",
@@ -269,7 +269,7 @@ proptest! {
         let c = root(&a);
         let x = succeeded(Expression::parse(t, &prefixes()), t);
         let n = succeeded(x.evaluate_nodes(&c), t);
-        // Position de chaque nœud de l'arbre dans l'ordre de `browse`.
+        // Position of each node of the tree in the order of `browse`.
         let position: std::collections::HashMap<DataPath, usize> = a
             .browse()
             .enumerate()
@@ -279,8 +279,8 @@ proptest! {
         for path in &n {
             prop_assert!(seen_items.insert(path.clone()), "doublon {} dans {}", path, t);
         }
-        // Les nœuds qui ne sont pas dans l'arbre (racine, conteneurs sans `presence` vides) n'ont
-        // pas de position : les autres sont strictement croissants.
+        // The nodes that are not in the tree (root, containers without `presence`
+        // empty) have no position; the others are strictly increasing.
         let positions: Vec<usize> = n.iter().filter_map(|path| position.get(path).copied()).collect();
         for w in positions.windows(2) {
             prop_assert!(w[0] < w[1], "ordre du document violé dans {} : {:?}", t, n);
@@ -331,7 +331,7 @@ proptest! {
         let ab = rendered(&a, &format!("({x}) | ({y})"));
         let ba = rendered(&a, &format!("({y}) | ({x})"));
         prop_assert_eq!(ab, ba, "{} | {}", x, y);
-        // Une union avec soi-même ne change rien.
+        // A union with itself changes nothing.
         let xx = rendered(&a, &format!("({x}) | ({x})"));
         prop_assert_eq!(xx, rendered(&a, x), "{}", x);
     }
@@ -347,11 +347,11 @@ proptest! {
         let x = succeeded(Expression::parse("number(string($n))", &prefixes()), "number(string)");
         let r = succeeded(x.evaluate(&c), "number(string)");
         prop_assert_eq!(r, XPathValue::Count(n));
-        // `boolean(string(x))` est vrai si et seulement si `x` est non vide.
+        // `boolean(string(x))` is true if and only if `x` is non-empty.
         let b = succeeded(Expression::parse("boolean(string($s))", &prefixes()), "boolean(string)");
         prop_assert_eq!(succeeded(b.evaluate(&c), "boolean(string)"), XPathValue::Boolean(!s.is_empty()));
         prop_assert_eq!(XPathValue::Chain(s.clone()).as_boolean(), !s.is_empty());
-        // Les formes de chaîne propres de `NaN` et des infinis.
+        // The proper string forms of `NaN` and of the infinities.
         let nan = succeeded(Expression::parse("string(0 div 0)", &prefixes()), "nan");
         prop_assert_eq!(succeeded(nan.evaluate(&c), "nan"), XPathValue::Chain("NaN".to_owned()));
         let inf = succeeded(Expression::parse("string($n div 0)", &prefixes()), "inf");
@@ -360,8 +360,8 @@ proptest! {
     }
 }
 
-/// Grammaire XPath bornée : chemins, prédicats, opérateurs, fonctions connues et inconnues,
-/// variables (définie `$v` et absente `$w`), littéraux.
+/// Bounded XPath grammar: paths, predicates, operators, known and unknown
+/// functions, variables (defined `$v` and absent `$w`), literals.
 fn expression_xpath() -> impl Strategy<Value = String> {
     let leaf = prop_oneof![
         Just("1".to_owned()),

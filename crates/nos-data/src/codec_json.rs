@@ -1,89 +1,89 @@
-//! Codec JSON (RFC 7951) des arbres de données YANG.
+//! JSON codec (RFC 7951) for YANG data trees.
 //!
-//! Même forme d'API que [`crate::codec_xml`] : [`decoder_json`] et [`decode_json_detailed`] lisent,
-//! [`encoder_json`], [`encode_json_target`] et [`encode_json_to`] écrivent. Les entrées et sorties
-//! d'opérations (`rpc`, `action`), que [`DataTree`] ne sait pas représenter, passent par
-//! [`OperationTree`], [`decoder_operation_json`] et [`encoder_operation_json`]. Les corps sont à
-//! écrire par WP410.
+//! Same API shape as [`crate::codec_xml`]: [`decoder_json`] and [`decode_json_detailed`] read, [`encoder_json`],
+//! [`encode_json_target`] and [`encode_json_to`] write. The inputs and outputs of
+//! operations (`rpc`, `action`), which [`DataTree`] cannot
+//! represent, go through [`OperationTree`], [`decoder_operation_json`] and [`encoder_operation_json`]. The
+//! bodies are to be written by WP410.
 //!
-//! # Entrée
+//! # Input
 //!
-//! - Octets UTF-8 (RFC 7951 §5) ; un BOM UTF-8 est toléré (comme le XML). Texte non UTF-8, JSON
-//!   invalide, valeur de premier niveau qui n'est pas un objet, texte vide : `JsonMalformed` (ligne
-//!   et colonne). Texte plus long que `max_size` : `ExcessiveSize`, contrôlé avant toute
-//!   lecture. Aucune entrée ne fait paniquer le lecteur.
-//! - **Profondeur** : chaque objet et chaque tableau JSON ouvre un niveau (la valeur de premier
-//!   niveau est au niveau 1) ; au-delà de `max_depth` (256 par défaut) :
-//!   `ExcessiveDepth`. L'analyseur JSON strict maison conserve l'ordre des membres et le
-//!   lexique exact des nombres ; doublons détectés pendant l'analyse. Les tableaux conservent aussi
-//!   l'ordre `ordered-by user`. `encode_json_to` construit d'abord la chaîne complète : ce n'est
-//!   pas un vrai flux.
-//! - Un membre en double dans un même objet (I-JSON, RFC 7951 §7, qui renvoie à RFC 7493 §2.3) :
-//!   `DuplicateJsonMember`. Le même nœud écrit sous deux orthographes (`mtu` et `example-network:mtu`)
-//!   n'est pas le même nom de membre : `DuplicatedItem`.
-//! - Nom de membre (RFC 7951 §4) : `module:name` (nom du **module**, pas son préfixe) ou `name`. Au
-//!   premier niveau, le préfixe est obligatoire (sans préfixe : `UnknownNamespace` avec `space`
-//!   vide ; module inconnu : `UnknownNamespace` avec le préfixe). Sous un parent, le nom simple
-//!   désigne le module du parent ; le nom qualifié du même module est accepté (jamais écrit). Membre
-//!   inconnu sous un parent connu : `UnknownPath`.
-//! - Formes des valeurs (RFC 7951 §6) : voir la proposition de contrat, section 3. `int64`, `uint64`
-//!   et `decimal64` se lisent en chaîne seulement (un nombre JSON : `InvalidValue`) ; un nombre
-//!   non entier (`1.5`) ou hors du type pour un type entier : `InvalidValue` ; `decimal64` : la
-//!   chaîne `"3.50"` est acceptée en lecture (zéros de fin permis), l'écriture est canonique
-//!   (`"3.5"`) ; `empty` est `[null]` ; `identityref` et `instance-identifier` portent des noms de
-//!   modules ; l'`instance-identifier` est lu sous ses deux formes (qualifié à chaque pas, ou
-//!   seulement au premier pas et aux changements de module).
-//! - **`Resource` et `Child`** (RFC 8040 §4.5, §4.4.1) : l'arbre rendu est l'arbre **complet
-//!   depuis la racine** : les ancêtres sont créés (conteneurs) et les clés des listes ancêtres sont
-//!   tirées du chemin ; le nœud décodé est greffé dessous. `Resource(path)` : exactement un
-//!   membre de premier niveau, le nœud désigné par le chemin (autre nœud : `UnknownPath`).
-//!   `Child(path)` (corps d'un `POST`, le chemin est celui du **parent**) : exactement un
-//!   membre, enfant direct du parent (sinon `UnknownPath`) ; une liste ou une liste de feuilles
-//!   s'écrit en tableau d'**une seule** entrée (zéro ou plusieurs : `IncompatibleKind`). Clés du
-//!   corps différentes de celles du chemin, ou valeur de liste de feuilles différente de celle du
-//!   chemin : `InvalidValue`.
-//! - Feuille-liste et liste : tableau JSON ; l'ordre du tableau est l'ordre de l'arbre pour une
-//!   entrée `ordered-by user`. Un tableau là où le nœud n'est pas une liste, ou un objet là où le
-//!   nœud est une feuille : `IncompatibleKind`. Clés manquantes : `MissingKeys`. Même entrée deux
-//!   fois : `DuplicatedItem`. Plusieurs cas d'un choix : `MultipleCases`. `anydata` et `anyxml` :
-//!   `IncompatibleKind`. Nœud `config false` avec `scope: Config` : `NodeNotConfig`.
-//! - Métadonnées (RFC 7951 §5.7, RFC 7952 §5.2.1) : seul `ietf-netconf-with-defaults:default` est
-//!   compris, et seulement avec `metadata_default: true` ; sa valeur est un booléen JSON (sinon
-//!   `InvalidValue`). Pour une liste ou une liste de feuilles, `"@name"` est un tableau de même
-//!   longueur que `"name"`, dont chaque élément est `null` ou un objet de métadonnées (autre
-//!   longueur ou autre forme : `IncompatibleKind`). `"@name"` sans `"name"` : `UnknownPath`. Toute
-//!   autre métadonnée est rejetée (`UnknownAttribute`) avec `Unknowns::Reject`, ou ajoutée à la
-//!   liste des éléments ignorés avec `Unknowns::Ignore`. `"@@name"` suit l'échappement RFC 7951
-//!   d'un nom de donnée qui commence par `@` ; si le schéma ne le connaît pas, il est rejeté ou
-//!   ignoré comme membre, pas comme métadonnée.
-//! - `Unknowns::Ignore` s'applique aussi aux paramètres inconnus des opérations. Les membres
-//!   ignorés par `decode_json_detailed` et les enfants d'opération sont parcourus dans l'ordre du
-//!   document.
+//! - UTF-8 bytes (RFC 7951 §5); a UTF-8 BOM is tolerated (as with XML).
+//!   Non-UTF-8 text, invalid JSON, a top-level value that is not an object,
+//!   empty text: `JsonMalformed` (line and column). Text longer than `max_size`: `ExcessiveSize`,
+//!   checked before any reading. No input makes the reader panic.
+//! - **Depth**: each JSON object and each JSON array opens one level
+//!   (the top-level value is at level 1); beyond `max_depth` (256 by default):
+//!   `ExcessiveDepth`. The in-house strict JSON parser keeps the order of members
+//!   and the exact lexical form of numbers; duplicates are detected
+//!   during parsing. Arrays also keep order `ordered-by user`. `encode_json_to` first builds the
+//!   complete string: this is not a true stream.
+//! - A duplicate member in the same object (I-JSON, RFC 7951 §7, which
+//!   refers to RFC 7493 §2.3): `DuplicateJsonMember`. The same node written under two
+//!   spellings (`mtu` and `example-network:mtu`) is not the same member name: `DuplicatedItem`.
+//! - Member name (RFC 7951 §4): `module:name` (name of the **module**, not its prefix) or
+//!   `name`. At the top level, the prefix is mandatory (without prefix: `UnknownNamespace` with an
+//!   empty `space`; unknown module: `UnknownNamespace` with the prefix). Under a parent, the simple
+//!   name designates the module of the parent; the qualified name of the same module
+//!   is accepted (never written). Unknown member under a known parent: `UnknownPath`.
+//! - Value forms (RFC 7951 §6): see section 3 of the contract proposal.
+//!   `int64`, `uint64` and `decimal64` are read as strings only (a JSON number: `InvalidValue`); a
+//!   non-integer number (`1.5`) or a number out of range for an integer type:
+//!   `InvalidValue`; `decimal64`: the string `"3.50"` is accepted on input (trailing zeros
+//!   allowed), output is canonical (`"3.5"`); `empty` is `[null]`; `identityref` and `instance-identifier` carry
+//!   module names; the `instance-identifier` is read in both of its forms (qualified at each
+//!   step, or only at the first step and at module changes).
+//! - **`Resource` and `Child`** (RFC 8040 §4.5, §4.4.1): the tree rendered is the
+//!   **complete tree from the root**: the ancestors are created (containers) and
+//!   the keys of the ancestor lists are taken from the path; the decoded node is
+//!   grafted below them. `Resource(path)`: exactly one top-level member, the node designated
+//!   by the path (other node: `UnknownPath`). `Child(path)` (body of a `POST`, the path is that of
+//!   the **parent**): exactly one member, a direct child of the parent (otherwise
+//!   `UnknownPath`); a list or a leaf-list is written as an array of **a single** entry
+//!   (zero or several: `IncompatibleKind`). Body keys different from those of the path, or
+//!   leaf-list value different from that of the path: `InvalidValue`.
+//! - Leaf-list and list: JSON array; the order of the array is the
+//!   tree order for an entry `ordered-by user`. An array where the node is not a
+//!   list, or an object where the node is a leaf: `IncompatibleKind`. Missing keys:
+//!   `MissingKeys`. Same entry twice: `DuplicatedItem`. Several cases of a choice: `MultipleCases`.
+//!   `anydata` and `anyxml`: `IncompatibleKind`. Node `config false` with `scope: Config`: `NodeNotConfig`.
+//! - Metadata (RFC 7951 §5.7, RFC 7952 §5.2.1): only `ietf-netconf-with-defaults:default` is
+//!   understood, and only with `metadata_default: true`; its value is a JSON boolean
+//!   (otherwise `InvalidValue`). For a list or a leaf-list, `"@name"` is an array of the
+//!   same length as `"name"`, each element of which is `null` or a metadata
+//!   object (other length or other form: `IncompatibleKind`). `"@name"` without `"name"`: `UnknownPath`.
+//!   Any other metadata is rejected (`UnknownAttribute`) with `Unknowns::Reject`, or added to the
+//!   list of ignored elements with `Unknowns::Ignore`. `"@@name"` follows the RFC 7951
+//!   escaping of a data name that begins with `@`; if the schema does
+//!   not know it, it is rejected or ignored as a member, not as metadata.
+//! - `Unknowns::Ignore` also applies to the unknown parameters of
+//!   operations. The members ignored by `decode_json_detailed` and the
+//!   operation children are traversed in document order.
 //!
-//! # Sortie canonique (octet pour octet)
+//! # Canonical output (byte for byte)
 //!
-//! - Membres de premier niveau et membres qui changent de module : `module:name` ; les autres : `name`.
-//! - Ordre des membres : celui de l'arbre ([`DataTree::roots`] et ses enfants), déterministe ;
-//!   une entrée `ordered-by user` garde l'ordre de l'arbre.
-//! - Compact : aucune espace ni `\n`, `,` et `:` collés. Indenté (`indentation: Some(n)`) : un membre
-//!   par ligne, `n` espaces par niveau, `\n` entre les lignes, pas de `\n` final.
-//! - Échappement des chaînes : `"` `\` et les caractères de contrôle (`\n`, `\r`, `\t`, `\b`, `\f`
-//!   en forme courte, les autres en `\u00XX`) ; rien d'autre n'est échappé (UTF-8 écrit tel quel).
-//! - Arbre vide : `{}`. Avec `envelope: Some(EnvelopeJson::Data)` : tout le document est le seul
-//!   membre `"ietf-restconf:data"` (RFC 8040 annexe B.3.3). `decoder_json` avec `Data` accepte
-//!   les deux formes (document nu, ou seul membre `ietf-restconf:data` qui le contient).
-//!   `encode_json_target` n'écrit jamais l'envelope.
-//! - `identityref` : toujours qualifié (`module:identité`), même quand l'identité est du module de
-//!   la feuille ; le décodeur accepte aussi le nom simple dans ce cas.
-//! - `instance-identifier` : le premier pas et tout pas qui change de module portent `module:` ;
-//!   les autres pas sont simples ; la même règle vaut pour les noms des prédicats (qualifiés si leur
-//!   module n'est pas celui de la liste, RFC 7951 §6.11).
-//! - Nœuds marqués par `define_default` : avec `DefaultMode::ReportAllBrands`, le membre
-//!   `"@name": {"ietf-netconf-with-defaults:default": true}` est écrit juste avant le membre `name`
-//!   (pour une liste de feuilles ou une liste, un tableau `"@name"` parallèle, `null` pour les
-//!   éléments non marqués, écrit seulement si au moins un élément est marqué).
+//! - Top-level members and members that change module: `module:name`; the others: `name`.
+//! - Member order: that of the tree ([`DataTree::roots`] and its children),
+//!   deterministic; an entry `ordered-by user` keeps the order of the tree.
+//! - Compact: no space nor `\n`, `,` and `:` run together. Indented (`indentation: Some(n)`): one
+//!   member per line, `n` spaces per level, `\n` between the lines, no trailing `\n`.
+//! - String escaping: `"` `\` and control characters (`\n`, `\r`, `\t`, `\b`, `\f`
+//!   in short form, the others as `\u00XX`); nothing else is escaped (UTF-8 written as is).
+//! - Empty tree: `{}`. With `envelope: Some(EnvelopeJson::Data)`: the whole document is the
+//!   only member `"ietf-restconf:data"` (RFC 8040 appendix B.3.3). `decoder_json` with `Data`
+//!   accepts both forms (bare document, or only the member `ietf-restconf:data`
+//!   that contains it). `encode_json_target` never writes the envelope.
+//! - `identityref`: always qualified (`module:identité`), even when the identity is that of the
+//!   module of the leaf; the decoder also accepts the simple name in that case.
+//! - `instance-identifier`: the first step and every step that changes module carry `module:`; the
+//!   other steps are simple; the same rule applies to the names of predicates
+//!   (qualified if their module is not that of the list, RFC 7951 §6.11).
+//! - Nodes marked by `define_default`: with `DefaultMode::ReportAllBrands`, the member `"@name": {"ietf-netconf-with-defaults:default": true}` is
+//!   written just before the member `name` (for a leaf-list or a
+//!   list, a parallel `"@name"` array, `null` for the unmarked
+//!   elements, written only if at least one element is marked).
 //!
-//! Exemples chiffrés : proposition de contrat, section 3.
+//! Worked examples: contract proposal, section 3.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -101,8 +101,8 @@ use crate::errors::DataError;
 use crate::value::DataValue;
 use crate::validation::Scope;
 
-/// Arbre syntaxique JSON propre au décodeur : les objets sont ordonnés et les nombres restent
-/// lexicaux afin de ne perdre ni précision entière ni représentation décimale.
+/// JSON syntax tree specific to the decoder: the objects are ordered and the numbers
+/// stay lexical, so as to lose neither integer precision nor decimal representation.
 #[derive(Debug, Clone, PartialEq)]
 enum JsonValue<'a> {
     Object(JsonObject<'a>),
@@ -629,7 +629,7 @@ impl<'a> JsonParser<'a> {
     }
 }
 
-/// Options de décodage JSON.
+/// JSON decoding options.
 ///
 /// ```
 /// use nos_data::codec_json::JsonDecodingOptions;
@@ -644,19 +644,19 @@ impl<'a> JsonParser<'a> {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct JsonDecodingOptions {
-    /// `Config` : un nœud `config false` est refusé (`NodeNotConfig`). `All` : permis.
+    /// `Config`: a node `config false` is refused (`NodeNotConfig`). `All`: allowed.
     pub scope: Scope,
-    /// Traitement des membres et métadonnées inconnus. **Recommandation : `Reject`** pour toute
-    /// synchronisation ; `Ignore` est réservé à l'exploration, avec [`decode_json_detailed`].
+    /// Handling of unknown members and metadata. **Recommendation: `Reject`**
+    /// for any synchronization; `Ignore` is reserved for exploration, with [`decode_json_detailed`].
     pub unknown_fields: Unknowns,
-    /// Lire la métadonnée `ietf-netconf-with-defaults:default` : `true` marque le nœud par
-    /// `define_default` (sa valeur doit être un défaut effectif du nœud, sinon `InvalidValue`).
-    /// Si `false`, cette métadonnée est traitée comme une métadonnée inconnue.
+    /// Read the metadata `ietf-netconf-with-defaults:default`: `true` marks the node with
+    /// `define_default` (its value must be an effective default of the node, otherwise `InvalidValue`).
+    /// If `false`, this metadata is treated as unknown metadata.
     pub metadata_default: bool,
-    /// Imbrication maximale des objets et tableaux JSON (chacun compte pour un niveau) ; au-delà :
-    /// `ExcessiveDepth`. Le défaut est 256.
+    /// Maximum nesting of JSON objects and arrays (each one
+    /// counts for one level); beyond: `ExcessiveDepth`. The default is 256.
     pub max_depth: usize,
-    /// Taille maximale du texte en octets ; au-delà : `ExcessiveSize`.
+    /// Maximum size of the text in bytes; beyond: `ExcessiveSize`.
     pub max_size: usize,
 }
 
@@ -679,7 +679,7 @@ impl Default for JsonDecodingOptions {
     }
 }
 
-/// Options d'encodage JSON.
+/// JSON encoding options.
 ///
 /// ```
 /// use nos_data::codec_json::JsonEncodingOptions;
@@ -694,19 +694,19 @@ impl Default for JsonDecodingOptions {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct JsonEncodingOptions {
-    /// `None` : compact. `Some(n)` : indenté de `n` espaces par niveau.
+    /// `None`: compact. `Some(n)`: indented by `n` spaces per level.
     pub indentation: Option<u8>,
-    /// Mode `with-defaults` de l'écriture (RFC 6243). `Explicit` par défaut, le mode de base du
-    /// serveur. `ReportAllBrands` écrit la métadonnée `default` sur chaque nœud marqué.
+    /// `with-defaults` write mode (RFC 6243). `Explicit` by default, the server's base mode. `ReportAllBrands` writes the
+    /// `default` metadata on each marked node.
     pub defaults_mode: DefaultMode,
-    /// `Config` : les nœuds `config false` ne sont pas écrits. `All` : tout est écrit.
+    /// `Config`: the `config false` nodes are not written. `All`: everything is written.
     pub scope: Scope,
-    /// Enveloppe RESTCONF autour du document de [`encoder_json`], ou `None`. Sans effet sur
+    /// RESTCONF wrapper around the [`encoder_json`] document, or `None`. No effect on
     /// [`encode_json_target`].
     pub envelope: Option<EnvelopeJson>,
 }
 
-/// Enveloppe RESTCONF écrite autour du document (comme `Envelope` du codec XML).
+/// RESTCONF wrapper written around the document (like `Envelope` of the XML codec).
 ///
 /// ```
 /// use nos_data::codec_json::EnvelopeJson;
@@ -715,12 +715,12 @@ pub struct JsonEncodingOptions {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EnvelopeJson {
-    /// `{"ietf-restconf:data": {...}}` (RFC 8040 annexe B.3.3, réponse à un `GET` du datastore).
+    /// `{"ietf-restconf:data": {...}}` (RFC 8040 appendix B.3.3, response to a `GET` of the datastore).
     Data,
 }
 
 impl Default for JsonEncodingOptions {
-    /// Compact, `DefaultMode::Explicit`, `Scope::Config`, sans enveloppe.
+    /// Compact, `DefaultMode::Explicit`, `Scope::Config`, without wrapper.
     ///
     /// ```
     /// use nos_data::codec_json::JsonEncodingOptions;
@@ -737,7 +737,7 @@ impl Default for JsonEncodingOptions {
     }
 }
 
-/// Ce que le texte JSON à décoder représente.
+/// What the JSON text to decode represents.
 ///
 /// ```
 /// use nos_data::path::DataPath;
@@ -748,28 +748,28 @@ impl Default for JsonEncodingOptions {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JsonDecodingContext {
-    /// Document complet d'un datastore : plusieurs membres de premier niveau permis ; l'enveloppe
-    /// `ietf-restconf:data` est acceptée.
+    /// Complete document of a datastore: several top-level members allowed; the wrapper
+    /// `ietf-restconf:data` is accepted.
     Data,
-    /// Corps d'une requête RESTCONF `PUT` ou `PATCH` (RFC 8040 §4.5) : exactement un membre de
-    /// premier niveau, qui doit être le nœud désigné par le chemin (sinon `UnknownPath`). L'arbre
-    /// rendu est complet depuis la racine (ancêtres et clés tirés du chemin). Clés ou valeur
-    /// différentes de celles du chemin : `InvalidValue`.
+    /// Body of a RESTCONF `PUT` or `PATCH` request (RFC 8040 §4.5): exactly one top-level member,
+    /// which must be the node designated by the path (otherwise `UnknownPath`). The rendered tree is
+    /// complete from the root (ancestors and keys taken from the path). Keys or value
+    /// different from those of the path: `InvalidValue`.
     Resource(DataPath),
-    /// Corps d'une requête RESTCONF `POST` de création (RFC 8040 §4.4.1) : le chemin est celui du
-    /// **parent** ; exactement un membre, enfant direct du parent ; liste et liste de feuilles en
-    /// tableau d'une seule entrée (sinon `IncompatibleKind`). L'arbre rendu est complet depuis la
-    /// racine, comme pour `Resource`.
+    /// Body of a RESTCONF `POST` creation request (RFC 8040 §4.4.1): the path is that of the
+    /// **parent**; exactly one member, a direct child of the parent; list and leaf-list as an
+    /// array with a single entry (otherwise `IncompatibleKind`). The rendered tree is complete from the
+    /// root, as for `Resource`.
     Child(DataPath),
-    /// Entrée de l'opération (`rpc` ou `action`) désignée par le chemin : un seul membre
-    /// `module:input`. Pour [`decoder_operation_json`] seulement.
+    /// Input of the operation (`rpc` or `action`) designated by the path: a single member
+    /// `module:input`. For [`decoder_operation_json`] only.
     OperationEntry(DataPath),
-    /// Sortie de l'opération désignée par le chemin : un seul membre `module:output`. Pour
-    /// [`decoder_operation_json`] seulement.
+    /// Output of the operation designated by the path: a single member `module:output`. For
+    /// [`decoder_operation_json`] only.
     OperationOutput(DataPath),
 }
 
-/// Côté d'une opération : ses paramètres (`input`) ou son résultat (`output`).
+/// Side of an operation: its parameters (`input`) or its result (`output`).
 ///
 /// ```
 /// use nos_data::codec_json::OperationDirection;
@@ -784,7 +784,7 @@ pub enum OperationDirection {
     Output,
 }
 
-/// Un nœud d'une entrée ou sortie d'opération, adressé par son identifiant de schéma.
+/// A node of an operation input or output, addressed by its schema identifier.
 ///
 /// ```no_run
 /// use nos_data::codec_json::NodeOperation;
@@ -796,40 +796,40 @@ pub enum OperationDirection {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeOperation {
-    /// Feuille et sa valeur.
+    /// Leaf and its value.
     Leaf {
-        /// Nœud de schéma de la feuille.
+        /// Schema node of the leaf.
         node: SchemaNodeId,
-        /// La valeur.
+        /// The value.
         value: DataValue,
     },
-    /// Une valeur d'une liste de feuilles (l'ordre du vecteur parent fait foi).
+    /// One value of a leaf-list (the order of the parent vector is authoritative).
     ListLeaf {
-        /// Nœud de schéma de la liste de feuilles.
+        /// Schema node of the leaf-list.
         node: SchemaNodeId,
-        /// La valeur.
+        /// The value.
         value: DataValue,
     },
-    /// Conteneur et ses enfants.
+    /// Container and its children.
     Container {
-        /// Nœud de schéma du conteneur.
+        /// Schema node of the container.
         node: SchemaNodeId,
-        /// Enfants, dans l'ordre du document.
+        /// Children, in document order.
         children: Vec<NodeOperation>,
     },
-    /// Une entrée de liste : ses clés (dans l'ordre de la clause `key`) et ses autres enfants.
+    /// A list entry: its keys (in the order of the `key` clause) and its other children.
     List {
-        /// Nœud de schéma de la liste.
+        /// Schema node of the list.
         node: SchemaNodeId,
-        /// Nœud de schéma de chaque clé et sa valeur, dans l'ordre de la clause `key`.
+        /// Schema node of each key and its value, in the order of the `key` clause.
         keys: Vec<(SchemaNodeId, DataValue)>,
-        /// Enfants autres que les clés.
+        /// Children other than the keys.
         children: Vec<NodeOperation>,
     },
 }
 
-/// Entrée ou sortie d'une opération (`rpc` ou `action`), lue ou écrite en JSON. Ne touche pas à
-/// [`DataTree`] (contrat de nos-data inchangé).
+/// Input or output of an operation (`rpc` or `action`), read or written in JSON. Does not touch
+/// [`DataTree`] (nos-data contract unchanged).
 ///
 /// ```no_run
 /// use nos_data::codec_json::OperationDirection;
@@ -840,20 +840,20 @@ pub enum NodeOperation {
 /// ```
 #[derive(Debug, Clone)]
 pub struct OperationTree {
-    /// Le contexte de schéma.
+    /// The schema context.
     pub schema: Arc<YangContext>,
-    /// Chemin de l'opération (`rpc` : chemin de premier niveau ; `action` : chemin du nœud qui la
-    /// porte, avec les clés, suivi de son nom).
+    /// Path of the operation (`rpc`: top-level path; `action`: path of the node that carries it, with
+    /// its keys, followed by its name).
     pub operation: DataPath,
-    /// Entrée ou sortie.
+    /// Input or output.
     pub direction: OperationDirection,
-    /// Nœuds de premier niveau de l'entrée ou de la sortie, dans l'ordre du document.
+    /// Top-level nodes of the input or output, in document order.
     pub nodes: Vec<NodeOperation>,
 }
 
 impl PartialEq for OperationTree {
-    /// Égalité des opérations : même chemin, même sens, mêmes nœuds, et même schéma (le même
-    /// `Arc`, ou deux schémas de même empreinte).
+    /// Equality of operations: same path, same direction, same nodes, and same schema (the same
+    /// `Arc`, or two schemas with the same fingerprint).
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::codec_json::OperationTree, b: &nos_data::codec_json::OperationTree) {
@@ -869,11 +869,11 @@ impl PartialEq for OperationTree {
     }
 }
 
-/// Décode un document JSON de données (RFC 7951) en arbre, avec le schéma. Règles : documentation du
-/// module (dont l'arbre rendu pour `Resource` et `Child`). Les contextes `OperationEntry` et
-/// `OperationOutput` sont refusés par `IncompatibleKind` (utiliser [`decoder_operation_json`]).
+/// Decodes a JSON data document (RFC 7951) into a tree, using the schema. Rules: see the module
+/// documentation (including the rendered tree for `Resource` and `Child`). The `OperationEntry` and
+/// `OperationOutput` contexts are rejected by `IncompatibleKind` (use [`decoder_operation_json`]).
 ///
-/// Erreurs : `JsonMalformed`, `ExcessiveSize`, `ExcessiveDepth`, `DuplicateJsonMember`,
+/// Errors: `JsonMalformed`, `ExcessiveSize`, `ExcessiveDepth`, `DuplicateJsonMember`,
 /// `UnknownNamespace`, `UnknownPath`, `MissingKeys`, `InvalidValue`, `IncompatibleKind`,
 /// `DuplicatedItem`, `MultipleCases`, `NodeNotConfig`, `UnknownAttribute`.
 ///
@@ -894,10 +894,10 @@ pub fn decoder_json(
     decode_json_detailed(schema, bytes, context, options).map(|(a, _)| a)
 }
 
-/// Comme [`decoder_json`], et rend en plus la liste des membres et métadonnées ignorés (toujours
-/// vide avec `Unknowns::Reject`), dans l'ordre du document. Pour un membre ignoré,
-/// [`ElementIgnore::space`] est le **nom du module** (vide s'il n'y en avait pas) ;
-/// `is_attribute` vaut `true` pour une métadonnée (`@name`).
+/// Like [`decoder_json`], and also returns the list of ignored members and metadata (always
+/// empty with `Unknowns::Reject`), in document order. For an ignored member,
+/// [`ElementIgnore::space`] is the **module name** (empty if there was none);
+/// `is_attribute` is `true` for a metadata item (`@name`).
 ///
 /// ```no_run
 /// use nos_data::codec_json::{decode_json_detailed, JsonDecodingContext, JsonDecodingOptions};
@@ -1359,8 +1359,8 @@ fn schema_path(steps: &[Step], end: usize) -> String {
     p
 }
 
-/// Encode l'arbre complet en JSON canonique (règles de sortie dans la documentation du module).
-/// Ne peut pas échouer (précondition : l'arbre respecte I1). Déterministe. Arbre vide : `{}`.
+/// Encodes the full tree as canonical JSON (output rules in the module documentation).
+/// Cannot fail (precondition: the tree respects I1). Deterministic. Empty tree: `{}`.
 ///
 /// ```no_run
 /// use nos_data::codec_json::{encoder_json, JsonEncodingOptions};
@@ -1459,11 +1459,11 @@ pub fn encoder_json(tree: &DataTree, options: &JsonEncodingOptions) -> String {
     }
 }
 
-/// Encode un seul nœud de l'arbre, pour une réponse RESTCONF `GET` : un objet avec un seul membre de
-/// premier niveau, le nœud désigné (qualifié par son module), avec ses descendants. Une entrée de
-/// liste ou de liste de feuilles est écrite comme tableau d'un élément. Chemin absent de l'arbre :
-/// `UnknownPath`. Nœud `config false` avec `scope: Config` : `NodeNotConfig` (il n'est pas
-/// écrit). `envelope` est sans effet.
+/// Encodes a single node of the tree, for a RESTCONF `GET` response: an object with a single
+/// top-level member, the designated node (qualified by its module), with its descendants. A
+/// list or leaf-list entry is written as a single-element array. Path absent from the tree:
+/// `UnknownPath`. Node `config false` with `scope: Config`: `NodeNotConfig` (it is not
+/// written). `envelope` has no effect.
 ///
 /// ```no_run
 /// use nos_data::path::DataPath;
@@ -1520,8 +1520,8 @@ pub fn encode_json_target(
     Ok(out)
 }
 
-/// Comme [`encoder_json`], vers un flux (grosses réponses) : écrit exactement le même texte. Les
-/// erreurs sont celles du flux.
+/// Like [`encoder_json`], to a stream (large responses): writes exactly the same text. The
+/// errors are those of the stream.
 ///
 /// ```no_run
 /// use nos_data::codec_json::{encode_json_to, JsonEncodingOptions};
@@ -1539,13 +1539,13 @@ pub fn encode_json_to<W: Write>(
     output.write_all(encoder_json(tree, options).as_bytes())
 }
 
-/// Décode l'entrée ou la sortie d'une opération. `context` doit être `OperationEntry(path)` ou
-/// `OperationOutput(path)` (sinon `IncompatibleKind`) ; le document est un objet avec le seul
-/// membre `module:input` (ou `module:output`) de l'opération désignée. Chemin qui ne désigne pas un
-/// `rpc` ou une `action` : `UnknownPath`. Les règles de nom, de valeur, de clé et de limite sont
-/// celles de [`decoder_json`] ; `scope` ne joue pas (une opération n'a pas de `config`). Un corps
-/// vide (zéro octet) n'est pas du JSON : `JsonMalformed` ; c'est à la porte de ne pas appeler le
-/// décodeur quand l'opération n'a pas de corps.
+/// Decodes the input or output of an operation. `context` must be `OperationEntry(path)` or
+/// `OperationOutput(path)` (otherwise `IncompatibleKind`); the document is an object with the single
+/// member `module:input` (or `module:output`) of the designated operation. A path that does not designate a
+/// `rpc` or a `action`: `UnknownPath`. The name, value, key and bound rules are
+/// those of [`decoder_json`]; `scope` does not apply (an operation has no `config`). An empty body
+/// (zero bytes) is not JSON: `JsonMalformed`; it is up to the gate not to call the decoder when the
+/// operation has no body.
 ///
 /// ```no_run
 /// use nos_data::path::DataPath;
@@ -1660,9 +1660,9 @@ pub fn decoder_operation_json(
     })
 }
 
-/// Encode l'entrée ou la sortie d'une opération : `{"module:input": {...}}` (ou `output`), mêmes
-/// règles de sortie que [`encoder_json`]. Erreur : `UnknownPath` si un identifiant de nœud ne
-/// correspond à aucun nœud du schéma de l'arbre.
+/// Encodes the input or output of an operation: `{"module:input": {...}}` (or `output`), with the
+/// same output rules as [`encoder_json`]. Error: `UnknownPath` if a node identifier matches no
+/// node in the tree's schema.
 ///
 /// ```no_run
 /// use nos_data::codec_json::{encoder_operation_json, JsonEncodingOptions};
@@ -2005,8 +2005,8 @@ fn parse_json<'a>(
     text: &'a str,
     options: &JsonDecodingOptions,
 ) -> Result<JsonValue<'a>, DataError> {
-    // Le parseur est récursif ; 256 garde une marge confortable pour la pile et reste sous le
-    // plafond de sécurité du contrat (1024).
+    // The parser is recursive; 256 leaves a comfortable margin for the stack and stays under the
+    // contract's security ceiling (1024).
     let limit = options.max_depth.min(256);
     match JsonParser::parse(text.as_bytes(), limit) {
         Ok(value) => Ok(value),
@@ -3189,7 +3189,7 @@ mod tests {
 
     #[test]
     fn depth_255_256_257_and_chosen_limit() {
-        // limite par défaut 256, sans récursion non bornée.
+        // default limit 256, no unbounded recursion.
         // exigence: BRIEF-TEST-7
         let default_value = JsonDecodingOptions::default();
         for level in [255, 256] {
@@ -3216,7 +3216,7 @@ mod tests {
 
     #[test]
     fn chains_utf8_substitutions_and_duplicates() {
-        // RFC 8259 §7 : caractères UTF-8 et paires de substitution.
+        // RFC 8259 §7: UTF-8 characters and surrogate pairs.
         // exigence: BRIEF-TEST-1
         let value = JsonParser::parse("[\"😀\", \"\\ud83d\\ude00\"]".as_bytes(), 256)
             .unwrap_or(JsonValue::Null);
@@ -3247,7 +3247,7 @@ mod tests {
 
     #[test]
     fn parser_preserves_order_of_objects_and_lexical_numbers() {
-        // WP410 : l'ordre du document doit parvenir aux éléments ignorés et opérations.
+        // WP410: the document order must reach the ignored elements and operations.
         // exigence: BRIEF-TEST-1
         let value = JsonParser::parse(br#"{"z":18446744073709551615,"a":1.2300}"#, 256)
             .unwrap_or(JsonValue::Null);
@@ -3275,7 +3275,7 @@ mod tests {
 
     #[test]
     fn parser_rejects_invalid_json_syntaxes() {
-        // RFC 8259 : grammaires de nombre, chaînes et échappements strictes.
+        // RFC 8259: strict number, string and escape grammars.
         // exigence: BRIEF-TEST-1
         for invalid in [
             &b"01"[..],
@@ -3367,7 +3367,7 @@ mod tests {
 
     #[test]
     fn orders_ignored_and_children_operation_follow_document() {
-        // WP410 : ordre exact du document conservé dans les sorties détaillées.
+        // WP410: exact document order kept in the detailed outputs.
         // exigence: BRIEF-TEST-1
         let schema = schema_order();
         let options = JsonDecodingOptions {
@@ -3423,7 +3423,7 @@ mod tests {
 
     #[test]
     fn hostile_depth_is_refused_before_filling_stack() {
-        // un million de tableaux ouvrants n'entraîne pas de débordement.
+        // A million opening arrays cause no overflow.
         // exigence: BRIEF-TEST-7
         let text = "[".repeat(1_000_000);
         assert!(matches!(

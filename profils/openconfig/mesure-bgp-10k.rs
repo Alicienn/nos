@@ -1,6 +1,6 @@
-// Mesure manuelle de la construction d'un fragment BGP à la limite de 10 000 voisins.
-// Ce fichier est inclus par un petit projet Cargo temporaire qui dépend de `nos-connect`,
-// `nos-data` et `nos-yang`. Il n'ajoute aucune dépendance au workspace.
+// Manual measurement of building a BGP fragment at the 10,000-neighbor limit.
+// This file is included by a small temporary Cargo project that depends on `nos-connect`,
+// `nos-data` and `nos-yang`. It adds no dependency to the workspace.
 
 use std::error::Error;
 use std::net::{IpAddr, Ipv4Addr};

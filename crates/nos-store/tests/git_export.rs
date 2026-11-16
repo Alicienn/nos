@@ -1,4 +1,4 @@
-//! Tests d'acceptation WP719T pour l'export local dans Git.
+//! WP719T acceptance tests for local export to Git.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

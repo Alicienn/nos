@@ -1,4 +1,4 @@
-//! Tests verrouillés du journal Raft, de son application et des instantanés.
+//! Locked tests of the Raft log, its application and its snapshots.
 
 use std::{
     path::PathBuf,
@@ -540,7 +540,7 @@ fn rj_gateway_transaction_buffered() {
 }
 
 fn difference_empty() -> Result<nos_data::diff::Difference, StorageError> {
-    // Produit une différence vide valide à partir d'un contexte de test minimal.
+    // Produces a valid empty diff from a minimal test context.
     let context = Arc::new(
         nos_yang::context::ContextBuilder::new()
             .compile()
@@ -683,8 +683,8 @@ fn rj_snapshot_installed_on_prefix() {
         .install_snapshot(flow)
         .unwrap();
     assert_eq!(target.last_commit().unwrap(), Some(CommitNumber(30)));
-    // Correction de l'orchestrateur (2026-11-16) : `limit` rend les plus récents d'abord ; on relit tout le
-    // journal et on ne garde que les commits 1 à 20 pour comparer le même intervalle.
+    // Orchestrator fix (2026-11-16): `limit` returns the most recent first; we re-read the whole
+    // log and keep only commits 1 to 20 to compare the same interval.
     let after: Vec<_> = target
         .log(&LogFilter {
             since: Some(CommitNumber(1)),

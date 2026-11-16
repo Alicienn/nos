@@ -1,19 +1,19 @@
-//! Simulateur gNMI et client de contrôle (contrat de WP502, réalisation de WP511).
+//! gNMI simulator and control client (contract of WP502, implementation of WP511).
 //!
-//! Le simulateur est un serveur gNMI **en processus** (`tonic`, TLS obligatoire) qui imite un
-//! équipement : `Capabilities`, `Get`, `Set` (transaction atomique, ordre `delete`, `replace`,
-//! `update`) et `Subscribe` (`ONCE`, `POLL`, `STREAM`). Il sait aussi **mal se comporter** à la
-//! demande (statuts gRPC, coupure, mutisme, délai, défauts volontaires) et garde un **journal des
-//! requêtes reçues** (octets protobuf exacts) pour prouver « plan affiché = plan envoyé »
-//! (`BRIEF-SIG-1`).
+//! The simulator is an **in-process** gNMI server (`tonic`, TLS mandatory)
+//! that imitates a device: `Capabilities`, `Get`, `Set` (atomic transaction, order
+//! `delete`, `replace`, `update`) and `Subscribe` (`ONCE`, `POLL`, `STREAM`). It can also **misbehave**
+//! on demand (gRPC statuses, cut, silence, delay, deliberate defaults)
+//! and keeps a **log of received requests** (exact protobuf bytes) to
+//! prove "plan displayed = plan sent" (`BRIEF-SIG-1`).
 //!
-//! Le client de contrôle ([`GnmiControlClient`]) parle gNMI à ce simulateur **ou à un équipement
-//! externe**, sans aucune dépendance vers `nos-connect` : `nos-testkit` est un oracle indépendant
-//! (CATALOGUE 6.5). Aucun type `tonic` ou `prost` n'apparaît dans l'API publique.
+//! The control client ([`GnmiControlClient`]) speaks gNMI to this simulator **or to an external device**, without
+//! any dependency on `nos-connect`: `nos-testkit` is an independent oracle (CATALOGUE 6.5). No `tonic` or `prost`
+//! type appears in the public API.
 //!
-//! Le contrat complet (règles, ordres, limites, sécurité) est dans
-//! `agentwork/proposals/contrats/WP502-contrat-j5-testkit.md`. Les corps sont
-//! Les définitions protobuf sont privées ; l'API publique utilise des types de contrôle indépendants.
+//! The full contract (rules, orders, limits, security) is in
+//! `agentwork/proposals/contrats/WP502-contrat-j5-testkit.md`. The bodies are The protobuf definitions are private;
+//! the public API uses independent control types.
 //!
 //! ```no_run
 //! use nos_testkit::sim_gnmi::{
@@ -57,9 +57,9 @@ use thiserror::Error;
 
 use crate::sim_behaviors::{Random, Latency, Repetition};
 
-/// Messages protobuf gNMI privés au module.
-#[expect(clippy::result_large_err)] // Les interfaces générées reprennent les signatures de tonic.
-#[expect(clippy::enum_variant_names)] // La variante SyncResponse reflète le champ gNMI officiel.
+/// Protobuf gNMI messages, private to the module.
+#[expect(clippy::result_large_err)] // The generated interfaces reuse the tonic signatures.
+#[expect(clippy::enum_variant_names)] // The SyncResponse variant reflects the official gNMI field.
 mod proto {
     tonic::include_proto!("gnmi");
 }
@@ -147,14 +147,14 @@ fn parse_element(text: &str) -> Result<ControlItem, TestkitError> {
 }
 
 // ---------------------------------------------------------------------------
-// Erreurs et codes gRPC
+// Errors and gRPC codes
 // ---------------------------------------------------------------------------
 
-/// Erreur du simulateur gNMI, de son client de contrôle et du kit de conformité.
+/// Error of the gNMI simulator, of its control client and of the conformance kit.
 ///
-/// Typée avec `thiserror`, `Clone + PartialEq + Eq`, **sans secret** : aucun mot de passe, aucune
-/// clé privée, aucun contenu de configuration n'entre dans un message. L'énumération est
-/// `non_exhaustive` (de nouvelles causes arriveront avec les jalons suivants).
+/// Typed with `thiserror`, `Clone + PartialEq + Eq`, **without secrets**: no password, no private key, no configuration
+/// content enters a message. The enumeration is `non_exhaustive` (new causes will arrive with the
+/// following milestones).
 ///
 /// ```
 /// use nos_testkit::sim_gnmi::TestkitError;
@@ -164,94 +164,94 @@ fn parse_element(text: &str) -> Result<ControlItem, TestkitError> {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum TestkitError {
-    /// Configuration incohérente (avant tout démarrage ou tout appel réseau).
+    /// Inconsistent configuration (before any start-up or any network call).
     #[error("configuration invalide : {reason}")]
     Configuration {
-        /// Ce qui est incohérent.
+        /// What is inconsistent.
         reason: String,
     },
-    /// L'adresse d'écoute n'a pas pu être ouverte.
+    /// The listen address could not be opened.
     #[error("écoute impossible sur {address} : {reason}")]
     Listen {
-        /// L'adresse demandée.
+        /// The requested address.
         address: SocketAddr,
-        /// Cause (texte de l'erreur système).
+        /// Cause (text of the system error).
         reason: String,
     },
-    /// Certificat, clé ou négociation TLS refusés.
+    /// Certificate, key or TLS negotiation refused.
     #[error("TLS : {reason}")]
     Tls {
-        /// Cause, sans matériel de clé.
+        /// Cause, without any key material.
         reason: String,
     },
-    /// Connexion TCP ou canal gRPC coupé, refusé ou inutilisable.
+    /// TCP connection or gRPC channel cut, refused or unusable.
     #[error("transport : {reason}")]
     Transport {
         /// Cause.
         reason: String,
     },
-    /// L'appel s'est terminé par un statut gRPC d'erreur. Le code est conservé tel quel.
+    /// The call ended with a gRPC error status. The code is kept as is.
     #[error("statut gRPC {code} : {message}")]
     Status {
-        /// Code gRPC (0 à 16 ; un autre nombre est gardé tel quel).
+        /// gRPC code (0 to 16; any other number is kept as is).
         code: i32,
-        /// Message de l'équipement, nettoyé et borné à 512 caractères.
+        /// Message from the device, cleaned and bounded to 512 characters.
         message: String,
-        /// Résultats par opération quand l'équipement les donne en détails d'un `Set` en échec
-        /// (vide sinon : jamais de rang inventé).
+        /// Results per operation when the device gives them as details of a `Set` in failure
+        /// (empty otherwise: never an invented rank).
         set_results: Vec<ControlOperationResult>,
     },
-    /// Aucune réponse dans le délai.
+    /// No response within the timeout.
     #[error("délai dépassé : {operation}")]
     TimeoutExceeded {
-        /// Opération : `connection`, `capabilities`, `get`, `set`, `subscribe`, `rest`, `cli`...
+        /// Operation: `connection`, `capabilities`, `get`, `set`, `subscribe`, `rest`, `cli`...
         operation: String,
     },
-    /// Réponse ou message illisible (protobuf, JSON, YAML) ou hors limites.
+    /// Response or message unreadable (protobuf, JSON, YAML) or out of limits.
     #[error("réponse illisible : {reason}")]
     Protocol {
         /// Cause.
         reason: String,
     },
-    /// Fragment de test de configuration refusé.
+    /// Configuration test fragment refused.
     #[error("fragment {file} : {reason}")]
     Fragment {
-        /// Fichier du fragment (chemin relatif au profil).
+        /// File of the fragment (path relative to the profile).
         file: String,
         /// Cause.
         reason: String,
     },
-    /// Profil illisible ou refusé par le kit.
+    /// Profile unreadable or refused by the kit.
     #[error("profil {path} : {reason}")]
     Profile {
-        /// Chemin du profil.
+        /// Path of the profile.
         path: String,
         /// Cause.
         reason: String,
     },
-    /// Registre des profils illisible ou non inscriptible.
+    /// Profile registry unreadable or not writable.
     #[error("registre {path} : {reason}")]
     Registry {
-        /// Chemin du registre.
+        /// Path of the registry.
         path: String,
         /// Cause.
         reason: String,
     },
-    /// Signature humaine absente, incohérente ou refusée.
+    /// Human signature missing, inconsistent or refused.
     #[error("signature humaine : {reason}")]
     Signature {
         /// Cause.
         reason: String,
     },
-    /// Erreur d'entrée-sortie sur un fichier.
+    /// Input-output error on a file.
     #[error("e/s {path} : {reason}")]
     Io {
-        /// Chemin du fichier.
+        /// Path of the file.
         path: String,
-        /// Cause (texte de l'erreur système).
+        /// Cause (text of the system error).
         reason: String,
     },
-    /// Erreur interne inattendue (un bogue du simulateur ou du kit, pas de l'équipement).
+    /// Unexpected internal error (a bug in the simulator or the kit, not in the device).
     #[error("erreur interne : {reason}")]
     Internal {
         /// Description.
@@ -259,8 +259,8 @@ pub enum TestkitError {
     },
 }
 
-/// Codes d'état gRPC canoniques (`gNMI-spec-2.5-MUST-1`). Constantes propres au testkit : aucune
-/// dépendance vers `nos-connect`.
+/// Canonical gRPC status codes (`gNMI-spec-2.5-MUST-1`). Constants specific to the testkit: no
+/// dependency on `nos-connect`.
 pub mod codes_grpc {
     /// `OK`.
     pub const OK: i32 = 0;
@@ -298,7 +298,7 @@ pub mod codes_grpc {
     pub const UNAUTHENTICATED: i32 = 16;
 }
 
-/// Nom d'un code gRPC (`"NOT_FOUND"`), ou `"UNKNOWN"` pour un nombre hors de 0 à 16.
+/// Name of a gRPC code (`"NOT_FOUND"`), or `"UNKNOWN"` for a number outside 0 to 16.
 ///
 /// ```
 /// use nos_testkit::sim_gnmi::{codes_grpc, grpc_code_name};
@@ -328,13 +328,13 @@ pub fn grpc_code_name(code: i32) -> &'static str {
     }
 }
 
-/// Futur boxé `Send` d'une opération du testkit (garde les traits d'accès objet-sûrs sans
-/// dépendance supplémentaire).
+/// Boxed future `Send` of a testkit operation (keeps the object-safe access traits without
+/// any extra dependency).
 pub type FutureKit<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, TestkitError>> + Send + 'a>>;
 
-/// Secret du testkit (mot de passe de test). `Debug` ne montre jamais la valeur ; aucune méthode
-/// n'écrit la valeur dans un journal, un rapport ou une erreur.
+/// Secret of the testkit (test password). `Debug` never shows the value; no method
+/// writes the value to a log, a report or an error.
 ///
 /// ```
 /// use nos_testkit::sim_gnmi::SecretGnmi;
@@ -345,12 +345,12 @@ pub type FutureKit<'a, T> =
 pub struct SecretGnmi(String);
 
 impl SecretGnmi {
-    /// Enveloppe une valeur secrète.
+    /// Wraps a secret value.
     pub fn new(value: impl Into<String>) -> SecretGnmi {
         SecretGnmi(value.into())
     }
 
-    /// La valeur, pour l'envoyer à l'équipement ou la comparer. À ne **jamais** journaliser.
+    /// The value, to send it to the device or to compare it. To **never** be logged.
     pub fn value(&self) -> &str {
         &self.0
     }
@@ -363,33 +363,33 @@ impl fmt::Debug for SecretGnmi {
 }
 
 // ---------------------------------------------------------------------------
-// Chemins, valeurs, messages de contrôle (types propres au testkit)
+// Paths, values, control messages (types specific to the testkit)
 // ---------------------------------------------------------------------------
 
-/// Un `PathElem` : nom et clés (`gNMI-spec-2.2.2-MUST-1`).
+/// A `PathElem`: name and keys (`gNMI-spec-2.2.2-MUST-1`).
 ///
-/// Les champs sont publics **exprès** : le client de contrôle doit pouvoir fabriquer un chemin
-/// invalide (nom vide, clé sans nom) pour éprouver un équipement (`r06`).
+/// The fields are public **on purpose**: the control client must be able to build an
+/// invalid path (empty name, key without name) to test a device (`r06`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ControlItem {
-    /// Nom du nœud (local, sans module ; un jeton `*` ou `...` est un joker).
+    /// Node name (local, without module; a token `*` or `...` is a wildcard).
     pub name: String,
-    /// Clés de l'entrée de liste : nom de clé vers valeur en texte.
+    /// Keys of the list entry: key name to text value.
     pub keys: BTreeMap<String, String>,
 }
 
-/// Un chemin gNMI : origine facultative et liste de `PathElem` (la racine est une liste vide).
+/// A gNMI path: optional origin and list of `PathElem` (the root is an empty list).
 ///
-/// `Display` : `[origin:]/a/b[k=v]` ; les caractères `\`, `]` et `/` d'une valeur de clé sont
-/// précédés de `\` ; la racine s'écrit `/` ; une origine absente, vide ou `native` est **omise**
-/// (comme `GnmiOrigin::Native` de `nos-connect`) ; les clés sont écrites dans l'ordre alphabétique
-/// de leur nom (le `BTreeMap` de `nos-connect`, clé `.` pour une entrée de liste de feuilles). C'est
-/// le même texte que celui du plan affiché par `nos-connect`, mais **le kit ne compare jamais le
-/// texte** : il compare les chemins **structurellement** ([`ControlPath::equivalent`]).
+/// `Display`: `[origin:]/a/b[k=v]`; the characters `\`, `]` and `/` of a key value are preceded by
+/// `\`; the root is written `/`; an origin that is absent, empty or `native` is
+/// **omitted** (as `GnmiOrigin::Native` of `nos-connect`); keys are written in alphabetical order of
+/// their name (the `BTreeMap` of `nos-connect`, key `.` for a leaf-list entry). It is the
+/// same text as the plan displayed by `nos-connect`, but **the kit never compares the
+/// text**: it compares paths **structurally** ([`ControlPath::equivalent`]).
 ///
-/// **Noms qualifiés** : pour l'origine `rfc7951`, le nom d'un élément est qualifié par le **nom du
-/// module** au premier pas et à chaque changement de module (`ietf-interfaces:interfaces`) ; pour
-/// `openconfig` et pour l'origine native, le nom est **local**, sans module (WP501, 2.1).
+/// **Qualified names**: for origin `rfc7951`, the name of an element is qualified by the **module name**
+/// at the first step and at each module change (`ietf-interfaces:interfaces`); for `openconfig` and for the native origin,
+/// the name is **local**, without module (WP501, 2.1).
 ///
 /// ```
 /// use nos_testkit::sim_gnmi::{ControlPath, ControlItem};
@@ -406,15 +406,15 @@ pub struct ControlItem {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ControlPath {
-    /// Origine (`openconfig`, `rfc7951`, une autre) ; `None` ou texte vide : pas d'origine.
+    /// Origin (`openconfig`, `rfc7951`, or another); `None` or empty text: no origin.
     pub origin: Option<String>,
-    /// Éléments, de la racine au nœud visé.
+    /// Elements, from the root to the targeted node.
     pub elements: Vec<ControlItem>,
 }
 
 impl ControlPath {
-    /// Égalité **structurelle** : mêmes éléments (nom, clés) dans le même ordre, et origines
-    /// équivalentes (`None`, `""` et `native` désignent la même origine). Ne compare pas le texte.
+    /// **Structural** equality: same elements (name, keys) in the same order, and equivalent
+    /// origins (`None`, `""` and `native` designate the same origin). Does not compare the text.
     ///
     /// ```
     /// use nos_testkit::sim_gnmi::ControlPath;
@@ -432,10 +432,10 @@ impl ControlPath {
         origin(self) == origin(other) && self.elements == other.elements
     }
 
-    /// Analyse le texte `[origin:]/a/b[k=v]` (mêmes règles d'échappement que `Display`).
+    /// Parses the text `[origin:]/a/b[k=v]` (same escaping rules as `Display`).
     ///
-    /// Les jokers `*` et `...` sont reconnus. Un texte non analysable (crochet non fermé, élément
-    /// vide, échappement final) rend [`TestkitError::Protocol`] ; ne panique jamais.
+    /// The wildcards `*` and `...` are recognized. A text that cannot be parsed (unclosed
+    /// bracket, empty element, trailing escape) returns [`TestkitError::Protocol`]; never panics.
     ///
     /// ```no_run
     /// use nos_testkit::sim_gnmi::ControlPath;
@@ -535,23 +535,23 @@ impl fmt::Display for ControlPath {
     }
 }
 
-/// Préfixe d'une requête ou d'une notification (`gNMI-spec-2.4.1-MUST-1`, `2.7-MUST-2`).
+/// Prefix of a request or of a notification (`gNMI-spec-2.4.1-MUST-1`, `2.7-MUST-2`).
 ///
-/// `target` (`target`) n'est permise que dans le préfixe (`gNMI-spec-2.2.2.1-MUST-1`). Une origine
-/// à la fois dans le préfixe et dans un chemin est une erreur `INVALID_ARGUMENT`.
+/// `target` (`target`) is only allowed in the prefix (`gNMI-spec-2.2.2.1-MUST-1`). An origin
+/// both in the prefix and in a path is a `INVALID_ARGUMENT` error.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ControlPrefix {
-    /// Origine commune des chemins du message.
+    /// Common origin of the message paths.
     pub origin: Option<String>,
-    /// Nom de la cible (`target`).
+    /// Target name (`target`).
     pub target: Option<String>,
-    /// Éléments du préfixe.
+    /// Elements of the prefix.
     pub elements: Vec<ControlItem>,
 }
 
 impl ControlPrefix {
-    /// Chemin absolu : éléments du préfixe puis ceux de `path` ; l'origine est celle du chemin,
-    /// à défaut celle du préfixe.
+    /// Absolute path: elements of the prefix then those of `path`; the origin is that of the
+    /// path, otherwise that of the prefix.
     ///
     /// ```
     /// use nos_testkit::sim_gnmi::{ControlPath, ControlItem, ControlPrefix};
@@ -577,11 +577,11 @@ impl ControlPrefix {
     }
 }
 
-/// Encodage d'une valeur (`gNMI-spec-2.3.1`). Valeurs numériques du protocole : `Json` 0,
+/// Encoding of a value (`gNMI-spec-2.3.1`). Numeric protocol values: `Json` 0,
 /// `Bytes` 1, `Proto` 2, `Ascii` 3, `JsonIetf` 4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ControlEncoding {
-    /// `JSON` (0) : JSON valide seulement.
+    /// `JSON` (0): valid JSON only.
     #[default]
     Json,
     /// `BYTES` (1).
@@ -590,14 +590,14 @@ pub enum ControlEncoding {
     Proto,
     /// `ASCII` (3).
     Ascii,
-    /// `JSON_IETF` (4) : JSON de la RFC 7951.
+    /// `JSON_IETF` (4): JSON of RFC 7951.
     JsonIetf,
 }
 
-/// Valeur typée d'une mise à jour (`TypedValue`, exactement une forme : `2.2.3-MUST-2`).
+/// Typed value of an update (`TypedValue`, exactly one form: `2.2.3-MUST-2`).
 ///
-/// `Debug` ne montre que la forme et la taille (une valeur est de la configuration, jamais
-/// journalisée).
+/// `Debug` only shows the form and the size (a
+/// value is configuration, never logged).
 ///
 /// ```
 /// use nos_testkit::sim_gnmi::ControlValue;
@@ -606,9 +606,9 @@ pub enum ControlEncoding {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub enum ControlValue {
-    /// Octets `json_ietf_val` (pas forcément du JSON valide : on peut envoyer une charge corrompue).
+    /// Bytes `json_ietf_val` (not necessarily valid JSON: a corrupted payload can be sent).
     JsonIetf(Vec<u8>),
-    /// Octets `json_val`.
+    /// Bytes `json_val`.
     Json(Vec<u8>),
     /// `string_val`.
     Text(String),
@@ -621,18 +621,18 @@ pub enum ControlValue {
 }
 
 impl ControlValue {
-    /// Valeur `JSON_IETF` à partir d'un JSON déjà construit (sérialisation compacte ; une valeur
-    /// `serde_json::Value` ne peut pas échouer à s'écrire).
+    /// Value `JSON_IETF` from an already-built JSON (compact serialization; a `serde_json::Value` value
+    /// cannot fail to be written).
     pub fn json_ietf(value: &Value) -> ControlValue {
         ControlValue::JsonIetf(serde_json::to_vec(value).unwrap_or_default())
     }
 
-    /// La valeur en JSON RFC 7951 : décode `JsonIetf` et `Json` ; convertit les scalaires : `Text`
-    /// en chaîne, `Boolean` en booléen, `Integer` et `UnsignedInteger` en **chaîne décimale**
-    /// (RFC 7951, 6.1 : les entiers de 64 bits, `int64` et `uint64`, sont des chaînes en `JSON_IETF`).
-    /// Un scalaire sert à écrire une **feuille** : sur un conteneur ou une liste, le simulateur
-    /// refuse (`INVALID_ARGUMENT`). Rend [`TestkitError::Protocol`] si la charge n'est pas du JSON
-    /// valide.
+    /// The value in RFC 7951 JSON: decodes `JsonIetf` and `Json`; converts the
+    /// scalars: `Text` to a string, `Boolean` to a boolean, `Integer` and `UnsignedInteger` to a
+    /// **decimal string** (RFC 7951, 6.1: 64-bit integers, `int64` and
+    /// `uint64`, are strings in `JSON_IETF`). A scalar is used to write a
+    /// **leaf**: on a container or a list, the simulator refuses
+    /// (`INVALID_ARGUMENT`). Returns [`TestkitError::Protocol`] if the payload is not valid JSON.
     pub fn to_json(&self) -> Result<Value, TestkitError> {
         let value = match self {
             ControlValue::JsonIetf(b) | ControlValue::Json(b) => {
@@ -662,54 +662,54 @@ impl fmt::Debug for ControlValue {
     }
 }
 
-/// Un chemin et sa valeur (`Update`).
+/// A path and its value (`Update`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateControl {
-    /// Chemin (relatif au préfixe du message).
+    /// Path (relative to the prefix of the message).
     pub path: ControlPath,
-    /// Valeur.
+    /// Value.
     pub value: ControlValue,
 }
 
-/// Une notification (`Notification`) : d'un `Get`, d'un `Subscribe`.
+/// A notification (`Notification`): of a `Get`, of a `Subscribe`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ControlNotification {
-    /// Instant de l'instantané, en nanosecondes depuis l'époque Unix.
+    /// Instant of the snapshot, in nanoseconds since the Unix epoch.
     pub timestamp_ns: i64,
-    /// Préfixe de la notification.
+    /// Prefix of the notification.
     pub path_prefix: Option<ControlPrefix>,
-    /// Valeurs.
+    /// Values.
     pub updates: Vec<UpdateControl>,
-    /// Chemins supprimés.
+    /// Deleted paths.
     pub deletions: Vec<ControlPath>,
 }
 
-/// Version d'un modèle YANG annoncé (`ModelData`).
+/// Version of an announced YANG model (`ModelData`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ModelControl {
-    /// Nom du module.
+    /// Module name.
     pub name: String,
-    /// Organisation.
+    /// Organization.
     pub organization: String,
-    /// Version (révision).
+    /// Version (revision).
     pub version: String,
 }
 
-/// Réponse à `Capabilities` (`gNMI-spec-3.2.2-MUST-1`).
+/// Response to `Capabilities` (`gNMI-spec-3.2.2-MUST-1`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ControlCapabilities {
-    /// Version de gNMI (version sémantique, texte).
+    /// gNMI version (semantic version, text).
     pub version_gnmi: String,
-    /// Encodages annoncés ; une valeur numérique inconnue est ignorée.
+    /// Announced encodings; an unknown numeric value is ignored.
     pub encodings: Vec<ControlEncoding>,
-    /// Modèles annoncés.
+    /// Announced models.
     pub models: Vec<ModelControl>,
 }
 
-/// Type de données demandé à `Get` (`gNMI-spec-3.3.1-MUST-4`, `-MUST-5`).
+/// Data type requested from `Get` (`gNMI-spec-3.3.1-MUST-4`, `-MUST-5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ControlDataType {
-    /// `ALL` : configuration, état et opérationnel (valeur par défaut du protocole).
+    /// `ALL`: configuration, state and operational (protocol default value).
     #[default]
     All,
     /// `CONFIG`.
@@ -720,27 +720,27 @@ pub enum ControlDataType {
     Operational,
 }
 
-/// Requête `Get`.
+/// `Get` request.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GetRequest {
-    /// Préfixe commun.
+    /// Common prefix.
     pub path_prefix: Option<ControlPrefix>,
-    /// Chemins demandés (une notification par chemin : `gNMI-spec-3.3.2-MUST-1`).
+    /// Requested paths (one notification per path: `gNMI-spec-3.3.2-MUST-1`).
     pub paths: Vec<ControlPath>,
-    /// Type de données.
+    /// Data type.
     pub data_type: ControlDataType,
-    /// Encodage demandé ; `Json` par défaut (`gNMI-spec-3.3.1-MUST-2`).
+    /// Requested encoding; `Json` by default (`gNMI-spec-3.3.1-MUST-2`).
     pub encoding: ControlEncoding,
 }
 
-/// Réponse à `Get`.
+/// Response to `Get`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GetControlResponse {
-    /// Une notification par chemin demandé, dans l'ordre de la requête.
+    /// One notification per requested path, in request order.
     pub notifications: Vec<ControlNotification>,
 }
 
-/// Requête `Set` : l'ordre des champs est l'ordre d'application, `delete`, `replace`, `update`
+/// `Set` request: the field order is the application order, `delete`, `replace`, `update`
 /// (`gNMI-spec-3.4-MUST-1`).
 ///
 /// ```
@@ -749,29 +749,29 @@ pub struct GetControlResponse {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SetRequest {
-    /// Préfixe commun.
+    /// Common prefix.
     pub path_prefix: Option<ControlPrefix>,
-    /// Suppressions, dans l'ordre de la requête.
+    /// Deletions, in request order.
     pub deletions: Vec<ControlPath>,
-    /// Remplacements.
+    /// Replacements.
     pub replacements: Vec<UpdateControl>,
-    /// Mises à jour.
+    /// Updates.
     pub updates: Vec<UpdateControl>,
 }
 
 impl SetRequest {
-    /// Vrai quand la requête ne porte aucune opération.
+    /// True when the request carries no operation.
     pub fn is_empty(&self) -> bool {
         self.deletions.is_empty()
             && self.replacements.is_empty()
             && self.updates.is_empty()
     }
 
-    /// Une ligne par opération, dans l'ordre d'application : `delete <path>`,
-    /// `replace <path> <JSON>`, `update <path> <JSON>`. Le chemin est le chemin **absolu**
-    /// (préfixe concaténé). Le JSON est compact, clés d'objet triées. Même forme que le plan
-    /// affiché par `nos-connect` ; le kit compare pourtant le **JSON décodé**, pas le texte
-    /// (voir `conformance::plan_equal_request`). Une valeur non JSON est écrite `<bytes N>`.
+    /// One line per operation, in application order: `delete <path>`, `replace <path> <JSON>`, `update <path> <JSON>`. The
+    /// path is the **absolute** path (prefix concatenated). The JSON is
+    /// compact, object keys sorted. Same form as the plan displayed by
+    /// `nos-connect`; the kit nevertheless compares the **decoded JSON**, not the
+    /// text (see `conformance::plan_equal_request`). A non-JSON value is written `<bytes N>`.
     ///
     /// ```no_run
     /// # fn f(request: &nos_testkit::sim_gnmi::SetRequest) {
@@ -821,7 +821,7 @@ impl SetRequest {
     }
 }
 
-/// Opération d'un `Set` dans une réponse (`UpdateResult.op`).
+/// Operation of a `Set` in a response (`UpdateResult.op`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SetControlOperation {
     /// `DELETE`.
@@ -832,99 +832,99 @@ pub enum SetControlOperation {
     Update,
 }
 
-/// Résultat d'une opération (`UpdateResult`).
+/// Result of an operation (`UpdateResult`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControlOperationResult {
-    /// Chemin de l'opération.
+    /// Path of the operation.
     pub path: ControlPath,
-    /// Genre d'opération.
+    /// Kind of operation.
     pub operation: SetControlOperation,
-    /// Code gRPC du résultat (0 : réussi ; 10 `ABORTED` pour les opérations non fautives d'une
-    /// transaction échouée : `gNMI-spec-3.4.7-MUST-2`).
+    /// gRPC code of the result (0: success; 10 `ABORTED` for the non-faulty operations of a
+    /// failed transaction: `gNMI-spec-3.4.7-MUST-2`).
     pub code: i32,
-    /// Message du résultat (vide si réussi).
+    /// Message of the result (empty if successful).
     pub message: String,
 }
 
-/// Réponse à `Set` réussi.
+/// Response to a successful `Set`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SetControlResponse {
-    /// Préfixe de la réponse.
+    /// Prefix of the response.
     pub path_prefix: Option<ControlPrefix>,
-    /// Instant de l'application, en nanosecondes.
+    /// Instant of the application, in nanoseconds.
     pub timestamp_ns: i64,
-    /// Un résultat par opération, dans l'ordre d'application.
+    /// One result per operation, in application order.
     pub results: Vec<ControlOperationResult>,
 }
 
-/// Mode d'un abonnement (`SubscriptionList.mode`).
+/// Mode of a subscription (`SubscriptionList.mode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SubscriptionMode {
-    /// `STREAM` (valeur par défaut du protocole : `gNMI-spec-3.5.1.2-MUST-2`).
+    /// `STREAM` (protocol default value: `gNMI-spec-3.5.1.2-MUST-2`).
     #[default]
     Stream,
-    /// `ONCE` : état courant, puis `sync_response`, puis fin du RPC.
+    /// `ONCE`: current state, then `sync_response`, then end of the RPC.
     Once,
-    /// `POLL` : une réponse à chaque message `Poll`.
+    /// `POLL`: one response per `Poll` message.
     Poll,
 }
 
-/// Mode d'un abonnement `STREAM` (`Subscription.mode`).
+/// Mode of a subscription `STREAM` (`Subscription.mode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FlowMode {
-    /// `TARGET_DEFINED` : `ON_CHANGE` pour la configuration, `SAMPLE` pour l'état.
+    /// `TARGET_DEFINED`: `ON_CHANGE` for the configuration, `SAMPLE` for the state.
     #[default]
     ChosenByTarget,
-    /// `ON_CHANGE` : une notification à chaque changement.
+    /// `ON_CHANGE`: one notification at each change.
     OnChange,
-    /// `SAMPLE` : une notification à chaque intervalle.
+    /// `SAMPLE`: one notification at each interval.
     Sample,
 }
 
-/// Un abonnement (`Subscription`).
+/// A subscription (`Subscription`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ControlSubscription {
-    /// Chemin (relatif au préfixe).
+    /// Path (relative to the prefix).
     pub path: ControlPath,
-    /// Mode du flux.
+    /// Mode of the stream.
     pub mode: FlowMode,
-    /// Intervalle d'échantillonnage, en nanosecondes (0 : minimum de la cible).
+    /// Sampling interval, in nanoseconds (0: the target's minimum).
     pub interval_ns: u64,
-    /// Ne pas renvoyer un échantillon inchangé.
+    /// Do not send a sample that is unchanged.
     pub delete_redundant: bool,
-    /// Battement : renvoyer même sans changement après cette durée, en nanosecondes (0 : aucun).
+    /// Heartbeat: send even without change after this duration, in nanoseconds (0: none).
     pub heartbeat_ns: u64,
 }
 
-/// Requête `Subscribe` (message `SubscriptionList`).
+/// `Subscribe` request (`SubscriptionList` message).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SubscribeRequest {
-    /// Préfixe commun.
+    /// Common prefix.
     pub path_prefix: Option<ControlPrefix>,
-    /// Abonnements : liste **non vide** (`gNMI-spec-3.5.1.2-MUST-1`).
+    /// Subscriptions: **non-empty** list (`gNMI-spec-3.5.1.2-MUST-1`).
     pub subscriptions: Vec<ControlSubscription>,
-    /// Mode de la liste.
+    /// Mode of the list.
     pub mode: SubscriptionMode,
-    /// Seulement les changements (`updates_only` : `gNMI-spec-3.5.1.2-MUST-3`).
+    /// Only the changes (`updates_only`: `gNMI-spec-3.5.1.2-MUST-3`).
     pub changes_only: bool,
-    /// Encodage des valeurs.
+    /// Encoding of the values.
     pub encoding: ControlEncoding,
 }
 
-/// Ce qu'un flux `Subscribe` apporte au client.
+/// What a `Subscribe` stream brings to the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubscribeEvent {
-    /// Une notification.
+    /// One notification.
     Notification(ControlNotification),
-    /// `sync_response` : l'état initial est entièrement envoyé.
+    /// `sync_response`: the initial state is fully sent.
     SyncTerminated,
 }
 
 // ---------------------------------------------------------------------------
-// TLS de test
+// Test TLS
 // ---------------------------------------------------------------------------
 
-/// Options du certificat de test généré par [`FixtureTls::generate`].
+/// Options of the test certificate generated by [`FixtureTls::generate`].
 ///
 /// ```
 /// use nos_testkit::sim_gnmi::OptionsFixtureTls;
@@ -933,16 +933,16 @@ pub enum SubscribeEvent {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionsFixtureTls {
-    /// Noms alternatifs du sujet : noms DNS ou adresses IP (texte).
+    /// Alternative names of the subject: DNS names or IP addresses (text).
     pub names: Vec<String>,
-    /// Début de validité : nombre de jours **avant** maintenant (négatif : dans le futur).
+    /// Start of validity: number of days **before** now (negative: in the future).
     pub days_before: i64,
-    /// Fin de validité : nombre de jours **après** maintenant (négatif : déjà expiré).
+    /// End of validity: number of days **after** now (negative: already expired).
     pub days_after: i64,
 }
 
 impl OptionsFixtureTls {
-    /// Noms `localhost` et `127.0.0.1`, valide de la veille à dans 30 jours.
+    /// Names `localhost` and `127.0.0.1`, valid from the day before until 30 days from now.
     pub fn by_default() -> OptionsFixtureTls {
         OptionsFixtureTls {
             names: vec!["localhost".to_string(), "127.0.0.1".to_string()],
@@ -951,7 +951,7 @@ impl OptionsFixtureTls {
         }
     }
 
-    /// Comme `by_default`, mais déjà **expiré** (fin de validité hier).
+    /// Like `by_default`, but already **expired** (end of validity yesterday).
     pub fn expired() -> OptionsFixtureTls {
         OptionsFixtureTls {
             days_before: 10,
@@ -961,27 +961,27 @@ impl OptionsFixtureTls {
     }
 }
 
-/// Identité TLS d'un serveur simulé : chaîne de certificats et clé privée, en PEM.
+/// TLS identity of a simulated server: certificate chain and private key, in PEM.
 ///
-/// `Debug` ne montre pas la clé (`SecretGnmi`).
+/// `Debug` does not show the key (`SecretGnmi`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerTlsIdentity {
-    /// Certificat du serveur puis intermédiaires éventuels, PEM.
+    /// Server certificate then intermediates if any, PEM.
     pub chain_pem: String,
-    /// Clé privée (PKCS#8), PEM.
+    /// Private key (PKCS#8), PEM.
     pub private_key_pem: SecretGnmi,
-    /// Autorités qui signent les certificats **clients** (TLS mutuel), PEM ; `None` : pas de TLS mutuel.
+    /// Authorities that sign the **client** certificates (mutual TLS), PEM; `None`: no mutual TLS.
     pub client_pem_authorities: Option<String>,
-    /// Exige un certificat client (sans effet si `client_pem_authorities` est `None`).
+    /// Requires a client certificate (no effect if `client_pem_authorities` is `None`).
     pub client_requires: bool,
 }
 
-/// Matériel TLS de test généré **en mémoire** : une autorité et un certificat serveur signé par elle.
+/// Test TLS material generated **in memory**: an authority and a server certificate signed by it.
 ///
-/// Rien n'est écrit sur disque. Les clés ne servent qu'au test, ne sortent jamais d'un rapport et
-/// n'ont aucun lien avec un cible externe (`BRIEF-SEC-5`). Générer exige `rcgen` dans
-/// `[dependencies]` de `nos-testkit` (aujourd'hui seulement dans `[dev-dependencies]` : à régler
-/// par WP528, voir le rapport de WP502).
+/// Nothing is written to disk. The keys are only for the test, never leave a report and
+/// are generated solely for isolated test execution (`BRIEF-SEC-5`). Generating requires `rcgen` in
+/// `[dependencies]` of `nos-testkit` (today only in `[dev-dependencies]`: to be adjusted
+/// by WP528, see the report of WP502).
 ///
 /// ```no_run
 /// use nos_testkit::sim_gnmi::{FixtureTls, OptionsFixtureTls};
@@ -991,21 +991,21 @@ pub struct ServerTlsIdentity {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixtureTls {
-    /// Autorité de test, PEM : l'ancre de confiance du client.
+    /// Test authority, PEM: the trust anchor of the client.
     pub pem_authority: String,
-    /// Certificat du serveur, PEM.
+    /// Server certificate, PEM.
     pub certificate_pem: String,
-    /// Clé privée du serveur, PEM.
+    /// Server private key, PEM.
     pub private_key_pem: SecretGnmi,
-    /// Empreinte SHA-256 du certificat serveur (DER), 64 chiffres hexadécimaux minuscules.
+    /// SHA-256 fingerprint of the server certificate (DER), 64 lowercase hexadecimal digits.
     pub fingerprint_sha256: String,
 }
 
 impl FixtureTls {
-    /// Génère l'autorité et le certificat serveur.
+    /// Generates the authority and the server certificate.
     ///
-    /// Erreurs : [`TestkitError::Tls`] (nom invalide, génération impossible),
-    /// [`TestkitError::Configuration`] (aucun nom).
+    /// Errors: [`TestkitError::Tls`] (invalid name, generation impossible),
+    /// [`TestkitError::Configuration`] (no name).
     pub fn generate(options: &OptionsFixtureTls) -> Result<FixtureTls, TestkitError> {
         use rcgen::{CertificateParams, CertifiedIssuer, IsCa, KeyPair};
         use sha2::{Digest, Sha256};
@@ -1084,7 +1084,7 @@ impl FixtureTls {
         })
     }
 
-    /// L'identité TLS à donner à [`ConfigGnmiSimulator::new_value`] (sans TLS mutuel).
+    /// The TLS identity to give to [`ConfigGnmiSimulator::new_value`] (without mutual TLS).
     pub fn identity_server(&self) -> ServerTlsIdentity {
         ServerTlsIdentity {
             chain_pem: self.certificate_pem.clone(),
@@ -1096,175 +1096,175 @@ impl FixtureTls {
 }
 
 // ---------------------------------------------------------------------------
-// Configuration du simulateur
+// Simulator configuration
 // ---------------------------------------------------------------------------
 
-/// Un identifiant admis.
+/// An accepted identifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GnmiIdentifier {
-    /// Nom d'utilisateur (métadonnée `username`).
+    /// User name (`username` metadata).
     pub user: String,
-    /// Mot de passe (métadonnée `password`).
+    /// Password (`password` metadata).
     pub password: SecretGnmi,
 }
 
-/// Authentification des appels (métadonnées `username` et `password` : `gNMI-spec-3.1-MUST-3`).
+/// Call authentication (`username` and `password` metadata: `gNMI-spec-3.1-MUST-3`).
 ///
-/// Le chiffrement TLS est **toujours** exigé ; ceci ne règle que l'identification des appels.
+/// TLS encryption is **always** required; this only governs the identification of calls.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum GnmiAuthentication {
-    /// Aucune authentification d'appel (TLS reste exigé).
+    /// No call authentication (TLS remains required).
     #[default]
     NoneEntry,
-    /// Identifiants admis. Appel sans métadonnées ou avec un couple inconnu : `UNAUTHENTICATED`
-    /// (16), sans dire lequel des deux champs est faux. Comparaison à temps constant.
+    /// Accepted identifiers. A call without metadata or with an unknown pair: `UNAUTHENTICATED`
+    /// (16), without saying which of the two fields is wrong. Constant-time comparison.
     Credentials(Vec<GnmiIdentifier>),
 }
 
-/// Type d'une feuille du schéma léger (sert à refuser une valeur invalide : `s06`).
+/// Type of a leaf of the light schema (used to refuse an invalid value: `s06`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeafType {
-    /// Texte, avec longueur maximale facultative (en caractères).
+    /// Text, with optional maximum length (in characters).
     Chain {
-        /// Longueur maximale.
+        /// Maximum length.
         max_length: Option<usize>,
     },
-    /// Entier de 32 bits au plus, dans `[min, max]` : nombre JSON en `JSON_IETF`.
+    /// 32-bit integer at most, within `[min, max]`: JSON number in `JSON_IETF`.
     Integer {
-        /// Borne basse.
+        /// Lower bound.
         min: i64,
-        /// Borne haute.
+        /// Upper bound.
         max: i64,
     },
-    /// Entier de 64 bits (`int64` ou `uint64`), dans `[min, max]` : **chaîne décimale** en
-    /// `JSON_IETF` (RFC 7951, 6.1) ; un nombre JSON est refusé (`INVALID_ARGUMENT`). Le magasin le
-    /// garde sous forme de chaîne.
+    /// 64-bit integer (`int64` or `uint64`), within `[min, max]`: **decimal string** in
+    /// `JSON_IETF` (RFC 7951, 6.1); a JSON number is refused (`INVALID_ARGUMENT`). The store keeps it
+    /// as a string.
     Entier64 {
-        /// Borne basse.
+        /// Lower bound.
         min: i64,
-        /// Borne haute.
+        /// Upper bound.
         max: i64,
     },
-    /// Booléen.
+    /// Boolean.
     Boolean,
-    /// Énumération : valeurs permises.
+    /// Enumeration: allowed values.
     Enumeration(Vec<String>),
-    /// Toute valeur JSON scalaire est acceptée.
+    /// Any scalar JSON value is accepted.
     Free,
 }
 
-/// Une liste du schéma léger : ses clés, dans l'ordre.
+/// A list of the light schema: its keys, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimulatedList {
-    /// Motif de chemin **sans clés** (`/interfaces/interface`).
+    /// Path pattern **without keys** (`/interfaces/interface`).
     pub path: String,
-    /// Noms des clés. Une entrée est un objet JSON d'un tableau, ces feuilles en font partie.
+    /// Names of the keys. An entry is a JSON object of an array; these leaves are part of it.
     pub keys: Vec<String>,
 }
 
-/// Une feuille du schéma léger.
+/// A leaf of the light schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimulatedLeaf {
-    /// Motif de chemin **sans clés** (`/interfaces/interface/config/mtu`).
+    /// Path pattern **without keys** (`/interfaces/interface/config/mtu`).
     pub path: String,
-    /// Type de la valeur.
+    /// Type of the value.
     pub leaf_type: LeafType,
-    /// `true` : donnée de configuration ; `false` : donnée d'état (refusée en écriture, exclue de
-    /// `Get` avec le type `CONFIG`).
+    /// `true`: configuration data; `false`: state data (refused on write, excluded from
+    /// `Get` with the type `CONFIG`).
     pub config: bool,
 }
 
-/// Schéma léger d'une origine : listes et feuilles. Sans schéma (vide), le simulateur accepte tout
-/// chemin et toute valeur JSON (sauf les limites).
+/// Light schema of an origin: lists and leaves. Without schema (empty), the simulator accepts any
+/// path and any JSON value (except the limits).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LightGnmiSchema {
-    /// Listes.
+    /// Lists.
     pub lists: Vec<SimulatedList>,
-    /// Feuilles typées.
+    /// Typed leaves.
     pub leaves: Vec<SimulatedLeaf>,
 }
 
-/// Mode du magasin de données du simulateur.
+/// Mode of the simulator's data store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ModeDatastore {
-    /// Un seul arbre par origine ; `Set` le modifie tout de suite (comme `running` d'un équipement
-    /// gNMI). Les feuilles d'état du schéma ne bougent que par l'interface hors bande.
+    /// A single tree per origin; `Set` changes it immediately (as `running` of a device
+    /// gNMI does). The state leaves of the schema only change through the out-of-band interface.
     #[default]
     Standard,
-    /// Comme `Standard`, et la configuration écrite est aussi lue comme état (`CONFIG` et `STATE`
-    /// voient la même valeur).
+    /// Like `Standard`, and the written configuration is also read as state (`CONFIG` and `STATE`
+    /// see the same value).
     ReflectedState,
-    /// Équipement en lecture seule : tout `Set` rend `PERMISSION_DENIED` (7), rien n'est appliqué.
+    /// Read-only device: any `Set` returns `PERMISSION_DENIED` (7), nothing is applied.
     ReadOnly,
 }
 
-/// Particularités d'équipement imitées (aucune particularité de marque en dur : c'est de la
-/// configuration).
+/// Imitated device peculiarities (no brand-specific
+/// peculiarity hard-coded: it is configuration).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GnmiQuirks {
-    /// Refuse (`INVALID_ARGUMENT`) tout chemin sans origine, ni dans le préfixe ni dans le chemin
-    /// (cible « OpenConfig seulement » : `b04`).
+    /// Refuses (`INVALID_ARGUMENT`) any path without origin, neither in the prefix nor in the path
+    /// (target "OpenConfig only": `b04`).
     pub origin_mandatory: bool,
-    /// Détails d'un `Set` en échec : résultat par opération avec rang et chemin, dans un
-    /// `google.rpc.Status` (voir contrat, 2.7). **`false` par défaut** : statut seul, sans détails
-    /// (le client ne doit alors pas inventer de rang) ; beaucoup d'cibles externes n'en donnent
-    /// pas.
+    /// Details of a `Set` in failure: result per operation with rank
+    /// and path, in a `google.rpc.Status` (see contract, 2.7). **`false` by default**:
+    /// status only, without details (the client must then not
+    /// invent a rank); some protocol peers omit them.
     pub details_set_precise: bool,
 }
 
-/// Défauts **volontaires** du simulateur, pour prouver que le kit de conformité les détecte
-/// (contrôles négatifs de WP515T). Tous à `false` par défaut ; **jamais** activés hors test du kit.
+/// **Deliberate** defaults of the simulator, to prove that the conformance kit detects them
+/// (negative checks of WP515T). All at `false` by default; **never** enabled outside the kit's test.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SimulatedDefaults {
-    /// `Set` non atomique : les opérations qui précèdent l'opération fautive restent appliquées
-    /// (viole `gNMI-spec-3.4.3-MUST-1` ; `KIT-08`).
+    /// `Set` non-atomic: the operations that precede the faulty operation remain applied
+    /// (violates `gNMI-spec-3.4.3-MUST-1`; `KIT-08`).
     pub set_non_atomic: bool,
-    /// Suppression d'une entrée de liste qui laisse ses sous-conteneurs derrière elle (`KIT-07`).
+    /// Deletion of a list entry that leaves its sub-containers behind (`KIT-07`).
     pub incomplete_deletion: bool,
-    /// Chaque `Get` renvoie les entrées des listes dans un ordre différent (`KIT-05`).
+    /// Each `Get` returns the list entries in a different order (`KIT-05`).
     pub reading_reordered: bool,
 }
 
-/// Quand une panne gNMI se déclenche.
+/// When a gNMI fault is triggered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GnmiTrigger {
-    /// À chaque occasion : chaque RPC, ou chaque connexion pour l'effet `RefuseConnection`.
+    /// On each occasion: each RPC, or each connection for the effect `RefuseConnection`.
     Always,
-    /// Après `n` RPC normaux (compteur par simulateur, toutes connexions confondues) : le `n+1`-ième
-    /// déclenche.
+    /// After `n` normal RPCs (counter per simulator, all connections combined): the `n+1`-th
+    /// triggers.
     AfterRequests(u64),
-    /// Sur un type de RPC.
+    /// On one RPC type.
     Rpc(RpcGnmi),
-    /// Sur un RPC dont un chemin (préfixe concaténé) correspond au motif. Le motif est un chemin
-    /// texte (`/interfaces/interface[name=eth1]/*`) ; `*` remplace un élément ou une valeur de clé
-    /// entière. `rpc: None` : tout RPC qui porte des chemins.
+    /// On an RPC of which a path (prefix concatenated) matches the
+    /// pattern. The pattern is a text path (`/interfaces/interface[name=eth1]/*`); `*` replaces an
+    /// element or a whole key value. `rpc: None`: any RPC that carries paths.
     Path {
-        /// RPC visé, ou `None` pour tous.
+        /// Targeted RPC, or `None` for all.
         rpc: Option<RpcGnmi>,
-        /// Motif de chemin.
+        /// Path pattern.
         pattern: String,
     },
-    /// Après `n` connexions acceptées : la `n+1`-ième déclenche, au moment de la connexion.
+    /// After `n` accepted connections: the `n+1`-th triggers, at the moment of the connection.
     AfterConnections(u64),
 }
 
-/// Ce que fait une panne gNMI.
+/// What a gNMI fault does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GnmiEffect {
-    /// Répond par ce statut **sans rien appliquer** (le magasin n'est pas modifié).
+    /// Responds with this status **without applying anything** (the store is not modified).
     Status {
         /// Code gRPC.
         code: i32,
         /// Message.
         message: String,
     },
-    /// Pour `Set` : **applique** la transaction, puis répond ce statut d'erreur au lieu de la
-    /// réponse (résultat **incertain** pour le client : `UNAVAILABLE`, `DEADLINE_EXCEEDED`...).
+    /// For `Set`: **applies** the transaction, then responds with this error status instead of the
+    /// response (**uncertain** result for the client: `UNAVAILABLE`, `DEADLINE_EXCEEDED`...).
     ///
-    /// **Mensonge volontaire** : avec un code de refus définitif (par exemple `INVALID_ARGUMENT`, 3),
-    /// le simulateur dit « refusé » alors que le changement est appliqué. C'est exactement le cas où
-    /// un client qui croit la table de WP501 3.1 (« code 3 : `Unchanged` ») se trompe ; il sert à
-    /// prouver que M4 relit l'équipement avant de décider. Le journal le montre
+    /// **Deliberate lie**: with a definitive refusal code (for example `INVALID_ARGUMENT`, 3),
+    /// the simulator says "refused" while the change is applied. This is exactly the case where
+    /// a client that trusts the WP501 3.1 table ("code 3: `Unchanged`") is wrong; it serves to
+    /// prove that M4 re-reads the device before deciding. The log shows it
     /// (`SimulatedDecision::Status { applied_one: true }`).
     StatusAfterApplication {
         /// Code gRPC.
@@ -1272,65 +1272,65 @@ pub enum GnmiEffect {
         /// Message.
         message: String,
     },
-    /// Coupe la connexion TCP sans fermeture propre, avant tout traitement.
+    /// Closes the TCP connection without a clean close, before any processing.
     CutConnection,
-    /// Pour `Set` : applique, puis coupe la connexion avant d'envoyer la réponse.
+    /// For `Set`: applies, then closes the connection before sending the response.
     CutAfterApply,
-    /// Ne répond jamais, garde la connexion ouverte (mutisme).
+    /// Never responds, keeps the connection open (silence).
     Silent,
-    /// Attend avant de traiter la requête.
+    /// Waits before processing the request.
     Timeout(Duration),
-    /// Ferme la connexion TCP avant la poignée de main TLS.
+    /// Closes the TCP connection before the TLS handshake.
     RefuseConnection,
-    /// Pour `Subscribe` : coupe le flux après `n` notifications envoyées.
+    /// For `Subscribe`: cuts the stream after `n` notifications have been sent.
     CutFlowAfter(usize),
 }
 
-/// Une panne : déclencheur, effet, répétition (la [`Repetition`] de `sim_behaviors`).
+/// A failure: trigger, effect, repetition (the [`Repetition`] of `sim_behaviors`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GnmiFailure {
-    /// Quand.
+    /// When.
     pub trigger: GnmiTrigger,
-    /// Quoi.
+    /// What.
     pub effect: GnmiEffect,
-    /// Combien de fois.
+    /// How many times.
     pub repetition: Repetition,
 }
 
-/// Réglages de latence et de pannes. `Default` : neutre (aucune latence ni panne).
+/// Latency and failure settings. `Default`: neutral (no latency or failure).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GnmiBehaviors {
-    /// Latence ajoutée avant chaque réponse (la [`Latency`] de `sim_behaviors`).
+    /// Latency added before each response (the [`Latency`] of `sim_behaviors`).
     pub latency: Latency,
-    /// Pannes à injecter ; si plusieurs se déclenchent ensemble, la première de la liste l'emporte.
+    /// Failures to inject; if several trigger together, the first in the list wins.
     pub outages: Vec<GnmiFailure>,
-    /// Graine de la gigue.
+    /// Jitter seed.
     pub seed: u64,
 }
 
-/// Limites du simulateur, pour qu'il résiste à un client malveillant ou fuzzé.
+/// Simulator limits, so that it withstands a malicious or fuzzed client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimulatorGnmiLimits {
-    /// Taille maximale d'un message reçu, en octets (contrôlée **avant** décodage). Défaut : 16 Mio.
+    /// Maximum size of a received message, in bytes (checked **before** decoding). Default: 16 MiB.
     pub message_max: usize,
-    /// Nombre maximal de chemins ou d'opérations par requête. Défaut : 1 024.
+    /// Maximum number of paths or operations per request. Default: 1,024.
     pub max_paths: usize,
-    /// Profondeur maximale d'une valeur JSON. Défaut : 64.
+    /// Maximum depth of a JSON value. Default: 64.
     pub json_max_depth: usize,
-    /// Connexions simultanées. Défaut : 64 ; au-delà, la connexion est fermée.
+    /// Simultaneous connections. Default: 64; beyond that, the connection is closed.
     pub max_connections: usize,
-    /// Flux `Subscribe` simultanés par connexion. Défaut : 16 ; au-delà : `RESOURCE_EXHAUSTED`.
+    /// Simultaneous `Subscribe` streams per connection. Default: 16; beyond that: `RESOURCE_EXHAUSTED`.
     pub flow_max: usize,
-    /// Taille de la file d'attente d'un flux, en **octets** de notifications. Défaut : 16 Mio ;
-    /// au-delà, le flux se termine par `RESOURCE_EXHAUSTED`.
+    /// Size of a stream's queue, in **bytes** of notifications. Default: 16 MiB;
+    /// beyond that, the stream ends with `RESOURCE_EXHAUSTED`.
     pub queue_flow_bytes_max: usize,
-    /// Taille du journal, en **octets** de messages gardés. Défaut : 64 Mio ; au-delà, les entrées
-    /// les plus anciennes sont oubliées (une seule requête de 16 Mio ne remplit donc pas la mémoire
-    /// de dizaines de fois sa taille).
+    /// Size of the log, in **bytes** of kept messages. Default: 64 MiB;
+    /// beyond that, the oldest entries are forgotten (so a single 16 MiB
+    /// request does not fill memory dozens of times its size).
     pub log_max_bytes: usize,
-    /// Délai maximal de la poignée de main TLS ; au-delà la connexion est fermée. Défaut : 5 s.
+    /// Maximum duration of the TLS handshake; beyond that the connection is closed. Default: 5 s.
     pub tls_handshake_timeout: Duration,
-    /// Délai d'inactivité d'une connexion sans flux ouvert ; au-delà elle est fermée. Défaut : 60 s.
+    /// Idle timeout for a connection with no open stream; beyond that it is closed. Default: 60 s.
     pub inactivity_timeout: Duration,
 }
 
@@ -1350,13 +1350,13 @@ impl Default for SimulatorGnmiLimits {
     }
 }
 
-/// Réglages de `Subscribe`.
+/// Settings for `Subscribe`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubscribeSettings {
-    /// Intervalle d'échantillonnage minimal accepté ; en dessous, `INVALID_ARGUMENT`. Défaut : 10 ms
-    /// (les tests restent rapides ; un cible externe est plus lent).
+    /// Minimum accepted sampling interval; below it, `INVALID_ARGUMENT`. Default: 10 ms
+    /// (tests stay fast; external targets typically respond more slowly).
     pub interval_min: Duration,
-    /// `ON_CHANGE` pris en charge. `false` : un abonnement `ON_CHANGE` rend `INVALID_ARGUMENT`.
+    /// `ON_CHANGE` supported. `false`: a `ON_CHANGE` subscription returns `INVALID_ARGUMENT`.
     pub on_change: bool,
 }
 
@@ -1369,10 +1369,10 @@ impl Default for SubscribeSettings {
     }
 }
 
-/// Configuration d'un simulateur gNMI.
+/// Configuration of a gNMI simulator.
 ///
-/// Pas de `PartialEq` : voir `ServerTlsIdentity`. Construire par [`ConfigGnmiSimulator::new_value`]
-/// puis modifier les champs.
+/// No `PartialEq`: see `ServerTlsIdentity`. Build with [`ConfigGnmiSimulator::new_value`]
+/// then modify the fields.
 ///
 /// ```no_run
 /// use nos_testkit::sim_gnmi::{ConfigGnmiSimulator, FixtureTls, OptionsFixtureTls};
@@ -1385,54 +1385,54 @@ impl Default for SubscribeSettings {
 /// ```
 #[derive(Debug, Clone)]
 pub struct ConfigGnmiSimulator {
-    /// Nom du simulateur (journaux, flottes).
+    /// Name of the simulator (logs, fleets).
     pub name: String,
-    /// Adresse d'écoute (port 0 : choisi par le système). **Loopback seulement** (`127.0.0.1` ou
-    /// `[::1]`) : `verify` refuse toute autre adresse sauf si `authorize_listen_outside_loopback`.
+    /// Listen address (port 0: chosen by the system). **Loopback only** (`127.0.0.1` or
+    /// `[::1]`): `verify` refuses any other address unless `authorize_listen_outside_loopback`.
     pub listen: SocketAddr,
-    /// Autorise une écoute hors loopback (banc distribué). Défaut : `false`. Le simulateur n'a aucune
-    /// défense contre un client hostile au-delà de ses limites : ne jamais l'exposer.
+    /// Allows listening off loopback (distributed testbed). Default: `false`. The simulator has no defence
+    /// against a hostile client beyond its limits: never expose it.
     pub authorize_listen_outside_loopback: bool,
-    /// Identité TLS du serveur. Il n'existe **aucun** mode sans TLS.
+    /// TLS identity of the server. There is **no** mode without TLS.
     pub tls: ServerTlsIdentity,
-    /// Authentification des appels.
+    /// Authentication of calls.
     pub authentication: GnmiAuthentication,
-    /// Version de gNMI annoncée.
+    /// Announced gNMI version.
     pub version_gnmi: String,
-    /// Encodages annoncés et acceptés. Un encodage demandé hors de cette liste : `UNIMPLEMENTED`
+    /// Announced and accepted encodings. An encoding requested outside this list: `UNIMPLEMENTED`
     /// (`gNMI-spec-3.3.1-MUST-3`).
     pub encodings: Vec<ControlEncoding>,
-    /// Modèles annoncés par `Capabilities` (cible « particularités de marque » : `c02`).
+    /// Models announced by `Capabilities` (target "vendor quirks": `c02`).
     pub models: Vec<ModelControl>,
-    /// Origine prise quand le chemin n'en porte pas (texte vide : `native`).
+    /// Origin used when the path does not carry one (empty text: `native`).
     pub origin_by_default: String,
-    /// Schémas légers, par origine (clé vide : sans origine).
+    /// Light schemas, per origin (empty key: no origin).
     pub schemas: BTreeMap<String, LightGnmiSchema>,
-    /// Données initiales, par origine : un objet JSON RFC 7951 aux noms **locaux** (sans module) ;
-    /// une liste est un tableau d'objets qui portent leurs clés.
+    /// Initial data, per origin: an RFC 7951 JSON object with **local** names (no module);
+    /// a list is an array of objects that carry their keys.
     pub data_initial: BTreeMap<String, Value>,
-    /// Mode du magasin.
+    /// Store mode.
     pub mode_datastore: ModeDatastore,
-    /// Particularités d'équipement.
+    /// Device quirks.
     pub quirks: GnmiQuirks,
-    /// Défauts volontaires (tests du kit seulement).
+    /// Deliberate defaults (kit tests only).
     pub defaults: SimulatedDefaults,
-    /// Latence et pannes.
+    /// Latency and failures.
     pub behaviors: GnmiBehaviors,
-    /// Réglages de `Subscribe`.
+    /// Settings of `Subscribe`.
     pub subscribe: SubscribeSettings,
-    /// Limites.
+    /// Limits.
     pub limits: SimulatorGnmiLimits,
-    /// Horodatage fixe en nanosecondes (`None` : horloge système) : pour des tests déterministes.
+    /// Fixed timestamp in nanoseconds (`None`: system clock): for deterministic tests.
     pub timestamp_fixed_ns: Option<i64>,
-    /// Garde le journal des requêtes. Défaut : `true`.
+    /// Keeps the request log. Default: `true`.
     pub write_log: bool,
 }
 
 impl ConfigGnmiSimulator {
-    /// Configuration par défaut : écoute `127.0.0.1:0`, aucune authentification d'appel, gNMI
-    /// `0.10.0`, encodages `JSON_IETF` et `JSON`, aucun modèle, aucune donnée, `Standard`, aucune
-    /// particularité ni défaut, comportements neutres, journal actif.
+    /// Default configuration: listens on `127.0.0.1:0`, no call authentication, gNMI
+    /// `0.10.0`, encodings `JSON_IETF` and `JSON`, no model, no data, `Standard`, no quirk or default,
+    /// neutral behaviours, log active.
     ///
     /// ```no_run
     /// use nos_testkit::sim_gnmi::{ConfigGnmiSimulator, FixtureTls, OptionsFixtureTls};
@@ -1467,9 +1467,9 @@ impl ConfigGnmiSimulator {
         }
     }
 
-    /// Contrôle la configuration sans réseau : adresse d'écoute loopback (sauf option), certificat et
-    /// clé lisibles, au moins un encodage, schémas cohérents (clés de liste présentes), motifs de
-    /// pannes analysables, limites et délais non nuls. Rend [`TestkitError::Configuration`] ou [`TestkitError::Tls`].
+    /// Checks the configuration without network: loopback listen address (unless option), certificate and
+    /// key readable, at least one encoding, consistent schemas (list keys present), failure patterns
+    /// parsable, limits and timeouts non-zero. Returns [`TestkitError::Configuration`] or [`TestkitError::Tls`].
     pub fn verify(&self) -> Result<(), TestkitError> {
         _verify_proto_types();
         if self.name.is_empty() {
@@ -1529,7 +1529,7 @@ impl ConfigGnmiSimulator {
 }
 
 // ---------------------------------------------------------------------------
-// Journal des requêtes
+// Request log
 // ---------------------------------------------------------------------------
 
 /// RPC gNMI.
@@ -1541,58 +1541,58 @@ pub enum RpcGnmi {
     Get,
     /// `Set`.
     Set,
-    /// `Subscribe` (un message de flux = une entrée du journal).
+    /// `Subscribe` (one stream message = one log entry).
     Subscribe,
 }
 
-/// Ce que le simulateur a fait d'une requête.
+/// What the simulator did with a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SimulatedDecision {
-    /// Traitée normalement ; code `OK`.
+    /// Handled normally; code `OK`.
     Processed,
-    /// Terminée par un statut d'erreur (rien appliqué, sauf `applied_one`).
+    /// Ended with an error status (nothing applied, except `applied_one`).
     Status {
-        /// Code gRPC rendu.
+        /// gRPC code returned.
         code: i32,
-        /// Vrai si la transaction a été **appliquée** avant de rendre l'erreur (panne
-        /// `StatusAfterApplication` ou `CutAfterApply`).
+        /// True if the transaction was **applied** before
+        /// the error was returned (`StatusAfterApplication` or `CutAfterApply` failure).
         applied_one: bool,
     },
-    /// Connexion coupée par une panne.
+    /// Connection cut by a failure.
     Severed {
-        /// Vrai si la transaction a été appliquée avant la coupure.
+        /// True if the transaction was applied before the cut.
         applied_one: bool,
     },
-    /// Aucune réponse (panne `Silent`).
+    /// No response (`Silent` failure).
     Quiet,
 }
 
-/// Une requête reçue, telle que le simulateur l'a vue.
+/// A request received, as the simulator saw it.
 ///
-/// **Aucun secret** : les métadonnées (mot de passe) ne sont pas gardées, seulement le nom
-/// d'utilisateur. Les octets sont la **configuration envoyée** : à ne pas copier dans un rapport.
+/// **No secret**: metadata (password) is not kept, only the user name. The bytes are the
+/// **configuration sent**: do not copy them into a report.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CapturedGnmiRequest {
-    /// Numéro d'ordre (à partir de 1), pour tout le simulateur.
+    /// Sequence number (from 1), for the whole simulator.
     pub number_value: u64,
-    /// Numéro de la connexion (à partir de 1).
+    /// Connection number (from 1).
     pub connection: u64,
     /// RPC.
     pub rpc: RpcGnmi,
-    /// Instant de réception, en nanosecondes depuis l'époque Unix.
+    /// Reception time, in nanoseconds since the Unix epoch.
     pub received_to_ns: i64,
-    /// Message protobuf **exact** reçu (sans l'en-tête gRPC de 5 octets, sans métadonnées), pour
-    /// comparer avec ce que le client dit avoir envoyé. L'exactitude est tenue par un **codec brut**
-    /// côté serveur : le service reçoit les octets du fil sans les décoder ni les ré-encoder ; le
-    /// simulateur les décode ensuite lui-même avec [`decode_set_request`]. La **compression gRPC
-    /// est refusée** (`grpc-encoding` autre que `identity` : `UNIMPLEMENTED`), sinon les octets
-    /// gardés ne seraient pas ceux du fil.
+    /// **Exact** protobuf message received (without the 5-byte gRPC header,
+    /// without metadata), to compare with what the client says it sent. Exactness
+    /// is ensured by a **raw codec** on the server side: the service receives the
+    /// wire bytes without decoding or re-encoding them; the simulator then decodes
+    /// them itself with [`decode_set_request`]. **gRPC compression is refused** (`grpc-encoding` other than `identity`:
+    /// `UNIMPLEMENTED`), otherwise the kept bytes would not be the wire bytes.
     pub bytes: Vec<u8>,
-    /// Nom d'utilisateur annoncé dans les métadonnées, s'il y en a un.
+    /// User name announced in the metadata, if any.
     pub user: Option<String>,
-    /// Vrai si l'authentification d'appel a réussi (ou n'est pas exigée).
+    /// True if call authentication succeeded (or is not required).
     pub authenticated: bool,
-    /// Décision du simulateur.
+    /// Simulator decision.
     pub decision: SimulatedDecision,
 }
 
@@ -1608,10 +1608,10 @@ impl fmt::Debug for CapturedGnmiRequest {
 }
 
 impl CapturedGnmiRequest {
-    /// Décode les octets en `SetRequest` (rend `None` si `rpc` n'est pas `Set`). Utilise
-    /// [`decode_set_request`], **le même décodeur que le simulateur** (ce que le simulateur a
-    /// appliqué est ce que le kit relit), et **pas** celui de `nos-connect` : c'est ce qui rend la
-    /// preuve indépendante.
+    /// Decodes the bytes into `SetRequest` (returns `None` if `rpc` is not `Set`).
+    /// Uses [`decode_set_request`], **the same decoder as the simulator** (what the
+    /// simulator applied is what the kit re-reads), and **not** the
+    /// one of `nos-connect`: this is what makes the proof independent.
     ///
     /// ```no_run
     /// # fn f(request: &nos_testkit::sim_gnmi::CapturedGnmiRequest) -> Result<(), nos_testkit::sim_gnmi::TestkitError> {
@@ -1628,7 +1628,7 @@ impl CapturedGnmiRequest {
         decode_set_request(&self.bytes).map(Some)
     }
 
-    /// Décode les octets en `GetRequest` (rend `None` si `rpc` n'est pas `Get`).
+    /// Decodes the bytes into `GetRequest` (returns `None` if `rpc` is not `Get`).
     pub fn request_get(&self) -> Result<Option<GetRequest>, TestkitError> {
         if self.rpc != RpcGnmi::Get {
             return Ok(None);
@@ -1671,8 +1671,8 @@ fn decode_get_request(bytes: &[u8]) -> Result<GetRequest, TestkitError> {
     })
 }
 
-/// Décode un `SetRequest` protobuf (limites de [`SimulatorGnmiLimits`] par défaut ; ne panique
-/// jamais, rend [`TestkitError::Protocol`]).
+/// Decodes a `SetRequest` protobuf (default limits of
+/// [`SimulatorGnmiLimits`]; never panics, returns [`TestkitError::Protocol`]).
 pub fn decode_set_request(bytes: &[u8]) -> Result<SetRequest, TestkitError> {
     use prost::Message;
     if bytes.len() > SimulatorGnmiLimits::default().message_max {
@@ -1710,8 +1710,8 @@ pub fn decode_set_request(bytes: &[u8]) -> Result<SetRequest, TestkitError> {
     Ok(request)
 }
 
-/// Encode une [`SetRequest`] en `SetRequest` protobuf (inverse de [`decode_set_request`] ; sert aux
-/// propriétés d'aller-retour et à envoyer une requête fabriquée).
+/// Encodes a [`SetRequest`] into `SetRequest` protobuf (inverse of [`decode_set_request`]; used for round-trip properties and to send
+/// a crafted request).
 pub fn encode_set_request(request: &SetRequest) -> Result<Vec<u8>, TestkitError> {
     use prost::Message;
     let mut raw = proto::SetRequest {
@@ -1862,7 +1862,7 @@ fn update_to_proto(u: &UpdateControl) -> Result<proto::Update, TestkitError> {
 }
 
 // ---------------------------------------------------------------------------
-// Simulateur
+// Simulator
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
@@ -2203,7 +2203,7 @@ impl tonic::transport::server::Connected for TcpFlow {
     }
 }
 
-#[expect(clippy::result_large_err)] // tonic::Status est imposé par la signature gRPC.
+#[expect(clippy::result_large_err)] // tonic::Status is imposed by the gRPC signature.
 fn auth(request: &Request<impl Sized>, config: &ConfigGnmiSimulator) -> Result<(), Status> {
     if let GnmiAuthentication::Credentials(accepted_items) = &config.authentication {
         let u = request
@@ -2639,7 +2639,7 @@ fn json_update_indexed_internal(
                     outcome
                 }
             } else if !map.contains_key(&first.name) {
-                // Liste encore absente : une écriture la crée avec son premier élément.
+                // List still absent: a write creates it with its first item.
                 if value.is_none() {
                     return true;
                 }
@@ -2682,8 +2682,8 @@ fn json_update_indexed_internal(
     }
 }
 
-/// Texte d'une valeur de clé de liste : une clé de chemin gNMI est du texte, la valeur JSON
-/// correspondante peut être une chaîne, un nombre ou un booléen (`vlan-id`, `prefix-length`…).
+/// Text of a list key value: a gNMI path key is text; the corresponding JSON value may be a string,
+/// a number or a boolean (`vlan-id`, `prefix-length`…).
 fn key_text(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
@@ -2733,7 +2733,7 @@ fn validate_depth(value: &Value, max: usize, depth: usize) -> bool {
     }
 }
 
-#[expect(clippy::result_large_err)] // Les erreurs gRPC gardent leur statut et leur message.
+#[expect(clippy::result_large_err)] // gRPC errors keep their status and message.
 fn validate_value(
     schema: &LightGnmiSchema,
     path: &[ControlItem],
@@ -2836,7 +2836,7 @@ fn validate_value(
     }
 }
 
-#[expect(clippy::result_large_err)] // Les erreurs gRPC gardent leur statut et leur message.
+#[expect(clippy::result_large_err)] // gRPC errors keep their status and message.
 fn validate_key_lists(schema: &LightGnmiSchema, path: &[ControlItem]) -> Result<(), Status> {
     for list in &schema.lists {
         let Ok(pattern) = ControlPath::parse(&list.path) else {
@@ -3431,7 +3431,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
             .map(|p| (0_i32, Some(p), None))
             .chain(r.replace.into_iter().map(|u| (1_i32, u.path, u.val)))
             .chain(r.update.into_iter().map(|u| (2_i32, u.path, u.val)))
-            // Le magasin léger n'agrège pas les listes : UNION_REPLACE suit la sémantique UPDATE.
+            // The light store does not aggregate lists: UNION_REPLACE follows UPDATE semantics.
             .chain(r.union_replace.into_iter().map(|u| (3_i32, u.path, u.val)))
             .collect();
         let mut failure = None;
@@ -4020,7 +4020,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
     }
 }
 
-#[expect(clippy::result_large_err)] // Le decodeur fournit directement le statut gRPC.
+#[expect(clippy::result_large_err)] // The decoder provides the gRPC status directly.
 fn proto_value(v: proto::TypedValue) -> Result<Value, Status> {
     use proto::typed_value::Value as V;
     match v
@@ -4124,19 +4124,19 @@ fn decoder_base64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Point d'entrée du simulateur gNMI.
+/// Entry point of the gNMI simulator.
 #[derive(Debug)]
 pub struct GnmiSimulator;
 
 impl GnmiSimulator {
-    /// Démarre un simulateur : écoute TCP, TLS (TLS 1.2 minimum, ALPN `h2`), service gNMI.
+    /// Starts a simulator: TCP listener, TLS (TLS 1.2 minimum, ALPN `h2`), gNMI service.
     ///
-    /// Vérifie d'abord la configuration ([`ConfigGnmiSimulator::verify`]). Sortie : la poignée
-    /// qui l'interroge et l'arrête. Écart au texte du paquet (`start(config) -> Result<Self>`) :
-    /// `start` est sur `GnmiSimulator` et rend la poignée, comme `Simulator::start` de
-    /// NETCONF.
+    /// Checks the configuration first ([`ConfigGnmiSimulator::verify`]). Output: the
+    /// handle that queries and stops it. Deviation from
+    /// the package text (`start(config) -> Result<Self>`): `start` is on `GnmiSimulator` and returns
+    /// the handle, like `Simulator::start` of NETCONF.
     ///
-    /// Erreurs : [`TestkitError::Configuration`], [`TestkitError::Tls`], [`TestkitError::Listen`].
+    /// Errors: [`TestkitError::Configuration`], [`TestkitError::Tls`], [`TestkitError::Listen`].
     ///
     /// ```no_run
     /// use nos_testkit::sim_gnmi::{ConfigGnmiSimulator, GnmiSimulator};
@@ -4230,9 +4230,9 @@ impl GnmiSimulator {
                 let _ = server
                     .add_service(
                         proto::g_nmi_server::GNmiServer::new(serving_state)
-                            // Tonic renvoie OUT_OF_RANGE avant d'entrer dans le service lorsque
-                            // sa limite est plus basse que le message; garder sa limite au moins
-                            // à 4 Mio permet au contrôle applicatif de rendre RESOURCE_EXHAUSTED.
+                            // Tonic returns OUT_OF_RANGE before entering the service when its
+                            // limit is lower than the message; keeping its limit at least at 4
+                            // MiB lets the application check return RESOURCE_EXHAUSTED.
                             .max_decoding_message_size(message_max.max(4 * 1024 * 1024)),
                     )
                     .serve_with_incoming_shutdown(incoming, async {
@@ -4253,7 +4253,7 @@ impl GnmiSimulator {
     }
 }
 
-/// Poignée d'un simulateur gNMI démarré (`Send + Sync`).
+/// Handle of a started gNMI simulator (`Send + Sync`).
 pub struct GnmiSimulatorHandle {
     name: String,
     address: SocketAddr,
@@ -4273,23 +4273,23 @@ impl fmt::Debug for GnmiSimulatorHandle {
 }
 
 impl GnmiSimulatorHandle {
-    /// Nom du simulateur.
+    /// Name of the simulator.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Adresse réelle d'écoute (le port choisi si la configuration demandait le port 0).
+    /// Actual listen address (the port chosen if the configuration asked for port 0).
     pub fn address(&self) -> SocketAddr {
         self.address
     }
 
-    /// Empreinte SHA-256 du certificat servi (DER), 64 chiffres hexadécimaux minuscules.
+    /// SHA-256 fingerprint of the served certificate (DER), 64 lowercase hexadecimal digits.
     pub fn fingerprint_certificate(&self) -> String {
         self.fingerprint.clone()
     }
 
-    /// Copie du journal des requêtes reçues, de la plus ancienne à la plus récente. Vide si
-    /// `write_log` est faux.
+    /// Copy of the log of received requests, from
+    /// oldest to newest. Empty if `write_log` is false.
     ///
     /// ```no_run
     /// # fn f(sim: &nos_testkit::sim_gnmi::GnmiSimulatorHandle) {
@@ -4310,14 +4310,14 @@ impl GnmiSimulatorHandle {
             .unwrap_or_default()
     }
 
-    /// Vide le journal (la numérotation continue).
+    /// Empties the log (numbering continues).
     pub fn clear_log(&self) {
         if let Ok(mut g) = self.state.log.lock() {
             g.clear();
         }
     }
 
-    /// Données courantes d'une origine (clé vide : sans origine), ou `None` si elle n'existe pas.
+    /// Current data of an origin (empty key: no origin), or `None` if it does not exist.
     pub fn data(&self, origin: &str) -> Option<Value> {
         let start = Instant::now();
         loop {
@@ -4331,8 +4331,8 @@ impl GnmiSimulatorHandle {
         }
     }
 
-    /// Remplace toutes les données d'une origine, **hors bande** (comme un changement fait sur la
-    /// console de l'équipement) : les flux `ON_CHANGE` ouverts reçoivent la notification.
+    /// Replaces all data of an origin, **out of band** (like a change made on the device console):
+    /// open `ON_CHANGE` streams receive the notification.
     pub fn replace_data(&self, origin: &str, data: Value) -> Result<(), TestkitError> {
         let mut data_current = self.lock_write()?;
         data_current.insert(origin.to_owned(), data);
@@ -4340,12 +4340,12 @@ impl GnmiSimulatorHandle {
         Ok(())
     }
 
-    /// Écrit une valeur à un chemin, hors bande (voir `replace_data`). Sert au contrôle
-    /// `KIT-10` (détection d'un écart hors bande). Le chemin est validé comme celui d'un `update`.
-    /// Prend le **même verrou** qu'un `Set` : deux `Set`, ou un `Set` et une écriture hors bande,
-    /// se **sérialisent** (la copie est prise sous le verrou, l'échange fait sous le verrou) : aucune
-    /// mise à jour n'est perdue.
-    #[expect(clippy::result_large_err)] // La validation réutilise les erreurs gRPC du Set.
+    /// Writes a value at a path, out of band (see `replace_data`). Used for the `KIT-10`
+    /// check (detection of out-of-band drift). The path is validated like
+    /// that of a `update`. Takes the **same lock** as a `Set`: two `Set`, or a `Set` and
+    /// an out-of-band write, are **serialized** (the copy is taken under the
+    /// lock, the exchange done under the lock): no update is lost.
+    #[expect(clippy::result_large_err)] // Validation reuses the gRPC errors of the Set.
     pub fn write_out_of_band(
         &self,
         path: &ControlPath,
@@ -4376,7 +4376,7 @@ impl GnmiSimulatorHandle {
         }
     }
 
-    /// Supprime un chemin, hors bande (sans erreur si absent).
+    /// Deletes a path, out of band (no error if absent).
     pub fn delete_out_of_band(&self, path: &ControlPath) -> Result<(), TestkitError> {
         let origin = path
             .origin
@@ -4410,7 +4410,7 @@ impl GnmiSimulatorHandle {
         }
     }
 
-    /// Remplace la liste des pannes à chaud (les compteurs repartent de zéro).
+    /// Replaces the list of hot failures (the counters restart from zero).
     pub fn define_failures(&self, outages: Vec<GnmiFailure>) {
         if let Ok(mut active_set) = self.state.outages.lock() {
             active_set.exhausted_all = vec![false; outages.len()];
@@ -4420,7 +4420,7 @@ impl GnmiSimulatorHandle {
         }
     }
 
-    /// Nombre de requêtes reçues pour un RPC depuis le démarrage (le journal vidé ne les efface pas).
+    /// Number of requests received for an RPC since start-up (emptying the log does not erase them).
     pub fn counter_requests(&self, rpc: RpcGnmi) -> u64 {
         self.state
             .counters
@@ -4430,17 +4430,17 @@ impl GnmiSimulatorHandle {
             .unwrap_or(0)
     }
 
-    /// Nombre de connexions TLS ouvertes en ce moment.
+    /// Number of TLS connections currently open.
     pub fn open_connections(&self) -> usize {
         self.state.connections.load(Ordering::Relaxed)
     }
 
-    /// Nombre de flux `Subscribe` ouverts en ce moment.
+    /// Number of open `Subscribe` streams at this moment.
     pub fn flows_open(&self) -> usize {
         self.state.flow.load(Ordering::Relaxed)
     }
 
-    /// Arrête le simulateur : ferme l'écoute, les connexions et les flux.
+    /// Stops the simulator: closes the listener, the connections and the streams.
     pub async fn stop(mut self) {
         self.state.stopping.store(true, Ordering::Relaxed);
         if let Some(tx) = self.stopping.take() {
@@ -4454,23 +4454,23 @@ impl GnmiSimulatorHandle {
 }
 
 // ---------------------------------------------------------------------------
-// Client de contrôle
+// Control client
 // ---------------------------------------------------------------------------
 
-/// Comment le client vérifie le certificat du serveur. Il n'existe **aucune** option qui ne
-/// vérifie pas (`gNMI-spec-3.1-MUST-1`).
+/// How the client verifies the server certificate. There
+/// is **no** option that does not verify (`gNMI-spec-3.1-MUST-1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TlsControlVerification {
-    /// Chaîne vers cette autorité seulement (PEM), nom et dates vérifiés. Aucune racine système.
+    /// Chain to this authority only (PEM), name and dates verified. No system root.
     Authority(String),
-    /// Égalité de l'empreinte SHA-256 du certificat feuille (64 chiffres hexadécimaux) et dates ;
-    /// le nom n'est pas contrôlé. Pour un cible externe à certificat auto-signé.
+    /// Equality of the SHA-256 fingerprint of the leaf certificate (64 hexadecimal digits) and dates;
+    /// the name is not checked. For an external target with a self-signed certificate.
     Fingerprint(String),
 }
 
-/// Paramètres de connexion du client de contrôle.
+/// Connection parameters of the control client.
 ///
-/// `Debug` ne montre aucun secret.
+/// `Debug` shows no secret.
 ///
 /// ```
 /// use nos_testkit::sim_gnmi::{GnmiControlParameters, TlsControlVerification};
@@ -4483,24 +4483,24 @@ pub enum TlsControlVerification {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GnmiControlParameters {
-    /// Adresse de l'équipement ou du simulateur.
+    /// Address of the device or simulator.
     pub address: SocketAddr,
-    /// Nom à vérifier dans le certificat (mode `Authority`) et envoyé en SNI.
+    /// Name to check in the certificate (mode `Authority`) and sent as SNI.
     pub tls_name: String,
-    /// Vérification du certificat.
+    /// Certificate verification.
     pub verification: TlsControlVerification,
-    /// Nom d'utilisateur (métadonnée `username`).
+    /// User name (metadata `username`).
     pub user: Option<String>,
-    /// Mot de passe (métadonnée `password`).
+    /// Password (metadata `password`).
     pub password: Option<SecretGnmi>,
-    /// Délai de chaque opération (connexion comprise). Défaut : 10 s.
+    /// Timeout of each operation (connection included). Default: 10 s.
     pub timeout: Duration,
-    /// Taille maximale d'un message reçu, en octets. Défaut : 16 Mio.
+    /// Maximum size of a received message, in bytes. Default: 16 MiB.
     pub message_max: usize,
 }
 
 impl GnmiControlParameters {
-    /// Paramètres sans identifiants, délai 10 s, message 16 Mio.
+    /// Parameters without credentials, timeout 10 s, message 16 MiB.
     pub fn new(
         address: SocketAddr,
         tls_name: &str,
@@ -4517,8 +4517,8 @@ impl GnmiControlParameters {
         }
     }
 
-    /// Ajoute des identifiants (métadonnées d'appel, marquées sensibles : ni traces ni journal ne
-    /// les voient).
+    /// Adds credentials (call metadata, marked
+    /// sensitive: neither traces nor logs see them).
     pub fn with_credentials(
         mut self,
         user: &str,
@@ -4530,16 +4530,16 @@ impl GnmiControlParameters {
     }
 }
 
-/// Client gNMI de contrôle (`Send + Sync`) : un canal gRPC TLS, des appels `&self`.
+/// gNMI control client (`Send + Sync`): a TLS gRPC channel, `&self` calls.
 ///
-/// Il ne dépend d'aucune crate produit. Il sert à vérifier le simulateur **ou un équipement
-/// externe** en boîte noire. Il peut fabriquer des requêtes invalides (chemin à nom vide, charge
-/// JSON corrompue, octets bruts) pour éprouver la cible. **Asynchrone seulement** : un test
-/// synchrone démarre son propre runtime Tokio.
+/// It depends on no product crate. It is used to verify the simulator **or
+/// an external device** as a black box. It can craft invalid requests (path
+/// with empty name, corrupt JSON payload, raw bytes) to stress the target.
+/// **Asynchronous only**: a synchronous test starts its own Tokio runtime.
 ///
-/// Chaque appel est borné par `GnmiControlParameters::timeout` : sans réponse, il rend
-/// [`TestkitError::TimeoutExceeded`] ; un statut d'erreur est rendu en [`TestkitError::Status`]
-/// (code conservé, `set_results` rempli si l'équipement donne des détails).
+/// Each call is bounded by `GnmiControlParameters::timeout`: without a response, it
+/// returns [`TestkitError::TimeoutExceeded`]; an error status is returned in [`TestkitError::Status`] (code
+/// kept, `set_results` filled if the device gives details).
 pub struct GnmiControlClient {
     parameters: GnmiControlParameters,
     client: tokio::sync::Mutex<proto::g_nmi_client::GNmiClient<tonic::transport::Channel>>,
@@ -4585,12 +4585,12 @@ impl GnmiControlClient {
         }
         Ok(request)
     }
-    /// Ouvre le canal : TCP, TLS (certificat vérifié selon `verification`, TLS 1.2 minimum, ALPN
-    /// `h2`). N'appelle **pas** `Capabilities` (contrairement à `ClientGnmi::connect` de
-    /// `nos-connect`) : le testkit doit pouvoir éprouver un appel sans identifiants.
+    /// Opens the channel: TCP, TLS (certificate verified according to `verification`, TLS 1.2 minimum, ALPN `h2`).
+    /// Does **not** call `Capabilities` (unlike `ClientGnmi::connect` of `nos-connect`): the testkit must be able to exercise a call without
+    /// credentials.
     ///
-    /// Erreurs : [`TestkitError::Tls`] (certificat refusé, empreinte différente, expiré, nom
-    /// faux), [`TestkitError::Transport`], [`TestkitError::TimeoutExceeded`].
+    /// Errors: [`TestkitError::Tls`] (certificate refused, different
+    /// fingerprint, expired, wrong name), [`TestkitError::Transport`], [`TestkitError::TimeoutExceeded`].
     pub async fn connect(
         parameters: GnmiControlParameters,
     ) -> Result<GnmiControlClient, TestkitError> {
@@ -4836,7 +4836,7 @@ impl GnmiControlClient {
         Ok(GetControlResponse { notifications })
     }
 
-    /// `Set` : **un** `SetRequest` pour toute la demande.
+    /// `Set`: **one** `SetRequest` for the whole request.
     pub async fn write(&self, request: &SetRequest) -> Result<SetControlResponse, TestkitError> {
         let mut raw = proto::SetRequest {
             prefix: request.path_prefix.as_ref().map(prefix_to_proto),
@@ -4880,9 +4880,9 @@ impl GnmiControlClient {
         })
     }
 
-    /// Ouvre un flux `Subscribe` et envoie la `SubscriptionList`. Le flux rend d'abord les
-    /// notifications de l'état courant puis `SyncTerminated` (sauf `changes_only`, qui
-    /// n'envoie que `SyncTerminated`).
+    /// Opens a `Subscribe` stream and sends the `SubscriptionList`. The stream
+    /// first returns the notifications of the current state,
+    /// then `SyncTerminated` (unless `changes_only`, which only sends `SyncTerminated`).
     pub async fn subscribe_to(
         &self,
         request: &SubscribeRequest,
@@ -4962,9 +4962,9 @@ impl GnmiControlClient {
         })
     }
 
-    /// Envoie des octets **bruts** comme message d'un RPC unaire (`Capabilities`, `Get`, `Set`) et
-    /// rend les octets bruts de la réponse. Pour éprouver une cible avec un protobuf corrompu ou un
-    /// message trop gros (`BRIEF-TEST-7`). `Subscribe` n'est pas permis ici (utiliser `subscribe_to`).
+    /// Sends **raw** bytes as a message of a unary RPC (`Capabilities`, `Get`, `Set`) and returns the raw bytes of the
+    /// response. To exercise a target with a corrupt protobuf or an oversized message (`BRIEF-TEST-7`). `Subscribe` is not
+    /// allowed here (use `subscribe_to`).
     pub async fn call_bytes(
         &self,
         rpc: RpcGnmi,
@@ -5003,7 +5003,7 @@ impl GnmiControlClient {
         }
     }
 
-    /// Ferme le canal.
+    /// Closes the channel.
     pub async fn close(self) {
         let senders = self
             .senders
@@ -5269,7 +5269,7 @@ fn notification_from_proto(
     })
 }
 
-/// Flux `Subscribe` ouvert par [`GnmiControlClient::subscribe_to`].
+/// `Subscribe` stream opened by [`GnmiControlClient::subscribe_to`].
 pub struct SubscriptionFlow {
     mode: SubscriptionMode,
     sender: Arc<SendSubscribeSlot>,
@@ -5286,14 +5286,14 @@ impl fmt::Debug for SubscriptionFlow {
 }
 
 impl SubscriptionFlow {
-    /// Mode de la liste d'abonnements de ce flux.
+    /// Mode of this stream's subscription list.
     pub fn mode(&self) -> SubscriptionMode {
         self.mode
     }
 
-    /// Attend l'événement suivant, au plus `timeout`. `Ok(None)` : le serveur a fermé le flux avec le
-    /// statut `OK` (fin d'un `ONCE`). Un statut d'erreur du serveur : [`TestkitError::Status`].
-    /// Aucun événement dans le délai : [`TestkitError::TimeoutExceeded`] (le flux reste ouvert).
+    /// Waits for the next event, at most `timeout`. `Ok(None)`: the server closed the
+    /// stream with status `OK` (end of a `ONCE`). A server error status: [`TestkitError::Status`].
+    /// No event within the timeout: [`TestkitError::TimeoutExceeded`] (the stream stays open).
     pub async fn next(
         &mut self,
         timeout: Duration,
@@ -5321,8 +5321,8 @@ impl SubscriptionFlow {
         }
     }
 
-    /// `POLL` : envoie un message `Poll` ; la réponse (notifications puis `SyncTerminated`) se
-    /// lit avec `next`. Sur un flux qui n'est pas `POLL`, l'équipement répond `INVALID_ARGUMENT`.
+    /// `POLL`: sends a `Poll` message; the response (notifications, then `SyncTerminated`) is read with `next`. On a stream
+    /// that is not `POLL`, the device answers `INVALID_ARGUMENT`.
     pub async fn query(&mut self) -> Result<(), TestkitError> {
         if self.mode != SubscriptionMode::Poll {
             return Err(TestkitError::Status {
@@ -5344,7 +5344,7 @@ impl SubscriptionFlow {
             })
     }
 
-    /// Annule le RPC (le client met fin à l'abonnement : `gNMI-spec-3.5.1.1-MUST-2`).
+    /// Cancels the RPC (the client ends the subscription: `gNMI-spec-3.5.1.1-MUST-2`).
     pub async fn close(self) {
         self.stopping.abort();
     }
@@ -5382,7 +5382,7 @@ mod tests {
     }
 
     fn list_subscribe_factory(mode: u8) -> Vec<u8> {
-        let subscription = field_bytes(1, &[]); // chemin racine, sérialisé comme sous-message vide
+        let subscription = field_bytes(1, &[]); // root path, serialized as an empty sub-message
         let mut list = field_bytes(2, &subscription);
         list.extend([0x28, mode]); // field 5: SubscriptionList.mode (ONCE=1, POLL=2)
         field_bytes(1, &list)
@@ -5410,7 +5410,7 @@ mod tests {
             .await
             .expect("client connecté");
 
-            // Ces octets suivent les tags OpenConfig écrits ici, indépendamment du .proto généré.
+            // These bytes follow the OpenConfig tags written here, independently of the generated .proto.
             let raw = list_subscribe_factory(mode);
             let list = match proto::SubscribeRequest::decode(raw.as_slice())
                 .expect("octets protobuf valides")
@@ -5791,7 +5791,7 @@ mod tests {
             false
         ));
         assert_eq!(root["protocols"]["protocol"], serde_json::json!([value]));
-        // Une suppression sur une liste absente ne crée rien.
+        // A deletion on an absent list creates nothing.
         let mut empty = serde_json::json!({});
         assert!(json_update(&mut empty, &path, None, false));
         assert_eq!(empty, serde_json::json!({}));

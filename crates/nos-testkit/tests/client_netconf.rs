@@ -1,12 +1,12 @@
-//! Tests d'acceptation (WP017T) du client NETCONF de test (`client_netconf`).
+//! Acceptance tests (WP017T) of the test NETCONF client (`client_netconf`).
 //!
-//! Le client est essayé contre le simulateur (WP015) et contre de faux serveurs SSH écrits
-//! ici (`russh`) pour les cas que le simulateur ne sait pas produire : `<hello>` sans
-//! `<session-id>`, mauvais `message-id`, serveur muet, trames découpées de façon hostile.
+//! The client is tried against the simulator (WP015) and against fake SSH servers written
+//! here (`russh`) for the cases the simulator cannot produce: `<hello>` without
+//! `<session-id>`, wrong `message-id`, silent server, frames split in a hostile way.
 //!
-//! Consigne du contrat (§13) : tant que les WP de code ne sont pas livrés, le `Debug` de
-//! `Authentication`, de `Secret`, de `ConnectionParameters` et de `ConfigSimulator`
-//! panique. Aucun de ces types n'est formaté hors du test `secret_masked`.
+//! Contract instruction (§13): as long as the code WP are not delivered, the `Debug` of
+//! `Authentication`, of `Secret`, of `ConnectionParameters` and of `ConfigSimulator`
+//! panics. None of these types is formatted outside the `secret_masked` test.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -38,28 +38,28 @@ const CONFIG_E1: &str = r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
 const SCHEMA: &str = "lists:\n  - path: /{urn:nos:test:ifs}interfaces/{urn:nos:test:ifs}interface\n    keys: [name]\n";
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect : le lint du workspace vise aussi les fonctions
-// d'aide d'un fichier de tests)
+// General helpers (no unwrap or expect: the workspace lint also targets the helper functions
+// of a test file)
 // ---------------------------------------------------------------------------------------
 
-/// Déballe un `Result` en citant le contexte.
+/// Unwraps a `Result` while citing the context.
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
     outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-/// Déballe un `Option` en citant le contexte.
+/// Unwraps a `Option` while citing the context.
 fn some<T>(option: Option<T>, context: &str) -> T {
     option.unwrap_or_else(|| panic!("{context} : valeur absente"))
 }
 
-/// Borne la durée d'un test : un blocage devient un échec.
+/// Bounds the duration of a test: a block becomes a failure.
 async fn bound<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(60), future)
         .await
         .unwrap_or_else(|_| panic!("délai du test dépassé"))
 }
 
-/// Chaîne aléatoire (hexadécimale, 32 chiffres) précédée de `path_prefix`, générée à l'exécution.
+/// Random string (hexadecimal, 32 digits) preceded by `path_prefix`, generated at run time.
 fn random(path_prefix: &str) -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
@@ -78,7 +78,7 @@ fn random(path_prefix: &str) -> String {
     output
 }
 
-/// Graine de 32 octets pour une clé d'hôte éphémère.
+/// 32-byte seed for an ephemeral host key.
 fn seed() -> [u8; 32] {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
@@ -92,7 +92,7 @@ fn seed() -> [u8; 32] {
     bytes
 }
 
-/// Un port TCP qui ne répond pas (libéré aussitôt après l'avoir réservé).
+/// A TCP port that does not answer (released right after being reserved).
 fn port_closed() -> u16 {
     let listen = ok(
         std::net::TcpListener::bind(("127.0.0.1", 0)),
@@ -101,7 +101,7 @@ fn port_closed() -> u16 {
     ok(listen.local_addr(), "adresse locale").port()
 }
 
-/// Valeur d'un attribut sans espace de noms.
+/// Value of an attribute without a namespace.
 fn attribute(node: &NodeXml, name: &str) -> Option<String> {
     node
         .attributes
@@ -110,7 +110,7 @@ fn attribute(node: &NodeXml, name: &str) -> Option<String> {
         .map(|a| a.value.clone())
 }
 
-/// Identifiant `message-id="..."` d'un message brut.
+/// `message-id="..."` identifier of a raw message.
 fn id_of(message: &str) -> String {
     let start =
         some(message.find("message-id="), "message-id dans la requête") + "message-id=".len();
@@ -121,7 +121,7 @@ fn id_of(message: &str) -> String {
     body[..end].to_string()
 }
 
-/// Interfaces (nom, mtu) d'une réponse à `get` / `get-config`, triées.
+/// Interfaces (name, mtu) of a reply to `get` / `get-config`, sorted.
 fn interfaces(response: &RpcResponse) -> Vec<(String, String)> {
     let data = some(response.data.as_ref(), "élément <data> de la réponse");
     assert_eq!(data.name, "data");
@@ -166,7 +166,7 @@ fn parameters(port: u16, user: &str, password: &str) -> ConnectionParameters {
     }
 }
 
-/// Messages du journal du simulateur qui ne sont pas des `<hello>`, reçus par l'équipement.
+/// Messages of the simulator log that are not `<hello>`, received by the device.
 fn requests_received(sim: &SimulatorHandle) -> Vec<LogMessage> {
     sim.log()
         .into_iter()
@@ -175,7 +175,7 @@ fn requests_received(sim: &SimulatorHandle) -> Vec<LogMessage> {
 }
 
 // ---------------------------------------------------------------------------------------
-// SimTest : un simulateur avec des identifiants aléatoires
+// SimTest: a simulator with random identifiers
 // ---------------------------------------------------------------------------------------
 
 struct SimTest {
@@ -232,7 +232,7 @@ impl SimTest {
     }
 }
 
-/// Attend que le simulateur compte exactement `n` sessions ouvertes (au plus 5 s).
+/// Waits until the simulator counts exactly `n` open sessions (at most 5 s).
 async fn wait_sessions(sim: &SimulatorHandle, n: usize) {
     let start = Instant::now();
     while sim.sessions_open() != n {
@@ -246,18 +246,18 @@ async fn wait_sessions(sim: &SimulatorHandle, n: usize) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Faux serveur NETCONF sur SSH (russh)
+// Fake NETCONF server over SSH (russh)
 // ---------------------------------------------------------------------------------------
 
-/// Pour la requête numéro `i` (à partir de 0, hors `<hello>`), les écritures SSH à faire,
-/// trames comprises. Une écriture = un message SSH distinct.
+/// For request number `i` (starting at 0, excluding `<hello>`), the SSH writes
+/// to make, frames included. One write = one distinct SSH message.
 type Script = Arc<dyn Fn(usize, &str) -> Vec<Vec<u8>> + Send + Sync>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WhenHello {
-    /// Le faux serveur envoie son `<hello>` dès l'ouverture du sous-système.
+    /// The fake server sends its `<hello>` as soon as the subsystem opens.
     Immediate,
-    /// Le faux serveur attend le `<hello>` du client.
+    /// The fake server waits for the client's `<hello>`.
     AfterClient,
 }
 
@@ -279,7 +279,7 @@ fn frame_11(message: &str) -> Vec<u8> {
     format!("\n#{}\n{}\n##\n", message.len(), message).into_bytes()
 }
 
-/// Un bloc par octet, une écriture SSH par bloc, puis la fin de message.
+/// One block per byte, one SSH write per block, then the end of message.
 fn frame_11_blocks_of_one(message: &str) -> Vec<Vec<u8>> {
     let mut writes: Vec<Vec<u8>> = message
         .bytes()
@@ -293,7 +293,7 @@ fn frame_11_blocks_of_one(message: &str) -> Vec<Vec<u8>> {
     writes
 }
 
-/// Une écriture SSH par octet.
+/// One SSH write per byte.
 fn byte_per_write(bytes: Vec<u8>) -> Vec<Vec<u8>> {
     bytes.into_iter().map(|o| vec![o]).collect()
 }
@@ -315,12 +315,12 @@ fn response_ok(id: &str) -> String {
     format!("<rpc-reply xmlns=\"{NS_NETCONF_BASE}\" message-id=\"{id}\"><ok/></rpc-reply>")
 }
 
-/// Script de base : `<ok/>` avec le bon `message-id`, en trames 1.1.
+/// Base script: `<ok/>` with the right `message-id`, in 1.1 frames.
 fn script_ok() -> Script {
     Arc::new(|_, request| vec![frame_11(&response_ok(&id_of(request)))])
 }
 
-/// Extrait un message complet du tampon (fin `]]>]]>`), s'il y en a un.
+/// Extracts a complete message from the buffer (end `]]>]]>`), if there is one.
 fn extract_10(buffer: &mut Vec<u8>) -> Option<String> {
     let position = buffer.windows(END_10.len()).position(|w| w == END_10)?;
     let message = String::from_utf8_lossy(&buffer[..position]).into_owned();
@@ -328,7 +328,7 @@ fn extract_10(buffer: &mut Vec<u8>) -> Option<String> {
     Some(message)
 }
 
-/// Extrait un message complet du tampon (blocs de RFC 6242 §4.2), s'il y en a un.
+/// Extracts a complete message from the buffer (chunks of RFC 6242 §4.2), if there is one.
 fn extract_11(buffer: &mut Vec<u8>) -> Option<String> {
     let mut position = 0usize;
     let mut message: Vec<u8> = Vec::new();
@@ -471,7 +471,7 @@ impl russh::server::Handler for FakeSession {
     }
 }
 
-/// Un faux serveur en marche ; il s'arrête quand l'objet est détruit.
+/// A fake server running; it stops when the object is destroyed.
 struct Fake {
     port: u16,
     user: String,
@@ -540,7 +540,7 @@ impl Fake {
 }
 
 // ---------------------------------------------------------------------------------------
-// Négociation et trames, contre le simulateur
+// Negotiation and frames, against the simulator
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6241-8.1-MUST-5
@@ -627,7 +627,7 @@ async fn frames_emitted_base_11() {
 async fn hello_client_conformant() {
     let bench = SimTest::start(|_| {}).await;
     let mut session = bench.session().await;
-    // un échange complet garantit que le simulateur a traité le <hello> du client
+    // a complete exchange guarantees that the simulator processed the client's <hello>
     let response = ok(
         session.get_config(Datastore::Running, None).await,
         "get-config",
@@ -672,7 +672,7 @@ async fn hello_client_conformant() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Négociation, contre de faux serveurs
+// Negotiation, against fake servers
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6241-8.1-MUST-10
@@ -759,7 +759,7 @@ async fn message_id_increasing() {
         "trois message-id distincts attendus : {identifiers:?}"
     );
     assert!(identifiers.iter().all(|i| !i.is_empty()));
-    // les réponses sont associées aux requêtes réellement envoyées
+    // replies are matched to the requests actually sent
     let sent_all: Vec<String> = session
         .log()
         .into_iter()
@@ -807,24 +807,24 @@ async fn message_id_incoherent() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Trames hostiles
+// Hostile frames
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6242-4.2-MUST-2
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hostile_frames() {
     let script: Script = Arc::new(|rank, request| match rank {
-        // réponse découpée en blocs d'un octet, un bloc par écriture
+        // reply split into one-byte blocks, one block per write
         0 => frame_11_blocks_of_one(&response_ok(&id_of(request))),
-        // deux messages complets collés dans une seule écriture
+        // two complete messages glued into a single write
         1 => {
             let mut glued = frame_11(&response_ok("glue-1"));
             glued.extend(frame_11(&response_ok("glue-2")));
             vec![glued]
         }
-        // la réponse a déjà été envoyée avec la précédente
+        // the reply was already sent with the previous one
         2 => Vec::new(),
-        // un octet par écriture, en-têtes de bloc compris
+        // one byte per write, block headers included
         _ => byte_per_write(frame_11(&response_ok(&id_of(request)))),
     });
     let bogus = Fake::start(
@@ -900,7 +900,7 @@ async fn frame_server_invalid() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Contenu des réponses
+// Content of replies
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-4
@@ -1138,7 +1138,7 @@ async fn close_session() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Connexion
+// Connection
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-4
@@ -1224,8 +1224,8 @@ async fn timeout_exceeded() {
     )
     .await;
     let mut params = bogus.params();
-    // 1 s : le délai s'applique séparément à la connexion et à chaque échange (contrat §15.7) ;
-    // cette marge évite un faux échec de la connexion en debug, sous couverture ou mutation
+    // 1 s: the timeout applies separately to the connection and to each exchange (contract §15.7);
+    // this margin avoids a false connection failure in debug, under coverage or mutation
     params.timeout = Duration::from_secs(1);
     let mut session = ok(bound(ClientNetconf::connect(params)).await, "connexion");
     let start = Instant::now();
@@ -1246,7 +1246,7 @@ async fn timeout_exceeded() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Journal et secrets
+// Log and secrets
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-4
@@ -1270,7 +1270,7 @@ async fn client_log() {
         .collect();
     assert_eq!(exchanges.len(), 4, "deux envoyés et deux reçus attendus");
     let direction: Vec<Direction> = exchanges.iter().map(|m| m.direction).collect();
-    // vue client : Envoye = envoyé par le client
+    // client view: Envoye = sent by the client
     assert_eq!(
         direction,
         vec![Direction::Sent, Direction::Received, Direction::Sent, Direction::Received]
@@ -1324,7 +1324,7 @@ fn secret_masked() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Propriété : ce qui est envoyé est relu
+// Property: what is sent is read back
 // ---------------------------------------------------------------------------------------
 
 fn normalize(text: &str) -> String {

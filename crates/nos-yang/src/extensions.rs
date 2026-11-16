@@ -1,28 +1,28 @@
-//! Extensions YANG reconnues par le module M1 (contrat de WP301).
+//! YANG extensions recognized by module M1 (contract of WP301).
 //!
-//! Une **extension** (RFC 7950 §6.3.1, §7.19) est un mot-clé ajouté à YANG par un module :
-//! `extension servicepoint { argument name; }`. Elle s'utilise toujours avec le préfixe du module
-//! qui la définit : `ncs:servicepoint "l3vpn";`.
+//! An **extension** (RFC 7950 §6.3.1, §7.19) is a keyword added to YANG by a module:
+//! `extension servicepoint { argument name; }`. It is always used with the prefix of the module
+//! that defines it: `ncs:servicepoint "l3vpn";`.
 //!
-//! Ce fichier donne trois choses :
+//! This file provides three things:
 //!
-//! - les types [`DefinitionExtension`] (ce qu'un module déclare) et [`UsageExtension`] (une
-//!   instance écrite sur un nœud) ;
-//! - des méthodes ajoutées à [`NodeSchema`] et à [`YangContext`] pour retrouver les instances
-//!   d'extension d'un schéma, dont `ncs:servicepoint` ([`NodeSchema::service_point`]) ;
-//! - les constantes [`MODULE_TAILF_NCS`] et [`EXTENSION_SERVICEPOINT`].
+//! - the types [`DefinitionExtension`] (what a module declares) and [`UsageExtension`] (an
+//!   instance written on a node);
+//! - methods added to [`NodeSchema`] and to [`YangContext`] to find the extension
+//!   instances of a schema, including `ncs:servicepoint` ([`NodeSchema::service_point`]);
+//! - the constants [`MODULE_TAILF_NCS`] and [`EXTENSION_SERVICEPOINT`].
 //!
-//! # Ce que M1 fait et ne fait pas
+//! # What M1 does and does not do
 //!
-//! M1 **lit** les extensions et vérifie leur forme à `compile()` (extension définie, argument
-//! présent ou absent selon la définition : [`YangError::InvalidExtension`](crate::erreurs::ErreurYang::ExtensionInvalide)). Il n'interprète
-//! que `servicepoint` ; toute autre extension est seulement listée, sans aucun effet sur le
-//! schéma ni sur l'empreinte du contexte.
+//! M1 **reads** the extensions and checks their form at `compile()` (extension defined, argument
+//! present or absent according to the definition: [`YangError::InvalidExtension`](crate::erreurs::ErreurYang::ExtensionInvalide)). It interprets only
+//! `servicepoint`; any other extension is only listed, with no effect on the
+//! schema or on the context fingerprint.
 //!
-//! Les règles complètes (ordre, `uses`, `augment`, cas limites) sont dans la proposition de contrat
-//! WP301, section 2 ; les invariants `E1` à `E8` y sont numérotés.
+//! The full rules (order, `uses`, `augment`, edge cases) are in the WP301
+//! contract proposal, section 2; the invariants `E1` to `E8` are numbered there.
 //!
-//! # Exemple
+//! # Example
 //!
 //! ```no_run
 //! use nos_yang::extensions::{EXTENSION_SERVICEPOINT, MODULE_TAILF_NCS};
@@ -42,13 +42,13 @@ use crate::context::YangContext;
 use crate::errors::{YangError, ExtensionReason};
 use crate::schema::{NodeKind, NodeSchema};
 
-/// Nom du module qui définit `servicepoint` (le **nom du module**, pas son préfixe `ncs`).
+/// Name of the module that defines `servicepoint` (the **module name**, not its prefix `ncs`).
 pub const MODULE_TAILF_NCS: &str = "tailf-ncs";
 
-/// Nom local de l'extension qui désigne un point de service.
+/// Local name of the extension that designates a service point.
 pub const EXTENSION_SERVICEPOINT: &str = "servicepoint";
 
-/// Une extension déclarée par un module (`extension name { argument arg; }`).
+/// An extension declared by a module (`extension name { argument arg; }`).
 ///
 /// ```
 /// use nos_yang::extensions::DefinitionExtension;
@@ -60,17 +60,17 @@ pub const EXTENSION_SERVICEPOINT: &str = "servicepoint";
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionExtension {
-    /// Module qui déclare l'extension.
+    /// Module that declares the extension.
     module: String,
-    /// Nom local de l'extension.
+    /// Local name of the extension.
     name: String,
-    /// Nom de l'argument déclaré, `None` si l'extension n'a pas d'`argument`.
+    /// Name of the declared argument, `None` if the extension has no `argument`.
     argument: Option<String>,
 }
 
 impl DefinitionExtension {
-    /// Construit une définition, sans aucun contrôle (pour les tests et les appelants qui
-    /// fabriquent des valeurs à la main).
+    /// Builds a definition, with no checks at all (for
+    /// tests and callers that build values by hand).
     ///
     /// ```
     /// use nos_yang::extensions::DefinitionExtension;
@@ -86,8 +86,8 @@ impl DefinitionExtension {
         }
     }
 
-    /// Nom du module qui déclare l'extension (pour une extension déclarée dans un sous-module :
-    /// le module auquel il appartient).
+    /// Name of the module that declares the extension (for an extension declared in a submodule:
+    /// the module it belongs to).
     ///
     /// ```
     /// use nos_yang::extensions::DefinitionExtension;
@@ -98,7 +98,7 @@ impl DefinitionExtension {
         &self.module
     }
 
-    /// Nom local de l'extension (sans préfixe).
+    /// Local name of the extension (without prefix).
     ///
     /// ```
     /// use nos_yang::extensions::DefinitionExtension;
@@ -109,7 +109,7 @@ impl DefinitionExtension {
         &self.name
     }
 
-    /// Nom de l'argument déclaré par `argument`, `None` si l'extension n'en a pas.
+    /// Name of the argument declared by `argument`, `None` if the extension has none.
     ///
     /// ```
     /// use nos_yang::extensions::DefinitionExtension;
@@ -121,12 +121,12 @@ impl DefinitionExtension {
     }
 }
 
-/// Une instance d'extension écrite dans un modèle, par exemple `ncs:servicepoint "l3vpn";`.
+/// An extension instance written in a model, for example `ncs:servicepoint "l3vpn";`.
 ///
-/// L'instance est désignée par le module qui **définit** l'extension, jamais par le préfixe écrit
-/// dans le texte : deux modèles qui importent `tailf-ncs` sous des préfixes différents donnent la
-/// même valeur. L'argument est la chaîne finale (guillemets retirés, morceaux `"a" + "b"`
-/// concaténés), sans autre transformation : la chaîne vide et l'UTF-8 sont conservés tels quels.
+/// The instance is designated by the module that **defines** the extension, never by the prefix written
+/// in the text: two models that import `tailf-ncs` under different prefixes give the
+/// same value. The argument is the final string (quotes removed, `"a" + "b"`
+/// pieces concatenated), with no other transformation: the empty string and UTF-8 are kept as they are.
 ///
 /// ```
 /// use nos_yang::extensions::UsageExtension;
@@ -145,23 +145,23 @@ impl DefinitionExtension {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageExtension {
-    /// Module qui définit l'extension.
+    /// Module that defines the extension.
     module: String,
-    /// Nom local de l'extension.
+    /// Local name of the extension.
     name: String,
-    /// Espace de noms du module qui définit l'extension.
+    /// Namespace of the module that defines the extension.
     namespace: String,
-    /// Argument de l'instance, `None` si l'instance n'en a pas.
+    /// Argument of the instance, `None` if the instance has none.
     argument: Option<String>,
-    /// Sous-instructions qui sont elles-mêmes des instances d'extension, dans l'ordre du texte.
+    /// Sub-statements that are themselves extension instances, in text order.
     sub_instructions: Vec<UsageExtension>,
-    /// Sous-instructions YANG ordinaires (mot-clé, argument), dans l'ordre du texte.
+    /// Ordinary YANG sub-statements (keyword, argument), in text order.
     instructions_yang: Vec<(String, Option<String>)>,
 }
 
 impl UsageExtension {
-    /// Construit une instance, sans aucun contrôle (pour les tests et les appelants qui
-    /// fabriquent des valeurs à la main).
+    /// Builds an instance, with no checks at all (for
+    /// tests and callers that build values by hand).
     ///
     /// ```
     /// use nos_yang::extensions::UsageExtension;
@@ -187,7 +187,7 @@ impl UsageExtension {
         }
     }
 
-    /// Nom du module qui **définit** l'extension (jamais le préfixe écrit dans le texte).
+    /// Name of the module that **defines** the extension (never the prefix written in the text).
     ///
     /// ```
     /// use nos_yang::extensions::UsageExtension;
@@ -199,7 +199,7 @@ impl UsageExtension {
         &self.module
     }
 
-    /// Nom local de l'extension (sans préfixe).
+    /// Local name of the extension (without prefix).
     ///
     /// ```
     /// use nos_yang::extensions::UsageExtension;
@@ -211,7 +211,7 @@ impl UsageExtension {
         &self.name
     }
 
-    /// Espace de noms du module qui définit l'extension.
+    /// Namespace of the module that defines the extension.
     ///
     /// ```
     /// use nos_yang::extensions::UsageExtension;
@@ -223,8 +223,8 @@ impl UsageExtension {
         &self.namespace
     }
 
-    /// Argument de l'instance : `None` si l'extension n'a pas d'argument, `Some("")` pour un
-    /// argument vide écrit `""`.
+    /// Argument of the instance: `None` if the extension has no argument, `Some("")` for an
+    /// empty argument written `""`.
     ///
     /// ```
     /// use nos_yang::extensions::UsageExtension;
@@ -236,7 +236,7 @@ impl UsageExtension {
         self.argument.as_deref()
     }
 
-    /// Les sous-instructions qui sont elles-mêmes des instances d'extension, dans l'ordre du texte.
+    /// The sub-statements that are themselves extension instances, in text order.
     ///
     /// ```
     /// use nos_yang::extensions::UsageExtension;
@@ -248,8 +248,8 @@ impl UsageExtension {
         &self.sub_instructions
     }
 
-    /// Les sous-instructions YANG ordinaires (mot-clé, argument), dans l'ordre du texte. Seul le
-    /// premier niveau est rendu : les enfants de ces instructions ne le sont pas.
+    /// The ordinary YANG sub-statements (keyword, argument), in text order. Only the
+    /// first level is returned: the children of these statements are not.
     ///
     /// ```
     /// use nos_yang::extensions::UsageExtension;
@@ -270,13 +270,13 @@ impl UsageExtension {
 }
 
 impl<'c> NodeSchema<'c> {
-    /// Toutes les instances d'extension portées par le nœud, après expansion de `uses` et
-    /// d'`augment`. Jamais d'erreur : liste vide si le nœud n'en porte aucune.
+    /// All extension instances carried by the node, after expansion of `uses` and
+    /// of `augment`. Never an error: empty list if the node carries none.
     ///
-    /// Ordre : d'abord les instances écrites sur le nœud lui-même (ordre du texte), puis celles
-    /// venues d'un `uses` (écrites sous `uses` ou sous un `refine`), puis celles venues d'un
-    /// `augment` qui cible le nœud (dans l'ordre de [`YangContext::modules`]). Voir la section 2
-    /// de la proposition WP301.
+    /// Order: first the instances written on the node itself (text order), then those
+    /// coming from a `uses` (written under `uses` or under a `refine`), then those
+    /// coming from a `augment` that targets the node (in the order of [`YangContext::modules`]). See section 2
+    /// of the WP301 proposal.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
@@ -289,8 +289,8 @@ impl<'c> NodeSchema<'c> {
         self.extensions_data().to_vec()
     }
 
-    /// La première instance de [`NodeSchema::extensions`] dont le module qui définit l'extension
-    /// est `module` et dont le nom local est `name`. `None` si aucune.
+    /// The first instance of [`NodeSchema::extensions`] whose defining module
+    /// is `module` and whose local name is `name`. `None` if none.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
@@ -305,10 +305,10 @@ impl<'c> NodeSchema<'c> {
             .cloned()
     }
 
-    /// L'argument de `ncs:servicepoint` (module `tailf-ncs`, extension `servicepoint`) quand le
-    /// nœud est une `list` ou un `container` qui la porte ; `None` sinon (autre genre de nœud,
-    /// extension absente, argument absent). Si le nœud porte plusieurs `servicepoint`, c'est la
-    /// première de [`NodeSchema::extensions`].
+    /// The argument of `ncs:servicepoint` (module `tailf-ncs`, extension `servicepoint`) when the
+    /// node is a `list` or a `container` that carries it; `None` otherwise (other kind of node,
+    /// extension absent, argument absent). If the node carries several `servicepoint`, it is the
+    /// first of [`NodeSchema::extensions`].
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
@@ -330,10 +330,10 @@ impl<'c> NodeSchema<'c> {
 }
 
 impl YangContext {
-    /// Tous les nœuds du schéma qui portent l'extension (`module` = module qui la définit, `name` =
-    /// nom local), **dans l'ordre croissant de [`SchemaNodeId::rank`](crate::contexte::IdNoeudSchema::rang)**
-    /// (ordre du document, déterministe). Vide si aucun nœud ne la porte, ou si le module est
-    /// inconnu (jamais d'erreur).
+    /// All schema nodes that carry the extension (`module` = module that defines it, `name` =
+    /// local name), **in ascending order of [`SchemaNodeId::rank`](crate::contexte::IdNoeudSchema::rang)**
+    /// (document order, deterministic). Empty if no node carries it, or if the module is
+    /// unknown (never an error).
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -349,9 +349,9 @@ impl YangContext {
             .collect()
     }
 
-    /// Les points de service du schéma : couples (argument de `ncs:servicepoint`, nœud), dans
-    /// l'ordre de [`YangContext::nodes_with_extension`]. Deux nœuds qui portent le même point
-    /// sont tous deux rendus (ce n'est pas une erreur de M1).
+    /// The service points of the schema: pairs (argument of `ncs:servicepoint`, node), in
+    /// the order of [`YangContext::nodes_with_extension`]. Two nodes that carry the same point
+    /// are both returned (this is not an error of M1).
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -366,9 +366,9 @@ impl YangContext {
             .collect()
     }
 
-    /// Les extensions déclarées par un module (`extension` de son texte, puis de ses
-    /// sous-modules dans l'ordre des `include`), dans l'ordre du texte. Vide si le module n'existe
-    /// pas (jamais d'erreur). Le module est choisi comme par [`YangContext::module`].
+    /// The extensions declared by a module (`extension` of its text, then of its
+    /// submodules in the order of the `include`), in text order. Empty if the module does not
+    /// exist (never an error). The module is chosen as by [`YangContext::module`].
     ///
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
@@ -389,28 +389,28 @@ impl YangContext {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Copie de l'arbre parsé (remplie par `binding.rs`) et calcul des instances de chaque nœud
+// Copy of the parsed tree (filled by `binding.rs`) and computation of the instances of each node
 // ---------------------------------------------------------------------------------------------
 //
-// Cette partie est du code sûr : `binding.rs` copie, pendant `compile()`, ce qu'il lit dans
-// l'arbre parsé de libyang (instances d'extension, `uses`, `refine`, `augment`, groupements,
-// `import`, définitions d'`extension`), puis tout le calcul se fait ici, sur des données Rust.
-// Les clés `usize` ne sont que des identités de structures libyang, jamais déréférencées.
+// This part is safe code: `binding.rs` copies, during `compile()`, what it reads from the
+// parsed libyang tree (extension instances, `uses`, `refine`, `augment`, groupings,
+// `import`, definitions of `extension`), then all the computation is done
+// here, on Rust data. The `usize` keys are only identities of libyang structures, never dereferenced.
 
-/// Une instruction copiée : instance d'extension, ou sous-instruction (générique) d'une instance.
+/// A copied statement: an extension instance, or a (generic) sub-statement of an instance.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RawInstruction {
-    /// Mot-clé tel qu'écrit (`préfixed:name` pour une instance d'extension).
+    /// Keyword as written (`préfixed:name` for an extension instance).
     pub word: String,
-    /// Argument, `None` s'il n'y en a pas.
+    /// Argument, `None` if there is none.
     pub argument: Option<String>,
-    /// Clé du module (ou sous-module) dans le texte duquel l'instruction est écrite.
+    /// Key of the module (or submodule) in whose text the statement is written.
     pub module: usize,
-    /// Sous-instructions, dans l'ordre du texte.
+    /// Sub-statements, in text order.
     pub children: Vec<RawInstruction>,
 }
 
-/// Les énoncés de l'arbre parsé dont le calcul a besoin.
+/// The parsed-tree statements the computation needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RawKind {
     /// `grouping`.
@@ -419,105 +419,105 @@ pub(crate) enum RawKind {
     Uses,
     /// `augment`.
     Augment,
-    /// Tout autre énoncé (conteneur, liste, `choice`, entrée, sortie...).
+    /// Any other statement (container, list, `choice`, input, output...).
     Other,
 }
 
-/// Un énoncé de l'arbre parsé : nom, parent, instances d'extension qu'il porte.
+/// A statement of the parsed tree: name, parent, extension instances it carries.
 #[derive(Debug, Clone)]
 pub(crate) struct RawNode {
-    /// Genre.
+    /// Kind.
     pub kind: RawKind,
-    /// Nom ; pour un `uses`, le nom du groupement ; pour un `augment`, la cible.
+    /// Name; for a `uses`, the name of the grouping; for a `augment`, the target.
     pub name: String,
-    /// Énoncé parent (clé), `None` au premier niveau d'un module.
+    /// Parent statement (key), `None` at the first level of a module.
     pub parent: Option<usize>,
-    /// Clé du module (ou sous-module) où l'énoncé est écrit.
+    /// Key of the module (or submodule) where the statement is written.
     pub module: usize,
-    /// Groupements déclarés directement sous l'énoncé.
+    /// Groupings declared directly under the statement.
     pub groupings: Vec<usize>,
-    /// Instances d'extension écrites sur l'énoncé.
+    /// Extension instances written on the statement.
     pub exts: Vec<RawInstruction>,
-    /// Pour un `uses` : `(target, instances)` de chaque `refine`.
+    /// For a `uses`: `(target, instances)` of each `refine`.
     pub refines: Vec<(String, Vec<RawInstruction>)>,
 }
 
-/// Un module ou un sous-module parsé.
+/// A parsed module or submodule.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RawModule {
-    /// Nom du module ou du sous-module.
+    /// Name of the module or submodule.
     pub name: String,
-    /// Préfixe propre (pour un sous-module : celui de `belongs-to`).
+    /// Own prefix (for a submodule: that of `belongs-to`).
     pub path_prefix: String,
-    /// Espace de noms du module (celui du module principal pour un sous-module).
+    /// Namespace of the module (that of the main module for a submodule).
     pub namespace: String,
-    /// Clé du module principal (la sienne pour un module).
+    /// Key of the main module (its own for a module).
     pub principal: usize,
     /// `(préfixed, clusteré du module principal importé)`.
     pub imports: Vec<(String, usize)>,
-    /// Sous-modules inclus (clés), dans l'ordre des `include`.
+    /// Included submodules (keys), in the order of the `include`.
     pub included: Vec<usize>,
-    /// `(name, name de l'argument)` de chaque `extension` déclarée, dans l'ordre du texte.
+    /// `(name, name de l'argument)` of each `extension` declared, in text order.
     pub extensions: Vec<(String, Option<String>)>,
-    /// Groupements de premier niveau.
+    /// Top-level groupings.
     pub groupings: Vec<usize>,
 }
 
-/// Arbre parsé copié : tous les modules chargés et leurs énoncés.
+/// Copied parsed tree: all loaded modules and their statements.
 #[derive(Debug, Default)]
 pub(crate) struct RawTree {
     modules: HashMap<usize, RawModule>,
     nodes: HashMap<usize, RawNode>,
-    /// Énoncés `augment`, dans l'ordre de copie.
+    /// Statements `augment`, in copy order.
     augments: Vec<usize>,
-    /// Énoncés `uses`, dans l'ordre de copie.
+    /// Statements `uses`, in copy order.
     uses: Vec<usize>,
-    /// Groupement (clé) vers les `uses` qui le désignent.
+    /// Grouping (key) to the `uses` that designate it.
     uses_by_target: HashMap<usize, Vec<usize>>,
 }
 
-/// Un nœud de la chaîne compilée, de la racine au nœud courant.
+/// A node of the compiled chain, from the root to the current node.
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledFrame {
-    /// Clé de l'énoncé parsé du nœud compilé (0 : aucun).
+    /// Key of the parsed statement of the compiled node (0: none).
     pub key: usize,
-    /// Nom du nœud compilé.
+    /// Name of the compiled node.
     pub name: String,
-    /// Nœud implicite (`case` abrégé) : invisible dans une cible de `refine`.
+    /// Implicit node (`case` shorthand): invisible in a target of `refine`.
     pub implicit: bool,
 }
 
-/// Une instance venue d'un `augment`, vue côté schéma compilé.
+/// An instance coming from a `augment`, seen on the compiled schema side.
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledExtension {
-    /// Module dans le texte duquel l'`augment` est écrit.
+    /// Module in whose text the `augment` is written.
     pub module_write: String,
-    /// Module qui définit l'extension.
+    /// Module that defines the extension.
     pub module: String,
-    /// Nom local de l'extension.
+    /// Local name of the extension.
     pub name: String,
-    /// Espace de noms du module qui définit l'extension.
+    /// Namespace of the module that defines the extension.
     pub namespace: String,
     /// Argument.
     pub argument: Option<String>,
 }
 
-/// Profondeur maximale suivie dans les chaînes de `uses` et les instances imbriquées.
+/// Maximum depth followed in the chains of `uses` and in nested instances.
 const EXT_DEPTH: usize = 64;
 
-/// Dernier pas d'un identifiant de nœud de schéma, sans préfixe : `/a:b/c:d` donne `d`.
+/// Last step of a schema node identifier, without prefix: `/a:b/c:d` gives `d`.
 fn last_step(target: &str) -> &str {
     let step = target.rsplit('/').next().unwrap_or(target);
     step.rsplit(':').next().unwrap_or(step)
 }
 
 impl RawTree {
-    /// Ajoute un module ou un sous-module.
+    /// Adds a module or submodule.
     pub(crate) fn add_module(&mut self, key: usize, module: RawModule) {
         self.modules.insert(key, module);
     }
 
-    /// Ajoute un énoncé.
+    /// Adds a statement.
     pub(crate) fn add_node(&mut self, key: usize, node: RawNode) {
         match node.kind {
             RawKind::Augment => self.augments.push(key),
@@ -527,7 +527,7 @@ impl RawTree {
         self.nodes.insert(key, node);
     }
 
-    /// Termine la copie : relie chaque `uses` à son groupement.
+    /// Ends the copy: links each `uses` to its grouping.
     pub(crate) fn finish(&mut self) {
         let mut links: Vec<(usize, usize)> = Vec::new();
         for &u in &self.uses {
@@ -540,7 +540,7 @@ impl RawTree {
         }
     }
 
-    /// Le module principal et ses sous-modules (en profondeur, dans l'ordre des `include`).
+    /// The main module and its submodules (depth-first, in the order of the `include`).
     fn family(&self, key: usize) -> Vec<usize> {
         let Some(m) = self.modules.get(&key) else {
             return Vec::new();
@@ -561,7 +561,7 @@ impl RawTree {
         seen_items
     }
 
-    /// Le groupement que désigne le `uses` `u`.
+    /// The grouping designated by the `uses` `u`.
     fn grouping_of(&self, u: usize) -> Option<usize> {
         let bare = self.nodes.get(&u)?;
         let m = self.modules.get(&bare.module)?;
@@ -609,8 +609,8 @@ impl RawTree {
             .is_some_and(|n| n.kind == RawKind::Grouping)
     }
 
-    /// Résout `préfixed:name` écrit dans le module `module` : clé du module principal qui définit,
-    /// et nom local. `None` si le préfixe ne mène à rien.
+    /// Resolves `préfixed:name` written in module `module`: key of the main module that defines it,
+    /// and local name. `None` if the prefix leads nowhere.
     fn resolve(&self, module: usize, written: &str) -> Option<(usize, String)> {
         let (p, l) = written.split_once(':')?;
         let m = self.modules.get(&module)?;
@@ -622,9 +622,9 @@ impl RawTree {
         Some((target, l.to_owned()))
     }
 
-    /// Une instance copiée, résolue : module qui définit, nom local, espace de noms, argument et
-    /// sous-instructions. `None` si l'extension n'est pas définie (ce qui n'arrive pas pour un
-    /// module que libyang a accepté).
+    /// A copied, resolved instance: defining module, local name, namespace, argument and
+    /// sub-statements. `None` if the extension is not defined (which does not happen for a
+    /// module that libyang accepted).
     fn usage(&self, e: &RawInstruction, depth: usize) -> Option<UsageExtension> {
         if depth > EXT_DEPTH {
             return None;
@@ -660,7 +660,7 @@ impl RawTree {
         })
     }
 
-    /// Les `extension` déclarées par le module de clé `key` puis par ses sous-modules.
+    /// The `extension` declared by the module of key `key` then by its submodules.
     pub(crate) fn definitions(&self, key: usize) -> Vec<DefinitionExtension> {
         let Some(principal) = self
             .modules
@@ -684,8 +684,8 @@ impl RawTree {
         output
     }
 
-    /// La chaîne de `uses` qui a ajouté, au niveau `site`, un nœud de premier niveau du groupement
-    /// `g`, du plus proche au plus éloigné. `None` si aucun `uses` n'est retrouvé.
+    /// The chain of `uses` that added, at level `site`, a first-level node of the grouping
+    /// `g`, from nearest to farthest. `None` if no `uses` is found.
     fn chain_uses(
         &self,
         g: usize,
@@ -716,8 +716,8 @@ impl RawTree {
         None
     }
 
-    /// Le `uses` `u` est-il écrit à l'endroit `site` (nœud compilé parent, `None` : premier niveau
-    /// d'un module) ?
+    /// Is the `uses` `u` written at place `site` (parent compiled node, `None`: first level
+    /// of a module)?
     fn site_matches(&self, u: usize, site: Option<&CompiledFrame>, module_node: &str) -> bool {
         let Some(bare) = self.nodes.get(&u) else {
             return false;
@@ -742,9 +742,9 @@ impl RawTree {
         }
     }
 
-    /// Les instances du nœud dont la pile compilée est `stack` (de la racine au nœud), dans l'ordre
-    /// du contrat : celles écrites sur le nœud, celles venues d'un `uses` ou d'un `refine`, puis
-    /// celles venues d'un `augment` (`augments`, déjà lues côté compilé).
+    /// The instances of the node whose compiled stack is `stack` (from root to node), in the order of the
+    /// contract: those written on the node, those coming from a `uses` or a `refine`, then
+    /// those coming from a `augment` (`augments`, already read on the compiled side).
     pub(crate) fn node_extensions(
         &self,
         stack: &[CompiledFrame],
@@ -763,7 +763,7 @@ impl RawTree {
         output
     }
 
-    /// Classe (b) : instances écrites sous les `uses` et les `refine` qui ont produit le nœud.
+    /// Class (b): instances written under the `uses` and the `refine` that produced the node.
     fn add_uses(
         &self,
         stack: &[CompiledFrame],
@@ -813,8 +813,8 @@ impl RawTree {
         }
     }
 
-    /// Classe (c) : instances venues d'un `augment`, dans l'ordre du module qui contient chaque
-    /// `augment`. Les sous-instructions sont reprises du texte parsé quand l'`augment` est retrouvé.
+    /// Class (c): instances coming from a `augment`, in the order of the module that contains each
+    /// `augment`. The sub-statements are taken again from the parsed text when the `augment` is found.
     fn add_augments(
         &self,
         node_name: &str,
@@ -839,8 +839,8 @@ impl RawTree {
         }
     }
 
-    /// L'instance du texte parsé qui correspond à `e`, dans un `augment` du module d'écriture dont
-    /// la cible se termine par `node_name` ; chaque instance du texte ne sert qu'une fois.
+    /// The parsed-text instance that matches `e`, in a `augment` of the writing module whose
+    /// target ends with `node_name`; each text instance is used only once.
     fn augment_found(
         &self,
         node_name: &str,
@@ -878,32 +878,32 @@ impl RawTree {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Contrôle de forme des instances d'extension, sur le texte YANG
+// Shape check of extension instances, on the YANG text
 // ---------------------------------------------------------------------------------------------
 //
-// libyang refuse déjà beaucoup de cas (extension non définie, argument manquant), mais avec un
-// message qui ne dit ni le sous-module ni l'extension entière, et il accepte un argument en trop.
-// Le contrôle de `InvalidExtension` (contrat WP301, §2.4) se fait donc ici, sur le texte des
-// modules : un énoncé dont le mot-clé porte un préfixe est une instance d'extension, où qu'il soit.
+// libyang already refuses many cases (undefined extension, missing argument), but with a
+// message that names neither the submodule nor the whole extension, and it accepts an extra argument.
+// The `InvalidExtension` check (WP301 contract, §2.4) is therefore done here, on the text of the
+// modules: a statement whose keyword carries a prefix is an extension instance, wherever it is.
 
-/// Une instruction YANG lue dans un texte.
+/// A YANG statement read from a text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Instruction {
-    /// Mot-clé.
+    /// Keyword.
     pub word: String,
-    /// Argument (morceaux `"a" + "b"` joints), `None` s'il n'y en a pas.
+    /// Argument (`"a" + "b"` pieces joined), `None` if there is none.
     pub argument: Option<String>,
-    /// Ligne du mot-clé, à partir de 1.
+    /// Line of the keyword, starting at 1.
     pub line: u32,
-    /// Sous-instructions, dans l'ordre du texte.
+    /// Sub-statements, in text order.
     pub children: Vec<Instruction>,
 }
 
-/// Un jeton lexical YANG.
+/// A YANG lexical token.
 enum Token {
-    /// Mot sans guillemets.
+    /// Word without quotes.
     Word(String),
-    /// Chaîne entre guillemets.
+    /// Quoted string.
     Text(String),
     /// `;`.
     End,
@@ -911,19 +911,19 @@ enum Token {
     Open,
     /// `}`.
     Closed,
-    /// `+` (concaténation de chaînes).
+    /// `+` (string concatenation).
     More,
 }
 
-/// Imbrication maximale acceptée d'un texte YANG.
+/// Maximum accepted nesting of a YANG text.
 const NESTING_MAX: usize = 256;
 
 fn is_separator(c: char) -> bool {
     c.is_whitespace() || matches!(c, ';' | '{' | '}' | '"' | '\'')
 }
 
-/// Coupe un texte YANG en jetons (commentaires retirés). `None` si le texte est mal formé
-/// (chaîne ou commentaire non fermé).
+/// Splits a YANG text into tokens (comments removed). `None` if the text is malformed
+/// (unclosed string or comment).
 fn tokens(text: &str) -> Option<Vec<(Token, u32)>> {
     let c: Vec<char> = text.chars().collect();
     let mut i = 0;
@@ -1045,8 +1045,8 @@ fn attach(
     }
 }
 
-/// Lit un texte YANG : l'unique énoncé de premier niveau (`module` ou `submodule`), avec tous ses
-/// descendants. `None` si le texte n'a pas la forme d'un énoncé YANG.
+/// Reads a YANG text: the single top-level statement (`module` or `submodule`), with all its
+/// descendants. `None` if the text does not have the shape of a YANG statement.
 pub(crate) fn parse(text: &str) -> Option<Instruction> {
     let jt = tokens(text)?;
     let mut i = 0;
@@ -1102,14 +1102,14 @@ pub(crate) fn parse(text: &str) -> Option<Instruction> {
     if stack.is_empty() { root } else { None }
 }
 
-/// Les textes YANG des modules et sous-modules disponibles.
+/// The YANG texts of the available modules and submodules.
 pub(crate) trait TextSource {
-    /// Le texte du module ou du sous-module `name`, à la révision demandée, sinon la plus récente.
-    /// `None` si ce texte n'est pas disponible.
+    /// The text of the module or submodule `name`, at the requested revision, otherwise the latest.
+    /// `None` if this text is not available.
     fn text(&self, name: &str, revision: Option<&str>) -> Option<String>;
 }
 
-/// Argument du premier sous-énoncé de mot-clé `word`.
+/// Argument of the first sub-statement of keyword `word`.
 fn argument_of<'a>(i: &'a Instruction, word: &str) -> Option<&'a str> {
     i.children
         .iter()
@@ -1117,7 +1117,7 @@ fn argument_of<'a>(i: &'a Instruction, word: &str) -> Option<&'a str> {
         .and_then(|c| c.argument.as_deref())
 }
 
-/// Révision la plus récente d'un module ou sous-module lu.
+/// Latest revision of a module or submodule read.
 fn revision_of(i: &Instruction) -> Option<String> {
     i.children
         .iter()
@@ -1126,7 +1126,7 @@ fn revision_of(i: &Instruction) -> Option<String> {
         .max()
 }
 
-/// `(préfixed, module, révision)` de chaque `import`.
+/// `(préfixed, module, révision)` of each `import`.
 fn imports_of(i: &Instruction) -> Vec<(String, String, Option<String>)> {
     i.children
         .iter()
@@ -1143,7 +1143,7 @@ fn imports_of(i: &Instruction) -> Vec<(String, String, Option<String>)> {
         .collect()
 }
 
-/// `(name, révision)` de chaque `include`.
+/// `(name, révision)` of each `include`.
 fn includes_of(i: &Instruction) -> Vec<(String, Option<String>)> {
     i.children
         .iter()
@@ -1157,7 +1157,7 @@ fn includes_of(i: &Instruction) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-/// Lecteur de textes avec mémoire.
+/// Text reader with memory.
 struct Control<'a> {
     source: &'a dyn TextSource,
     cache: HashMap<(String, Option<String>), Option<Rc<Instruction>>>,
@@ -1179,7 +1179,7 @@ impl Control<'_> {
         lu
     }
 
-    /// Les sous-modules d'un texte (en profondeur, dans l'ordre des `include`).
+    /// The submodules of a text (depth-first, in the order of the `include`).
     fn sub_modules(&mut self, root: &Instruction) -> Vec<Rc<Instruction>> {
         let mut seen_items: HashSet<String> = HashSet::new();
         let mut output = Vec::new();
@@ -1197,8 +1197,8 @@ impl Control<'_> {
         output
     }
 
-    /// Les `extension` d'un module (et de ses sous-modules) : `(name, a one argument)`. `None` si le
-    /// texte du module n'est pas disponible.
+    /// The `extension` of a module (and of its submodules): `(name, a one argument)`. `None` if the
+    /// text of the module is not available.
     fn definitions(&mut self, name: &str, revision: Option<&str>) -> Option<Vec<(String, bool)>> {
         let tree = self.do_load(name, revision)?;
         let mut texts = vec![Rc::clone(&tree)];
@@ -1214,7 +1214,7 @@ impl Control<'_> {
         Some(output)
     }
 
-    /// Contrôle toutes les instances d'un texte (module ou sous-module).
+    /// Checks all instances of a text (module or submodule).
     fn verify_text(
         &mut self,
         tree: &Instruction,
@@ -1273,7 +1273,7 @@ impl Control<'_> {
         } else {
             return Some(error(ExtensionReason::NotDefined));
         };
-        // Module dont le texte manque (module interne de libyang, par exemple) : on ne juge pas.
+        // Module whose text is missing (libyang internal module, for example): not judged.
         let definitions = self.definitions(&module, revision.as_deref())?;
         let Some((_, with_argument)) = definitions.iter().find(|(n, _)| n == local) else {
             return Some(error(ExtensionReason::NotDefined));
@@ -1286,12 +1286,12 @@ impl Control<'_> {
     }
 }
 
-/// Contrôle de forme de toutes les instances d'extension des modules `roots` et de leurs
-/// imports (`(name, révision)`), dans l'ordre de `YangContext::modules()` (nom puis révision),
-/// puis dans l'ordre du texte (module, puis sous-modules dans l'ordre des `include`).
+/// Shape check of all extension instances of modules `roots` and of their
+/// imports (`(name, révision)`), in the order of `YangContext::modules()` (name then revision),
+/// then in text order (module, then submodules in the order of the `include`).
 ///
-/// Les modules dont le texte n'est pas disponible sont ignorés : on ne juge que ce qu'on lit.
-/// `with_lines` : le texte lu est celui de l'auteur (les numéros de ligne sont fiables).
+/// Modules whose text is not available are ignored: we only judge what we read.
+/// `with_lines`: the text read is the author's (line numbers are reliable).
 pub(crate) fn check(
     source: &dyn TextSource,
     roots: &[(String, Option<String>)],
@@ -1339,7 +1339,7 @@ mod tests {
     use super::*;
     use crate::context::{ContextBuilder, FormatSource};
 
-    /// Textes en mémoire : `(name, révision, text)`.
+    /// In-memory texts: `(name, révision, text)`.
     struct Memory(Vec<(String, Option<String>, String)>);
 
     impl Memory {
@@ -1405,7 +1405,7 @@ mod tests {
         assert_eq!(m.children[2].argument, None);
         assert_eq!(m.children[2].children.len(), 1);
         assert_eq!(m.children[2].children[0].word, "d");
-        // Un faux commentaire dans une chaîne ne coupe rien.
+        // A fake comment inside a string cuts nothing.
         let u = parse("module m { a \"http://x\"; }").expect("lisible");
         assert_eq!(u.children[0].argument, Some("http://x".to_owned()));
     }
@@ -1475,13 +1475,13 @@ mod tests {
             assert_eq!(r, reason, "{body}");
             assert_eq!(line, Some(5), "{body}");
         }
-        // Aucune faute : extensions bien formées, y compris une extension locale.
+        // No fault: well-formed extensions, including a local extension.
         let ok = module_text(
             "m",
             "extension loc { argument x; }\ncontainer c { p:avec \"1\"; p:sans; own:loc \"2\"; }",
         );
         assert!(error_of(&[("d", DEF), ("m", &ok)], &["m"]).is_none());
-        // Un module sans extension ni import n'a rien à contrôler.
+        // A module without extension or import has nothing to check.
         assert!(
             error_of(
                 &[("n", "module n { namespace \"urn:n\"; prefix n; }")],
@@ -1494,10 +1494,10 @@ mod tests {
     // exigence: RFC7950-6.3.1-MUST-1
     #[test]
     fn control_ignores_what_it_cannot_read() {
-        // Le module importé n'a pas de texte (module interne de libyang, par exemple) : on ne juge pas.
+        // The imported module has no text (libyang internal module, for example): not judged.
         let m = module_text("m", "container c { p:quelconque \"x\"; }");
         assert!(error_of(&[("m", &m)], &["m"]).is_none());
-        // Racine absente, ou texte qui n'est pas un module : ignorés.
+        // Missing root, or text that is not a module: ignored.
         assert!(error_of(&[], &["absent"]).is_none());
         assert!(
             error_of(
@@ -1513,7 +1513,7 @@ mod tests {
     #[test]
     fn control_sub_module_and_module_order() {
         let parent = "module par {\n namespace \"urn:par\";\n prefix par;\n import d { prefix p; }\n include sub;\n container z { p:avec \"1\"; }\n}\n";
-        // Le sous-module n'a pas l'import du parent : `p` y est inconnu.
+        // The submodule does not have the import of its parent: `p` is unknown to it.
         let sub =
             "submodule sub {\n belongs-to par { prefix par; }\n container y { p:avec \"1\"; }\n}\n";
         let (module, extension, reason, line) =
@@ -1521,7 +1521,7 @@ mod tests {
         assert_eq!((module.as_str(), extension.as_str()), ("sub", "p:avec"));
         assert_eq!(reason, ExtensionReason::NotDefined);
         assert_eq!(line, Some(3));
-        // Le préfixe de `belongs-to` désigne le module parent, qui déclare l'extension.
+        // The prefix of `belongs-to` designates the parent module, which declares the extension.
         let parent_ok = "module par {\n namespace \"urn:par\";\n prefix par;\n include sub;\n extension e { argument a; }\n}\n";
         let sub_ok =
             "submodule sub {\n belongs-to par { prefix par; }\n container y { par:e; }\n}\n";
@@ -1529,7 +1529,7 @@ mod tests {
             error_of(&[("par", parent_ok), ("sub", sub_ok)], &["par"]).expect("une erreur");
         assert_eq!(module, "sub");
         assert_eq!(reason, ExtensionReason::MissingArgument);
-        // Deux modules fautifs : le premier par nom, quel que soit l'ordre des racines.
+        // Two faulty modules: the first by name, whatever the order of the roots.
         let b = module_text("b", "container c { p:sans \"x\"; }");
         let a = module_text("a", "container c { p:avec; }");
         for roots in [["b", "a"], ["a", "b"]] {
@@ -1540,7 +1540,7 @@ mod tests {
         }
     }
 
-    /// Un arbre parsé à la main : module `m` (clé 1) qui importe `d` (clé 2, extension `e`).
+    /// A hand-parsed tree: module `m` (key 1) that imports `d` (key 2, extension `e`).
     fn tree_by_hand() -> RawTree {
         let mut tree = RawTree::default();
         tree.add_module(
@@ -1606,7 +1606,7 @@ mod tests {
     fn tree_resolves_instances_and_their_sub_instructions() {
         let mut tree = tree_by_hand();
         let mut c = node(RawKind::Other, "", None);
-        // Trois niveaux d'instances imbriquées, une instruction ordinaire, une instance inconnue.
+        // Three levels of nested instances, one ordinary statement, one unknown instance.
         c.exts = vec![
             ext(
                 "d:e",
@@ -1641,14 +1641,14 @@ mod tests {
         assert_eq!(niveau3.argument(), Some("a3"));
         assert_eq!(niveau3.sub_instructions()[0].name(), "f");
         assert_eq!(niveau3.sub_instructions()[0].argument(), None);
-        // Un nœud sans énoncé parsé, ou une pile vide, n'a aucune instance.
+        // A node without a parsed statement, or an empty stack, has no instance.
         assert!(
             tree
                 .node_extensions(&[frame(99, "x")], "m", &[])
                 .is_empty()
         );
         assert!(tree.node_extensions(&[], "m", &[]).is_empty());
-        // Définitions : dans l'ordre du texte ; module inconnu : aucune.
+        // Definitions: in text order; unknown module: none.
         let defs = tree.definitions(2);
         assert_eq!(defs.len(), 2);
         assert_eq!((defs[0].name(), defs[0].argument()), ("e", Some("a")));
@@ -1675,7 +1675,7 @@ mod tests {
             vec![ext("d:e", Some("du-refine"), Vec::new())],
         )];
         tree.add_node(21, u);
-        // augment "/m:r/c" { d:f; } écrit dans le module m.
+        // augment "/m:r/c" { d:f; } writes into module m.
         let mut a = node(RawKind::Augment, "/m:r/m:c", None);
         a.exts = vec![ext("d:f", None, vec![ext("d:f", None, Vec::new())])];
         tree.add_node(30, a);
@@ -1692,13 +1692,13 @@ mod tests {
         let on_c = tree.node_extensions(&stack_c, "m", std::slice::from_ref(&augment));
         let names: Vec<_> = on_c.iter().map(|e| (e.name(), e.argument())).collect();
         assert_eq!(names, [("e", Some("du-uses")), ("f", None)]);
-        // Les sous-instructions de l'`augment` viennent du texte parsé.
+        // The sub-statements of the `augment` come from the parsed text.
         assert_eq!(on_c[1].sub_instructions().len(), 1);
-        // Le `refine` ne touche que `x`, le `uses` seulement le nœud de premier niveau.
+        // The `refine` only touches `x`, the `uses` only the first-level node.
         let on_x = tree.node_extensions(&stack_x, "m", &[]);
         let names: Vec<_> = on_x.iter().map(|e| e.argument()).collect();
         assert_eq!(names, [Some("du-refine")]);
-        // Un `augment` qu'on ne retrouve pas dans le texte garde ses champs compilés.
+        // A `augment` that is not found in the text keeps its compiled fields.
         let other = CompiledExtension {
             argument: Some("v".to_owned()),
             ..augment
@@ -1707,7 +1707,7 @@ mod tests {
         assert_eq!(only.len(), 1);
         assert_eq!(only[0].argument(), Some("v"));
         assert!(only[0].sub_instructions().is_empty());
-        // Un `case` abrégé (implicite) entre le site et le nœud ne change rien.
+        // An abbreviated (implicit) `case` between the site and the node changes nothing.
         let implicit = CompiledFrame {
             key: 0,
             name: "cas".to_owned(),
@@ -1719,7 +1719,7 @@ mod tests {
             on_c.iter().map(|e| e.argument()).collect::<Vec<_>>(),
             [Some("du-uses")]
         );
-        // `uses` écrit au premier niveau du module : il ne vaut que pour les nœuds de ce module.
+        // `uses` written at the first level of the module: it only applies to the nodes of this module.
         let mut root = node(RawKind::Uses, "g", None);
         root.exts = vec![ext("d:e", Some("racine"), Vec::new())];
         tree.add_node(40, root);
@@ -1746,7 +1746,7 @@ mod tests {
         assert_eq!(last_step(""), "");
     }
 
-    /// Contexte compilé depuis des textes (module `d` des extensions + corps du module `m`).
+    /// Context compiled from texts (module `d` of the extensions + body of module `m`).
     fn context(body: &str) -> crate::context::YangContext {
         let m = module_text("m", body);
         ContextBuilder::new()
@@ -1766,7 +1766,7 @@ mod tests {
         assert_eq!(n.service_point(), None);
         assert!(c.service_points().is_empty());
         assert!(c.nodes_with_extension("d", "avec").is_empty());
-        // `m` ne déclare aucune extension ; `d` en déclare deux, dans l'ordre du texte.
+        // `m` declares no extension; `d` declares two, in text order.
         assert!(c.definitions_extensions("m").is_empty());
         let defs = c.definitions_extensions("d");
         assert_eq!(

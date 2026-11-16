@@ -1,13 +1,13 @@
-//! Tests de conformité verrouillés (WP422T) : RFC 7895 (ancienne YANG library, `modules-state`, exigée
-//! par RFC 8040 §10), par RESTCONF.
+//! Locked conformance tests (WP422T): RFC 7895 (old YANG library, `modules-state`, required
+//! by RFC 8040 §10), through RESTCONF.
 //!
-//! Banc en mémoire : `Core` de test dont le schéma du serveur est remplaçable (modules ajoutés,
-//! fonction active, module de déviation), requêtes envoyées à `discovery::process` par le banc.
-//! Les entrées attendues sont dérivées de `YangContext::modules()` : aucun compte figé.
+//! In-memory testbench: a `Core` under test whose server schema is replaceable (added modules,
+//! active feature, deviation module), requests sent to `discovery::process` by the testbench.
+//! The expected entries are derived from `YangContext::modules()`: no hard-coded count.
 //!
-//! Limite : le schéma d'exemple ne contient pas de sous-module (libyang ne sait pas lire un
-//! sous-module isolé depuis un texte) : `rfc7895_1_must_1` compare la liste `submodule` à celle du
-//! schéma pour chaque module.
+//! Limitation: the example schema contains no submodule (libyang cannot read an
+//! isolated submodule from a text): `rfc7895_1_must_1` compares the list `submodule` with that of the
+//! schema for each module.
 
 #[cfg(test)]
 mod tests {
@@ -54,11 +54,11 @@ mod tests {
 
     const JSON: &str = "application/yang-data+json";
 
-    // ------------------------------------------------------------------ modèles YANG d'exemple (écrits par le projet)
+    // ------------------------------------------------------------------ example YANG models (written by the project)
 
-    /// Module du « serveur » : container, leaf à `default` et à plage, leaf-list et list `ordered-by user`,
-    /// clé composée, `identityref`, `union`, `anyxml`, `must` avec `error-app-tag`, nœuds `config false`,
-    /// RPC avec et sans entrée ou sortie.
+    /// Module of the "server": container, leaf with `default` and with range, leaf-list and list `ordered-by user`,
+    /// composite key, `identityref`, `union`, `anyxml`, `must` with `error-app-tag`, nodes `config false`,
+    /// RPCs with and without input or output.
     const EXAMPLE_YANG: &str = r#"module ex {
   yang-version 1.1;
   namespace "urn:nos:ex422";
@@ -151,7 +151,7 @@ mod tests {
 }
 "#;
 
-    /// Deuxième module : `augment` (préfixe de module au changement de module) et identité d'un autre
+    /// Second module: `augment` (module prefix on module change) and identity from another
     /// module (RFC 7951 §6.8).
     const EXAMPLE_AUG_YANG: &str = r#"module ex-aug {
   yang-version 1.1;
@@ -166,7 +166,7 @@ mod tests {
 }
 "#;
 
-    /// Module de déviation (RFC 8525 §4, RFC 7895 §2.2) : il ne désigne pas le module dévié lui-même.
+    /// Deviation module (RFC 8525 §4, RFC 7895 §2.2): it does not designate the deviated module itself.
     const EXAMPLE_DEV_YANG: &str = r#"module ex-dev {
   yang-version 1.1;
   namespace "urn:nos:ex422-dev";
@@ -179,7 +179,7 @@ mod tests {
 }
 "#;
 
-    /// Mini-modèle `ncs` : les équipements sont montés sous `devices/device/config`.
+    /// Mini-model `ncs`: devices are mounted under `devices/device/config`.
     const NCS_YANG: &str = r#"module ncs {
   yang-version 1.1;
   namespace "urn:nos:ncs422";
@@ -195,7 +195,7 @@ mod tests {
 }
 "#;
 
-    /// Schéma d'un équipement.
+    /// Schema of a device.
     const DEVICE_YANG: &str = r#"module eq {
   yang-version 1.1;
   namespace "urn:nos:eq422";
@@ -254,7 +254,7 @@ mod tests {
         })
     }
 
-    // ------------------------------------------------------------------ aides : arbres de données
+    // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
         DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
@@ -272,7 +272,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
-    /// Contenu initial de `running` du serveur.
+    /// Initial content of `running` on the server.
     fn populate_server(a: &mut DataTree) {
         set(a, "/ex:top/nom", "coeur");
         create_node(a, "/ex:top/tags[.='rouge']");
@@ -312,7 +312,7 @@ mod tests {
         set(a, "/eq:interfaces/interface[name='eth0']/mtu", "1500");
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
     type Res<T> = Result<T, NorthError>;
 
@@ -359,14 +359,14 @@ mod tests {
         vec![("session-id".to_owned(), session.to_string())]
     }
 
-    /// La configuration d'un datastore : arbre du serveur et copie de chaque équipement.
+    /// The configuration of a datastore: the server tree and a copy for each device.
     #[derive(Clone)]
     struct Set {
         server: DataTree,
         devices: BTreeMap<DeviceId, DataTree>,
     }
 
-    /// Un commit confirmé en attente.
+    /// A confirmed commit pending.
     struct Confirmation {
         persist: Option<String>,
         deadline: u64,
@@ -375,14 +375,14 @@ mod tests {
         prior: Set,
     }
 
-    /// Un plan préparé par la porte (ce que `apply_plan` doit retrouver).
+    /// A plan prepared by the listener (what `apply_plan` must find again).
     struct Prepare {
         fingerprint: PlanFingerprint,
         desired: Set,
         from_candidate: bool,
     }
 
-    /// Un commit appliqué (ce que `apply_plan` a reçu).
+    /// An applied commit (what `apply_plan` received).
     #[derive(Clone)]
     struct Applied {
         message: String,
@@ -411,7 +411,7 @@ mod tests {
         candidate: Set,
         version_running: u64,
         base_candidate: u64,
-        /// Session qui a modifié `candidate` depuis la dernière synchronisation.
+        /// Session that changed `candidate` since the last sync.
         candidate_modified_by: Option<u32>,
         state: DataTree,
         locks: BTreeMap<&'static str, NorthboundLock>,
@@ -426,7 +426,7 @@ mod tests {
         history_log: Vec<CommitSummary>,
     }
 
-    /// Un commit de plus dans l'historique (numéro = version de `running`).
+    /// One more commit in the history (number = version of `running`).
     fn note_commit(state: &mut CoreState, author: &str, message: &str) {
         let number_value = state.version_running;
         state.history_log.push(CommitSummary {
@@ -443,7 +443,7 @@ mod tests {
         state: Mutex<CoreState>,
     }
 
-    /// Extrait du `path` de `tree` (ancêtres compris). `None` : le nœud n'existe pas.
+    /// Extract of the `path` of `tree` (ancestors included). `None`: the node does not exist.
     fn extract_path(tree: &DataTree, path: &DataPath) -> Option<DataTree> {
         if path.is_root() {
             return Some(tree.clone());
@@ -472,8 +472,8 @@ mod tests {
         has_entries.then_some(extracted)
     }
 
-    /// Validation complète (`must`, plages) ; `All` parce que `full_form` ajoute les défauts
-    /// `config false` de l'arbre.
+    /// Full validation (`must`, ranges); `All` because `full_form` adds the defaults
+    /// `config false` of the tree.
     fn options_validation() -> OptionsValidationComplete {
         OptionsValidationComplete {
             scope: Scope::All,
@@ -494,7 +494,7 @@ mod tests {
         Ok(())
     }
 
-    /// Applique des modifications à un jeu (sans valider).
+    /// Applies changes to a set (without validating).
     fn apply_modifications(set: &mut Set, modifications: Vec<NorthboundModification>) -> Res<()> {
         for m in modifications {
             let tree = match &m.device {
@@ -536,8 +536,8 @@ mod tests {
             .map_err(|e| NorthError::Transaction(Box::new(e)))
     }
 
-    /// Les écritures sont refusées si une **autre** session tient le verrou de `running` (et de
-    /// `candidate` si `candidate_also`).
+    /// Writes are refused if an **other** session holds the lock on `running` (and of
+    /// `candidate` if `candidate_also`).
     fn verify_write(state: &CoreState, identity: &Identity, candidate_also: bool) -> Res<()> {
         let mut names = vec!["running"];
         if candidate_also {
@@ -622,13 +622,13 @@ mod tests {
             self.state.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        // ---- ce que les tests inspectent ou provoquent, hors du trait
+        // ---- what the tests inspect or trigger, outside the trait
 
         fn lock(&self, datastore: Datastore) -> Option<NorthboundLock> {
             self.acquire_lock().locks.get(datastore.name()).cloned()
         }
 
-        /// Le serveur charge un module de plus (la YANG library change).
+        /// The server loads one more module (the YANG library changes).
         fn add_module(&self, text: &str) {
             *self
                 .schema_server
@@ -636,7 +636,7 @@ mod tests {
                 .unwrap_or_else(|e| e.into_inner()) = compile_server(Some(text));
         }
 
-        // ---- écriture
+        // ---- write
 
         fn prepare_set(
             state: &mut CoreState,
@@ -856,7 +856,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ le trait Coeur
+    // ------------------------------------------------------------------ the Coeur trait
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
@@ -1215,7 +1215,7 @@ mod tests {
         }
     }
 
-    /// Authentificateur de test : un seul mot de passe pour tous les noms.
+    /// Test authenticator: a single password for all names.
     struct TestAuthenticator;
 
     impl Authenticator for TestAuthenticator {
@@ -1259,9 +1259,9 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ lecture du XML des réponses
+    // ------------------------------------------------------------------ reading the XML of responses
 
-    // ------------------------------------------------------------------ le banc
+    // ------------------------------------------------------------------ the testbench
 
     struct Bench {
         core: Arc<TestCore>,
@@ -1299,9 +1299,9 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ constructeurs de requêtes
+    // ------------------------------------------------------------------ request builders
 
-    // ------------------------------------------------------------------ RESTCONF : requêtes et réponses
+    // ------------------------------------------------------------------ RESTCONF: requests and responses
 
     fn identity() -> Identity {
         Identity::new_value(
@@ -1326,8 +1326,8 @@ mod tests {
         request(HttpMethod::Get, uri)
     }
 
-    /// Répartit la requête comme le routeur de WP427 : opérations, découverte (YANG library et
-    /// monitoring), sinon données.
+    /// Dispatches the request as the WP427 router does: operations, discovery (YANG library and
+    /// monitoring), otherwise data.
     async fn send_via(context: &ListenersContext, request: RestconfRequest) -> RestconfResponse {
         let path = request.uri.split('?').next().unwrap_or_default().to_owned();
         if path.starts_with("/restconf/operations") {
@@ -1358,7 +1358,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
     }
 
-    /// Le membre de `v` nommé `name`, avec ou sans préfixe de module.
+    /// The member of `v` named `name`, with or without module prefix.
     fn member<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
         v.as_object()?
             .iter()
@@ -1372,7 +1372,7 @@ mod tests {
 
     // ------------------------------------------------------------------ YANG library (RFC 8525, RFC 7895)
 
-    /// Module de plus : l'ajouter au serveur change la YANG library.
+    /// One more module: adding it to the server changes the YANG library.
     const EXAMPLE_EXTRA_YANG: &str = r#"module ex-extra {
   yang-version 1.1;
   namespace "urn:nos:ex422-extra";
@@ -1383,7 +1383,7 @@ mod tests {
 }
 "#;
 
-    /// Le contenu de `ietf-yang-library:modules-state` et ses entrées `module`.
+    /// The content of `ietf-yang-library:modules-state` and its entries `module`.
     async fn modules_state(bench: &Bench) -> (Value, Vec<Value>) {
         let r = bench
             .send(get("/restconf/data/ietf-yang-library:modules-state"))
@@ -1413,9 +1413,9 @@ mod tests {
             .unwrap_or_else(|| panic!("membre {name} : {v}"))
     }
 
-    // ------------------------------------------------------------------ inventaire des exigences
+    // ------------------------------------------------------------------ requirements inventory
 
-    /// Identifiants `MUST` du fichier d'exigences de la RFC.
+    /// `MUST` identifiers from the RFC requirements file.
     fn must_rfc(number_value: &str) -> Vec<String> {
         let path = format!(
             "{}/../../connaissances/exigences/rfc/RFC{number_value}.md",
@@ -1436,7 +1436,7 @@ mod tests {
         ids
     }
 
-    /// Identifiants cités dans le fichier de test par les commentaires de citation.
+    /// Identifiers cited in the test file by citation comments.
     fn file_quotes(name: &str) -> BTreeSet<String> {
         let path = format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"));
         let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path} : {e}"));
@@ -1461,7 +1461,7 @@ mod tests {
         cites
     }
 
-    /// Chaque `MUST` de la RFC est cité par un test ou classé `exigence-na`.
+    /// Each `MUST` of the RFC is cited by a test or classified `exigence-na`.
     fn require_inventory(number_value: &str) {
         let cites = file_quotes(&format!("conformite_rfc{number_value}.rs"));
         let missing_list: Vec<String> = must_rfc(number_value)
@@ -1473,7 +1473,7 @@ mod tests {
 
     // ================================================================== RFC 7895
 
-    /// Les entrées `(name, révision)` attendues d'après le schéma du serveur.
+    /// The expected `(name, révision)` entries according to the server schema.
     fn expected_modules(bench: &Bench) -> Vec<(String, String)> {
         bench.core
             .schema_server()
@@ -1503,7 +1503,7 @@ mod tests {
         for info in bench.core.schema_server().modules() {
             let entry = named_entry(&modules, &info.name)
                 .unwrap_or_else(|| panic!("module {} absent", info.name));
-            // Nom et révision de chaque sous-module, ni plus ni moins.
+            // Name and revision of each submodule, no more, no less.
             let sub: Vec<(String, String)> = entry
                 .get("submodule")
                 .and_then(Value::as_array)
@@ -1543,7 +1543,7 @@ mod tests {
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
         assert_eq!(functions, vec!["extra-fn"], "{extra}");
-        // Un module sans fonction active n'en liste aucune.
+        // A module with no active feature lists none.
         let example = named_entry(&modules, "ex").expect("module ex listé");
         assert!(
             example.get("feature")
@@ -1622,7 +1622,7 @@ mod tests {
         let (_, modules) = modules_state(&bench).await;
         let example = named_entry(&modules, "ex").expect("module ex listé");
         let deviation = example["deviation"][0].clone();
-        // Le module de déviation figure dans la liste avec les mêmes nom et révision.
+        // The deviation module appears in the list with the same name and revision.
         let list = named_entry(&modules, &member_text(&deviation, "name"))
             .expect("module de déviation listé");
         assert_eq!(
@@ -1636,7 +1636,7 @@ mod tests {
     async fn rfc7895_2_2_must_2() {
         let bench = Bench::new();
         let (prior, _) = modules_state(&bench).await;
-        // Une déviation de plus change la liste, donc `module-set-id`.
+        // One more deviation changes the list, hence `module-set-id`.
         bench.core.add_module(EXAMPLE_DEV2_YANG);
         let (after, modules) = modules_state(&bench).await;
         assert_ne!(

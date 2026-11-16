@@ -1,37 +1,37 @@
-//! Génération d'une première proposition de profil déclaratif à partir des capacités NETCONF
-//! et des schémas annoncés par un équipement (squelette WP834T, implémentation WP834).
+//! Generation of a first draft declarative profile from the NETCONF capabilities
+//! and schemas announced by a device (WP834T skeleton, WP834 implementation).
 
 use crate::errors::ConnectionError;
 use crate::netconf_client::{Capabilities, DeviceSession};
 use crate::schemas::RemoteSchema;
 
-/// Options fournies pour proposer un profil d'équipement.
+/// Options provided to propose a device profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionsGeneration {
-    /// Nom du profil (`[a-z0-9][a-z0-9-]*`, 63 caractères au plus).
+    /// Profile name (`[a-z0-9][a-z0-9-]*`, 63 characters at most).
     pub name: String,
-    /// Marque imposée, ou `None` pour tenter de la déduire des capacités.
+    /// Imposed vendor, or `None` to try to infer it from the capabilities.
     pub brand: Option<String>,
-    /// Modèle imposé, ou `None` (`a-complete_now`).
+    /// Imposed model, or `None` (`a-complete_now`).
     pub model: Option<String>,
-    /// Famille imposée, ou `None` (`a-complete_now`).
+    /// Imposed family, or `None` (`a-complete_now`).
     pub family: Option<String>,
 }
 
-/// Proposition de profil YAML générée et avertissements destinés à l'auteur du profil.
+/// Generated YAML profile proposal and warnings for the profile's author.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfilPropose {
-    /// Contenu YAML du profil proposé, prêt à être relu et complété.
+    /// YAML content of the proposed profile, ready to be reviewed and completed.
     pub yaml: String,
-    /// Avertissements signalant les champs à vérifier ou compléter.
+    /// Warnings flagging fields to verify or complete.
     pub warnings: Vec<String>,
 }
 
-/// Propose un `profile.yaml` à partir des capacités `<hello>` et de la liste des schémas distants.
+/// Proposes a `profile.yaml` from the capabilities `<hello>` and the list of remote schemas.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Rend [`ConnectionError::DeniedOperation`] tant que WP834 n'est pas implémenté.
+/// Returns [`ConnectionError::DeniedOperation`] as long as WP834 is not implemented.
 pub fn proposer_profil(
     _capacites: &Capabilities,
     _schemas: &[RemoteSchema],
@@ -42,11 +42,11 @@ pub fn proposer_profil(
     })
 }
 
-/// Interroge une session NETCONF ouverte (`ietf-netconf-monitoring`) et propose un `profile.yaml`.
+/// Queries an open NETCONF session (`ietf-netconf-monitoring`) and proposes a `profile.yaml`.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Rend [`ConnectionError::DeniedOperation`] tant que WP834 n'est pas implémenté.
+/// Returns [`ConnectionError::DeniedOperation`] as long as WP834 is not implemented.
 pub async fn generer_depuis_session<S: DeviceSession>(
     _session: &mut S,
     _options: &OptionsGeneration,

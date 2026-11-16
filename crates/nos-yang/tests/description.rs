@@ -1,4 +1,4 @@
-//! Descriptions YANG exposées par `NodeSchema::description` (aide et complétion de la CLI).
+//! YANG descriptions exposed by `NodeSchema::description` (CLI help and completion).
 
 use std::path::Path;
 

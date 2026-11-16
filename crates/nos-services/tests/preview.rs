@@ -1,24 +1,24 @@
-//! Tests d'acceptation verrouillés (WP317T) : prévisualisation (`dry-run`) des services, contrat J3
-//! (WP302, §6.1) : `make_preview` dans les trois formats, `PreviewFormat`, options.
+//! Locked acceptance tests (WP317T): preview (`dry-run`) of services, J3 contract (WP302, §6.1):
+//! `make_preview` in the three formats, `PreviewFormat`, options.
 //!
-//! Écrits contre les signatures et la documentation du contrat, sans lire d'implémentation. Modèles
-//! YANG inventés, écrits ci-dessous.
+//! Written against the signatures and the documentation of the contract, without reading any
+//! implementation. Invented YANG models, written below.
 //!
-//! Notes de conception :
+//! Design notes:
 //!
-//! - **Plans écrits à la main.** `PlanService::from_parts` et les champs publics de `Plan` et de
-//!   `PlanTransaction` (J1, J2) sont des fonctions et des champs déjà écrits : les tests de mise en
-//!   forme ne dépendent donc ni de FASTMAP (WP316) ni du registre de points de service (WP319). Seuls
-//!   les tests qui ont besoin de compteurs et de pointeurs arrière passent par
+//! - **Plans written by hand.** `PlanService::from_parts` and the public fields of `Plan` and of
+//!   `PlanTransaction` (J1, J2) are functions and fields already written: the formatting tests therefore
+//!   depend neither on FASTMAP (WP316) nor on the service point registry (WP319). Only
+//!   the tests that need counters and back pointers go through
 //!   `ServiceMemory::record` (WP315).
-//! - **« Envoi ».** `nos-services` n'a pas `nos-connect` (contrat WP302, §5.4) : un test d'intégration
-//!   ne peut pas nommer le connecteur de `nos-txn`. L'envoi est donc représenté par un message
-//!   `edit-config` fabriqué avec la `Plan::load` de chaque équipement, comme le fait `apply_plan`
-//!   (WP106) ; l'identité avec l'envoi réel de `nos-txn` est vérifiée par WP316T
-//!   (`cycle_preview_equal_send`) et par WP324T.
-//! - Les formats sont écrits en entier dans les tests (texte du contrat, §6.1) ; les lignes d'un
-//!   équipement avec `PlanTransaction` sont comparées à `Plan::summary()` (invariant `C7`).
-//! - Aucun fichier `proptest-regressions/` : un cas de régression trouvé devient un test ordinaire.
+//! - **"Sending".** `nos-services` does not have `nos-connect` (WP302 contract, §5.4): an integration test
+//!   cannot name the connector of `nos-txn`. Sending is therefore represented by a `edit-config`
+//!   message built with the `Plan::load` of each device, as `apply_plan`
+//!   (WP106) does; identity with the real sending of `nos-txn` is verified by WP316T
+//!   (`cycle_preview_equal_send`) and by WP324T.
+//! - The formats are written in full in the tests (contract text, §6.1); the lines of a device
+//!   with `PlanTransaction` are compared to `Plan::summary()` (invariant `C7`).
+//! - No `proptest-regressions/` file: a regression case found becomes an ordinary test.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -48,7 +48,7 @@ use nos_txn::transaction::{ModeProtection, DevicePlan, PlanTransaction, DeviceSe
 use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 use proptest::prelude::*;
 
-/// Modèle d'équipement inventé : une liste d'interfaces et une liste de routes `ordered-by user`.
+/// Invented device model: a list of interfaces and a list of routes `ordered-by user`.
 const MODULE_DEVICE: &str = r#"module ex-eq {
   yang-version 1.1;
   namespace "urn:nos-test:ex-eq";
@@ -65,14 +65,14 @@ const MODULE_DEVICE: &str = r#"module ex-eq {
 "#;
 
 // ---------------------------------------------------------------------------------------
-// Aides (sans unwrap ni expect ; aucune assertion cachée)
+// Helpers (no unwrap or expect; no hidden assertion)
 // ---------------------------------------------------------------------------------------
 
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
     outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-/// Schéma de l'équipement, compilé une seule fois.
+/// Device schema, compiled only once.
 fn schema() -> Arc<YangContext> {
     static SCHEMA: OnceLock<Arc<YangContext>> = OnceLock::new();
     SCHEMA
@@ -94,8 +94,8 @@ fn instance(name: &str) -> IdInstance {
     IdInstance::from_path(&path(&format!("/ex-svc:vpn[name='{name}']")))
 }
 
-/// Config d'équipement : chaque couple (chemin, texte) est posé ; `entries` sont des entrées
-/// d'interface créées sans autre feuille que leur clé.
+/// Device config: each (path, text) pair is set; `entries` are interface entries
+/// created with no leaf other than their key.
 fn config(leaves: &[(&str, &str)], entries: &[&str]) -> DataTree {
     let mut tree = DataTree::new(schema());
     for (c, v) in leaves {
@@ -110,10 +110,10 @@ fn config(leaves: &[(&str, &str)], entries: &[&str]) -> DataTree {
     tree
 }
 
-/// Un équipement du plan : son nom, sa config avant, sa config voulue.
+/// A device in the plan: its name, its config before, its desired config.
 type Device<'a> = (&'a str, &'a DataTree, &'a DataTree);
 
-/// Plan de service construit à la main : un équipement n'y est que si sa différence n'est pas vide.
+/// Service plan built by hand: a device is included only if its diff is not empty.
 fn plan_service(
     devices: &[Device<'_>],
     operations: Vec<OperationService>,
@@ -142,8 +142,8 @@ fn plan_service(
     )
 }
 
-/// Le `DevicePlan` d'un équipement, avec la charge d'un vrai plan de J1 (`Plan::load` est
-/// l'encodage compact, sans enveloppe, de l'édition nette).
+/// The `DevicePlan` of a device, with the payload of a real J1 plan (`Plan::load` is
+/// the compact encoding, without envelope, of the net edit).
 fn plan_device(
     name: &str,
     prior: &DataTree,
@@ -199,7 +199,7 @@ fn plan_transaction_of(plans: Vec<DevicePlan>) -> PlanTransaction {
     }
 }
 
-/// `PlanTransaction` triée par nom d'équipement, comme celle de `nos-txn`.
+/// `PlanTransaction` sorted by device name, like that of `nos-txn`.
 fn plan_transaction(devices: &[Device<'_>]) -> PlanTransaction {
     let mut plans: Vec<DevicePlan> = devices
         .iter()
@@ -225,8 +225,8 @@ fn write(
     ok(make_preview(plan, point, f, options), "previsualiser")
 }
 
-/// Message `edit-config` tel que le simulateur d'équipement le reçoit : la charge du plan est le
-/// contenu de `<config>` (`apply_plan`, WP106).
+/// `edit-config` message as the device simulator receives it: the plan payload is the
+/// content of `<config>` (`apply_plan`, WP106).
 fn message_edit_config(load: &[u8]) -> Vec<u8> {
     let mut message = Vec::new();
     message.extend_from_slice(
@@ -237,7 +237,7 @@ fn message_edit_config(load: &[u8]) -> Vec<u8> {
     message
 }
 
-/// Le contenu de `<config>` d'un message `edit-config` reçu.
+/// The content of `<config>` of a received `edit-config` message.
 fn load_received(message: &[u8]) -> Vec<u8> {
     let start = b"<config>";
     let end = b"</config>";
@@ -252,7 +252,7 @@ fn load_received(message: &[u8]) -> Vec<u8> {
     message[i..j].to_vec()
 }
 
-/// Ce que reçoit chaque équipement quand on applique le plan (nom -> charge reçue).
+/// What each device receives when the plan is applied (name -> received payload).
 fn received_bytes(point: &PlanTransaction) -> BTreeMap<String, Vec<u8>> {
     point.devices
         .iter()
@@ -263,8 +263,8 @@ fn received_bytes(point: &PlanTransaction) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
-/// Sortie `Native` attendue (texte du contrat, §6.1) : pour chaque équipement à plan non vide, dans
-/// l'ordre alphabétique, `équipement : <name>\n`, les octets reçus, `\n`.
+/// Expected `Native` output (contract text, §6.1): for each device with a non-empty plan, in
+/// alphabetical order, `équipement : <name>\n`, the bytes received, `\n`.
 fn expected_native(received_list: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
     let mut output = Vec::new();
     for (name, bytes) in received_list {
@@ -275,8 +275,8 @@ fn expected_native(received_list: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
     output
 }
 
-/// Sortie `Diff` attendue avec `PlanTransaction` : `Plan::summary` de chaque équipement, une ligne
-/// vide entre deux équipements.
+/// Expected `Diff` output with `PlanTransaction`: `Plan::summary` of each device, one blank line
+/// between two devices.
 fn diff_expected(point: &PlanTransaction) -> String {
     let mut sorted_list: Vec<&DevicePlan> = point.devices.iter().collect();
     sorted_list.sort_by(|a, b| a.sequence.device.cmp(&b.sequence.device));
@@ -310,8 +310,8 @@ fn three_formats() -> [PreviewFormat; 3] {
 const MTU_R1: &str = "/ex-eq:conf/interface[nom='eth0']/mtu";
 const DESC_R1: &str = "/ex-eq:conf/interface[nom='eth0']/description";
 
-/// Trois configs de départ et leurs configs voulues : `r1` change une MTU, `r2` crée une interface et
-/// en retire une, `r3` ne change pas.
+/// Three starting configs and their desired configs: `r1` changes an MTU, `r2` creates an interface and
+/// removes one, `r3` does not change.
 struct Network {
     prior: [DataTree; 3],
     after: [DataTree; 3],
@@ -369,7 +369,7 @@ fn dry_run_without_connection_nor_write() {
         ServiceMemory::new_value(),
     );
     let point = plan_transaction(&devs);
-    // Instantané de tout ce que la prévisualisation reçoit.
+    // Snapshot of everything the preview receives.
     let changes_before: Vec<_> = plan
         .differences()
         .iter()
@@ -412,7 +412,7 @@ fn dry_run_without_connection_nor_write() {
         .map(|e| e.plan.load.clone())
         .collect();
     assert_eq!(loads_before, loads_after);
-    // Aucun équipement sans différence n'est touché : r3 n'est ni dans le plan ni dans les sorties.
+    // No device without a diff is touched: r3 is in neither the plan nor the outputs.
     assert_eq!(
         plan.touched_devices().into_iter().collect::<Vec<_>>(),
         vec!["r1".to_owned(), "r2".to_owned()]
@@ -444,8 +444,8 @@ fn dry_run_native_identical_payload_sent() {
         Some(&point),
         PreviewFormat::Native,
     );
-    // Ordre alphabétique, charge sans aucune transformation (ni indentation, ni retour à la ligne
-    // ajouté dans la charge), chaque bloc suivi d'un seul `\n`.
+    // Alphabetical order, payload without any transformation (no indentation, no line break
+    // added to the payload), each block followed by a single `\n`.
     assert_eq!(text.as_bytes(), expected_native(&received_list).as_slice());
     for (name, bytes) in &received_list {
         let block = [
@@ -463,7 +463,7 @@ fn dry_run_native_identical_payload_sent() {
         );
     }
     assert!(position(&text, "équipement : r1") < position(&text, "équipement : r2"));
-    // La charge reçue de r1 porte la nouvelle MTU.
+    // The payload received by r1 carries the new MTU.
     assert!(text.contains("<mtu>9000</mtu>"), "{text}");
 }
 
@@ -479,8 +479,8 @@ fn dryrun_format_diff() {
         ServiceMemory::new_value(),
     );
     let options = PreviewOptions::default();
-    // Sans `PlanTransaction` : règle du contrat (tri par chemin, `-` / `+`, une ligne vide entre deux
-    // équipements, aucun équipement sans différence).
+    // Without `PlanTransaction`: contract rule (sort by path, `-` / `+`, one blank line between two
+    // devices, no device without a diff).
     let expected = "équipement : r1\n\
 - /ex-eq:conf/interface[nom='eth0']/mtu = 1500\n\
 + /ex-eq:conf/interface[nom='eth0']/mtu = 9000\n\
@@ -490,7 +490,7 @@ fn dryrun_format_diff() {
 - /ex-eq:conf/interface[nom='eth5']/nom = eth5\n";
     let text = write(&options, &plan, None, PreviewFormat::Diff);
     assert_eq!(text, expected);
-    // Deux appels identiques donnent le même texte.
+    // Two identical calls give the same text.
     assert_eq!(
         text,
         write(&options, &plan, None, PreviewFormat::Diff)
@@ -502,9 +502,9 @@ fn dryrun_format_diff() {
 fn dry_run_format_diff_equal_transaction_plan_summary() {
     let r = network();
     let devs = devices(&r);
-    // Le plan de `nos-txn` a normalisé les valeurs par défaut : pour `r1`, il n'a gardé que la MTU
-    // (la description est restée à son défaut), alors que la différence de service les montre toutes
-    // les deux. Avec un `PlanTransaction`, les lignes sont **exactement** `Plan::summary()`.
+    // The plan of `nos-txn` normalized the default values: for `r1`, it kept only the MTU
+    // (the description stayed at its default), whereas the service diff shows both
+    // of them. With a `PlanTransaction`, the lines are **exactly** `Plan::summary()`.
     let r1_after_complete = config(&[(MTU_R1, "9000"), (DESC_R1, "backbone")], &[]);
     let devs_service: Vec<Device<'_>> = vec![
         ("r1", &r.prior[0], &r1_after_complete),
@@ -530,7 +530,7 @@ fn dry_run_format_diff_equal_transaction_plan_summary() {
         "{with}"
     );
 
-    // Sans `PlanTransaction`, le texte vient des différences du plan de service : la description y est.
+    // Without `PlanTransaction`, the text comes from the service plan diffs: the description is there.
     let without = write(&options, &plan, None, PreviewFormat::Diff);
     assert!(
         without.contains("+ /ex-eq:conf/interface[nom='eth0']/description = backbone\n"),
@@ -564,8 +564,8 @@ fn dryrun_format_xml() {
     );
     assert!(!text.contains("r3"), "{text}");
 
-    // Le contenu de chaque `<device>` se relit avec `decoder_edition_xml` sur le schéma de
-    // l'équipement ; c'est l'édition nette `in_revision(Delete)` de l'équipement.
+    // The content of each `<device>` is read back with `decoder_edition_xml` against the device
+    // schema; it is the net edit `in_revision(Delete)` of the device.
     for (name, difference) in plan.differences() {
         let opening = format!("<equipement nom=\"{name}\">");
         let start = position(&text, &opening) + opening.len();
@@ -591,7 +591,7 @@ fn dryrun_format_xml() {
             "édition de {name}"
         );
     }
-    // Les éditions d'`r1` et d'`r2` portent bien leur changement.
+    // The edits of `r1` and `r2` do carry their change.
     assert!(text.contains("9000"), "{text}");
     assert!(text.contains("eth1"), "{text}");
 }
@@ -599,7 +599,7 @@ fn dryrun_format_xml() {
 // exigence: NSO-TXN-DRYRUN-07, NSO-SERVICE-REFCOUNT-06, NSO-SERVICE-CREATE-04
 #[test]
 fn dry_run_with_metadata() {
-    // Deux instances écrivent la même interface `eth9` de `r1` (mêmes valeurs) : le nœud est partagé.
+    // Two instances write the same interface `eth9` of `r1` (same values): the node is shared.
     let base = config(&[(MTU_R1, "1500")], &[]);
     let effects = |instance_name: &str| {
         let _ = instance_name;
@@ -659,7 +659,7 @@ fn dry_run_with_metadata() {
     let leaf = "# /ex-eq:conf/interface[nom='eth9']/mtu compteur 2 pointeurs /ex-svc:vpn[name='v1'], /ex-svc:vpn[name='v2']\n";
     assert!(with.contains(entry), "{with}");
     assert!(with.contains(leaf), "{with}");
-    // Triés par chemin, après les lignes de l'équipement.
+    // Sorted by path, after the device's lines.
     assert!(position(&with, entry) < position(&with, leaf));
     let last_line_diff = with.lines().take_while(|l| !l.starts_with('#')).count();
     assert!(
@@ -668,14 +668,14 @@ fn dry_run_with_metadata() {
             .all(|l| l.starts_with('#')),
         "{with}"
     );
-    // Tous les nœuds référencés par les deux instances ont compteur 2 et les deux pointeurs.
+    // All nodes referenced by both instances have counter 2 and both pointers.
     for line in with.lines().filter(|l| l.starts_with('#')) {
         assert!(
             line.contains(" compteur 2 pointeurs /ex-svc:vpn[name='v1'], /ex-svc:vpn[name='v2']"),
             "{line}"
         );
     }
-    // L'option n'ajoute que des lignes `#`.
+    // The option only adds `#` lines.
     let without_meta: String = with
         .lines()
         .filter(|l| !l.starts_with('#'))
@@ -688,7 +688,7 @@ fn dry_run_with_metadata() {
 #[test]
 fn dry_run_plan_empty() {
     let options = PreviewOptions::default();
-    // Plan sans équipement : chaîne vide définie par le contrat, même sans `PlanTransaction`, sans erreur.
+    // Plan with no device: empty string defined by the contract, even without `PlanTransaction`, without error.
     let empty = plan_service(&[], Vec::new(), Vec::new(), ServiceMemory::new_value());
     assert!(empty.is_empty());
     assert_eq!(
@@ -704,7 +704,7 @@ fn dry_run_plan_empty() {
         "<plan-service/>\n"
     );
 
-    // Les avertissements suivent, dans les trois formats.
+    // Warnings follow, in all three formats.
     let r = network();
     let devs = devices(&r);
     let identical: Vec<Device<'_>> = vec![("r1", &r.prior[0], &r.prior[0])];
@@ -744,7 +744,7 @@ fn dry_run_plan_empty() {
         format!("<plan-service/>\n{LINE_WARNING}")
     );
 
-    // Création identique à une instance existante : seule la mémoire changerait.
+    // Creation identical to an existing instance: only the memory would change.
     let mut configs = DevicesState::new();
     configs.insert("r1".to_owned(), r.prior[0].clone());
     let effects = Effects::new(vec![DeviceEffect {
@@ -808,13 +808,13 @@ fn dry_run_native_without_transaction_plan_unavailable() {
         ),
         "attendu FormatIndisponible {{ Natif }}, obtenu {error:?}"
     );
-    // `Xml` et `Diff` fonctionnent sans `PlanTransaction`.
+    // `Xml` and `Diff` work without `PlanTransaction`.
     let xml = write(&options, &plan, None, PreviewFormat::Xml);
     let diff_text = write(&options, &plan, None, PreviewFormat::Diff);
     assert!(xml.starts_with("<plan-service>"), "{xml}");
     assert!(diff_text.starts_with("équipement : r1\n"), "{diff_text}");
 
-    // Une charge qui n'est pas de l'UTF-8 : même erreur.
+    // A payload that is not UTF-8: same error.
     let mut point = plan_transaction(&devs);
     if let Some(e) = point.devices.first_mut() {
         e.plan.load = vec![0xff, 0xfe, 0xfd];
@@ -834,8 +834,8 @@ fn dry_run_native_without_transaction_plan_unavailable() {
 // exigence: NSO-SERVICE-DRYRUN-01
 #[test]
 fn dry_run_concurrent_write_visible() {
-    // Deux instances posent la même MTU à des valeurs différentes : la dernière l'emporte et
-    // l'avertissement est listé avec les deux instances.
+    // Two instances set the same MTU to different values: the last one wins and
+    // the warning is listed with both instances.
     let prior = config(&[(MTU_R1, "1500")], &[]);
     let after = config(&[(MTU_R1, "9000")], &[]);
     let devs: Vec<Device<'_>> = vec![("r1", &prior, &after)];
@@ -864,7 +864,7 @@ fn dry_run_concurrent_write_visible() {
 // exigence: BRIEF-TEST-1
 #[test]
 fn dry_run_devices_sorted() {
-    // Équipements touchés dans le désordre : `r3`, `r1`, `r2` (y compris dans la `PlanTransaction`).
+    // Devices touched out of order: `r3`, `r1`, `r2` (including in the `PlanTransaction`).
     let a3 = config(&[(MTU_R1, "1500")], &[]);
     let b3 = config(&[(MTU_R1, "3000")], &[]);
     let a1 = config(&[(MTU_R1, "1500")], &[]);
@@ -958,7 +958,7 @@ fn formats_from_text() {
             );
         }
     }
-    // `Display` ré-analysable : l'aller-retour redonne le format.
+    // `Display` re-parsable: the round trip gives back the format.
     for format in three_formats() {
         assert_eq!(
             format.to_string().parse::<PreviewFormat>(),
@@ -968,11 +968,11 @@ fn formats_from_text() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Propriété
+// Property
 // ---------------------------------------------------------------------------------------
 
-/// 1 à 3 équipements, chacun avec 1 à 4 interfaces (donc 1 à 4 instances) ; chaque interface passe d'une
-/// MTU `prior` à une MTU `after` toujours différente.
+/// 1 to 3 devices, each with 1 to 4 interfaces (so 1 to 4 instances); each interface goes from
+/// MTU `prior` to an MTU `after` that is always different.
 fn case() -> impl Strategy<Value = Vec<Vec<(u32, u32)>>> {
     prop::collection::vec(
         prop::collection::vec((1u32..5000, 5001u32..9000), 1..=4),

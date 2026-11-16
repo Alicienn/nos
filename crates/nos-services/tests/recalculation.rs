@@ -1,23 +1,23 @@
-//! Tests d'acceptation (WP318T) du recalcul partiel des services : `MoteurRecalcul::{indexer, retirer,
+//! Acceptance tests (WP318T) of the partial recalculation of services: `MoteurRecalcul::{indexer, retirer,
 //! instances_touchees, recalculer}` (contrat WP302, §7 and invariants `R1`, `R2`).
 //!
-//! Écrits contre les signatures et la documentation du contrat final, sans lire `recalculation.rs`.
+//! Written against the signatures and the documentation of the final contract, without reading `recalculation.rs`.
 //!
-//! Notes de conception :
+//! Design notes:
 //!
-//! - **Services de test** : des rappels Rust (`ServiceCallback`) qui déclarent leurs dépendances comme le
-//!   ferait `Template::dependencies()` (§3.2 et §7) : `vpn` (lit `/global_values/as`), `tunnel` (change de
-//!   racine : dépendance « tout »), `bridge` (lit une entrée d'une liste désignée par sa clé), `opaque`
-//!   (ne déclare rien : `"/"` par défaut).
-//! - **« Touché »** : un équipement est touché dès qu'il reçoit un message NETCONF. `nos-services` n'a pas
-//!   `nos-connect` (donc pas de `TransactionContext`) : le plan de `recalculate` est appliqué par une
-//!   aide du test qui ouvre une session du client de `nos-testkit` sur **chaque équipement du plan et
-//!   sur aucun autre** (verrou, remplacement de la config, déverrouillage). Les compteurs sont ceux du
-//!   journal du simulateur ; un équipement non concerné doit avoir un journal vide.
-//! - Les tests qui ont besoin d'équipements démarrent une flotte (`Fleet::start`) dans le test ;
-//!   ceux à 500 équipements tiennent dans un seul processus.
-//! - Chaque test appelle `RecalculationEngine::index` avant toute autre étape du service : tant que WP318
-//!   n'est pas fait, c'est lui qui fait échouer le test.
+//! - **Test services**: Rust callbacks (`ServiceCallback`) that declare their dependencies as
+//!   `Template::dependencies()` would (§3.2 and §7): `vpn` (reads `/global_values/as`), `tunnel` (changes
+//!   root: "everything" dependency), `bridge` (reads an entry of a list designated by its key), `opaque`
+//!   (declares nothing: `"/"` by default).
+//! - **"Touched"**: a device is touched as soon as it receives a NETCONF message. `nos-services` does not have
+//!   `nos-connect` (hence no `TransactionContext`): the plan of `recalculate` is applied by a
+//!   test helper that opens a session of the `nos-testkit` client on **each device of the plan and
+//!   on no other** (lock, replacement of the config, unlock). The counters are those of the
+//!   simulator log; a device not concerned must have an empty log.
+//! - Tests that need devices start a fleet (`Fleet::start`) within the test;
+//!   those with 500 devices fit in a single process.
+//! - Each test calls `RecalculationEngine::index` before any other service step: as long as WP318
+//!   is not done, it is what makes the test fail.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -55,11 +55,11 @@ const POINT_TUNNEL: &str = "wp318t-tunnel";
 const BRIDGE_PROBE: &str = "wp318t-pont";
 const POINT_OPAQUE: &str = "wp318t-opaque";
 
-/// Seuil de `BRIEF-PERF-5` : modifier un paramètre sur 500 équipements.
+/// Threshold for `BRIEF-PERF-5`: changing a parameter on 500 devices.
 const MODIFICATION_THRESHOLD: Duration = Duration::from_secs(30);
-/// Seuil de `BRIEF-PERF-4` : déployer un service sur 500 équipements (3 minutes).
+/// Threshold for `BRIEF-PERF-4`: deploying a service on 500 devices (3 minutes).
 const DEPLOYMENT_THRESHOLD: Duration = Duration::from_secs(180);
-/// Taille de la flotte des tests d'échelle.
+/// Size of the fleet for the scale tests.
 const FLEET_SCALE: usize = 500;
 
 const LIGHT_SCHEMA: &str =
@@ -128,8 +128,8 @@ const YANG_DEV: &str = r#"module nos-wp318t-eq {
 }
 "#;
 
-/// Template dont le contexte change (`set-root-node`) : le contrat (§3.2 et §7) veut que ses
-/// dépendances contiennent `"/"`.
+/// Template whose context changes (`set-root-node`): the contract (§3.2 and §7) requires that its
+/// dependencies contain `"/"`.
 const TEMPLATE_ROOT_CHANGE: &str = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="wp318t-tunnel">
   <devices xmlns="http://tail-f.com/ns/ncs">
     <device tags="nocreate">
@@ -149,7 +149,7 @@ const TEMPLATE_ROOT_CHANGE: &str = r#"<config-template xmlns="http://tail-f.com/
 "#;
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (no unwrap or expect)
 // ---------------------------------------------------------------------------------------
 
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
@@ -176,7 +176,7 @@ fn devices(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|n| (*n).to_owned()).collect()
 }
 
-/// `r00001`, `r00002`... comme les noms que donne la flotte du simulateur.
+/// `r00001`, `r00002`... like the names the simulator fleet gives.
 fn fleet_names(count: usize) -> Vec<String> {
     (1..=count).map(|i| format!("r{i:05}")).collect()
 }
@@ -186,7 +186,7 @@ fn dependencies_text(texts: &[&str]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Services de test (rappels Rust)
+// Test services (Rust callbacks)
 // ---------------------------------------------------------------------------------------
 
 fn failure(point: &str, reason: impl std::fmt::Display) -> ServiceError {
@@ -225,7 +225,7 @@ fn read_u32(
     )
 }
 
-/// Valeurs texte des feuilles `name`, `device`, `class_name`, `link` de l'instance.
+/// Text values of the leaves `name`, `device`, `class_name`, `link` of the instance.
 fn leaves_text(
     point: &str,
     context: &TemplateContext<'_>,
@@ -253,7 +253,7 @@ fn field<'a>(
         .ok_or_else(|| failure(point, format!("feuille {name} absente")))
 }
 
-/// `vpn` : une interface `<name du vpn>` par équipement de ses `link`, plus l'AS commun. Lit
+/// `vpn`: one interface `<name du vpn>` per device of its `link`, plus the common AS. Reads
 /// `/global_values/as`.
 struct VpnCallback;
 
@@ -316,8 +316,8 @@ impl ServiceCallback for VpnCallback {
     }
 }
 
-/// `tunnel` : lit la classe `/politiques/qos/class_name[name=<class_name>]/throughput` après un changement de
-/// racine. Un template qui fait cela déclare la dépendance « tout » (`"/"`, §7, décision B3).
+/// `tunnel`: reads the class `/politiques/qos/class_name[name=<class_name>]/throughput` after a change of
+/// root. A template that does this declares the "everything" dependency (`"/"`, §7, decision B3).
 struct TunnelCallback;
 
 impl ServiceCallback for TunnelCallback {
@@ -349,8 +349,8 @@ impl ServiceCallback for TunnelCallback {
     }
 }
 
-/// `bridge` : lit `throughput` dans l'entrée `/links/link[name=<link>]` désignée par sa clé. Le template
-/// équivalent lit la clé `/links/link/name` (le contexte passe à l'entrée) puis `throughput` en relatif.
+/// `bridge`: reads `throughput` in the entry `/links/link[name=<link>]` designated by its key. The equivalent
+/// template reads the key `/links/link/name` (the context moves to the entry) then `throughput` relatively.
 struct BridgeCallback;
 
 impl ServiceCallback for BridgeCallback {
@@ -382,8 +382,8 @@ impl ServiceCallback for BridgeCallback {
     }
 }
 
-/// `opaque` : ne déclare **aucune** dépendance (valeur par défaut du trait : `["/"]`) ; écrit toujours
-/// la même chose.
+/// `opaque`: declares **no** dependency (default value of the trait: `["/"]`); always writes
+/// the same thing.
 struct OpaqueCallback;
 
 impl ServiceCallback for OpaqueCallback {
@@ -405,7 +405,7 @@ impl ServiceCallback for OpaqueCallback {
 }
 
 // ---------------------------------------------------------------------------------------
-// Les données de service, sous forme d'une description qu'on modifie puis qu'on construit
+// The service data, as a description that is modified and then built
 // ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Default)]
@@ -421,7 +421,7 @@ struct Data {
 }
 
 impl Data {
-    /// Ajoute le vpn `name` sur les `devices`, tous avec le même débit.
+    /// Adds the vpn `name` to the `devices`, all with the same bandwidth.
     fn with_vpn(mut self, name: &str, devices: &[String], throughput: u32) -> Data {
         let links = devices.iter().map(|e| (e.clone(), throughput)).collect();
         self.vpns.insert(name.to_owned(), links);
@@ -465,7 +465,7 @@ impl Data {
         self
     }
 
-    /// Arbre de la vue de données.
+    /// Data view tree.
     fn tree(&self, svc: &Arc<YangContext>) -> DataTree {
         let mut a = DataTree::new(Arc::clone(svc));
         if let Some(v) = self.as_global {
@@ -547,7 +547,7 @@ impl Data {
         a
     }
 
-    /// Instances de service décrites, avec leur point.
+    /// Described service instances, with their point.
     fn instances(&self) -> Vec<(IdInstance, &'static str)> {
         let mut v = Vec::new();
         v.extend(self.vpns.keys().map(|n| (id_of("vpn", n), POINT_VPN)));
@@ -565,7 +565,7 @@ impl Data {
         v
     }
 
-    /// Les opérations `Create` de toutes les instances.
+    /// The `Create` operations of all instances.
     fn operations_create(&self) -> Vec<OperationService> {
         self.instances()
             .into_iter()
@@ -576,7 +576,7 @@ impl Data {
             .collect()
     }
 
-    /// Dépendances déclarées par l'implémentation de chaque instance.
+    /// Dependencies declared by the implementation of each instance.
     fn dependencies(&self) -> Vec<(IdInstance, Vec<String>)> {
         let mut v = Vec::new();
         v.extend(
@@ -603,8 +603,8 @@ impl Data {
     }
 }
 
-/// Moteur dont l'index suit les dépendances déclarées par les rappels des instances décrites. Premier
-/// appel du service dans chaque test.
+/// Engine whose index tracks the dependencies declared by the callbacks of the described instances. First
+/// call of the service in each test.
 fn engine_for(data: &Data) -> RecalculationEngine {
     let mut engine = RecalculationEngine::new();
     for (instance, dependencies) in data.dependencies() {
@@ -614,7 +614,7 @@ fn engine_for(data: &Data) -> RecalculationEngine {
 }
 
 // ---------------------------------------------------------------------------------------
-// Le monde : schémas, registre, cycle
+// The world: schemas, registry, lifecycle
 // ---------------------------------------------------------------------------------------
 
 struct Provider {
@@ -693,7 +693,7 @@ impl World {
         }
     }
 
-    /// Une config vide par équipement.
+    /// One empty config per device.
     fn empty_configs(&self) -> DevicesState {
         self.names
             .iter()
@@ -706,7 +706,7 @@ impl World {
     }
 }
 
-/// Copie des configs `base` où les équipements du plan prennent leur config voulue.
+/// Copy of the configs `base` where the plan's devices take their desired config.
 fn with_targets(base: &DevicesState, plan: &PlanService) -> DevicesState {
     let mut configs = base.clone();
     for (device, target) in plan.targets() {
@@ -715,7 +715,7 @@ fn with_targets(base: &DevicesState, plan: &PlanService) -> DevicesState {
     configs
 }
 
-/// État du service après un cycle : données, configs et mémoire.
+/// Service state after a cycle: data, configs and memory.
 struct State {
     data: DataTree,
     spec: Data,
@@ -723,7 +723,7 @@ struct State {
     memory: ServiceMemory,
 }
 
-/// Crée toutes les instances de `spec` (un seul `compute`), sans cible externe.
+/// Creates all instances of `spec` (a single `compute`), with in-process simulators.
 fn create_all(world: &World, spec: Data) -> (State, PlanService) {
     let data = spec.tree(&world.svc);
     let configs = world.empty_configs();
@@ -747,7 +747,7 @@ fn create_all(world: &World, spec: Data) -> (State, PlanService) {
     (state, plan)
 }
 
-/// Résultat d'un changement de données.
+/// Result of a data change.
 struct Change {
     difference: Difference,
     after: DataTree,
@@ -790,7 +790,7 @@ fn change_with(
     }
 }
 
-/// Seulement `touched_instances`, pour les tests qui ne calculent pas de plan.
+/// Only `touched_instances`, for the tests that do not compute a plan.
 fn touched_by(
     world: &World,
     engine: &RecalculationEngine,
@@ -802,8 +802,8 @@ fn touched_by(
     engine.touched_instances(&difference, &state.memory)
 }
 
-/// Recalcul **complet** de référence : `compute` de toutes les instances de la mémoire (opération
-/// `Modify`), sur les mêmes données.
+/// Reference **full** recalculation: `compute` of all instances in memory (operation
+/// `Modify`), on the same data.
 fn recalculation_complete(world: &World, state: &State, after: &DataTree) -> PlanService {
     let operations: Vec<OperationService> = state
         .spec
@@ -845,7 +845,7 @@ fn throughput_interface(configs: &DevicesState, device: &str, interface: &str) -
 }
 
 // ---------------------------------------------------------------------------------------
-// Flotte de simulateurs : application du plan, compteurs, relecture
+// Simulator fleet: applying the plan, counters, read-back
 // ---------------------------------------------------------------------------------------
 
 struct Credentials {
@@ -884,7 +884,7 @@ async fn open(address: SocketAddr, id: &Credentials) -> Result<SessionNetconf, S
     .map_err(|e| format!("connexion à {address} : {e:?}"))
 }
 
-/// Pose la config `xml` sur l'équipement : verrou, remplacement du contenu de `running`, déverrouillage.
+/// Sets the config `xml` on the device: lock, replacement of the content of `running`, unlock.
 async fn send(address: SocketAddr, id: &Credentials, xml: &str) -> Result<(), String> {
     let mut session = open(address, id).await?;
     let lock = session
@@ -915,7 +915,7 @@ async fn send(address: SocketAddr, id: &Credentials, xml: &str) -> Result<(), St
     Ok(())
 }
 
-/// Lit la config courante de l'équipement.
+/// Reads the device's current config.
 async fn read(
     address: SocketAddr,
     id: &Credentials,
@@ -942,7 +942,7 @@ async fn read(
     Ok(tree)
 }
 
-/// Une flotte de simulateurs sans latence, dans le processus du test.
+/// A fleet of simulators with no latency, in the test process.
 struct Bench {
     world: World,
     fleet: FleetHandle,
@@ -988,8 +988,8 @@ impl Bench {
         self.fleet.devices().into_iter().collect()
     }
 
-    /// Applique le plan : une session sur chaque équipement de `plan.targets()` et sur aucun autre, 32 au
-    /// plus en même temps.
+    /// Applies the plan: one session on each device of `plan.targets()` and on no other, at most 32 at
+    /// the same time.
     async fn deploy(&self, plan: &PlanService) -> Result<(), String> {
         let addresses = self.addresses();
         let limit = Arc::new(tokio::sync::Semaphore::new(32));
@@ -1025,8 +1025,8 @@ impl Bench {
         Ok(())
     }
 
-    /// Relit la config de chaque équipement de `devices` (concurrence limitée) et la compare à la
-    /// config voulue ; rend les noms des équipements dont la config relue diffère.
+    /// Reads back the config of each device of `devices` (limited concurrency) and compares it to the
+    /// desired config; returns the names of the devices whose read-back config differs.
     async fn verify(
         &self,
         devices: &BTreeSet<String>,
@@ -1068,7 +1068,7 @@ impl Bench {
         Ok(differing)
     }
 
-    /// Vide le journal de tous les simulateurs (les compteurs repartent de zéro).
+    /// Clears the log of all simulators (the counters restart from zero).
     fn clear_logs(&self) {
         for (name, _) in self.fleet.devices() {
             if let Some(sim) = self.fleet.simulator(&name) {
@@ -1077,7 +1077,7 @@ impl Bench {
         }
     }
 
-    /// Messages (hors `hello`) reçus par l'équipement.
+    /// Messages (excluding `hello`) received by the device.
     fn requests(&self, device: &str) -> usize {
         present(self.fleet.simulator(device), device)
             .log()
@@ -1086,13 +1086,13 @@ impl Bench {
             .count()
     }
 
-    /// Aucun message d'aucune sorte (`hello` compris) et aucune session ouverte.
+    /// No message of any kind (`hello` included) and no open session.
     fn silent(&self, device: &str) -> bool {
         let sim = present(self.fleet.simulator(device), device);
         sim.log().is_empty() && sim.sessions_open() == 0
     }
 
-    /// Équipements du simulateur qui ont reçu au moins un message.
+    /// Simulator devices that received at least one message.
     fn touches(&self) -> BTreeSet<String> {
         self.fleet
             .devices()
@@ -1104,7 +1104,7 @@ impl Bench {
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests d'acceptation (spec WP318T)
+// Acceptance tests (WP318T spec)
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-PERF-5
@@ -1121,7 +1121,7 @@ async fn recalculation_parameter_local_only_one_touched() {
     ok(bench.deploy(&creation).await, "déploiement initial");
     bench.clear_logs();
 
-    // La bande passante du vpn v1 change sur r00003 seulement.
+    // The bandwidth of vpn v1 changes on r00003 only.
     let mut after = prior.clone();
     if let Some(links) = after.vpns.get_mut("v1") {
         links.insert("r00003".to_owned(), 150);
@@ -1178,7 +1178,7 @@ fn recalculation_parameter_global_all_touched() {
     let world = World::new(names);
     let (state, _) = create_all(&world, prior.clone());
 
-    // L'AS commun change : toutes les instances qui le lisent, donc tous les équipements.
+    // The common AS changes: all the instances that read it, so all devices.
     let mut after = prior.clone();
     after.as_global = Some(65001);
     let c = change(&world, &engine, &state, &after);
@@ -1203,7 +1203,7 @@ fn recalculation_parameter_global_all_touched() {
         );
     }
 
-    // Le plan est celui d'un recalcul complet.
+    // The plan is that of a full recalculation.
     let complete = recalculation_complete(&world, &state, &c.after);
     assert_eq!(c.plan.touched_devices(), complete.touched_devices());
     assert_eq!(c.plan.targets(), complete.targets());
@@ -1222,7 +1222,7 @@ async fn recalculation_add_device_service() {
     ok(bench.deploy(&creation).await, "déploiement initial");
     bench.clear_logs();
 
-    // Un 11e équipement entre dans l'instance.
+    // An 11th device joins the instance.
     let mut after = prior.clone();
     if let Some(links) = after.vpns.get_mut("v1") {
         links.insert("r00011".to_owned(), 100);
@@ -1264,7 +1264,7 @@ async fn recalculation_removal_device_service() {
     ok(bench.deploy(&creation).await, "déploiement initial");
     bench.clear_logs();
 
-    // r00004 sort de l'instance : seul cet équipement doit être nettoyé.
+    // r00004 leaves the instance: only that device must be cleaned up.
     let mut after = prior.clone();
     if let Some(links) = after.vpns.get_mut("v1") {
         links.remove("r00004");
@@ -1298,7 +1298,7 @@ async fn recalculation_removal_device_service() {
 // exigence: BRIEF-PERF-5
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recalculation_device_unreachable_neutral() {
-    // r00007 accepte la connexion du déploiement initial, puis refuse toute connexion.
+    // r00007 accepts the connection of the initial deployment, then refuses every connection.
     let mut overloads = BTreeMap::new();
     overloads.insert(
         7,
@@ -1325,7 +1325,7 @@ async fn recalculation_device_unreachable_neutral() {
     }
     let c = change(&bench.world, &engine, &state, &after);
 
-    // Le plan ne touche pas r00007 : l'application réussit sans le contacter.
+    // The plan does not touch r00007: the application succeeds without contacting it.
     assert_eq!(c.plan.touched_devices(), devices(&["r00002"]));
     let outcome = bench.deploy(&c.plan).await;
     assert_eq!(outcome, Ok(()), "aucune erreur de connexion attendue");
@@ -1350,7 +1350,7 @@ async fn recalculation_data_without_reader_nothing_to_do() {
     ok(bench.deploy(&creation).await, "déploiement initial");
     bench.clear_logs();
 
-    // `/reserve/note` n'est lue par aucun service.
+    // `/reserve/note` is not read by any service.
     let mut after = prior.clone();
     after.note = Some("b".to_owned());
     let c = change(&bench.world, &engine, &state, &after);
@@ -1385,8 +1385,8 @@ fn recalculation_dependencies_conservative_by_default() {
     let (state, _) = create_all(&world, prior.clone());
     let (v1, o1) = (id_of("vpn", "v1"), id_of("opaque", "o1"));
 
-    // Une donnée que personne ne lit touche tout de même l'instance opaque, et elle seule ; la
-    // différence nette est vide : le plan ne touche aucun équipement.
+    // A data item that nobody reads still touches the opaque instance, and only it; the
+    // net diff is empty: the plan touches no device.
     let mut without_reader = prior.clone();
     without_reader.note = Some("b".to_owned());
     let c = change(&world, &engine, &state, &without_reader);
@@ -1401,7 +1401,7 @@ fn recalculation_dependencies_conservative_by_default() {
     assert!(c.plan.is_empty());
     assert!(c.plan.touched_devices().is_empty());
 
-    // Une donnée lue par vpn les touche tous les deux.
+    // A data item read by vpn touches both of them.
     let mut with_reader = prior.clone();
     with_reader.as_global = Some(65001);
     let c = change(&world, &engine, &state, &with_reader);
@@ -1422,7 +1422,7 @@ fn recalculation_prefix_and_descendant() {
     let world = World::new(names);
     let (state, _) = create_all(&world, prior.clone());
 
-    // `/politiques` : préfixe de la dépendance.
+    // `/politiques`: prefix of the dependency.
     let mut without_policies = prior.clone();
     without_policies.classes.clear();
     assert_eq!(
@@ -1431,7 +1431,7 @@ fn recalculation_prefix_and_descendant() {
         "la suppression de /politiques touche l'instance"
     );
 
-    // `/politiques/qos/class_name/...` : descendant de la dépendance.
+    // `/politiques/qos/class_name/...`: descendant of the dependency.
     let mut class_modified = prior.clone();
     class_modified.classes.insert("c0".to_owned(), 20);
     assert_eq!(
@@ -1440,7 +1440,7 @@ fn recalculation_prefix_and_descendant() {
         "la modification d'une classe touche l'instance"
     );
 
-    // `/reserve` : sans rapport.
+    // `/reserve`: unrelated.
     let mut other = prior.clone();
     other.note = Some("b".to_owned());
     assert!(
@@ -1463,7 +1463,7 @@ async fn recalculation_scale_five_hundred_devices_modification() {
     );
     bench.clear_logs();
 
-    // Le débit ne change que sur 5 équipements.
+    // The bandwidth changes on only 5 devices.
     let five = devices(&["r00010", "r00020", "r00030", "r00040", "r00050"]);
     let mut after = prior.clone();
     if let Some(links) = after.vpns.get_mut("v1") {
@@ -1472,7 +1472,7 @@ async fn recalculation_scale_five_hundred_devices_modification() {
         }
     }
 
-    // De bout en bout : données, différence, instances touchées, calcul, application, relecture.
+    // End to end: data, diff, touched instances, computation, application, read-back.
     let start = Instant::now();
     let c = change(&bench.world, &engine, &state, &after);
     ok(bench.deploy(&c.plan).await, "application du plan");
@@ -1510,7 +1510,7 @@ async fn recalculation_scale_five_hundred_devices_deployment() {
     let engine = engine_for(&spec);
     let bench = Bench::start(FLEET_SCALE, BTreeMap::new()).await;
 
-    // Création de l'instance sur les 500 simulateurs, de bout en bout.
+    // Creation of the instance on the 500 simulators, end to end.
     let start = Instant::now();
     let (state, creation) = create_all(&bench.world, spec.clone());
     let deployment = bench.deploy(&creation).await;
@@ -1523,7 +1523,7 @@ async fn recalculation_scale_five_hundred_devices_deployment() {
     );
     assert_eq!(creation.touched_devices().len(), FLEET_SCALE);
 
-    // Les 500 configs sont celles voulues.
+    // The 500 configs are the desired ones.
     let all: BTreeSet<String> = names.iter().cloned().collect();
     let differing = ok(bench.verify(&all, creation.targets()).await, "relecture");
     assert!(
@@ -1539,7 +1539,7 @@ async fn recalculation_scale_five_hundred_devices_deployment() {
         );
     }
 
-    // Un recalcul sur une différence vide ne fait plus rien.
+    // A recalculation on an empty diff does nothing more.
     let empty = ok(diff(&state.data, &state.data), "différence vide");
     assert!(engine.touched_instances(&empty, &state.memory).is_empty());
     let plan = ok(
@@ -1567,12 +1567,12 @@ async fn recalculation_touched_definition_by_message_or_lock() {
     let bench = Bench::start(10, BTreeMap::new()).await;
     let (state, creation) = create_all(&bench.world, prior.clone());
     ok(bench.deploy(&creation).await, "déploiement initial");
-    // Après le déploiement initial, tout le monde a été touché ; les compteurs repartent de zéro.
+    // After the initial deployment, everyone was touched; the counters restart from zero.
     assert_eq!(bench.touches().len(), 10);
 
-    // Le client a reçu toutes les réponses, mais le simulateur termine la fermeture dans sa tâche
-    // serveur. Attendre un état réellement stable évite qu'un dernier message de fermeture soit
-    // compté après la remise à zéro des journaux.
+    // The client received all the responses, but the simulator finishes closing in its server
+    // task. Waiting for a truly stable state prevents a last close message from being
+    // counted after the logs are reset.
     let rest = tokio::time::timeout(Duration::from_secs(10), async {
         let calm_required = Duration::from_millis(250);
         let mut previous_messages = None;
@@ -1613,7 +1613,7 @@ async fn recalculation_touched_definition_by_message_or_lock() {
         links.insert("r00003".to_owned(), 300);
     }
     let c = change(&bench.world, &engine, &state, &after);
-    // La transaction que construirait `apply` ne porte que les équipements du plan.
+    // The transaction that `apply` would build carries only the devices of the plan.
     ok(
         bench.world.cycle.build_transaction(&c.plan),
         "construire_transaction",
@@ -1633,7 +1633,7 @@ async fn recalculation_touched_definition_by_message_or_lock() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests du contrat final (§7) : « tout », entrée de liste, retirer, remplacement
+// Final contract tests (§7): "everything", list entry, remove, replacement
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-SERVICE-REDEPLOY-02
@@ -1645,13 +1645,13 @@ fn recalculation_dependency_all_after_context_change() {
         .with_tunnel("t1", "r00001", "c0");
     let t1 = id_of("tunnel", "t1");
     let mut engine = RecalculationEngine::new();
-    // Ce que déclare un template qui change de racine : ses chemins relatifs ne sont plus analysables,
-    // donc `"/"` s'ajoute à ses dépendances (décision B3).
+    // What a template that changes root declares: its relative paths can no longer be parsed,
+    // so `"/"` is added to its dependencies (decision B3).
     engine.index(&t1, &TunnelCallback.dependencies());
     let world = World::new(fleet_names(1));
     let (state, _) = create_all(&world, prior.clone());
 
-    // Une donnée sans aucun rapport avec les textes de dépendance touche tout de même l'instance.
+    // A data item unrelated to the dependency texts still touches the instance.
     let mut other = prior.clone();
     other.note = Some("b".to_owned());
     let c = change(&world, &engine, &state, &other);
@@ -1661,7 +1661,7 @@ fn recalculation_dependency_all_after_context_change() {
         "faux recalcul : la différence nette est vide"
     );
 
-    // La classe lue après le changement de racine : l'instance est touchée et son équipement mis à jour.
+    // The class read after the change of root: the instance is touched and its device updated.
     let mut class_name = prior.clone();
     class_name.classes.insert("c0".to_owned(), 40);
     let c = change(&world, &engine, &state, &class_name);
@@ -1717,8 +1717,8 @@ fn recalculation_dependency_on_list_entry() {
     let (p1, v1) = (id_of("pont", "p1"), id_of("vpn", "v1"));
     let _ = v1;
 
-    // Le pont lit la clé `/links/link/name` : la dépendance est l'entrée de liste, donc la
-    // modification d'une autre feuille de l'entrée (`throughput`) le touche.
+    // The bridge reads the key `/links/link/name`: the dependency is the list entry, so the
+    // modification of another leaf of the entry (`throughput`) touches it.
     let mut throughput = prior.clone();
     throughput.links.insert("l1".to_owned(), 200);
     let c = change(&world, &engine, &state, &throughput);
@@ -1729,15 +1729,15 @@ fn recalculation_dependency_on_list_entry() {
         Some(200)
     );
 
-    // Une entrée voisine de la même liste : l'instance est touchée aussi (dépendance conservatrice),
-    // mais rien ne change sur les équipements.
+    // A neighboring entry of the same list: the instance is touched too (conservative dependency),
+    // but nothing changes on the devices.
     let mut adjacent = prior.clone();
     adjacent.links.insert("l2".to_owned(), 50);
     let c = change(&world, &engine, &state, &adjacent);
     assert_eq!(c.touched, set(&[&p1]));
     assert!(c.plan.is_empty());
 
-    // Une donnée sans rapport ne touche personne.
+    // An unrelated data item touches no one.
     let mut other = prior.clone();
     other.note = Some("b".to_owned());
     assert!(touched_by(&world, &engine, &state, &other).is_empty());
@@ -1762,7 +1762,7 @@ fn recalculation_remove_instance() {
         set(&[&v1, &v2])
     );
 
-    // Après `remove`, l'instance n'est plus jamais rendue.
+    // After `remove`, the instance is never returned again.
     engine.remove(&v1);
     assert_eq!(
         touched_by(&world, &engine, &state, &after),
@@ -1772,7 +1772,7 @@ fn recalculation_remove_instance() {
     note.note = Some("x".to_owned());
     assert!(touched_by(&world, &engine, &state, &note).is_empty());
 
-    // Retirer une instance inconnue ou déjà retirée : rien.
+    // Removing an unknown or already removed instance: nothing.
     engine.remove(&v1);
     engine.remove(&id_of("vpn", "inconnu"));
     assert_eq!(
@@ -1780,7 +1780,7 @@ fn recalculation_remove_instance() {
         set(&[&v2])
     );
 
-    // Une instance retirée de l'index puis de nouveau indexée revient.
+    // An instance removed from the index and then indexed again comes back.
     engine.index(&v1, &dependencies_text(&["/globaux/as"]));
     assert_eq!(
         touched_by(&world, &engine, &state, &after),
@@ -1810,7 +1810,7 @@ fn recalculation_index_replaces_dependencies() {
     );
     assert!(touched_by(&world, &engine, &state, &class_changed).is_empty());
 
-    // Nouvelles dépendances : les anciennes ne comptent plus.
+    // New dependencies: the old ones no longer count.
     engine.index(&v1, &dependencies_text(&["/politiques/qos/classe/debit"]));
     assert!(touched_by(&world, &engine, &state, &as_change).is_empty());
     assert_eq!(
@@ -1825,7 +1825,7 @@ fn recalculation_touched_limited_to_memory_instances() {
     let names = fleet_names(1);
     let prior = Data::default().with_as(65000).with_vpn("v1", &names, 100);
     let mut engine = engine_for(&prior);
-    // Une instance indexée mais inconnue de la mémoire, qui dépend de tout.
+    // An instance that is indexed but unknown to memory, which depends on everything.
     let ghost = id_of("vpn", "fantome");
     engine.index(&ghost, &dependencies_text(&["/"]));
     let world = World::new(names);
@@ -1851,7 +1851,7 @@ fn recalculation_instance_deleted_from_data() {
     let (state, _) = create_all(&world, prior.clone());
     let (v1, v2) = (id_of("vpn", "v1"), id_of("vpn", "v2"));
 
-    // Le nœud de v2 disparaît des données : `Delete`, et l'inverse n'atteint que ses équipements.
+    // The node of v2 disappears from the data: `Delete`, and the reverse reaches only its devices.
     let mut after = prior.clone();
     after.vpns.remove("v2");
     let c = change(&world, &engine, &state, &after);
@@ -1891,7 +1891,7 @@ fn recalculation_explicit_operation_not_duplicated() {
     let (state, _) = create_all(&world, prior.clone());
     let (v1, v2) = (id_of("vpn", "v1"), id_of("vpn", "v2"));
 
-    // v1 est déjà nommée par l'appelant : le recalcul n'ajoute que v2 (sinon `OperationsConflict`).
+    // v1 is already named by the caller: the recalculation adds only v2 (otherwise `OperationsConflict`).
     let mut after = prior.clone();
     after.as_global = Some(65001);
     let explicit = [OperationService::Modify {
@@ -1929,7 +1929,7 @@ fn recalculation_replayable_and_idempotent() {
     let mut after = prior.clone();
     after.as_global = Some(65002);
 
-    // Rejouer le même recalcul donne le même plan.
+    // Replaying the same recalculation gives the same plan.
     let a = change(&world, &engine, &state, &after);
     let b = change(&world, &engine, &state, &after);
     assert_eq!(a.touched, b.touched);
@@ -1940,7 +1940,7 @@ fn recalculation_replayable_and_idempotent() {
     assert_eq!(a.plan.warnings(), b.plan.warnings());
     assert!(!a.plan.is_empty());
 
-    // Une fois le plan appliqué, la même différence ne change plus rien.
+    // Once the plan is applied, the same diff changes nothing more.
     let applied = State {
         configs: with_targets(&state.configs, &a.plan),
         memory: a.plan.memory_after().clone(),

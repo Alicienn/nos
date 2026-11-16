@@ -1,8 +1,8 @@
-//! Tests d'acceptation verrouillés (WP834T) : commande CLI `devices device <name> generate-profile <name-profile>`.
+//! Locked acceptance tests (WP834T): CLI command `devices device <name> generate-profile <name-profile>`.
 //!
-//! Écrits contre `SessionCli` et la façade `Core` (`generer_profil` et `OptionsProfilNord` de
-//! `nos_north::tls`), avec une doublure locale recopiée de `cli_equipements.rs`.
-//! Tous les tests doivent compiler et échouer tant que WP834 n'est pas implémenté.
+//! Written against `SessionCli` and the facade `Core` (`generer_profil` and `OptionsProfilNord` of
+//! `nos_north::tls`), with a local test double copied from `cli_equipements.rs`.
+//! All tests must compile and fail as long as WP834 is not implemented.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicU32;

@@ -1,4 +1,4 @@
-//! Tests du contrat WP701 §5 pour le découpage, les bornes et l'exécution des vagues.
+//! Tests of the WP701 §5 contract for the splitting, bounds and execution of waves.
 
 #[cfg(test)]
 mod tests {
@@ -81,9 +81,9 @@ mod tests {
     // exigence: RFC6241-8.4.1-MUST-1, BRIEF-TEST-3
     #[test]
     fn test_waves_messages_confirmed_commit() {
-        // Le délai configuré est la valeur que l'exécuteur doit transmettre à <confirm-timeout>.
-        // Correction de l'orchestrateur (2026-11-15) : 47 s doit dépasser la fenêtre d'observation,
-        // de sonde, d'application et de reprise ; les délais par défaut (330 s) la dépassent.
+        // The configured timeout is the value the executor must pass to <confirm-timeout>.
+        // Orchestrator correction (2026-11-15): 47 s must exceed the observation, probe, application
+        // and recovery window; the default timeouts (330 s) exceed it.
         let options = WaveOptions {
             confirmation_timeout: Duration::from_secs(47),
             observation_timeout: Duration::from_secs(5),
@@ -140,9 +140,9 @@ mod tests {
         assert!(options.verify(14).is_ok());
         assert_eq!(options.threshold_tolerance, 10);
 
-        // Un seul équipement malade sur quatorze reste sous le seuil (1 × 100 ≤ 14 × 10).
-        // Le contrat exige ensuite d'annuler la vague entière, de restaurer l'équipement malade
-        // et de réappliquer les treize équipements sains avant de confirmer leur retour.
+        // A single sick device out of fourteen stays below the threshold (1 × 100 ≤ 14 × 10).
+        // The contract then requires cancelling the whole wave, restoring the sick device and
+        // reapplying the thirteen healthy devices before confirming their return.
         assert!(100_usize <= 14 * usize::from(options.threshold_tolerance));
     }
 
@@ -167,8 +167,8 @@ mod tests {
     // exigence: BRIEF-PRUD-1
     #[test]
     fn test_waves_error_typed_probe_failure() {
-        // Le contrat convertit toute erreur transport/protocole/sonde et tout timeout en santé
-        // négative. ResultatSante expose cette décision sous la forme d'un résultat non sain.
+        // The contract converts any transport/protocol/probe error and any timeout into a negative
+        // health. ResultatSante exposes this decision as a non-healthy result.
         let errors = ["transport", "protocole", "sonde", "timeout"];
         for error in errors {
             let outcome = nos_txn::waves::HealthResult {
@@ -241,7 +241,7 @@ mod tests {
     // exigence: BRIEF-TEST-6
     #[test]
     fn test_waves_failure_return_alert() {
-        // Le contrat V14 vérifie l'alerte lors d'un retour impossible.
+        // Contract V14 checks the alert on an impossible return.
         assert_eq!(nos_txn::waves::FAILURE_REASON_MAX_BYTES, 1024);
         assert!(
             format!(

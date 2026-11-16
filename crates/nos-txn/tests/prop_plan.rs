@@ -1,11 +1,11 @@
-//! Propriétés (`proptest`) du calcul du plan (WP123T, contrat WP106).
+//! Properties (`proptest`) of the plan computation (WP123T, contract WP106).
 //!
-//! Configs A et B tirées sur le module de test `t-plan` / `t-plan-aug` (inventé, écrit ci-dessous) :
-//! 0 à 20 interfaces, 0 à 5 règles `ordered-by user`, valeurs dans de petits ensembles pour que A et B
-//! se recoupent. Réglages : `{candidate with lock, running with lock, running without lock}`
-//! × `{delete, remove}` × `defaults_mode` `{Reduce, Explicit}` (la cible `candidate` sans verrou est
-//! refusée, elle a son test dans `plan.rs`). Aucun fichier `proptest-regressions/` : un cas de
-//! régression trouvé devient un test ordinaire.
+//! Configs A and B drawn on the test module `t-plan` / `t-plan-aug` (invented, written below):
+//! 0 to 20 interfaces, 0 to 5 rules `ordered-by user`, values from small sets so that A and B
+//! overlap. Settings: `{candidate with lock, running with lock, running without lock}`
+//! × `{delete, remove}` × `defaults_mode` `{Reduce, Explicit}` (the target `candidate` without lock is
+//! refused; it has its test in `plan.rs`). No `proptest-regressions/` file: a regression case
+//! found becomes an ordinary test.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -91,7 +91,7 @@ fn failure<E: Debug>(e: E) -> TestCaseError {
     TestCaseError::fail(format!("{e:?}"))
 }
 
-// --- Générateur ---
+// --- Generator ---
 
 #[derive(Debug, Clone)]
 struct SpecIf {
@@ -114,7 +114,7 @@ struct Case {
     a: Spec,
     /// `None` : B = A.
     b: Option<Spec>,
-    /// 0 : candidate avec verrou ; 1 : running avec verrou ; 2 : running sans verrou.
+    /// 0: candidate with lock; 1: running with lock; 2: running without lock.
     target: u8,
     remove: bool,
     explicit: bool,
@@ -298,7 +298,7 @@ fn trees(c: &Case) -> (DataTree, DataTree) {
     (a, b)
 }
 
-/// Vérifie la minimalité sur les nœuds de l'édition (récursif).
+/// Checks minimality on the edit's nodes (recursive).
 fn minimal(
     nodes: &[NodeEdition],
     na: &DataTree,
@@ -335,11 +335,11 @@ proptest! {
         let plan = compute(&a, &b, &r)?;
         let outcome = apply(&a, &plan)?;
         let mode = plan.defaults_mode;
-        // À la normalisation du mode près : `compare` est vide.
+        // Apart from mode normalization: `compare` is empty.
         let drift = compare(&outcome, &b, mode).map_err(failure)?;
         prop_assert!(drift.is_empty());
         prop_assert_eq!(form(&outcome, mode), form(&b, mode));
-        // Exactement B quand A et B sont déjà normalisés.
+        // Exactly B when A and B are already normalized.
         if form(&a, mode) == a && form(&b, mode) == b {
             prop_assert_eq!(outcome, b);
         }
@@ -382,7 +382,7 @@ proptest! {
         let edition = decoder_edition_xml(&ctx(), &plan.load, &DecodingOptions::default()).map_err(failure)?;
         let (na, count) = (form(&a, mode), form(&b, mode));
         minimal(&edition.roots, &na, &count)?;
-        // Et rien n'est envoyé quand les formes normalisées sont égales.
+        // And nothing is sent when the normalized forms are equal.
         let d = diff(&na, &count).map_err(failure)?;
         prop_assert_eq!(edition.roots.is_empty(), d.is_empty());
     }

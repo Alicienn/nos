@@ -1,4 +1,4 @@
-//! Équipement simulé joignable en NETCONF sur SSH.
+//! Simulated device reachable over NETCONF on SSH.
 //!
 //! ```text
 //! nos-sim --ecoute <ip:port> [--nom <nom>] [--config-initiale <fichier.xml>]
@@ -9,11 +9,11 @@
 //!         [--flotte <n> --port-base <p>]
 //! ```
 //!
-//! Credentials : variables d'environment `NOS_SIM_UTILISATEUR` (défaut `admin`) and
-//! `NOS_SIM_MOT_DE_PASSE`, or `--key-authorized_value`. Without l'one nor l'other : code de output 2.
+//! Credentials: environment variables `NOS_SIM_UTILISATEUR` (default `admin`) and
+//! `NOS_SIM_MOT_DE_PASSE`, or `--key-authorized_value`. Without either one: exit code 2.
 //!
-//! Codes de output : 0 arrêt normal, 2 arguments, identifiers or configuration invalid_items,
-//! 3 error d'exécution.
+//! Exit codes: 0 normal stop, 2 invalid arguments,
+//! credentials or configuration, 3 runtime error.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -35,7 +35,7 @@ const USAGE: &str = "usage : nos-sim --ecoute <ip:port> [--nom <nom>] [--config-
 [--base 1.0|1.1|1.0,1.1] [--sans-candidate] [--running-lecture-seule] [--capacite <urn>]... \
 [--comportements <fichier.yaml>] [--journal <fichier.yaml>] [--flotte <n> --port-base <p>]";
 
-/// Arguments de la ligne de commande.
+/// Command-line arguments.
 #[derive(Debug, PartialEq, Eq)]
 struct Arguments {
     listen: SocketAddr,
@@ -55,12 +55,12 @@ struct Arguments {
     port_base: u16,
 }
 
-/// Échec de `nos-sim`, avec son code de sortie.
+/// Failure of `nos-sim`, with its exit code.
 #[derive(Debug)]
 enum Failure {
-    /// Arguments, identifiants ou configuration invalides (code 2).
+    /// Invalid arguments, credentials or configuration (code 2).
     Usage(String),
-    /// Erreur d'exécution (code 3).
+    /// Runtime error (code 3).
     Execution(String),
 }
 
@@ -224,7 +224,7 @@ fn revision_valid(revision: &str) -> bool {
         && (1..=31).contains(&day.parse::<u8>().unwrap_or(0))
 }
 
-/// Identifiants : clés autorisées, sinon variables d'environnement.
+/// Credentials: authorized keys, otherwise environment variables.
 fn identifiers(a: &Arguments) -> Result<Authentication, Failure> {
     let user = std::env::var("NOS_SIM_UTILISATEUR")
         .ok()
@@ -302,7 +302,7 @@ fn startup_failure(e: &SimulatorError) -> Failure {
     }
 }
 
-/// Attend `SIGINT` ou `SIGTERM`.
+/// Waits for `SIGINT` or `SIGTERM`.
 async fn wait_stop() {
     #[cfg(unix)]
     {

@@ -1,5 +1,5 @@
-//! Propriétés (WP325T) : annexes du magasin (`nos-store`). Un `BTreeMap` en mémoire sert d'oracle.
-//! Peu de cas par propriété : chaque cas ouvre un magasin en mémoire.
+//! Properties (WP325T): store annexes (`nos-store`). An in-memory `BTreeMap` serves as the oracle.
+//! Few cases per property: each case opens an in-memory store.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -76,7 +76,7 @@ fn commit(changes: Vec<DeviceChange>) -> NewCommit {
     }
 }
 
-/// Commit initial : la fiche et la config de `pe1`.
+/// Initial commit: the record and config of `pe1`.
 fn initial(m: &Store) -> CommitNumber {
     let empty = DataTree::new(ctx());
     succeeded(
@@ -148,7 +148,7 @@ proptest! {
                 });
             }
             if refused {
-                // clé vide : le commit entier est refusé, le modèle ne bouge pas
+                // empty key: the whole commit is refused, the model does not move
                 list.push(DeviceChange::Annex { key: String::new(), bytes: Some(vec![1]) });
                 prop_assert!(m.validate_commit(commit(list)).is_err());
             } else {
@@ -226,15 +226,15 @@ proptest! {
         let empty = DataTree::new(ctx());
         let mut list: Vec<DeviceChange> = during.iter().map(|(c, o)| annex(*c, o)).collect();
         list.push(match genre_echec {
-            // clé invalide
+            // invalid key
             0 => DeviceChange::Annex { key: "a\nb".to_owned(), bytes: Some(vec![9]) },
-            // base obsolète
+            // stale base
             1 => DeviceChange::Config {
                 device: id("pe1"),
                 base: Some(CommitNumber(version.0 + 50)),
                 difference: succeeded(diff(&empty, &tree("zz")), "différence"),
             },
-            // équipement inconnu
+            // unknown device
             _ => DeviceChange::Config {
                 device: id("inconnu"),
                 base: None,

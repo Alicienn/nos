@@ -1,10 +1,10 @@
-//! Tests de propriétés (WP211T) : validation complète de `nos_data::validation` (contrat WP201) :
-//! égalité entre validation partielle et complète (V6), déterminisme, tri sans doublon, suppressions
-//! automatiques. Le modèle `example-vc` est le même que dans `validation_complete.rs`.
+//! Property tests (WP211T): complete validation of `nos_data::validation` (contract WP201):
+//! equality between partial and complete validation (V6), determinism, sort
+//! without duplicates, automatic removals. The model `example-vc` is the same as in `validation_complete.rs`.
 //!
-//! Les arbres valides sont construits **par construction** (un plan « réparé » : `mtu` au moins 576,
-//! `serial` distincts, `leafref` vers des cibles existantes, `when` vrais...) ; la propriété garde
-//! aussi `prop_assume!(validate_complete(..).is_ok())` pour ne jamais tester la précondition à faux.
+//! Valid trees are built **by construction** (a "repaired" plan: `mtu` at least
+//! 576, `serial` distinct, `leafref` towards existing targets, `when` true...); the property
+//! also keeps `prop_assume!(validate_complete(..).is_ok())` so that the precondition is never tested as false.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -100,19 +100,19 @@ fn i(n: u8) -> String {
     format!("/ex-vc:conf/interface[name='{}']", name(n))
 }
 
-// Plan d'un arbre ------------------------------------------------------------------------------
+// Plan of a tree ------------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 struct Entry {
     mtu: Option<u16>,
-    /// 0 : aucun cas ; 1 : `a1` ; 2 : `b1`.
+    /// 0: no case; 1: `a1`; 2: `b1`.
     mode: u8,
     serial: Option<u8>,
     site: Option<u8>,
     reference: Option<u8>,
     limit: Option<u16>,
     throughput: Option<u32>,
-    /// 0 : `opt` absent ; 1 : `opt/x` ; 2 : `opt/y` ; 3 : les deux.
+    /// 0: `opt` absent; 1: `opt/x`; 2: `opt/y`; 3: both.
     opt: u8,
     tcp: bool,
     udp: bool,
@@ -157,7 +157,7 @@ fn entry() -> impl Strategy<Value = Entry> {
         )
 }
 
-/// Plan quelconque : toutes les violations du modèle sont possibles.
+/// Arbitrary plan: all violations of the model are possible.
 fn plan_arbitrary() -> impl Strategy<Value = Plan> {
     (
         prop::collection::btree_map(0u8..5, entry(), 0..5),
@@ -177,7 +177,7 @@ fn plan_arbitrary() -> impl Strategy<Value = Plan> {
         })
 }
 
-/// Répare un plan pour qu'il soit valide : chaque règle du modèle est satisfaite par construction.
+/// Repairs a plan so that it is valid: each rule of the model is satisfied by construction.
 fn repair(mut p: Plan) -> Plan {
     let names: BTreeSet<u8> = p.entries.keys().copied().collect();
     for (idx, e) in p.entries.iter_mut() {
@@ -185,7 +185,7 @@ fn repair(mut p: Plan) -> Plan {
         if e.mode == 0 {
             e.mode = 1;
         }
-        // `serial` distinct par entrée : `unique` est satisfait.
+        // `serial` distinct per entry: `unique` is satisfied.
         e.serial = e.serial.map(|_| *idx);
         e.reference = e.reference.filter(|r| names.contains(r));
         e.limit = match (p.cap, e.limit) {
@@ -200,7 +200,7 @@ fn repair(mut p: Plan) -> Plan {
         if e.throughput.is_none() {
             e.opt = 0;
         } else {
-            // `x` est obligatoire dès que le `when` de `opt` est vrai : toujours présent.
+            // `x` is mandatory as soon as the `when` of `opt` is true: always present.
             e.opt |= 1;
         }
     }
@@ -319,7 +319,7 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-/// Écrit ou retire une feuille (retrait d'une feuille absente : sans effet).
+/// Writes or removes a leaf (removing an absent leaf: no effect).
 fn leaf(a: &mut DataTree, path: &str, value: Option<String>) {
     match value {
         Some(v) => txt(a, path, &v),
@@ -450,7 +450,7 @@ proptest! {
                 r
             );
         }
-        // Aucun `choice` n'a deux cas présents.
+        // No `choice` has two cases present.
         for n in 0u8..7 {
             let a1 = a.obtain(&cur_path(&format!("{}/a1", i(n)))).is_some();
             let b1 = a.obtain(&cur_path(&format!("{}/b1", i(n)))).is_some();

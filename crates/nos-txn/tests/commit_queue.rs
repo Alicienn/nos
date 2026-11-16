@@ -1,6 +1,6 @@
-//! Tests d’acceptation de la file des commits selon le contrat J8 WP802.
-//! Les identifiants d’exigence restent des références de traçabilité; les fiches fournisseurs
-//! ne sont pas présentes dans ce clone.
+//! Acceptance tests for the commit queue according to the J8
+//! contract WP802. Requirement identifiers remain traceability
+//! references; the vendor sheets are not present in this clone.
 
 use std::sync::Arc;
 

@@ -1,4 +1,4 @@
-//! Options de démarrage et chemins utilisés par le serveur J1.
+//! Startup options and paths used by the J1 server.
 
 use std::env;
 use std::io::Read;
@@ -9,10 +9,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use nos_north::commands::{GlobalOptionsJ2, separate_globals_j2};
 
-/// Configuration des portes J4, distincte des options historiques des commandes J1 à J3.
+/// J4 gate configuration, separate from the historical options of the J1 to J3 commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigurationJ4 {
-    /// Configuration historique du magasin et des transactions.
+    /// Historical configuration of the store and transactions.
     pub base: Configuration,
     /// Section RESTCONF et JSON-RPC HTTPS.
     pub restconf: Option<RestconfJ4>,
@@ -20,96 +20,96 @@ pub struct ConfigurationJ4 {
     pub netconf: Option<SshJ4>,
     /// Section CLI SSH.
     pub cli: Option<SshJ4>,
-    /// Limites exposées aux portes.
+    /// Limits exposed to the gates.
     pub limits: LimitsDay4,
-    /// Durée du cache d'authentification en secondes.
+    /// Duration of the authentication cache in seconds.
     pub cache_duration_s: u64,
-    /// Configuration facultative de l'exporteur Prometheus.
+    /// Optional Prometheus exporter configuration.
     pub metrics_j4: Option<MetricsDay4>,
-    /// Autorise les profils marqués communautaires dans le registre chargé au démarrage.
+    /// Allows profiles marked as community in the registry loaded at startup.
     pub admit_community_profiles: bool,
-    /// Niveaux de support actuellement inscrits dans le registre.
+    /// Support levels currently registered in the registry.
     pub profile_support_levels: std::collections::BTreeMap<String, String>,
-    /// Chargement des paquets NSO et réglages du pont Python J6.
+    /// Loading of NSO packages and settings of the J6 Python bridge.
     pub compat: Option<CompatJ6>,
-    /// Réglages déclaratifs du jalon J7, conservés sous forme YAML après contrôle de taille.
+    /// Declarative settings of the J7 milestone, kept in YAML form after size check.
     pub j7: ConfigurationJ7,
-    /// Réglages déclaratifs du jalon J8.
+    /// Declarative settings of the J8 milestone.
     pub j8: ConfigurationJ8,
 }
 
-/// Sections J8 validées, avec la grappe absente en mode serveur seul.
+/// Validated J8 sections, with the cluster absent in standalone server mode.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConfigurationJ8 {
-    /// Configuration Raft avec TLS mutuel obligatoire.
+    /// Raft configuration with mandatory mutual TLS.
     pub cluster: Option<ClusterJ8>,
-    /// Réglages de la file durable.
+    /// Durable queue settings.
     pub commit_queue: CommitQueueJ8,
-    /// Budget des tâches de flotte.
+    /// Budget for fleet tasks.
     pub fleet: FleetJ8,
-    /// Commande administrateur de redémarrage progressif.
+    /// Administrator command for rolling restart.
     pub update: UpdateDay8,
-    /// Socket local réservé au contrôle J8.
+    /// Local socket reserved for J8 control.
     pub server: J8Server,
 }
 
-/// Configuration déclarative d'un nœud Raft.
+/// Declarative configuration of a Raft node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClusterJ8 {
-    /// Nom de la grappe.
+    /// Cluster name.
     pub name: String,
-    /// Identifiant local.
+    /// Local identifier.
     pub node_id: u64,
-    /// Adresse locale Raft.
+    /// Local Raft address.
     pub address: SocketAddr,
-    /// Membres initiaux, hors nœud local.
+    /// Initial members, excluding the local node.
     pub pairs: Vec<PairJ8>,
-    /// Crée la grappe lorsque son journal n'existe pas.
+    /// Creates the cluster when its log does not exist.
     pub create: bool,
-    /// Certificat X.509 local.
+    /// Local X.509 certificate.
     pub certificate: PathBuf,
-    /// Clé privée locale.
+    /// Local private key.
     pub key: PathBuf,
-    /// Autorité de certification des pairs.
+    /// Certification authority of the peers.
     pub authority: PathBuf,
-    /// Délais Raft.
+    /// Raft timeouts.
     pub timeouts: ClusterTimeoutsJ8,
 }
 
-/// Adresse d'un membre pair.
+/// Address of a peer member.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairJ8 {
-    /// Identifiant du pair.
+    /// Identifier of the peer.
     pub id: u64,
-    /// Adresse du pair.
+    /// Address of the peer.
     pub address: SocketAddr,
 }
 
-/// Délais Raft configurables.
+/// Configurable Raft timeouts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClusterTimeoutsJ8 {
-    /// Intervalle de battement.
+    /// Heartbeat interval.
     pub heartbeat_ms: u64,
-    /// Début de la plage d'élection.
+    /// Start of the election range.
     pub election_min_ms: u64,
-    /// Fin de la plage d'élection.
+    /// End of the election range.
     pub election_max_ms: u64,
-    /// Délai d'écriture.
+    /// Write timeout.
     pub write_s: u64,
 }
 
-/// Réglages par défaut de la file J8.
+/// Default settings of the J8 queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitQueueJ8 {
-    /// Active la file pour les commits sans option explicite.
+    /// Enables the queue for commits without an explicit option.
     pub activated_by_default: bool,
-    /// Délai entre deux tentatives.
+    /// Delay between two attempts.
     pub retry_delay_s: u64,
-    /// Nombre maximal d'éléments traités en parallèle.
+    /// Maximum number of items processed in parallel.
     pub parallelism: usize,
-    /// Mode utilisé par défaut.
+    /// Mode used by default.
     pub default_mode: String,
-    /// Politique utilisée par défaut après échec.
+    /// Policy used by default after failure.
     pub default_error_option: String,
 }
 
@@ -125,14 +125,14 @@ impl Default for CommitQueueJ8 {
     }
 }
 
-/// Budget mémoire, connexions et tâches de flotte.
+/// Budget for memory, connections and fleet tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FleetJ8 {
-    /// Budget mémoire maximal en Mio.
+    /// Maximum memory budget in MiB.
     pub max_memory_mib: u64,
-    /// Connexions simultanées maximales.
+    /// Maximum simultaneous connections.
     pub max_connections: usize,
-    /// Tâches simultanées maximales.
+    /// Maximum simultaneous tasks.
     pub max_parallelism: usize,
 }
 
@@ -146,17 +146,17 @@ impl Default for FleetJ8 {
     }
 }
 
-/// Réglage de la commande administrateur de redémarrage.
+/// Setting for the rolling restart administrator command.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UpdateDay8 {
-    /// Programme d'administration, vide en mode manuel.
+    /// Administration program, empty in manual mode.
     pub restart_command: String,
 }
 
-/// Réglages du serveur de contrôle local.
+/// Settings of the local control server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct J8Server {
-    /// Chemin de la socket Unix de contrôle.
+    /// Path of the control Unix socket.
     pub control_socket: PathBuf,
 }
 
@@ -168,114 +168,114 @@ impl Default for J8Server {
     }
 }
 
-/// Sections de démarrage J7 validées par le parseur YAML borné.
+/// J7 startup sections validated by the bounded YAML parser.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConfigurationJ7 {
-    /// Politique NACM et session locale de récupération.
+    /// NACM policy and local recovery session.
     pub nacm: Option<yaml_serde::Value>,
-    /// Politique du journal d'audit.
+    /// Audit log policy.
     pub audit: Option<yaml_serde::Value>,
-    /// Seuils et déduplication des alarmes.
+    /// Alarm thresholds and deduplication.
     pub alarms: Option<yaml_serde::Value>,
-    /// Mode de détection d'écarts en direct.
+    /// Live drift detection mode.
     pub direct_drifts: Option<yaml_serde::Value>,
-    /// Export asynchrone vers Git.
+    /// Asynchronous export to Git.
     pub git: Option<yaml_serde::Value>,
-    /// Règles de sécurité de démarrage.
+    /// Startup security rules.
     pub rules: Option<yaml_serde::Value>,
-    /// Politique par défaut des vagues.
+    /// Default wave policy.
     pub waves: Option<yaml_serde::Value>,
 }
 
-/// Réglages du chargeur J6 et des processus Python séparés.
+/// Settings of the J6 loader and of the separate Python processes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompatJ6 {
-    /// Dossiers et archives lus dans l'ordre donné.
+    /// Directories and archives read in the given order.
     pub package_paths: Vec<PathBuf>,
-    /// Dossier privé utilisé pour les archives et sockets du pont.
+    /// Private directory used for the bridge archives and sockets.
     pub state_directory: PathBuf,
-    /// Version de NCS exposée aux paquets.
+    /// NCS version exposed to the packages.
     pub emulated_ncs_version: String,
-    /// Associations `space:name` vers des profils existants.
+    /// Associations of `space:name` to existing profiles.
     pub ned_id_profiles: std::collections::BTreeMap<String, String>,
-    /// Programme Python.
+    /// Python program.
     pub command: String,
-    /// Délais du pont en secondes.
+    /// Bridge timeouts in seconds.
     pub timeouts_s: PythonTimeoutsJ6,
-    /// Limite mémoire par VM en Mio (minimum 512).
+    /// Memory limit per VM in MiB (minimum 512).
     pub memory_limit_mib: u64,
-    /// Nombre de rappels simultanés par VM.
+    /// Number of simultaneous callbacks per VM.
     pub simultaneous_callbacks: u32,
-    /// Politique de relance.
+    /// Retry policy.
     pub relaunch: PythonRelaunchJ6,
 }
 
-/// Délais configurables du protocole Python.
+/// Configurable timeouts of the Python protocol.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonTimeoutsJ6 {
-    /// Délai de connexion.
+    /// Connection timeout.
     pub connection: u64,
-    /// Délai d'ouverture d'une session.
+    /// Session opening timeout.
     pub new_session: u64,
-    /// Délai d'une requête.
+    /// Request timeout.
     pub request: u64,
-    /// Délai d'une action.
+    /// Action timeout.
     pub action: u64,
-    /// Délai d'arrêt.
+    /// Stop timeout.
     pub stopping: u64,
 }
 
-/// Réglages de relance des VM Python.
+/// Retry settings of the Python VMs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonRelaunchJ6 {
-    /// Première attente.
+    /// First wait.
     pub initial_s: u64,
-    /// Attente maximale.
+    /// Maximum wait.
     pub cap_s: u64,
-    /// Nombre d'échecs avant arrêt des relances.
+    /// Number of failures before retries stop.
     pub failures_before_failed: u32,
 }
 
-/// Réglages TLS du point HTTPS commun à RESTCONF et JSON-RPC.
+/// TLS settings of the HTTPS endpoint shared by RESTCONF and JSON-RPC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestconfJ4 {
-    /// Adresse d'écoute.
+    /// Listen address.
     pub address: SocketAddr,
-    /// Certificat X.509 du serveur.
+    /// X.509 certificate of the server.
     pub certificate: PathBuf,
-    /// Clé privée TLS.
+    /// TLS private key.
     pub key: PathBuf,
     /// Port HTTPS.
     pub port: u16,
-    /// Autorité des certificats clients facultative.
+    /// Optional client certificate authority.
     pub client_authority: Option<PathBuf>,
-    /// Mode d'authentification par certificat client.
+    /// Client certificate authentication mode.
     pub client_certificate: String,
-    /// Règles ordonnées qui associent un certificat client à un utilisateur.
+    /// Ordered rules that map a client certificate to a user.
     pub certificate_rules: Vec<nos_north::tls::CertificateNameRule>,
-    /// Durée d'inactivité des sessions JSON-RPC.
+    /// Idle duration of JSON-RPC sessions.
     pub jsonrpc_session_timeout_s: u64,
 }
 
-/// Réglages d'une porte SSH J4.
+/// Settings of a J4 SSH gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshJ4 {
-    /// Adresse d'écoute.
+    /// Listen address.
     pub address: SocketAddr,
     /// Port SSH.
     pub port: u16,
-    /// Clé privée d'hôte SSH.
+    /// SSH host private key.
     pub host_key: PathBuf,
 }
 
-/// Limites configurables du serveur J4.
+/// Configurable limits of the J4 server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitsDay4 {
-    /// Taille maximale d'un message, en Mio.
+    /// Maximum message size, in MiB.
     pub max_size_mib: usize,
-    /// Nombre maximal de sessions authentifiées.
+    /// Maximum number of authenticated sessions.
     pub sessions_max: usize,
-    /// Nombre maximal de requêtes par session JSON-RPC.
+    /// Maximum number of requests per JSON-RPC session.
     pub jsonrpc_requests_per_session: u64,
 }
 
@@ -289,12 +289,12 @@ impl Default for LimitsDay4 {
     }
 }
 
-/// Configuration facultative du point de collecte Prometheus.
+/// Optional configuration of the Prometheus collection point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetricsDay4 {
-    /// Adresse d'écoute.
+    /// Listen address.
     pub address: SocketAddr,
-    /// TLS est exigé hors boucle locale.
+    /// TLS is required outside the loopback.
     pub tls: bool,
 }
 
@@ -649,7 +649,7 @@ fn admit_community_defaults() -> bool {
     true
 }
 
-/// Lit une configuration YAML J4 bornée, développe `${VARIABLE}` et refuse les clés inconnues.
+/// Reads a bounded J4 YAML configuration, expands `${VARIABLE}` and refuses unknown keys.
 pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
     let file = std::fs::File::open(path)
         .with_context(|| format!("ouverture de la configuration {}", path.display()))?;
@@ -1099,41 +1099,41 @@ fn expand_variables(text: &str) -> Result<String> {
     Ok(outcome)
 }
 
-/// Chemins effectifs du serveur après application des options et variables d'environnement.
+/// Effective server paths after applying options and environment variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Configuration {
-    /// Répertoire du magasin NOS.
+    /// NOS store directory.
     pub data: PathBuf,
-    /// Cache des modèles YANG, obligatoirement extérieur au dépôt.
+    /// YANG model cache, which must be outside the repository.
     pub cache_schemas: PathBuf,
-    /// Répertoire contenant les profils d'équipement.
+    /// Directory containing the device profiles.
     pub profiles: PathBuf,
-    /// Délais et parallélisme appliqués aux transactions J2.
+    /// Timeouts and parallelism applied to J2 transactions.
     pub transactions: ServerSettings,
-    /// Endpoint OTLP configuré, réservé pour l'export lorsqu'un SDK est disponible.
+    /// Configured OTLP endpoint, reserved for export when an SDK is available.
     pub otlp: Option<String>,
-    /// Adresse locale du serveur Prometheus demandé.
+    /// Local address of the requested Prometheus server.
     pub metrics: Option<SocketAddr>,
     /// Destination Prometheus textfile.
     pub file_metrics: Option<PathBuf>,
-    /// Dossier de paquets NSO chargé au démarrage.
+    /// NSO package directory loaded at startup.
     pub packages: Option<PathBuf>,
-    /// Fichier du substitut déclaratif chargé au démarrage.
+    /// Declarative stand-in file loaded at startup.
     pub substitute: Option<PathBuf>,
 }
 
-/// Réglages J2 résolus avec la priorité option, variable d'environnement, défaut.
+/// J2 settings resolved with priority option, environment variable, default.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerSettings {
-    /// Délai de préparation par équipement.
+    /// Preparation timeout per device.
     pub prepare_timeout: Duration,
-    /// Délai de décision.
+    /// Decision timeout.
     pub decision_timeout: Duration,
-    /// Délai de confirmation.
+    /// Confirmation timeout.
     pub confirmation_timeout: Duration,
-    /// Nombre maximal de préparations simultanées.
+    /// Maximum number of simultaneous preparations.
     pub parallelism: usize,
-    /// Délai d'acquisition des verrous.
+    /// Lock acquisition timeout.
     pub lock_timeout: Duration,
 }
 
@@ -1165,11 +1165,11 @@ impl Default for Configuration {
     }
 }
 
-/// Analyse les arguments globaux et résout chaque dossier selon option, variable, défaut.
+/// Parses the global arguments and resolves each directory by option, variable, default.
 ///
-/// Entrée : `args`, les arguments de la ligne de commande (sans le nom du binaire).
-/// Sortie : la [`Configuration`] résolue et la tranche des arguments restants (la commande).
-/// Erreurs : option globale mal formée ou dossier `--cache-schemas` situé à l'intérieur du dépôt git.
+/// Input: `args`, the command-line arguments (without the binary name).
+/// Output: the resolved [`Configuration`] and the slice of remaining arguments (the command).
+/// Errors: malformed global option, or `--cache-schemas` directory located inside the git repository.
 ///
 /// ```no_run
 /// use nos_server::config::do_load;
@@ -1184,7 +1184,7 @@ pub fn do_load(args: &[String]) -> Result<(Configuration, &[String])> {
     Ok((configuration, remains))
 }
 
-/// Analyse les options globales J2, y compris les réglages d'observabilité propres au serveur.
+/// Parses the global J2 options, including the observability settings specific to the server.
 pub fn load_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
     let mut j2_globals = Vec::new();
     let mut base_globals = Vec::new();
@@ -1469,7 +1469,7 @@ where
     bail!("impossible de choisir le cache des schémas : XDG_CACHE_HOME et HOME ne sont pas définis")
 }
 
-/// Refuse un cache de schémas situé dans le dépôt courant.
+/// Refuses a schema cache located in the current repository.
 pub fn verify_cache_outside_repository(path: &Path) -> Result<()> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()

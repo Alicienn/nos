@@ -1,4 +1,4 @@
-//! Transactions multi-équipements : plan, application, verrous, commit confirmé, vagues.
+//! Multi-device transactions: plan, application, locks, confirmed commit, waves.
 
 pub mod application;
 pub mod confirmed;

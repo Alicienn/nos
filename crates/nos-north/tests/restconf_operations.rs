@@ -1,24 +1,24 @@
-//! Tests d'acceptation verrouillés (WP414T) : RPC et actions RESTCONF (`operations::process`,
+//! Locked acceptance tests (WP414T): RPC and RESTCONF actions (`operations::process`,
 //! `operations::execute_action`).
 //!
-//! Écrits contre le CONTRAT FINAL de WP402 (`agentwork/proposals/contrats/WP402-contrat-j4-north.md`,
-//! §3 RESTCONF) et celui de WP401 (§5 : entrées et sorties d'opérations). Banc en mémoire : un `Core`
-//! de test (`TestCore`) **note chaque appel** à `execute_operation` (équipement, chemin de
-//! l'opération, nombre de nœuds d'entrée) et rend des résultats préparés ; les portes sont appelées
-//! directement, sans le routeur de WP427. Aucun réseau, aucun simulateur.
+//! Written against the FINAL CONTRACT of WP402 (`agentwork/proposals/contrats/WP402-contrat-j4-north.md`,
+//! §3 RESTCONF) and that of WP401 (§5: operation inputs and outputs). In-memory testbed: a test `Core`
+//! (`TestCore`) **records each call** to `execute_operation` (device, operation path,
+//! number of input nodes) and returns prepared results; the listeners are called
+//! directly, without the WP427 router. No network, no simulator.
 //!
-//! Modèles YANG d'exemple écrits par le projet (`example-ops`, `ncs` réduit, `example-dev`) : aucun contenu
-//! d'un constructeur ni de NSO.
+//! Example YANG models written by the project (`example-ops`, `ncs` reduced, `example-dev`): no content
+//! from a vendor or from NSO.
 //!
-//! Choix d'interprétation (détaillés dans `agentwork/reports/wp414t.md`) :
-//! - une action est appelée par `execute_action(context, request, target)` avec la cible
-//!   `NorthboundTarget::Server(path de l'action with les clusterés)` (contrat de `data::create`) ;
-//! - une action sur une entrée de liste absente : le banc rend `None` à `read_config` pour cette entrée
-//!   ET une erreur `invalid-value` à `execute_operation` ; le test exige `404` + `invalid-value` sans
-//!   imposer lequel des deux chemins la porte en prend l'initiative ;
-//! - la sortie XML est demandée par `Accept: application/yang-data+xml` avec une entrée JSON ;
-//! - le test de `sync-from` utilise l'équipement simulé **du banc** (valeur gardée par le `TestCore`),
-//!   pas `nos-testkit` : les portes ne parlent qu'à la façade `Core`.
+//! Interpretation choices (detailed in `agentwork/reports/wp414t.md`):
+//! - an action is called by `execute_action(context, request, target)` with the target
+//!   `NorthboundTarget::Server(path de l'action with les clusterés)` (contract of `data::create`);
+//! - an action on an absent list entry: the testbed returns `None` to `read_config` for that entry
+//!   AND a `invalid-value` error to `execute_operation`; the test requires `404` + `invalid-value` without
+//!   imposing which of the two paths the listener takes the initiative of;
+//! - the XML output is requested by `Accept: application/yang-data+xml` with a JSON input;
+//! - the `sync-from` test uses the simulated device **of the testbed** (value guarded by the `TestCore`),
+//!   not `nos-testkit`: the listeners only talk to the `Core` facade.
 
 #[cfg(test)]
 mod tests {
@@ -49,7 +49,7 @@ mod tests {
     use proptest::proptest;
     use serde_json::Value;
 
-    // ------------------------------------------------------------------ modèles YANG du banc
+    // ------------------------------------------------------------------ testbed YANG models
 
     const YANG_OPS: &str = r#"
 module ex-ops {
@@ -149,9 +149,9 @@ module ex-dev {
         Arc::new(c.compile().expect("contexte YANG du banc"))
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
-    /// Un appel noté de `execute_operation`.
+    /// A recorded call of `execute_operation`.
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct CoreCall {
         device: Option<String>,
@@ -163,7 +163,7 @@ module ex-dev {
         server: Arc<YangContext>,
         device: Arc<YangContext>,
         calls: Mutex<Vec<CoreCall>>,
-        /// Copie enregistrée de l'équipement `sim1` : `None` tant que `sync-from` n'a pas tourné.
+        /// Recorded copy of device `sim1`: `None` until `sync-from` has run.
         copy_sim1: Mutex<Option<String>>,
     }
 
@@ -526,7 +526,7 @@ module ex-dev {
         }
     }
 
-    /// `POST` avec un corps JSON, réponse JSON demandée.
+    /// `POST` with a JSON body, JSON response requested.
     fn post_json(uri: &str, body: &str) -> RestconfRequest {
         request(
             HttpMethod::Post,
@@ -536,7 +536,7 @@ module ex-dev {
         )
     }
 
-    /// `POST` sans corps, réponse JSON demandée.
+    /// `POST` without body, JSON response requested.
     fn post_without_body(uri: &str) -> RestconfRequest {
         request(HttpMethod::Post, uri, &[("Accept", JSON_JSON)], b"")
     }
@@ -552,7 +552,7 @@ module ex-dev {
         serde_json::from_slice(&r.body).unwrap_or(Value::Null)
     }
 
-    /// `(error-type, error-tag)` de la première erreur du corps `ietf-restconf:errors`.
+    /// `(error-type, error-tag)` of the first error of the body `ietf-restconf:errors`.
     fn error_of(r: &RestconfResponse) -> Option<(String, String)> {
         let v = json(r);
         let e = v.get("ietf-restconf:errors")?.get("error")?.get(0)?;
@@ -566,7 +566,7 @@ module ex-dev {
         DataPath::parse(text).expect("chemin du banc valide")
     }
 
-    // ------------------------------------------------------------------ O-01 à O-03
+    // ------------------------------------------------------------------ O-01 to O-03
 
     // exigence: RFC8040-3.6-MUST-1
     // exigence: RFC8040-3.6-MUST-2
@@ -626,7 +626,7 @@ module ex-dev {
             "la RPC ne doit pas être exécutée"
         );
 
-        // Un corps présent mais sans la feuille obligatoire : même refus.
+        // A body present but without the mandatory leaf: same refusal.
         let rep = operations::process(
             &b.context,
             &post_json(
@@ -639,7 +639,7 @@ module ex-dev {
         assert!(b.core.calls().is_empty());
     }
 
-    // ------------------------------------------------------------------ O-04 à O-06
+    // ------------------------------------------------------------------ O-04 to O-06
 
     // exigence: RFC8040-3.6.2-MUST-1
     #[tokio::test]
@@ -647,7 +647,7 @@ module ex-dev {
         let b = bench();
         let body = r#"{"ex-ops:input":{"valeur":7,"etiquette":"t"}}"#;
 
-        // JSON : `200` et `{"example-ops:output": {…}}`.
+        // JSON: `200` and `{"example-ops:output": {…}}`.
         let rep = operations::process(
             &b.context,
             &post_json("/restconf/operations/ex-ops:calculer", body),
@@ -686,7 +686,7 @@ module ex-dev {
         assert!(text.contains("<resultat>42</resultat>"), "{text}");
         assert!(text.contains("<texte>ok</texte>"), "{text}");
 
-        // L'entrée a bien été décodée et transmise (un nœud : `value` ou `label`, ici deux).
+        // The input was indeed decoded and passed on (one node: `value` or `label`, here two).
         let calls = b.core.calls();
         assert_eq!(calls.len(), 2);
         assert!(
@@ -745,7 +745,7 @@ module ex-dev {
             "le message du cœur est conservé"
         );
 
-        // Un autre `error-tag` donne un autre statut : la table est celle de `status_http`.
+        // A different `error-tag` gives a different status: the table is that of `status_http`.
         let rep = operations::process(
             &b.context,
             &post_without_body("/restconf/operations/ex-ops:occuper"),
@@ -754,7 +754,7 @@ module ex-dev {
         assert_eq!(rep.status, 409, "in-use : 409");
         assert_eq!(error_of(&rep).map(|(_, t)| t).as_deref(), Some("in-use"));
 
-        // Même erreur en XML : type de contenu XML.
+        // Same error in XML: XML content type.
         let request_xml = request(
             HttpMethod::Post,
             "/restconf/operations/ex-ops:echouer",
@@ -773,7 +773,7 @@ module ex-dev {
         assert!(text.contains("operation-failed"), "{text}");
     }
 
-    // ------------------------------------------------------------------ O-07 et O-08
+    // ------------------------------------------------------------------ O-07 and O-08
 
     // exigence: RFC8040-3.6.1-MUST-1
     #[tokio::test]
@@ -792,7 +792,7 @@ module ex-dev {
         assert_eq!(calls[0].operation, "/ex-ops:top/item[nom='a']/redemarrer");
         assert_eq!(calls[0].nodes, 1, "l'entrée `delai` est transmise");
 
-        // Une autre entrée : l'action est exécutée sur celle-là, pas sur la précédente.
+        // Another entry: the action is executed on that one, not on the previous one.
         let target_c = NorthboundTarget::Server(path("/ex-ops:top/item[nom='c']/redemarrer"));
         let request = post_json(
             "/restconf/data/ex-ops:top/item=c/redemarrer",
@@ -804,7 +804,7 @@ module ex-dev {
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert_eq!(calls[1].operation, "/ex-ops:top/item[nom='c']/redemarrer");
 
-        // L'entrée obligatoire `timeout` manque : 400, rien n'est exécuté de plus.
+        // The mandatory entry `timeout` is missing: 400, nothing more is executed.
         let without_entry = post_without_body("/restconf/data/ex-ops:top/item=a/redemarrer");
         let rep = operations::execute_action(&b.context, &without_entry, &target_a).await;
         assert_eq!(rep.status, 400);
@@ -833,7 +833,7 @@ module ex-dev {
         );
     }
 
-    // ------------------------------------------------------------------ O-09 à O-11
+    // ------------------------------------------------------------------ O-09 to O-11
 
     // exigence: RFC8040-3.3.2-MUST-1
     #[tokio::test]
@@ -883,7 +883,7 @@ module ex-dev {
                 "RPC {rpc} absente de /operations : {operations:?}"
             );
         }
-        // Les actions ne sont pas des opérations de premier niveau (RFC 8040 §3.3.2).
+        // Actions are not top-level operations (RFC 8040 §3.3.2).
         assert!(
             operations
                 .keys()
@@ -933,11 +933,11 @@ module ex-dev {
         let uri_copy = "/restconf/data/ncs:devices/device=sim1/config/ex-dev:systeme";
         let reading = request(HttpMethod::Get, uri_copy, &[("Accept", JSON_JSON)], b"");
 
-        // Avant : la copie enregistrée de l'équipement n'existe pas.
+        // Before: the recorded copy of the device does not exist.
         let prior = data::process(&b.context, &reading).await;
         assert_eq!(prior.status, 404, "copie absente avant sync-from");
 
-        // `sync-from` : l'action du modèle `ncs` s'exécute sur le serveur (équipement `None`).
+        // `sync-from`: the action of the model `ncs` runs on the server (device `None`).
         let target = NorthboundTarget::Server(path("/ncs:devices/device[name='sim1']/sync-from"));
         let request = post_without_body("/restconf/data/ncs:devices/device=sim1/sync-from");
         let rep = operations::execute_action(&b.context, &request, &target).await;
@@ -956,7 +956,7 @@ module ex-dev {
         );
         assert_eq!(calls[0].device, None);
 
-        // Après : une relecture par GET montre la copie mise à jour.
+        // After: a re-read by GET shows the updated copy.
         let after = data::process(&b.context, &reading).await;
         assert_eq!(after.status, 200, "copie présente après sync-from");
         let text = String::from_utf8_lossy(&after.body).into_owned();
@@ -981,7 +981,7 @@ module ex-dev {
         let (_, tag) = error_of(&rep).expect("corps d'erreur RESTCONF");
         assert_eq!(tag, "invalid-value");
 
-        // Même refus avec une entrée valide : l'opération n'est pas exécutée.
+        // Same refusal with a valid entry: the operation is not executed.
         let rep = operations::process(
             &b.context,
             &post_json(

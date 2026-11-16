@@ -1,14 +1,14 @@
-//! Erreurs typées de `nos-compat` (contrat de WP301).
+//! Typed errors of `nos-compat` (WP301 contract).
 //!
-//! Toutes les fonctions faillibles de M9 rendent une [`CompatError`]. Le tableau « fonction →
-//! erreurs possibles » est au §5 de la proposition de contrat WP301. Les messages disent quel
-//! fichier, quel paquet ou quel équipement, et pourquoi.
+//! All fallible functions of M9 return a [`CompatError`]. The "function →
+//! possible errors" table is in §5 of the WP301 contract proposal.
+//! Messages say which file, which package or which device, and why.
 //!
-//! **J6 (WP601)** : les variantes de la seconde moitié de l'énumération (lecture des métadonnées,
-//! chargement complet, pont Python) sont ajoutées **en fin** ; celles de J3 ne changent pas et sont
-//! **réutilisées** (`InvalidPackageName`, `MissingDependency`, `DependencyCycle`, `Io`,
-//! `MissingPackage`). Le tableau « fonction → erreurs possibles » de J6 est au § 7 de la proposition
-//! `agentwork/proposals/contrats/WP601-contrat-j6-compat.md`.
+//! **J6 (WP601)**: the variants of the second half of the
+//! enumeration (metadata reading, full loading, Python bridge)
+//! are added **at the end**; those of J3 do not change and are
+//! **reused** (`InvalidPackageName`, `MissingDependency`, `DependencyCycle`, `Io`, `MissingPackage`). The J6 "function →
+//! possible errors" table is in §7 of the proposal `agentwork/proposals/contrats/WP601-contrat-j6-compat.md`.
 //!
 //! ```
 //! use nos_compat::errors::CompatError;
@@ -27,8 +27,8 @@ use nos_data::errors::DataError;
 use nos_yang::errors::YangError;
 use thiserror::Error;
 
-/// Écrit `, …` quand la liste d'instances d'un retrait est tronquée (`total` plus grand que la liste),
-/// rien sinon.
+/// Written `, …` when the instance list of a removal is
+/// truncated (`total` larger than the list), nothing otherwise.
 fn instances_suffix(total: &usize, instances: &[String]) -> &'static str {
     if *total > instances.len() {
         ", …"
@@ -37,7 +37,7 @@ fn instances_suffix(total: &usize, instances: &[String]) -> &'static str {
     }
 }
 
-/// Écrit ` (élément « E »)` quand l'élément est connu, rien sinon.
+/// Written ` (élément « E »)` when the item is known, nothing otherwise.
 fn element_suffix(element: &Option<String>) -> String {
     match element {
         Some(e) => format!(" (élément « {e} »)"),
@@ -45,7 +45,7 @@ fn element_suffix(element: &Option<String>) -> String {
     }
 }
 
-/// Écrit ` (line L, column C)` quand la position est connue, rien sinon.
+/// Written ` (line L, column C)` when the position is known, nothing otherwise.
 fn position_suffix(line: &Option<u32>, column: &Option<u32>) -> String {
     match (line, column) {
         (Some(l), Some(c)) => format!(" (ligne {l}, colonne {c})"),
@@ -54,9 +54,9 @@ fn position_suffix(line: &Option<u32>, column: &Option<u32>) -> String {
     }
 }
 
-/// Erreur du module M9 (`nos-compat`).
+/// Error of the M9 module (`nos-compat`).
 ///
-/// `Clone`, `PartialEq` et `Eq` permettent aux tests de comparer des valeurs exactes.
+/// `Clone`, `PartialEq` and `Eq` let tests compare exact values.
 ///
 /// ```
 /// use nos_compat::errors::CompatError;
@@ -66,394 +66,394 @@ fn position_suffix(line: &Option<u32>, column: &Option<u32>) -> String {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CompatError {
-    /// Le contexte YANG ne contient pas les modèles `ncs` (module `tailf-ncs` absent).
+    /// The YANG context does not contain the `ncs` models (module `tailf-ncs` absent).
     #[error("modèles ncs absents du contexte YANG (module tailf-ncs ; voir NOS_MODELES_NCS)")]
     ModelsAbsent,
 
-    /// Le dossier des modèles `ncs`, ou l'un de ses fichiers `tailf-common.yang` /
-    /// `tailf-ncs.yang`, manque ou est vide.
+    /// The `ncs` models directory, or one of its
+    /// `tailf-common.yang` / `tailf-ncs.yang` files, is missing or empty.
     #[error("modèle ncs introuvable : {}", .file.display())]
     ModelMissing {
-        /// Dossier ou fichier manquant, tel que construit à partir du chemin donné.
+        /// Directory or file missing, as built from the given path.
         file: PathBuf,
     },
 
-    /// La première ligne d'un modèle `ncs` n'est pas l'en-tête de provenance exigé.
+    /// The first line of a `ncs` model is not the required provenance header.
     #[error("en-tête de provenance absent dans {}", .file.display())]
     AbsentProvenanceHeader {
-        /// Le fichier fautif.
+        /// The offending file.
         file: PathBuf,
     },
 
-    /// Erreur de M1 (lecture ou compilation d'un modèle).
+    /// Error of M1 (reading or compiling a model).
     #[error("erreur YANG : {0}")]
     Yang(Box<YangError>),
 
-    /// Erreur de M2 (construction de l'arbre d'inventaire).
+    /// Error of M2 (building the inventory tree).
     #[error("erreur de données : {0}")]
     Data(Box<DataError>),
 
-    /// Une ligne d'inventaire est refusée.
+    /// An inventory line is refused.
     #[error("inventaire invalide pour l'équipement « {device} » : {reason}")]
     InventoryInvalid {
-        /// Nom de l'équipement de la ligne fautive (peut être vide).
+        /// Name of the device on the faulty line (may be empty).
         device: String,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
 
-    /// Un chemin de données sous `ncs:devices` est inutilisable.
+    /// A data path under `ncs:devices` is unusable.
     #[error("chemin invalide « {path} » : {reason}")]
     InvalidPath {
-        /// Le chemin, en texte.
+        /// The path, as text.
         path: String,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
 
-    /// Le dossier d'un paquet (ou de paquets) n'existe pas ou n'est pas un dossier.
+    /// The folder of a package (or of packages) does not exist or is not a folder.
     #[error("dossier de paquet introuvable : {}", .folder.display())]
     MissingPackage {
-        /// Le dossier tel que donné.
+        /// The folder as given.
         folder: PathBuf,
     },
 
-    /// Le nom du dossier n'est pas un nom de paquet valide (`NSO-PKG-STRUCTURE-05`).
+    /// The folder name is not a valid package name (`NSO-PKG-STRUCTURE-05`).
     #[error("nom de paquet invalide : « {name} »")]
     InvalidPackageName {
-        /// Le nom refusé.
+        /// The refused name.
         name: String,
     },
 
-    /// `package-meta-data.xml` est absent, mal formé ou incomplet.
+    /// `package-meta-data.xml` is missing, malformed or incomplete.
     #[error("descripteur de paquet invalide {}{} : {reason}", .file.display(), position_suffix(.line, .column))]
     InvalidDescriptor {
-        /// Le fichier descripteur.
+        /// The descriptor file.
         file: PathBuf,
-        /// Ligne (à partir de 1), quand elle est connue.
+        /// Line (from 1), when known.
         line: Option<u32>,
-        /// Colonne (à partir de 1), quand elle est connue.
+        /// Column (from 1), when known.
         column: Option<u32>,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
 
-    /// Un paquet requiert un paquet qui n'est pas dans l'ensemble chargé.
+    /// A package requires a package that is not in the loaded set.
     #[error("le paquet {package} requiert {required}, qui est absent")]
     MissingDependency {
-        /// Le paquet qui requiert.
+        /// The requiring package.
         package: String,
-        /// Le paquet requis et absent.
+        /// The required package, which is missing.
         required: String,
     },
 
-    /// Les dépendances forment un cycle (une auto-dépendance est un cycle d'un paquet).
+    /// The dependencies form a cycle (a self-dependency is a cycle of one package).
     #[error("cycle de dépendances entre paquets : {} -> {}", .packages.join(" -> "), .packages.first().map(String::as_str).unwrap_or(""))]
     DependencyCycle {
-        /// Les paquets du cycle dans l'ordre des dépendances, en commençant par le plus petit
-        /// nom ; le premier n'est pas répété à la fin.
+        /// The packages of the cycle in dependency order, starting with
+        /// the smallest name; the first one is not repeated at the end.
         packages: Vec<String>,
     },
 
-    /// Deux paquets de l'ensemble portent le même nom.
+    /// Two packages of the set have the same name.
     #[error("paquet en double : {name}")]
     DuplicatePackage {
-        /// Le nom en double.
+        /// The duplicate name.
         name: String,
     },
 
-    /// Un lien symbolique du paquet mène hors du dossier du paquet.
+    /// A symbolic link of the package leads outside the package folder.
     #[error("lien symbolique hors du paquet : {}", .path.display())]
     LinkOutOfPackage {
-        /// Le lien fautif.
+        /// The offending link.
         path: PathBuf,
     },
 
-    /// Lecture impossible d'un fichier ou d'un dossier.
+    /// Cannot read a file or folder.
     #[error("erreur d'entrée-sortie sur {} : {message}", .path.display())]
     Io {
-        /// Le chemin tel que construit à partir du chemin donné par l'appelant.
+        /// The path as built from the path given by the caller.
         path: PathBuf,
-        /// Message de l'erreur système.
+        /// System error message.
         message: String,
     },
 
     // ---------------------------------------------------------------------------------------
-    // J6 (WP601) : métadonnées, chargement complet, pont Python.
+    // J6 (WP601): metadata, full loading, Python bridge.
     // ---------------------------------------------------------------------------------------
-    /// **J6** : `package-meta-data.xml` est mal formé, incomplet ou contient une valeur refusée.
-    /// `element` nomme l'élément en cause quand on le connaît (`name`, `callpoint-model`,
-    /// `supported-ned-id-match`...). Différence avec `InvalidDescriptor` (J3, gardée pour le chargeur
-    /// minimal) : le champ `element`, que les tests comparent.
+    /// **J6**: `package-meta-data.xml` is malformed, incomplete or contains a refused
+    /// value. `element` names the element concerned when it is known (`name`,
+    /// `callpoint-model`, `supported-ned-id-match`...). Difference from `InvalidDescriptor` (J3, kept for the minimal
+    /// loader): the `element` field, which the tests compare.
     #[error("métadonnées de paquet invalides {}{}{} : {reason}", .file.display(), position_suffix(.line, .column), element_suffix(.element))]
     MetaInvalid {
-        /// Le fichier lu (ou l'origine donnée à `read_meta`).
+        /// The file read (or the origin given to `read_meta`).
         file: PathBuf,
-        /// Ligne (à partir de 1), quand elle est connue.
+        /// Line (from 1), when known.
         line: Option<u32>,
-        /// Colonne (à partir de 1), quand elle est connue.
+        /// Column (from 1), when known.
         column: Option<u32>,
-        /// Élément fautif, quand il est connu.
+        /// Faulty element, when known.
         element: Option<String>,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
 
-    /// **J6** : les éléments de `package-meta-data.xml` ne suivent pas l'ordre du modèle
-    /// étiquette `interop`) peut le changer.
+    /// **J6**: the elements of `package-meta-data.xml` do not follow the model order
+    /// 6.1.21 (scenario S15, label `interop`) may change it.
     #[error("élément « {element} » hors de l'ordre du modèle dans {} : il doit venir après « {expected_after} »", .file.display())]
     OutOfOrderItem {
-        /// Le fichier lu.
+        /// The file read.
         file: PathBuf,
-        /// L'élément trouvé trop tôt.
+        /// The element found too early.
         element: String,
-        /// L'élément qui devait le précéder (le dernier du modèle placé avant lui).
+        /// The element that should have preceded it (the last model element placed before it).
         expected_after: String,
     },
 
-    /// **J6** : le nom du répertoire du paquet n'est pas le `name` du descripteur
-    /// (`NSO-PKG-STRUCTURE-02`).
+    /// **J6**: the package directory name is
+    /// not the `name` of the descriptor (`NSO-PKG-STRUCTURE-02`).
     #[error(
         "le répertoire « {directory} » ne porte pas le nom du paquet « {name} » (lu dans package-meta-data.xml)"
     )]
     DifferentDirectoryName {
-        /// Dernier élément du chemin du répertoire, tel que donné.
+        /// Last element of the directory path, as given.
         directory: String,
-        /// `name` lu dans le descripteur.
+        /// `name` read from the descriptor.
         name: String,
     },
 
-    /// **J6** : une limite de taille, de profondeur ou de nombre est dépassée (métadonnées, archive).
-    /// Rien n'est alloué à la taille annoncée avant le contrôle.
+    /// **J6**: a size, depth or count limit is exceeded (metadata, archive).
+    /// Nothing is allocated for the announced size before the check.
     #[error("limite dépassée sur {} : {limit} (maximum {maximum})", .file.display())]
     LimitExceeded {
-        /// Le fichier ou l'archive.
+        /// The file or the archive.
         file: PathBuf,
-        /// Nom de la limite (`size-meta`, `depth-meta`, `size-archive`, `files-archive`,
-        /// `report-compression`).
+        /// Name of the limit (`size-meta`,
+        /// `depth-meta`, `size-archive`, `files-archive`, `report-compression`).
         limit: String,
-        /// Valeur maximale réglée.
+        /// Maximum value set.
         maximum: u64,
     },
 
-    /// **J6** : un numéro de version est mal écrit (chiffres et points seulement, au moins un
-    /// nombre, pas de champ vide : `NSO-PKG-STRUCTURE-05`).
+    /// **J6**: a version number is badly written (digits and
+    /// dots only, at least one number, no empty field: `NSO-PKG-STRUCTURE-05`).
     #[error("version invalide : « {version} »")]
     InvalidVersion {
-        /// Le texte refusé (tronqué à 64 caractères par l'appelant).
+        /// The refused text (truncated to 64 characters by the caller).
         version: String,
     },
 
-    /// **J6** : deux paquets (ou plus) portent le même nom ; aucun n'est chargé
-    /// (`NSO-PKG-META-02`, `-03`). Différence avec `DuplicatePackage` (J3) : les chemins sont donnés.
+    /// **J6**: two (or more) packages have the same name; none is loaded
+    /// (`NSO-PKG-META-02`, `-03`). Difference from `DuplicatePackage` (J3): the paths are given.
     #[error("paquet en double : {name} ({})", .paths.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", "))]
     DuplicatedPackage {
-        /// Le nom en double.
+        /// The duplicate name.
         name: String,
-        /// Les chemins des paquets de ce nom, triés.
+        /// The paths of the packages with this name, sorted.
         paths: Vec<PathBuf>,
     },
 
-    /// **J6** : un paquet requiert un paquet présent mais d'une version hors des bornes
-    /// (`NSO-PKG-VERSION-02`).
+    /// **J6**: a package requires a present package,
+    /// but of a version outside the bounds (`NSO-PKG-VERSION-02`).
     #[error(
         "le paquet {package} requiert {required} ({constraint}), mais la version {found_entry} est chargée"
     )]
     RequiredVersionIncompatible {
-        /// Le paquet qui requiert.
+        /// The requiring package.
         package: String,
-        /// Le paquet requis.
+        /// The required package.
         required: String,
-        /// La version trouvée.
+        /// The version found.
         found_entry: String,
-        /// La borne violée, en texte (`min-version 2.0`, `max-version 1.0`).
+        /// The bound violated, as text (`min-version 2.0`, `max-version 1.0`).
         constraint: String,
     },
 
-    /// **J6** : les bornes `ncs-min-version` / `ncs-max-version` du paquet excluent la version de NSO
-    /// émulée (`NSO-PKG-VERSION-01`, `BRIEF-PROD-8`).
+    /// **J6**: the `ncs-min-version` / `ncs-max-version` bounds of the package
+    /// exclude the emulated NSO version (`NSO-PKG-VERSION-01`, `BRIEF-PROD-8`).
     #[error("le paquet {package} ne convient pas à la version émulée {emulated} (ncs-min-version : [{}], ncs-max-version : [{}])", .min.join(", "), .max.join(", "))]
     VersionNcsIncompatible {
-        /// Le paquet.
+        /// The package.
         package: String,
-        /// Ses `ncs-min-version`, dans l'ordre du fichier.
+        /// Its `ncs-min-version`, in file order.
         min: Vec<String>,
-        /// Ses `ncs-max-version`, dans l'ordre du fichier.
+        /// Its `ncs-max-version`, in file order.
         max: Vec<String>,
-        /// La version émulée (`ConfigLoader`).
+        /// The emulated version (`ConfigLoader`).
         emulated: String,
     },
 
-    /// **J6** : un composant n'est pas pris en charge par le projet (Java, `ned` CLI, générique ou
-    /// SNMP : `NSO-PKG-COMPOSANT-02`, `-03`).
+    /// **J6**: a component is not supported by the project
+    /// (Java, `ned` CLI, generic or SNMP: `NSO-PKG-COMPOSANT-02`, `-03`).
     #[error("composant « {component} » du paquet {package} non pris en charge : {kind}")]
     UnsupportedComponent {
-        /// Le paquet.
+        /// The package.
         package: String,
-        /// Le composant.
+        /// The component.
         component: String,
-        /// Le genre refusé (`application-java`, `callback-java`, `ned-cli`, `ned-generic`,
-        /// `ned-snmp`).
+        /// The refused kind (`application-java`,
+        /// `callback-java`, `ned-cli`, `ned-generic`, `ned-snmp`).
         kind: String,
     },
 
-    /// **J6** : un composant `ned` NETCONF cite un `ned-id` qu'aucun profil de `nos-connect` ne
-    /// couvre (`associate_ned_id`, `NSO-DEVICE-NEDID-04`). Le composant est en erreur ; les services du
-    /// paquet qui n'utilisent pas ce NED restent actifs.
+    /// **J6**: a `ned` NETCONF component cites a `ned-id` that no profile of
+    /// `nos-connect` covers (`associate_ned_id`, `NSO-DEVICE-NEDID-04`). The component is in error; the
+    /// package's services that do not use this NED remain active.
     #[error("le NED « {ned_id} » du paquet {package} n'a aucun profil associé")]
     NedWithoutProfile {
-        /// Le paquet.
+        /// The package.
         package: String,
-        /// L'identité du NED, au format `space-de-names:name`.
+        /// The NED identity, in the `space-de-names:name` format.
         ned_id: String,
     },
 
-    /// **J6** : le paquet n'a pas de `src/yang/` (les fichiers compilés ne sont jamais lus :
-    /// `BRIEF-JUR-1`).
+    /// **J6**: the package has no `src/yang/`
+    /// (compiled files are never read: `BRIEF-JUR-1`).
     #[error(
         "le paquet {package} n'a pas de modèles YANG sources (src/yang) ; les fichiers compilés ne sont pas lus"
     )]
     YangSourceAbsent {
-        /// Le paquet.
+        /// The package.
         package: String,
     },
 
-    /// **J6** : archive refusée (format, nom, chemin dangereux, lien, fichier spécial, bombe de
-    /// décompression, extraction impossible).
+    /// **J6**: archive refused (format, name, dangerous path, link,
+    /// special file, decompression bomb, extraction impossible).
     #[error("archive de paquet invalide {} : {reason}", .file.display())]
     InvalidArchive {
-        /// L'archive (ou le nom d'archive pour `parse_archive_name`).
+        /// The archive (or the archive name for `parse_archive_name`).
         file: PathBuf,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         reason: String,
     },
 
-    /// **J6** : `reload` est refusé ; l'ancien ensemble reste en service.
+    /// **J6**: `reload` is refused; the old set remains in service.
     #[error("rechargement refusé : {reason}")]
     ReloadRefused {
         /// Pourquoi.
         reason: ReloadReason,
     },
 
-    /// **J6** : le processus Python d'une VM n'a pas pu être lancé ou n'a pas dit `Bonjour` à temps.
+    /// **J6**: the Python process of a VM could not be started, or did not report `Bonjour` in time.
     #[error("démarrage de la VM Python « {vm} » impossible : {reason}")]
     VmStartup {
-        /// Nom de la VM.
+        /// Name of the VM.
         vm: String,
-        /// Explication (nomme le répertoire, la commande ou le délai en cause), sans jeton.
+        /// Explanation (names the directory, the command or the timeout involved), without token.
         reason: String,
     },
 
-    /// **J6** : la VM est morte pendant une demande (sortie, signal).
+    /// **J6**: the VM died during a request (exit, signal).
     #[error("la VM Python « {vm} » est morte{}{}", .code.map(|c| format!(" (code {c})")).unwrap_or_default(), .signal.map(|s| format!(" (signal {s})")).unwrap_or_default())]
     VmDead {
-        /// Nom de la VM.
+        /// Name of the VM.
         vm: String,
-        /// Code de sortie, si le processus est sorti.
+        /// Exit code, if the process exited.
         code: Option<i32>,
-        /// Numéro du signal, si le processus a été tué.
+        /// Signal number, if the process was killed.
         signal: Option<i32>,
     },
 
-    /// **J6** : un appel n'a pas reçu de réponse avant son délai (`NSO-PYAPI-TIMEOUT-01`).
+    /// **J6**: a call got no response before its timeout (`NSO-PYAPI-TIMEOUT-01`).
     #[error("la VM Python « {vm} » n'a pas répondu à « {call} » en {timeout_ms} ms")]
     TimeoutExceeded {
-        /// Nom de la VM.
+        /// Name of the VM.
         vm: String,
-        /// Nom exact de l'appel (`connection`, `opening-flow`, `new_value-session`, `request`, `action`,
-        /// `stopping`, `file-callbacks`) ; la table complète « RPC -> délai » est au § 6.4 de la proposition.
+        /// Exact name of the call (`connection`, `opening-flow`, `new_value-session`, `request`, `action`, `stopping`, `file-callbacks`);
+        /// the full "RPC -> timeout" table is in §6.4 of the proposal.
         call: String,
-        /// Le délai réglé, en millisecondes.
+        /// The timeout set, in milliseconds.
         timeout_ms: u64,
     },
 
-    /// **J6** : une exception Python a interrompu un rappel. La trace est celle de Python ; elle ne
-    /// contient jamais de jeton.
+    /// **J6**: a Python exception interrupted a callback.
+    /// The trace is Python's; it never contains a token.
     #[error("exception Python {class_name} dans le point « {point} » (VM {vm}) : {message}")]
     ExceptionPython {
-        /// Nom de la VM.
+        /// Name of the VM.
         vm: String,
-        /// Point de service du rappel.
+        /// Service point of the callback.
         point: String,
-        /// Classe de l'exception (`KeyError`, `MemoryError`...).
+        /// Class of the exception (`KeyError`, `MemoryError`...).
         class_name: String,
-        /// Message de l'exception.
+        /// Exception message.
         message: String,
-        /// Trace (peut être vide).
+        /// Trace (may be empty).
         trace: String,
     },
 
-    /// **J6** : aucune VM n'a enregistré ce point de service.
+    /// **J6**: no VM has registered this service point.
     #[error("aucun rappel Python enregistré pour le point de service « {servicepoint} »")]
     MissingCallback {
-        /// Le point de service.
+        /// The service point.
         servicepoint: String,
     },
 
-    /// **J6** : message du pont mal formé ou hors protocole (réponse à une demande inconnue ou
-    /// déjà close, taille annoncée trop grande, champ manquant). La VM est arrêtée puis relancée.
+    /// **J6**: bridge message malformed or out of protocol (reply to an unknown or already closed
+    /// request, announced size too large, missing field). The VM is stopped, then restarted.
     #[error("erreur de protocole avec la VM Python « {vm} » : {reason}")]
     BridgeProtocol {
-        /// Nom de la VM.
+        /// Name of the VM.
         vm: String,
-        /// Explication, jamais le contenu du message.
+        /// Explanation, never the content of the message.
         reason: String,
     },
 
-    /// **J6** : `Bonjour` annonce une autre version du protocole que celle du serveur.
+    /// **J6**: `Bonjour` announces a different protocol version than the server's.
     #[error("version du protocole du pont refusée : attendue {expected_value}, reçue {received_entry}")]
     ProtocolVersion {
-        /// Version du serveur (`VERSION_PROTOCOL`).
+        /// Server version (`VERSION_PROTOCOL`).
         expected_value: u32,
-        /// Version annoncée par la VM.
+        /// Version announced by the VM.
         received_entry: u32,
     },
 
-    /// **J6** : jeton absent ou faux sur un appel gRPC. L'événement est journalisé **sans** le jeton.
+    /// **J6**: token missing or wrong on a gRPC call. The event is logged **without** the token.
     #[error("jeton refusé pour la VM Python « {vm} »")]
     RefusedToken {
-        /// Nom de la VM (ou `?` si l'appelant ne s'est pas annoncé).
+        /// Name of the VM (or `?` if the caller did not announce itself).
         vm: String,
     },
 
-    /// **J6** (ajout du contrat) : aucune VM de ce nom n'est connue du pont.
+    /// **J6** (contract addition): no VM of this name is known to the bridge.
     #[error("VM Python inconnue : {vm}")]
     VmUnknown {
-        /// Nom de la VM demandée.
+        /// Name of the requested VM.
         vm: String,
     },
 
-    /// **J6** (ajout du contrat) : une VM de ce nom est déjà lancée.
+    /// **J6** (contract addition): a VM of this name is already running.
     #[error("la VM Python « {vm} » est déjà lancée")]
     VmAlreadyLaunched {
-        /// Nom de la VM.
+        /// Name of the VM.
         vm: String,
     },
 
-    /// **J6** (ajout du contrat) : le pont est arrêté ; il n'accepte plus de demande.
+    /// **J6** (contract addition): the bridge is stopped; it no longer accepts requests.
     #[error("le pont Python est arrêté")]
     BridgeStopped,
 
-    /// **J6** (2e passe) : un fichier de paquet (métadonnées, YANG, template) n'est pas un fichier
-    /// **ordinaire** (lien symbolique, tube nommé, périphérique, dossier). Rien n'est ouvert.
+    /// **J6** (2nd pass): a package file (metadata, YANG, template) is not a **regular**
+    /// file (symbolic link, named pipe, device, folder). Nothing is opened.
     #[error("le fichier {} du paquet n'est pas un fichier ordinaire", .file.display())]
     NonOrdinaryFile {
-        /// Le fichier refusé.
+        /// The refused file.
         file: PathBuf,
     },
 
-    /// **J6** (2e passe) : le dossier du pont existe avec de mauvais droits, un autre propriétaire ou
-    /// comme lien symbolique ; ou ce n'est pas un dossier. Rien n'est corrigé en silence.
+    /// **J6** (2nd pass): the bridge folder exists with wrong permissions, another owner,
+    /// or as a symbolic link; or it is not a folder. Nothing is silently corrected.
     #[error("dossier du pont Python {} refusé : {reason}", .directory.display())]
     InvalidBridgeDirectory {
-        /// Le dossier (`<répertoire d'état>/bridge`).
+        /// The folder (`<répertoire d'état>/bridge`).
         directory: PathBuf,
-        /// `permissions` (autres que `0700`), `owner`, `link-symbolique` ou `step-one-folder`.
+        /// `permissions` (other than `0700`), `owner`, `link-symbolique` or `step-one-folder`.
         reason: String,
     },
 }
 
-/// Pourquoi un rechargement est refusé (`NSO-PKG-CHARGEMENT-05`, `-06`).
+/// Why a reload is refused (`NSO-PKG-CHARGEMENT-05`, `-06`).
 ///
 /// ```
 /// use nos_compat::errors::ReloadReason;
@@ -466,34 +466,34 @@ pub enum CompatError {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ReloadReason {
-    /// Le texte d'un module YANG déjà chargé a changé : la mise à jour de schéma des données est le
-    /// travail de J8 (WP812).
+    /// The text of an already loaded YANG module has changed:
+    /// the data schema update is the work of J8 (WP812).
     #[error(
         "le module YANG « {module} » du paquet {package} a changé : la mise à jour de schéma n'existe pas encore"
     )]
     ModifiedSchema {
-        /// Le paquet qui porte le module.
+        /// The package carrying the module.
         package: String,
-        /// Le module dont le texte a changé.
+        /// The module whose text changed.
         module: String,
     },
 
-    /// Un paquet à retirer a encore des instances de service (`instances_by_package`) et `force`
-    /// n'est pas demandé.
+    /// A package to remove still has service
+    /// instances (`instances_by_package`) and `force` is not requested.
     ///
-    /// **Bornes des textes** : `instances` ne contient que les **10 premières** instances (triées),
-    /// chacune assainie (caractères de contrôle remplacés) et tronquée à 128 octets ; `total` donne le
-    /// nombre réel. Le message écrit `<total> instance(s)` puis la liste, suivie de `…` quand
-    /// `total > instances.len()` : il ne dépasse donc jamais quelques Kio, quel que soit le nombre
-    /// d'instances (`instances_by_package` est une donnée du serveur, mais l'identifiant d'une instance
-    /// vient de la configuration des utilisateurs).
+    /// **Text bounds**: `instances` contains only the **first 10** instances
+    /// (sorted), each sanitized (control characters replaced) and truncated
+    /// to 128 bytes; `total` gives the real count. The message writes `<total> instance(s)`, then
+    /// the list, followed by `…` when `total > instances.len()`: it therefore never exceeds a few
+    /// KiB, whatever the number of instances (`instances_by_package` is server data, but an
+    /// instance identifier comes from the user configuration).
     #[error("le paquet {package} a encore {total} instance(s) de service : {}{}", .instances.join(", "), instances_suffix(.total, .instances))]
     RemovalWithInstances {
-        /// Le paquet à retirer.
+        /// The package to remove.
         package: String,
-        /// Nombre réel d'instances.
+        /// Real number of instances.
         total: usize,
-        /// Ses 10 premières instances (identifiants texte), triées, assainies et tronquées.
+        /// Its first 10 instances (text identifiers), sorted, sanitized and truncated.
         instances: Vec<String>,
     },
 }

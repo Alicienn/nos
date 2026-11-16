@@ -1,4 +1,4 @@
-//! Scénarios de panne et relais réseau pour la réplication Raft.
+//! Failure scenarios and network relay for Raft replication.
 use std::{error::Error, net::TcpListener, sync::Arc, time::Duration};
 
 use nos_store::{
@@ -23,7 +23,7 @@ enum RelayMode {
     Corruption,
 }
 
-/// Relais bidirectionnel de test qui modifie uniquement le flux TLS transporté.
+/// Bidirectional test relay that modifies only the transported TLS flow.
 struct TcpRelay {
     address: String,
     task: tokio::task::JoinHandle<()>,
@@ -89,8 +89,8 @@ fn free_address() -> Result<String, Box<dyn Error>> {
     Ok(listener.local_addr()?.to_string())
 }
 
-// Correction de l'orchestrateur (WP825, 2026-11-16) : les nœuds d'une grappe partagent une autorité dédiée (contrat
-// WP801, TLS mutuel) ; chaque appel en créait une nouvelle et aucun nœud ne pouvait vérifier ses pairs.
+// Orchestrator fix (WP825, 2026-11-16): the nodes of a cluster share a dedicated authority (WP801 contract,
+// mutual TLS); each call created a new one and no node could verify its peers.
 fn parameters_authority() -> CertificateParams {
     let mut ca_parameters = CertificateParams::default();
     ca_parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);

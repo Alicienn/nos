@@ -1,16 +1,16 @@
-//! Tests d'acceptation verrouillés (WP829T) : gérer les équipements depuis la CLI interactive pendant
-//! que le serveur tourne (ajouter, `ssh fetch-host-keys`, `sync-from`, `check-sync`, `compare-config`).
+//! Locked acceptance tests (WP829T): manage the devices from the
+//! interactive CLI while the server runs (add, `ssh fetch-host-keys`, `sync-from`, `check-sync`, `compare-config`).
 //!
-//! Écrits contre la façade `Core` (méthode `manage_device`, types `DeviceRequest`,
-//! `NorthDeviceRecord`, `DeviceResult` de `nos_north::tls`) et contre `SessionCli`. Le cœur est une
-//! **doublure** écrite dans ce fichier : elle note chaque appel (identité, porte, demande), garde la liste
-//! des équipements connus, refuse les droits à la demande et simule un suiveur de grappe.
+//! Written against the facade `Core` (method `manage_device`, types `DeviceRequest`,
+//! `NorthDeviceRecord`, `DeviceResult` of `nos_north::tls`) and against `SessionCli`. The core is a
+//! **test double** written in this file: it records each call (identity, listener, request), keeps the list
+//! of known devices, refuses permissions on request and simulates a cluster follower.
 //!
-//! Chaque test contient au moins une attente qui échoue tant que WP829 n'est pas fait (un appel au cœur
-//! après `commit`, ou une action qui doit atteindre le cœur) : `rouge.sh` exige que tous les tests soient
-//! rouges.
+//! Each test contains at least one expectation that fails as long as WP829 is not done (a call to the core
+//! after `commit`, or an action that must reach the core): `rouge.sh` requires that all tests be
+//! red.
 //!
-//! Aucun secret n'est employé : les identifiants sont des **noms** de variables d'environnement.
+//! No secret is used: the credentials are **names** of environment variables.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -32,7 +32,7 @@ use nos_store::history_log::CommitSummary;
 use nos_store::engine::{Timestamp, DeviceId};
 use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
-// ---------------------------------------------------------------------------------- modèle YANG
+// ---------------------------------------------------------------------------------- YANG model
 
 const YANG: &str = r#"
 module ex-eq {
@@ -81,12 +81,12 @@ fn id(name: &str) -> DeviceId {
     }
 }
 
-// ---------------------------------------------------------------------------------- doublure du cœur
+// ---------------------------------------------------------------------------------- core test double
 
 const TEST_FINGERPRINT: &str = "SHA256:EMPREINTE-DE-TEST-0123456789ABCDEFGHIJKLMNOP";
 const LEADER_ADDRESS: &str = "10.77.0.2:4571";
 
-/// Un appel reçu par `manage_device`.
+/// A call received by `manage_device`.
 #[derive(Debug, Clone)]
 struct Call {
     name: String,
@@ -99,7 +99,7 @@ struct DeviceCore {
     calls: Mutex<Vec<Call>>,
     existing_nodes: Mutex<BTreeSet<String>>,
     synchronized: Mutex<BTreeSet<String>>,
-    /// Droits refusés pour cette action et cet utilisateur (nom, action).
+    /// Permissions denied for this action and this user (name, action).
     denial: Mutex<Vec<(String, AccessAction)>>,
     follower: Mutex<bool>,
     candidate_calls: AtomicU32,
@@ -456,7 +456,7 @@ impl DeviceCore {
     }
 }
 
-// ---------------------------------------------------------------------------------- banc de session
+// ---------------------------------------------------------------------------------- session bench
 
 struct AuthDenied;
 
@@ -536,7 +536,7 @@ impl Bench {
         Terminal { session }
     }
 
-    /// Terminal déjà en mode configuration.
+    /// Terminal already in configuration mode.
     async fn configuration(&self, name: &str) -> Terminal {
         let mut t = self.terminal(name);
         t.line("configure").await;
@@ -558,7 +558,7 @@ impl Terminal {
     }
 }
 
-/// Texte lisible : séquences d'échappement et retours chariot retirés.
+/// Readable text: escape sequences and carriage returns removed.
 fn clean(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let mut s = String::new();

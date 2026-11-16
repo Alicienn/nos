@@ -1,29 +1,29 @@
-//! Tests d'acceptation verrouillés (WP119T) : le client NETCONF de `nos-connect`
-//! (`<hello>`, `message-id`, opérations de la section 7 de la RFC 6241, `candidate`, `validate`,
-//! `<rpc-error>`, délais).
+//! Locked acceptance tests (WP119T): the NETCONF client of `nos-connect`
+//! (`<hello>`, `message-id`, operations of section 7 of RFC 6241, `candidate`, `validate`,
+//! `<rpc-error>`, timeouts).
 //!
-//! Écrits contre les signatures du contrat `contrats/nos-connect/connect.md` (§4, §4.1, §4.2, §5)
-//! et contre le simulateur `nos-testkit` (`contrats/nos-testkit/testkit.md`), sans lire le code du
-//! client. Le simulateur est joint par SSH (`NetconfConnector`) sur `127.0.0.1` ; son journal
-//! sert d'oracle indépendant pour ce que le client envoie réellement.
+//! Written against the signatures of contract `contrats/nos-connect/connect.md` (§4, §4.1, §4.2, §5)
+//! and against the simulator `nos-testkit` (`contrats/nos-testkit/testkit.md`), without reading the client
+//! code. The simulator is reached over SSH (`NetconfConnector`) on `127.0.0.1`; its log
+//! serves as an independent oracle for what the client actually sends.
 //!
-//! Le simulateur ne sait pas tout faire (pas de `validate`, pas de `<hello>` déréglé, pas
-//! d'`error-path`, pas de réponse au mauvais `message-id`, pannes `Silent` encore non réalisées).
-//! Dans ces seuls cas, le test parle à un **pair scripté** minimal (`PairScripted`) placé sur un
-//! flux mémoire : il envoie exactement les octets décrits dans le test, en fin de message
-//! (`]]>]]>`, `base:1.0`), et note ce qu'il reçoit. Ce n'est pas un second simulateur.
+//! The simulator cannot do everything (no `validate`, no misconfigured `<hello>`, no
+//! `error-path`, no reply to the wrong `message-id`, `Silent` failures not yet implemented).
+//! In these cases only, the test talks to a minimal **scripted peer** (`PairScripted`) placed on an
+//! in-memory stream: it sends exactly the bytes described in the test, at end of message
+//! (`]]>]]>`, `base:1.0`), and records what it receives. This is not a second simulator.
 //!
-//! Choix de lecture du contrat par ces tests :
-//! - une erreur rendue par `ClientNetconf` est `Operation { .. }` ; on teste sa nature par
-//!   `cause()` (contrat §5) ;
-//! - le client rend des octets, jamais un arbre : le fragment rendu est comparé en XML au contenu
-//!   du simulateur (l'oracle `NodeXml` de `nos-testkit`), pas décodé par `nos-data` ;
-//! - le nom exact de la capacité dans `AbsentCapability` n'est pas fixé : on exige qu'il cite la
-//!   capacité (`candidate`, `validate`, `rollback-on-error`, `ietf-netconf-monitoring`) ;
-//! - la version de base retenue n'a pas d'accesseur : elle s'observe sur les octets que le
-//!   simulateur journalise (fin de message ou morceaux).
+//! Reading choices of the contract by these tests:
+//! - an error returned by `ClientNetconf` is `Operation { .. }`; its nature is tested by
+//!   `cause()` (contract §5);
+//! - the client returns bytes, never a tree: the returned fragment is compared as XML with the content
+//!   of the simulator (the oracle `NodeXml` of `nos-testkit`), not decoded by `nos-data`;
+//! - the exact name of the capability in `AbsentCapability` is not fixed: we require that it cite the
+//!   capability (`candidate`, `validate`, `rollback-on-error`, `ietf-netconf-monitoring`);
+//! - the chosen base version has no accessor: it is observed on the bytes that the
+//!   simulator logs (end of message or chunks).
 //
-// exigence-na: RFC6241-7.3-MUST-1 règle du serveur (il rend invalid-value) ; le client ajoute seulement un refus local, couvert par copy_config_meme_source_cible
+// exigence-na: RFC6241-7.3-MUST-1 server rule (it returns invalid-value); the client only adds a local refusal, covered by copy_config_meme_source_cible
 
 #[cfg(test)]
 mod tests {
@@ -58,7 +58,7 @@ mod tests {
     const NS_CONF: &str = "urn:example:conf";
     const END: &[u8] = b"]]>]]>";
 
-    /// Configuration initiale du simulateur : `conf` (deux interfaces), `other` et `state`.
+    /// Initial simulator configuration: `conf` (two interfaces), `other` and `state`.
     const INITIAL_CONFIG: &str = concat!(
         "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">",
         "<conf xmlns=\"urn:example:conf\"><nom>pe-test</nom>",
@@ -71,7 +71,7 @@ mod tests {
 
     const CONF_FILTER: &str = "<conf xmlns=\"urn:example:conf\"/>";
 
-    // ------------------------------------------------------------------ aides : identifiants
+    // ------------------------------------------------------------------ helpers: credentials
 
     fn random() -> String {
         let mut h = RandomState::new().build_hasher();
@@ -83,7 +83,7 @@ mod tests {
         format!("{:016x}", h.finish())
     }
 
-    // ------------------------------------------------------------------ aides : simulateur
+    // ------------------------------------------------------------------ helpers: simulator
 
     struct Bench {
         sim: SimulatorHandle,
@@ -183,7 +183,7 @@ mod tests {
         format!("<conf xmlns=\"urn:example:conf\"><nom>{name}</nom></conf>").into_bytes()
     }
 
-    /// Requêtes `<rpc>` reçues par le simulateur, dans l'ordre.
+    /// Requests `<rpc>` received by the simulator, in order.
     fn rpcs_received(sim: &SimulatorHandle) -> Vec<(LogMessage, NodeXml)> {
         sim.log()
             .into_iter()
@@ -208,7 +208,7 @@ mod tests {
             .collect()
     }
 
-    /// Fragment rendu par le client, rangé sous un `<data>` pour l'analyser avec l'oracle.
+    /// Fragment returned by the client, placed under a `<data>` to analyze it with the oracle.
     fn fragment(bytes: &[u8]) -> Vec<NodeXml> {
         let text = std::str::from_utf8(bytes).expect("fragment UTF-8");
         let document = format!("<data xmlns=\"{NS_NC}\">{text}</data>");
@@ -248,7 +248,7 @@ mod tests {
         sim.sessions_open()
     }
 
-    // ------------------------------------------------------------------ aides : pair scripté
+    // ------------------------------------------------------------------ helpers: scripted peer
 
     #[derive(Default)]
     struct Observations {
@@ -258,20 +258,20 @@ mod tests {
     }
 
     enum Rule {
-        /// Contenu du `<rpc-reply>`.
+        /// Content of the `<rpc-reply>`.
         Body(String),
-        /// Contenu du `<rpc-reply>` et `message-id` à y mettre à la place de celui de la requête.
+        /// Content of the `<rpc-reply>` and `message-id` to put in place of the one in the request.
         OtherId(String, String),
-        /// Contenu d'un `<rpc-reply>` sans aucun attribut `message-id`.
+        /// Content of a `<rpc-reply>` without any `message-id` attribute.
         WithoutId(String),
-        /// Aucune réponse.
+        /// No reply.
         Silent,
     }
 
     struct Script {
         hello: String,
         rules: Vec<(&'static str, Rule)>,
-        /// `Some(d)` : lit le `<hello>` du client, attend `d`, puis envoie le sien.
+        /// `Some(d)`: reads the client's `<hello>`, waits for `d`, then sends its own.
         hello_delay: Option<Duration>,
     }
 
@@ -429,7 +429,7 @@ mod tests {
             ClientNetconf::open(transport, capabilities_client).await
         }
 
-        /// Attend la fin du pair (le client doit avoir été abandonné) et rend ce qu'il a vu.
+        /// Waits for the peer to end (the client must have been abandoned) and returns what it saw.
         async fn terminate(self) -> Arc<Observations> {
             let PairScripted { observation, task, .. } = self;
             let _ = tokio::time::timeout(Duration::from_secs(15), task).await;
@@ -437,7 +437,7 @@ mod tests {
         }
     }
 
-    /// Ferme le côté client (la fonction prend la session et la libère).
+    /// Closes the client side (the function takes the session and releases it).
     fn abandon(_client: ClientNetconf) {}
 
     fn seen_messages(observation: &Observations) -> Vec<String> {
@@ -1136,7 +1136,7 @@ mod tests {
     // ================================================================== copy-config, delete-config
 
     // exigence: BRIEF-TEST-3
-    // exigence-na: RFC6241-7.3-MUST-1 règle du serveur ; le client ajoute un refus local (contrat §4)
+    // exigence-na: RFC6241-7.3-MUST-1 server rule; the client adds a local refusal (contract §4)
     #[tokio::test]
     async fn copy_config_same_source_target() {
         let bench = Bench::start(|_| {}).await;
@@ -1515,7 +1515,7 @@ mod tests {
             opening.contains("xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\""),
             "{text}"
         );
-        // Le fragment s'analyse seul, sans enveloppe.
+        // The fragment parses on its own, without envelope.
         let root = xml(&text);
         assert_eq!(root.name, "conf");
         assert_eq!(root.namespace_names.as_deref(), Some(NS_CONF));
@@ -1530,7 +1530,7 @@ mod tests {
             "<rpc-error><error-type>rpc</error-type><error-tag>missing-attribute</error-tag>",
             "<error-severity>error</error-severity><error-message>message-id illisible</error-message></rpc-error>"
         );
-        // 1. Mauvais message-id, avec une rpc-error.
+        // 1. Wrong message-id, with an rpc-error.
         let mut pair = pair_standard(
             &[CAP_BASE_1_0],
             vec![(
@@ -1556,7 +1556,7 @@ mod tests {
         abandon(client);
         pair.terminate().await;
 
-        // 2. Réponse sans message-id qui porte une rpc-error.
+        // 2. Reply without message-id that carries an rpc-error.
         let mut pair = pair_standard(
             &[CAP_BASE_1_0],
             vec![("<get-config", Rule::WithoutId(xml_error.to_owned()))],
@@ -1582,7 +1582,7 @@ mod tests {
         assert!(!client.is_usable());
     }
 
-    // ================================================================== erreurs
+    // ================================================================== errors
 
     // exigence: BRIEF-TEST-3
     #[tokio::test]

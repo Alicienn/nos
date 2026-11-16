@@ -1,36 +1,36 @@
-//! Erreurs typées de `nos-txn` (contrat de WP106 ; en J7, `RuleError`, `WavesError` et
-//! `ProposalError` ajoutées par WP701).
+//! Typed errors of `nos-txn` (contract of WP106; in J7, `RuleError`, `WavesError` and
+//! `ProposalError` added by WP701).
 //!
-//! Toute fonction faillible de M4 rend une [`TxnError`]. Chaque variante dit **quel équipement**,
-//! **quelle étape** et **pourquoi**, et [`TxnError::effect_on_device`] dit **ce que
-//! l'équipement a pu devenir** : c'est ce qui empêche la copie gardée et l'équipement de diverger
-//! sans que l'appelant le sache (`NSO-TXN-ATOMIQUE-02`, `NSO-TXN-ATOMIQUE-03`).
+//! Any fallible function of M4 returns a [`TxnError`]. Each variant says **which device**,
+//! **which step** and **why**, and [`TxnError::effect_on_device`] says **what the
+//! device may have become**: this is what prevents the guarded copy and the device from diverging
+//! without the caller knowing (`NSO-TXN-ATOMIQUE-02`, `NSO-TXN-ATOMIQUE-03`).
 //!
-//! | Variante | Rendue quand | Effet sur l'équipement |
+//! | Variant | Returned when | Effect on the device |
 //! |---|---|---|
-//! | `ValidationDenied` | la config voulue viole le modèle ; aucun plan | inchangé |
-//! | `Data` | `nos-data` échoue (schémas différents, encodage, édition inapplicable) | inchangé |
-//! | `DifferentFingerprint` | l'empreinte attendue n'est pas celle du plan ; aucune connexion | inchangé |
-//! | `ExpiredPlan` | la copie n'est plus à la version de base ; aucune connexion | inchangé |
-//! | `DifferentDevice` | le plan n'est pas celui de l'équipement fourni ; aucune connexion | inchangé |
-//! | `OutOfSync` | l'équipement ne correspond plus à la copie (étape `CheckSync`) ; rien n'est envoyé | inchangé |
-//! | `UnfinishedTransaction` | une transaction précédente sur cet équipement est à résoudre (non close) ; aucune connexion | inchangé |
-//! | `DeviceFailure` | une étape a échoué (connexion, verrou, contrôle, envoi, validation, commit) | selon le champ `effect` |
-//! | `VerificationFailed` | la relecture diffère de la config voulue | **modifié** |
-//! | `UnverifiedApplication` | l'équipement a confirmé, la relecture a échoué | **modifié** |
-//! | `UnrecordedCopy` | l'équipement est modifié et vérifié, le magasin a refusé | **modifié** |
-//! | `Storage` | le magasin échoue avant tout contact avec l'équipement | inchangé |
-//! | `Device` | `nos-devices` échoue avant tout contact (identifiants, profil) | inchangé |
-//! | `UnknownDevice`, `DeviceNotSynchronized` | inventaire ou copie absents | inchangé |
-//! | `InvalidFingerprint`, `InvalidIdentifier` | texte mal formé | inchangé |
+//! | `ValidationDenied` | the wanted config violates the model; no plan | unchanged |
+//! | `Data` | `nos-data` fails (different schemas, encoding, inapplicable edit) | unchanged |
+//! | `DifferentFingerprint` | the expected fingerprint is not that of the plan; no connection | unchanged |
+//! | `ExpiredPlan` | the copy is no longer at the base version; no connection | unchanged |
+//! | `DifferentDevice` | the plan is not that of the device provided; no connection | unchanged |
+//! | `OutOfSync` | the device no longer matches the copy (step `CheckSync`); nothing is sent | unchanged |
+//! | `UnfinishedTransaction` | a previous transaction on this device is to be resolved (not closed); no connection | unchanged |
+//! | `DeviceFailure` | a step failed (connection, lock, check, send, validation, commit) | according to field `effect` |
+//! | `VerificationFailed` | the re-read differs from the wanted config | **modified** |
+//! | `UnverifiedApplication` | the device confirmed, the re-read failed | **modified** |
+//! | `UnrecordedCopy` | the device is modified and verified, the store refused | **modified** |
+//! | `Storage` | the store fails before any contact with the device | unchanged |
+//! | `Device` | `nos-devices` fails before any contact (credentials, profile) | unchanged |
+//! | `UnknownDevice`, `DeviceNotSynchronized` | inventory or copy missing | unchanged |
+//! | `InvalidFingerprint`, `InvalidIdentifier` | malformed text | unchanged |
 //!
-//! Quand l'effet n'est pas « inchangé », le remède est le même : `check-sync` (WP122) pour voir l'écart,
-//! puis `sync-from` (WP121) pour que la copie reprenne l'état de l'équipement. Le `Display` d'un effet
-//! `Uncertain` ou `Modified` le dit.
+//! When the effect is not "unchanged", the remedy is the same: `check-sync` (WP122) to see the drift,
+//! then `sync-from` (WP121) so that the copy takes the device's state. The `Display` of an effect
+//! `Uncertain` or `Modified` says so.
 //!
-//! Aucune conversion automatique (`From`) n'existe pour `DataError`, `DeviceError` ni
-//! `StorageError` : après le point d'effet, une erreur de ces types ne doit **jamais** devenir une
-//! variante « avant contact ». `apply_plan` range une `DataError` de la relecture dans
+//! No automatic conversion (`From`) exists for `DataError`, `DeviceError` nor
+//! `StorageError`: after the effect point, an error of these types must **never** become a
+//! "before contact" variant. `apply_plan` files a `DataError` from the re-read into
 //! `UnverifiedApplication` (via `DeviceError::Data`).
 //!
 //! ```
@@ -57,7 +57,7 @@ use thiserror::Error;
 use crate::plan::{PlanFingerprint, PlanStep};
 use crate::tracked::IdTransaction;
 
-/// Ce que l'équipement a pu devenir quand une transaction échoue.
+/// What the device may have become when a transaction fails.
 ///
 /// ```
 /// use nos_txn::errors::EffectOnDevice;
@@ -66,18 +66,18 @@ use crate::tracked::IdTransaction;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EffectOnDevice {
-    /// La configuration en service (`running`) est certainement celle d'avant.
+    /// The configuration in service (`running`) is certainly the earlier one.
     Unchanged,
-    /// Une requête qui modifie `running` a été envoyée sans réponse exploitable (délai, coupure,
-    /// réponse illisible) ou, en cible `running`, avec une `<rpc-error>` (application partielle
-    /// possible en J1 car `error-option` n'est pas écrite) : `running` a pu changer ou non.
+    /// A request that modifies `running` was sent with no usable reply (timeout, cut,
+    /// unreadable reply) or, on a `running` target, with a `<rpc-error>` (partial application
+    /// possible in J1 because `error-option` is not written): `running` may or may not have changed.
     Uncertain,
-    /// L'équipement a confirmé la modification (ou la relecture la montre) : `running` a changé.
+    /// The device confirmed the change (or the re-read shows it): `running` has changed.
     Modified,
 }
 
 impl EffectOnDevice {
-    /// Valeur du champ de suivi `effect` : `unchanged`, `uncertain` ou `modified`.
+    /// Value of the tracking field `effect`: `unchanged`, `uncertain` or `modified`.
     ///
     /// ```
     /// use nos_txn::errors::EffectOnDevice;
@@ -92,19 +92,19 @@ impl EffectOnDevice {
         }
     }
 
-    /// Effet d'un échec de l'étape d'indice `index_value` de `steps` avec l'erreur `source` (fonction
-    /// pure). Le **point d'effet** est [`crate::plan::effect_point_index`] (`ValidateCandidate`, ou `Edit` sur
-    /// `running`). Règle, dans cet ordre :
+    /// Effect of a failure of step index `index_value` of `steps` with
+    /// error `source` (pure function). The **effect point**
+    /// is [`crate::plan::effect_point_index`] (`ValidateCandidate`, or `Edit` on `running`). Rule, in this order:
     ///
-    /// 1. pas de point d'effet, ou `index_value` hors de `steps` : `Unchanged` ;
-    /// 2. `index_value` **après** le point d'effet : `Modified`, quelle que soit la cause (un `unlock` qui
-    ///    suit un `commit` réussi n'est jamais « inchangé ») ;
-    /// 3. `index_value` **avant** le point d'effet : `Unchanged` (`running` n'est pas touché ; `candidate`
-    ///    est nettoyé) ;
-    /// 4. **au** point d'effet : `Unchanged` si rien n'est parti (`AbsentCapability`, `DeniedOperation`,
-    ///    `ClosedSession` comme cause) ou, pour `ValidateCandidate`, si la cause est une `<rpc-error>`
-    ///    (`RFC6241-8.3.4.1-MUST-1` : `running` reste inchangé) ; sinon `Uncertain` (délai, coupure,
-    ///    réponse illisible ; `Edit` sur `running` avec `<rpc-error>`, application partielle
+    /// 1. no effect point, or `index_value` outside `steps`: `Unchanged`;
+    /// 2. `index_value` **after** the effect point: `Modified`, whatever the cause (a `unlock` that
+    ///    follows a successful `commit` is never "unchanged");
+    /// 3. `index_value` **before** the effect point: `Unchanged` (`running` is not touched; `candidate`
+    ///    is cleaned up);
+    /// 4. **at** the effect point: `Unchanged` if nothing was sent (`AbsentCapability`, `DeniedOperation`,
+    ///    `ClosedSession` as cause) or, for `ValidateCandidate`, if the cause is a `<rpc-error>`
+    ///    (`RFC6241-8.3.4.1-MUST-1`: `running` remains unchanged); otherwise `Uncertain` (timeout, cut,
+    ///    unreadable reply; `Edit` on `running` with `<rpc-error>`, partial application
     ///    possible).
     ///
     /// ```no_run
@@ -149,9 +149,9 @@ impl EffectOnDevice {
     }
 }
 
-/// Erreur du module M4 (`nos-txn`). Son `Debug` est **manuel** : les variantes qui portent une
-/// différence (`OutOfSync`, `VerificationFailed`) n'affichent que le **nombre** de changements,
-/// jamais les valeurs de configuration. Les appelants reconnaissent les variantes avec `matches!`.
+/// Error of module M4 (`nos-txn`). Its `Debug` is **manual**: the variants that carry a
+/// difference (`OutOfSync`, `VerificationFailed`) only display the **number** of changes, never the
+/// configuration values. Callers recognize the variants with `matches!`.
 ///
 /// ```
 /// use nos_txn::errors::TxnError;
@@ -161,202 +161,202 @@ impl EffectOnDevice {
 /// ```
 #[derive(Error)]
 pub enum TxnError {
-    /// La config voulue viole le modèle (`validate`, portée `Config`) ; aucun plan n'est produit.
-    /// Le rapport donne tous les chemins fautifs.
+    /// The desired configuration violates the model (`validate`, scope `Config`); no plan is produced.
+    /// The report gives all the faulty paths.
     #[error("configuration voulue refusée : {0}")]
     ValidationDenied(ValidationReport),
 
-    /// Le plan réel viole une règle de sécurité ; aucun message n'a été envoyé.
+    /// The actual plan violates a security rule; no message has been sent.
     #[error("plan bloqué par les règles de sécurité : {}", .rules.join(", "))]
     BlockedPlan {
-        /// Identifiants des règles bloquantes (sans valeur de configuration).
+        /// Identifiers of the blocking rules (without configuration value).
         rules: Vec<String>,
     },
 
-    /// Le contrôle de sécurité n'a pas pu évaluer le plan.
+    /// The security check could not evaluate the plan.
     #[error("évaluation des règles impossible : {0}")]
     Rules(#[source] RuleError),
 
-    /// Le journal d'audit a refusé le commit ; aucun commit de configuration n'est écrit.
+    /// The audit log refused the commit; no configuration commit is written.
     #[error("audit du commit impossible : {0}")]
     Audit(#[source] Box<AuditError>),
 
-    /// Erreur de `nos-data` **avant tout contact avec l'équipement** (pas de `From` : après le point
-    /// d'effet, voir `UnverifiedApplication`) : schémas différents (`SchemaDifferent`), édition inapplicable
-    /// (`apply_edition`), encodage impossible de `edit-config` (`InvalidAttribute`, car
-    /// `encoder_edition_xml` rend un `Result`), différence inapplicable.
+    /// Error of `nos-data` **before any contact with the device** (no `From`: after the effect point,
+    /// see `UnverifiedApplication`): different schemas (`SchemaDifferent`), edit not applicable
+    /// (`apply_edition`), impossible encoding of `edit-config` (`InvalidAttribute`, because
+    /// `encoder_edition_xml` returns a `Result`), difference not applicable.
     #[error("données : {0}")]
     Data(DataError),
 
-    /// `fingerprint_expected` (celle que l'utilisateur a vue) n'est pas celle du plan. Aucune connexion.
+    /// `fingerprint_expected` (the one the user saw) is not that of the plan. No connection.
     #[error("empreinte du plan : attendue {expected_value}, calculée {computed}")]
     DifferentFingerprint {
-        /// Empreinte annoncée à l'utilisateur.
+        /// Fingerprint announced to the user.
         expected_value: PlanFingerprint,
-        /// Empreinte du plan présenté à l'application.
+        /// Fingerprint of the plan presented to the application.
         computed: PlanFingerprint,
     },
 
-    /// La copie gardée n'est plus à la version sur laquelle le plan a été calculé (nouvelle
-    /// synchronisation, autre transaction). Aucune connexion. `NSO-TXN-HORSBANDE-01`.
+    /// The guarded copy is no longer at the version the plan was computed
+    /// on (new synchronization, other transaction). No connection. `NSO-TXN-HORSBANDE-01`.
     #[error(
         "équipement {device} : plan périmé (calculé sur la version {base}, la copie est à la version {})",
         version_text(.present)
     )]
     ExpiredPlan {
-        /// Équipement du plan.
+        /// Device of the plan.
         device: DeviceId,
-        /// Version de base du plan.
+        /// Base version of the plan.
         base: CommitNumber,
-        /// Version actuelle de la copie ; `None` si la copie n'existe plus.
+        /// Current version of the copy; `None` if the copy no longer exists.
         present: Option<CommitNumber>,
     },
 
-    /// Une étape a échoué sur l'équipement. `step` est le nom de l'étendue de suivi (constantes
-    /// `ETENDUE_*` : `connection`, `lock`, `sync_control`, `send`, `validation`, `commit`) ;
-    /// `source` garde les `<rpc-error>` ; `effect` dit si `running` a pu changer. La copie de config
-    /// est **inchangée** dans tous les cas. `apply_plan` ne produit jamais `Modified` ici (les
-    /// échecs après le point d'effet sont des avertissements ou `UnverifiedApplication`).
+    /// A step failed on the device. `step` is the name of the tracking scope
+    /// (constants `ETENDUE_*`: `connection`, `lock`, `sync_control`, `send`, `validation`, `commit`); `source` keeps the `<rpc-error>`;
+    /// `effect` says whether `running` could have changed. The configuration copy
+    /// is **unchanged** in all cases. `apply_plan` never produces `Modified` here
+    /// (failures after the effect point are warnings or `UnverifiedApplication`).
     ///
-    /// Le texte dit, selon l'effet, `l'équipement est inchangé`, ou `l'état de l'équipement est
-    /// inconnu : lancer check-sync`, or `l'équipement a été modifié : lancer check-sync`.
+    /// The text says, depending on the effect, `l'équipement est inchangé`, or `the device state is
+    /// unknown: run check-sync`, or `the device was modified: run check-sync`.
     #[error("équipement {device} : échec à l'étape {step} : {source} ; {}", advice_effect(.effect))]
     DeviceFailure {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Étape en échec (nom de l'étendue de suivi).
+        /// Failing step (name of the tracking scope).
         step: String,
-        /// Erreur de `nos-connect`.
+        /// Error of `nos-connect`.
         source: Box<ConnectionError>,
-        /// Effet possible sur `running` ([`EffectOnDevice::on_failure`]).
+        /// Possible effect on `running` ([`EffectOnDevice::on_failure`]).
         effect: EffectOnDevice,
     },
 
-    /// Les étapes ont réussi mais la relecture diffère de la config voulue. L'équipement **est
-    /// modifié** ; la copie et l'historique sont inchangés. `difference` va de la config voulue vers
-    /// la relecture (`+` : sur l'équipement seulement).
+    /// Steps succeeded but the re-read differs from the desired configuration. The device **is
+    /// modified**; the copy and history are unchanged. `difference` goes from the desired configuration to
+    /// the re-read (`+`: on the device only).
     #[error("équipement {device} : vérification échouée, la relecture diffère de la config voulue ({} changement(s)) ; l'équipement a été modifié, la copie est inchangée", .difference.changes().len())]
     VerificationFailed {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Écart entre la config voulue et la relecture.
+        /// Difference between the desired configuration and the re-read.
         difference: Difference,
     },
 
-    /// Erreur du magasin avant tout contact avec l'équipement (lecture de la copie, auteur vide,
-    /// schéma incompatible).
+    /// Store error before any contact with the device (reading
+    /// the copy, empty author, incompatible schema).
     #[error("stockage : {0}")]
     Storage(#[source] StorageError),
 
-    /// Erreur de `nos-devices` avant tout contact avec l'équipement (identifiants absents, profil
-    /// incompatible, inventaire illisible). Pas de `From` : construire avec `Box::new`.
+    /// Error of `nos-devices` before any contact with the device (missing credentials,
+    /// incompatible profile, unreadable inventory). No `From`: build with `Box::new`.
     #[error("{0}")]
     Device(Box<DeviceError>),
 
-    /// Ajout du contrat WP106 (étape `CheckSync`) : la lecture de l'équipement avant l'envoi
-    /// diffère de la copie gardée (modification faite hors de l'outil, `NSO-TXN-HORSBANDE-01`). Rien
-    /// n'a été envoyé ; le nettoyage habituel (`unlock`) a eu lieu. `difference` va de la copie vers
-    /// l'équipement (`+` : sur l'équipement seulement). Remède : `sync-from`, puis recalculer le plan.
+    /// WP106 contract addition (step `CheckSync`): the device read before sending
+    /// differs from the guarded copy (change made outside the tool, `NSO-TXN-HORSBANDE-01`). Nothing
+    /// was sent; the usual cleanup (`unlock`) took place. `difference` goes from the copy to
+    /// the device (`+`: on the device only). Remedy: `sync-from`, then recompute the plan.
     #[error("équipement {device} : hors synchro, l'équipement diffère de la copie ({} changement(s)) ; rien n'a été envoyé, lancer sync-from puis recalculer le plan", .difference.changes().len())]
     OutOfSync {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Écart entre la copie et la lecture de l'équipement.
+        /// Difference between the copy and the device read.
         difference: Difference,
     },
 
-    /// Ajout du contrat WP106 (marqueur d'intention) : une transaction précédente sur cet équipement
-    /// est à résoudre (début sans fin, ou échec `uncertain` / `modified` : voir
-    /// `unfinished_transactions`). Aucune connexion. Remède : `check-sync`, puis `sync-from` (qui la
-    /// clôt explicitement) ou `device <id> acknowledge`.
+    /// WP106 contract addition (intent marker): a previous transaction on this device
+    /// must be resolved (start without end, or `uncertain` / `modified` failure: see
+    /// `unfinished_transactions`). No connection. Remedy: `check-sync`, then `sync-from` (which
+    /// closes it explicitly) or `device <id> acknowledge`.
     #[error(
         "équipement {device} : la transaction {transaction} (commit {commit}) n'est pas close ; lancer check-sync puis sync-from"
     )]
     UnfinishedTransaction {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Transaction non close.
+        /// Unclosed transaction.
         transaction: IdTransaction,
-        /// Commit de son marqueur de début.
+        /// Commit of its start marker.
         commit: CommitNumber,
     },
 
-    /// L'équipement n'est pas dans l'inventaire.
+    /// The device is not in the inventory.
     #[error("équipement {device} : inconnu de l'inventaire")]
     UnknownDevice {
-        /// Nom demandé.
+        /// Requested name.
         device: DeviceId,
     },
 
-    /// L'équipement n'a pas de copie gardée : faire d'abord `sync-from`.
+    /// The device has no guarded copy: first do `sync-from`.
     #[error("équipement {device} : aucune copie de configuration, synchroniser d'abord")]
     DeviceNotSynchronized {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
     },
 
-    /// Ajout du contrat WP106 : le plan est celui d'un autre équipement que `eq`. Aucune connexion.
+    /// WP106 contract addition: the plan is that of a device other than `eq`. No connection.
     #[error("le plan est celui de l'équipement {plan}, pas de {provided}")]
     DifferentDevice {
-        /// Équipement du plan.
+        /// Device of the plan.
         plan: DeviceId,
-        /// Équipement fourni à `apply_plan`.
+        /// Device provided to `apply_plan`.
         provided: DeviceId,
     },
 
-    /// Ajout du contrat WP106 : l'équipement a confirmé les étapes (au moins `commit`, ou
-    /// `edit-config` en cible `running`) mais la relecture a échoué (connexion coupée, XML illisible,
-    /// élément hors schéma). L'équipement **est modifié**, non vérifié ; la copie est inchangée.
+    /// WP106 contract addition: the device confirmed the steps (at least `commit`, or
+    /// `edit-config` on target `running`) but the re-read failed (connection cut, unreadable XML,
+    /// element outside schema). The device **is modified**, unverified; the copy is unchanged.
     #[error("équipement {device} : modification appliquée mais non vérifiée : {source}")]
     UnverifiedApplication {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Erreur de la relecture.
+        /// Error of the re-read.
         source: Box<DeviceError>,
     },
 
-    /// Ajout du contrat WP106 : l'équipement est modifié **et** vérifié, mais le magasin a refusé le
-    /// commit (`BaseObsolete` si une autre écriture est passée, `Engine` « à rouvrir », disque plein…).
-    /// La copie n'a pas pris le changement (voir [`TxnError::copy_certainly_unchanged`]).
+    /// WP106 contract addition: the device is modified **and** verified, but the store refused the
+    /// commit (`BaseObsolete` if another write went through, `Engine` "to reopen", disk full…).
+    /// The copy did not take the change (see [`TxnError::copy_certainly_unchanged`]).
     #[error(
         "équipement {device} : modification appliquée et vérifiée sur l'équipement, mais la copie n'a pas été enregistrée (base {base}) : {source}"
     )]
     UnrecordedCopy {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Version de base du plan.
+        /// Base version of the plan.
         base: CommitNumber,
-        /// Erreur du magasin.
+        /// Store error.
         source: Box<StorageError>,
     },
 
-    /// Ajout du contrat WP106 : texte d'empreinte mal formé (`FromStr` de `PlanFingerprint`).
+    /// WP106 contract addition: malformed fingerprint text (`FromStr` of `PlanFingerprint`).
     #[error("empreinte {text:?} invalide : {reason}")]
     InvalidFingerprint {
-        /// Texte reçu.
+        /// Text received.
         text: String,
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
 
-    /// Ajout du contrat WP106 : texte d'identifiant de transaction mal formé.
+    /// WP106 contract addition: malformed transaction identifier text.
     #[error("identifiant de transaction {text:?} invalide : {reason}")]
     InvalidIdentifier {
-        /// Texte reçu.
+        /// Text received.
         text: String,
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
 
     // ------------------------------------------------------------------------------------------
-    // Variantes ajoutées par le contrat J2 (WP203) : transactions sur plusieurs équipements,
-    // verrous fins, commit confirmé. Elles sont à la **fin** de l'énumération (J1 intact).
+    // Variants added by the J2 contract (WP203): multi-device transactions, fine locks, confirmed commit.
+    // They are at the **end** of the enumeration (J1 intact).
     // ------------------------------------------------------------------------------------------
-    /// J2 : le verrou fin d'un équipement n'a pas été obtenu dans le délai
-    /// (`LockManager::acquire`). Nomme l'équipement qui bloque, la transaction qui le
-    /// **détient** (s'il est tenu) et la transaction **devant** dans la file d'attente (si la demande
-    /// attend derrière une autre). Aucune connexion, aucun commit : `Unchanged`. Remède : relancer plus
-    /// tard.
+    /// J2: the fine lock of a device was not obtained within the time
+    /// limit (`LockManager::acquire`). Names the device that blocks, the transaction that
+    /// **holds** it (if held) and the transaction **ahead** in the
+    /// queue (if the request waits behind another). No connection, no
+    /// commit: `Unchanged`. Remedy: retry later.
     #[error(
         "équipement {device} : verrou non obtenu en {} ms (détenteur : {}, devant dans la file : {}) ; rien n'a été envoyé, relancer plus tard",
         .timeout.as_millis(),
@@ -364,252 +364,252 @@ pub enum TxnError {
         transaction_text(.ahead)
     )]
     LockNotObtained {
-        /// Équipement dont le verrou est refusé (le premier, dans l'ordre des noms, qui bloque).
+        /// Device whose lock is refused (the first, in name order, that blocks).
         device: DeviceId,
-        /// Transaction qui tient ce verrou, s'il est tenu.
+        /// Transaction holding this lock, if held.
         holder: Option<IdTransaction>,
-        /// Première transaction en attente devant cette demande pour ce verrou, s'il y en a une.
+        /// First pending transaction ahead of this request for this lock, if any.
         ahead: Option<IdTransaction>,
-        /// Délai attendu avant l'abandon (zéro : essai immédiat).
+        /// Expected delay before giving up (zero: immediate retry).
         timeout: Duration,
     },
 
-    /// J2 : le propriétaire demande un verrou qu'il tient déjà. Les verrous ne sont pas ré-entrants
-    /// (une attente de soi-même serait un interblocage) : refus **immédiat**. Erreur de programmation
-    /// de l'appelant ; `Unchanged`.
+    /// J2: the owner requests a lock it already holds. Locks are not
+    /// re-entrant (waiting for oneself would be a deadlock):
+    /// **immediate** refusal. Programming error of the caller; `Unchanged`.
     #[error(
         "équipement {device} : la transaction {owner} tient déjà ce verrou (les verrous ne sont pas ré-entrants)"
     )]
     LockAlreadyHeld {
-        /// Équipement dont le verrou est déjà tenu par le même propriétaire.
+        /// Device whose lock is already held by the same owner.
         device: DeviceId,
-        /// Propriétaire (la transaction qui redemande).
+        /// Owner (the transaction requesting again).
         owner: IdTransaction,
     },
 
-    /// J2 : la version de la copie d'un équipement n'est plus celle sur laquelle le plan a été
-    /// calculé (une autre transaction a écrit entre-temps). Détecté **sous verrou, avant tout envoi**
-    /// (`NSO-TXN-CONCURRENCE-02`). `branches` nomme les chemins qui ont changé entre `base` et
-    /// `present` (`branches_different` de M3, WP202) ; vide si la différence n'a pas pu être
-    /// calculée. Pas de nouvel essai automatique en J2. `Unchanged`.
+    /// J2: the version of a device's copy is no longer the one the plan was
+    /// computed on (another transaction wrote in the meantime). Detected
+    /// **under lock, before any sending** (`NSO-TXN-CONCURRENCE-02`). `branches` names the paths that
+    /// changed between `base` and `present` (`branches_different` of M3, WP202); empty if the
+    /// difference could not be computed. No automatic retry in J2. `Unchanged`.
     #[error(
         "équipement {device} : conflit, la copie est passée de la version {base} à la version {} ({} branche(s) changée(s)) ; rien n'a été envoyé, recalculer le plan",
         version_text(.present),
         .branches.len()
     )]
     TransactionConflict {
-        /// Équipement en conflit (le premier dans l'ordre des noms).
+        /// Conflicting device (the first in name order).
         device: DeviceId,
-        /// Version de base du plan.
+        /// Base version of the plan.
         base: CommitNumber,
-        /// Version actuelle de la copie ; `None` si la copie n'existe plus.
+        /// Current version of the copy; `None` if the copy no longer exists.
         present: Option<CommitNumber>,
-        /// Chemins qui ont changé entre les deux versions, triés.
+        /// Paths that changed between the two versions, sorted.
         branches: Vec<DataPath>,
     },
 
-    /// J2 : la transaction a échoué **et** le retour à l'état d'avant n'a pas pu être vérifié pour
-    /// certains équipements (reconnexion impossible, `cancel-commit` sans réponse, restauration
-    /// refusée). Seule exception à « tout ou rien » : ces équipements restent « à résoudre »
-    /// (marqueur de début ouvert) jusqu'à `transaction resume`, `device <id> sync-from` ou
-    /// `device <id> acknowledge`. `cause` est l'erreur qui a déclenché l'abandon. Effet :
+    /// J2: the transaction failed **and** rollback to the prior state could not be verified for
+    /// some devices (reconnection impossible, `cancel-commit` without response, restoration
+    /// refused). Only exception to "all or nothing": these devices remain "to resolve"
+    /// (open start marker) until `transaction resume`, `device <id> sync-from` or
+    /// `device <id> acknowledge`. `cause` is the error that triggered the abort. Effect:
     /// `Uncertain`.
     #[error(
         "transaction {transaction} abandonnée, mais l'état de {} n'est pas sûr : lancer transaction reprendre ou equipement <id> sync-from (cause de l'abandon : {cause})",
         devices_text(.devices)
     )]
     IncompleteAbandon {
-        /// Transaction abandonnée.
+        /// Aborted transaction.
         transaction: IdTransaction,
-        /// Équipements dont l'état n'est pas sûr, triés.
+        /// Devices whose state is not safe, sorted.
         devices: Vec<DeviceId>,
-        /// Erreur qui a provoqué l'abandon.
+        /// Error that caused the abort.
         cause: Box<TxnError>,
     },
 
-    /// J2 : `--confirmed` demandé pour des équipements qui ne savent pas garder un commit confirmé
-    /// **après la fin de la session** (`:confirmed-commit:1.1`, donc `persist`, absent : pas de
-    /// `candidate`, ou seulement `1.0`). Refusé **avant toute connexion**. `Unchanged`.
+    /// J2: `--confirmed` requested for devices that cannot keep a confirmed commit
+    /// **after the end of the session** (`:confirmed-commit:1.1`, hence `persist`, absent: no
+    /// `candidate`, or only `1.0`). Refused **before any connection**. `Unchanged`.
     #[error(
         "équipement(s) {} : commit confirmé persistant (:confirmed-commit:1.1) non annoncé ; rien n'a été envoyé",
         devices_text(.devices)
     )]
     UnsupportedConfirmation {
-        /// Équipements incapables, triés.
+        /// Incapable devices, sorted.
         devices: Vec<DeviceId>,
     },
 
-    /// J2 : aucune confirmation en attente ne porte cet identifiant (inconnue, déjà confirmée,
-    /// annulée ou déjà constatée expirée), ou aucune n'existe (`transaction` absent). Rien n'est
-    /// envoyé.
+    /// J2: no pending confirmation carries this identifier
+    /// (unknown, already confirmed, cancelled, or already observed
+    /// expired), or none exists (`transaction` absent). Nothing is sent.
     #[error("{}", unknown_confirmation_text(.transaction))]
     UnknownConfirmation {
-        /// Identifiant demandé, s'il a été donné.
+        /// Requested identifier, if one was given.
         transaction: Option<IdTransaction>,
     },
 
-    /// J2 : plusieurs confirmations sont en attente et aucun identifiant n'a été donné. Rien n'est
-    /// envoyé.
+    /// J2: several confirmations are pending and
+    /// no identifier was given. Nothing is sent.
     #[error(
         "plusieurs confirmations en attente ({}) : donner l'identifiant de la transaction",
         transactions_text(.waiting)
     )]
     AmbiguousConfirmation {
-        /// Les transactions en attente, de la plus proche à la plus lointaine échéance.
+        /// Pending transactions, from nearest to furthest deadline.
         waiting: Vec<IdTransaction>,
     },
 
-    /// J2 : l'échéance de la confirmation est passée ; les équipements sont revenus (ou vont
-    /// revenir) seuls (`RFC6241-8.4.1-MUST-1`). Rien n'est envoyé : lancer `transaction resume`
-    /// pour le constater et clore.
+    /// J2: the confirmation deadline has passed; the devices
+    /// have returned (or will return) on their own (`RFC6241-8.4.1-MUST-1`).
+    /// Nothing is sent: run `transaction resume` to observe it and close.
     #[error(
         "transaction {transaction} : la confirmation a expiré (échéance {until} ms UTC) ; lancer transaction reprendre"
     )]
     ConfirmationExpired {
-        /// Transaction concernée.
+        /// Transaction concerned.
         transaction: IdTransaction,
-        /// Échéance enregistrée, en millisecondes Unix UTC.
+        /// Recorded deadline, in Unix UTC milliseconds.
         until: Timestamp,
     },
 
-    /// J2 : le jeton `persist` / `persist-id` est refusé : forme invalide (hors `[A-Za-z0-9._-]`, vide
-    /// ou de plus de 64 caractères) ou différent de celui de la transaction en attente. Le jeton n'est
-    /// **pas recopié** dans le message. Rien n'est envoyé ; l'attente reste valable.
+    /// J2: the token `persist` / `persist-id` is refused: invalid form (outside `[A-Za-z0-9._-]`, empty
+    /// or more than 64 characters) or different from that of the pending transaction. The token is
+    /// **not copied** into the message. Nothing is sent; the wait remains valid.
     #[error("jeton de confirmation refusé : {reason}")]
     InvalidToken {
-        /// Transaction visée, si elle est connue.
+        /// Target transaction, if known.
         transaction: Option<IdTransaction>,
-        /// Règle non respectée, sans la valeur du jeton.
+        /// Rule not respected, without the token value.
         reason: String,
     },
 
-    /// J2 : la même transaction contient deux modifications pour le même équipement
-    /// (`Transaction::modify`). Rien n'est calculé.
+    /// J2: the same transaction contains two changes
+    /// for the same device (`Transaction::modify`). Nothing is computed.
     #[error(
         "équipement {device} : déjà modifié dans cette transaction (une seule modification par équipement)"
     )]
     DeviceAlreadyModified {
-        /// Équipement donné deux fois.
+        /// Device given twice.
         device: DeviceId,
     },
 
-    /// J2 : la transaction ne contient aucune modification. Rien n'est calculé ni écrit.
+    /// J2: the transaction contains no change. Nothing is computed or written.
     #[error("transaction vide : aucune modification d'équipement")]
     EmptyTransaction,
 
-    /// J2 : réglages de transaction incohérents (`TransactionSettings::verify`). Rien n'est envoyé.
+    /// J2: inconsistent transaction settings (`TransactionSettings::verify`). Nothing is sent.
     #[error("réglages de transaction invalides : {field} : {reason}")]
     InvalidSettings {
-        /// Champ fautif.
+        /// Faulty field.
         field: String,
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
 
-    /// J2 : la config voulue d'**un équipement d'une transaction** viole le modèle (`validate_complete`,
-    /// temps 1 de `schedule`). Contrairement à `ValidationDenied` de J1 (variante à un champ, que des tests
-    /// verrouillés de J1 construisent et qu'on ne change donc pas), celle-ci **nomme l'équipement**.
-    /// Aucune connexion, aucun commit. Effet `Unchanged` ; code 7.
+    /// J2: the desired configuration of **a device in a transaction** violates the model (`validate_complete`,
+    /// time 1 of `schedule`). Unlike `ValidationDenied` of J1 (single-field variant, which locked J1 tests
+    /// build and which is therefore not changed), this one **names the device**.
+    /// No connection, no commit. Effect `Unchanged`; code 7.
     #[error("équipement {device} : configuration voulue refusée : {report}")]
     DeviceValidationDenied {
-        /// Équipement dont la config voulue est refusée (le premier dans l'ordre des noms).
+        /// Device whose desired configuration is refused (the first in name order).
         device: DeviceId,
-        /// Toutes les violations de cet équipement.
+        /// All violations of this device.
         report: ValidationReport,
     },
 
-    /// J2 (reprise) : après le retour automatique, la config relue de l'équipement diffère **à la fois**
-    /// de la copie et de la cible de la transaction (hachage `target` du marqueur de début) : un changement
-    /// **manuel** a eu lieu après l'arrêt. La reprise **refuse de l'écraser** sauf option explicite
-    /// (`--overwrite`). `difference` va de la copie vers la relecture ; le marqueur reste ouvert. Effet :
-    /// `Uncertain`.
+    /// J2 (resume): after automatic return, the re-read configuration of the
+    /// device differs **both** from the copy and from the transaction target (hash
+    /// `target` of the start marker): a **manual** change occurred after the stop.
+    /// Resume **refuses to overwrite it** unless explicit option (`--overwrite`). `difference` goes
+    /// from the copy to the re-read; the marker stays open. Effect: `Uncertain`.
     #[error(
         "équipement {device} : changement manuel détecté après l'arrêt ({} changement(s) par rapport à la copie) ; rien n'a été écrasé, relancer transaction reprendre --ecraser pour revenir à la copie",
         .difference.changes().len()
     )]
     ManualChangeDetected {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Écart entre la copie et la relecture.
+        /// Difference between the copy and the re-read.
         difference: Difference,
     },
 }
 
-/// Erreurs propres aux opérations de file J8. Elles restent séparées de [`TxnError`] afin que
-/// l'ajout de commandes de file ne casse pas les `match` exhaustifs des consommateurs de M4.
-/// Les erreurs issues du chemin transactionnel existant sont conservées dans [`Self::Transaction`].
+/// Errors specific to J8 queue operations. They remain separate from [`TxnError`] so that
+/// adding queue commands does not break the exhaustive `match` of M4 consumers.
+/// Errors from the existing transactional path are kept in [`Self::Transaction`].
 #[derive(Error)]
 pub enum CommitQueueError {
-    /// Un numéro de file ne désigne aucun élément.
+    /// A queue number designates no item.
     #[error("élément de file {id} inconnu")]
     UnknownItem {
-        /// Identifiant recherché.
+        /// Identifier sought.
         id: crate::commit_queue::IdElement,
     },
-    /// L'élément est verrouillé et ne peut pas être repris.
+    /// The item is locked and cannot be resumed.
     #[error("élément de file {id} verrouillé")]
     LockedItem {
-        /// Identifiant de l'élément.
+        /// Item identifier.
         id: crate::commit_queue::IdElement,
-        /// Cause du verrou.
+        /// Cause of the lock.
         reason: String,
     },
-    /// L'élément ne peut pas être modifié pendant son envoi.
+    /// The item cannot be modified during its sending.
     #[error("élément de file {id} en cours d'envoi")]
     InProgressItem {
-        /// Identifiant de l'élément.
+        /// Item identifier.
         id: crate::commit_queue::IdElement,
     },
-    /// Un envoi a échoué pour l'équipement indiqué.
+    /// A send failed for the indicated device.
     #[error("élément de file : envoi vers {device} échoué")]
     SendFailed {
-        /// Équipement ciblé.
+        /// Targeted device.
         device: DeviceId,
-        /// Étape et cause, sans donnée de configuration.
+        /// Step and cause, without configuration data.
         reason: String,
     },
-    /// Le retour d'un élément terminé n'a pas pu être préparé.
+    /// The return of a finished item could not be prepared.
     #[error("élément de file {id} : retour arrière impossible pour {} équipement(s)", .devices.len())]
     QueueRollbackFailed {
-        /// Identifiant à inverser.
+        /// Identifier to reverse.
         id: crate::commit_queue::IdElement,
-        /// Équipements en échec.
+        /// Failed devices.
         devices: Vec<DeviceId>,
     },
-    /// Le délai d'attente est expiré ; l'élément peut continuer en arrière-plan.
+    /// The timeout has expired; the item may continue in the background.
     #[error("élément de file {id} : délai d'attente dépassé")]
     TimeoutExceeded {
-        /// Identifiant attendu.
+        /// Expected identifier.
         id: crate::commit_queue::IdElement,
     },
-    /// L'état persistant de la file est incohérent ou illisible.
+    /// The persistent state of the queue is inconsistent or unreadable.
     #[error("file des commits corrompue")]
     CorruptQueue {
-        /// Cause courte, sans données sensibles.
+        /// Short cause, without sensitive data.
         reason: String,
     },
-    /// Erreur du chemin transactionnel M4 existant.
+    /// Error of the existing M4 transactional path.
     #[error("transaction : échec du traitement")]
     Transaction(#[source] Box<TxnError>),
-    /// Capacité active dépassée ; aucun octet n'a été écrit et aucun envoi n'a commencé.
+    /// Active capacity exceeded; no bytes were written and no sending started.
     #[error("file des commits pleine : capacité d'admission dépassée")]
     FullQueue {
-        /// Éléments actifs observés.
+        /// Observed active items.
         elements: usize,
-        /// Limite d'éléments actifs.
+        /// Active item limit.
         limit_items: usize,
-        /// Octets actifs observés.
+        /// Observed active bytes.
         bytes: usize,
-        /// Limite d'octets actifs.
+        /// Active bytes limit.
         limit_bytes: usize,
     },
-    /// Réglage nul ou échéance non représentable par l'horloge.
+    /// Zero setting or deadline not representable by the clock.
     #[error("réglages de la file invalides")]
     InvalidSettings,
 }
 
 impl std::fmt::Debug for CommitQueueError {
-    /// Rend uniquement les variantes et identifiants, jamais une cause distante ou une charge.
+    /// Returns only variants and identifiers, never a remote cause or a payload.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownItem { id } => f.debug_tuple("ElementInconnu").field(id).finish(),
@@ -646,8 +646,8 @@ impl std::fmt::Debug for CommitQueueError {
 }
 
 impl std::fmt::Debug for TxnError {
-    /// Comme un `Debug` dérivé, sauf `OutOfSync` et `VerificationFailed` : `changes` (un
-    /// nombre) à la place de la différence, qui contient des valeurs de configuration.
+    /// Like a derived `Debug`, except `OutOfSync` and `VerificationFailed`: `changes` (a number) instead
+    /// of the difference, which contains configuration values.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TxnError::ValidationDenied(r) => f.debug_tuple("ValidationRefusee").field(r).finish(),
@@ -813,7 +813,7 @@ impl std::fmt::Debug for TxnError {
                 .field("transaction", transaction)
                 .field("jusqu_a", until)
                 .finish(),
-            // Le jeton n'est jamais écrit : seulement la transaction et la règle.
+            // The token is never written: only the transaction and the rule.
             TxnError::InvalidToken {
                 transaction,
                 reason,
@@ -896,10 +896,10 @@ fn unknown_confirmation_text(t: &Option<IdTransaction>) -> String {
 }
 
 impl TxnError {
-    /// Ce que l'équipement a pu devenir (colonne « Effet » du tableau du module) : `Unchanged` pour
-    /// toutes les variantes d'avant contact (dont `OutOfSync` et `UnfinishedTransaction`) ; le champ
-    /// `effect` pour `DeviceFailure` ; `Modified` pour
-    /// `VerificationFailed`, `UnverifiedApplication` et `UnrecordedCopy`.
+    /// What the device may have become (the "Effect" column of the module table): `Unchanged` for
+    /// all pre-contact variants (including `OutOfSync` and `UnfinishedTransaction`); the field
+    /// `effect` for `DeviceFailure`; `Modified` for
+    /// `VerificationFailed`, `UnverifiedApplication` and `UnrecordedCopy`.
     ///
     /// ```
     /// use nos_txn::errors::{EffectOnDevice, TxnError};
@@ -954,12 +954,12 @@ impl TxnError {
         }
     }
 
-    /// `true` si la copie gardée est **certainement** celle d'avant la transaction : toutes les
-    /// variantes sauf `UnrecordedCopy` dont la cause est `Io`, `Engine`, `Corrupted` ou
-    /// `InsufficientSpace` (le commit a pu devenir durable juste avant l'erreur ; après réouverture
-    /// du magasin, la copie est soit l'ancienne soit la nouvelle, jamais un état intermédiaire).
-    /// `BaseObsolete`, `UnknownDevice`, `Data`, `SchemaIncompatible`, `InvalidIdentifier` et
-    /// les autres refus avant écriture donnent `true`.
+    /// `true` if the guarded copy is **certainly** that from before the transaction: all
+    /// variants except `UnrecordedCopy` whose cause is `Io`, `Engine`, `Corrupted` or
+    /// `InsufficientSpace` (the commit may have become durable just before the error; after reopening
+    /// the store, the copy is either the old or the new one, never an intermediate state).
+    /// `BaseObsolete`, `UnknownDevice`, `Data`, `SchemaIncompatible`, `InvalidIdentifier` and
+    /// the other refusals before write give `true`.
     ///
     /// ```
     /// use nos_txn::errors::TxnError;
@@ -983,9 +983,9 @@ impl TxnError {
         }
     }
 
-    /// `error-tag` de la première `<rpc-error>` de sévérité `error` portée par l'erreur (cause d'un
-    /// `DeviceFailure`, `Rpc` sous l'enveloppe `Operation` comprise) ; `None` sinon. C'est la valeur
-    /// du champ de suivi `error_tag`.
+    /// `error-tag` of the first `<rpc-error>` of severity `error` carried by the error (cause of a
+    /// `DeviceFailure`, `Rpc` under the wrapper `Operation` included); `None` otherwise. It is the value
+    /// of the tracking field `error_tag`.
     ///
     /// ```
     /// use nos_txn::errors::TxnError;
@@ -1008,10 +1008,10 @@ impl TxnError {
     }
 }
 
-/// Erreur du moteur de règles de sécurité (J7, contrat WP701 §4.6 ; corps WP717).
+/// Error of the security rules engine (J7, contract WP701 §4.6; body WP717).
 ///
-/// Aucun message ne contient une valeur de configuration (seulement des noms de règles et de
-/// chemins).
+/// No message contains a configuration
+/// value (only rule names and paths).
 ///
 /// ```
 /// use nos_txn::errors::RuleError;
@@ -1021,67 +1021,67 @@ impl TxnError {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RuleError {
-    /// Motif ou définition invalide ; le jeu n'est pas chargé.
+    /// Invalid pattern or definition; the set is not loaded.
     #[error("règle {rule} : expression invalide ({reason})")]
     InvalidExpression {
-        /// Règle fautive.
+        /// Faulty rule.
         rule: String,
-        /// Ce qui ne va pas.
+        /// What is wrong.
         reason: String,
     },
-    /// Un équipement du plan n'a pas de contexte.
+    /// A device of the plan has no context.
     #[error("équipement {device} : contexte de règles absent")]
     AbsentContext {
-        /// Équipement sans contexte.
+        /// Device without context.
         device: DeviceId,
     },
-    /// Deux règles portent le même nom.
+    /// Two rules bear the same name.
     #[error("règle {rule} définie deux fois")]
     DuplicateRule {
-        /// Nom en double.
+        /// Duplicate name.
         rule: String,
     },
-    /// Règle citée (dérogation) mais absente du jeu.
+    /// Rule cited (exemption) but absent from the set.
     #[error("règle {rule} inconnue")]
     UnknownRule {
-        /// Nom cité.
+        /// Cited name.
         rule: String,
     },
-    /// Justification de dérogation vide, trop longue ou avec un caractère interdit.
+    /// Empty, too long or forbidden-character exemption justification.
     #[error("dérogation : justification absente ou invalide")]
     JustificationAbsent,
-    /// L'auteur du plan tente de lever lui-même son blocage.
+    /// The author of the plan attempts to lift their own block.
     #[error("l'auteur du plan ne peut pas déroger à son propre blocage")]
     ForbiddenWaiverPlanAuthor,
-    /// L'acteur n'a pas le droit demandé.
+    /// The actor does not have the requested right.
     #[error("utilisateur {user} : droit {permission} absent")]
     InsufficientPermissions {
-        /// Utilisateur.
+        /// User.
         user: String,
-        /// Droit demandé.
+        /// Requested right.
         permission: String,
     },
-    /// Dérogation qui ne vise pas ce plan (empreinte) ou incohérente.
+    /// Exemption that does not target this plan (fingerprint) or is inconsistent.
     #[error("dérogation à {rule} invalide : {reason}")]
     InvalidWaiver {
-        /// Règle visée.
+        /// Targeted rule.
         rule: String,
-        /// Ce qui ne va pas.
+        /// What is wrong.
         reason: String,
     },
-    /// Trop de règles dans le jeu.
+    /// Too many rules in the set.
     #[error("{count} règles : au plus {max}")]
     TooManyRules {
-        /// Nombre donné.
+        /// Number given.
         count: usize,
         /// Maximum.
         max: usize,
     },
 }
 
-/// Erreur d'un déploiement par vagues (J7, contrat WP701 §5.5 ; corps WP718).
+/// Error of a wave-based deployment (J7, contract WP701 §5.5; body WP718).
 ///
-/// Ne dérive que `Debug` (elle porte des erreurs de M3 et M4).
+/// Derives only `Debug` (it carries errors from M3 and M4).
 ///
 /// ```
 /// use nos_txn::errors::WavesError;
@@ -1091,98 +1091,98 @@ pub enum RuleError {
 /// ```
 #[derive(Debug, Error)]
 pub enum WavesError {
-    /// Stratégie ou option hors bornes ; rien n'est envoyé.
+    /// Strategy or option out of bounds; nothing is sent.
     #[error("stratégie de vagues invalide : {field} : {reason}")]
     InvalidStrategy {
-        /// Champ fautif.
+        /// Faulty field.
         field: String,
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
-    /// Équipement d'un groupe absent de la cible.
+    /// Device of a group absent from the target.
     #[error("équipement {device} : absent de la cible du déploiement")]
     UnknownTarget {
-        /// Équipement inconnu.
+        /// Unknown device.
         device: DeviceId,
     },
-    /// L'application d'une vague échoue (après retour selon la politique).
+    /// The application of a wave fails (after return, depending on policy).
     #[error("vague {wave} : application impossible : {source}")]
     Application {
-        /// Numéro de vague.
+        /// Wave number.
         wave: usize,
-        /// Erreur de M4.
+        /// Error of M4.
         #[source]
         source: Box<TxnError>,
     },
-    /// Contrôle de santé négatif ; le retour a réussi.
+    /// Negative health check; the return succeeded.
     #[error(
         "vague {wave} : contrôle de santé négatif ({}) ; retour effectué",
         devices_text(.devices)
     )]
     HealthFailure {
-        /// Numéro de vague.
+        /// Wave number.
         wave: usize,
-        /// Équipements malades, triés.
+        /// Sick devices, sorted.
         devices: Vec<DeviceId>,
     },
-    /// Le retour d'une vague a échoué sur M4.
+    /// The return of a wave failed on M4.
     #[error("vague {wave} : retour arrière impossible : {source}")]
     Rollback {
-        /// Numéro de vague.
+        /// Wave number.
         wave: usize,
-        /// Erreur de M4.
+        /// Error of M4.
         #[source]
         source: Box<TxnError>,
     },
-    /// Erreur critique : des équipements n'ont pas pu être ramenés à l'état initial.
+    /// Critical error: some devices could not be restored to their initial state.
     #[error(
         "ALERTE : retour arrière échoué sur {} ; intervention requise",
         devices_text(.devices)
     )]
     RollbackFailed {
-        /// Équipements dans un état inconnu, triés.
+        /// Devices in an unknown state, sorted.
         devices: Vec<DeviceId>,
     },
-    /// Le plan inverse encodé dépasse le plafond contractuel ; aucun message réseau n'a été envoyé.
+    /// The encoded inverse plan exceeds the contractual ceiling; no network message was sent.
     #[error("plan inverse trop grand ({bytes_size} octets, maximum {maximum})")]
     InversePlanTooBig {
-        /// Taille totale calculée sans allocation de copie.
+        /// Total size computed without copy allocation.
         bytes_size: usize,
-        /// Plafond par vague.
+        /// Per-wave ceiling.
         maximum: usize,
     },
-    /// L'état du déploiement n'a pas pu être persisté ; rien n'est envoyé pour cette étape.
+    /// The deployment state could not be persisted; nothing is sent for this step.
     #[error("persistance de l'état du déploiement impossible : {0}")]
     Persistence(#[source] Box<StorageError>),
-    /// Une règle de sécurité bloque le plan d'une vague.
+    /// A security rule blocks the plan of a wave.
     #[error("vague {wave} : plan bloqué par les règles {}", .rules.join(", "))]
     Rule {
-        /// Numéro de vague.
+        /// Wave number.
         wave: usize,
-        /// Règles en cause.
+        /// Rules at issue.
         rules: Vec<String>,
     },
-    /// L'opérateur a annulé le déploiement.
+    /// The operator cancelled the deployment.
     #[error("déploiement annulé pendant la vague {wave}")]
     Cancelled {
-        /// Vague en cours.
+        /// Wave in progress.
         wave: usize,
     },
-    /// Le moteur de règles a échoué (contexte absent…).
+    /// The rules engine failed (context absent…).
     #[error("règles : {0}")]
     Rules(#[source] RuleError),
-    /// L'audit n'a pas pu être écrit (échec fermé).
+    /// The audit could not be written (fail-closed).
     #[error("audit impossible : {0}")]
     Audit(#[source] Box<AuditError>),
-    /// Le rejeu du plan inverse après arrêt n'a restauré qu'une partie des équipements.
+    /// Replay of the inverse plan after stop restored only part of the devices.
     #[error("reprise partielle du déploiement ; état à examiner pour {} équipements", .devices.len())]
     PartialResumption {
-        /// Équipements qui n'ont pas été restaurés avec certitude.
+        /// Devices that were not restored with certainty.
         devices: Vec<DeviceId>,
     },
 }
 
-/// Erreur du parcours de propositions (J7, contrat WP701 §6.3 ; corps WP720).
+/// Error of the proposal workflow (J7, contract WP701 §6.3; body WP720).
 ///
 /// ```
 /// use nos_txn::errors::ProposalError;
@@ -1192,119 +1192,119 @@ pub enum WavesError {
 /// ```
 #[derive(Debug, Error)]
 pub enum ProposalError {
-    /// Contenu vide ou incohérent.
+    /// Empty or inconsistent content.
     #[error("proposition invalide : {reason}")]
     InvalidPlan {
-        /// Ce qui ne va pas.
+        /// What is wrong.
         reason: String,
     },
-    /// Aucun acteur identifié.
+    /// No actor identified.
     #[error("acteur absent")]
     AbsentActor,
-    /// Proposition inconnue.
+    /// Unknown proposal.
     #[error("proposition {id} introuvable")]
     Absent {
-        /// Identifiant cherché.
+        /// Identifier sought.
         id: String,
     },
-    /// Transition interdite depuis l'état actuel.
+    /// Forbidden transition from the current state.
     #[error("transition interdite : état attendu {expected}, état actuel {current}")]
     InvalidState {
-        /// État(s) attendu(s), en clair.
+        /// Expected state(s), in plain words.
         expected: String,
-        /// État actuel.
+        /// Current state.
         current: String,
     },
-    /// L'empreinte présentée par le réviseur diffère du plan courant ; aucune approbation n'est créée.
+    /// The fingerprint presented by the reviewer differs from the current plan; no approval is created.
     #[error("empreinte du plan montré différente de l'empreinte courante")]
     DifferentViewFingerprint {
-        /// Empreinte que le réviseur a vue et confirmée.
+        /// Fingerprint the reviewer saw and confirmed.
         view: PlanFingerprint,
-        /// Empreinte du plan actuellement conservé.
+        /// Fingerprint of the currently kept plan.
         current_entry: PlanFingerprint,
     },
-    /// Règle des quatre yeux.
+    /// Four-eyes rule.
     #[error("l'auteur d'une proposition ne peut pas l'approuver")]
     SelfApprovalForbidden,
-    /// Droit NACM absent.
+    /// Missing NACM right.
     #[error("utilisateur {user} : droit {permission} absent")]
     InsufficientPermissions {
-        /// Utilisateur.
+        /// User.
         user: String,
-        /// Droit demandé.
+        /// Requested right.
         permission: String,
     },
-    /// Déploiement d'une proposition non approuvée.
+    /// Deployment of an unapproved proposal.
     #[error("proposition non approuvée (état {current})")]
     NotApproved {
-        /// État actuel.
+        /// Current state.
         current: String,
     },
-    /// L'application a échoué.
+    /// The application failed.
     #[error("déploiement impossible : {0}")]
     Application(#[source] Box<TxnError>),
-    /// Le plan recalculé diffère du plan approuvé ; la proposition est périmée.
+    /// The recomputed plan differs from the approved plan; the proposal is stale.
     #[error(
         "plan changé depuis l'approbation (approuvé {approved_one}, recalculé {recalculated}) : proposition périmée"
     )]
     PlanChange {
-        /// Empreinte de contenu approuvée.
+        /// Approved content fingerprint.
         approved_one: PlanFingerprint,
-        /// Empreinte de contenu recalculée.
+        /// Recomputed content fingerprint.
         recalculated: PlanFingerprint,
     },
-    /// Un verdict `Blocked` non dérogé interdit l'approbation.
+    /// A non-exempted `Blocked` verdict prohibits the approval.
     #[error("bloquée par les règles {}", .rules.join(", "))]
     BlockedByRule {
-        /// Règles en cause.
+        /// Rules at issue.
         rules: Vec<String>,
     },
-    /// Commentaire sur une ligne qui n'existe pas dans le plan.
+    /// Comment on a line that does not exist in the plan.
     #[error("ligne de plan inconnue")]
     UnknownLine,
-    /// Fichier d'une branche hors de `devices/` et `services/`.
+    /// File of a branch outside `devices/` and `services/`.
     #[error("fichier hors arborescence : {path}")]
     FileOutOfTree {
-        /// Chemin relatif.
+        /// Relative path.
         path: String,
     },
-    /// Un fichier de service existe sur la branche, mais le format de proposition J7 ne porte
-    /// que des modifications par équipement.
+    /// A service file exists on the branch, but the J7
+    /// proposal format only carries per-device changes.
     #[error("fichier de service non pris en charge par les propositions : {path}")]
     ServiceNotTakenOver {
-        /// Chemin relatif du fichier ; aucune valeur de configuration.
+        /// Relative path of the file; no configuration value.
         path: String,
     },
-    /// Écritures concurrentes répétées pendant le déploiement ; la proposition reste approuvée.
+    /// Repeated concurrent writes during deployment; the proposal remains approved.
     #[error("déploiement abandonné : la configuration change sans cesse (réessayer)")]
     Concurrency,
-    /// Le moteur de règles a échoué.
+    /// The rules engine failed.
     #[error("règles : {0}")]
     Rules(#[source] RuleError),
-    /// L'audit n'a pas pu être écrit (échec fermé).
+    /// The audit could not be written (fail-closed).
     #[error("audit impossible : {0}")]
     Audit(#[source] Box<AuditError>),
-    /// Erreur du magasin.
+    /// Store error.
     #[error("stockage : {0}")]
     Storage(#[source] Box<StorageError>),
-    /// Erreur du dépôt Git.
+    /// Git repository error.
     #[error("Git : {0}")]
     Git(#[source] GitError),
-    /// Erreur du déploiement par vagues.
+    /// Wave-based deployment error.
     #[error("vagues : {0}")]
     Waves(#[source] Box<WavesError>),
-    /// Texte refusé (titre, commentaire, motif).
+    /// Refused text (title, comment, pattern).
     #[error("{field} invalide : {reason}")]
     InvalidText {
-        /// Champ.
+        /// Field.
         field: String,
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
-    /// Limite de pagination invalide ; vérifiée avant toute réservation/allocation.
+    /// Invalid pagination limit; checked before any reservation or allocation.
     #[error("limite dépassée pour {field} (maximum {maximum})")]
     LimitExceeded {
-        /// Collection concernée.
+        /// Collection concerned.
         field: String,
         /// Maximum contractuel.
         maximum: usize,
@@ -1376,7 +1376,7 @@ mod tests {
         };
         let is_closed = ConnectionError::ClosedSession;
 
-        // 1. indice hors plan ou pas de point d'effet
+        // 1. index outside plan or no effect point
         assert_eq!(
             EffectOnDevice::on_failure(&candidate, 99, &rpc),
             EffectOnDevice::Unchanged
@@ -1386,7 +1386,7 @@ mod tests {
             EffectOnDevice::Unchanged
         );
 
-        // 2. avant le point d'effet
+        // 2. before the effect point
         for i in 0..4 {
             assert_eq!(
                 EffectOnDevice::on_failure(&candidate, i, &rpc),
@@ -1394,7 +1394,7 @@ mod tests {
             );
         }
 
-        // 3. au point d'effet : rien n'est parti
+        // 3. at the effect point: nothing was sent
         for cause in [&capability, &denied, &is_closed] {
             assert_eq!(
                 EffectOnDevice::on_failure(&candidate, 4, cause),
@@ -1402,25 +1402,25 @@ mod tests {
             );
         }
 
-        // 4. au point d'effet : commit avec rpc-error
+        // 4. at the effect point: commit with rpc-error
         assert_eq!(
             EffectOnDevice::on_failure(&candidate, 4, &rpc),
             EffectOnDevice::Unchanged
         );
 
-        // 5. au point d'effet : délai/coupure
+        // 5. at the effect point: timeout/cut
         assert_eq!(
             EffectOnDevice::on_failure(&candidate, 4, &timeout),
             EffectOnDevice::Uncertain
         );
 
-        // 6. edit-config sur running au point d'effet
+        // 6. edit-config on running at the effect point
         assert_eq!(
             EffectOnDevice::on_failure(&on_running, 2, &rpc),
             EffectOnDevice::Uncertain
         );
 
-        // 7. après le point d'effet
+        // 7. after the effect point
         assert_eq!(
             EffectOnDevice::on_failure(&candidate, 5, &rpc),
             EffectOnDevice::Modified

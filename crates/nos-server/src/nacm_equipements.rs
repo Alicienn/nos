@@ -1,4 +1,4 @@
-//! Contrôle NACM des commandes de gestion des équipements.
+//! NACM control of device management commands.
 
 use std::collections::BTreeMap;
 
@@ -9,7 +9,7 @@ use nos_north::nacm::{
 };
 use nos_north::tls::{DeviceRequest, Identity};
 
-/// Politique NACM appliquée aux commandes de gestion des équipements.
+/// NACM policy applied to device management commands.
 #[derive(Debug)]
 pub struct NacmEquipements {
     engine: NacmEngine,
@@ -17,7 +17,7 @@ pub struct NacmEquipements {
 }
 
 impl NacmEquipements {
-    /// Lit et valide la section `nacm:` de la configuration du serveur.
+    /// Reads and validates the `nacm:` section of the server configuration.
     pub fn from_yaml(value: &yaml_serde::Value) -> Result<NacmEquipements, NorthError> {
         let root = as_mapping(value, "nacm")?;
         validate_keys(
@@ -95,7 +95,7 @@ impl NacmEquipements {
                 rule_type: Some(NacmRuleType::ProtocolOperation),
             });
         }
-        // Ce groupe rend aussi évaluables les règles sans `groups`, y compris sans groupe déclaré.
+        // This group also makes rules without `groups` evaluable, including without a declared group.
         groups.push("__nacm_all_users__".to_owned());
         let engine = NacmEngine::do_load(
             RulesInForce {
@@ -122,7 +122,7 @@ impl NacmEquipements {
         })
     }
 
-    /// Renvoie les quatre jetons normalisés d'une commande d'équipement.
+    /// Returns the four normalized tokens of a device command.
     pub fn tokens(request: &DeviceRequest) -> Vec<String> {
         let verbe = match request {
             DeviceRequest::Declare(_) => "declare",
@@ -140,7 +140,7 @@ impl NacmEquipements {
         ]
     }
 
-    /// Autorise ou refuse l'opération avec un refus générique qui ne révèle aucune identité.
+    /// Allows or refuses the operation with a generic refusal that reveals no identity.
     pub fn authorize(
         &self,
         identity: &Identity,

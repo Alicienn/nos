@@ -1,12 +1,12 @@
-//! Tests d'acceptation (WP223T) : extensions J2 du simulateur NETCONF (contrat WP203, § 8) :
-//! `candidate` complet, commit confirmé 1.1 (`persist`, `persist-id`, `cancel-commit`), `validate`,
-//! redémarrage et horloge manuelle.
+//! Acceptance tests (WP223T): J2 extensions of the NETCONF simulator (WP203 contract, § 8):
+//! complete `candidate`, confirmed commit 1.1 (`persist`, `persist-id`, `cancel-commit`), `validate`,
+//! restart and manual clock.
 //!
-//! Le simulateur est un **oracle indépendant** : chaque test cite le MUST de RFC 6241 qu'il fixe.
-//! Les sessions passent par la vraie session SSH du simulateur et le client de test (WP017,
-//! `ClientNetconf`) ; les opérations que le client n'a pas en méthode (`commit` confirmé,
-//! `cancel-commit`, `validate`) passent par `rpc`. Le temps est celui de l'horloge manuelle du
-//! simulateur (`SimulatorHandle::advance`) : aucun test n'attend un délai réel de commit confirmé.
+//! The simulator is an **independent oracle**: each test cites the MUST of RFC 6241 that it fixes.
+//! Sessions go through the simulator's real SSH session and the test client (WP017,
+//! `ClientNetconf`); the operations that the client does not have as a method (`commit` confirmed,
+//! `cancel-commit`, `validate`) go through `rpc`. Time is that of the simulator's manual clock
+//! (`SimulatorHandle::advance`): no test waits for a real confirmed-commit delay.
 
 use std::collections::hash_map::RandomState;
 use std::future::Future;
@@ -34,27 +34,27 @@ const CAP_VALIDATE_11: &str = "urn:ietf:params:netconf:capability:validate:1.1";
 const CONFIG_E1: &str = r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>1500</mtu></interface></interfaces></data>"#;
 const SCHEMA: &str = "lists:\n  - path: /{urn:nos:test:ifs}interfaces/{urn:nos:test:ifs}interface\n    keys: [name]\n";
 
-/// Configuration `candidate` avec une entrée **sans clé** : invalide pour le schéma léger. Posée par
-/// `copy-config` (qui ne contrôle pas les clés), pas par `edit-config` (qui les exige).
+/// Configuration `candidate` with an entry **without key**: invalid for the light schema. Set by
+/// `copy-config` (which does not check keys), not by `edit-config` (which requires them).
 const INVALID_SOURCE: &str = "<config><interfaces xmlns=\"urn:nos:test:ifs\"><interface><mtu>9000</mtu></interface></interfaces></config>";
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect ; aucune assertion cachée)
+// General helpers (without unwrap or expect; no hidden assertion)
 // ---------------------------------------------------------------------------------------
 
-/// Déballe un `Result` en citant le contexte.
+/// Unwraps a `Result`, citing the context.
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
     outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-/// Borne la durée d'un test : un blocage devient un échec.
+/// Bounds the duration of a test: a blockage becomes a failure.
 async fn bound<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(60), future)
         .await
         .unwrap_or_else(|_| panic!("délai du test dépassé"))
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `path_prefix`, générée à l'exécution.
+/// Random (hexadecimal) string preceded by `path_prefix`, generated at run time.
 fn random(path_prefix: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut output = String::from(path_prefix);
@@ -82,7 +82,7 @@ fn pairs(values: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Interfaces (nom, mtu) d'un élément `<data>`, triées.
+/// Interfaces (name, mtu) of a `<data>` element, sorted.
 fn interfaces_of(data: &NodeXml) -> Vec<(String, String)> {
     let mut found_items = Vec::new();
     if let Some(container) = data.child(Some(NS_IF), "interfaces") {
@@ -100,7 +100,7 @@ fn interfaces_of(data: &NodeXml) -> Vec<(String, String)> {
     found_items
 }
 
-/// Interfaces (nom, mtu) d'une réponse à `get-config`.
+/// Interfaces (name, mtu) of a response to `get-config`.
 fn interfaces(response: &RpcResponse) -> Vec<(String, String)> {
     match response.data.as_ref() {
         Some(data) => interfaces_of(data),
@@ -108,7 +108,7 @@ fn interfaces(response: &RpcResponse) -> Vec<(String, String)> {
     }
 }
 
-/// Contenu de `<config>` : l'interface `name` avec ce `mtu`.
+/// Content of `<config>`: the interface `name` with this `mtu`.
 fn interface_xml(name: &str, mtu: u32) -> String {
     format!(
         "<interfaces xmlns=\"{NS_IF}\"><interface><name>{name}</name><mtu>{mtu}</mtu></interface></interfaces>"
@@ -141,13 +141,13 @@ fn cancel_commit(token: Option<&str>) -> String {
 
 const VALIDATE_CANDIDATE: &str = "<validate><source><candidate/></source></validate>";
 
-/// Les `error-tag` d'une réponse, dans l'ordre.
+/// The `error-tag` of a response, in order.
 fn tags(response: &RpcResponse) -> Vec<TagError> {
     response.errors.iter().map(|e| e.tag).collect()
 }
 
 // ---------------------------------------------------------------------------------------
-// SimTest : un simulateur avec des identifiants aléatoires
+// SimTest: a simulator with random identifiers
 // ---------------------------------------------------------------------------------------
 
 struct SimTest {
@@ -157,12 +157,12 @@ struct SimTest {
 }
 
 impl SimTest {
-    /// Simulateur « par défaut de J2 » (`new_j2`) à horloge manuelle.
+    /// "Default J2" simulator (`new_j2`) with manual clock.
     async fn j2() -> SimTest {
         SimTest::start(true, |c| c.manual_clock = true).await
     }
 
-    /// Simulateur qui n'annonce que `:confirmed-commit:1.0` (repli de M4), à horloge manuelle.
+    /// Simulator that announces only `:confirmed-commit:1.0` (M4 fallback), with manual clock.
     async fn fallback_1_0() -> SimTest {
         SimTest::start(true, |c| {
             c.manual_clock = true;
@@ -171,7 +171,7 @@ impl SimTest {
         .await
     }
 
-    /// Simulateur de J0/J1 (`new_value`), à horloge manuelle.
+    /// J0/J1 simulator (`new_value`), with manual clock.
     async fn j0() -> SimTest {
         SimTest::start(false, |c| c.manual_clock = true).await
     }
@@ -221,18 +221,18 @@ impl SimTest {
         )
     }
 
-    /// Interfaces de `running` vues directement dans le simulateur.
+    /// Interfaces of `running` seen directly in the simulator.
     fn running(&self) -> Vec<(String, String)> {
         interfaces_of(&self.sim.config(Datastore::Running))
     }
 
-    /// Interfaces de `candidate` vues directement dans le simulateur.
+    /// Interfaces of `candidate` seen directly in the simulator.
     fn candidate(&self) -> Vec<(String, String)> {
         interfaces_of(&self.sim.config(Datastore::Candidate))
     }
 
-    /// Attend (au plus 5 s) que `running` prenne la valeur attendue et rend ce qu'il contient alors.
-    /// Sert aux effets qui suivent la fermeture d'une session côté simulateur.
+    /// Waits (at most 5 s) for `running` to take the expected value and returns what it then contains.
+    /// Used for effects that follow the closing of a session on the simulator side.
     async fn running_after(&self, expected: &[(String, String)]) -> Vec<(String, String)> {
         let start = Instant::now();
         loop {
@@ -244,8 +244,8 @@ impl SimTest {
         }
     }
 
-    /// Attend (au plus 5 s) que le simulateur n'ait plus que `n` sessions ouvertes, puis laisse
-    /// un court instant au simulateur pour finir de traiter ces fermetures.
+    /// Waits (at most 5 s) for the simulator to have only `n` open sessions, then leaves
+    /// a short moment for the simulator to finish processing these closings.
     async fn wait_sessions(&self, n: usize) -> usize {
         let start = Instant::now();
         while self.sim.sessions_open() != n && start.elapsed() < Duration::from_secs(5) {
@@ -260,7 +260,7 @@ impl SimTest {
     }
 }
 
-/// `edit-config` sur `candidate` : l'interface `e1` prend ce `mtu`.
+/// `edit-config` on `candidate`: the interface `e1` takes this `mtu`.
 async fn edit_candidate(session: &mut SessionNetconf, name: &str, mtu: u32) -> RpcResponse {
     ok(
         session
@@ -320,7 +320,7 @@ async fn candidate_isolated() {
     );
     assert_eq!(interfaces(&candidate), pairs(&[("e1", "1600")]));
     assert_eq!(t.running(), initial());
-    // Une édition de `candidate` ne lance aucun commit confirmé.
+    // An edit of `candidate` starts no confirmed commit.
     assert!(t.sim.confirmation_pending().is_none());
     t.stop().await;
 }
@@ -336,7 +336,7 @@ async fn commit_copy_candidate_in_running() {
     assert!(r.ok, "commit : {}", r.raw);
     assert_eq!(t.running(), pairs(&[("e1", "1600"), ("e2", "1400")]));
     assert_eq!(t.running(), t.candidate());
-    // Un commit simple ne laisse aucun commit confirmé en attente.
+    // A simple commit leaves no confirmed commit pending.
     assert!(t.sim.confirmation_pending().is_none());
     t.stop().await;
 }
@@ -344,7 +344,7 @@ async fn commit_copy_candidate_in_running() {
 // exigence: RFC6241-8.3.4.1-MUST-3
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn commit_refused_if_lock_other_session() {
-    // Verrou de `running` tenu par B.
+    // Lock of `running` held by B.
     let t = SimTest::j2().await;
     let mut a = t.session().await;
     let mut b = t.session().await;
@@ -355,18 +355,18 @@ async fn commit_refused_if_lock_other_session() {
     assert!(!r.ok, "le commit aurait dû être refusé : {}", r.raw);
     assert_eq!(tags(&r), vec![TagError::InUse]);
     assert_eq!(t.running(), initial());
-    // Le commit confirmé est refusé de la même façon.
+    // The confirmed commit is refused in the same way.
     let r = rpc(&mut a, &confirmed_commit(Some(60), None)).await;
     assert_eq!(tags(&r), vec![TagError::InUse]);
     assert_eq!(t.running(), initial());
     assert!(t.sim.confirmation_pending().is_none());
-    // Verrou levé : le commit passe.
+    // Lock released: the commit passes.
     assert!(ok(b.unlock(Datastore::Running).await, "unlock").ok);
     assert!(ok(a.commit().await, "commit après unlock").ok);
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     t.stop().await;
 
-    // Verrou de `candidate` tenu par B (candidate non modifiée : le verrou est accordé).
+    // Lock of `candidate` held by B (candidate not modified: the lock is granted).
     let t = SimTest::j2().await;
     let mut a = t.session().await;
     let mut b = t.session().await;
@@ -391,7 +391,7 @@ async fn commit_refuses_invalid_candidate_running_intact() {
     assert!(!r.ok, "un commit de candidate invalide doit échouer");
     assert!(!r.errors.is_empty());
     assert_eq!(t.running(), initial());
-    // Un commit confirmé échoue de la même façon et ne laisse rien en attente.
+    // A confirmed commit fails in the same way and leaves nothing pending.
     let r = rpc(&mut a, &confirmed_commit(Some(60), None)).await;
     assert!(
         !r.ok,
@@ -403,7 +403,7 @@ async fn commit_refuses_invalid_candidate_running_intact() {
 }
 
 // ---------------------------------------------------------------------------------------
-// commit confirmé 1.1
+// confirmed commit 1.1
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6241-8.4.1-MUST-1
@@ -422,7 +422,7 @@ async fn confirmed_commit_announced() {
 // exigence: RFC6241-8.4.1-MUST-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn confirmed_commit_not_announced_refused() {
-    // Comportement de J0/J1 conservé : `ConfigSimulator::new_value` n'annonce pas `confirmed-commit`.
+    // J0/J1 behavior kept: `ConfigSimulator::new_value` does not announce `confirmed-commit`.
     let t = SimTest::j0().await;
     let mut a = t.session().await;
     assert!(
@@ -455,14 +455,14 @@ async fn commit_confirmed_expired_return() {
     assert!(r.ok, "commit confirmé : {}", r.raw);
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     assert!(t.sim.confirmation_pending().is_some());
-    // Avant l'échéance : rien ne bouge.
+    // Before the deadline: nothing moves.
     t.sim.advance(Duration::from_millis(1500));
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
-    // Après l'échéance : retour à l'état d'avant le commit confirmé.
+    // After the deadline: return to the state from before the confirmed commit.
     t.sim.advance(Duration::from_millis(1500));
     assert_eq!(t.running(), initial());
     assert!(t.sim.confirmation_pending().is_none());
-    // La session reste utilisable et voit l'état restauré.
+    // The session remains usable and sees the restored state.
     let view = ok(a.get_config(Datastore::Running, None).await, "get-config");
     assert_eq!(interfaces(&view), initial());
     t.stop().await;
@@ -476,7 +476,7 @@ async fn commit_confirmed_default_timeout_600() {
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = rpc(&mut a, &confirmed_commit(None, None)).await;
     assert!(r.ok, "commit confirmé sans délai : {}", r.raw);
-    // L'échéance est à 600 s sur l'horloge (manuelle, partie de zéro).
+    // The deadline is 600 s on the clock (manual, starting from zero).
     let waiting = t.sim.confirmation_pending();
     assert_eq!(waiting.map(|c| c.deadline), Some(seconds(600)));
     t.sim.advance(seconds(599));
@@ -502,7 +502,7 @@ async fn commit_confirmed_is_confirmed_by_simple_commit() {
     let r = ok(a.commit().await, "commit de confirmation");
     assert!(r.ok, "commit de confirmation : {}", r.raw);
     assert!(t.sim.confirmation_pending().is_none());
-    // Au-delà de l'échéance initiale : le changement reste.
+    // Beyond the initial deadline: the change remains.
     t.sim.advance(seconds(1000));
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     t.stop().await;
@@ -519,7 +519,7 @@ async fn commit_confirmed_end_session_without_persist() {
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     let r = ok(a.close_session().await, "close-session");
     assert!(r.ok, "close-session : {}", r.raw);
-    // Retour immédiat (sans avancer l'horloge) : vu par une autre session.
+    // Immediate return (without advancing the clock): seen by another session.
     let expected = initial();
     assert_eq!(t.running_after(&expected).await, expected);
     let view = ok(
@@ -552,14 +552,14 @@ async fn commit_confirmed_persist_other_session() {
     let r = ok(a.close_session().await, "close-session");
     assert!(r.ok);
     assert_eq!(t.wait_sessions(1).await, 1);
-    // Avec `persist`, la fin de session ne défait rien.
+    // With `persist`, ending the session undoes nothing.
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     let view = ok(
         b.get_config(Datastore::Running, None).await,
         "get-config de B",
     );
     assert_eq!(interfaces(&view), pairs(&[("e1", "1600")]));
-    // Une autre session confirme avec le bon jeton.
+    // Another session confirms with the right token.
     let r = rpc(&mut b, &commit_persist_id("jeton")).await;
     assert!(r.ok, "confirmation par persist-id : {}", r.raw);
     assert!(t.sim.confirmation_pending().is_none());
@@ -585,15 +585,15 @@ async fn commit_confirmed_bad_token() {
     let r = rpc(&mut b, &commit_persist_id("faux")).await;
     assert!(!r.ok, "mauvais persist-id accepté : {}", r.raw);
     assert_eq!(tags(&r), vec![TagError::InvalidValue]);
-    // La confirmation en attente reste, avec son jeton.
+    // The pending confirmation remains, with its token.
     let waiting = t.sim.confirmation_pending();
     assert_eq!(waiting.and_then(|c| c.persist), Some("jeton".to_string()));
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
-    // Un commit simple de B (sans persist-id) ne confirme pas non plus : le jeton manque.
+    // A simple commit by B (without persist-id) does not confirm either: the token is missing.
     let r = ok(b.commit().await, "commit simple de B");
     assert!(!r.ok, "commit sans persist-id accepté : {}", r.raw);
     assert!(t.sim.confirmation_pending().is_some());
-    // L'expiration ramène l'état d'avant.
+    // Expiry brings back the earlier state.
     t.sim.advance(seconds(31));
     assert_eq!(t.running(), initial());
     t.stop().await;
@@ -614,11 +614,11 @@ async fn commit_confirmed_without_persist_other_session_refused() {
         r.raw
     );
     assert_eq!(tags(&r), vec![TagError::OperationFailed]);
-    // `running` reste provisoire et la confirmation reste en attente.
+    // `running` remains provisional and the confirmation remains pending.
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     let waiting = t.sim.confirmation_pending();
     assert_eq!(waiting.map(|c| c.persist), Some(None));
-    // La session d'origine peut encore confirmer.
+    // The original session can still confirm.
     assert!(ok(a.commit().await, "commit de A").ok);
     assert!(t.sim.confirmation_pending().is_none());
     t.sim.advance(seconds(100));
@@ -631,10 +631,10 @@ async fn commit_confirmed_without_persist_other_session_refused() {
 async fn commit_confirmed_extended_by_new_commit_confirmed() {
     let t = SimTest::j2().await;
     let mut a = t.session().await;
-    // Premier commit confirmé à t = 0 (échéance 10 s).
+    // First confirmed commit at t = 0 (deadline 10 s).
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     assert!(rpc(&mut a, &confirmed_commit(Some(10), None)).await.ok);
-    // À t = 5 s : nouveaux changements et nouveau commit confirmé (échéance 15 s).
+    // At t = 5 s: new changes and new confirmed commit (deadline 15 s).
     t.sim.advance(seconds(5));
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     assert!(edit_candidate(&mut a, "e2", 1400).await.ok);
@@ -642,14 +642,14 @@ async fn commit_confirmed_extended_by_new_commit_confirmed() {
     assert_eq!(t.running(), pairs(&[("e1", "1600"), ("e2", "1400")]));
     let waiting = t.sim.confirmation_pending();
     assert_eq!(waiting.map(|c| c.deadline), Some(seconds(15)));
-    // À t = 12 s : l'échéance du premier est passée, pas celle du second : le délai a bien repris.
+    // At t = 12 s: the deadline of the first has passed, not that of the second: the delay has indeed restarted.
     t.sim.advance(seconds(7));
     assert_eq!(
         t.running(),
         pairs(&[("e1", "1600"), ("e2", "1400")]),
         "le délai n'a pas repris au nouveau commit confirmé"
     );
-    // À t = 16 s : l'échéance est passée ; les changements des **deux** commits sont défaits.
+    // At t = 16 s: the deadline has passed; the changes of **both** commits are undone.
     t.sim.advance(seconds(4));
     assert_eq!(t.running(), initial());
     t.stop().await;
@@ -667,7 +667,7 @@ async fn cancel_commit_same_session() {
     let mut b = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     assert!(rpc(&mut a, &confirmed_commit(Some(600), None)).await.ok);
-    // Une autre session ne peut pas annuler sans `persist-id`.
+    // Another session cannot cancel without `persist-id`.
     let r = rpc(&mut b, &cancel_commit(None)).await;
     assert!(
         !r.ok,
@@ -675,7 +675,7 @@ async fn cancel_commit_same_session() {
         r.raw
     );
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
-    // La même session annule : retour immédiat.
+    // The same session cancels: immediate return.
     let r = rpc(&mut a, &cancel_commit(None)).await;
     assert!(r.ok, "cancel-commit : {}", r.raw);
     assert_eq!(t.running(), initial());
@@ -697,13 +697,13 @@ async fn cancel_commit_persist_id_other_session() {
     );
     assert!(ok(a.close_session().await, "close-session").ok);
     assert_eq!(t.wait_sessions(1).await, 1);
-    // Mauvais jeton : refusé, rien n'est défait.
+    // Wrong token: refused, nothing is undone.
     let r = rpc(&mut b, &cancel_commit(Some("faux"))).await;
     assert!(!r.ok, "mauvais persist-id accepté : {}", r.raw);
     assert_eq!(tags(&r), vec![TagError::InvalidValue]);
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     assert!(t.sim.confirmation_pending().is_some());
-    // Bon jeton : retour immédiat.
+    // Right token: immediate return.
     let r = rpc(&mut b, &cancel_commit(Some("jeton"))).await;
     assert!(r.ok, "cancel-commit avec le bon jeton : {}", r.raw);
     assert_eq!(t.running(), initial());
@@ -726,14 +726,14 @@ async fn cancel_commit_without_pending_commit() {
     let r = rpc(&mut a, &cancel_commit(Some("jeton"))).await;
     assert!(!r.ok);
     assert_eq!(t.running(), initial());
-    // Le simulateur n'a pas paniqué : la session répond encore.
+    // The simulator did not panic: the session still responds.
     let view = ok(a.get_config(Datastore::Running, None).await, "get-config");
     assert_eq!(interfaces(&view), initial());
     t.stop().await;
 }
 
 // ---------------------------------------------------------------------------------------
-// kill-session et redémarrage
+// kill-session and restart
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6241-7.9-MUST-1
@@ -764,26 +764,26 @@ async fn commit_confirmed_restart_restores() {
     for persist in [None, Some("jeton")] {
         let t = SimTest::j2().await;
         let mut a = t.session().await;
-        // A tient un verrou de `running`, puis lance un commit confirmé.
+        // A holds a lock on `running`, then starts a confirmed commit.
         assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
         assert!(ok(a.lock(Datastore::Running).await, "lock running").ok);
         assert!(rpc(&mut a, &confirmed_commit(Some(600), persist)).await.ok);
         assert_eq!(t.running(), pairs(&[("e1", "1600")]));
         t.sim.restart_server();
-        // `running` restauré ; `candidate` rendue égale à `running` ; commit en attente oublié.
+        // `running` restored; `candidate` returned equal to `running`; pending commit forgotten.
         assert_eq!(t.running(), initial(), "persist = {persist:?}");
         assert_eq!(t.candidate(), initial(), "persist = {persist:?}");
         assert!(t.sim.confirmation_pending().is_none());
-        // Les sessions ouvertes sont fermées.
+        // Open sessions are closed.
         assert_eq!(t.wait_sessions(0).await, 0);
-        // Le verrou de A est oublié : une nouvelle session obtient celui de `running`.
+        // A's lock is forgotten: a new session obtains the one of `running`.
         let mut c = t.session().await;
         let r = ok(
             c.lock(Datastore::Running).await,
             "lock running après redémarrage",
         );
         assert!(r.ok, "verrou non oublié : {}", r.raw);
-        // Plus de retour automatique à attendre.
+        // No automatic rollback to wait for.
         t.sim.advance(seconds(1000));
         assert_eq!(t.running(), initial());
         t.stop().await;
@@ -794,7 +794,7 @@ async fn commit_confirmed_restart_restores() {
 // validate
 // ---------------------------------------------------------------------------------------
 
-// RPC <validate> (RFC 6241 section 8.6) : aucun MUST extrait, test du comportement du simulateur.
+// RPC <validate> (RFC 6241 section 8.6): no MUST extracted, test of the simulator's behavior.
 // exigence: BRIEF-TEST-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn validate_announcement_and_ok() {
@@ -809,13 +809,13 @@ async fn validate_announcement_and_ok() {
     let r = rpc(&mut a, VALIDATE_CANDIDATE).await;
     assert!(r.ok, "validate d'une candidate valide : {}", r.raw);
     assert!(r.raw.contains("<ok"), "<ok/> attendu : {}", r.raw);
-    // `validate` ne modifie rien.
+    // `validate` changes nothing.
     assert_eq!(t.running(), initial());
     assert_eq!(t.candidate(), pairs(&[("e1", "1600")]));
     t.stop().await;
 }
 
-// RPC <validate> (RFC 6241 section 8.6) : aucun MUST extrait, test du comportement du simulateur.
+// RPC <validate> (RFC 6241 section 8.6): no MUST extracted, test of the simulator's behavior.
 // exigence: BRIEF-TEST-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn validate_candidate_invalid() {
@@ -829,7 +829,7 @@ async fn validate_candidate_invalid() {
         .ok
     );
     let prior = t.sim.config(Datastore::Candidate);
-    // Sur une candidate valide, le même `validate` réussit (la différence vient bien de la clé manquante).
+    // On a valid candidate, the same `validate` succeeds (the difference does come from the missing key).
     let mut b = t.session().await;
     assert!(ok(b.discard_changes().await, "discard-changes").ok);
     assert!(rpc(&mut b, VALIDATE_CANDIDATE).await.ok);
@@ -847,14 +847,14 @@ async fn validate_candidate_invalid() {
         r.raw
     );
     assert!(!r.errors.is_empty());
-    // Ni `running` ni `candidate` ne changent.
+    // Neither `running` nor `candidate` changes.
     assert_eq!(t.running(), initial());
     assert_eq!(t.sim.config(Datastore::Candidate), prior);
     t.stop().await;
 }
 
 // ---------------------------------------------------------------------------------------
-// Non-régression de J0
+// J0 non-regression
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6241-8.3.4.1-MUST-2
@@ -871,14 +871,14 @@ async fn no_regression_simple_commit_j0() {
         assert_eq!(t.running(), pairs(&[("e1", "1500"), ("e3", "1300")]));
         assert_eq!(t.running(), t.candidate());
         assert!(t.sim.confirmation_pending().is_none(), "j2 = {j2}");
-        // `discard-changes` : `candidate` revient à `running`.
+        // `discard-changes`: `candidate` returns to `running`.
         assert!(edit_candidate(&mut a, "e4", 1200).await.ok);
         assert_ne!(t.candidate(), t.running());
         let r = ok(a.discard_changes().await, "discard-changes");
         assert!(r.ok, "j2 = {j2} : {}", r.raw);
         assert_eq!(t.candidate(), t.running());
         assert_eq!(t.running(), pairs(&[("e1", "1500"), ("e3", "1300")]));
-        // `lock` de `candidate` modifiée toujours refusé (RFC6241-7.5-MUST-4).
+        // `lock` of `candidate` modified still always refused (RFC6241-7.5-MUST-4).
         assert!(edit_candidate(&mut a, "e5", 1100).await.ok);
         let mut b = t.session().await;
         let r = ok(b.lock(Datastore::Candidate).await, "lock candidate");
@@ -888,7 +888,7 @@ async fn no_regression_simple_commit_j0() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Repli confirmed-commit:1.0 (contrat WP203 § 8 : `with_confirmed_commit(V1_0)`)
+// Confirmed-commit:1.0 fallback (WP203 contract § 8: `with_confirmed_commit(V1_0)`)
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6241-8.4.1-MUST-1
@@ -919,7 +919,7 @@ async fn fallback_1_0_confirmation_same_session() {
     assert!(r.ok, "commit confirmé 1.0 : {}", r.raw);
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     assert!(t.sim.confirmation_pending().is_some());
-    // Une autre session ne peut pas confirmer.
+    // Another session cannot confirm.
     let r = ok(b.commit().await, "commit de B");
     assert!(
         !r.ok,
@@ -927,7 +927,7 @@ async fn fallback_1_0_confirmation_same_session() {
         r.raw
     );
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
-    // La même session confirme.
+    // The same session confirms.
     let r = ok(a.commit().await, "commit de A");
     assert!(r.ok, "confirmation : {}", r.raw);
     assert!(t.sim.confirmation_pending().is_none());
@@ -942,15 +942,15 @@ async fn fallback_1_0_refuses_persist_persist_id_cancel_commit() {
     let t = SimTest::fallback_1_0().await;
     let mut a = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
-    // `<persist>` refusé : rien n'est appliqué.
+    // `<persist>` refused: nothing is applied.
     let r = rpc(&mut a, &confirmed_commit(Some(30), Some("jeton"))).await;
     assert!(!r.ok, "persist accepté en 1.0 : {}", r.raw);
     assert_eq!(tags(&r), vec![TagError::OperationNotSupported]);
     assert_eq!(t.running(), initial());
     assert!(t.sim.confirmation_pending().is_none());
-    // Un commit confirmé sans `persist` passe.
+    // A confirmed commit without `persist` passes.
     assert!(rpc(&mut a, &confirmed_commit(Some(30), None)).await.ok);
-    // `<persist-id>` et `<cancel-commit>` refusés ; l'attente reste.
+    // `<persist-id>` and `<cancel-commit>` refused; the wait remains.
     let r = rpc(&mut a, &commit_persist_id("jeton")).await;
     assert_eq!(tags(&r), vec![TagError::OperationNotSupported]);
     let r = rpc(&mut a, &cancel_commit(None)).await;
@@ -974,7 +974,7 @@ async fn fallback_1_0_return_at_deadline() {
     t.sim.advance(Duration::from_millis(1500));
     assert_eq!(t.running(), initial());
     assert!(t.sim.confirmation_pending().is_none());
-    // Délai par défaut de 600 s aussi en 1.0.
+    // Default delay of 600 s also in 1.0.
     assert!(edit_candidate(&mut a, "e1", 1700).await.ok);
     assert!(rpc(&mut a, &confirmed_commit(None, None)).await.ok);
     t.sim.advance(seconds(599));
@@ -1006,8 +1006,8 @@ async fn fallback_1_0_session_end_immediate_return() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Prolongation d'un commit confirmé (RFC 6241 §8.4.1 : nouveau `<commit><confirmed/>` pendant
-// l'attente ; avec `persist`, `<persist-id>` ancien et éventuellement `<persist>` nouveau)
+// Extension of a confirmed commit (RFC 6241 §8.4.1: new `<commit><confirmed/>` during
+// the wait; with `persist`, `<persist-id>` old and possibly `<persist>` new)
 // ---------------------------------------------------------------------------------------
 
 /// `<commit><confirmed/><confirm-timeout>..</confirm-timeout>[<persist>new</persist>]<persist-id>old</persist-id></commit>`.
@@ -1032,7 +1032,7 @@ async fn extension_same_session() {
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     assert!(rpc(&mut a, &confirmed_commit(Some(10), None)).await.ok);
     t.sim.advance(seconds(5));
-    // Une autre session ne peut pas prolonger une attente sans `persist`.
+    // Another session cannot extend a wait without `persist`.
     let r = rpc(&mut b, &commit_extended(10, None, None)).await;
     assert!(
         !r.ok,
@@ -1043,13 +1043,13 @@ async fn extension_same_session() {
         t.sim.confirmation_pending().map(|c| c.deadline),
         Some(seconds(10))
     );
-    // La même session prolonge à t = 5 s : nouvelle échéance 15 s, l'attente reste.
+    // The same session extends at t = 5 s: new deadline 15 s, the wait remains.
     let r = rpc(&mut a, &commit_extended(10, None, None)).await;
     assert!(r.ok, "prolongation : {}", r.raw);
     let waiting = t.sim.confirmation_pending();
     assert_eq!(waiting.as_ref().map(|c| c.deadline), Some(seconds(15)));
     assert_eq!(waiting.map(|c| c.persist), Some(None));
-    // Passé l'ancienne échéance (t = 12 s) : pas de retour.
+    // Past the old deadline (t = 12 s): no rollback.
     t.sim.advance(seconds(7));
     assert_eq!(
         t.running(),
@@ -1057,7 +1057,7 @@ async fn extension_same_session() {
         "retour à l'ancienne échéance malgré la prolongation"
     );
     assert!(t.sim.confirmation_pending().is_some());
-    // Après la nouvelle (t = 16 s) : retour à l'état d'avant.
+    // After the new one (t = 16 s): return to the state from before.
     t.sim.advance(seconds(4));
     assert_eq!(t.running(), initial());
     assert!(t.sim.confirmation_pending().is_none());
@@ -1079,7 +1079,7 @@ async fn extension_with_persist_id_and_new_token() {
         );
         assert!(ok(a.close_session().await, "close-session").ok);
         assert_eq!(t.wait_sessions(1).await, 1);
-        // Une autre session prolonge : `persist-id` ancien, `persist` nouveau, délai de 20 s.
+        // Another session extends: `persist-id` old, `persist` new, delay of 20 s.
         t.sim.advance(seconds(5));
         let r = rpc(
             &mut b,
@@ -1093,16 +1093,16 @@ async fn extension_with_persist_id_and_new_token() {
             Some("nouveau".to_string())
         );
         assert_eq!(waiting.map(|c| c.deadline), Some(seconds(25)));
-        // L'ancien jeton ne sert plus (ni pour confirmer, ni pour annuler) ; l'attente reste.
+        // The old token no longer works (neither to confirm nor to cancel); the wait remains.
         let r = rpc(&mut b, &commit_persist_id("ancien")).await;
         assert_eq!(tags(&r), vec![TagError::InvalidValue]);
         let r = rpc(&mut b, &cancel_commit(Some("ancien"))).await;
         assert_eq!(tags(&r), vec![TagError::InvalidValue]);
         assert_eq!(t.running(), pairs(&[("e1", "1600")]));
-        // Passé l'ancienne échéance (t = 15 s) : pas de retour.
+        // Past the old deadline (t = 15 s): no rollback.
         t.sim.advance(seconds(10));
         assert_eq!(t.running(), pairs(&[("e1", "1600")]));
-        // Seul le nouveau jeton confirme ou annule.
+        // Only the new token confirms or cancels.
         if confirm {
             let r = rpc(&mut b, &commit_persist_id("nouveau")).await;
             assert!(r.ok, "confirmation avec le nouveau jeton : {}", r.raw);
@@ -1141,14 +1141,14 @@ async fn extension_unknown_token_refused() {
         r.raw
     );
     assert_eq!(tags(&r), vec![TagError::InvalidValue]);
-    // L'attente est inchangée : même jeton, même échéance.
+    // The wait is unchanged: same token, same deadline.
     assert_eq!(t.sim.confirmation_pending(), prior);
     assert_eq!(
         prior.as_ref().map(|c| (c.persist.clone(), c.deadline)),
         Some((Some("jeton".to_string()), seconds(30)))
     );
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
-    // Pas prolongée : retour à l'échéance d'origine.
+    // Not extended: return at the original deadline.
     t.sim.advance(seconds(31));
     assert_eq!(t.running(), initial());
     t.stop().await;

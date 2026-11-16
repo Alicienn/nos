@@ -1,23 +1,23 @@
-//! Notifications du simulateur : flux RFC 5277 avec rejeu, abonnements dynamiques RFC 8639 et
-//! YANG-Push RFC 8641 (périodique et sur changement, avec amortissement).
+//! Simulator notifications: RFC 5277 stream with replay, dynamic subscriptions RFC 8639 and
+//! YANG-Push RFC 8641 (periodic and on-change, with dampening).
 //!
-//! Contrat J7 (WP702, section 7). Corps réalisés par WP724, qui branche aussi ce module dans
-//! `sim_netconf.rs` (traitement des RPC, envoi entrelacé sur la session SSH). Le gNMI `Subscribe`
-//! du simulateur existe déjà (`sim_gnmi`, J5) et n'est pas touché.
+//! J7 contract (WP702, section 7). Bodies implemented by WP724, which also wires
+//! this module into `sim_netconf.rs` (RPC processing, interleaved sending on the SSH session).
+//! The gNMI `Subscribe` of the simulator already exists (`sim_gnmi`, J5) and is not touched.
 //!
-//! **Oracle indépendant** : ce module ne dépend ni de `nos-connect` ni de `nos-devices` ; il a ses
-//! propres constantes, son propre format d'heure et ses propres types.
+//! **Independent oracle**: this module depends neither on `nos-connect` nor on `nos-devices`;
+//! it has its own constants, its own time format and its own types.
 //!
-//! **J0 et J2 inchangés** : le simulateur n'annonce `:notification:1.0`, `:interleave:1.0`,
-//! `ietf-subscribed-notifications` et `ietf-yang-push` **que** si la configuration les met dans
-//! `ConfigSimulator::capabilities_additional` ; sans elles, toute RPC de ce module reçoit la
-//! même `<rpc-error>` qu'avant J7 (élément inconnu). Aucun champ n'est ajouté à
-//! `ConfigSimulator` (des littéraux de cette structure existent dans les tests verrouillés) :
-//! les réglages passent par [`SimNotifications::configure`].
+//! **J0 and J2 unchanged**: the simulator announces `:notification:1.0`, `:interleave:1.0`,
+//! `ietf-subscribed-notifications` and `ietf-yang-push` **only** if the configuration puts them in
+//! `ConfigSimulator::capabilities_additional`; without them, any RPC of this module receives the
+//! same `<rpc-error>` as before J7 (unknown element). No field is
+//! added to `ConfigSimulator` (literals of this structure exist in the
+//! locked tests): the settings go through [`SimNotifications::configure`].
 //!
-//! Temps : comme le reste du simulateur, en durée depuis l'époque Unix fournie par l'appelant
-//! (`now`) ; avec l'horloge manuelle, `SimulatorHandle::advance` fait aussi avancer les
-//! abonnements périodiques et l'amortissement (branchement WP724).
+//! Time: like the rest of the simulator, as a duration since the Unix
+//! epoch supplied by the caller (`now`); with the manual clock, `SimulatorHandle::advance` also
+//! advances the periodic subscriptions and the dampening (WP724 wiring).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -28,35 +28,35 @@ use thiserror::Error;
 
 use crate::sim_store::{Datastore, RpcError, NodeXml, TagError, protocol_error};
 
-/// Capacité `:notification:1.0` (RFC 5277).
+/// Capability `:notification:1.0` (RFC 5277).
 ///
 /// ```
 /// assert!(nos_testkit::sim_notifications::CAP_NOTIFICATION.ends_with("notification:1.0"));
 /// ```
 pub const CAP_NOTIFICATION: &str = "urn:ietf:params:netconf:capability:notification:1.0";
 
-/// Capacité `:interleave:1.0` (RFC 5277).
+/// Capability `:interleave:1.0` (RFC 5277).
 ///
 /// ```
 /// assert!(nos_testkit::sim_notifications::CAP_INTERLEAVE.ends_with("interleave:1.0"));
 /// ```
 pub const CAP_INTERLEAVE: &str = "urn:ietf:params:netconf:capability:interleave:1.0";
 
-/// Espace de noms des notifications RFC 5277.
+/// RFC 5277 notifications namespace.
 ///
 /// ```
 /// assert!(nos_testkit::sim_notifications::NS_NOTIFICATION.ends_with("notification:1.0"));
 /// ```
 pub const NS_NOTIFICATION: &str = "urn:ietf:params:xml:ns:netconf:notification:1.0";
 
-/// Espace de noms de `replayComplete`, `notificationComplete` et `/netconf/streams`.
+/// `replayComplete`, `notificationComplete` and `/netconf/streams` namespace.
 ///
 /// ```
 /// assert!(nos_testkit::sim_notifications::NS_NETMOD_NOTIFICATION.ends_with("netmod:notification"));
 /// ```
 pub const NS_NETMOD_NOTIFICATION: &str = "urn:ietf:params:xml:ns:netmod:notification";
 
-/// Espace de noms `ietf-subscribed-notifications` (RFC 8639).
+/// `ietf-subscribed-notifications` namespace (RFC 8639).
 ///
 /// ```
 /// assert!(nos_testkit::sim_notifications::NS_SUBSCRIBED_NOTIFICATIONS.ends_with("ietf-subscribed-notifications"));
@@ -64,21 +64,21 @@ pub const NS_NETMOD_NOTIFICATION: &str = "urn:ietf:params:xml:ns:netmod:notifica
 pub const NS_SUBSCRIBED_NOTIFICATIONS: &str =
     "urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications";
 
-/// Espace de noms `ietf-yang-push` (RFC 8641).
+/// `ietf-yang-push` namespace (RFC 8641).
 ///
 /// ```
 /// assert!(nos_testkit::sim_notifications::NS_YANG_PUSH.ends_with("ietf-yang-push"));
 /// ```
 pub const NS_YANG_PUSH: &str = "urn:ietf:params:xml:ns:yang:ietf-yang-push";
 
-/// Espace de noms YANG Patch (RFC 8072), contenu de `push-change-update`.
+/// YANG Patch namespace (RFC 8072), content of `push-change-update`.
 ///
 /// ```
 /// assert!(nos_testkit::sim_notifications::NS_YANG_PATCH.ends_with("ietf-yang-patch"));
 /// ```
 pub const NS_YANG_PATCH: &str = "urn:ietf:params:xml:ns:yang:ietf-yang-patch";
 
-/// Erreur du pilotage des notifications simulées.
+/// Error from driving the simulated notifications.
 ///
 /// ```
 /// use nos_testkit::sim_notifications::SimulationError;
@@ -86,42 +86,42 @@ pub const NS_YANG_PATCH: &str = "urn:ietf:params:xml:ns:yang:ietf-yang-patch";
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SimulationError {
-    /// Aucune session n'est abonnée au flux : l'événement est quand même archivé pour le rejeu.
+    /// No session is subscribed to the stream: the event is archived anyway for replay.
     #[error("aucune session abonnée au flux {flow}")]
     AbsentSession {
-        /// Nom du flux.
+        /// Stream name.
         flow: String,
     },
-    /// Le simulateur est arrêté.
+    /// The simulator is stopped.
     #[error("canal de notifications fermé")]
     ClosedChannel,
-    /// Flux non déclaré.
+    /// Undeclared stream.
     #[error("flux inconnu : {flow}")]
     UnknownFlow {
-        /// Nom du flux.
+        /// Stream name.
         flow: String,
     },
-    /// Abonnement inconnu.
+    /// Unknown subscription.
     #[error("abonnement inconnu : {id}")]
     UnknownSubscription {
         /// `subscription-id`.
         id: u32,
     },
-    /// Contenu XML inutilisable (élément vide, sans nom).
+    /// Unusable XML content (empty element, no name).
     #[error("XML de notification invalide : {reason}")]
     Xml {
-        /// Raison.
+        /// Reason.
         reason: String,
     },
-    /// Réglage refusé (capacité nulle, période nulle...).
+    /// Setting rejected (zero capacity, zero period...).
     #[error("paramètre invalide : {reason}")]
     InvalidParameter {
-        /// Raison.
+        /// Reason.
         reason: String,
     },
 }
 
-/// Un flux déclaré par le simulateur (`/netconf/streams`).
+/// A stream declared by the simulator (`/netconf/streams`).
 ///
 /// ```
 /// use nos_testkit::sim_notifications::SimulatedFlow;
@@ -130,7 +130,7 @@ pub enum SimulationError {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimulatedFlow {
-    /// Nom.
+    /// Name.
     pub name: String,
     /// Description.
     pub description: Option<String>,
@@ -138,7 +138,7 @@ pub struct SimulatedFlow {
     pub replay: bool,
 }
 
-/// Réglages des notifications du simulateur.
+/// Notification settings of the simulator.
 ///
 /// ```
 /// let c = nos_testkit::sim_notifications::ConfigSimulatedNotifications::by_default();
@@ -146,35 +146,35 @@ pub struct SimulatedFlow {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigSimulatedNotifications {
-    /// Flux déclarés ; `NETCONF` est toujours présent (ajouté s'il manque, RFC 5277 §3.2.3).
+    /// Declared streams; `NETCONF` is always present (added if missing, RFC 5277 §3.2.3).
     pub flow: Vec<SimulatedFlow>,
-    /// Événements gardés par flux pour le rejeu (tampon circulaire, défaut 1 024).
+    /// Events kept per stream for replay (circular buffer, default 1,024).
     pub replay_size: usize,
-    /// Octets conservés au plus par historique de rejeu (défaut 16 Mio).
+    /// Maximum bytes kept per replay history (default 16 MiB).
     pub replay_per_flow_max_bytes: usize,
-    /// Messages en attente d'envoi par session (défaut 1 024 et 16 Mio) ; au-delà, le simulateur
-    /// **perd** les messages en trop et les compte ([`SimNotifications::lost`]).
+    /// Messages waiting to be sent per session (default 1,024 and 16 MiB); beyond
+    /// that, the simulator **drops** the excess messages and counts them ([`SimNotifications::lost`]).
     pub queue_per_session: usize,
-    /// Octets cumulés au plus dans la file de chaque session (défaut 16 Mio).
+    /// Maximum cumulative bytes in each session's queue (default 16 MiB).
     pub queue_per_session_max_bytes: usize,
-    /// Sessions simulées simultanées (défaut 64).
+    /// Simultaneous simulated sessions (default 64).
     pub sessions_max: usize,
-    /// Flux déclarés (défaut 32).
+    /// Declared streams (default 32).
     pub flow_max: usize,
-    /// Budget partagé entre files et historiques de rejeu (défaut 256 Mio).
+    /// Budget shared between queues and replay histories (default 256 MiB).
     pub total_max_bytes: usize,
-    /// Période minimale acceptée pour `periodic`, en centisecondes (défaut 10) ; en dessous :
-    /// refus avec `period-hint`.
+    /// Minimum accepted period for `periodic`, in centiseconds
+    /// (default 10); below that: rejection with `period-hint`.
     pub period_min_cs: u32,
-    /// Amortissement minimal accepté pour `on-change`, en centisecondes (défaut 0).
+    /// Minimum accepted damping for `on-change`, in centiseconds (default 0).
     pub damping_min_cs: u32,
-    /// Abonnements dynamiques par session (défaut 16).
+    /// Dynamic subscriptions per session (default 16).
     pub session_max_subscriptions: usize,
 }
 
 impl ConfigSimulatedNotifications {
-    /// Flux `NETCONF` avec rejeu 1 024 / 16 Mio, file par session 1 024 / 16 Mio, 64 sessions,
-    /// 32 flux, budget partagé 256 Mio, 10 cs, 0 cs, 16 abonnements par session.
+    /// Stream `NETCONF` with replay 1,024 / 16 MiB, per-session queue 1,024 / 16 MiB, 64 sessions,
+    /// 32 streams, shared budget 256 MiB, 10 cs, 0 cs, 16 subscriptions per session.
     ///
     /// ```
     /// let c = nos_testkit::sim_notifications::ConfigSimulatedNotifications::by_default();
@@ -200,7 +200,7 @@ impl ConfigSimulatedNotifications {
         }
     }
 
-    /// Valide tous les nombres et budgets contre les maxima J7 avant toute file ou archive.
+    /// Validates all numbers and budgets against the J7 maxima before any queue or archive is created.
     pub fn verify(&self) -> Result<(), SimulationError> {
         let invalid = |reason: &str| SimulationError::InvalidParameter {
             reason: reason.into(),
@@ -249,7 +249,7 @@ impl Default for ConfigSimulatedNotifications {
     }
 }
 
-/// Un événement à émettre.
+/// An event to emit.
 ///
 /// ```
 /// use nos_testkit::sim_notifications::SimulatedNotification;
@@ -259,11 +259,11 @@ impl Default for ConfigSimulatedNotifications {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct SimulatedNotification {
-    /// Flux.
+    /// Stream.
     pub flow: String,
-    /// `eventTime` (durée depuis l'époque Unix) ; `None` : horloge du simulateur.
+    /// `eventTime` (duration since the Unix epoch); `None`: simulator clock.
     pub time: Option<Duration>,
-    /// Élément de contenu.
+    /// Content element.
     pub content: NodeXml,
 }
 
@@ -277,7 +277,7 @@ impl fmt::Debug for SimulatedNotification {
     }
 }
 
-/// Défaut à injecter dans un abonnement YANG-Push (tests de robustesse du client).
+/// Fault to inject into a YANG-Push subscription (client robustness tests).
 ///
 /// ```
 /// use nos_testkit::sim_notifications::InjectedDefault;
@@ -285,53 +285,53 @@ impl fmt::Debug for SimulatedNotification {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InjectedDefault {
-    /// Le prochain `push-change-update` saute un `patch-id`.
+    /// The next `push-change-update` skips a `patch-id`.
     PatchGap,
-    /// Le prochain envoi porte `incomplete-update`.
+    /// The next send carries `incomplete-update`.
     IncompleteUpdate,
 }
 
-/// Genre d'un abonnement simulé.
+/// Kind of a simulated subscription.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SimulatedSubscriptionKind {
     /// `<create-subscription>` RFC 5277.
     Rfc5277 {
-        /// Flux.
+        /// Stream.
         flow: String,
     },
-    /// YANG-Push périodique.
+    /// Periodic YANG-Push.
     Periodic {
-        /// Période, en centisecondes.
+        /// Period, in centiseconds.
         period_cs: u32,
     },
-    /// YANG-Push sur changement.
+    /// On-change YANG-Push.
     OnChange {
-        /// Amortissement, en centisecondes.
+        /// Damping, in centiseconds.
         damping_cs: u32,
     },
 }
 
-/// État observable d'un abonnement simulé.
+/// Observable state of a simulated subscription.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimulatedSubscriptionState {
-    /// `subscription-id` (0 pour un abonnement RFC 5277).
+    /// `subscription-id` (0 for an RFC 5277 subscription).
     pub id: u32,
     /// Session NETCONF.
     pub session: u32,
-    /// Genre.
+    /// Kind.
     pub kind: SimulatedSubscriptionKind,
-    /// Suspendu.
+    /// Suspended.
     pub suspended: bool,
-    /// Prochain `patch-id`.
+    /// Next `patch-id`.
     pub next_patch: u32,
-    /// Messages envoyés.
+    /// Messages sent.
     pub sent_all: u64,
 }
 
-/// Pilote des notifications d'un simulateur. `Clone` (partage le même état), `Send + Sync`.
+/// Driver for a simulator's notifications. `Clone` (shares the same state), `Send + Sync`.
 ///
-/// Obtenu par `SimulatorHandle::notifications()` (méthode ajoutée par WP724 dans
-/// `sim_netconf.rs`), ou construit seul pour tester le moteur sans réseau.
+/// Obtained through `SimulatorHandle::notifications()` (method added by WP724 in
+/// `sim_netconf.rs`), or built alone to test the engine without network.
 ///
 /// ```no_run
 /// use nos_testkit::sim_notifications::{ConfigSimulatedNotifications, SimulatedNotification, SimNotifications};
@@ -384,11 +384,11 @@ impl fmt::Debug for SimNotifications {
 }
 
 impl SimNotifications {
-    /// Moteur seul, avec ces réglages.
+    /// Engine alone, with these settings.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`SimulationError::InvalidParameter`] (capacité nulle, nom de flux vide ou en double).
+    /// [`SimulationError::InvalidParameter`] (zero capacity, empty or duplicate stream name).
     pub fn new(
         mut config: ConfigSimulatedNotifications,
     ) -> Result<SimNotifications, SimulationError> {
@@ -412,10 +412,10 @@ impl SimNotifications {
         })
     }
 
-    /// Remplace les réglages (les abonnements en cours sont gardés ; le tampon de rejeu est
-    /// raccourci si besoin, en gardant les plus récents).
+    /// Replaces the settings (ongoing subscriptions are kept; the replay
+    /// buffer is shortened if needed, keeping the most recent ones).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`SimulationError::InvalidParameter`].
     pub fn configure(
@@ -461,14 +461,14 @@ impl SimNotifications {
         Ok(())
     }
 
-    /// Émet un événement : archivé dans le tampon de rejeu du flux, puis envoyé (enveloppe
-    /// `<notification>` avec `<eventTime>`) à chaque session abonnée dont le filtre correspond.
+    /// Emits an event: archived in the stream's replay buffer, then sent (`<notification>`
+    /// envelope with `<eventTime>`) to each subscribed session whose filter matches.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `UnknownFlow`, `Xml` ; `AbsentSession` si aucune session n'est abonnée (archivé quand
-    /// même) ; `InvalidParameter` si le document dépasse 1 Mio (RFC 5277) ou 16 Mio (YANG-Push) ;
-    /// `ClosedChannel` si le simulateur est arrêté.
+    /// `UnknownFlow`, `Xml`; `AbsentSession` if no session is subscribed (archived
+    /// anyway); `InvalidParameter` if the document exceeds 1 MiB (RFC 5277) or
+    /// 16 MiB (YANG-Push); `ClosedChannel` if the simulator is stopped.
     pub fn emit(&self, notification: SimulatedNotification) -> Result<(), SimulationError> {
         let mut e = self.state.lock().map_err(|_| SimulationError::ClosedChannel)?;
         if !e.config.flow.iter().any(|f| f.name == notification.flow) {
@@ -549,8 +549,8 @@ impl SimNotifications {
         }
     }
 
-    /// Ouvre la file d'envoi d'une session (appelé par `sim_netconf` à l'ouverture). La file est
-    /// bornée (`queue_per_session`) ; les messages sont des documents XML complets à encadrer.
+    /// Opens a session's send queue (called by `sim_netconf` on opening). The queue is
+    /// bounded (`queue_per_session`); the messages are complete XML documents to be framed.
     pub fn open_session(&self, session: u32) -> tokio::sync::mpsc::Receiver<String> {
         let cap = self
             .state
@@ -567,8 +567,8 @@ impl SimNotifications {
         rx
     }
 
-    /// Ferme la session : ses abonnements disparaissent sans notification
-    /// (`<close-session>` toujours traité, même abonné).
+    /// Closes the session: its subscriptions disappear without
+    /// notification (`<close-session>` is always handled, even when subscribed).
     pub fn close_session(&self, session: u32) {
         if let Ok(mut e) = self.state.lock() {
             e.sessions.remove(&session);
@@ -576,11 +576,11 @@ impl SimNotifications {
         }
     }
 
-    /// Traite une RPC de ce module (`create-subscription`, `establish-subscription`,
-    /// `modify-subscription`, `delete-subscription`, `kill-subscription`, `<get>` de
-    /// `/netconf/streams`). `None` : la RPC n'est pas de ce module. `Some(Ok(content))` : contenu de
-    /// `<rpc-reply>` (`<ok/>`, `<id>`...). Les notifications de rejeu et `replayComplete` partent
-    /// dans la file de la session **après** la réponse.
+    /// Handles an RPC of this module (`create-subscription`, `establish-subscription`,
+    /// `modify-subscription`, `delete-subscription`, `kill-subscription`, `<get>` of
+    /// `/netconf/streams`). `None`: the RPC does not belong to this module. `Some(Ok(content))`: content of
+    /// `<rpc-reply>` (`<ok/>`, `<id>`...). Replay notifications and `replayComplete` are sent
+    /// to the session's queue **after** the reply.
     pub fn process_rpc(
         &self,
         session: u32,
@@ -831,9 +831,9 @@ impl SimNotifications {
         }
     }
 
-    /// Signale un changement du datastore (après `edit-config`, `commit`, ou
-    /// `SimulatorHandle::replace_config`) : calcule le patch YANG pour chaque abonnement
-    /// `on-change` concerné, en respectant l'amortissement. Rend le nombre d'abonnements touchés.
+    /// Signals a datastore change (after `edit-config`, `commit`, or
+    /// `SimulatorHandle::replace_config`): computes the YANG patch for each affected subscription
+    /// `on-change`, respecting damping. Returns the number of subscriptions affected.
     pub fn change_datastore(
         &self,
         datastore: Datastore,
@@ -884,9 +884,9 @@ impl SimNotifications {
         n
     }
 
-    /// Fait passer le temps : `push-update` périodiques dus, `push-change-update` retenus par
-    /// l'amortissement, `notificationComplete` des `stopTime` atteints. Rend le nombre de messages
-    /// produits.
+    /// Advances time: `push-update` periodic ones due, `push-change-update` held back by
+    /// damping, `notificationComplete` of the `stopTime` reached. Returns the number of messages
+    /// produced.
     pub fn tick(&self, now: Duration) -> usize {
         let mut e = match self.state.lock() {
             Ok(x) => x,
@@ -931,9 +931,9 @@ impl SimNotifications {
         c
     }
 
-    /// Injecte un défaut dans l'abonnement.
+    /// Injects a fault into the subscription.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `UnknownSubscription`.
     pub fn inject(&self, id: u32, default_value: InjectedDefault) -> Result<(), SimulationError> {
@@ -946,9 +946,9 @@ impl SimNotifications {
         Ok(())
     }
 
-    /// Suspend l'abonnement (`subscription-suspended` avec ce motif).
+    /// Suspends the subscription (`subscription-suspended` with this reason).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `UnknownSubscription`.
     pub fn suspend(&self, id: u32, pattern: &str) -> Result<(), SimulationError> {
@@ -968,9 +968,9 @@ impl SimNotifications {
         Ok(())
     }
 
-    /// Reprend l'abonnement (`subscription-resumed`, puis `push-update` complet).
+    /// Resumes the subscription (`subscription-resumed`, then a full `push-update`).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `UnknownSubscription`.
     pub fn resume(&self, id: u32) -> Result<(), SimulationError> {
@@ -990,9 +990,9 @@ impl SimNotifications {
         Ok(())
     }
 
-    /// Termine l'abonnement côté équipement (`subscription-terminated` avec ce motif).
+    /// Terminates the subscription on the device side (`subscription-terminated` with this reason).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `UnknownSubscription`.
     pub fn terminate(&self, id: u32, pattern: &str) -> Result<(), SimulationError> {
@@ -1008,7 +1008,7 @@ impl SimNotifications {
         Ok(())
     }
 
-    /// Abonnements en cours, triés par session puis identifiant.
+    /// Ongoing subscriptions, sorted by session then identifier.
     pub fn subscriptions(&self) -> Vec<SimulatedSubscriptionState> {
         self.state
             .lock()
@@ -1016,7 +1016,7 @@ impl SimNotifications {
             .unwrap_or_default()
     }
 
-    /// Messages perdus pour cette session (file pleine).
+    /// Messages lost for this session (queue full).
     pub fn lost(&self, session: u32) -> u64 {
         self.state
             .lock()
@@ -1026,7 +1026,7 @@ impl SimNotifications {
     }
 }
 
-/// Écrit une heure RFC 3339 en UTC (`Z`, fraction à 9 chiffres si non nulle).
+/// Writes an RFC 3339 time in UTC (`Z`, fraction with 9 digits if non-zero).
 ///
 /// ```no_run
 /// let t = nos_testkit::sim_notifications::format_time(std::time::Duration::from_secs(0));
@@ -1056,7 +1056,7 @@ pub fn format_time(from_epoch: Duration) -> String {
     }
 }
 
-/// Enveloppe `<notification>` (RFC 5277 §4) avec `<eventTime>` et le contenu.
+/// `<notification>` envelope (RFC 5277 §4) with `<eventTime>` and the content.
 ///
 /// ```no_run
 /// use nos_testkit::sim_store::NodeXml;

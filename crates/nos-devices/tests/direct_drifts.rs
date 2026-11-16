@@ -1,4 +1,4 @@
-//! Tests d’acceptation de la détection des écarts en direct (WP714T).
+//! Acceptance tests for live drift detection (WP714T).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

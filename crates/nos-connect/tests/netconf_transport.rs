@@ -1,18 +1,18 @@
-//! Tests d'acceptation (WP118T) du transport NETCONF sur SSH : découpage des messages
-//! (RFC 6242 §4), session SSH et sous-système `netconf` (§3), vérification de la clé d'hôte (§6).
+//! Acceptance tests (WP118T) of the NETCONF transport over SSH: message framing
+//! (RFC 6242 §4), SSH session and subsystem `netconf` (§3), host key verification (§6).
 //!
-//! Écrits contre les signatures et la documentation du contrat `contrats/nos-connect/connect.md`
-//! (aucune lecture de `src/` au-delà des signatures publiques). Là où la spec du paquet et le
-//! contrat divergent, le test suit le contrat (voir `agentwork/reports/wp118t.md`).
+//! Written against the signatures and documentation of contract `contrats/nos-connect/connect.md`
+//! (no reading of `src/` beyond the public signatures). Where the package spec and the
+//! contract diverge, the test follows the contract (see `agentwork/reports/wp118t.md`).
 //!
-//! Équipement d'en face : le simulateur de `nos-testkit` quand le contrat de `nos-testkit` suffit
-//! (clé d'hôte, `<hello>`, mot de passe, fermeture). Un faux serveur SSH (`russh`) est écrit ici
-//! pour trois observations que le simulateur ne donne pas : demandes SSH reçues (sous-système,
-//! shell), tentatives d'authentification, et un serveur qui n'envoie jamais son `<hello>`.
+//! Peer device: the simulator of `nos-testkit` when the contract of `nos-testkit` is enough
+//! (host key, `<hello>`, password, closing). A fake SSH server (`russh`) is written here for
+//! three observations the simulator does not give: SSH requests received (subsystem,
+//! shell), authentication attempts, and a server that never sends its `<hello>`.
 //!
-//! Les mots de passe sont tirés au hasard à l'exécution ; l'édition 2024 interdit `set_var`
-//! sans `unsafe` (`unsafe_code = "forbid"`), donc `Secret::new` remplace `from_env`.
-//! Aucun test ne réserve de mémoire d'après une taille annoncée.
+//! Passwords are drawn at random at run time; the 2024 edition forbids `set_var`
+//! without `unsafe` (`unsafe_code = "forbid"`), so `Secret::new` replaces `from_env`.
+//! No test reserves memory based on an announced size.
 
 use std::collections::hash_map::RandomState;
 use std::future::Future;
@@ -38,20 +38,20 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const HELLO_CLIENT: &str = r#"<hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability><capability>urn:ietf:params:netconf:base:1.1</capability></capabilities></hello>"#;
 const HELLO_SERVER_11: &str = r#"<hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability><capability>urn:ietf:params:netconf:base:1.1</capability></capabilities><session-id>4</session-id></hello>"#;
 const HELLO_SERVER_10: &str = r#"<hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities><session-id>5</session-id></hello>"#;
-/// Empreinte bien formée (`SHA256:` et 43 caractères base64) qui n'est celle d'aucune clé du test.
+/// Well-formed fingerprint (`SHA256:` and 43 base64 characters) that is the fingerprint of none of the test's keys.
 const OTHER_FINGERPRINT: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const MIB: usize = 1_048_576;
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect : le lint du workspace vise aussi les tests)
+// General helpers (no unwrap or expect: the workspace lint also targets tests)
 // ---------------------------------------------------------------------------------------
 
-/// Déballe un `Result` en citant le contexte.
+/// Unwraps a `Result` while citing the context.
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
     outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-/// Nanosecondes depuis l'époque (0 si l'horloge est avant).
+/// Nanoseconds since the epoch (0 if the clock is before it).
 fn nanos() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -59,7 +59,7 @@ fn nanos() -> u128 {
         .unwrap_or(0)
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `path_prefix`, générée à l'exécution.
+/// Hexadecimal random string prefixed with `path_prefix`, generated at run time.
 fn random(path_prefix: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut output = String::from(path_prefix);
@@ -72,7 +72,7 @@ fn random(path_prefix: &str) -> String {
     output
 }
 
-/// Graine de 32 octets pour une clé d'hôte du faux serveur.
+/// 32-byte seed for a host key of the fake server.
 fn seed() -> [u8; 32] {
     let mut bytes = [0u8; 32];
     for (i, chunk) in bytes.chunks_mut(8).enumerate() {
@@ -84,14 +84,14 @@ fn seed() -> [u8; 32] {
     bytes
 }
 
-/// Borne la durée d'une attente : un blocage devient un échec.
+/// Bounds the duration of a wait: a block becomes a failure.
 async fn bound<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(60), future)
         .await
         .unwrap_or_else(|_| panic!("délai du test dépassé"))
 }
 
-/// Attend (au plus 10 s) qu'une condition devienne vraie ; rend sa dernière valeur.
+/// Waits (at most 10 s) for a condition to become true; returns its last value.
 async fn wait(condition: impl Fn() -> bool) -> bool {
     let end = Instant::now() + Duration::from_secs(10);
     while Instant::now() < end {
@@ -103,20 +103,20 @@ async fn wait(condition: impl Fn() -> bool) -> bool {
     condition()
 }
 
-/// Un port TCP où personne n'écoute (réservé puis libéré aussitôt).
+/// A TCP port where nobody listens (reserved, then released immediately).
 fn port_closed() -> u16 {
     let listen = ok(std::net::TcpListener::bind(("127.0.0.1", 0)), "port libre");
     ok(listen.local_addr(), "adresse du port libre").port()
 }
 
-/// Mémoire résidente du processus, en octets (Linux seulement).
+/// Resident memory of the process, in bytes (Linux only).
 fn resident_memory() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/self/statm").ok()?;
     let pages: u64 = text.split_whitespace().nth(1)?.parse().ok()?;
     Some(pages * 4096)
 }
 
-/// Coupe `bytes` aux positions données (réduites modulo la longueur) : tranches non vides.
+/// Cuts `bytes` at the given positions (reduced modulo the length): non-empty slices.
 fn slices<'a>(bytes: &'a [u8], outages: &[usize]) -> Vec<&'a [u8]> {
     let mut points: Vec<usize> = outages.iter().map(|c| c % (bytes.len() + 1)).collect();
     points.sort_unstable();
@@ -133,12 +133,12 @@ fn slices<'a>(bytes: &'a [u8], outages: &[usize]) -> Vec<&'a [u8]> {
     outcome
 }
 
-/// Pousse tout le flux dans un décodeur neuf du mode donné.
+/// Pushes the whole stream into a new decoder of the given mode.
 fn decoder(mode: FrameMode, flow: &[u8]) -> Result<Vec<Vec<u8>>, ConnectionError> {
     FrameDecoder::new(mode).push(flow)
 }
 
-/// Trame de morceaux écrite à la main (sans passer par l'encodeur testé).
+/// Chunked frame written by hand (without going through the tested encoder).
 fn frame_chunks_by_hand(load: &[u8]) -> Vec<u8> {
     let mut flow = format!("\n#{}\n", load.len()).into_bytes();
     flow.extend_from_slice(load);
@@ -146,8 +146,8 @@ fn frame_chunks_by_hand(load: &[u8]) -> Vec<u8> {
     flow
 }
 
-/// Transport sur un flux en mémoire en mode morceaux ; le pair écrit `bytes`. Rend le résultat
-/// de deux `receive` puis d'un `send` : après une trame invalide, la session est fermée.
+/// Transport over an in-memory stream in chunked mode; the peer writes `bytes`. Returns the result
+/// of two `receive` then of a `send`: after an invalid frame, the session is closed.
 async fn transport_receives_in_chunks(
     bytes: &[u8],
 ) -> (
@@ -171,7 +171,7 @@ async fn transport_receives_in_chunks(
 }
 
 // ---------------------------------------------------------------------------------------
-// Trames : encodeur et décodeur
+// Frames: encoder and decoder
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6242-4.1-MUST-1
@@ -184,7 +184,7 @@ async fn frame_hello_end_message() {
     assert!(output.ends_with(END_OF_MESSAGE));
     assert!(!output.starts_with(b"\n#"));
 
-    // Sur le fil : un transport qui n'a pas basculé envoie le <hello> suivi de ]]>]]>.
+    // On the wire: a transport that has not switched sends the <hello> followed by ]]>]]>.
     let (client, mut pair) = tokio::io::duplex(1 << 16);
     let mut transport = TransportNetconf::on_flow(client, TransportTimeouts::default());
     assert_eq!(transport.mode(), FrameMode::EndOfMessage);
@@ -204,7 +204,7 @@ async fn frame_toggle_chunks_if_1_1_both_sides() {
     let mut transport = TransportNetconf::on_flow(client, TransportTimeouts::default());
     assert_eq!(transport.mode(), FrameMode::EndOfMessage);
 
-    // Les deux <hello> annoncent base:1.1 ; ils restent cadrés par ]]>]]>.
+    // Both <hello> messages announce base:1.1; they remain framed by ]]>]]>.
     ok(
         transport.send(HELLO_CLIENT.as_bytes()).await,
         "envoi du hello",
@@ -225,13 +225,13 @@ async fn frame_toggle_chunks_if_1_1_both_sides() {
     );
     let hello_pair = ok(bound(transport.receive()).await, "réception du hello");
     assert_eq!(hello_pair, HELLO_SERVER_11.as_bytes());
-    // Le transport seul ne bascule pas : c'est le client qui décide, après lecture des <hello>.
+    // The transport alone does not switch: it is the client that decides, after reading the <hello> messages.
     assert_eq!(transport.mode(), FrameMode::EndOfMessage);
 
     transport.pass_chunks();
     assert_eq!(transport.mode(), FrameMode::Chunks);
 
-    // Sens envoi : trame en morceaux.
+    // Send direction: chunked frame.
     ok(transport.send(b"<rpc/>").await, "envoi en morceaux");
     let expected = b"\n#6\n<rpc/>\n##\n";
     let mut bytes = vec![0u8; expected.len()];
@@ -241,7 +241,7 @@ async fn frame_toggle_chunks_if_1_1_both_sides() {
     );
     assert_eq!(bytes, expected.to_vec());
 
-    // Sens réception : trame en morceaux.
+    // Receive direction: chunked frame.
     ok(
         pair.write_all(b"\n#12\n<rpc-reply/>\n##\n").await,
         "réponse du pair",
@@ -261,7 +261,7 @@ async fn frame_remains_end_message_if_1_0() {
     );
     let mut received = vec![0u8; HELLO_CLIENT.len() + END_OF_MESSAGE.len()];
     ok(bound(pair.read_exact(&mut received)).await, "lecture du hello");
-    // Le distant n'annonce que base:1.0 : le client n'appelle pas passer_aux_morceaux.
+    // The peer announces only base:1.0: the client does not call passer_aux_morceaux.
     ok(
         pair.write_all(&encode_frame(
             HELLO_SERVER_10.as_bytes(),
@@ -298,7 +298,7 @@ fn frame_chunks_exact_encoding() {
 // exigence: BRIEF-TEST-3
 #[test]
 fn frame_chunks_size_in_bytes() {
-    // « <a>é€</a> » : 9 caractères, 12 octets UTF-8 (é = 2 octets, € = 3 octets).
+    // "<a>é€</a>": 9 characters, 12 UTF-8 bytes (é = 2 bytes, € = 3 bytes).
     let message = "<a>é€</a>";
     assert_eq!(message.chars().count(), 9);
     assert_eq!(message.len(), 12);
@@ -344,7 +344,7 @@ async fn frame_chunks_initial_zero_refused() {
     let flow = b"\n#012\nabcdefghijkl\n##\n";
     let direct = decoder(FrameMode::Chunks, flow);
     assert!(matches!(direct, Err(ConnectionError::InvalidFrame { .. })));
-    // Le décodeur est inutilisable après l'erreur.
+    // The decoder is unusable after the error.
     let mut decoder = FrameDecoder::new(FrameMode::Chunks);
     let first_one = decoder.push(flow);
     let following = decoder.push(b"\n#1\na\n##\n");
@@ -356,7 +356,7 @@ async fn frame_chunks_initial_zero_refused() {
         following,
         Err(ConnectionError::InvalidFrame { .. })
     ));
-    // Côté transport : erreur typée puis canal fermé.
+    // Transport side: typed error, then channel closed.
     let (first, second, send) = transport_receives_in_chunks(flow).await;
     assert!(matches!(
         first,
@@ -388,13 +388,13 @@ async fn frame_chunks_size_zero_refused() {
 // exigence: RFC6242-4.2-MUST-1
 #[tokio::test]
 async fn frame_chunks_size_too_large_refused() {
-    // 4294967296 = 4294967295 + 1 : plus grand que la borne du format.
+    // 4294967296 = 4294967295 + 1: greater than the bound of the format.
     let direct = decoder(FrameMode::Chunks, b"\n#4294967296\n");
     assert!(matches!(direct, Err(ConnectionError::InvalidFrame { .. })));
-    // Plus de 10 chiffres.
+    // More than 10 digits.
     let eleven = decoder(FrameMode::Chunks, b"\n#99999999999\n");
     assert!(matches!(eleven, Err(ConnectionError::InvalidFrame { .. })));
-    // Même en un seul appel avec des données derrière.
+    // Even in a single call with data behind it.
     let with_data = decoder(FrameMode::Chunks, b"\n#4294967296\nabcd\n##\n");
     assert!(matches!(
         with_data,
@@ -439,7 +439,7 @@ fn frame_chunks_end_without_chunk_refused() {
 // exigence: RFC6242-4.2-MUST-1
 #[test]
 fn frame_chunks_end_message_10_refused() {
-    // Un équipement resté en NETCONF 1.0 envoie ]]>]]> à la place d'un en-tête de morceau.
+    // A device still on NETCONF 1.0 sends ]]>]]> instead of a chunk header.
     let direct = decoder(FrameMode::Chunks, b"<rpc-reply/>]]>]]>");
     assert!(matches!(direct, Err(ConnectionError::InvalidFrame { .. })));
     let only = decoder(FrameMode::Chunks, b"]]>]]>");
@@ -449,7 +449,7 @@ fn frame_chunks_end_message_10_refused() {
 // exigence: RFC6242-4.2-MUST-2
 #[test]
 fn frame_chunks_huge_announced_without_allocation() {
-    // Limite au-dessus de 4294967295 : la taille annoncée est acceptée, mais rien n'est réservé.
+    // Limit above 4294967295: the announced size is accepted, but nothing is reserved.
     let limit = usize::try_from(1u64 << 40).unwrap_or(usize::MAX);
     let prior = resident_memory();
     let start = Instant::now();
@@ -481,7 +481,7 @@ async fn frame_message_too_big_refused() {
     let exact = vec![b'a'; limit];
     let one_too_many = vec![b'a'; limit + 1];
 
-    // Mode morceaux : limite acceptée, limite + 1 refusée.
+    // Chunked mode: limit accepted, limit + 1 refused.
     let accepted = FrameDecoder::new(FrameMode::Chunks)
         .with_limit(limit)
         .push(&frame_chunks_by_hand(&exact));
@@ -493,7 +493,7 @@ async fn frame_message_too_big_refused() {
         refused,
         Err(ConnectionError::MessageTooBig { limit: l }) if l == limit
     ));
-    // La taille annoncée suffit, sans attendre les données.
+    // The announced size is enough, without waiting for the data.
     let announcement = FrameDecoder::new(FrameMode::Chunks)
         .with_limit(limit)
         .push(format!("\n#{}\n", limit + 1).as_bytes());
@@ -501,7 +501,7 @@ async fn frame_message_too_big_refused() {
         announcement,
         Err(ConnectionError::MessageTooBig { limit: l }) if l == limit
     ));
-    // Le cumul des morceaux d'un même message compte.
+    // The sum of the chunks of one same message counts.
     let mut two_chunks = format!("\n#{}\n", 600_000).into_bytes();
     two_chunks.extend(vec![b'a'; 600_000]);
     two_chunks.extend_from_slice(format!("\n#{}\n", limit + 1 - 600_000).as_bytes());
@@ -515,7 +515,7 @@ async fn frame_message_too_big_refused() {
         Err(ConnectionError::MessageTooBig { limit: l }) if l == limit
     ));
 
-    // Mode fin de message : même règle, sur la charge utile seulement.
+    // End-of-message mode: same rule, on the payload only.
     let mut flow_exact = exact.clone();
     flow_exact.extend_from_slice(END_OF_MESSAGE);
     let accepted_10 = FrameDecoder::new(FrameMode::EndOfMessage)
@@ -532,7 +532,7 @@ async fn frame_message_too_big_refused() {
         Err(ConnectionError::MessageTooBig { limit: l }) if l == limit
     ));
 
-    // Côté transport : erreur typée puis canal fermé.
+    // Transport side: typed error, then channel closed.
     let (client, mut pair) = tokio::io::duplex(4 * MIB);
     let timeouts = TransportTimeouts {
         connection: Duration::from_secs(5),
@@ -558,7 +558,7 @@ fn frame_end_message_separator_cut() {
     assert_eq!(first_one, Ok(Vec::new()));
     assert_eq!(second, Ok(vec![b"<a/>".to_vec()]));
 
-    // Quelle que soit la position de la coupure dans le séparateur.
+    // Whatever the position of the cut inside the separator.
     let flow = b"<a/>]]>]]>";
     for outage in 1..flow.len() {
         let mut decoder = FrameDecoder::new(FrameMode::EndOfMessage);
@@ -581,7 +581,7 @@ fn frame_end_message_multiple_messages() {
 // exigence: BRIEF-TEST-3
 #[test]
 fn frame_end_message_blanks_between_messages() {
-    // Les blancs entre deux messages, avant le début du suivant, sont ignorés.
+    // Blanks between two messages, before the start of the next one, are ignored.
     let decode = decoder(
         FrameMode::EndOfMessage,
         b"<a/>]]>]]>\r\n \t<b/>]]>]]>\n<c/>]]>]]>",
@@ -604,7 +604,7 @@ fn frame_end_message_empty_message_refused() {
 // exigence: RFC6241-8.1-MUST-5
 #[test]
 fn frame_change_mode_rereads_bytes() {
-    // Un <hello> en fin de message et le message suivant en morceaux dans la même lecture.
+    // A <hello> at the end of a message and the next message in chunks in the same read.
     let mut flow = b"<hello/>]]>]]>".to_vec();
     flow.extend_from_slice(b"\n#6\n<rpc/>\n##\n");
     let mut decoder = FrameDecoder::new(FrameMode::EndOfMessage);
@@ -632,10 +632,10 @@ fn frame_change_mode_in_middle_message_refused() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Propriétés (proptest)
+// Properties (proptest)
 // ---------------------------------------------------------------------------------------
 
-/// Texte quelconque de 1 caractère à environ 48 Kio, avec parfois `]]>]]>` en donnée.
+/// Arbitrary text from 1 character to about 48 KiB, sometimes with `]]>]]>` in the data.
 fn arbitrary_text() -> impl Strategy<Value = String> {
     prop::collection::vec(
         prop_oneof![
@@ -647,12 +647,12 @@ fn arbitrary_text() -> impl Strategy<Value = String> {
     .prop_map(|chunks| chunks.concat())
 }
 
-/// Texte quelconque sans séparateur : on filtre ensuite les messages mal cadrables.
+/// Arbitrary text without separator: messages that cannot be framed are filtered out afterwards.
 fn text_without_separator() -> impl Strategy<Value = String> {
     prop::collection::vec("\\PC{1,40}", 1..=300).prop_map(|chunks| chunks.concat())
 }
 
-/// Octets quelconques (0 à 8 Kio) ou tirés d'un alphabet qui touche les états du décodeur.
+/// Arbitrary bytes (0 to 8 KiB) or drawn from an alphabet that touches the decoder states.
 fn hostile_bytes() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![
         prop::collection::vec(any::<u8>(), 0..=8192),
@@ -694,8 +694,8 @@ proptest! {
         outages in prop::collection::vec(any::<usize>(), 0..12),
     ) {
         let bytes = message.as_bytes();
-        // Un message ne se cadre que s'il ne contient pas ]]>]]> et si le séparateur ajouté
-        // n'en crée pas un plus tôt (fin en « ]]> ») ; les blancs de tête sont ignorés.
+        // A message is framed only if it does not contain ]]>]]> and the added separator
+        // does not create one earlier (end in "]]>"); leading blanks are ignored.
         let mut avec_fin = bytes.to_vec();
         avec_fin.extend_from_slice(END_OF_MESSAGE);
         let first_one = avec_fin
@@ -754,7 +754,7 @@ proptest! {
         }
         let _fin = decoder.terminate();
 
-        // Même flux par alimenter / suivant : mêmes messages quand tout est valide.
+        // Same stream fed by push / next: same messages when everything is valid.
         if error.is_none() {
             let mut other = FrameDecoder::new(mode);
             let mut messages_autre: Vec<Vec<u8>> = Vec::new();
@@ -777,10 +777,10 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------------------
-// Équipements d'en face
+// Peer devices
 // ---------------------------------------------------------------------------------------
 
-/// Simulateur `nos-testkit` avec des identifiants tirés au hasard.
+/// Simulator `nos-testkit` with credentials drawn at random.
 struct Sim {
     handle: SimulatorHandle,
     user: String,
@@ -827,16 +827,16 @@ impl Sim {
     }
 }
 
-/// Ce que le faux serveur doit faire de son `<hello>`.
+/// What the fake server must do with its `<hello>`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hello {
-    /// Envoyé dès l'ouverture du sous-système.
+    /// Sent as soon as the subsystem opens.
     Immediate,
-    /// Jamais envoyé.
+    /// Never sent.
     Never,
 }
 
-/// État partagé du faux serveur : ce qu'il a vu passer.
+/// Shared state of the fake server: what it has seen pass.
 struct SpyStatus {
     password: String,
     hello: Hello,
@@ -954,7 +954,7 @@ impl russh::server::Handler for SpySession {
     }
 }
 
-/// Faux serveur SSH en marche ; il s'arrête quand l'objet est détruit.
+/// Fake SSH server running; it stops when the object is destroyed.
 struct Spy {
     port: u16,
     user: String,
@@ -1053,7 +1053,7 @@ impl Spy {
     }
 }
 
-/// Connexion bornée à 60 s (un blocage devient un échec).
+/// Connection bounded to 60 s (a block becomes a failure).
 async fn connect(
     target: &SshTarget,
     timeouts: TransportTimeouts,
@@ -1061,7 +1061,7 @@ async fn connect(
     bound(TransportNetconf::connect_ssh(target, timeouts)).await
 }
 
-/// Nombre de messages `<hello>` du journal du simulateur dans un sens donné.
+/// Number of `<hello>` messages in the simulator log in a given direction.
 fn hellos_from_log(sim: &SimulatorHandle, direction: Direction) -> usize {
     sim.log()
         .iter()
@@ -1076,7 +1076,7 @@ fn hellos_from_log(sim: &SimulatorHandle, direction: Direction) -> usize {
 // exigence: RFC6242-3-MUST-2, RFC6241-8.1-MUST-1
 #[tokio::test]
 async fn session_ssh_sub_system_netconf() {
-    // Faux serveur : la demande SSH reçue est un sous-système « netconf », jamais un shell.
+    // Fake server: the SSH request received is a "netconf" subsystem, never a shell.
     let spy = Spy::start(Hello::Immediate).await;
     let target = spy.target(HostVerification::Fingerprint(spy.fingerprint.clone()));
     let mut transport = ok(
@@ -1090,12 +1090,12 @@ async fn session_ssh_sub_system_netconf() {
     );
     let hello = ok(bound(transport.receive()).await, "réception du hello");
     assert_eq!(hello, HELLO_SERVER_11.as_bytes());
-    // Le faux serveur a reçu le <hello> du client, suivi de ]]>]]>.
+    // The fake server received the client's <hello>, followed by ]]>]]>.
     let expected = encode_frame(HELLO_CLIENT.as_bytes(), FrameMode::EndOfMessage);
     assert!(wait(|| spy.received_list() == expected).await);
     ok(transport.close().await, "fermeture");
 
-    // Simulateur : les deux <hello> sont échangés dès l'ouverture du sous-système.
+    // Simulator: both <hello> messages are exchanged as soon as the subsystem opens.
     let sim = Sim::start().await;
     let mut transport = ok(
         connect(&sim.reliable_target(), TransportTimeouts::default()).await,
@@ -1120,7 +1120,7 @@ async fn session_ssh_sub_system_netconf() {
 #[tokio::test]
 async fn session_default_port_830() {
     let spy = Spy::start(Hello::Immediate).await;
-    // Une cible neuve vise le port IANA de NETCONF sur SSH, sans connexion réelle.
+    // A new target points at the IANA port of NETCONF over SSH, without opening a connection.
     let fresh = SshTarget::new_value(
         "127.0.0.1",
         "u",
@@ -1130,7 +1130,7 @@ async fn session_default_port_830() {
     assert_eq!(NETCONF_DEFAULT_PORT, 830);
     assert_eq!(fresh.port, 830);
     assert_eq!(fresh.address(), "127.0.0.1:830");
-    // Le transport se connecte bien au port de la cible (ici celui du faux serveur).
+    // The transport does connect to the target's port (here, that of the fake server).
     let target = spy.target(HostVerification::Fingerprint(spy.fingerprint.clone()));
     assert_ne!(target.port, 830);
     let transport = ok(
@@ -1193,7 +1193,7 @@ async fn session_host_key_different_rejected() {
     let text = error.map(|e| e.to_string()).unwrap_or_default();
     assert!(text.contains(&spy.fingerprint), "texte : {text}");
     assert!(text.contains(OTHER_FINGERPRINT), "texte : {text}");
-    // Rien n'a été envoyé au serveur avant le refus : ni mot de passe, ni sous-système.
+    // Nothing was sent to the server before the refusal: neither password nor subsystem.
     assert_eq!(spy.attempts(), 0);
     assert!(spy.requests().is_empty());
     assert!(spy.received_list().is_empty());
@@ -1203,7 +1203,7 @@ async fn session_host_key_different_rejected() {
 #[tokio::test]
 async fn session_host_key_unknown_rejected() {
     let spy = Spy::start(Hello::Immediate).await;
-    // Aucune clé connue pour cet hôte : le fichier ne parle que d'un autre hôte.
+    // No known key for this host: the file only speaks of another host.
     let path: PathBuf = std::env::temp_dir().join(random("nos-wp118t-kh-"));
     ok(
         std::fs::write(&path, format!("[192.0.2.1]:830 {}\n", spy.openssh_key)),
@@ -1295,7 +1295,7 @@ async fn session_device_silent_timeout() {
         received,
         Err(ConnectionError::TimeoutExceeded { ref operation, .. }) if operation == "hello"
     ));
-    // Après une erreur, le transport est inutilisable.
+    // After an error, the transport is unusable.
     let after = transport.receive().await;
     assert!(matches!(after, Err(ConnectionError::ClosedSession)));
 }
@@ -1317,7 +1317,7 @@ async fn session_clean_close() {
         wait(|| sim.handle.sessions_open() == 1).await,
         "le simulateur ne voit pas la session"
     );
-    // `close(self)` consomme le transport : un envoi après la fermeture ne compile pas.
+    // `close(self)` consumes the transport: a send after closing does not compile.
     let closing = transport.close().await;
     assert!(closing.is_ok(), "fermeture : {closing:?}");
     assert!(
@@ -1327,7 +1327,7 @@ async fn session_clean_close() {
     sim.handle.stop().await;
 }
 
-/// Tampon partagé qui reçoit les événements `tracing`.
+/// Shared buffer that receives the `tracing` events.
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
 

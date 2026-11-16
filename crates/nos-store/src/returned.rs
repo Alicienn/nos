@@ -1,20 +1,20 @@
-//! Retour en arrière : **préparation** d'un retour vers une version passée (J2, contrat WP202, corps
-//! de WP213).
+//! Rollback: **preparation** of a return to a past version (J2, contract WP202, body
+//! of WP213).
 //!
-//! Ce module ne fait que **lire**. Il calcule, pour chaque équipement, ce qu'il faudrait changer
-//! pour retrouver la config d'une version passée, et vérifie plus tard que rien d'important n'a
-//! bougé entre-temps. Il n'existe **aucune fonction qui écrit un retour dans le magasin** : le
-//! magasin ne reçoit que ce que l'équipement a accepté, donc le retour est une transaction de M4
-//! (`ModificationTarget::Wanted(target)`), qui écrit un **nouveau** commit (message
-//! [`return_message`]). L'historique n'est jamais réécrit.
+//! This module only **reads**. It computes, for each device, what would have to change
+//! to recover the config of a past version, and checks later that nothing important has
+//! moved in the meantime. There is **no function that writes a rollback to the store**: the
+//! store only receives what the device accepted, so the rollback is an M4 transaction
+//! (`ModificationTarget::Wanted(target)`), which writes a **new** commit (message
+//! [`return_message`]). The history is never rewritten.
 //!
-//! **Ne jamais envoyer `DeviceRollback::target` tel quel** : elle n'est valable que si la config de
-//! l'équipement n'a pas changé depuis la préparation. Si une écriture a eu lieu ailleurs, l'envoyer
-//! effacerait cette écriture. M4 envoie la cible rendue par [`PrepareReturn::verify_freshness`]
-//! ([`ReturnTarget`]), calculée sur la config **trouvée** au moment du contrôle.
+//! **Never send `DeviceRollback::target` as is**: it is only valid if the device's config has
+//! not changed since the preparation. If a write happened elsewhere,
+//! sending it would erase that write. M4 sends the target rendered by
+//! [`PrepareReturn::verify_freshness`] ([`ReturnTarget`]), computed on the config **found** at check time.
 //!
-//! Un équipement qui n'avait pas de config à la version visée, ou qui n'en a plus aujourd'hui, est
-//! **ignoré et listé** (jamais effacé). Voir la proposition `WP202-contrat-j2-store.md`, §4.
+//! A device that had no config at the target version, or that no longer has one today, is
+//! **skipped and listed** (never erased). See proposal `WP202-contrat-j2-store.md`, §4.
 //!
 //! ```no_run
 //! use nos_store::engine::{Store, CommitNumber};
@@ -41,7 +41,7 @@ use crate::format::SchemasProvider;
 use crate::history_log::LogFilter;
 use crate::engine::{DeviceId, Snapshot, Store, CommitNumber};
 
-/// Les équipements concernés par un retour.
+/// The devices concerned by a rollback.
 ///
 /// ```
 /// use nos_store::engine::DeviceId;
@@ -53,17 +53,17 @@ use crate::engine::{DeviceId, Snapshot, Store, CommitNumber};
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReturnScope {
-    /// Tous les équipements que le magasin connaît (avec une fiche, ou avec une config à la version
-    /// visée). Aucun n'est une erreur : ceux qui ne peuvent pas revenir sont listés dans
-    /// `PrepareReturn::ignored_fields`.
+    /// All the devices the store knows (with a record, or with
+    /// a config at the target version). None is an error:
+    /// those that cannot roll back are listed in `PrepareReturn::ignored_fields`.
     All,
-    /// Seulement ces équipements (doublons permis, comptés une fois). Liste vide : préparation vide,
-    /// sans erreur. Un équipement de la liste qui ne peut pas revenir à la version visée donne
-    /// [`StorageError::RollbackImpossible`].
+    /// Only these devices (duplicates allowed, counted once). Empty
+    /// list: empty preparation, without error. A device in the list
+    /// that cannot roll back to the target version gives [`StorageError::RollbackImpossible`].
     Devices(Vec<DeviceId>),
 }
 
-/// Pourquoi un équipement n'est pas ramené à la version visée.
+/// Why a device is not rolled back to the target version.
 ///
 /// ```
 /// use nos_store::returned::IgnoreReason;
@@ -71,15 +71,15 @@ pub enum ReturnScope {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IgnoreReason {
-    /// L'équipement n'avait pas de config à la version visée (ajouté après, ou jamais configuré) :
-    /// sa config d'aujourd'hui n'est **pas** effacée.
+    /// The device had no config at the target version (added later, or never configured):
+    /// its current config is **not** erased.
     WithoutTargetConfig,
-    /// L'équipement avait une config à la version visée mais n'en a plus aujourd'hui (fiche retirée
-    /// depuis, ou remis dans l'inventaire sans config) : on ne le ressuscite pas.
+    /// The device had a config at the target version but no longer has one today (record
+    /// removed since, or put back in inventory without config): it is not resurrected.
     RemovedFrom,
 }
 
-/// Un équipement écarté du retour, avec la raison.
+/// A device set aside from the rollback, with the reason.
 ///
 /// ```no_run
 /// # use nos_store::returned::IgnoredDevice;
@@ -87,13 +87,13 @@ pub enum IgnoreReason {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IgnoredDevice {
-    /// Équipement écarté.
+    /// Device set aside.
     pub device: DeviceId,
     /// Pourquoi.
     pub reason: IgnoreReason,
 }
 
-/// Ce qu'il faut faire pour un équipement : de sa config actuelle vers celle de la version visée.
+/// What must be done for a device: from its current config to that of the target version.
 ///
 /// ```no_run
 /// # use nos_store::returned::DeviceRollback;
@@ -103,30 +103,30 @@ pub struct IgnoredDevice {
 /// ```
 #[derive(Debug, Clone)]
 pub struct DeviceRollback {
-    /// Équipement concerné.
+    /// Device concerned.
     pub device: DeviceId,
-    /// Version de sa config au moment de la préparation (à donner comme `base` au commit).
+    /// Version of its config at preparation time (to give as `base` to the commit).
     pub current_version: CommitNumber,
-    /// Config complète à la version visée. **Valable seulement si la version de la config de
-    /// l'équipement n'a pas changé depuis la préparation ; ne jamais l'envoyer telle quelle à M4.**
-    /// La cible à envoyer (`ModificationTarget::Wanted`) est celle de [`ReturnTarget`], rendue par
-    /// [`PrepareReturn::verify_freshness`].
+    /// Full config at the target version. **Valid only if the
+    /// version of the device's config has not changed since the
+    /// preparation; never send it as is to M4.** The target to
+    /// send (`ModificationTarget::Wanted`) is that of [`ReturnTarget`], rendered by [`PrepareReturn::verify_freshness`].
     pub target: DataTree,
-    /// Différence **de l'actuelle vers la cible** : l'appliquer à la config actuelle donne `target`.
-    /// Vide si la config n'a pas changé depuis la version visée.
+    /// Difference **from the current to the target**: applying it to the current config gives `target`.
+    /// Empty if the config has not changed since the target version.
     pub difference: Difference,
-    /// Empreinte de la racine de la config actuelle à la préparation (pour affichage et contrôle
-    /// rapide).
+    /// Fingerprint of the current config root at
+    /// preparation (for display and quick check).
     pub fingerprint_current: BranchFingerprint,
 }
 
-/// Ce que M4 envoie à un équipement pour un retour : la config voulue et la version sur laquelle
-/// elle est calculée. Rendu par [`PrepareReturn::verify_freshness`].
+/// What M4 sends to a device for a rollback: the desired config
+/// and the version on which it is computed. Rendered by [`PrepareReturn::verify_freshness`].
 ///
-/// `base` est la version **trouvée** de la config de l'équipement au moment du contrôle (c'est la
-/// version attendue par la transaction). `target` est la config trouvée sur laquelle la différence du
-/// retour a été appliquée : les écritures faites sur d'autres branches depuis la préparation y
-/// sont **conservées**. Si la version n'a pas bougé, `target` est celle de la préparation.
+/// `base` is the **found** version of the device's config at check time (it is the
+/// version expected by the transaction). `target` is the found config on which the rollback
+/// difference was applied: writes made on other branches since the preparation are
+/// **kept** there. If the version has not moved, `target` is that of the preparation.
 ///
 /// ```no_run
 /// # use nos_store::returned::ReturnTarget;
@@ -134,15 +134,15 @@ pub struct DeviceRollback {
 /// ```
 #[derive(Debug, Clone)]
 pub struct ReturnTarget {
-    /// Équipement concerné.
+    /// Device concerned.
     pub device: DeviceId,
-    /// Version de la config sur laquelle `target` est calculée.
+    /// Version of the config on which `target` is computed.
     pub base: CommitNumber,
-    /// Config voulue : `apply(config trouvée à base, difference du returned)`.
+    /// Desired config: `apply(config trouvée à base, difference du returned)`.
     pub target: DataTree,
 }
 
-/// Résultat de [`Store::prepare_return`] : rien n'a été écrit.
+/// Result of [`Store::prepare_return`]: nothing was written.
 ///
 /// ```no_run
 /// # use nos_store::returned::PrepareReturn;
@@ -152,17 +152,17 @@ pub struct ReturnTarget {
 /// ```
 #[derive(Debug, Clone)]
 pub struct PrepareReturn {
-    /// Version visée.
+    /// Target version.
     pub commit_target: CommitNumber,
-    /// Équipements ramenés, **triés par identifiant**.
+    /// Devices rolled back, **sorted by identifier**.
     pub devices: Vec<DeviceRollback>,
-    /// Équipements écartés, **triés par identifiant**.
+    /// Devices set aside, **sorted by identifier**.
     pub ignored_fields: Vec<IgnoredDevice>,
 }
 
 impl PrepareReturn {
-    /// `true` si rien n'est à appliquer : aucun équipement, ou toutes les différences vides (retour
-    /// vers la version actuelle). Les ignorés ne comptent pas.
+    /// `true` if nothing is to be applied: no device, or all differences empty
+    /// (rollback to the current version). Skipped devices do not count.
     ///
     /// ```no_run
     /// # use nos_store::returned::PrepareReturn;
@@ -172,35 +172,35 @@ impl PrepareReturn {
         self.devices.iter().all(|e| e.difference.is_empty())
     }
 
-    /// Vérifie que le retour est encore applicable, **sans rien écrire**, et rend, pour chaque
-    /// équipement de `devices` (même ordre), la cible à envoyer ([`ReturnTarget`]).
+    /// Checks that the rollback is still applicable, **without writing anything**,
+    /// and returns, for each device of `devices` (same order), the target to send ([`ReturnTarget`]).
     ///
-    /// M4 appelle cette fonction **sous les verrous de l'équipement, juste avant le commit** : un
-    /// contrôle fait plus tôt pourrait être périmé. `target` = `appliquer(config trouvée,
-    /// difference)` ; si current version n'a step bougé, c'est `RetourEquipement::cible`.
+    /// M4 calls this function **under the device locks, just before the
+    /// commit**: a check made earlier could be stale. `target` =
+    /// `appliquer(config trouvée, difference)` ; si current version n'a step bougé, c'est `RetourEquipement::cible`.
     ///
-    /// Pour chaque équipement de `devices` (ordre trié), le premier en conflit arrête le
-    /// contrôle. Règle : si la version de la config n'a pas changé depuis `current_version`, c'est
-    /// bon. Sinon, pour chaque chemin de `difference.touched_paths()`, on compare l'empreinte de la
-    /// branche à `current_version` et maintenant : le retour reste applicable **si et seulement si**
-    /// toutes sont égales (une écriture sur une autre branche, ou sur un autre équipement, ne gêne
-    /// pas ; la différence s'applique alors avec `base` = la version trouvée).
+    /// For each device of `devices` (sorted order), the first conflict stops the check.
+    /// Rule: if the version of the config has not changed since `current_version`, it is fine.
+    /// Otherwise, for each path of `difference.touched_paths()`, we compare the fingerprint of the branch at
+    /// `current_version` and now: the rollback remains applicable **if and only if** all of them
+    /// are equal (a write on another branch, or on another device, does not hinder
+    /// it; the difference then applies with `base` = the found version).
     ///
-    /// `schemas` fournit le schéma de chaque équipement (celui de sa config actuelle).
+    /// `schemas` provides the schema of each device (that of its current config).
     ///
-    /// # Erreurs, dans cet ordre de contrôle (équipement par équipement)
+    /// # Errors, in this check order (device by device)
     ///
-    /// 1. [`StorageError::RollbackImpossible`] si l'équipement n'a plus de config (retiré depuis la
-    ///    préparation) ;
-    /// 2. [`StorageError::VersionConflict`] si une branche touchée a changé (`branches` : celles
-    ///    qui ont changé, triées) ;
+    /// 1. [`StorageError::RollbackImpossible`] if the device no longer has a config (removed since
+    ///    preparation);
+    /// 2. [`StorageError::VersionConflict`] if a touched branch has changed (`branches`: those
+    ///    that changed, sorted);
     /// 3. [`StorageError::SchemaAbsent`], [`StorageError::SchemaIncompatible`],
-    ///    [`StorageError::Corrupted`], [`StorageError::Data`] (dont l'application de la
-    ///    différence sur la config trouvée), [`StorageError::Engine`].
+    ///    [`StorageError::Corrupted`], [`StorageError::Data`] (including applying the
+    ///    difference to the found config), [`StorageError::Engine`].
     ///
-    /// Limite : le contrôle garantit le contenu des branches touchées, pas la position dans une
-    /// liste `ordered-by user` ; si ces positions ont changé, l'application échoue ensuite en
-    /// `Data(Conflict)` (aucune écriture).
+    /// Limit: the check guarantees the content of the touched branches,
+    /// not the position in a list `ordered-by user`; if those positions have
+    /// changed, the application then fails with `Data(Conflict)` (no write).
     ///
     /// ```no_run
     /// # use nos_store::format::SchemasProvider;
@@ -274,7 +274,7 @@ impl PrepareReturn {
     }
 }
 
-/// Texte standard du message du commit d'un retour : `returned to current version <n>`.
+/// Standard text of the commit message of a rollback: `returned to current version <n>`.
 ///
 /// ```no_run
 /// use nos_store::engine::CommitNumber;
@@ -286,34 +286,34 @@ pub fn return_message(target: CommitNumber) -> String {
 }
 
 impl Snapshot<'_> {
-    /// Prépare le retour des équipements de `scope` vers la version `target`, sur l'état figé.
-    /// Lecture seule.
+    /// Prepares the rollback of the devices of `scope` to the version `target`, on the frozen state.
+    /// Read-only.
     ///
-    /// Pour chaque équipement (triés par identifiant), selon qu'il a une config **à la version
-    /// visée** et **aujourd'hui** :
+    /// For each device (sorted by identifier), depending on whether it
+    /// has a config **at the target version** and **today**:
     ///
-    /// | À la cible | Aujourd'hui | Portée `All` | Équipement nommé |
+    /// | At target | Today | Scope `All` | Named device |
     /// |---|---|---|---|
-    /// | oui | oui | `devices` (différence actuelle vers cible) | pareil |
-    /// | non | oui | `ignored_fields` : `WithoutTargetConfig` | `RollbackImpossible` |
-    /// | oui | non | `ignored_fields` : `RemovedFrom` | `RollbackImpossible` |
-    /// | non | non | absent du résultat | `RollbackImpossible` |
+    /// | yes | yes | `devices` (current difference to target) | same |
+    /// | no | yes | `ignored_fields`: `WithoutTargetConfig` | `RollbackImpossible` |
+    /// | yes | no | `ignored_fields`: `RemovedFrom` | `RollbackImpossible` |
+    /// | no | no | absent from the result | `RollbackImpossible` |
     ///
-    /// Le schéma de chaque équipement est celui de sa config actuelle (`schemas.schema(fingerprint)`) ;
-    /// la config à la cible est lue avec ce schéma.
+    /// The schema of each device is that of its current config (`schemas.schema(fingerprint)`);
+    /// the config at the target is read with that schema.
     ///
-    /// # Erreurs, dans cet ordre de contrôle
+    /// # Errors, in this check order
     ///
-    /// 1. [`StorageError::UnknownCommit`] si `target` est 0 ou plus grand que le dernier commit
-    ///    (même si la portée est vide) ;
-    /// 2. [`StorageError::RollbackImpossible`] pour le premier équipement nommé (ordre trié) qui ne
-    ///    peut pas revenir (tableau ci-dessus) ;
-    /// 3. [`StorageError::SchemaAbsent`] si `schemas` ne connaît pas le schéma d'une config
-    ///    actuelle ; [`StorageError::SchemaIncompatible`] si la config à la cible a été écrite avec un
-    ///    autre schéma que la config actuelle ;
+    /// 1. [`StorageError::UnknownCommit`] if `target` is 0 or greater than the last commit
+    ///    (even if the scope is empty);
+    /// 2. [`StorageError::RollbackImpossible`] for the first named device (sorted
+    ///    order) that cannot roll back (table above);
+    /// 3. [`StorageError::SchemaAbsent`] if `schemas` does not know the schema of a current
+    ///    config; [`StorageError::SchemaIncompatible`] if the config at the target was written
+    ///    with a different schema than the current config;
     /// 4. [`StorageError::Corrupted`], [`StorageError::Data`], [`StorageError::Engine`].
     ///
-    /// Toute erreur annule la préparation entière : jamais de résultat partiel.
+    /// Any error cancels the entire preparation: never a partial result.
     ///
     /// ```no_run
     /// # use nos_store::format::SchemasProvider;
@@ -348,8 +348,8 @@ impl Snapshot<'_> {
             ReturnScope::Devices(devices) => known_entries.extend(devices.iter().cloned()),
         }
 
-        // Première passe : appliquer seulement la table de décision aux empreintes d'index. Ainsi,
-        // un équipement nommé impossible est signalé avant toute erreur de schéma/configuration.
+        // First pass: apply only the decision table to the index fingerprints. Thus,
+        // a named impossible device is flagged before any schema/configuration error.
         let mut candidates = Vec::with_capacity(known_entries.len());
         let mut ignored_fields = Vec::new();
         for device in known_entries {
@@ -386,8 +386,8 @@ impl Snapshot<'_> {
             candidates.push((device, fingerprint_target, fingerprint_current));
         }
 
-        // Seconde passe : seuls les équipements réellement ramenés nécessitent le schéma et les
-        // arbres. Les identifiants écartés en portée `All` ne provoquent aucun décodage de config.
+        // Second pass: only the devices actually rolled back need the schema and the
+        // trees. The identifiers set aside in scope `All` trigger no config decoding.
         let mut results = Vec::with_capacity(candidates.len());
         for (device, fingerprint_target, fingerprint_current) in candidates {
             if fingerprint_target != fingerprint_current {
@@ -450,8 +450,8 @@ impl Snapshot<'_> {
 }
 
 impl Store {
-    /// Comme [`Snapshot::prepare_return`], sur un instantané pris pour l'occasion (mêmes erreurs,
-    /// même ordre de contrôle).
+    /// Like [`Snapshot::prepare_return`], on a snapshot taken for the
+    /// occasion (same errors, same check order).
     ///
     /// ```no_run
     /// # use nos_store::format::SchemasProvider;
@@ -472,7 +472,7 @@ impl Store {
     }
 }
 
-// Les types publics de J2 sont `Send + Sync` (contrôle à la compilation).
+// The public types of J2 are `Send + Sync` (compile-time check).
 const _: fn() = || {
     fn sendable<T: Send + Sync>() {}
     sendable::<ReturnScope>();

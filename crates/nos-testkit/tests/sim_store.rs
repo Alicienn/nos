@@ -1,14 +1,14 @@
-//! Tests d'acceptation verrouillés (WP015T) : XML, sélecteur, schéma léger, erreurs RPC,
-//! filtre de sous-arbre et magasin du simulateur NETCONF (sans réseau).
+//! Locked acceptance tests (WP015T): XML, selector, light schema, RPC errors,
+//! subtree filter and store of the NETCONF simulator (without network).
 //!
-//! Écrits contre les signatures publiques du contrat `contrats/nos-testkit/testkit.md`
-//! (la §13 prime). Convention de lecture : un test ne dit « erreur » que s'il en précise
-//! le `error-tag` ; les données sont comparées par leurs valeurs, jamais par leur ordre
-//! quand le contrat ne fixe pas l'ordre.
+//! Written against the public signatures of the `contrats/nos-testkit/testkit.md` contract
+//! (§13 prevails). Reading convention: a test says "error" only if it specifies the
+//! `error-tag`; data is compared by its values, never by its order
+//! when the contract does not fix the order.
 
-// Exigences non applicables à ce fichier (les autres sont déclarées dans sim_netconf.rs) :
-// exigence-na: RFC6241-7.5-MUST-3 le simulateur n'a ni accès SNMP ni accès CLI
-// exigence-na: RFC6241-7.9-MUST-1 pas de :confirmed-commit en J0 (capacité non annoncée)
+// Requirements not applicable to this file (the others are declared in sim_netconf.rs):
+// exigence-na: RFC6241-7.5-MUST-3 the simulator has neither SNMP access nor CLI access
+// exigence-na: RFC6241-7.9-MUST-1 no :confirmed-commit in J0 (capability not announced)
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -20,7 +20,7 @@ use nos_testkit::sim_store::{
 };
 use proptest::prelude::*;
 
-/// Espace de noms des données d'essai.
+/// Namespace of the test data.
 const NS_IF: &str = "urn:nosopensource:test:if";
 
 #[cfg(test)]
@@ -43,12 +43,12 @@ mod help {
         .unwrap()
     }
 
-    /// Configuration initiale : deux interfaces et un système avec un DNS.
+    /// Initial configuration: two interfaces and a system with a DNS.
     pub fn config_initial() -> NodeXml {
         data_xml(&format!("{INTERFACES_XML}{SYSTEM_XML}"))
     }
 
-    /// `<config>` contenant `content` ; le préfixe `nc` désigne l'espace de noms de base.
+    /// `<config>` containing `content`; the prefix `nc` designates the base namespace.
     pub fn config_edit(content: &str) -> NodeXml {
         NodeXml::parse(&format!(
             "<config xmlns=\"{NS_NETCONF_BASE}\" xmlns:nc=\"{NS_NETCONF_BASE}\">{content}</config>"
@@ -56,7 +56,7 @@ mod help {
         .unwrap()
     }
 
-    /// `<config>` avec des entrées de la liste `interface`.
+    /// `<config>` with entries of the `interface` list.
     pub fn interfaces_edit(entries: &str) -> NodeXml {
         config_edit(&format!(
             "<interfaces xmlns=\"{NS_IF}\">{entries}</interfaces>"
@@ -72,7 +72,7 @@ mod help {
         }
     }
 
-    /// Schéma léger : la liste `interface` (clé `name`) et la liste de feuilles `dns`.
+    /// Light schema: the `interface` list (key `name`) and the leaf-list `dns`.
     pub fn schema() -> LightSchema {
         LightSchema {
             lists: vec![ListDefinition {
@@ -97,7 +97,7 @@ mod help {
 
     pub type Entries = BTreeMap<String, BTreeMap<String, String>>;
 
-    /// Entrées de la liste `interface` : nom de l'entrée -> (nom de feuille -> texte).
+    /// Entries of the `interface` list: entry name -> (leaf name -> text).
     pub fn entries(data: &NodeXml) -> Entries {
         let mut outcome = Entries::new();
         for interfaces in data.named_children(Some(NS_IF), "interfaces") {
@@ -117,7 +117,7 @@ mod help {
         outcome
     }
 
-    /// Entrées attendues : (nom, mtu, description).
+    /// Expected entries: (name, mtu, description).
     pub fn expected(list: &[(&str, Option<&str>, Option<&str>)]) -> Entries {
         let mut outcome = Entries::new();
         for (name, mtu, description) in list {
@@ -134,7 +134,7 @@ mod help {
         outcome
     }
 
-    /// Les deux entrées de départ.
+    /// The two starting entries.
     pub fn initial() -> Entries {
         expected(&[
             ("e1", Some("1500"), Some("un")),
@@ -142,7 +142,7 @@ mod help {
         ])
     }
 
-    /// Valeurs triées de la liste de feuilles `system/dns`.
+    /// Sorted values of the `system/dns` leaf-list.
     pub fn dns(data: &NodeXml) -> Vec<String> {
         let mut values: Vec<String> = data
             .named_children(Some(NS_IF), "systeme")
@@ -154,12 +154,12 @@ mod help {
         values
     }
 
-    /// Élément d'essai dans l'espace de noms `NS_IF`.
+    /// Test element in the `NS_IF` namespace.
     pub fn el(name: &str) -> NodeXml {
         NodeXml::element(Some(NS_IF), name)
     }
 
-    /// Filtre de sous-arbre dont les enfants sont `children`.
+    /// Subtree filter whose children are `children`.
     pub fn filter(children: Vec<NodeXml>) -> SubtreeFilter {
         let mut f = NodeXml::element(Some(NS_NETCONF_BASE), "filter")
             .with_attribute(None, "type", "subtree");
@@ -169,7 +169,7 @@ mod help {
         SubtreeFilter::parse(&f).unwrap()
     }
 
-    /// Descendants (à tout niveau) portant ce nom local.
+    /// Descendants (at any level) carrying this local name.
     pub fn descendants<'a>(n: &'a NodeXml, name: &str, output: &mut Vec<&'a NodeXml>) {
         for e in &n.children {
             if e.name == name {
@@ -179,7 +179,7 @@ mod help {
         }
     }
 
-    /// Ajoute `e8` (name, mtu, description) à `ds` au nom de `session`.
+    /// Adds `e8` (name, mtu, description) to `ds` under the name of `session`.
     pub fn add_e8(m: &mut SimulatedStore, session: u32, ds: Datastore) {
         m.edit(
             session,
@@ -193,7 +193,7 @@ mod help {
         .unwrap();
     }
 
-    /// Contrôle qu'une erreur unique a ce `error-tag`.
+    /// Checks that a single error has this `error-tag`.
     pub fn single_tag(errors: &[RpcError], tag: TagError) {
         assert_eq!(errors.len(), 1, "une seule erreur attendue");
         assert_eq!(errors[0].tag, tag);
@@ -226,7 +226,7 @@ fn xml_chainable_builders() {
         }]
     );
     assert_eq!(n.children.len(), 3);
-    // `child` rend le premier ; `named_children` rend tous les homonymes du même espace.
+    // `child` returns the first; `named_children` returns all the homonyms of the same namespace.
     assert_eq!(n.child(None, "b"), Some(&n.children[0]));
     assert_eq!(n.named_children(None, "b").len(), 2);
     assert_eq!(n.named_children(Some("urn:y"), "b").len(), 1);
@@ -264,7 +264,7 @@ fn xml_different_prefixes_same_tree() {
 fn xml_attributes_and_entities() {
     let a =
         NodeXml::parse("<a xmlns:p=\"urn:y\" p:k=\"v\" l=\"1&amp;2\">t &lt; u</a>").unwrap();
-    // L'ordre des attributs n'est pas fixé par le contrat : on trie par nom.
+    // The order of attributes is not fixed by the contract: we sort by name.
     let mut attributes = a.attributes.clone();
     attributes.sort_by(|x, y| x.name.cmp(&y.name));
     assert_eq!(
@@ -322,7 +322,7 @@ fn xml_unknown_prefix() {
 // exigence: RFC6241-3.2-MUST-1
 #[test]
 fn xml_dtd_refused() {
-    // RFC 6241 §3.2 : pas de déclaration de type de document dans le contenu NETCONF.
+    // RFC 6241 §3.2: no document type declaration in NETCONF content.
     let doc = "<!DOCTYPE a [<!ENTITY x \"y\">]><a>&x;</a>";
     assert_eq!(NodeXml::parse(doc), Err(XmlError::ForbiddenDtd));
     let with_declaration = "<?xml version=\"1.0\"?><!DOCTYPE a><a/>";
@@ -377,9 +377,9 @@ fn xml_serialization_one_line_deterministic() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn xml_indented_lines() {
-    // Un conteneur prend deux lignes (ouverture, fermeture), une feuille une seule :
-    // a et b sont des conteneurs, c et d des feuilles, soit 2 + 2 + 1 + 1 = 6 lignes
-    // (voir l'exemple a > b du contrat : 3 lignes).
+    // A container takes two lines (opening, closing), a leaf only one:
+    // a and b are containers, c and d are leaves, so 2 + 2 + 1 + 1 = 6 lines
+    // (see the a > b example of the contract: 3 lines).
     let n = NodeXml::parse("<a><b><c>1</c><d>2</d></b></a>").unwrap();
     let text = n.serialize_indented();
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
@@ -416,7 +416,7 @@ fn random_name() -> impl Strategy<Value = String> {
 }
 
 fn random_text() -> impl Strategy<Value = String> {
-    // Au moins un caractère non blanc ; espaces de bord possibles ; pas de caractère de contrôle.
+    // At least one non-blank character; possible edge spaces; no control character.
     "[a-zé0-9<>& ]{0,3}[a-zé0-9<>&]{1,6}[a-zé0-9<>& ]{0,3}"
 }
 
@@ -439,7 +439,7 @@ fn leaf_random() -> impl Strategy<Value = NodeXml> {
         })
 }
 
-/// Arbres de profondeur au plus 4, de 0 à 5 enfants par nœud, avec deux espaces de noms.
+/// Trees of depth at most 4, with 0 to 5 children per node, with two namespaces.
 fn tree() -> impl Strategy<Value = NodeXml> {
     leaf_random().prop_recursive(4, 40, 5, |inner| {
         (
@@ -458,7 +458,7 @@ fn tree() -> impl Strategy<Value = NodeXml> {
 }
 
 // ---------------------------------------------------------------------------
-// Sélecteur et schéma léger
+// Selector and light schema
 // ---------------------------------------------------------------------------
 
 // exigence: BRIEF-BANC-2
@@ -478,14 +478,14 @@ fn selector_predicate() {
     assert_eq!(found_all[0].name, "mtu");
     assert_eq!(found_all[0].text.as_deref(), Some("1500"));
 
-    // Sans prédicat : les deux interfaces, dans l'ordre du document.
+    // Without predicate: the two interfaces, in document order.
     let all_of_them = Selector::parse("/interfaces/interface/name")
         .unwrap()
         .select(&data);
     let names: Vec<_> = all_of_them.iter().map(|n| n.text.clone().unwrap()).collect();
     assert_eq!(names, vec!["e1".to_string(), "e2".to_string()]);
 
-    // Aucune correspondance.
+    // No match.
     let none_one = Selector::parse("/interfaces/interface[name='e9']/mtu")
         .unwrap()
         .select(&data);
@@ -495,7 +495,7 @@ fn selector_predicate() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn selector_does_not_name_root() {
-    // La première étape désigne un enfant de la racine fournie (contrat §9 et §13).
+    // The first step designates a child of the provided root (contract §9 and §13).
     let data = config_initial();
     let with_root = Selector::parse("/data/interfaces/interface/mtu")
         .unwrap()
@@ -560,13 +560,13 @@ fn schema_light_yaml() {
     assert!(!schema.is_leaf_list(&list));
     assert!(!schema.is_leaf_list(&other));
 
-    // Chemin mal formé : l'erreur porte le chemin tel qu'écrit.
+    // Malformed path: the error carries the path as written.
     let bad = "lists:\n  - path: pas-un-chemin\n    keys: [name]\n";
     assert!(matches!(
         LightSchema::from_yaml(bad),
         Err(SchemaError::Path { ref path, .. }) if path == "pas-un-chemin"
     ));
-    // YAML invalide.
+    // Invalid YAML.
     assert!(matches!(
         LightSchema::from_yaml("lists: [: :"),
         Err(SchemaError::Yaml { .. })
@@ -585,7 +585,7 @@ fn schema_light_empty() {
 }
 
 // ---------------------------------------------------------------------------
-// Erreurs RPC
+// RPC errors
 // ---------------------------------------------------------------------------
 
 fn complete_error() -> RpcError {
@@ -630,7 +630,7 @@ fn rpc_error_round_trip() {
     assert_eq!(info.children[0].text.as_deref(), Some("3"));
 
     assert_eq!(RpcError::from_xml(&xml), Ok(e.clone()));
-    // Après un passage par le texte.
+    // After a pass through the text.
     let reread = NodeXml::parse(&xml.serialize()).unwrap();
     assert_eq!(RpcError::from_xml(&reread), Ok(e));
 }
@@ -675,7 +675,7 @@ fn rpc_error_minimal_and_severities() {
 fn rpc_error_invalid_field() {
     let element =
         |name: &str, text: &str| NodeXml::element(Some(NS_NETCONF_BASE), name).with_text(text);
-    // error-tag manquant.
+    // Missing error-tag.
     let without_tag = NodeXml::element(Some(NS_NETCONF_BASE), "rpc-error")
         .with_child(element("error-type", "protocol"))
         .with_child(element("error-severity", "error"));
@@ -683,7 +683,7 @@ fn rpc_error_invalid_field() {
         RpcError::from_xml(&without_tag),
         Err(XmlError::InvalidField { ref field, .. }) if field == "error-tag"
     ));
-    // error-tag inconnu.
+    // Unknown error-tag.
     let unknown_tag = NodeXml::element(Some(NS_NETCONF_BASE), "rpc-error")
         .with_child(element("error-type", "protocol"))
         .with_child(element("error-tag", "pas-un-tag"))
@@ -692,7 +692,7 @@ fn rpc_error_invalid_field() {
         RpcError::from_xml(&unknown_tag),
         Err(XmlError::InvalidField { ref field, .. }) if field == "error-tag"
     ));
-    // error-type inconnu.
+    // Unknown error-type.
     let unknown_type = NodeXml::element(Some(NS_NETCONF_BASE), "rpc-error")
         .with_child(element("error-type", "autre"))
         .with_child(element("error-tag", "in-use"))
@@ -701,7 +701,7 @@ fn rpc_error_invalid_field() {
         RpcError::from_xml(&unknown_type),
         Err(XmlError::InvalidField { ref field, .. }) if field == "error-type"
     ));
-    // error-severity manquant.
+    // Missing error-severity.
     let without_severity = NodeXml::element(Some(NS_NETCONF_BASE), "rpc-error")
         .with_child(element("error-type", "protocol"))
         .with_child(element("error-tag", "in-use"));
@@ -748,7 +748,7 @@ fn text_tag_annex_a() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn operation_edition_texts() {
-    // RFC 6241 §7.2, attribut operation
+    // RFC 6241 §7.2, operation attribute
     assert_eq!(OperationEdition::Merge.as_text(), "merge");
     assert_eq!(OperationEdition::Replace.as_text(), "replace");
     assert_eq!(OperationEdition::Create.as_text(), "create");
@@ -757,13 +757,13 @@ fn operation_edition_texts() {
 }
 
 // ---------------------------------------------------------------------------
-// Filtre de sous-arbre (RFC 6241 §6)
+// Subtree filter (RFC 6241 §6)
 // ---------------------------------------------------------------------------
 
 // exigence: BRIEF-BANC-2
 #[test]
 fn filter_absent() {
-    // RFC 6241 §7.1 et §6.4.1 : sans filtre, toute la configuration.
+    // RFC 6241 §7.1 and §6.4.1: without a filter, the whole configuration.
     let m = store(true);
     let everything = m.read(Datastore::Running, None).unwrap();
     assert_eq!(everything, config_initial());
@@ -775,7 +775,7 @@ fn filter_absent() {
 // exigence: RFC6241-6.2.1-MUST-1
 #[test]
 fn filter_empty() {
-    // RFC 6241 §6.4.2 : un filtre vide ne retient rien.
+    // RFC 6241 §6.4.2: an empty filter selects nothing.
     let filter = filter(vec![]);
     let outcome = filter.apply(&config_initial());
     assert_eq!(outcome.name, "data");
@@ -790,7 +790,7 @@ fn filter_empty() {
 // exigence: RFC6241-6.2.1-MUST-1
 #[test]
 fn filter_namespace() {
-    // Un élément d'un espace de noms absent de la configuration ne retient rien.
+    // An element of a namespace absent from the configuration selects nothing.
     let other = NodeXml::element(Some("urn:autre"), "interfaces");
     let outcome = filter(vec![other]).apply(&config_initial());
     assert_eq!(outcome.name, "data");
@@ -800,8 +800,8 @@ fn filter_namespace() {
 // exigence: RFC6241-6.2.1-MUST-2
 #[test]
 fn filter_item_without_namespace() {
-    // Un élément du filtre sans espace de noms est évalué dans tous les espaces de noms
-    // que le serveur connaît.
+    // An element of the filter without namespace is evaluated in all the namespaces
+    // that the server knows.
     let without_ns = NodeXml::element(None, "interfaces");
     let outcome = filter(vec![without_ns]).apply(&config_initial());
     assert_eq!(entries(&outcome), initial());
@@ -811,7 +811,7 @@ fn filter_item_without_namespace() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn filter_container() {
-    // RFC 6241 §6.2.3 : un nœud conteneur seul retient tout son sous-arbre.
+    // RFC 6241 §6.2.3: a container node alone selects its whole subtree.
     let data = config_initial();
     let outcome = filter(vec![el("interfaces")]).apply(&data);
     assert_eq!(outcome.name, "data");
@@ -824,7 +824,7 @@ fn filter_container() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn filter_selection() {
-    // RFC 6241 §6.2.4 : un nœud de sélection ne retient que ses homonymes.
+    // RFC 6241 §6.2.4: a selection node selects only its homonyms.
     let f = filter(vec![
         el("interfaces").with_child(el("interface").with_child(el("name"))),
     ]);
@@ -839,7 +839,7 @@ fn filter_selection() {
 // exigence: RFC6241-6.2.5-MUST-1, RFC6241-6.2.5-MUST-2
 #[test]
 fn filter_content() {
-    // RFC 6241 §6.4.5 : une correspondance de contenu retient l'entrée entière, pas les autres.
+    // RFC 6241 §6.4.5: a content match selects the entire entry, not the others.
     let f =
         filter(vec![el("interfaces").with_child(
             el("interface").with_child(el("name").with_text("e1")),
@@ -849,7 +849,7 @@ fn filter_content() {
         entries(&outcome),
         expected(&[("e1", Some("1500"), Some("un"))])
     );
-    // Aucune correspondance : pas d'entrée.
+    // No match: no entry.
     let f =
         filter(vec![el("interfaces").with_child(
             el("interface").with_child(el("name").with_text("e9")),
@@ -861,8 +861,8 @@ fn filter_content() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn filter_content_and_selection() {
-    // RFC 6241 §6.4.6 : avec un nœud de contenu et un nœud de sélection, l'entrée retenue
-    // montre la clé et les feuilles demandées, pas les autres.
+    // RFC 6241 §6.4.6: with a content node and a selection node, the selected entry
+    // shows the requested key and leaves, not the others.
     let f = filter(vec![
         el("interfaces").with_child(
             el("interface")
@@ -877,7 +877,7 @@ fn filter_content_and_selection() {
 // exigence: RFC6241-6.2.2-MUST-1
 #[test]
 fn filter_attribute() {
-    // RFC 6241 §6.2.2 et §6.4.8 : seuls les éléments dont l'attribut a la valeur demandée.
+    // RFC 6241 §6.2.2 and §6.4.8: only the elements whose attribute has the requested value.
     let data = NodeXml::parse(&format!(
         "<data xmlns=\"{NS_NETCONF_BASE}\" xmlns:t=\"{NS_IF}\"><t:top>\
 <t:user t:groupe=\"admin\"><t:name>a</t:name></t:user>\
@@ -922,7 +922,7 @@ fn filter_attribute() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn filter_multiple_subtrees() {
-    // RFC 6241 §6.4.7 : plusieurs sous-arbres demandés, tous rendus.
+    // RFC 6241 §6.4.7: several requested subtrees, all returned.
     let f = filter(vec![
         el("interfaces").with_child(el("interface").with_child(el("name").with_text("e2"))),
         el("systeme"),
@@ -936,13 +936,13 @@ fn filter_multiple_subtrees() {
 }
 
 // ---------------------------------------------------------------------------
-// Magasin : création
+// Store: creation
 // ---------------------------------------------------------------------------
 
 // exigence: BRIEF-BANC-2
 #[test]
 fn store_invalid_root() {
-    // Contrat §13 : la racine de la configuration initiale doit être <data>.
+    // Contract §13: the root of the initial configuration must be <data>.
     let bad_value = Arc::new(config_edit(INTERFACES_XML));
     let error = SimulatedStore::new(schema(), Some(bad_value), true).unwrap_err();
     assert_eq!(error.tag, TagError::BadElement);
@@ -963,7 +963,7 @@ fn store_without_initial_config() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn datastore_absent() {
-    // Contrat : un datastore absent répond partout operation-not-supported.
+    // Contract: an absent datastore answers operation-not-supported everywhere.
     let mut m = store(false);
     assert!(!m.owns_candidate());
     assert!(store(true).owns_candidate());
@@ -991,7 +991,7 @@ fn datastore_absent() {
     assert_eq!(error.tag, TagError::OperationNotSupported);
     let error = m.validate_candidate_datastore(1).unwrap_err();
     assert_eq!(error.tag, TagError::OperationNotSupported);
-    // Sans erreur possible : <data/> vide, 0 ligne, pas de détenteur, pas de modification.
+    // No error possible: empty <data/>, 0 rows, no holder, no change.
     let empty = m.snapshot(Datastore::Candidate);
     assert_eq!(empty.name, "data");
     assert!(empty.children.is_empty());
@@ -999,18 +999,18 @@ fn datastore_absent() {
     assert_eq!(m.lock_holder(Datastore::Candidate), None);
     assert!(!m.candidate_modified());
     m.abandon_candidate(1);
-    // Running est intact.
+    // running is intact.
     assert_eq!(running(&m), config_initial());
 }
 
 // ---------------------------------------------------------------------------
-// Magasin : edit-config
+// Store: edit-config
 // ---------------------------------------------------------------------------
 
 // exigence: RFC6241-7.2-MUST-1, RFC6241-7.2-MUST-2
 #[test]
 fn edit_merge_created_and_merged() {
-    // RFC 6241 §7.2, attribut operation : merge crée ce qui manque et fusionne le reste.
+    // RFC 6241 §7.2, operation attribute: merge creates what is missing and merges the rest.
     let mut m = store(true);
     m.edit(
         1,
@@ -1024,7 +1024,7 @@ fn edit_merge_created_and_merged() {
     expected_1.extend(expected(&[("e3", Some("1200"), None)]));
     assert_eq!(entries(&running(&m)), expected_1);
 
-    // Une feuille d'une entrée existante : remplacée ; les autres feuilles restent.
+    // A leaf of an existing entry: replaced; the other leaves remain.
     m.edit(
         1,
         Datastore::Running,
@@ -1036,7 +1036,7 @@ fn edit_merge_created_and_merged() {
     let mut expected_2 = expected_1;
     expected_2.extend(expected(&[("e1", Some("1400"), Some("un"))]));
     assert_eq!(entries(&running(&m)), expected_2);
-    // Le reste de la configuration n'a pas bougé ; candidate non plus.
+    // The rest of the configuration did not change; candidate neither.
     assert_eq!(dns(&running(&m)), vec!["1.1.1.1".to_string()]);
     assert_eq!(candidate(&m), config_initial());
 }
@@ -1044,7 +1044,7 @@ fn edit_merge_created_and_merged() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_replace() {
-    // RFC 6241 §7.2, attribut operation : replace ne garde que le contenu fourni.
+    // RFC 6241 §7.2, operation attribute: replace keeps only the content provided.
     let mut m = store(true);
     m.edit(
         1,
@@ -1059,7 +1059,7 @@ fn edit_replace() {
     let mut expected_1 = initial();
     expected_1.extend(expected(&[("e1", Some("1300"), None)]));
     assert_eq!(entries(&running(&m)), expected_1);
-    // replace d'une entrée absente : elle est créée.
+    // replace of an absent entry: it is created.
     m.edit(
         1,
         Datastore::Running,
@@ -1077,7 +1077,7 @@ fn edit_replace() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_create_existing() {
-    // RFC 6241 §7.2, attribut operation : create sur une donnée existante.
+    // RFC 6241 §7.2, operation attribute: create on existing data.
     let mut m = store(true);
     let prior = m.snapshot(Datastore::Running);
     let errors = m
@@ -1094,7 +1094,7 @@ fn edit_create_existing() {
     single_tag(&errors, TagError::DataExists);
     assert_eq!(errors[0].severity, Severity::Error);
     assert_eq!(m.snapshot(Datastore::Running), prior);
-    // create d'une entrée absente : créée.
+    // create of an absent entry: created.
     m.edit(
         1,
         Datastore::Running,
@@ -1109,7 +1109,7 @@ fn edit_create_existing() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_delete_absent() {
-    // RFC 6241 §7.2, attribut operation : delete d'une donnée absente.
+    // RFC 6241 §7.2, operation attribute: delete of absent data.
     let mut m = store(true);
     let prior = m.snapshot(Datastore::Running);
     let errors = m
@@ -1128,7 +1128,7 @@ fn edit_delete_absent() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_delete_and_remove_existing() {
-    // RFC 6241 §7.2, attribut operation : delete et remove retirent une donnée présente.
+    // RFC 6241 §7.2, operation attribute: delete and remove remove present data.
     let mut m = store(true);
     m.edit(
         1,
@@ -1153,7 +1153,7 @@ fn edit_delete_and_remove_existing() {
     assert!(entries(&running(&m)).is_empty());
     assert_eq!(dns(&running(&m)), vec!["1.1.1.1".to_string()]);
 
-    // Suppression d'une feuille seulement.
+    // Deletion of a leaf only.
     let mut m = store(true);
     m.edit(
         1,
@@ -1171,7 +1171,7 @@ fn edit_delete_and_remove_existing() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_remove_absent() {
-    // RFC 6241 §7.2, attribut operation : remove d'une donnée absente réussit sans rien changer.
+    // RFC 6241 §7.2, operation attribute: remove of absent data succeeds without changing anything.
     let mut m = store(true);
     let prior = m.snapshot(Datastore::Running);
     m.edit(
@@ -1188,8 +1188,8 @@ fn edit_remove_absent() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_default_none() {
-    // RFC 6241 §7.2, default-operation none (contrat §16.6) : sur un emplacement existant,
-    // un élément sans attribut operation ne modifie rien.
+    // RFC 6241 §7.2, default-operation none (contract §16.6): on an existing
+    // location, an element without an operation attribute changes nothing.
     let mut m = store(true);
     let prior = m.snapshot(Datastore::Running);
     m.edit(
@@ -1202,7 +1202,7 @@ fn edit_default_none() {
     .unwrap();
     assert_eq!(m.snapshot(Datastore::Running), prior);
     assert_eq!(entries(&running(&m)), initial());
-    // Sur un emplacement absent : data-missing (type application), datastore inchangé.
+    // On an absent location: data-missing (application type), datastore unchanged.
     let errors = m
         .edit(
             1,
@@ -1215,7 +1215,7 @@ fn edit_default_none() {
     single_tag(&errors, TagError::DataMissing);
     assert_eq!(errors[0].error_type, ErrorType::Application);
     assert_eq!(m.snapshot(Datastore::Running), prior);
-    // Une entrée portant un attribut operation est, elle, appliquée.
+    // An entry carrying an operation attribute, however, is applied.
     m.edit(
         1,
         Datastore::Running,
@@ -1234,7 +1234,7 @@ fn edit_default_none() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_default_replace() {
-    // RFC 6241 §7.2, default-operation replace : tout le datastore est remplacé.
+    // RFC 6241 §7.2, default-operation replace: the whole datastore is replaced.
     let mut m = store(true);
     m.edit(
         1,
@@ -1261,7 +1261,7 @@ const CREATE_E8: &str =
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_stop_on_error() {
-    // RFC 6241 §7.2, error-option stop-on-error : la première erreur arrête tout.
+    // RFC 6241 §7.2, error-option stop-on-error: the first error stops everything.
     let mut m = store(true);
     let prior = m.snapshot(Datastore::Running);
     let errors = m
@@ -1281,7 +1281,7 @@ fn edit_stop_on_error() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_stop_on_error_keeps_previous() {
-    // Contrat : stop-on-error garde les modifications déjà faites avant l'erreur.
+    // Contract: stop-on-error keeps the changes already made before the error.
     let mut m = store(true);
     let errors = m
         .edit(
@@ -1301,8 +1301,8 @@ fn edit_stop_on_error_keeps_previous() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_continue_on_error() {
-    // RFC 6241 §7.2, error-option continue-on-error : le reste est appliqué, toutes les
-    // erreurs sont rendues.
+    // RFC 6241 §7.2, error-option continue-on-error: the rest is applied, and all
+    // errors are returned.
     let mut m = store(true);
     let errors = m
         .edit(
@@ -1318,7 +1318,7 @@ fn edit_continue_on_error() {
     expected_1.extend(expected(&[("e8", Some("800"), None)]));
     assert_eq!(entries(&running(&m)), expected_1);
 
-    // Deux erreurs, un succès.
+    // Two errors, one success.
     let mut m = store(true);
     let errors = m
         .edit(
@@ -1337,9 +1337,9 @@ fn edit_continue_on_error() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_rollback_on_error() {
-    // La capacité :rollback-on-error n'est pas annoncée en J0, mais le magasin sait déjà
-    // l'appliquer : dès qu'une erreur survient, rien n'est modifié (même les changements
-    // réussis qui précèdent).
+    // The :rollback-on-error capability is not announced in J0, but the store already
+    // knows how to apply it: as soon as an error occurs, nothing is changed (even the
+    // successful changes preceding it).
     let mut m = store(true);
     let prior = m.snapshot(Datastore::Running);
     let errors = m
@@ -1359,7 +1359,7 @@ fn edit_rollback_on_error() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_invalid_root() {
-    // Contrat : une racine qui n'est pas <config> donne bad-element.
+    // Contract: a root that is not <config> gives bad-element.
     let mut m = store(true);
     let prior = m.snapshot(Datastore::Running);
     let errors = m
@@ -1379,7 +1379,7 @@ fn edit_invalid_root() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn list_leaves() {
-    // Une liste de feuilles : les entrées sont identifiées par leur texte, sans doublon.
+    // A list of leaves: entries are identified by their text, without duplicates.
     let mut m = store(true);
     m.edit(
         1,
@@ -1395,7 +1395,7 @@ fn list_leaves() {
         dns(&running(&m)),
         vec!["1.1.1.1".to_string(), "8.8.8.8".to_string()]
     );
-    // Le même merge une seconde fois ne change rien.
+    // The same merge a second time changes nothing.
     let prior = m.snapshot(Datastore::Running);
     m.edit(
         1,
@@ -1441,7 +1441,7 @@ fn copy_same_source_target() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn copy_config_to_candidate() {
-    // RFC 6241 §7.3 : la cible prend le contenu fourni.
+    // RFC 6241 §7.3: the target takes the provided content.
     let mut m = store(true);
     let config = interfaces_edit("<interface><name>e9</name><mtu>9</mtu></interface>");
     m.do_copy(1, Datastore::Candidate, CopySource::Config(config.clone()))
@@ -1457,7 +1457,7 @@ fn copy_config_to_candidate() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn copy_config_to_running() {
-    // RFC 6241 §7.3 : toute la configuration est remplacée, pas fusionnée.
+    // RFC 6241 §7.3: the whole configuration is replaced, not merged.
     let mut m = store(true);
     let config = interfaces_edit("<interface><name>e9</name><mtu>9</mtu></interface>");
     m.do_copy(1, Datastore::Running, CopySource::Config(config))
@@ -1470,7 +1470,7 @@ fn copy_config_to_running() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn copy_datastore_to_datastore() {
-    // RFC 6241 §7.3 : copie de running vers candidate.
+    // RFC 6241 §7.3: copy from running to candidate.
     let mut m = store(true);
     add_e8(&mut m, 1, Datastore::Running);
     assert!(
@@ -1503,7 +1503,7 @@ fn copy_blocked_by_lock() {
         .unwrap_err();
     assert_eq!(error.tag, TagError::InUse);
     assert_eq!(m.snapshot(Datastore::Running), prior);
-    // La session qui tient le verrou peut écrire.
+    // The session holding the lock can write.
     m.do_copy(
         1,
         Datastore::Running,
@@ -1516,7 +1516,7 @@ fn copy_blocked_by_lock() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn delete_running() {
-    // RFC 6241 §7.4 : on ne supprime pas running.
+    // RFC 6241 §7.4: running is not deleted.
     let mut m = store(true);
     let error = m.delete(1, Datastore::Running).unwrap_err();
     assert_eq!(error.tag, TagError::OperationNotSupported);
@@ -1534,7 +1534,7 @@ fn delete_locked_candidate() {
 }
 
 // ---------------------------------------------------------------------------
-// Magasin : candidate
+// Store: candidate
 // ---------------------------------------------------------------------------
 
 // exigence: RFC6241-8.3.4.1-MUST-2
@@ -1558,7 +1558,7 @@ fn candidate_commit() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn candidate_discard() {
-    // RFC 6241 §8.3.4.2 : discard-changes remet candidate à l'état de running.
+    // RFC 6241 §8.3.4.2: discard-changes resets candidate to the state of running.
     let mut m = store(true);
     add_e8(&mut m, 1, Datastore::Candidate);
     assert!(m.candidate_modified());
@@ -1577,7 +1577,7 @@ fn commit_running_locked_by_other_session() {
     let error = m.validate_candidate_datastore(1).unwrap_err();
     assert_eq!(error.tag, TagError::InUse);
     assert_eq!(running(&m), config_initial());
-    // La session qui tient le verrou de running peut valider.
+    // The session holding the lock on running can commit.
     m.validate_candidate_datastore(2).unwrap();
     assert!(entries(&running(&m)).contains_key("e8"));
 }
@@ -1585,7 +1585,7 @@ fn commit_running_locked_by_other_session() {
 // exigence: RFC6241-8.3.4.1-MUST-3
 #[test]
 fn lock_commit_other_session() {
-    // Le verrou de candidate tenu par la session 1 empêche la session 2 de valider.
+    // The lock on candidate held by session 1 prevents session 2 from committing.
     let mut m = store(true);
     m.acquire_lock(Datastore::Candidate, 1).unwrap();
     let error = m.validate_candidate_datastore(2).unwrap_err();
@@ -1596,7 +1596,7 @@ fn lock_commit_other_session() {
 }
 
 // ---------------------------------------------------------------------------
-// Magasin : verrous
+// Store: locks
 // ---------------------------------------------------------------------------
 
 // exigence: RFC6241-7.5-MUST-1, RFC6241-7.5-MUST-4
@@ -1616,7 +1616,7 @@ fn lock_denied() {
             .any(|n| n.name == "session-id" && n.text.as_deref() == Some("1")),
         "error-info doit porter le session-id du détenteur"
     );
-    // La session détentrice ne peut pas non plus reprendre son propre verrou.
+    // The holding session also cannot re-take its own lock.
     let error = m.acquire_lock(Datastore::Running, 1).unwrap_err();
     assert_eq!(error.tag, TagError::LockDenied);
     assert!(
@@ -1625,7 +1625,7 @@ fn lock_denied() {
             .iter()
             .any(|n| n.name == "session-id" && n.text.as_deref() == Some("1"))
     );
-    // Les deux datastores ont des verrous distincts.
+    // The two datastores have separate locks.
     m.acquire_lock(Datastore::Candidate, 2).unwrap();
     assert_eq!(m.lock_holder(Datastore::Candidate), Some(2));
     assert_eq!(m.lock_holder(Datastore::Running), Some(1));
@@ -1648,9 +1648,9 @@ fn lock_blocks_write() {
         .unwrap_err();
     single_tag(&errors, TagError::InUse);
     assert_eq!(m.snapshot(Datastore::Running), prior);
-    // La lecture reste permise à tous.
+    // Reading remains allowed for everyone.
     assert_eq!(running(&m), prior);
-    // La session détentrice écrit sans obstacle.
+    // The holding session writes without obstacle.
     m.edit(
         1,
         Datastore::Running,
@@ -1660,7 +1660,7 @@ fn lock_blocks_write() {
     )
     .unwrap();
     assert!(entries(&running(&m)).contains_key("e8"));
-    // Le verrou de running ne bloque pas candidate.
+    // The lock on running does not block candidate.
     add_e8(&mut m, 2, Datastore::Candidate);
 }
 
@@ -1672,7 +1672,7 @@ fn unlock_by_other_session() {
     let error = m.unlock(Datastore::Running, 2).unwrap_err();
     assert_eq!(error.tag, TagError::OperationFailed);
     assert_eq!(m.lock_holder(Datastore::Running), Some(1));
-    // Déverrouiller sans verrou : même erreur.
+    // Unlocking without a lock: same error.
     let error = m.unlock(Datastore::Candidate, 1).unwrap_err();
     assert_eq!(error.tag, TagError::OperationFailed);
 }
@@ -1691,7 +1691,7 @@ fn unlock_released() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn unlock_candidate_abandoned() {
-    // Contrat §13 (RFC 6241 §8.3.5.2) : rendre le verrou de candidate abandonne ses changements.
+    // Contract §13 (RFC 6241 §8.3.5.2): releasing the candidate lock abandons its changes.
     let mut m = store(true);
     m.acquire_lock(Datastore::Candidate, 1).unwrap();
     add_e8(&mut m, 1, Datastore::Candidate);
@@ -1704,14 +1704,14 @@ fn unlock_candidate_abandoned() {
 // exigence: RFC6241-7.5-MUST-4
 #[test]
 fn lock_candidate_modified() {
-    // RFC 6241 §7.5 : pas de verrou sur candidate si elle contient des changements non validés.
-    // Le contrat WP014 fixe le tag : operation-failed (lock-denied est réservé au verrou déjà tenu).
+    // RFC 6241 §7.5: no lock on candidate if it contains uncommitted changes.
+    // The WP014 contract fixes the tag: operation-failed (lock-denied is reserved for a lock already held).
     let mut m = store(true);
     add_e8(&mut m, 2, Datastore::Candidate);
     let error = m.acquire_lock(Datastore::Candidate, 1).unwrap_err();
     assert_eq!(error.tag, TagError::OperationFailed);
     assert_eq!(m.lock_holder(Datastore::Candidate), None);
-    // Une fois les changements abandonnés, le verrou est accordé.
+    // Once the changes are abandoned, the lock is granted.
     m.abandon_candidate(2);
     m.acquire_lock(Datastore::Candidate, 1).unwrap();
     assert_eq!(m.lock_holder(Datastore::Candidate), Some(1));
@@ -1720,7 +1720,7 @@ fn lock_candidate_modified() {
 // exigence: RFC6241-2.1-MUST-2
 #[test]
 fn session_end_released() {
-    // RFC 6241 §2.1 : les ressources d'une connexion sont libérées à sa fermeture.
+    // RFC 6241 §2.1: a connection's resources are released when it is closed.
     let mut m = store(true);
     m.acquire_lock(Datastore::Running, 1).unwrap();
     m.acquire_lock(Datastore::Candidate, 1).unwrap();
@@ -1729,10 +1729,10 @@ fn session_end_released() {
     m.release_session(1);
     assert_eq!(m.lock_holder(Datastore::Running), None);
     assert_eq!(m.lock_holder(Datastore::Candidate), None);
-    // Les changements de candidate faits sous verrou sont abandonnés.
+    // Candidate changes made under lock are abandoned.
     assert!(!m.candidate_modified());
     assert_eq!(candidate(&m), running(&m));
-    // Les verrous sont pris par la session suivante sans erreur.
+    // Locks are taken by the next session without error.
     m.acquire_lock(Datastore::Running, 2).unwrap();
     m.acquire_lock(Datastore::Candidate, 2).unwrap();
 }
@@ -1740,8 +1740,8 @@ fn session_end_released() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn session_end_without_lock_keeps_candidate() {
-    // Une session qui ne tenait pas le verrou de candidate n'abandonne rien en partant ;
-    // elle ne libère pas non plus les verrous des autres.
+    // A session that did not hold the candidate lock abandons nothing when it leaves;
+    // it also does not release the locks of other sessions.
     let mut m = store(true);
     m.acquire_lock(Datastore::Running, 2).unwrap();
     add_e8(&mut m, 3, Datastore::Candidate);
@@ -1752,7 +1752,7 @@ fn session_end_without_lock_keeps_candidate() {
 }
 
 // ---------------------------------------------------------------------------
-// Magasin : instantané et lignes
+// Store: snapshot and lines
 // ---------------------------------------------------------------------------
 
 // exigence: BRIEF-BANC-2
@@ -1773,8 +1773,8 @@ fn snapshot_is_a_copy() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn shared_store_initial_config() {
-    // La configuration initiale est partagée par Arc et copiée à la première modification :
-    // modifier un magasin ne doit jamais changer l'autre ni la configuration partagée.
+    // The initial configuration is shared via Arc and copied on first modification:
+    // modifying one store must never change the other one nor the shared configuration.
     let shared_flag = Arc::new(config_initial());
     let mut a = SimulatedStore::new(schema(), Some(Arc::clone(&shared_flag)), true).unwrap();
     let b = SimulatedStore::new(schema(), Some(Arc::clone(&shared_flag)), true).unwrap();
@@ -1795,11 +1795,11 @@ fn line_count() {
             .count()
     };
     assert_eq!(m.line_count(Datastore::Running), count(&m));
-    // data (2) + interfaces (2) + 2 interfaces de 2 + 3 lignes + systeme (2) + dns (1).
+    // data (2) + interfaces (2) + 2 interfaces of 2 + 3 lines + system (2) + dns (1).
     assert_eq!(m.line_count(Datastore::Running), 17);
     add_e8(&mut m, 1, Datastore::Running);
     assert_eq!(m.line_count(Datastore::Running), count(&m));
     assert_eq!(m.line_count(Datastore::Running), 22);
-    // candidate n'a pas changé.
+    // candidate did not change.
     assert_eq!(m.line_count(Datastore::Candidate), 17);
 }

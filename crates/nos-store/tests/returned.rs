@@ -1,9 +1,9 @@
-//! Tests d'acceptation (WP213T) : préparation d'un retour en arrière et contrôle de fraîcheur de
-//! `nos-store` (contrat WP202, § 4 ; corps de WP213).
+//! WP213T acceptance tests: preparation of a rollback and freshness check of
+//! `nos-store` (WP202 contract, § 4; WP213 body).
 //!
-//! Le module YANG `example-rt` est inventé pour ces tests. Chaque config est décrite par un petit modèle
-//! en mémoire (`Model` : interface -> feuille -> valeur) qui sert d'oracle. Le magasin n'écrit pas
-//! le retour : les tests simulent l'étape finale (la transaction de M4) avec `validate_commit`.
+//! The YANG module `example-rt` is invented for these tests. Each config is described by a small in-memory model
+//! (`Model`: interface -> leaf -> value) that serves as the oracle. The store does not write
+//! the rollback: the tests simulate the final step (the M4 transaction) with `validate_commit`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -36,7 +36,7 @@ module ex-rt {
 }
 "#;
 
-/// Même module avec une révision : une autre empreinte de schéma.
+/// Same module with a revision: a different schema fingerprint.
 const EXAMPLE_RT_OTHER: &str = r#"
 module ex-rt {
   yang-version 1.1; namespace "urn:nos:test:rt"; prefix rt;
@@ -91,7 +91,7 @@ fn n(x: u64) -> CommitNumber {
     CommitNumber(x)
 }
 
-/// Modèle d'une config : interface -> (feuille -> valeur).
+/// Model of a config: interface -> (leaf -> value).
 type Model = BTreeMap<String, BTreeMap<String, String>>;
 
 /// `model(&[("eth0", &[("description", "a")])])`.
@@ -129,7 +129,7 @@ fn leaf(interface: &str, name: &str) -> DataPath {
     cur_path(&format!("{ROOT}/interface[name='{interface}']/{name}"))
 }
 
-/// Applique une différence à une copie de l'arbre.
+/// Applies a diff to a copy of the tree.
 fn applied(tree: &DataTree, d: &Difference) -> DataTree {
     let mut copy = tree.clone();
     succeeded(apply(&mut copy, d), "application de la différence");
@@ -147,7 +147,7 @@ fn ignored_names(p: &PrepareReturn) -> Vec<String> {
     p.ignored_fields.iter().map(|i| i.device.to_string()).collect()
 }
 
-/// Ce que M4 écrit à la fin d'un retour : (équipement, base, différence) de chaque équipement.
+/// What M4 writes at the end of a rollback: (device, base, diff) of each device.
 fn return_operations(p: &PrepareReturn) -> Vec<(DeviceId, CommitNumber, Difference)> {
     p.devices
         .iter()
@@ -161,7 +161,7 @@ fn return_operations(p: &PrepareReturn) -> Vec<(DeviceId, CommitNumber, Differen
         .collect()
 }
 
-/// Magasin en mémoire et oracle : tout ce qui est écrit par `write` est aussi noté dans le modèle.
+/// In-memory store and oracle: everything written by `write` is also recorded in the model.
 struct Bench {
     store: Store,
     last: u64,
@@ -195,7 +195,7 @@ impl Bench {
         number_value
     }
 
-    /// Un commit qui écrit la config de chaque équipement donné (crée la fiche si besoin).
+    /// A commit that writes the config of each given device (creates the record if needed).
     fn write(&mut self, ops: &[(&str, Model)]) -> CommitNumber {
         let mut changes = Vec::new();
         let number_value = self.last + 1;
@@ -220,7 +220,7 @@ impl Bench {
         self.validate("commit de test", changes)
     }
 
-    /// Un commit qui retire la fiche (et donc la config) de l'équipement.
+    /// A commit that removes the device's record (and therefore its config).
     fn remove(&mut self, e: &str) -> CommitNumber {
         self.records.remove(e);
         self.versions.remove(e);
@@ -234,7 +234,7 @@ impl Bench {
         )
     }
 
-    /// Un commit qui remet seulement la fiche de l'équipement (sans config).
+    /// A commit that only restores the device's record (without config).
     fn restore_record(&mut self, e: &str) -> CommitNumber {
         self.records.insert(e.to_owned());
         self.validate(
@@ -246,7 +246,7 @@ impl Bench {
         )
     }
 
-    /// Écrit des différences telles quelles (étape finale d'un retour) avec leur version de base.
+    /// Writes diffs as is (final step of a rollback), with their base version.
     fn write_differences(
         &mut self,
         message: &str,
@@ -265,7 +265,7 @@ impl Bench {
         self.validate(message, changes)
     }
 
-    /// Config de `e` à la version `k` (panique si l'équipement n'en a pas).
+    /// Config of `e` at version `k` (panics if the device has none).
     fn has_version(&self, e: &str, k: u64) -> DataTree {
         match succeeded(
             self.store.read_version(&id(e), n(k), &ctx()),
@@ -296,7 +296,7 @@ impl Bench {
     }
 }
 
-/// v1, v2, v3 sur `r1` et `r2` (un commit par version, les deux équipements à chaque fois).
+/// v1, v2, v3 on `r1` and `r2` (one commit per version, both devices each time).
 fn three_versions() -> Bench {
     let mut b = Bench::new();
     b.write(&[
@@ -342,7 +342,7 @@ fn three_versions() -> Bench {
     b
 }
 
-/// v1, v2, v3 sur `r1` et `r2`, avec `r3` ajouté en v3.
+/// v1, v2, v3 on `r1` and `r2`, with `r3` added in v3.
 fn r3_added_in_v3() -> Bench {
     let mut b = Bench::new();
     b.write(&[
@@ -361,7 +361,7 @@ fn r3_added_in_v3() -> Bench {
     b
 }
 
-/// Fournisseur qui ne connaît rien.
+/// Provider that knows nothing.
 struct WithoutSchema;
 
 impl SchemasProvider for WithoutSchema {
@@ -401,7 +401,7 @@ fn return_prepared_reverts_to_target() {
             "{e} a changé depuis v1 : la différence n'est pas vide"
         );
     }
-    // Même résultat sur un instantané.
+    // Same result on a snapshot.
     let view = succeeded(b.store.reading(), "lecture");
     let p2 = succeeded(
         view.prepare_return(n(1), &everything(), &ctx()),
@@ -426,15 +426,15 @@ fn return_application_new_version_history_intact() {
     assert_eq!(number_value, n(4));
     assert_eq!(b.has_version("r1", 4), b.has_version("r1", 1));
     assert_eq!(b.has_version("r2", 4), b.has_version("r2", 1));
-    // L'historique est intact.
+    // The history is intact.
     assert_eq!(b.has_version("r1", 2), v2_r1);
     assert_eq!(b.has_version("r1", 3), v3_r1);
     assert_eq!(b.has_version("r2", 2), v2_r2);
     assert_eq!(b.has_version("r2", 3), v3_r2);
     let after_log = b.log();
     assert_eq!(after_log.len(), before_log.len() + 1);
-    // Le journal va du plus récent au plus ancien : le commit de retour est en tête, l'ancien
-    // historique est intact en suffixe.
+    // The log goes from newest to oldest: the rollback commit is at the head, the old history
+    // is intact as a suffix.
     assert_eq!(after_log[0].number_value, n(4));
     assert_eq!(after_log[0].message, "retour vers la version 1");
     assert_eq!(after_log[1..], before_log[..]);
@@ -507,7 +507,7 @@ fn return_device_added_after_target_ignored() {
             reason: IgnoreReason::WithoutTargetConfig,
         }]
     );
-    // On applique le retour : la config de r3 reste.
+    // We apply the rollback: the config of r3 stays.
     let number_value = b.write_differences(&return_message(n(1)), return_operations(&p));
     assert_eq!(b.has_version("r3", number_value.0), config_r3);
 }
@@ -523,7 +523,7 @@ fn return_device_explicit_without_config_error() {
         matches!(&r, Err(StorageError::RollbackImpossible { device, .. }) if *device == id("r3")),
         "{r:?}"
     );
-    // Nommé avec d'autres : l'erreur est la même, rien de partiel.
+    // Named with others: the error is the same, nothing partial.
     let r = b
         .store
         .prepare_return(n(1), &devices(&["r1", "r3"]), &ctx());
@@ -624,7 +624,7 @@ fn return_conflict_same_branch() {
     // exigence: NSO-TXN-CONCURRENCE-04
     let mut b = three_versions();
     let p = b.prepare(1, &devices(&["r1"]));
-    // Après la préparation, un commit change la feuille que le retour doit restaurer.
+    // After preparation, a commit changes the leaf that the rollback must restore.
     b.write(&[(
         "r1",
         model(&[
@@ -657,7 +657,7 @@ fn return_write_elsewhere_accepted() {
     // exigence: NSO-TXN-CONCURRENCE-04
     let mut b = three_versions();
     let p = b.prepare(1, &devices(&["r1"]));
-    // Autre branche du même équipement : eth7 (le retour touche eth0 et eth1).
+    // Other branch of the same device: eth7 (the rollback touches eth0 and eth1).
     let v4 = b.write(&[(
         "r1",
         model(&[
@@ -671,14 +671,14 @@ fn return_write_elsewhere_accepted() {
     let c = &targets[0];
     assert_eq!(c.device, id("r1"));
     assert_eq!(c.base, v4, "base = la version trouvée");
-    // La cible contient le retour ET l'écriture ailleurs.
+    // The target contains the rollback AND the write elsewhere.
     let expected = model(&[
         ("eth0", &[("description", "a1")]),
         ("eth1", &[("mtu", "1500")]),
         ("eth7", &[("mtu", "9")]),
     ]);
     assert_eq!(c.target, tree_of(&expected));
-    // On l'écrit comme le fait M4 : diff(base relue, cible), avec la base.
+    // We write it as M4 does: diff(base re-read, target), with the base.
     let base_reread = b.has_version("r1", c.base.0);
     let d = succeeded(diff(&base_reread, &c.target), "différence");
     let v5 = b.write_differences(
@@ -701,7 +701,7 @@ fn return_write_elsewhere_then_return_guard() {
     b.write(&[("r1", elsewhere)]);
     let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "fraîcheur");
     let c = &targets[0];
-    // La cible périmée de la préparation ne contient pas l'écriture ailleurs : l'envoyer l'effacerait.
+    // The target stale from preparation does not contain the write elsewhere: sending it would erase it.
     assert_ne!(c.target, p.devices[0].target);
     let base_reread = b.has_version("r1", c.base.0);
     let d = succeeded(diff(&base_reread, &c.target), "différence");
@@ -724,7 +724,7 @@ fn return_write_elsewhere_then_return_guard() {
 #[test]
 fn return_target_rendered_guards_return_difference() {
     // exigence: NSO-TXN-CONCURRENCE-04
-    // R11 : diff(config trouvée, cible) touche les mêmes chemins que la différence du retour.
+    // R11: diff(config found, target) touches the same paths as the rollback diff.
     let mut b = three_versions();
     let p = b.prepare(1, &devices(&["r1"]));
     b.write(&[(
@@ -820,7 +820,7 @@ fn return_is_empty() {
     let b = three_versions();
     assert!(!b.prepare(1, &everything()).is_empty());
     assert!(b.prepare(3, &everything()).is_empty());
-    // Les ignorés ne comptent pas : r1 inchangé depuis v1, r3 ajouté après.
+    // The ignored ones do not count: r1 unchanged since v1, r3 added afterwards.
     let mut c = Bench::new();
     c.write(&[("r1", model(&[("eth0", &[("description", "a1")])]))]);
     c.write(&[("r3", model(&[("eth0", &[("description", "c")])]))]);
@@ -833,7 +833,7 @@ fn return_is_empty() {
 fn return_incompatible_schema() {
     // exigence: BRIEF-SIG-3
     let mut b = Bench::new();
-    // v1 : r1 écrit avec l'autre schéma.
+    // v1: r1 written with the other schema.
     let m1 = model(&[("eth0", &[("description", "a1")])]);
     let other = tree_with(ctx_other(), &m1);
     let empty_other = DataTree::new(ctx_other());
@@ -851,7 +851,7 @@ fn return_incompatible_schema() {
             },
         ],
     );
-    // v2 : r1 retiré puis recréé avec le schéma courant, dans le même commit.
+    // v2: r1 removed then recreated with the current schema, in the same commit.
     let m2 = model(&[("eth0", &[("description", "a2")])]);
     b.validate(
         "schéma courant",
@@ -892,8 +892,8 @@ fn return_absent_schema() {
     let r = b.store.prepare_return(n(1), &everything(), &WithoutSchema);
     assert!(matches!(r, Err(StorageError::SchemaAbsent { .. })));
     let p = b.prepare(1, &everything());
-    // Écriture ailleurs sur r1 (branche non touchée par le retour) : la version a bougé, le contrôle
-    // doit donc relire la config, ce qui demande le schéma. Sans écriture, il accepterait sans schéma.
+    // Write elsewhere on r1 (branch not touched by the rollback): the version has moved, so the check
+    // must re-read the config, which requires the schema. Without a write, it would accept without schema.
     b.write(&[(
         "r1",
         model(&[
@@ -937,7 +937,7 @@ fn return_deterministic_order() {
     for e in ["eq2", "eq3", "eq1"] {
         b.write(&[(e, model(&[("eth0", &[("description", "v2")])]))]);
     }
-    // Ajoutés après la cible, dans le désordre : ils seront ignorés.
+    // Added after the target, out of order: they will be ignored.
     for e in ["zz", "aa", "mm"] {
         b.write(&[(e, model(&[("eth0", &[("description", "x")])]))]);
     }

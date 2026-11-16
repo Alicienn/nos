@@ -1,8 +1,8 @@
-//! Tests d'acceptation du parcours de proposition J7 (contrat WP701, §6).
+//! Acceptance tests for the J7 proposal flow (contract WP701, §6).
 //!
-//! Tous les contenus YANG de ce fichier sont inventés. Le contrat impose que la proposition
-//! conserve le plan montré, que les décisions soient auditées et que le déploiement refuse une
-//! empreinte devenue différente.
+//! All the YANG contents of this file are invented. The contract requires that the proposal
+//! keeps the plan shown, that decisions are audited, and that the deployment refuses a
+//! fingerprint that has become different.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -510,8 +510,8 @@ async fn test_prop_deploy_via_waves() {
 // exigence: BRIEF-PRUD-2
 fn test_prop_blocked_by_rule() {
     let mut bench = bench(true);
-    // Correction de l'orchestrateur (2026-11-15) : les règles standard ne visent pas le module de
-    // laboratoire ; une règle bloquante sur `system` rend le plan réellement contraire à une règle.
+    // Orchestrator correction (2026-11-15): the standard rules do not target the laboratory
+    // module; a blocking rule on `system` makes the plan actually contrary to a rule.
     bench.workflow.rules = Arc::new(
         RuleSet::compile(vec![RuleDefinition {
             name: "systeme-protege".into(),

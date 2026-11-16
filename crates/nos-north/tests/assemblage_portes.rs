@@ -1,25 +1,25 @@
-//! Tests d'acceptation verrouillés (WP427T) : assemblage des portes d'entrée de `nos-north`
-//! (routeur RESTCONF, serveur NETCONF, CLI interactive, démarrage et arrêt groupés).
+//! Locked acceptance tests (WP427T): assembly of the `nos-north` entry gates
+//! (RESTCONF router, NETCONF server, interactive CLI, grouped startup and shutdown).
 //!
-//! Écrits contre le contrat WP402 (§ 2 à § 6, point n° 15) et contre l'interface d'assemblage décrite
-//! dans le rapport `agentwork/reports/wp427t.md` (le contrat ne fixe pas les noms de l'assemblage :
-//! forme indicative `fn router(Arc<ListenersContext>) -> axum::Router`). Interface utilisée :
+//! Written against the WP402 contract (§ 2 to § 6, point no. 15) and against the assembly
+//! interface described in the `agentwork/reports/wp427t.md` report (the contract does not fix the names of the assembly:
+//! indicative form `fn router(Arc<ListenersContext>) -> axum::Router`). Interface used:
 //!
-//! - `restconf::router(Arc<ListenersContext>) -> axum::Router` ;
+//! - `restconf::router(Arc<ListenersContext>) -> axum::Router`;
 //! - `restconf::start_https(SocketAddr, &ConfigTls, Arc<ListenersContext>) -> Result<HttpsServer, NorthError>`,
-//!   `HttpsServer::{local_address, stop}` ;
-//! - `netconf_server::start(&ConfigSsh, Arc<ListenersContext>) -> Result<SshServer, NorthError>` ;
-//! - `cli_interactive::start(&ConfigSsh, Arc<ListenersContext>) -> Result<SshServer, NorthError>` ;
+//!   `HttpsServer::{local_address, stop}`;
+//! - `netconf_server::start(&ConfigSsh, Arc<ListenersContext>) -> Result<SshServer, NorthError>`;
+//! - `cli_interactive::start(&ConfigSsh, Arc<ListenersContext>) -> Result<SshServer, NorthError>`;
 //! - `restconf::start_listeners(&ConfigListeners, Arc<ListenersContext>) -> Result<Listeners, NorthError>`,
 //!   `Listeners::{https_address, netconf_address, cli_address, stop}`.
 //!
-//! Banc : un faux cœur en mémoire (`FakeCore`, il note chaque appel), un `Authenticator` de test
-//! (un seul utilisateur), un certificat TLS et une clé d'hôte SSH générés pendant le test (`rcgen`,
-//! `russh`), écrits dans un dossier temporaire supprimé par une garde `Drop`. Clients : HTTPS brut
-//! (`tokio-rustls`), client NETCONF de `nos-testkit`, client SSH `russh` pour la CLI.
+//! Testbed: a fake in-memory core (`FakeCore`, it records each call), a test `Authenticator`
+//! (a single user), a TLS certificate and an SSH host key generated during the test (`rcgen`,
+//! `russh`), written to a temporary folder deleted by a `Drop` guard. Clients: raw HTTPS
+//! (`tokio-rustls`), NETCONF client from `nos-testkit`, SSH client `russh` for the CLI.
 //!
-//! Tant que l'assemblage (WP427) et les sous-modules (WP412 à WP419) ne sont pas codés, ces tests
-//! échouent (`unimplemented!` du contrat) : c'est attendu.
+//! As long as the assembly (WP427) and the submodules (WP412 to WP419) are not coded, these tests
+//! fail (`unimplemented!` of the contract): this is expected.
 
 #[cfg(test)]
 mod tests {
@@ -59,15 +59,15 @@ mod tests {
     use tokio::net::TcpStream;
 
     // ---------------------------------------------------------------------------------------
-    // Constantes et petits outils
+    // Constants and small helpers
     // ---------------------------------------------------------------------------------------
 
-    /// Utilisateur et mot de passe de test (valeurs de test, propres à ce fichier).
+    /// Test user and password (test values, specific to this file).
     const USER: &str = "alice";
     const PASSWORD: &str = "mot-de-passe-de-test-427";
-    /// Valeur de la feuille servie par le faux cœur.
+    /// Value of the leaf served by the fake core.
     const HOST_NAME: &str = "routeur-test-427";
-    /// Délai maximal d'une attente de test.
+    /// Maximum duration of a test wait.
     const TIMEOUT: Duration = Duration::from_secs(20);
 
     const MODULE_EXAMPLE: &str = r#"
@@ -82,7 +82,7 @@ module ex {
 }
 "#;
 
-    /// Attend qu'une condition devienne vraie (au plus `TIMEOUT`), sinon échoue avec `what`.
+    /// Waits until a condition becomes true (at most `TIMEOUT`), otherwise fails with `what`.
     async fn wait(what: &str, mut condition: impl FnMut() -> bool) {
         let limit = tokio::time::Instant::now() + TIMEOUT;
         while !condition() {
@@ -94,7 +94,7 @@ module ex {
         }
     }
 
-    /// Un port TCP libre de 127.0.0.1 (rendu aussitôt : il peut être repris par l'assemblage).
+    /// A free TCP port on 127.0.0.1 (returned immediately: it can be reused by the assembly).
     fn port_free() -> u16 {
         let listen = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port libre");
         listen.local_addr().expect("adresse locale").port()
@@ -133,7 +133,7 @@ module ex {
         output
     }
 
-    /// Dossier temporaire unique, supprimé à la fin du test.
+    /// Unique temporary folder, deleted at the end of the test.
     struct Folder(PathBuf);
 
     impl Folder {
@@ -170,10 +170,10 @@ module ex {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Faux cœur et faux authentificateur
+    // Fake core and fake authenticator
     // ---------------------------------------------------------------------------------------
 
-    /// Ce que le faux cœur a vu.
+    /// What the fake core saw.
     #[derive(Default)]
     struct State {
         reads_config: usize,
@@ -185,8 +185,8 @@ module ex {
         terminated_items: Vec<u32>,
     }
 
-    /// Faux cœur en mémoire : sert une feuille `/example:system/name-host`, note chaque appel, tient les
-    /// verrous des sessions et les libère à `session_terminated`. Les opérations hors sujet refusent.
+    /// In-memory fake core: serves a `/example:system/name-host` leaf, records each call, holds the session
+    /// locks and releases them at `session_terminated`. Off-topic operations refuse.
     struct FakeCore {
         schema: Arc<YangContext>,
         state: Mutex<State>,
@@ -434,7 +434,7 @@ module ex {
         }
     }
 
-    /// Un seul utilisateur, par mot de passe seulement.
+    /// A single user, by password only.
     struct FakeAuth;
 
     impl Authenticator for FakeAuth {
@@ -479,7 +479,7 @@ module ex {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Banc : matériel de chiffrement, contexte, démarrages
+    // Testbed: encryption material, context, startups
     // ---------------------------------------------------------------------------------------
 
     struct Bench {
@@ -512,7 +512,7 @@ module ex {
 
     fn bench_with_limits(limits: ListenerLimits) -> Bench {
         let folder = Folder::new();
-        // Certificat TLS du serveur (auto-signé, valable pour « localhost »).
+        // TLS server certificate (self-signed, valid for "localhost").
         let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
             .expect("certificat de test");
         let path_cert = folder.file("serveur.pem");
@@ -520,7 +520,7 @@ module ex {
         write_private(&path_cert, ck.cert.pem().as_bytes());
         write_private(&key_path, ck.signing_key.serialize_pem().as_bytes());
         let der = ck.cert.der().to_vec();
-        // Clé d'hôte SSH Ed25519, au format OpenSSH.
+        // SSH Ed25519 host key, in OpenSSH format.
         let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("clé d'hôte");
         let key = russh::keys::decode_secret_key(&pair.serialize_pem(), None)
             .expect("lecture de la clé d'hôte");
@@ -568,7 +568,7 @@ module ex {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Client HTTPS brut
+    // Raw HTTPS client
     // ---------------------------------------------------------------------------------------
 
     struct HttpResponse {
@@ -643,8 +643,8 @@ module ex {
         }
     }
 
-    /// Une requête HTTPS (TLS vérifié contre le certificat du banc) ; les erreurs d'écriture ou de
-    /// lecture tardives sont ignorées (le serveur peut répondre puis couper).
+    /// An HTTPS request (TLS verified against the testbed certificate); late write or read errors
+    /// are ignored (the server may respond then cut the connection).
     async fn send_request(
         b: &Bench,
         port: u16,
@@ -723,7 +723,7 @@ module ex {
         }
     }
 
-    /// Connexion SSH authentifiée par mot de passe ; `Err(reason)` si elle échoue.
+    /// SSH connection authenticated by password; `Err(reason)` if it fails.
     async fn ssh_connection(
         port: u16,
         name: &str,
@@ -751,7 +751,7 @@ module ex {
         }
     }
 
-    /// Terminal de la CLI : canal `shell` avec `pty`.
+    /// CLI terminal: `shell` channel with `pty`.
     struct Terminal {
         handle: client::Handle<AcceptAll>,
         channel: russh::Channel<client::Msg>,
@@ -780,7 +780,7 @@ module ex {
     }
 
     impl Terminal {
-        /// Lit jusqu'à ce que le texte reçu contienne `pattern` ; `Err(text reçu)` sinon.
+        /// Reads until the received text contains `pattern`; `Err(text reçu)` otherwise.
         async fn read_until(&mut self, pattern: &str) -> Result<(), String> {
             let limit = tokio::time::Instant::now() + TIMEOUT;
             while !self.received.contains(pattern) {
@@ -804,7 +804,7 @@ module ex {
                 .expect("envoi d'une ligne à la CLI");
         }
 
-        /// `true` si le canal est fermé (fin ou fermeture) avant le délai.
+        /// `true` if the channel is closed (end or close) before the timeout.
         async fn wait_end(&mut self) -> bool {
             let limit = tokio::time::Instant::now() + TIMEOUT;
             loop {
@@ -825,8 +825,8 @@ module ex {
         }
     }
 
-    /// `true` si le serveur refuse la demande déjà envoyée sur ce canal (échec, fermeture), `false`
-    /// s'il l'accepte (succès) ou ne répond pas.
+    /// `true` if the server refuses the request already sent on this channel (failure, close), `false`
+    /// if it accepts it (success) or does not respond.
     async fn request_denied(channel: &mut russh::Channel<client::Msg>) -> bool {
         let limit = tokio::time::Instant::now() + TIMEOUT;
         loop {
@@ -865,7 +865,7 @@ module ex {
             .expect("session NETCONF")
     }
 
-    /// Exécute un futur avec le délai général.
+    /// Runs a future with the general timeout.
     async fn bound<T>(what: &str, future: impl Future<Output = T>) -> T {
         match tokio::time::timeout(TIMEOUT, future).await {
             Ok(v) => v,
@@ -877,7 +877,7 @@ module ex {
     // RESTCONF
     // ---------------------------------------------------------------------------------------
 
-    // A-01 : `host-meta` ne porte qu'un lien `restconf`, vers la racine, et se lit sans authentification.
+    // A-01: `host-meta` carries only one `restconf` link, to the root, and is readable without authentication.
     // exigence: RFC8040-3.1-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restconf_host_meta_to_root() {
@@ -906,7 +906,7 @@ module ex {
         server.stop().await;
     }
 
-    // A-02 : `GET <root>/data` est relayé à `data::process` : la donnée du faux cœur est servie.
+    // A-02: `GET <root>/data` is relayed to `data::process`: the fake core's data is served.
     // exigence: RFC8040-4.3-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restconf_data_relays_to_data() {
@@ -948,9 +948,9 @@ module ex {
         server.stop().await;
     }
 
-    // A-03 : `POST <root>/operations/example:reset` est relayé à `operations::process`, et la liste
-    // de `/operations` annonce la RPC du module.
-    // exigence: RFC8040-3.3.2-MUST-1
+    // A-03: `POST <root>/operations/example:reset` is relayed to `operations::process`, and the
+    // list of `/operations` announces the module's
+    // RPC. exigence: RFC8040-3.3.2-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restconf_operations_relayed() {
         let b = bench();
@@ -999,7 +999,7 @@ module ex {
         server.stop().await;
     }
 
-    // A-04 : un chemin inconnu rend `404` avec un corps `ietf-restconf:errors` au type `yang-data`.
+    // A-04: an unknown path returns `404` with a body `ietf-restconf:errors` of type `yang-data`.
     // exigence: RFC8040-7.1-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restconf_unknown_path_404_error_body() {
@@ -1046,7 +1046,7 @@ module ex {
         server.stop().await;
     }
 
-    // A-05 : une méthode non permise rend `405`, `Allow` et le corps d'erreur RESTCONF.
+    // A-05: a method not allowed returns `405`, `Allow` and the RESTCONF error body.
     // exigence: RFC8040-7.1-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restconf_method_not_permitted_405() {
@@ -1099,8 +1099,8 @@ module ex {
         server.stop().await;
     }
 
-    // A-06 : sans authentification `401` (avec `WWW-Authenticate`) pour data, operations et
-    // restconf-state ; `host-meta` reste accessible ; le cœur n'est jamais appelé.
+    // A-06: without authentication `401` (with `WWW-Authenticate`) for data, operations and
+    // restconf-state; `host-meta` remains accessible; the core is never called.
     // exigence: RFC8040-2.5-MUST-1, RFC8040-12-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restconf_authentication_except_host_meta() {
@@ -1183,7 +1183,7 @@ module ex {
         server.stop().await;
     }
 
-    // A-07 : des octets HTTP en clair envoyés au port HTTPS ne ramènent aucune donnée.
+    // A-07: plain HTTP bytes sent to the HTTPS port return no data.
     // exigence: RFC8040-2.1-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restconf_plain_http_refused() {
@@ -1206,13 +1206,13 @@ module ex {
             );
         }
         assert_eq!(b.core.reads_config(), 0, "le cœur n'est pas appelé");
-        // La porte continue de servir en TLS.
+        // The gate continues to serve over TLS.
         let r = send_request(&b, port, "GET", "/.well-known/host-meta", None, &[], &[]).await;
         assert_eq!(r.status, 200, "la porte HTTPS reste en service");
         server.stop().await;
     }
 
-    // A-08 : un paramètre inconnu rend `400` (décision de `request::parse`), sans lecture du cœur.
+    // A-08: an unknown parameter returns `400` (decision of `request::parse`), without reading the core.
     // exigence: RFC8040-4.8-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restconf_unknown_parameter_400() {
@@ -1254,8 +1254,8 @@ module ex {
         server.stop().await;
     }
 
-    // A-09 : la racine, `yang-library-version` et `restconf-state` sont relayés à `discovery::process`
-    // (le cœur ne lit aucune donnée pour eux).
+    // A-09: the root, `yang-library-version` and `restconf-state` are relayed to `discovery::process`
+    // (the core reads no data for them).
     // exigence: RFC8040-3.3-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restconf_discovery_relayed() {
@@ -1330,8 +1330,8 @@ module ex {
         server.stop().await;
     }
 
-    // A-10 : un corps plus grand que la limite rend `413` et rien n'est relayé ; la porte reste en service.
-    // La limite est abaissée à 4 Kio pour ne pas envoyer 16 Mio (valeur par défaut du contrat).
+    // A-10: a body larger than the limit returns `413` and nothing is relayed; the gate stays in service.
+    // The limit is lowered to 4 KiB so as not to send 16 MiB (contract default value).
     // exigence: BRIEF-TEST-7
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restconf_body_too_large_413() {
@@ -1398,11 +1398,11 @@ module ex {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Serveur NETCONF
+    // NETCONF server
     // ---------------------------------------------------------------------------------------
 
-    // N-01 : une session SSH sur le sous-système `netconf` : `hello`, puis `get-config` relayé aux
-    // opérations (le faux cœur est lu avec l'identité et le numéro de session).
+    // N-01 : an SSH session on the subsystem `netconf` : `hello`, then `get-config` relayed to the
+    // operations (the fake core is read with the identity and the session number).
     // exigence: RFC6241-2.3-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn netconf_get_config_relays() {
@@ -1435,8 +1435,8 @@ module ex {
         server.stop().await;
     }
 
-    // N-02 : le `hello` annonce `base:1.1`, `:candidate` et `:confirmed-commit:1.1` (écart voulu,
-    // décision J4-netconf-capacites) et toute la liste du contrat, sans `:url` ni `:startup`.
+    // N-02 : the `hello` advertises `base:1.1`, `:candidate` and `:confirmed-commit:1.1` (intended deviation,
+    // decision J4-netconf-capacites) and the whole contract list, without `:url` or `:startup`.
     // exigence: RFC6241-8.1-MUST-2, NSO-NB-NCCAPA-02
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn netconf_hello_candidate_and_confirmed_commit() {
@@ -1492,7 +1492,7 @@ module ex {
         server.stop().await;
     }
 
-    // N-03 : un utilisateur inconnu est refusé par SSH, sans aucun échange NETCONF ni session ouverte.
+    // N-03 : an unknown user is rejected by SSH, without any NETCONF exchange or open session.
     // exigence: RFC6242-6-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn netconf_unknown_user_refused() {
@@ -1515,13 +1515,13 @@ module ex {
             "aucune session n'est ouverte"
         );
         assert_eq!(b.core.reads_config(), 0, "aucun échange avec le cœur");
-        // Le serveur sert toujours un utilisateur connu.
+        // The server always serves a known user.
         let session = netconf_ok(port).await;
         let _ = session.close_session().await;
         server.stop().await;
     }
 
-    // N-04 : `shell` et `exec` sont refusés sur le port NETCONF.
+    // N-04 : `shell` and `exec` are rejected on the NETCONF port.
     // exigence: BRIEF-SEC-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn netconf_shell_and_exec_refused() {
@@ -1559,8 +1559,8 @@ module ex {
         server.stop().await;
     }
 
-    // N-05 : à la fin d'une session (close-session, puis coupure brutale) les verrous du faux cœur
-    // sont libérés et la session sort du registre.
+    // N-05 : at the end of a session (close-session, then abrupt disconnect) the locks of the fake core
+    // are released and the session leaves the registry.
     // exigence: RFC6241-2.1-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn netconf_session_end_releases_resources() {
@@ -1592,7 +1592,7 @@ module ex {
         })
         .await;
 
-        // Coupure sans close-session : la connexion est simplement abandonnée.
+        // Disconnect without close-session: the connection is simply dropped.
         let mut cut_entry = netconf_ok(port).await;
         let id2 = cut_entry.id_session();
         assert_ne!(id, id2, "numéro de session jamais réutilisé tant qu'il vit");
@@ -1619,8 +1619,8 @@ module ex {
     // CLI interactive
     // ---------------------------------------------------------------------------------------
 
-    // L-01 : l'invite du mode opérationnel s'affiche ; `show configuration` est relayé au faux cœur.
-    // La grammaire du contrat (§ 6) dit `show configuration` : c'est elle qui est employée.
+    // L-01 : the operational mode prompt is displayed; `show configuration` is relayed to the fake core.
+    // The grammar of the contract (§ 6) says `show configuration`: that is the one which is used.
     // exigence: NSO-CLI-MODE-02
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cli_prompt_and_show_relayed() {
@@ -1653,7 +1653,7 @@ module ex {
         server.stop().await;
     }
 
-    // L-02 : un utilisateur inconnu est refusé par SSH, sans invite ni session.
+    // L-02 : an unknown user is rejected by SSH, without prompt or session.
     // exigence: BRIEF-SEC-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cli_unknown_user_refused() {
@@ -1676,8 +1676,8 @@ module ex {
         server.stop().await;
     }
 
-    // L-03 : `exit` ferme la session proprement : le client voit la fin du canal, le registre et le
-    // faux cœur sont avertis.
+    // L-03 : `exit` closes the session cleanly: the client sees the end of the channel, the registry and the
+    // fake core are notified.
     // exigence: NSO-CLI-MODE-08
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cli_exit_closed_cleanly() {
@@ -1703,8 +1703,8 @@ module ex {
         server.stop().await;
     }
 
-    // L-04 : NETCONF et CLI démarrés ensemble avec la même configuration SSH (même clé d'hôte, mêmes
-    // algorithmes), une session de chacun en même temps, sans interférence.
+    // L-04 : NETCONF and CLI started together with the same SSH configuration (same host key, same
+    // algorithms), one session of each at the same time, without interference.
     // exigence: BRIEF-SEC-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn netconf_and_cli_same_ssh_configuration() {
@@ -1750,7 +1750,7 @@ module ex {
             .await
             .expect("la CLI répond en même temps");
 
-        // Fermer l'une ne touche pas l'autre.
+        // Closing one does not affect the other.
         let _ = netconf.close_session().await;
         wait("session NETCONF retirée", || {
             b.context.sessions.count() == 1
@@ -1766,11 +1766,11 @@ module ex {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Cycle de vie commun
+    // Common lifecycle
     // ---------------------------------------------------------------------------------------
 
-    // S-01 : à l'arrêt, les sessions des trois portes sont fermées (verrous libérés), les écouteurs
-    // rendus, plus aucune connexion acceptée.
+    // S-01 : on shutdown, the sessions of the three listeners are closed (locks released), the listeners
+    // released, and no more connections accepted.
     // exigence: RFC6241-2.1-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stop_clean_all_listeners() {
@@ -1842,15 +1842,15 @@ module ex {
         wait("registre vide", || b.context.sessions.count() == 0).await;
     }
 
-    // S-02 : une porte sans son matériel de chiffrement (certificat, clé privée ou clé d'hôte absents)
-    // refuse de démarrer avec une erreur typée, sans jamais écouter en clair.
+    // S-02 : a listener without its encryption material (certificate, private key or host key missing)
+    // refuses to start, with a typed error, without ever listening in clear.
     // exigence: BRIEF-SEC-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn listener_without_encryption_hardware_denied() {
         let b = bench();
         let absent = b.folder.file("absent");
 
-        // HTTPS : certificat absent, puis clé privée absente.
+        // HTTPS: certificate missing, then private key missing.
         let mut without_certificate = b.tls.clone();
         without_certificate.certificate = absent.clone();
         let mut without_key = b.tls.clone();
@@ -1865,7 +1865,7 @@ module ex {
             );
         }
 
-        // SSH : aucune clé d'hôte, puis clé d'hôte illisible, pour NETCONF et pour la CLI.
+        // SSH: no host key, then unreadable host key, for NETCONF and for the CLI.
         let without_host_key = ConfigSsh::new_value(address(port_free()), Vec::new());
         let absent_key = ConfigSsh::new_value(
             address(port_free()),
@@ -1892,7 +1892,7 @@ module ex {
             );
         }
 
-        // Démarrage groupé : la clé d'hôte de la CLI manque ; les portes déjà ouvertes sont arrêtées.
+        // Grouped start: the CLI host key is missing; the listeners already open are stopped.
         let (p_https, p_netconf, p_cli) = (port_free(), port_free(), port_free());
         let mut config = b.config_listeners(p_https, p_netconf, p_cli);
         config.cli = ConfigSsh::new_value(address(p_cli), Vec::new());
@@ -1909,14 +1909,14 @@ module ex {
         }
     }
 
-    // S-03 : un port déjà pris rend une erreur typée qui nomme la porte, et les portes déjà démarrées
-    // sont arrêtées (leurs ports sont libres).
+    // S-03 : a port already taken returns a typed error that names the listener, and the listeners already started
+    // are stopped (their ports are free).
     // exigence: BRIEF-TEST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn port_already_taken_stops_others() {
         let b = bench();
 
-        // La CLI est la dernière porte démarrée : HTTPS et NETCONF doivent être arrêtées.
+        // The CLI is the last listener started: HTTPS and NETCONF must be stopped.
         let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port occupé");
         let p_cli = occupied.local_addr().expect("adresse du port occupé").port();
         let (p_https, p_netconf) = (port_free(), port_free());
@@ -1945,7 +1945,7 @@ module ex {
         }
         drop(occupied);
 
-        // NETCONF pris : HTTPS, démarrée avant, est arrêtée ; la CLI n'est pas démarrée.
+        // NETCONF taken: HTTPS, started before, is stopped; the CLI is not started.
         let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port occupé");
         let p_netconf = occupied.local_addr().expect("adresse du port occupé").port();
         let (p_https, p_cli) = (port_free(), port_free());
@@ -1971,8 +1971,8 @@ module ex {
         drop(occupied);
     }
 
-    // S-04 : au-delà de la limite de sessions SSH, la connexion en trop est refusée proprement et les
-    // sessions existantes continuent ; une place libérée peut être reprise.
+    // S-04 : beyond the SSH session limit, the excess connection is refused cleanly and the existing
+    // sessions continue; a freed slot can be taken again.
     // exigence: BRIEF-TEST-7
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ssh_session_limit() {

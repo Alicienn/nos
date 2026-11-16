@@ -1,16 +1,16 @@
-//! Format de stockage sur disque, versionné et déterministe, prêt pour la réplication Raft.
+//! Storage format on disk, versioned and deterministic, ready for Raft replication.
 //!
-//! Le **journal** est l'objet qui sera répliqué (J8, BRIEF-TECH-8) : une suite d'entrées
-//! numérotées `(index, term)`, sans trou, ajoutées en fin seulement. L'**état courant** (tables
-//! `configs` et `records`) est le résultat déterministe de l'application, dans l'ordre, de toutes
-//! les entrées à partir d'un état vide (invariant **S1**) : [`AppliedState::apply`] est la
-//! seule fonction qui définit ce résultat, aussi bien pour l'écriture d'un commit que pour le rejeu.
+//! The **log** is the object that will be replicated (J8, BRIEF-TECH-8): a sequence
+//! of numbered entries `(index, term)`, without gaps, appended only at the end. The **current
+//! state** (tables `configs` and `records`) is the deterministic result of applying, in order,
+//! all entries from an empty state (invariant **S1**): [`AppliedState::apply`] is the only function that
+//! defines this result, both for writing a commit and for replay.
 //!
-//! L'encodage est écrit à la main (aucune dépendance de plus), **déterministe** (mêmes données,
-//! mêmes octets, sur toutes les machines : entiers petit-boutistes, longueurs explicites, aucun
-//! ordre de table de hachage) et protégé par une somme de contrôle. Une entrée corrompue donne
-//! [`StorageError::Corrupted`], jamais un `panic!`. La description octet par octet est dans la
-//! proposition de contrat WP103 (§4).
+//! The encoding is hand-written (no extra dependency), **deterministic**
+//! (same data, same bytes, on all machines: little-endian integers,
+//! explicit lengths, no hash-table order) and protected by a checksum. A
+//! corrupted entry gives [`StorageError::Corrupted`], never a `panic!`. The byte-by-byte description
+//! is in the WP103 contract proposal (§4).
 //!
 //! ```no_run
 //! use nos_store::format::{decode_entry, encode_entry, LogEntry};
@@ -39,42 +39,42 @@ use crate::engine::{
     CommitNumber,
 };
 
-/// Version du format sur disque écrite par ce code (2 octets dans la table `meta` et dans l'en-tête
-/// de chaque enregistrement). Une version inconnue à l'ouverture donne
-/// [`StorageError::UnknownFormat`].
+/// Format version on disk written by this code (2 bytes
+/// in table `meta` and in the header of each record). An
+/// unknown version when opening gives [`StorageError::UnknownFormat`].
 pub const VERSION_FORMAT: u16 = 1;
 
-/// Étiquette de l'algorithme d'empreinte de schéma (WP101 : SHA-256 du texte canonique
-/// `nos-yang-fingerprint-v1`), écrite en texte avant chaque empreinte de 32 octets sur disque.
+/// Label of the schema fingerprint algorithm (WP101: SHA-256 of the canonical
+/// text `nos-yang-fingerprint-v1`), written as text before each 32-byte fingerprint on disk.
 pub const FINGERPRINT_LABEL: &str = "nos-yang-empreinte-v1";
-/// Nom de la table du journal : index `u64` → entrée encadrée (voir [`encode_entry`]).
+/// Name of the log table: index `u64` → framed entry (see [`encode_entry`]).
 pub const LOG_TABLE: &str = "journal";
-/// Nom de la table des configs courantes : identifiant d'équipement → enregistrement de config
-/// (voir [`encoder_config`]).
+/// Name of the current configs table: device
+/// identifier → config record (see [`encoder_config`]).
 pub const TABLE_CONFIGS: &str = "configs";
-/// Nom de la table des fiches d'inventaire : identifiant d'équipement → octets de la fiche.
+/// Name of the inventory records table: device identifier → record bytes.
 pub const RECORD_TABLE: &str = "fiches";
-/// Nom de la table des métadonnées : clé texte → octets (voir [`META_VERSION_FORMAT`] et
-/// [`META_LAST_INDEX`]).
+/// Name of the metadata table: text
+/// key → bytes (see [`META_VERSION_FORMAT`] and [`META_LAST_INDEX`]).
 pub const TABLE_META: &str = "meta";
-/// Nom de la table d'index des versions : (identifiant d'équipement, index du commit) → marque
-/// (voir la proposition, §4.4). Ajout à la liste de la spec, pour borner le coût de `read_version`.
+/// Name of the version index table: (device identifier, commit index) → mark
+/// (see the proposal, §4.4). Added to the spec list, to bound the cost of `read_version`.
 pub const TABLE_VERSIONS: &str = "versions";
-/// Nom de la table des annexes courantes : clé → octets opaques.
+/// Name of the current annexes table: key → opaque bytes.
 pub const TABLE_ANNEXES: &str = "annexes";
-/// Nom de la table du numéro du dernier commit qui a écrit chaque annexe présente.
+/// Name of the table holding the number of the last commit that wrote each present annex.
 pub const TABLE_ANNEXES_VERSIONS: &str = "annexes_versions";
-/// Clé de `meta` : version de format, `u16` petit-boutiste (2 octets).
+/// Key of `meta`: format version, `u16` little-endian (2 bytes).
 pub const META_VERSION_FORMAT: &str = "version_format";
-/// Clé de `meta` : index du dernier commit appliqué, `u64` petit-boutiste (8 octets). Absente tant
-/// que le journal est vide.
+/// Key of `meta`: index of the last applied commit, `u64`
+/// little-endian (8 bytes). Absent while the log is empty.
 pub const META_LAST_INDEX: &str = "dernier_index";
 
-/// Fournit le contexte YANG correspondant à une empreinte de schéma.
+/// Provides the YANG context matching a schema fingerprint.
 ///
-/// Le journal garde l'empreinte du schéma de chaque changement de config ; pour le relire (détail
-/// d'un commit, rejeu, `read_version`), il faut retrouver le contexte. `Arc<YangContext>`
-/// implémente ce trait pour le cas d'un seul schéma (J1).
+/// The log keeps the schema fingerprint of each config change; to
+/// re-read it (commit detail, replay, `read_version`), the context must be found.
+/// `Arc<YangContext>` implements this trait for the single-schema case (J1).
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -87,12 +87,12 @@ pub const META_LAST_INDEX: &str = "dernier_index";
 /// # }
 /// ```
 pub trait SchemasProvider {
-    /// Le contexte dont l'empreinte est `fingerprint`, ou `None` s'il est inconnu.
+    /// The context whose fingerprint is `fingerprint`, or `None` if it is unknown.
     fn schema(&self, fingerprint: SchemaFingerprint) -> Option<Arc<YangContext>>;
 }
 
 impl SchemasProvider for Arc<YangContext> {
-    /// Rend ce contexte si son empreinte est `fingerprint`, `None` sinon.
+    /// Returns this context if its fingerprint is `fingerprint`, `None` otherwise.
     fn schema(&self, fingerprint: SchemaFingerprint) -> Option<Arc<YangContext>> {
         if self.fingerprint() == fingerprint {
             Some(Arc::clone(self))
@@ -102,10 +102,10 @@ impl SchemasProvider for Arc<YangContext> {
     }
 }
 
-/// Un changement tel qu'il est écrit dans le journal.
+/// A change as written to the log.
 ///
-/// Même contenu que [`crate::engine::DeviceChange`], mais le schéma
-/// est remplacé par son empreinte.
+/// Same content as [`crate::engine::DeviceChange`], but the schema is
+/// replaced by its fingerprint.
 ///
 /// ```no_run
 /// # use nos_store::format::RecordedChange;
@@ -115,28 +115,28 @@ impl SchemasProvider for Arc<YangContext> {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub enum RecordedChange {
-    /// Modification de config.
+    /// Config change.
     Config {
-        /// Équipement visé.
+        /// Device targeted.
         device: DeviceId,
-        /// Version sur laquelle la différence s'appuyait.
+        /// Version on which the diff relied.
         base: Option<CommitNumber>,
-        /// Empreinte du schéma de la différence.
+        /// Fingerprint of the diff's schema.
         fingerprint_schema: SchemaFingerprint,
-        /// Ce qui a changé.
+        /// What changed.
         difference: Difference,
     },
-    /// Enregistrement (`Some`) ou retrait (`None`) d'une fiche d'inventaire.
+    /// Record (`Some`) or removal (`None`) of an inventory record.
     Record {
-        /// Équipement visé.
+        /// Device targeted.
         device: DeviceId,
-        /// Nouvelle fiche, ou `None` pour retirer l'équipement.
+        /// New record, or `None` to remove the device.
         record: Option<Vec<u8>>,
     },
 }
 
 impl RecordedChange {
-    /// L'équipement visé par ce changement.
+    /// The device targeted by this change.
     ///
     /// ```no_run
     /// # use nos_store::format::RecordedChange;
@@ -152,8 +152,8 @@ impl RecordedChange {
     }
 }
 
-/// Contenu d'un commit tel qu'il est écrit dans le journal : le contenu de
-/// [`NewCommit`] plus, par changement de config, l'empreinte du schéma.
+/// Content of a commit as written to the log: the content
+/// of [`NewCommit`] plus, per config change, the schema fingerprint.
 ///
 /// ```no_run
 /// # use nos_store::format::RecordedCommit;
@@ -165,19 +165,19 @@ impl RecordedChange {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedCommit {
-    /// Qui.
+    /// Who.
     pub author: String,
     /// Pourquoi.
     pub message: String,
-    /// Quand.
+    /// When.
     pub timestamp: Timestamp,
-    /// Les changements, dans l'ordre d'application.
+    /// The changes, in order of application.
     pub changes: Vec<RecordedChange>,
 }
 
 impl RecordedCommit {
-    /// Convertit un commit à enregistrer (le schéma de chaque changement de config devient son
-    /// empreinte).
+    /// Converts a commit to record (the schema of
+    /// each config change becomes its fingerprint).
     ///
     /// ```no_run
     /// # use nos_store::format::RecordedCommit;
@@ -207,7 +207,7 @@ impl RecordedCommit {
                         record: record.clone(),
                     })
                 }
-                // Les annexes ne sont pas des changements d'équipement : voir `RecordedAnnex`.
+                // Annexes are not device changes: see `RecordedAnnex`.
                 DeviceChange::Annex { .. } => None,
             })
             .collect();
@@ -221,16 +221,16 @@ impl RecordedCommit {
     }
 }
 
-/// Une annexe telle qu'elle est écrite dans le journal (WP325T) : même sens que
-/// [`crate::engine::DeviceChange::Annex`].
+/// An annex as written to the log
+/// (WP325T): same meaning as [`crate::engine::DeviceChange::Annex`].
 ///
-/// **Choix de forme** (écart avec la spec de WP325T, qui ajoutait une variante
-/// `RecordedChange::Annex`) : `RecordedChange`, `RecordedCommit`, `LogEntry` et
-/// `DetailCommit` sont construits par des tests verrouillés de J1 et par `nos-north`
-/// (`match` exhaustif, littéraux de structure) ; y ajouter une variante ou un champ casserait ces
-/// fichiers, qui ne sont pas à ce WP. Les annexes d'un commit forment donc une **liste à part**,
-/// dans l'ordre où elles figuraient dans le commit, écrite après les changements d'équipement
-/// (balise de fin de corps nouvelle, voir [`encode_entry_with_annexes`]). `VERSION_FORMAT` reste 1.
+/// **Shape choice** (deviation from the WP325T spec, which added a
+/// variant `RecordedChange::Annex`): `RecordedChange`, `RecordedCommit`, `LogEntry` and `DetailCommit` are built by tests locked in J1
+/// and by `nos-north` (`match` exhaustive, structure literals); adding a variant or
+/// a field would break those files, which are not part of this WP. The
+/// annexes of a commit therefore form a **separate list**, in the order
+/// they appeared in the commit, written after the device changes (new
+/// end-of-body marker, see [`encode_entry_with_annexes`]). `VERSION_FORMAT` stays 1.
 ///
 /// ```no_run
 /// # use nos_store::format::RecordedAnnex;
@@ -239,15 +239,15 @@ impl RecordedCommit {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedAnnex {
-    /// Clé de l'annexe.
+    /// Annex key.
     pub key: String,
-    /// Nouveaux octets, ou `None` pour un retrait.
+    /// New bytes, or `None` for a removal.
     pub bytes: Option<Vec<u8>>,
 }
 
 impl RecordedAnnex {
-    /// Les annexes d'un commit à enregistrer, dans l'ordre du commit (les autres changements sont
-    /// ignorés).
+    /// The annexes of a commit to record, in commit
+    /// order (other changes are ignored).
     ///
     /// ```no_run
     /// # use nos_store::format::RecordedAnnex;
@@ -271,9 +271,9 @@ impl RecordedAnnex {
     }
 }
 
-/// Une entrée du journal : l'objet qui sera répliqué par Raft.
+/// A log entry: the object that will be replicated by Raft.
 ///
-/// `index` est le numéro du commit (1, 2, 3… sans trou). `term` vaut 0 en J1 (réservé à Raft).
+/// `index` is the commit number (1, 2, 3… without gaps). `term` is 0 in J1 (reserved for Raft).
 ///
 /// ```no_run
 /// # use nos_store::format::{RecordedCommit, LogEntry};
@@ -284,17 +284,17 @@ impl RecordedAnnex {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogEntry {
-    /// Numéro du commit.
+    /// Commit number.
     pub index: u64,
-    /// Terme Raft (0 en J1).
+    /// Raft term (0 in J1).
     pub term: u64,
-    /// Contenu.
+    /// Content.
     pub commit: RecordedCommit,
 }
 
-/// Somme de contrôle CRC-32 (variante ISO-HDLC, celle de zlib : polynôme réfléchi `0xEDB88320`,
-/// valeur initiale et finale `0xFFFFFFFF`). Vecteur de test : les 9 octets `123456789` donnent
-/// `0xCBF43926`.
+/// CRC-32 checksum (ISO-HDLC variant, the one of zlib:
+/// reflected polynomial `0xEDB88320`, initial and final value
+/// `0xFFFFFFFF`). Test vector: the 9 bytes `123456789` give `0xCBF43926`.
 ///
 /// ```no_run
 /// use nos_store::format::checksum_control;
@@ -344,7 +344,7 @@ pub fn checksum_control(bytes: &[u8]) -> u32 {
     crc ^ 0xFFFF_FFFF
 }
 
-// --- Sérialisation binaire bas-niveau ---
+// --- Low-level binary serialization ---
 
 fn write_u8(buf: &mut Vec<u8>, v: u8) {
     buf.push(v);
@@ -561,7 +561,7 @@ fn frame_body(body: &[u8]) -> Result<Vec<u8>, StorageError> {
     Ok(res)
 }
 
-// --- Désérialisation binaire bas-niveau ---
+// --- Low-level binary deserialization ---
 
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -874,21 +874,21 @@ fn validate_framing<'a>(
     Ok(&bytes[6..6 + len])
 }
 
-/// Encode une entrée de journal, en octets **déterministes** : encadrement
-/// `version u16 | length u32 | body | CRC-32 u32` (proposition §4.2, §4.3).
+/// Encodes a log entry, into **deterministic**
+/// bytes: framing `version u16 | length u32 | body | CRC-32 u32` (proposal §4.2, §4.3).
 ///
-/// L'ordre des changements est écrit tel quel (déterminisme **pour une même suite ordonnée** de
-/// changements : l'égalité de `Difference` ignore l'ordre, les octets non). Décoder puis ré-encoder
-/// redonne les mêmes octets.
+/// The order of the changes is written as is (determinism for **the
+/// same ordered sequence** of changes: equality of `Difference` ignores order,
+/// the bytes do not). Decoding then re-encoding gives the same bytes.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`StorageError::InsufficientSpace`] si un champ `bytes` / `text` dépasse `u32::MAX` octets, si
-/// une liste dépasse `u32::MAX` éléments, ou si le corps `L` (sans les 10 octets d'encadrement)
-/// dépasse `u32::MAX` : `L = u32::MAX` est accepté, `L = u32::MAX + 1` est refusé. Jamais de
-/// troncature ni de `panic!`. [`StorageError::Corrupted`] si un `fingerprint_schema` d'un
-/// changement diffère de `difference.fingerprint_schema()` (entrée incohérente) ou si `term` n'est
-/// pas 0 (J1).
+/// [`StorageError::InsufficientSpace`] if a field `bytes` / `text` exceeds `u32::MAX` bytes, if a
+/// list exceeds `u32::MAX` elements, or if the body `L`
+/// (without the 10 framing bytes) exceeds `u32::MAX`: `L = u32::MAX` is
+/// accepted, `L = u32::MAX + 1` is refused. Never truncation nor
+/// `panic!`. [`StorageError::Corrupted`] if a `fingerprint_schema` of a change differs from `difference.fingerprint_schema()`
+/// (inconsistent entry) or if `term` is not 0 (J1).
 ///
 /// ```no_run
 /// # use nos_store::format::{encode_entry, LogEntry};
@@ -920,7 +920,7 @@ fn encode_internal_entry(
     write_text(&mut body, &entry.commit.message)?;
     write_u64(&mut body, entry.commit.timestamp.0);
 
-    // Liste des équipements touchés, triés par octets, sans doublon
+    // List of devices touched, sorted by bytes, without duplicates
     let mut devices: Vec<String> = entry
         .commit
         .changes
@@ -940,7 +940,7 @@ fn encode_internal_entry(
         write_text(&mut body, eq)?;
     }
 
-    // Changements
+    // Changes
     if entry.commit.changes.len() > u32::MAX as usize {
         return Err(StorageError::InsufficientSpace {
             message: "liste des changements dépassant u32::MAX".to_owned(),
@@ -979,7 +979,7 @@ fn encode_internal_entry(
                 write_text(&mut block_config, FINGERPRINT_LABEL)?;
                 block_config.extend_from_slice(&fingerprint_schema.bytes());
 
-                // Encodage de la différence
+                // Encoding of the diff
                 let sub_changes = difference.changes();
                 if sub_changes.len() > u32::MAX as usize {
                     return Err(StorageError::InsufficientSpace {
@@ -1080,21 +1080,21 @@ fn encode_internal_entry(
     frame_body(&body)
 }
 
-/// Décode une entrée de journal. Le fournisseur sert à retrouver le contexte YANG de chaque
-/// changement de config (par son empreinte), nécessaire pour relire les valeurs.
+/// Decodes a log entry. The provider is used to find the YANG context of
+/// each config change (by its fingerprint), needed to re-read the values.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Ordre des contrôles d'encadrement : (1) au moins 10 octets, sinon `Corrupted` ; (2) **version**
-/// d'en-tête, sinon `UnknownFormat` (une entrée d'une version future est donc reconnue comme telle
-/// même si sa somme de contrôle est autre) ; (3) longueur `L` cohérente avec la taille des octets
-/// (`6 + L + 4`), sinon `Corrupted` ; (4) **CRC-32**, sinon `Corrupted` ; puis le corps.
-/// [`StorageError::Corrupted`] aussi pour : balise inconnue, texte non UTF-8, octets en trop,
-/// liste `devices` de l'en-tête différente de celle déduite des changements (triée, sans
-/// doublon), `term` différent de 0 (J1), `fingerprint_schema` d'un changement différente de
-/// l'empreinte du contexte rendu par le fournisseur. Autres erreurs :
-/// [`StorageError::SchemaAbsent`], [`StorageError::Data`]. Aucune longueur lue n'est utilisée pour allouer avant d'avoir été
-/// comparée à la taille des octets restants.
+/// Order of the framing checks: (1) at least 10 bytes, otherwise `Corrupted`; (2)
+/// header **version**, otherwise `UnknownFormat` (an entry from a future version is thus
+/// recognized as such even if its checksum differs); (3) length `L`
+/// consistent with the byte size (`6 + L + 4`), otherwise `Corrupted`; (4) **CRC-32**,
+/// otherwise `Corrupted`; then the body. [`StorageError::Corrupted`] also for: unknown tag, non-UTF-8 text,
+/// extra bytes, the header's `devices` list different from the one deduced from
+/// the changes (sorted, without duplicates), `term` different from 0 (J1), `fingerprint_schema`
+/// of a change different from the fingerprint of the context returned by the
+/// provider. Other errors: [`StorageError::SchemaAbsent`], [`StorageError::Data`]. No length read is used to allocate
+/// before being compared to the number of remaining bytes.
 ///
 /// ```no_run
 /// # use nos_store::format::{decode_entry, SchemasProvider};
@@ -1201,7 +1201,7 @@ fn decode_internal_entry(
         return Err(reader.corrupted("octets résiduels en fin de corps"));
     }
 
-    // Vérification de la liste des équipements déduite des changements
+    // Verification of the device list derived from the changes
     let mut deduced_devices: Vec<String> = changes
         .iter()
         .map(|c| c.device().as_str().to_owned())
@@ -1228,16 +1228,16 @@ fn decode_internal_entry(
     ))
 }
 
-/// Décode uniquement les changements d'un équipement donné depuis une entrée de journal
-/// encadrée, en sautant les changements des autres équipements par leur longueur annoncée.
+/// Decodes only the changes of a given device from a framed log entry,
+/// skipping the changes of other devices by their announced length.
 ///
-/// Si l'équipement n'est pas présent dans l'entrée, rend `Ok(None)`.
+/// If the device is not present in the entry, returns `Ok(None)`.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Renvoie [`StorageError::Corrupted`] si l'entrée est altérée ou qu'une longueur dépasse les
-/// octets restants, [`StorageError::UnknownFormat`] si la version est incompatible, ou
-/// [`StorageError::SchemaAbsent`] si le schéma requis pour l'équipement demandé n'est pas fourni.
+/// Returns [`StorageError::Corrupted`] if the entry is corrupted or a length exceeds the
+/// remaining bytes, [`StorageError::UnknownFormat`] if the version is incompatible, or [`StorageError::SchemaAbsent`] if
+/// the schema required for the requested device is not provided.
 pub(crate) fn decode_device_changes(
     bytes: &[u8],
     targeted_device: &DeviceId,
@@ -1349,11 +1349,11 @@ pub(crate) fn decode_device_changes(
     }
 }
 
-/// Lit le résumé d'une entrée de journal (numéro, auteur, heure, message, équipements touchés)
-/// **sans schéma** : vérifie l'encadrement et la somme de contrôle, lit l'en-tête de l'entrée et
-/// s'arrête avant les changements. Sert à `Store::log`.
+/// Reads the summary of a log entry (number, author, time, message, affected
+/// devices) **without schema**: checks the framing and the checksum, reads
+/// the entry header and stops before the changes. Used for `Store::log`.
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// [`StorageError::Corrupted`], [`StorageError::UnknownFormat`].
 ///
@@ -1399,14 +1399,14 @@ pub fn decode_summary(bytes: &[u8]) -> Result<CommitSummary, StorageError> {
     })
 }
 
-/// Encode un arbre de données (corps seul, sans encadrement) : liste des nœuds dans l'ordre de
-/// `DataTree::browse`, chacun avec son chemin et, pour une feuille, sa valeur canonique
-/// (proposition §4.5). Mêmes arbres (au sens de `==`), mêmes octets.
+/// Encodes a data tree (body only, without framing): list of nodes in
+/// the order of `DataTree::browse`, each with its path and, for a leaf, its canonical
+/// value (proposal §4.5). Same trees (in the sense of `==`), same bytes.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`StorageError::InsufficientSpace`] si le nombre de nœuds, un chemin ou une valeur dépasse
-/// `u32::MAX` (même règle de taille que [`encode_entry`]).
+/// [`StorageError::InsufficientSpace`] if the node count, a path or a value exceeds
+/// `u32::MAX` (same size rule as [`encode_entry`]).
 ///
 /// ```no_run
 /// # use nos_data::tree::DataTree;
@@ -1438,13 +1438,13 @@ pub fn encode_tree(tree: &DataTree) -> Result<Vec<u8>, StorageError> {
     Ok(buf)
 }
 
-/// Décode un arbre écrit par [`encode_tree`] dans le contexte `schema`. Propriété :
-/// `decode_tree(&encode_tree(&a), &schema)? == a` (égalité sémantique de `nos-data`, I6).
+/// Decodes a tree written by [`encode_tree`] in the context `schema`. Property:
+/// `decode_tree(&encode_tree(&a), &schema)? == a` (semantic equality of `nos-data`, I6).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`StorageError::Corrupted`] (octets mal formés), [`StorageError::Data`] (chemin ou valeur
-/// que `schema` refuse).
+/// [`StorageError::Corrupted`] (malformed bytes), [`StorageError::Data`] (path or value that
+/// `schema` refuses).
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -1483,15 +1483,15 @@ pub fn decode_tree(
     Ok(tree)
 }
 
-/// Encode un enregistrement de config (valeur des tables `configs`, et instantanés de `versions`) :
-/// encadrement `version u16 | length u32 | body | CRC-32 u32` où le corps est
-/// `version de current config u64 | fingerprint (étiquette text + 32 bytes) | tree (encode_tree)`.
+/// Encodes a config record (value of the
+/// `configs` tables, and snapshots of `versions`):
+/// framing `version u16 | length u32 | body | CRC-32 u32` where the body is `version de current config u64 | fingerprint (étiquette text + 32 bytes) | tree (encode_tree)`.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`StorageError::InsufficientSpace`] si le corps `L` (sans les 10 octets d'encadrement) dépasse
-/// `u32::MAX` (`L = u32::MAX` accepté, `u32::MAX + 1` refusé), comme [`encode_entry`]. La même
-/// borne vaut pour les instantanés de la table `versions`.
+/// [`StorageError::InsufficientSpace`] if the body `L` (excluding the 10 framing bytes) exceeds
+/// `u32::MAX` (`L = u32::MAX` accepted, `u32::MAX + 1` refused), like [`encode_entry`]. The same
+/// bound applies to the snapshots of the `versions` table.
 ///
 /// ```no_run
 /// # use nos_data::tree::DataTree;
@@ -1519,12 +1519,12 @@ pub fn encoder_config(
     frame_body(&body)
 }
 
-/// Décode un enregistrement de config écrit par [`encoder_config`] dans le contexte `schema`.
+/// Decodes a config record written by [`encoder_config`] in the context `schema`.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`StorageError::SchemaIncompatible`] si l'empreinte lue n'est pas celle de `schema` ;
-/// [`StorageError::Corrupted`] ; [`StorageError::UnknownFormat`] ; [`StorageError::Data`].
+/// [`StorageError::SchemaIncompatible`] if the read fingerprint is not that of `schema`;
+/// [`StorageError::Corrupted`]; [`StorageError::UnknownFormat`]; [`StorageError::Data`].
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -1576,8 +1576,8 @@ pub fn decoder_config(
     })
 }
 
-/// État courant calculé en mémoire par l'application d'entrées de journal : la « machine à états »
-/// déterministe que Raft rejouera (invariant S1).
+/// Current state computed in memory by applying log entries: the
+/// deterministic "state machine" that Raft will replay (invariant S1).
 ///
 /// ```no_run
 /// # use nos_store::format::{LogEntry, AppliedState, SchemasProvider};
@@ -1598,7 +1598,7 @@ pub struct AppliedState {
 }
 
 impl AppliedState {
-    /// État vide (aucun commit appliqué).
+    /// Empty state (no commit applied).
     ///
     /// ```no_run
     /// # use nos_store::format::AppliedState;
@@ -1609,17 +1609,17 @@ impl AppliedState {
         AppliedState::default()
     }
 
-    /// Applique une entrée. Règles (identiques pour l'écriture d'un commit et pour le rejeu) :
-    /// l'index doit être le dernier index + 1 ; les changements s'appliquent dans l'ordre ;
-    /// `Record` enregistre ou retire la fiche (retirer la fiche retire la config) ; `Config`
-    /// exige une fiche, compare `base` à la version courante, exige la même empreinte de schéma
-    /// que la config courante, applique la différence avec `nos_data::diff::apply` et donne à
-    /// la config la version `index`. Atomique : en cas d'erreur, l'état est inchangé.
+    /// Applies an entry. Rules (identical for writing a commit and for replay): the
+    /// index must be the last index + 1; the changes apply in order; `Record` adds or
+    /// removes the record (removing the record removes the config); `Config` requires a
+    /// record, compares `base` with the current version, requires the same schema
+    /// fingerprint as the current config, applies the difference with `nos_data::diff::apply` and gives
+    /// the config the version `index`. Atomic: on error, the state is unchanged.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`StorageError::Corrupted`] (index non consécutif, base qui ne correspond pas : le journal
-    /// est incohérent), [`StorageError::UnknownDevice`], [`StorageError::SchemaAbsent`],
+    /// [`StorageError::Corrupted`] (non-consecutive index, base that does not match: the log
+    /// is inconsistent), [`StorageError::UnknownDevice`], [`StorageError::SchemaAbsent`],
     /// [`StorageError::SchemaIncompatible`], [`StorageError::Data`].
     ///
     /// ```no_run
@@ -1725,7 +1725,7 @@ impl AppliedState {
         Ok(())
     }
 
-    /// Les configs courantes, par équipement.
+    /// The current configs, per device.
     ///
     /// ```no_run
     /// # use nos_store::format::AppliedState;
@@ -1739,7 +1739,7 @@ impl AppliedState {
         &self.configs
     }
 
-    /// Les fiches courantes, par équipement.
+    /// The current records, per device.
     ///
     /// ```no_run
     /// # use nos_store::format::AppliedState;
@@ -1751,10 +1751,10 @@ impl AppliedState {
         &self.records
     }
 
-    /// Comme [`AppliedState::apply`], plus les annexes de l'entrée : écritures et retraits
-    /// s'appliquent dans l'ordre, en même temps que les changements d'équipement (atomique : en cas
-    /// d'erreur, l'état, annexes comprises, est inchangé). [`AppliedState::apply`] seul
-    /// n'applique aucune annexe.
+    /// Like [`AppliedState::apply`], plus the annexes of the entry: writes and
+    /// removals apply in order, together with the device
+    /// changes (atomic: on error, the state, annexes
+    /// included, is unchanged). [`AppliedState::apply`] alone applies no annex.
     ///
     /// ```no_run
     /// # use nos_store::format::{RecordedAnnex, LogEntry, AppliedState, SchemasProvider};
@@ -1791,7 +1791,7 @@ impl AppliedState {
         Ok(())
     }
 
-    /// Les annexes courantes, par clé (vide tant qu'aucune entrée avec annexe n'a été appliquée).
+    /// The current annexes, by key (empty until an entry with an annex has been applied).
     ///
     /// ```no_run
     /// # use nos_store::format::AppliedState;
@@ -1803,7 +1803,7 @@ impl AppliedState {
         &self.annexes
     }
 
-    /// Index du dernier commit appliqué (0 si aucun).
+    /// Index of the last applied commit (0 if none).
     ///
     /// ```no_run
     /// # use nos_store::format::AppliedState;
@@ -1816,20 +1816,20 @@ impl AppliedState {
     }
 }
 
-/// Comme [`encode_entry`], plus les annexes du commit.
+/// Like [`encode_entry`], plus the annexes of the commit.
 ///
-/// Sans annexe (`annexes` vide), le résultat est **octet pour octet** celui de [`encode_entry`]
-/// (une entrée de J1 garde ses octets). Avec annexes : une balise de fin de corps nouvelle (la
-/// suivante libre), le nombre d'annexes, puis pour chacune, dans l'ordre, sa clé et ses octets
-/// (retrait codé à part), avant la somme de contrôle. Un programme de J1 qui lirait ces octets les
-/// refuse ([`StorageError::Corrupted`], octets résiduels en fin de corps). La liste `devices`
-/// de l'en-tête ne compte pas les annexes.
+/// Without annex (`annexes` empty), the result is **byte for byte** that of [`encode_entry`] (a J1
+/// entry keeps its bytes). With annexes: a new end-of-body tag (the next free
+/// one), the number of annexes, then for each one, in order, its key and its
+/// bytes (removal encoded separately), before the checksum. A J1 program that
+/// reads these bytes rejects them ([`StorageError::Corrupted`], residual bytes at the end of the body).
+/// The list `devices` in the header does not count the annexes.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Celles de [`encode_entry`], plus [`StorageError::InvalidIdentifier`] (clé refusée par
-/// `validate_annex_key`) et [`StorageError::InsufficientSpace`] (annexe de plus de `u32::MAX`
-/// octets).
+/// Those of [`encode_entry`], plus [`StorageError::InvalidIdentifier`] (key refused by
+/// `validate_annex_key`) and [`StorageError::InsufficientSpace`] (annex of more than `u32::MAX`
+/// bytes).
 ///
 /// ```no_run
 /// # use nos_store::format::{encode_entry_with_annexes, RecordedAnnex, LogEntry};
@@ -1845,15 +1845,15 @@ pub fn encode_entry_with_annexes(
     encode_internal_entry(entry, annexes)
 }
 
-/// Comme [`decode_entry`], plus les annexes. Lit aussi une entrée de J1 (liste d'annexes vide).
-/// [`decode_entry`] **refuse** (`Corrupted`) une entrée qui porte des annexes : tout lecteur de
-/// journal de ce crate (`detail_commit`, `log`, `read_version`...) doit passer par cette
-/// fonction, sans quoi un commit avec annexe deviendrait illisible.
+/// Like [`decode_entry`], plus the annexes. Also reads a J1 entry (empty annex list).
+/// [`decode_entry`] **refuses** (`Corrupted`) an entry that carries annexes: every log reader
+/// of this crate (`detail_commit`, `log`, `read_version`...) must go through this function,
+/// otherwise a commit with an annex would become unreadable.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Celles de [`decode_entry`] ; [`StorageError::Corrupted`] pour une annexe tronquée, une clé
-/// refusée ou une balise inconnue.
+/// Those of [`decode_entry`]; [`StorageError::Corrupted`] for a truncated annex,
+/// a refused key or an unknown tag.
 ///
 /// ```no_run
 /// # use nos_store::format::{decode_entry_with_annexes, SchemasProvider};
@@ -1870,13 +1870,13 @@ pub fn decode_entry_with_annexes(
 }
 
 impl Store {
-    /// Annexes écrites par le commit `number_value`, dans l'ordre du commit (`None` si ce commit n'existe
-    /// pas ; liste vide si le commit n'a pas d'annexe). Les annexes n'apparaissent pas dans
-    /// `detail_commit` (voir [`RecordedAnnex`]).
+    /// Annexes written by commit `number_value`, in commit order (`None` if
+    /// that commit does not exist; empty list if the commit
+    /// has no annex). Annexes do not appear in `detail_commit` (see [`RecordedAnnex`]).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Celles de [`decode_entry_with_annexes`].
+    /// Those of [`decode_entry_with_annexes`].
     ///
     /// ```no_run
     /// # use nos_store::format::SchemasProvider;
@@ -1922,16 +1922,16 @@ impl Store {
         Ok(Some(annexes))
     }
 
-    /// Vérifie l'invariant **S1** : rejoue tout le journal depuis un état vide
-    /// ([`AppliedState`]) et compare le résultat à l'état stocké (tables `configs`, `records`,
-    /// `versions`, `meta`). Lecture seule ; travaille sur un instantané ; sert aussi de base à la
-    /// reconstruction par Raft (J8).
+    /// Checks invariant **S1**: replays the whole log from an empty
+    /// state ([`AppliedState`]) and compares the result with the stored state
+    /// (tables `configs`, `records`, `versions`, `meta`). Read-only; works on a snapshot;
+    /// also serves as the basis for the rebuild by Raft (J8).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`StorageError::Corrupted`] au premier écart (la table et la clé sont dans l'erreur),
-    /// [`StorageError::SchemaAbsent`] si `schemas` ne connaît pas une empreinte du journal,
-    /// ainsi que les erreurs de décodage de [`decode_entry`].
+    /// [`StorageError::Corrupted`] at the first discrepancy (the table and the key are in the error),
+    /// [`StorageError::SchemaAbsent`] if `schemas` does not know a fingerprint of the log,
+    /// as well as the decoding errors of [`decode_entry`].
     ///
     /// ```no_run
     /// # use nos_store::format::SchemasProvider;
@@ -1995,7 +1995,7 @@ mod tests {
     #[test]
     fn test_decoding_length_too_big_without_allocation() {
         let mut bytes = Vec::new();
-        // Annonce u32::MAX octets mais fournit seulement 4 octets
+        // Declares u32::MAX bytes but supplies only 4 bytes
         bytes.extend_from_slice(&u32::MAX.to_le_bytes());
         bytes.extend_from_slice(&[1, 2, 3, 4]);
 
@@ -2029,7 +2029,7 @@ mod tests {
 
         let bytes = encode_entry(&e1).unwrap();
         let summary = decode_summary(&bytes).unwrap();
-        // L'en-tête doit avoir les équipements triés : r1 puis r2
+        // The header must have its devices sorted: r1 then r2
         assert_eq!(
             summary.devices,
             vec![
@@ -2106,16 +2106,16 @@ mod tests {
         assert_eq!(cfg.tree, tree);
         assert_eq!(cfg.fingerprint_schema, ctx.fingerprint());
 
-        // Erreur si tronqué
+        // Error if truncated
         assert!(decoder_config(&eq, &bytes_cfg[..5], &ctx).is_err());
 
-        // Erreur si CRC altéré
+        // Error if CRC corrupted
         let mut bad = bytes_cfg.clone();
         let last = bad.len() - 1;
         bad[last] ^= 0xFF;
         assert!(decoder_config(&eq, &bad, &ctx).is_err());
 
-        // Erreur si version inconnue
+        // Error if unknown version
         let mut bad_version = bytes_cfg.clone();
         bad_version[0] = 99;
         bad_version[1] = 0;
@@ -2166,7 +2166,7 @@ mod tests {
         assert_eq!(state.last_index(), 1);
         assert_eq!(state.records().get(&eq).unwrap(), b"fiche");
 
-        // Retrait de fiche
+        // Record removal
         let e2 = LogEntry {
             index: 2,
             term: 0,
@@ -2269,7 +2269,7 @@ mod tests {
     fn test_decode_device_changes_two_different_schemas() {
         use nos_yang::context::{ContextBuilder, FormatSource};
 
-        // Schéma 1 pour l'équipement eq1
+        // Schema 1 for device eq1
         let yang1 = r#"module test-mod1 {
             yang-version 1.1;
             namespace "urn:test:mod1";
@@ -2287,7 +2287,7 @@ mod tests {
                 .unwrap(),
         );
 
-        // Schéma 2 pour l'équipement eq2 (incompatible et différent de schéma 1)
+        // Schema 2 for device eq2 (incompatible and different from schema 1)
         let yang2 = r#"module test-mod2 {
             yang-version 1.1;
             namespace "urn:test:mod2";
@@ -2307,7 +2307,7 @@ mod tests {
 
         assert_ne!(ctx1.fingerprint(), ctx2.fingerprint());
 
-        // Fournisseur qui ne connaît qu'un schéma donné
+        // Provider that knows only one given schema
         struct OnlyProvider(Arc<YangContext>);
         impl SchemasProvider for OnlyProvider {
             fn schema(&self, fingerprint: SchemaFingerprint) -> Option<Arc<YangContext>> {
@@ -2370,7 +2370,7 @@ mod tests {
 
         let bytes = encode_entry(&entry).unwrap();
 
-        // Décodage de eq1 avec seulement le fournisseur f1 (qui ignore ctx2)
+        // Decoding of eq1 with only provider f1 (which ignores ctx2)
         let child_device1 = decode_device_changes(&bytes, &eq1, &f1)
             .unwrap()
             .expect("changements de eq1");
@@ -2387,7 +2387,7 @@ mod tests {
             _ => panic!("attendu Config"),
         }
 
-        // Décodage de eq2 avec seulement le fournisseur f2 (qui ignore ctx1)
+        // Decoding of eq2 with only provider f2 (which ignores ctx1)
         let child_device2 = decode_device_changes(&bytes, &eq2, &f2)
             .unwrap()
             .expect("changements de eq2");
@@ -2404,7 +2404,7 @@ mod tests {
             _ => panic!("attendu Config"),
         }
 
-        // Décodage de eq3 (non présent dans l'entrée)
+        // Decoding of eq3 (not present in the entry)
         let child_device3 = decode_device_changes(&bytes, &eq3, &f1).unwrap();
         assert!(child_device3.is_none());
     }
@@ -2444,7 +2444,7 @@ mod tests {
             },
         };
         let mut bytes = encode_entry(&entry).unwrap();
-        // Le premier changement est à l'offset où se trouve tag 0x01, eq "eq1", puis len_bloc (u32)
+        // The first change is at the offset where tag 0x01 is located, eq "eq1", then len_bloc (u32)
         let tag_pos = bytes
             .windows(4)
             .position(|w| w == b"\x01\x03\x00\x00")
@@ -2543,7 +2543,7 @@ mod tests {
             buf
         };
 
-        // 1. Type faux (chaîne non numérique sur uint16, et valeur absente sur feuille non-empty)
+        // 1. Wrong type (non-numeric string on uint16, and absent value on a non-empty leaf)
         let false_type_bytes = build_node("/test-corrupt:racine/mtu", 1, Some("pas-un-int"));
         let err_current = decode_tree(&false_type_bytes, &ctx).unwrap_err();
         let err_ref = decode_reference_tree(&false_type_bytes, &ctx).unwrap_err();
@@ -2562,7 +2562,7 @@ mod tests {
             StorageError::Data(DataError::IncompatibleKind { .. })
         ));
 
-        // 2. Valeur hors plage (50 < 68 et 9999 > 9216)
+        // 2. Value out of range (50 < 68 and 9999 > 9216)
         for hors_plage in ["50", "9999", "99999"] {
             let bytes = build_node("/test-corrupt:racine/mtu", 1, Some(hors_plage));
             let err_current = decode_tree(&bytes, &ctx).unwrap_err();
@@ -2574,7 +2574,7 @@ mod tests {
             ));
         }
 
-        // 3. Chemin inconnu
+        // 3. Unknown path
         for unknown in ["/test-corrupt:racine/inconnu", "/inconnu:racine"] {
             let bytes = build_node(unknown, 1, Some("x"));
             let err_current = decode_tree(&bytes, &ctx).unwrap_err();
@@ -2586,7 +2586,7 @@ mod tests {
             ));
         }
 
-        // 4. Indicateur d'option invalide (balise != 0 et != 1)
+        // 4. Invalid option flag (tag != 0 and != 1)
         for tag_invalide in [2u8, 0xFFu8] {
             let bytes = build_node("/test-corrupt:racine/nom", tag_invalide, None);
             let err_current = decode_tree(&bytes, &ctx).unwrap_err();
@@ -2595,7 +2595,7 @@ mod tests {
             assert!(matches!(err_current, StorageError::Corrupted { .. }));
         }
 
-        // 5. Nombre de nœuds trop grand (annonce u32::MAX ou 100 avec quelques octets seulement)
+        // 5. Node count too large (announces u32::MAX or 100 with only a few bytes)
         for nb_trop_grand in [100u32, u32::MAX] {
             let mut bytes = Vec::new();
             write_u32(&mut bytes, nb_trop_grand);
@@ -2753,14 +2753,14 @@ mod tests {
         ];
         let expected_bytes = encode_expected(&expected_lines);
 
-        // 1. encoder_arbre + decoder_arbre sur l'arbre multi-modules
+        // 1. encoder_arbre + decoder_arbre on the multi-module tree
         let tree_bytes = encode_tree(&tree).unwrap();
         assert_eq!(tree_bytes, expected_bytes);
         let tree_reread = decode_tree(&tree_bytes, &ctx).unwrap();
         assert_eq!(tree_reread, tree);
 
-        // Boucle de troncature 0..n : toute troncature doit donner une erreur typée
-        // (jamais de panique, jamais de succès partiel).
+        // Truncation loop 0..n: every truncation must give a typed
+        // error (never a panic, never a partial success).
         for len in 0..tree_bytes.len() {
             let truncated = &tree_bytes[..len];
             let err = decode_tree(truncated, &ctx)
@@ -2774,8 +2774,8 @@ mod tests {
             );
         }
 
-        // 2. Sous-arbre multi-modules (/mod-base:reseau/interface[name='eth0']) et sous-arbre
-        //    augmenté (/mod-base:reseau/interface[name='eth0']/mod-aug:qos)
+        // 2. Multi-module subtree (/mod-base:reseau/interface[name='eth0']) and augmented subtree
+        //    (/mod-base:reseau/interface[name='eth0']/mod-aug:qos)
         let child_if = DataPath::parse("/mod-base:reseau/interface[nom='eth0']").unwrap();
         let sa_if = tree.sub_tree(&child_if).unwrap();
         let mut bytes_if = Vec::new();

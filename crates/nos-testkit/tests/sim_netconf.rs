@@ -1,26 +1,26 @@
-//! Tests d'acceptation verrouillés (WP015T) : trames NETCONF, `NetconfProcessor` (sans
-//! réseau) et `Simulator` de bout en bout par SSH, avec un client SSH écrit ici.
+//! Locked acceptance tests (WP015T): NETCONF frames, `NetconfProcessor` (without
+//! network) and `Simulator` end to end over SSH, with an SSH client written here.
 //!
-//! Écrits contre les signatures publiques du contrat `contrats/nos-testkit/testkit.md`
-//! (la §13 prime). Le client SSH de ce fichier n'utilise ni `client_netconf` ni les
-//! fonctions de trames du simulateur : il découpe et encode lui-même les trames, pour
-//! rester indépendant du code testé. Les identifiants sont tirés au hasard à l'exécution.
+//! Written against the public signatures of the contract `contrats/nos-testkit/testkit.md`
+//! (§13 prevails). The SSH client of this file uses neither `client_netconf` nor the
+//! frame functions of the simulator: it splits and encodes the frames itself, to
+//! stay independent of the code under test. Identifiers are drawn at random at run time.
 //!
-//! Choix de ce fichier là où les RFC et le contrat laissent le tag libre (voir le rapport,
-//! section « Question ») : une opération inconnue donne `operation-not-supported`
-//! (type `protocol`) ; une écriture sur `running` sans `:writable-running` donne
+//! Choice of this file where the RFC and the contract leave the tag free (see the report,
+//! section "Question"): an unknown operation gives `operation-not-supported`
+//! (type `protocol`); a write to `running` without `:writable-running` gives
 //! `operation-not-supported`.
 //
-// exigence-na: RFC6241-4.1-MUST-1 exigence de l'émetteur du <rpc> : le simulateur n'en émet pas, le client de test est couvert par WP017T
-// exigence-na: RFC6241-4.3-MUST-2 pas de contrôle d'accès (NACM) dans le simulateur de J0 : aucun client n'a de droits restreints
-// exigence-na: RFC6241-4.3-MUST-3 le simulateur n'a pas de modèle de données propre ; seul l'app-tag data-not-unique de get-schema existe
-// exigence-na: RFC6241-7.5-MUST-3 le simulateur n'a ni accès SNMP ni accès CLI
-// exigence-na: RFC6241-7.9-MUST-1 pas de :confirmed-commit en J0 (capacité non annoncée)
-// exigence-na: RFC6241-8.1-MUST-7 exigence du client NETCONF : couverte par les tests du client (WP017T)
-// exigence-na: RFC6241-8.1-MUST-9 exigence du client NETCONF : couverte par les tests du client (WP017T)
-// exigence-na: RFC6241-8.3.1-MUST-1 exigence du client NETCONF (hypothèse sur la candidate partagée) : WP017T
-// exigence-na: RFC6242-3-MUST-1 seul l'utilisateur configuré est accepté et il est représentable en XML ; un autre nom échoue à l'authentification (ssh_mauvais_mot_de_passe)
-// exigence-na: RFC6242-3-MUST-2 le simulateur écoute sur un port choisi par le système et sert le sous-système sur tout port (RFC6242-3-SHOULD-1) ; la règle du port 830 par défaut concerne un cible externe
+// exigence-na: RFC6241-4.1-MUST-1 requirement of the sender of the <rpc>: the simulator does not send any, the test client is covered by WP017T
+// exigence-na: RFC6241-4.3-MUST-2 no access control (NACM) in the J0 simulator: no client has restricted rights
+// exigence-na: RFC6241-4.3-MUST-3 the simulator has no data model of its own; only the get-schema app-tag data-not-unique exists
+// exigence-na: RFC6241-7.5-MUST-3 the simulator has neither SNMP access nor CLI access
+// exigence-na: RFC6241-7.9-MUST-1 no :confirmed-commit in J0 (capability not announced)
+// exigence-na: RFC6241-8.1-MUST-7 NETCONF client requirement: covered by the client tests (WP017T)
+// exigence-na: RFC6241-8.1-MUST-9 NETCONF client requirement: covered by the client tests (WP017T)
+// exigence-na: RFC6241-8.3.1-MUST-1 NETCONF client requirement (assumption on the shared candidate): WP017T
+// exigence-na: RFC6242-3-MUST-1 only the configured user is accepted and it is representable in XML; another name fails authentication (ssh_mauvais_mot_de_passe)
+// exigence-na: RFC6242-3-MUST-2 the simulator listens on a system-chosen port and serves the subsystem on any port (RFC6242-3-SHOULD-1); the default port 830 rule concerns an external target
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -58,7 +58,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 mod help {
     use super::*;
 
-    // ------------------------------------------------------------------ données
+    // ------------------------------------------------------------------ data
 
     pub const INTERFACES_XML: &str = "<interfaces xmlns=\"urn:nosopensource:test:if\">\
 <interface><name>e1</name><mtu>1500</mtu><description>un</description></interface>\
@@ -102,9 +102,9 @@ mod help {
         }
     }
 
-    // ------------------------------------------------------------- identifiants
+    // ------------------------------------------------------------- identifiers
 
-    /// Chaîne hexadécimale tirée au hasard (état aléatoire du système et heure).
+    /// Hexadecimal string drawn at random (system random state and time).
     pub fn random() -> String {
         let mut h = RandomState::new().build_hasher();
         let nanos = SystemTime::now()
@@ -115,7 +115,7 @@ mod help {
         format!("{:016x}", h.finish())
     }
 
-    /// Utilisateur et mot de passe aléatoires.
+    /// Random user and password.
     pub fn identifiers() -> (String, String) {
         (
             format!("u{}", random()),
@@ -123,7 +123,7 @@ mod help {
         )
     }
 
-    /// Configuration neutre avec mot de passe aléatoire.
+    /// Neutral configuration with a random password.
     pub fn config_password() -> (ConfigSimulator, String, String) {
         let (user, password) = identifiers();
         let mut config = ConfigSimulator::new_value(
@@ -144,7 +144,7 @@ mod help {
         config
     }
 
-    // ----------------------------------------------------- processeur sans réseau
+    // ----------------------------------------------------- network-free processor
 
     pub struct Bench {
         pub proc: NetconfProcessor,
@@ -164,20 +164,20 @@ mod help {
     }
 
     impl Bench {
-        /// Envoie `<rpc message-id=id>body</rpc>` et rend la réponse analysée.
+        /// Sends `<rpc message-id=id>body</rpc>` and returns the parsed response.
         pub fn rpc(&self, session: u32, id: &str, body: &str) -> (NodeXml, ProcessorResponse) {
             let message = format!("<rpc xmlns=\"{BASE}\" message-id=\"{id}\">{body}</rpc>");
             self.raw(session, &message)
         }
 
-        /// Envoie un message tel quel.
+        /// Sends a message as is.
         pub fn raw(&self, session: u32, message: &str) -> (NodeXml, ProcessorResponse) {
             let r = self.proc.process(session, message);
             let xml = r.xml.clone().expect("une réponse est attendue");
             (NodeXml::parse(&xml).unwrap(), r)
         }
 
-        /// Réponse d'un `rpc` de la session 1.
+        /// Response to a `rpc` of session 1.
         pub fn response(&self, body: &str) -> NodeXml {
             self.rpc(1, "1", body).0
         }
@@ -202,7 +202,7 @@ mod help {
             .collect()
     }
 
-    /// Réponse `<ok/>` sans aucune erreur.
+    /// `<ok/>` response without any error.
     pub fn verify_ok(response: &NodeXml) {
         assert_eq!(response.name, "rpc-reply");
         assert_eq!(response.namespace_names.as_deref(), Some(BASE));
@@ -210,7 +210,7 @@ mod help {
         assert!(response.child(Some(BASE), "ok").is_some(), "<ok/> attendu");
     }
 
-    /// Réponse faite d'une seule `<rpc-error>` de ce tag, sans `<ok/>` ni `<data>`.
+    /// Response made of a single `<rpc-error>` with this tag, without `<ok/>` or `<data>`.
     pub fn verify_error(response: &NodeXml, tag: TagError) -> RpcError {
         assert_eq!(response.name, "rpc-reply");
         let mut list = errors(response);
@@ -220,7 +220,7 @@ mod help {
         let error = list.remove(0);
         assert_eq!(error.tag, tag);
         assert_eq!(error.severity, Severity::Error);
-        // Types fixés par l'annexe A de RFC 6241.
+        // Types fixed by Annex A of RFC 6241.
         match tag {
             TagError::LockDenied => assert_eq!(error.error_type, ErrorType::Protocol),
             TagError::DataExists | TagError::DataMissing => {
@@ -253,7 +253,7 @@ mod help {
             .collect()
     }
 
-    /// `<hello>` d'un client.
+    /// `<hello>` of a client.
     pub fn hello_xml(capabilities: &[&str], session_id: Option<&str>) -> String {
         let caps: String = capabilities
             .iter()
@@ -265,7 +265,7 @@ mod help {
         format!("<hello xmlns=\"{BASE}\"><capabilities>{caps}</capabilities>{session}</hello>")
     }
 
-    /// Noms (triés) des entrées de la liste `interface`.
+    /// Names (sorted) of the entries of the `interface` list.
     pub fn interface_names(data: &NodeXml) -> Vec<String> {
         let mut names: Vec<String> = data
             .named_children(Some(NS_IF), "interfaces")
@@ -277,7 +277,7 @@ mod help {
         names
     }
 
-    /// Texte de la feuille `leaf` de l'entrée `name`.
+    /// Text of the `leaf` leaf of the `name` entry.
     pub fn leaf_of(data: &NodeXml, name: &str, leaf: &str) -> Option<String> {
         data.named_children(Some(NS_IF), "interfaces")
             .iter()
@@ -300,7 +300,7 @@ mod help {
         }
     }
 
-    /// Texte du premier enfant direct de ce nom local (tout espace de noms).
+    /// Text of the first direct child with this local name (any namespace).
     pub fn text_of(n: &NodeXml, name: &str) -> String {
         n.children
             .iter()
@@ -315,9 +315,9 @@ mod help {
 
     pub const GET_CONFIG_RUNNING: &str = "<get-config><source><running/></source></get-config>";
 
-    // ------------------------------------------------------------ trames du client
+    // ------------------------------------------------------------ client frames
 
-    /// Encodage de trames propre à ce fichier (indépendant du simulateur).
+    /// Frame encoding specific to this file (independent of the simulator).
     pub fn encoder(version: VersionBase, message: &str) -> Vec<u8> {
         match version {
             VersionBase::V1_0 => format!("{message}]]>]]>").into_bytes(),
@@ -325,7 +325,7 @@ mod help {
         }
     }
 
-    /// Extrait un message complet du tampon (`None` s'il n'est pas complet).
+    /// Extracts a complete message from the buffer (`None` if it is not complete).
     pub fn extract(version: VersionBase, buffer: &mut Vec<u8>) -> Option<String> {
         match version {
             VersionBase::V1_0 => {
@@ -399,7 +399,7 @@ mod help {
     }
 
     impl Connection {
-        /// Empreinte de la clé d'hôte vue par le client.
+        /// Fingerprint of the host key seen by the client.
         pub fn fingerprint_view(&self) -> String {
             self.fingerprint
                 .lock()
@@ -409,7 +409,7 @@ mod help {
         }
     }
 
-    /// Ouvre la connexion SSH, sans s'authentifier.
+    /// Opens the SSH connection, without authenticating.
     pub async fn connect(address: SocketAddr) -> Connection {
         let fingerprint = Arc::new(Mutex::new(None));
         let observer = Observer {
@@ -425,7 +425,7 @@ mod help {
         Connection { handle, fingerprint }
     }
 
-    /// Connexion authentifiée par mot de passe.
+    /// Connection authenticated by password.
     pub async fn connection_password(address: SocketAddr, user: &str, password: &str) -> Connection {
         let mut connection = connect(address).await;
         let outcome = connection
@@ -444,7 +444,7 @@ mod help {
         Timeout,
     }
 
-    /// Flux du sous-système `netconf`, avec son tampon d'octets reçus.
+    /// Stream of the `netconf` subsystem, with its buffer of received bytes.
     pub struct Flow {
         channel: Channel<Msg>,
         pub buffer: Vec<u8>,
@@ -472,7 +472,7 @@ mod help {
             flow
         }
 
-        /// Attend un événement du canal ; `false` si le délai est dépassé.
+        /// Waits for an event on the channel; `false` if the timeout is exceeded.
         pub async fn wait(&mut self) -> bool {
             match tokio::time::timeout(TIMEOUT, self.channel.wait()).await {
                 Err(_) => false,
@@ -515,7 +515,7 @@ mod help {
             self.channel.data(bytes).await.is_ok()
         }
 
-        /// Attend que le serveur ferme le canal ; `false` si le délai est dépassé.
+        /// Waits for the server to close the channel; `false` if the timeout is exceeded.
         pub async fn wait_close(&mut self) -> bool {
             while !self.closed {
                 if !self.wait().await {
@@ -526,7 +526,7 @@ mod help {
         }
     }
 
-    /// Session NETCONF ouverte par le client brut (hello échangés).
+    /// NETCONF session opened by the raw client (hello exchanged).
     pub struct RawSession {
         pub flow: Flow,
         handle: client::Handle<Observer>,
@@ -536,7 +536,7 @@ mod help {
         counter: u32,
     }
 
-    /// Ouvre le sous-système, lit le `<hello>` du serveur, envoie celui du client.
+    /// Opens the subsystem, reads the server's `<hello>`, sends the client's one.
     pub async fn open_session(connection: Connection, caps_client: &[&str]) -> RawSession {
         let Connection { handle, .. } = connection;
         let mut flow = Flow::open(&handle).await;
@@ -544,7 +544,7 @@ mod help {
             Read::Message(m) => m,
             other => panic!("hello du serveur absent : {other:?}"),
         };
-        // Garde-fous sur le texte brut, avant toute analyse.
+        // Guards on the raw text, before any parsing.
         assert!(
             hello.contains("urn:ietf:params:netconf:base:1.0"),
             "base:1.0 attendu dans le hello : {hello}"
@@ -584,12 +584,12 @@ mod help {
     }
 
     impl RawSession {
-        /// Message `<rpc>` complet pour ce corps (le `message-id` est donné).
+        /// Complete `<rpc>` message for this body (the `message-id` is given).
         pub fn message_rpc(id: &str, body: &str) -> String {
             format!("<rpc xmlns=\"{BASE}\" message-id=\"{id}\">{body}</rpc>")
         }
 
-        /// Envoie un `<rpc>` et rend le texte brut de la réponse.
+        /// Sends a `<rpc>` and returns the raw text of the response.
         pub async fn rpc_raw(&mut self, body: &str) -> (String, String) {
             self.counter += 1;
             let id = self.counter.to_string();
@@ -602,7 +602,7 @@ mod help {
             (id, response)
         }
 
-        /// Envoie un `<rpc>` et lit sa réponse (identifiant vérifié).
+        /// Sends a `<rpc>` and reads its response (identifier verified).
         pub async fn rpc(&mut self, body: &str) -> NodeXml {
             let (id, response) = self.rpc_raw(body).await;
             let tree = NodeXml::parse(&response).unwrap();
@@ -611,7 +611,7 @@ mod help {
             tree
         }
 
-        /// Coupe la connexion.
+        /// Cuts the connection.
         pub async fn disconnect(self) {
             let _ = self.flow.channel.close().await;
             let _ = self
@@ -621,7 +621,7 @@ mod help {
         }
     }
 
-    /// Attend (avec délai) que le simulateur compte `n` sessions ouvertes.
+    /// Waits (with timeout) for the simulator to count `n` open sessions.
     pub async fn wait_sessions(sim: &SimulatorHandle, n: usize) {
         let limit = tokio::time::Instant::now() + TIMEOUT;
         while sim.sessions_open() != n {
@@ -634,7 +634,7 @@ mod help {
         }
     }
 
-    /// Attend (avec délai) qu'une entrée du journal vérifie `condition`.
+    /// Waits (with timeout) for a log entry to verify `condition`.
     pub async fn wait_log(
         sim: &SimulatorHandle,
         condition: impl Fn(&[LogMessage]) -> bool,
@@ -650,7 +650,7 @@ mod help {
         }
     }
 
-    /// Clé privée Ed25519 tirée au hasard (générée par `rcgen`).
+    /// Private Ed25519 key drawn at random (generated by `rcgen`).
     pub fn ed25519_key() -> PrivateKey {
         let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
         russh::keys::decode_secret_key(&pair.serialize_pem(), None).unwrap()
@@ -667,7 +667,7 @@ mod help {
 use help::*;
 
 // ===========================================================================
-// Réglages et petites fonctions
+// Settings and small functions
 // ===========================================================================
 
 // exigence: RFC6241-8.1-MUST-2
@@ -704,7 +704,7 @@ fn config_default() {
 }
 
 // ===========================================================================
-// Trames (RFC 6242 §4)
+// Frames (RFC 6242 §4)
 // ===========================================================================
 
 // exigence: RFC6242-4.3-MUST-1
@@ -723,7 +723,7 @@ fn frame_10_encoded() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn frame_11_encoded() {
-    // RFC 6242 §4.2 : la taille de bloc est en octets, pas en caractères.
+    // RFC 6242 §4.2: the chunk size is in bytes, not in characters.
     assert_eq!(
         encode_frame(VersionBase::V1_1, "<a/>"),
         b"\n#4\n<a/>\n##\n".to_vec()
@@ -756,7 +756,7 @@ fn frame_10_split() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn frame_11_split() {
-    // RFC 6242 §4.2 : un message livré octet par octet n'apparaît qu'à son dernier octet.
+    // RFC 6242 §4.2: a message delivered byte by byte appears only at its last byte.
     let message = "<rpc-reply>é</rpc-reply>";
     let flow = encoder(VersionBase::V1_1, message);
     let mut decoder = FrameDecoder::new(VersionBase::V1_1, 1024);
@@ -771,7 +771,7 @@ fn frame_11_split() {
             assert_eq!(messages, vec![message.to_string()]);
         }
     }
-    // En-tête incomplet : pas d'erreur, le reste est gardé.
+    // Incomplete header: no error, the rest is kept.
     let mut decoder = FrameDecoder::new(VersionBase::V1_1, 1024);
     assert_eq!(decoder.push(b"\n#").unwrap(), Vec::<String>::new());
     assert_eq!(
@@ -783,7 +783,7 @@ fn frame_11_split() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn frame_11_multiple_blocks() {
-    // RFC 6242 §4.2 : un message en trois blocs est réassemblé.
+    // RFC 6242 §4.2: a message in three chunks is reassembled.
     let mut decoder = FrameDecoder::new(VersionBase::V1_1, 1024);
     let messages = decoder
         .push(b"\n#3\n<a>\n#4\n<b/>\n#4\n</a>\n##\n")
@@ -794,7 +794,7 @@ fn frame_11_multiple_blocks() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn frame_multiple_messages_in_send() {
-    // `push` rend les messages complets dans l'ordre et garde le reste.
+    // `push` returns the complete messages in order and keeps the rest.
     let mut decoder = FrameDecoder::new(VersionBase::V1_0, 1024);
     assert_eq!(
         decoder.push(b"<a/>]]>]]><b/>]]>]]><c/>]]").unwrap(),
@@ -820,9 +820,9 @@ fn frame_multiple_messages_in_send() {
 // exigence: RFC6242-4.1-MUST-1
 #[test]
 fn frame_pass_to_11() {
-    // RFC 6242 §4.1 : le <hello> est terminé par ]]>]]> ; ensuite les deux côtés passent
-    // aux trames par blocs si les deux annoncent base:1.1. Le décodeur garde les octets
-    // qui suivent le hello et les relit en 1.1 après `switch_to`.
+    // RFC 6242 §4.1: the <hello> is terminated by ]]>]]>; then both sides switch to chunked frames
+    // if both announce base:1.1. The decoder keeps the bytes
+    // that follow the hello and reads them again in 1.1 after `switch_to`.
     let mut decoder = FrameDecoder::new(VersionBase::V1_0, 1024);
     let mut bytes = b"<hello/>]]>]]>".to_vec();
     bytes.extend(encoder(VersionBase::V1_1, "<rpc/>"));
@@ -842,7 +842,7 @@ fn frame_pass_to_11() {
 // exigence: RFC6242-4.2-MUST-1
 #[test]
 fn frame_11_invalid_header() {
-    // Taille de bloc nulle ou non numérique : TailleBlocInvalide.
+    // Chunk size zero or non-numeric: TailleBlocInvalide.
     for header in [&b"\n#0\n"[..], b"\n#abc\n"] {
         let mut decoder = FrameDecoder::new(VersionBase::V1_1, 1 << 20);
         assert_eq!(
@@ -851,7 +851,7 @@ fn frame_11_invalid_header() {
             "en-tête {header:?}"
         );
     }
-    // Taille au-delà de 4294967295 : en-tête ou taille invalide.
+    // Size beyond 4294967295: invalid header or size.
     let mut decoder = FrameDecoder::new(VersionBase::V1_1, 1 << 20);
     let outcome = decoder.push(b"\n#4294967296\n");
     assert!(
@@ -861,7 +861,7 @@ fn frame_11_invalid_header() {
         ),
         "obtenu {outcome:?}"
     );
-    // Ne commence pas par \n# : EnTeteInvalide.
+    // Does not start with \n#: EnTeteInvalide.
     let mut decoder = FrameDecoder::new(VersionBase::V1_1, 1 << 20);
     assert_eq!(decoder.push(b"<a/>"), Err(FrameError::InvalidHeader));
 }
@@ -869,8 +869,8 @@ fn frame_11_invalid_header() {
 // exigence: RFC6242-4.2-MUST-2
 #[test]
 fn frame_too_big() {
-    // Un bloc annoncé plus grand que la limite est refusé dès l'en-tête, sans attendre
-    // (ni allouer) les données.
+    // A chunk announced larger than the limit is refused right from the header, without waiting for
+    // (or allocating) the data.
     let mut decoder = FrameDecoder::new(VersionBase::V1_1, 1000);
     assert_eq!(
         decoder.push(b"\n#2000\n"),
@@ -881,15 +881,15 @@ fn frame_too_big() {
         decoder.push(b"\n#4294967295\n"),
         Err(FrameError::MessageTooBig { limit: 1000 })
     );
-    // La limite vaut pour le message entier, pas pour chaque bloc.
+    // The limit applies to the whole message, not to each chunk.
     let mut decoder = FrameDecoder::new(VersionBase::V1_1, 10);
     assert_eq!(
         decoder.push(b"\n#6\nabcdef\n#6\nghijkl\n##\n"),
         Err(FrameError::MessageTooBig { limit: 10 })
     );
-    // En 1.0, sans marque de fin, le tampon ne grossit pas indéfiniment : le rejet n'a lieu
-    // qu'au-delà de taille_max + 6 octets en attente (contrat §16.5, une marque de fin
-    // incomplète peut déjà être dans le tampon).
+    // In 1.0, without an end marker, the buffer does not grow indefinitely: the rejection happens
+    // only beyond max_size + 6 bytes pending (contract §16.5, an incomplete end marker
+    // may already be in the buffer).
     let mut decoder = FrameDecoder::new(VersionBase::V1_0, 10);
     assert_eq!(decoder.push(&[b'a'; 6]), Ok(Vec::new()));
     assert_eq!(
@@ -901,7 +901,7 @@ fn frame_too_big() {
 // exigence: RFC6242-4.2-MUST-2
 #[test]
 fn frame_size_limit() {
-    // Un message de exactement `max_size` octets passe, un octet de plus est refusé.
+    // A message of exactly `max_size` bytes passes, one byte more is refused.
     let mut decoder = FrameDecoder::new(VersionBase::V1_0, 10);
     assert_eq!(
         decoder.push(b"0123456789]]>]]>"),
@@ -927,7 +927,7 @@ fn frame_size_limit() {
 // exigence: RFC6241-3-MUST-1
 #[test]
 fn frame_utf8_invalid() {
-    // RFC 6241 §3 : les messages sont en UTF-8.
+    // RFC 6241 §3: messages are in UTF-8.
     let mut decoder = FrameDecoder::new(VersionBase::V1_0, 1024);
     assert_eq!(
         decoder.push(b"\xff\xfe]]>]]>"),
@@ -941,7 +941,7 @@ fn frame_utf8_invalid() {
 }
 
 fn random_message() -> impl Strategy<Value = String> {
-    // 1 à 3 000 caractères (jusqu'à 9 000 octets), sans la marque de fin du 1.0.
+    // 1 to 3,000 characters (up to 9,000 bytes), without the 1.0 end marker.
     "[ -~éà€\n]{1,3000}".prop_filter("pas de marque de fin", |s| {
         !s.contains("]]>]]>") && !s.ends_with("]]>")
     })
@@ -980,7 +980,7 @@ proptest! {
 }
 
 // ===========================================================================
-// Journal : YAML
+// Log: YAML
 // ===========================================================================
 
 // exigence: BRIEF-BANC-3
@@ -1013,7 +1013,7 @@ fn log_yaml_round_trip() {
 // exigence: BRIEF-BANC-3
 #[test]
 fn log_yaml_read_and_errors() {
-    // La clé `bytes` est facultative à la lecture.
+    // The `bytes` key is optional on reading.
     let lu = log_from_yaml("- {session_id: 1, direction: recu, instant_ms: 5, xml: '<a/>'}");
     assert_eq!(
         lu,
@@ -1025,7 +1025,7 @@ fn log_yaml_read_and_errors() {
             bytes: Vec::new(),
         }])
     );
-    // Sens inconnu, hexadécimal impair ou invalide, clé manquante, YAML invalide.
+    // Unknown direction, odd or invalid hexadecimal, missing key, invalid YAML.
     for bad in [
         "- {session_id: 1, direction: ailleurs, instant_ms: 5, xml: '<a/>'}",
         "- {session_id: 1, direction: recu, instant_ms: 5, xml: '<a/>', bytes: abc}",
@@ -1071,7 +1071,7 @@ fn hello_server_session_id() {
     ];
     expected_values.sort();
     assert_eq!(caps, expected_values);
-    // Un autre numéro de session.
+    // A different session number.
     let other = NodeXml::parse(&b.proc.hello_server(4242)).unwrap();
     assert_eq!(text_of(&other, "session-id"), "4242");
 }
@@ -1079,7 +1079,7 @@ fn hello_server_session_id() {
 // exigence: RFC6241-8.1-MUST-2
 #[test]
 fn hello_server_base_11_announced() {
-    // RFC 6241 §8.1 : chaque pair envoie au moins base:1.1 (configuration par défaut).
+    // RFC 6241 §8.1: each peer sends at least base:1.1 (default configuration).
     let b = bench(&config_with(|_| {}));
     let hello = NodeXml::parse(&b.proc.hello_server(1)).unwrap();
     assert!(capabilities(&hello).iter().any(|c| c == CAP_11));
@@ -1088,8 +1088,8 @@ fn hello_server_base_11_announced() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn hello_capabilities_order() {
-    // Contrat : bases, puis candidate, puis writable-running, puis les capacités
-    // supplémentaires, dans l'ordre.
+    // Contract: bases, then candidate, then writable-running, then the additional capabilities,
+    // in that order.
     let b = bench(&config_with(|c| {
         c.capabilities_additional =
             vec!["urn:test:cap-a".to_string(), "urn:test:cap-b".to_string()];
@@ -1114,7 +1114,7 @@ fn hello_client_with_session_id() {
         b.proc.process_hello_client(&hello),
         Err(HelloError::SessionIdPresent)
     );
-    // Sans session-id, le même hello est accepté.
+    // Without session-id, the same hello is accepted.
     assert_eq!(
         b.proc
             .process_hello_client(&hello_xml(&[CAP_10, CAP_11], None)),
@@ -1131,7 +1131,7 @@ fn hello_without_common_version() {
         b.proc.process_hello_client(&hello_xml(&[base_2], None)),
         Err(HelloError::WithoutCommonVersion)
     );
-    // Un serveur qui n'annonce que 1.0 face à un client qui n'annonce que 1.1.
+    // A server that announces only 1.0 facing a client that announces only 1.1.
     let b10 = bench(&config_with(|c| c.versions_base = vec![VersionBase::V1_0]));
     assert_eq!(
         b10.proc.process_hello_client(&hello_xml(&[CAP_11], None)),
@@ -1148,7 +1148,7 @@ fn hello_highest_version() {
             .process_hello_client(&hello_xml(&[CAP_10, CAP_11], None)),
         Ok(VersionBase::V1_1)
     );
-    // L'ordre d'annonce ne change rien.
+    // The announcement order changes nothing.
     assert_eq!(
         b.proc
             .process_hello_client(&hello_xml(&[CAP_11, CAP_10], None)),
@@ -1158,7 +1158,7 @@ fn hello_highest_version() {
         b.proc.process_hello_client(&hello_xml(&[CAP_10], None)),
         Ok(VersionBase::V1_0)
     );
-    // Capacités inconnues du client : ignorées (RFC 6241 §8).
+    // Capabilities unknown to the client: ignored (RFC 6241 §8).
     assert_eq!(
         b.proc.process_hello_client(&hello_xml(
             &["urn:exemple:capacite-inconnue", CAP_10, CAP_11],
@@ -1166,7 +1166,7 @@ fn hello_highest_version() {
         )),
         Ok(VersionBase::V1_1)
     );
-    // Côté serveur : la plus haute version commune, pas la plus haute annoncée.
+    // Server side: the highest common version, not the highest announced.
     let b10 = bench(&config_with(|c| c.versions_base = vec![VersionBase::V1_0]));
     assert_eq!(
         b10.proc
@@ -1224,7 +1224,7 @@ fn rpc_attributes_returned() {
 // exigence: RFC6241-4.2-MUST-1
 #[test]
 fn rpc_attribute_escaped() {
-    // Les valeurs d'attributs sont renvoyées sans altération.
+    // Attribute values are returned unaltered.
     let b = bench(&config_with(|_| {}));
     let (response, _) = b.rpc(1, "m&amp;1 &lt;x&gt;", GET_CONFIG_RUNNING);
     assert_eq!(attribute(&response, "message-id").as_deref(), Some("m&1 <x>"));
@@ -1236,7 +1236,7 @@ fn rpc_without_message_id() {
     let b = bench(&config_with(|_| {}));
     let message = format!("<rpc xmlns=\"{BASE}\">{GET_CONFIG_RUNNING}</rpc>");
     let (response, _) = b.raw(1, &message);
-    // RFC 6241 §4.1 et annexe A : attribut obligatoire absent.
+    // RFC 6241 §4.1 and Annex A: mandatory attribute missing.
     let received_errors = errors(&response);
     assert_eq!(received_errors.len(), 1);
     assert_eq!(received_errors[0].tag, TagError::MissingAttribute);
@@ -1278,7 +1278,7 @@ fn rpc_unreadable() {
 // exigence: RFC6241-3.2-MUST-1
 #[test]
 fn rpc_dtd_refused() {
-    // Une déclaration de type de document dans un <rpc> est refusée.
+    // A document type declaration inside an <rpc> is refused.
     let b = bench(&config_with(|_| {}));
     let message = format!(
         "<!DOCTYPE rpc [<!ENTITY x \"y\">]><rpc xmlns=\"{BASE}\" message-id=\"1\">{GET_CONFIG_RUNNING}</rpc>"
@@ -1296,8 +1296,8 @@ fn rpc_dtd_refused() {
 // exigence: RFC6241-3-SHOULD-1
 #[test]
 fn rpc_unreadable_base_10_only() {
-    // Contrat §16.4 : en base 1.0 seule, pas de malformed-message ; la session est fermée
-    // sans rpc-error.
+    // Contract §16.4: in base 1.0 only, no malformed-message; the session is closed
+    // without rpc-error.
     let b = bench(&config_with(|c| c.versions_base = vec![VersionBase::V1_0]));
     for letter_case in ["<rpc message-id=\"1\"", "pas du xml"] {
         let r = b.proc.process(1, letter_case);
@@ -1305,7 +1305,7 @@ fn rpc_unreadable_base_10_only() {
         assert!(r.close);
         assert_eq!(r.kill_session, None);
     }
-    // Un message lisible reste traité normalement.
+    // A readable message is processed normally.
     let (response, brute) = b.rpc(1, "1", GET_CONFIG_RUNNING);
     assert!(errors(&response).is_empty());
     assert!(!brute.close);
@@ -1314,10 +1314,10 @@ fn rpc_unreadable_base_10_only() {
 // exigence: RFC6241-4.3-MUST-1
 #[test]
 fn rpc_unknown_operation() {
-    // Choix (annexe A de RFC 6241) : `operation-not-supported` (type protocol) pour une
-    // opération que le serveur n'implémente pas ; `unknown-element` désigne un élément
-    // inattendu à l'intérieur d'une structure connue. C'est aussi le tag que le contrat
-    // donne aux opérations absentes (commit sans candidate, get-schema sans module).
+    // Choice (Annex A of RFC 6241): `operation-not-supported` (protocol type) for an
+    // operation the server does not implement; `unknown-element` designates an
+    // unexpected element inside a known structure. It is also the tag that the contract
+    // gives to absent operations (commit without candidate, get-schema without module).
     let b = bench(&config_with(|_| {}));
     let (response, brute) = b.rpc(1, "9", "<frobnicate/>");
     assert_eq!(attribute(&response, "message-id").as_deref(), Some("9"));
@@ -1334,7 +1334,7 @@ fn rpc_unknown_operation() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn get_config_running() {
-    // RFC 6241 §7.1 : la configuration initiale est rendue dans <data>.
+    // RFC 6241 §7.1: the initial configuration is returned in <data>.
     let b = bench(&config_with(|_| {}));
     let response = b.response(GET_CONFIG_RUNNING);
     assert_eq!(response.name, "rpc-reply");
@@ -1346,7 +1346,7 @@ fn get_config_running() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn get_config_filtered() {
-    // RFC 6241 §7.1 et §6 : seule la partie filtrée.
+    // RFC 6241 §7.1 and §6: only the filtered part.
     let b = bench(&config_with(|_| {}));
     let response = b.response(&format!(
         "<get-config><source><running/></source><filter type=\"subtree\">\
@@ -1361,7 +1361,7 @@ fn get_config_filtered() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn get_config_candidate() {
-    // RFC 6241 §7.1 : lecture de candidate quand elle existe, erreur quand elle n'existe pas.
+    // RFC 6241 §7.1: reading the candidate when it exists, error when it does not exist.
     let b = bench(&config_with(|_| {}));
     let response = b.response("<get-config><source><candidate/></source></get-config>");
     assert_eq!(data_of(&response).children, config_initial().children);
@@ -1373,12 +1373,12 @@ fn get_config_candidate() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn get_without_state() {
-    // RFC 6241 §7.7 : <get> rend la configuration ; sans module, aucune donnée d'état.
+    // RFC 6241 §7.7: <get> returns the configuration; without a module, no state data.
     let b = bench(&config_with(|_| {}));
     let response = b.response("<get/>");
     let data = data_of(&response);
     assert_eq!(data.children, config_initial().children);
-    // Un filtre de supervision ne retient rien quand aucun module n'est configuré.
+    // A monitoring filter selects nothing when no module is configured.
     let filtered = b.response(&format!(
         "<get><filter type=\"subtree\"><netconf-state xmlns=\"{NS_MY}\"/></filter></get>"
     ));
@@ -1386,7 +1386,7 @@ fn get_without_state() {
 }
 
 // ===========================================================================
-// edit-config, copy-config, delete-config (RFC 6241 §7.2 à §7.4, §8.2)
+// edit-config, copy-config, delete-config (RFC 6241 §7.2 to §7.4, §8.2)
 // ===========================================================================
 
 // exigence: RFC6241-7.2-MUST-1, RFC6241-7.2-MUST-2
@@ -1402,9 +1402,9 @@ fn edit_config_ok() {
         vec!["e1".to_string(), "e2".to_string(), "e3".to_string()]
     );
     assert_eq!(leaf_of(data, "e3", "mtu").as_deref(), Some("1200"));
-    // Les entrées existantes n'ont pas bougé.
+    // Existing entries did not move.
     assert_eq!(leaf_of(data, "e1", "description").as_deref(), Some("un"));
-    // candidate non plus (l'écriture est sur running).
+    // Candidate neither (the write is on running).
     assert_eq!(b.candidate(), config_initial());
 }
 
@@ -1414,7 +1414,7 @@ fn edit_config_options() {
     // RFC 6241 §7.2 : default-operation et error-option.
     let b = bench(&config_with(|_| {}));
     let prior = b.running();
-    // Contrat §16.6 : sous `none`, un emplacement existant n'est pas modifié ...
+    // Contract §16.6: under `none`, an existing location is not modified ...
     let existing = "<edit-config><target><running/></target>\
 <default-operation>none</default-operation><config>\
 <interfaces xmlns=\"urn:nosopensource:test:if\"><interface><name>e1</name><mtu>1</mtu></interface></interfaces>\
@@ -1425,7 +1425,7 @@ fn edit_config_options() {
         leaf_of(&b.running(), "e1", "mtu").as_deref(),
         Some("1500")
     );
-    // ... et un emplacement absent donne data-missing (type application).
+    // ... and a missing location gives data-missing (application type).
     let none_one = EDIT_E3.replace(
         "<config>",
         "<default-operation>none</default-operation><config>",
@@ -1438,7 +1438,7 @@ fn edit_config_options() {
     assert!(response.child(Some(BASE), "ok").is_none());
     assert_eq!(b.running(), prior, "rien n'est créé");
 
-    // continue-on-error : l'erreur de la première entrée n'empêche pas la seconde.
+    // continue-on-error: the error of the first entry does not prevent the second.
     let continuing = "<edit-config><target><running/></target>\
 <error-option>continue-on-error</error-option><config xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\">\
 <interfaces xmlns=\"urn:nosopensource:test:if\">\
@@ -1457,8 +1457,8 @@ fn edit_config_options() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_config_invalid_root() {
-    // RFC 6241 §7.2 : <config> est obligatoire ; annexe A : missing-element.
-    // Contenu qui n'est pas dans un <config> valide : l'erreur est rendue, running intact.
+    // RFC 6241 §7.2: <config> is mandatory; Annex A: missing-element.
+    // Content that is not inside a valid <config>: the error is returned, running intact.
     let b = bench(&config_with(|_| {}));
     let prior = b.running();
     let response = b.response("<edit-config><target><running/></target></edit-config>");
@@ -1471,7 +1471,7 @@ fn edit_config_invalid_root() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_config_candidate() {
-    // RFC 6241 §8.3 : écriture dans candidate, running ne bouge pas.
+    // RFC 6241 §8.3: write into candidate, running does not move.
     let b = bench(&config_with(|_| {}));
     let on_candidate = EDIT_E3.replace("<running/>", "<candidate/>");
     verify_ok(&b.response(&on_candidate));
@@ -1486,13 +1486,13 @@ fn edit_config_candidate() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn edit_running_not_modifiable() {
-    // RFC 6241 §8.2 : sans :writable-running, <edit-config> sur running est refusé.
-    // Choix du test : operation-not-supported (le contrat ne fixe pas le tag).
+    // RFC 6241 §8.2: without :writable-running, <edit-config> on running is refused.
+    // Test choice: operation-not-supported (the contract does not fix the tag).
     let b = bench(&config_with(|c| c.running_modifiable = false));
     let response = b.response(EDIT_E3);
     verify_error(&response, TagError::OperationNotSupported);
     assert_eq!(b.running(), config_initial());
-    // La lecture reste possible.
+    // Reading remains possible.
     let reading = b.response(GET_CONFIG_RUNNING);
     assert_eq!(data_of(&reading).children, config_initial().children);
 }
@@ -1500,7 +1500,7 @@ fn edit_running_not_modifiable() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn copy_config_rpc() {
-    // RFC 6241 §7.3 : copie de running vers candidate après une modification de running.
+    // RFC 6241 §7.3: copy of running to candidate after a change to running.
     let b = bench(&config_with(|_| {}));
     verify_ok(&b.response(EDIT_E3));
     let response = b.response(
@@ -1525,7 +1525,7 @@ fn copy_config_same_source_target() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn delete_config_running() {
-    // RFC 6241 §7.4 : running ne se supprime pas.
+    // RFC 6241 §7.4: running cannot be deleted.
     let b = bench(&config_with(|_| {}));
     let response = b.response("<delete-config><target><running/></target></delete-config>");
     verify_error(&response, TagError::OperationNotSupported);
@@ -1533,7 +1533,7 @@ fn delete_config_running() {
 }
 
 // ===========================================================================
-// Capacités (RFC 6241 §8.2, §8.3 ; RFC 6022 §2)
+// Capabilities (RFC 6241 §8.2, §8.3; RFC 6022 §2)
 // ===========================================================================
 
 // exigence: BRIEF-BANC-2
@@ -1557,7 +1557,7 @@ fn capabilities_announced() {
             modifiable,
             "candidate={candidate} writable-running={modifiable}"
         );
-        // Capacités jamais annoncées en J0.
+        // Capabilities never announced in J0.
         for interdite in [
             "confirmed-commit",
             ":validate",
@@ -1601,7 +1601,7 @@ fn capability_supervision_per_module() {
 }
 
 // ===========================================================================
-// lock, unlock, commit, close-session, kill-session (RFC 6241 §7.5 à §7.9, §8.3)
+// lock, unlock, commit, close-session, kill-session (RFC 6241 §7.5 to §7.9, §8.3)
 // ===========================================================================
 
 // exigence: RFC6241-7.5-MUST-5, RFC6241-7.6-MUST-1
@@ -1624,7 +1624,7 @@ fn lock_unlock_ok() {
             .lock_holder(Datastore::Running),
         None
     );
-    // Déverrouiller sans verrou : une rpc-error.
+    // Unlock without a lock: an rpc-error.
     let response = b.response("<unlock><target><running/></target></unlock>");
     verify_error(&response, TagError::OperationFailed);
 }
@@ -1642,7 +1642,7 @@ fn lock_refused_other_session() {
             .iter()
             .any(|n| n.name == "session-id" && n.text.as_deref() == Some("1"))
     );
-    // La session 2 ne peut pas écrire sur running ; la 1 le peut.
+    // Session 2 cannot write to running; session 1 can.
     let (response, _) = b.rpc(2, "3", EDIT_E3);
     verify_error(&response, TagError::InUse);
     assert_eq!(b.running(), config_initial());
@@ -1652,7 +1652,7 @@ fn lock_refused_other_session() {
 // exigence: RFC6241-8.3.4.1-MUST-2
 #[test]
 fn commit_and_discard() {
-    // RFC 6241 §8.3.4 : commit valide candidate dans running ; discard-changes l'abandonne.
+    // RFC 6241 §8.3.4: commit validates candidate into running; discard-changes abandons it.
     let b = bench(&config_with(|_| {}));
     let on_candidate = EDIT_E3.replace("<running/>", "<candidate/>");
     verify_ok(&b.response(&on_candidate));
@@ -1668,7 +1668,7 @@ fn commit_and_discard() {
     assert_eq!(b.candidate(), config_initial());
     assert_eq!(b.running(), config_initial());
 
-    // Sans candidate : operation-not-supported pour les deux.
+    // Without candidate: operation-not-supported for both.
     let without = bench(&config_with(|c| c.with_candidate = false));
     verify_error(&without.response("<commit/>"), TagError::OperationNotSupported);
     verify_error(
@@ -1692,13 +1692,13 @@ fn commit_refused_if_lock() {
 // exigence: RFC6241-8.3.4.1-MUST-3
 #[test]
 fn commit_refused_if_candidate_locked() {
-    // Contrat §16.2 : commit refusé avec in-use (type protocol) si candidate est verrouillée
-    // par une autre session.
+    // Contract §16.2: commit refused with in-use (protocol type) if candidate is locked
+    // by another session.
     let b = bench(&config_with(|_| {}));
     let on_candidate = EDIT_E3.replace("<running/>", "<candidate/>");
     verify_ok(&b.rpc(1, "1", &on_candidate).0);
     let (r, _) = b.rpc(2, "2", "<lock><target><candidate/></target></lock>");
-    // candidate contient déjà des changements : le verrou est refusé, on les abandonne d'abord.
+    // candidate already contains changes: the lock is refused, they must be discarded first.
     assert_eq!(errors(&r).len(), 1);
     verify_ok(&b.rpc(1, "3", "<discard-changes/>").0);
     verify_ok(
@@ -1726,7 +1726,7 @@ fn close_session() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn kill_session() {
-    // RFC 6241 §7.9 : la session 2 demande de tuer la session 1.
+    // RFC 6241 §7.9: session 2 asks to kill session 1.
     let b = bench(&config_with(|_| {}));
     let (response, brute) = b.rpc(
         2,
@@ -1741,7 +1741,7 @@ fn kill_session() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn kill_session_self() {
-    // RFC 6241 §7.9 : une session ne se tue pas elle-même (utiliser close-session).
+    // RFC 6241 §7.9: a session does not kill itself (use close-session).
     let b = bench(&config_with(|_| {}));
     let (response, brute) = b.rpc(
         1,
@@ -1781,7 +1781,7 @@ fn get_schema_known_module() {
     let response = b.response(&get_schema("essai", ""));
     assert!(errors(&response).is_empty());
     assert_eq!(data_schema(&response), Some(attempt.text.clone()));
-    // Avec la version et le format explicites.
+    // With the explicit version and format.
     let response = b.response(&get_schema(
         "essai",
         "<version>2024-01-01</version><format>yang</format>",
@@ -1802,9 +1802,9 @@ fn get_schema_unknown() {
     }));
     let requests = [
         get_schema("absent", ""),
-        // Version inconnue d'un module connu.
+        // Unknown version of a known module.
         get_schema("essai", "<version>1999-01-01</version>"),
-        // Format autre que yang.
+        // Format other than yang.
         get_schema("essai", "<format>yin</format>"),
     ];
     for request in &requests {
@@ -1820,8 +1820,8 @@ fn get_schema_unknown() {
 // exigence: RFC6022-2.1.3-MUST-1
 #[test]
 fn get_schema_revision_ambiguous() {
-    // Contrat §13 : sans `version` alors que le module a plusieurs révisions,
-    // operation-failed avec l'app-tag data-not-unique (RFC 6022 §3.1).
+    // Contract §13: without `version` although the module has several revisions,
+    // operation-failed with the app-tag data-not-unique (RFC 6022 §3.1).
     let old = module("essai", "2023-05-05");
     let recent = module("essai", "2024-01-01");
     let b = bench(&config_with(|c| {
@@ -1841,7 +1841,7 @@ fn get_schema_revision_ambiguous() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn get_schema_without_modules() {
-    // Contrat : sans module configuré, l'opération n'existe pas.
+    // Contract: without a configured module, the operation does not exist.
     let b = bench(&config_with(|_| {}));
     let response = b.response(&get_schema("essai", ""));
     let list = errors(&response);
@@ -1854,7 +1854,7 @@ fn get_schema_without_modules() {
 // exigence: RFC6022-2.1.3-MUST-1, RFC6022-5-MUST-2, RFC6022-5-MUST-4
 #[test]
 fn netconf_state_schemas() {
-    // RFC 6022 §2 : une entrée par version de chaque module (identifier, version, format,
+    // RFC 6022 §2: one entry per version of each module (identifier, version, format,
     // namespace, location).
     let b = bench(&config_with(|c| {
         c.modules = vec![
@@ -1906,7 +1906,7 @@ fn netconf_state_schemas() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn yang_library_8525() {
-    // RFC 8525 §3 : le jeu de modules, avec nom, révision et espace de noms de chacun.
+    // RFC 8525 §3: the module set, with name, revision and namespace of each.
     let b = bench(&config_with(|c| {
         c.modules = vec![module("essai", "2024-01-01"), module("autre", "2022-02-02")];
     }));
@@ -1951,7 +1951,7 @@ fn yang_library_8525() {
 // exigence: RFC7895-2.1.2-MUST-1
 #[test]
 fn modules_state_7895() {
-    // RFC 7895 §2 : module-set-id et une entrée par révision de chaque module.
+    // RFC 7895 §2: module-set-id and one entry per revision of each module.
     let b = bench(&config_with(|c| {
         c.modules = vec![module("essai", "2024-01-01"), module("essai", "2023-05-05")];
     }));
@@ -1981,7 +1981,7 @@ fn modules_state_7895() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn get_with_modules_adds_states() {
-    // Contrat : avec des modules, <get> rend en plus les trois sous-arbres calculés.
+    // Contract: with modules, <get> additionally returns the three computed subtrees.
     let b = bench(&config_with(|c| {
         c.modules = vec![module("essai", "2024-01-01")]
     }));
@@ -1994,13 +1994,13 @@ fn get_with_modules_adds_states() {
         interface_names(data),
         vec!["e1".to_string(), "e2".to_string()]
     );
-    // get-config, lui, ne rend que la configuration.
+    // get-config, for its part, returns only the configuration.
     let config = b.response(GET_CONFIG_RUNNING);
     assert_eq!(data_of(&config).children, config_initial().children);
 }
 
 // ===========================================================================
-// Simulateur de bout en bout par SSH
+// End-to-end simulator over SSH
 // ===========================================================================
 
 // exigence: RFC6242-4.1-MUST-1, RFC6241-8.1-MUST-1, RFC6241-8.1-MUST-10, RFC6242-3-SHOULD-1
@@ -2012,8 +2012,8 @@ async fn ssh_hello_and_get_config() {
     assert_eq!(sim.address().ip().to_string(), "127.0.0.1");
     assert_ne!(sim.address().port(), 0, "le port réel est rendu");
     let connection = connection_password(sim.address(), &user, &password).await;
-    // Le client lit le <hello> du serveur (terminé par ]]>]]>) avant d'envoyer le sien :
-    // le serveur n'attend pas celui du client.
+    // The client reads the server's <hello> (terminated by ]]>]]>) before sending its own:
+    // the server does not wait for the client's one.
     let mut session = open_session(connection, &[CAP_10, CAP_11]).await;
     assert_eq!(session.version, VersionBase::V1_1);
     assert!(session.id > 0);
@@ -2036,11 +2036,11 @@ async fn ssh_base_10_only() {
     assert!(!sim.capabilities().iter().any(|c| c == CAP_11));
     assert!(sim.capabilities().iter().any(|c| c == CAP_10));
     let connection = connection_password(sim.address(), &user, &password).await;
-    // Le client annonce les deux versions ; la version commune est 1.0.
+    // The client announces both versions; the common version is 1.0.
     let mut session = open_session(connection, &[CAP_10, CAP_11]).await;
     assert!(!session.caps.iter().any(|c| c == CAP_11));
     assert_eq!(session.version, VersionBase::V1_0);
-    // L'échange se fait en ]]>]]> : le lecteur du test ne comprend rien d'autre.
+    // The exchange is done in ]]>]]>: the test reader understands nothing else.
     let response = session.rpc(GET_CONFIG_RUNNING).await;
     assert_eq!(data_of(&response).children, config_initial().children);
     session.disconnect().await;
@@ -2052,7 +2052,7 @@ async fn ssh_base_10_only() {
 async fn ssh_bad_password() {
     let (config, user, password) = config_password();
     let sim = start(config).await;
-    // Mauvais mot de passe.
+    // Wrong password.
     let mut connection = connect(sim.address()).await;
     let outcome = connection
         .handle
@@ -2060,7 +2060,7 @@ async fn ssh_bad_password() {
         .await
         .unwrap();
     assert!(!outcome.success());
-    // Mauvais utilisateur, bon mot de passe.
+    // Wrong user, right password.
     let mut connection = connect(sim.address()).await;
     let outcome = connection
         .handle
@@ -2068,10 +2068,10 @@ async fn ssh_bad_password() {
         .await
         .unwrap();
     assert!(!outcome.success());
-    // Aucune session NETCONF n'a été ouverte, aucun message n'a été journalisé.
+    // No NETCONF session was opened, no message was logged.
     assert_eq!(sim.sessions_open(), 0);
     assert!(sim.log().is_empty());
-    // Le bon couple, lui, passe.
+    // The right pair, for its part, passes.
     let _correct = connection_password(sim.address(), &user, &password).await;
     sim.stop().await;
 }
@@ -2091,7 +2091,7 @@ async fn ssh_public_key() {
         config
     };
     let sim = start(config).await;
-    // Clé autorisée.
+    // Authorized key.
     let mut connection = connect(sim.address()).await;
     let outcome = connection
         .handle
@@ -2103,7 +2103,7 @@ async fn ssh_public_key() {
     let response = session.rpc(GET_CONFIG_RUNNING).await;
     assert_eq!(data_of(&response).children, config_initial().children);
     session.disconnect().await;
-    // Autre clé : refusée.
+    // Other key: refused.
     let mut connection = connect(sim.address()).await;
     let outcome = connection
         .handle
@@ -2111,7 +2111,7 @@ async fn ssh_public_key() {
         .await
         .unwrap();
     assert!(!outcome.success());
-    // Bonne clé, mauvais utilisateur : refusée.
+    // Right key, wrong user: refused.
     let mut connection = connect(sim.address()).await;
     let outcome = connection
         .handle
@@ -2119,7 +2119,7 @@ async fn ssh_public_key() {
         .await
         .unwrap();
     assert!(!outcome.success());
-    // Le mot de passe n'est pas un moyen d'entrer avec cette configuration.
+    // The password is not a way in with this configuration.
     let mut connection = connect(sim.address()).await;
     let outcome = connection
         .handle
@@ -2141,7 +2141,7 @@ async fn ssh_fingerprint() {
     assert_eq!(fingerprint, sim.fingerprint_host_key());
     let connection = connect(sim.address()).await;
     assert_eq!(connection.fingerprint_view(), fingerprint);
-    // Un autre simulateur à clé générée a une autre empreinte.
+    // Another simulator with a generated key has another fingerprint.
     let (config, _, _) = config_password();
     let other = start(config).await;
     assert_ne!(other.fingerprint_host_key(), fingerprint);
@@ -2193,7 +2193,7 @@ async fn startup_host_key_unreadable() {
 // exigence: BRIEF-BANC-2
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn startup_invalid_configuration() {
-    // Contrat §13 : une configuration initiale dont la racine n'est pas <data>.
+    // Contract §13: an initial configuration whose root is not <data>.
     let (mut config, _, _) = config_password();
     config.config_initial = Some(Arc::new(
         NodeXml::parse(&format!("<config xmlns=\"{BASE}\"/>")).unwrap(),
@@ -2228,7 +2228,7 @@ async fn ssh_frame_invalid_closed() {
     let connection = connection_password(sim.address(), &user, &password).await;
     let mut session = open_session(connection, &[CAP_10, CAP_11]).await;
     assert_eq!(session.version, VersionBase::V1_1);
-    // La session fonctionne, puis un en-tête de bloc invalide arrive.
+    // The session works, then an invalid chunk header arrives.
     let response = session.rpc(GET_CONFIG_RUNNING).await;
     assert!(errors(&response).is_empty());
     assert!(session.flow.send(b"\n#xyz\n").await);
@@ -2247,7 +2247,7 @@ async fn ssh_close_session_closed() {
     let sim = start(config).await;
     let connection = connection_password(sim.address(), &user, &password).await;
     let mut session = open_session(connection, &[CAP_10, CAP_11]).await;
-    // close-session et, dans le même envoi, un autre rpc : il ne doit pas être traité.
+    // close-session and, in the same send, another rpc: it must not be processed.
     let version = session.version;
     let close = RawSession::message_rpc("1", "<close-session/>");
     let next = RawSession::message_rpc("2", GET_CONFIG_RUNNING);
@@ -2260,7 +2260,7 @@ async fn ssh_close_session_closed() {
     };
     verify_ok(&first);
     assert_eq!(attribute(&first, "message-id").as_deref(), Some("1"));
-    // Ensuite le canal est fermé, sans réponse au second rpc.
+    // Then the channel is closed, with no response to the second rpc.
     match session.flow.read(version).await {
         Read::Closed => {}
         other => panic!("canal fermé attendu, obtenu {other:?}"),
@@ -2278,7 +2278,7 @@ async fn ssh_close_session_closed() {
 }
 
 // exigence: RFC6241-7.5-MUST-1, RFC6241-2.1-MUST-2
-// RFC 6241 §7.9 (kill-session) : les verrous de la session tuée sont libérés.
+// RFC 6241 §7.9 (kill-session): the locks of the killed session are released.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ssh_kill_session() {
     let (config, user, password) = config_password();
@@ -2294,7 +2294,7 @@ async fn ssh_kill_session() {
     )
     .await;
     assert_ne!(first_one.id, second.id);
-    // La première tient le verrou de running ; la seconde ne l'obtient pas.
+    // The first holds the lock on running; the second does not get it.
     let lock = "<lock><target><running/></target></lock>";
     verify_ok(&first_one.rpc(lock).await);
     let denial = second.rpc(lock).await;
@@ -2306,15 +2306,15 @@ async fn ssh_kill_session() {
             .iter()
             .any(|n| n.name == "session-id" && n.text.as_deref() == Some(id_first.as_str()))
     );
-    // La seconde tue la première.
+    // The second kills the first.
     let kill = format!("<kill-session><session-id>{id_first}</session-id></kill-session>");
     verify_ok(&second.rpc(&kill).await);
     assert!(
         first_one.flow.wait_close().await,
         "la session tuée doit être fermée"
     );
-    // Ses verrous sont libérés : le lock de la seconde réussit (avec reprises courtes
-    // le temps que le simulateur termine le nettoyage).
+    // Its locks are released: the lock of the second succeeds (with short retries
+    // while the simulator finishes the cleanup).
     let limit = tokio::time::Instant::now() + TIMEOUT;
     loop {
         let response = second.rpc(lock).await;
@@ -2339,7 +2339,7 @@ async fn ssh_session_ids_distinct() {
     for _ in 0..3 {
         let connection = connection_password(sim.address(), &user, &password).await;
         let mut session = open_session(connection, &[CAP_10, CAP_11]).await;
-        // Une première opération garantit que la session est bien établie.
+        // A first operation ensures that the session is indeed established.
         verify_ok_or_data(&session.rpc(GET_CONFIG_RUNNING).await);
         sessions.push(session);
     }
@@ -2349,7 +2349,7 @@ async fn ssh_session_ids_distinct() {
     ids.dedup();
     assert_eq!(ids.len(), 3, "trois identifiants différents");
     assert_eq!(sim.sessions_open(), 3);
-    // Une session qui se ferme sort du décompte.
+    // A session that closes drops out of the count.
     let latest = sessions.pop().unwrap();
     latest.disconnect().await;
     wait_sessions(&sim, 2).await;
@@ -2411,7 +2411,7 @@ async fn ssh_hello_without_common_version() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ssh_timeout_hello() {
     let (mut config, user, password) = config_password();
-    // Le délai court depuis l'ouverture du sous-système (contrat §16.3).
+    // The timeout runs from the opening of the subsystem (contract §16.3).
     config.hello_timeout = Duration::from_secs(1);
     let sim = start(config).await;
     let connection = connection_password(sim.address(), &user, &password).await;
@@ -2420,7 +2420,7 @@ async fn ssh_timeout_hello() {
         flow.read(VersionBase::V1_0).await,
         Read::Message(_)
     ));
-    // Le client ne répond pas : le serveur ferme après le délai du <hello>.
+    // The client does not respond: the server closes after the <hello> timeout.
     assert!(flow.wait_close().await);
     wait_sessions(&sim, 0).await;
     sim.stop().await;
@@ -2429,8 +2429,8 @@ async fn ssh_timeout_hello() {
 // exigence: RFC6242-4.2-MUST-2
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ssh_message_too_large_closed() {
-    // Contrat §16.5 : un message plus grand que taille_max_message ferme la session,
-    // en 1.0 comme en 1.1.
+    // Contract §16.5: a message larger than max_message_size closes the session,
+    // in 1.0 as in 1.1.
     for versions in [
         vec![VersionBase::V1_0],
         vec![VersionBase::V1_0, VersionBase::V1_1],
@@ -2443,10 +2443,10 @@ async fn ssh_message_too_large_closed() {
         let connection = connection_password(sim.address(), &user, &password).await;
         let mut session = open_session(connection, &[CAP_10, CAP_11]).await;
         assert_eq!(session.version == VersionBase::V1_1, in_11);
-        // Un petit message passe.
+        // A small message passes.
         let response = session.rpc(GET_CONFIG_RUNNING).await;
         assert!(errors(&response).is_empty());
-        // Un message de plus de 2 000 octets ferme la session, sans réponse.
+        // A message of more than 2,000 bytes closes the session, with no response.
         let big = RawSession::message_rpc(
             "99",
             &format!("{GET_CONFIG_RUNNING}<!-- {} -->", "a".repeat(3000)),
@@ -2466,8 +2466,8 @@ async fn ssh_message_too_large_closed() {
 // exigence: RFC6241-3-SHOULD-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ssh_base_10_message_unreadable_closed() {
-    // Contrat §16.4 : en base 1.0 seule, malformed-message est interdit (annexe A) ;
-    // un message illisible ferme la session sans rpc-error.
+    // Contract §16.4: in base 1.0 only, malformed-message is forbidden (Annex A);
+    // an unreadable message closes the session without rpc-error.
     let (mut config, user, password) = config_password();
     config.versions_base = vec![VersionBase::V1_0];
     let sim = start(config).await;
@@ -2529,10 +2529,10 @@ async fn log_messages() {
     assert_eq!(tree_sent.name, "rpc-reply");
     assert_eq!(attribute(&tree_sent, "message-id").as_deref(), Some("1"));
     assert!(received.instant_ms <= sent.instant_ms);
-    // Le journal passe par YAML sans perte.
+    // The log goes through YAML without loss.
     let yaml = log_to_yaml(&log);
     assert_eq!(log_from_yaml(&yaml), Ok(log.clone()));
-    // vider_journal efface tout.
+    // clear_log erases everything.
     sim.clear_log();
     assert!(sim.log().is_empty());
     session.disconnect().await;
@@ -2559,7 +2559,7 @@ async fn log_deactivated() {
 // exigence: BRIEF-BANC-2
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn log_bytes_received() {
-    // Le message reçu porte dans `bytes` la trame exacte envoyée par le client.
+    // The received message carries in `bytes` the exact frame sent by the client.
     let (config, user, password) = config_password();
     let sim = start(config).await;
     let mut session = open_session(
@@ -2601,7 +2601,7 @@ async fn log_bytes_received() {
 // exigence: RFC6242-4.3-MUST-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn log_bytes_received_10() {
-    // Même chose en trames 1.0 : le message suivi de ]]>]]>.
+    // Same thing in 1.0 frames: the message followed by ]]>]]>.
     let (mut config, user, password) = config_password();
     config.versions_base = vec![VersionBase::V1_0];
     let sim = start(config).await;
@@ -2654,7 +2654,7 @@ async fn replace_config() {
     .unwrap();
     sim.replace_config(Datastore::Running, new_value.clone());
     assert_eq!(sim.config(Datastore::Running), new_value);
-    // Une session voit la nouvelle configuration.
+    // A session sees the new configuration.
     let mut session = open_session(
         connection_password(sim.address(), &user, &password).await,
         &[CAP_11],
@@ -2662,10 +2662,10 @@ async fn replace_config() {
     .await;
     let response = session.rpc(GET_CONFIG_RUNNING).await;
     assert_eq!(data_of(&response).children, new_value.children);
-    // Une racine qui n'est pas <data> est sans effet.
+    // A root that is not <data> has no effect.
     sim.replace_config(Datastore::Running, NodeXml::element(Some(BASE), "config"));
     assert_eq!(sim.config(Datastore::Running), new_value);
-    // candidate n'a pas changé.
+    // candidate has not changed.
     assert_eq!(
         sim.config(Datastore::Candidate).children,
         config_initial().children
@@ -2702,9 +2702,9 @@ async fn stop_close_listen_and_sessions() {
         open_session(connection_password(address, &user, &password).await, &[CAP_11]).await;
     let _ = session.rpc(GET_CONFIG_RUNNING).await;
     sim.stop().await;
-    // Les sessions ouvertes sont fermées.
+    // Open sessions are closed.
     assert!(session.flow.wait_close().await);
-    // Le port n'accepte plus de connexion (attente jusqu'à 1 s).
+    // The port no longer accepts connections (wait up to 1 s).
     let limit = tokio::time::Instant::now() + Duration::from_secs(1);
     let mut refused = false;
     while tokio::time::Instant::now() < limit {

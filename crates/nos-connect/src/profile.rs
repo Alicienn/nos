@@ -1,24 +1,24 @@
-//! Profils déclaratifs d'équipement : modèles, réglages d'écriture, reconnaissance.
+//! Declarative device profiles: models, write settings, recognition.
 //!
-//! Le brief exclut tout NED Cisco : un équipement NETCONF se pilote avec le connecteur générique
-//! et un **profil déclaratif** (un fichier YAML, pas du code). Un profil dit :
+//! The brief excludes any Cisco NED: a NETCONF device is driven with the generic
+//! connector and a **declarative profile** (a YAML file, not code). A profile states:
 //!
-//! - **qui** est l'équipement (marque, famille, versions testées, niveau de support) et comment
-//!   le reconnaître à son `<hello>` ;
-//! - **quels modèles** prendre (modules de départ, motifs d'inclusion et d'exclusion,
-//!   fonctionnalités) ;
-//! - **comment écrire** (datastore cible, verrou, `validate`, opération de suppression) ;
-//! - **comment lire** (racines de configuration, mode des valeurs par défaut).
+//! - **who** the device is (brand, family, tested versions,
+//!   support level) and how to recognize it from its `<hello>`;
+//! - **which models** to take (starting modules,
+//!   inclusion and exclusion patterns, features);
+//! - **how to write** (target datastore, lock, `validate`, delete operation);
+//! - **how to read** (configuration roots, default-value mode).
 //!
-//! M4 et M5 n'utilisent que [`EffectiveSettings`], calculés par
-//! [`DeviceProfile::effective_settings`] à partir du profil **et** des capacités réellement
-//! annoncées. Un profil ne contient jamais de secret.
+//! M4 and M5 only use [`EffectiveSettings`], computed by
+//! [`DeviceProfile::effective_settings`] from the profile **and** the capabilities actually
+//! advertised. A profile never contains any secret.
 //!
-//! # Format YAML
+//! # YAML format
 //!
-//! Champs inconnus refusés. Champs obligatoires : `name`, `brand`, `model`, `family`, `support_level`,
-//! `recognition` (non vide), `modules.departure` (non vide), `target_datastore`, `read_filters`
-//! (non vide).
+//! Unknown fields are refused. Required fields: `name`, `brand`, `model`, `family`, `support_level`,
+//! `recognition` (non-empty), `modules.departure` (non-empty), `target_datastore`, `read_filters`
+//! (non-empty).
 //!
 //! ```yaml
 //! # Profil d'un équipement inventé (aucune marque réelle).
@@ -52,7 +52,7 @@
 //!   reponse_s: 60
 //! ```
 //!
-//! Le profile Nokia SR OS lui-même (`profiles/nokia-sros/`) est provided by ce package.
+//! The Nokia SR OS profile itself (`profiles/nokia-sros/`) is provided by this package.
 //!
 //! ```no_run
 //! use std::path::Path;
@@ -72,11 +72,11 @@
 //! [`DeviceProfile::do_load`] entry point limit profile input to 1 MiB and enforce limits on
 //! the expanded YAML content.
 //!
-//! # Format étendu (J5, contrat WP501)
+//! # Extended format (J5, WP501 contract)
 //!
-//! Le format J1 ci-dessus remains **valid without change** (le profile Nokia SR OS n'est step touché).
-//! J5 added des sections **facultatives** ; item section absent guard current value J1. Champs unknown_fields :
-//! always refusés. Single sole section de modèles exists : `modules` (J1) ; `source` y accepted
+//! The J1 format above remains **valid without change** (the Nokia SR OS profile is not touched).
+//! J5 adds **optional** sections; an absent section keeps the J1 value. Unknown fields:
+//! always refused. Only one models section exists: `modules` (J1); `source` accepts there
 //! `get-schema`, `repository-git` and `capabilities-gnmi`.
 //!
 //! ```yaml
@@ -108,9 +108,9 @@
 //!   fragments: ["fragments/interface.yaml"]
 //! ```
 //!
-//! Règles de cohérence : `recognition`, `read_filters` and `target_datastore` ne sont obligatoires
-//! que purpose NETCONF ; `transport` absent = NETCONF port 830 ; `write_strategy` absent = déduite de
-//! `target_datastore` ; `set-gnmi` requires one transport gNMI and refused `target_datastore`. Voir
+//! Consistency rules: `recognition`, `read_filters` and `target_datastore` are required
+//! only for NETCONF; `transport` absent = NETCONF port 830; `write_strategy` absent = deduced from
+//! `target_datastore`; `set-gnmi` requires a gNMI transport and refuses `target_datastore`. See
 //! [`DeviceProfile::validate_structure`].
 
 use std::collections::BTreeMap;
@@ -131,9 +131,9 @@ use crate::netconf_client::Capabilities;
 use crate::netconf_transport::TransportTimeouts;
 use crate::openconfig::CurrentFunction;
 
-/// Niveau de support affiché pour un équipement (brief, « Produit »).
+/// Support level displayed for a device (brief, "Produit").
 ///
-/// Valeurs YAML : `certifie`, `simulator`, `community`.
+/// YAML values: `certifie`, `simulator`, `community`.
 ///
 /// ```
 /// use nos_connect::profile::SupportLevel;
@@ -141,17 +141,17 @@ use crate::openconfig::CurrentFunction;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SupportLevel {
-    /// `certifie` : validé sur matériel.
+    /// `certifie`: hardware-validated.
     Certified,
-    /// `simulator` : testé sur simulateur.
+    /// `simulator`: tested on simulator.
     Simulator,
-    /// `community` : communautaire non vérifié.
+    /// `community`: community, unverified.
     Community,
 }
 
 impl SupportLevel {
-    /// Libellé affiché : « validé sur matériel », « testé sur simulateur » ou
-    /// « communautaire non vérifié ».
+    /// Displayed label: "hardware-validated", "tested on simulator" or
+    /// "community, unverified".
     ///
     /// ```
     /// use nos_connect::profile::SupportLevel;
@@ -166,7 +166,7 @@ impl SupportLevel {
     }
 }
 
-/// D'où viennent les modèles de l'équipement.
+/// Where the device's models come from.
 ///
 /// ```
 /// use nos_connect::profile::ModelSource;
@@ -174,19 +174,19 @@ impl SupportLevel {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModelSource {
-    /// Téléchargés de l'équipement par `get-schema` (RFC 6022). Seule source en J1 ; YAML
+    /// Downloaded from the device by `get-schema` (RFC 6022). Only source in J1; YAML
     /// `get-schema`.
     GetSchema,
-    /// Dépôt Git du constructeur à révision figée (J5) ; YAML `repository-git`, avec
-    /// [`ProfileExtensions::model_repository`] obligatoire. Aucun modèle n'est jamais commité dans le
-    /// dépôt du projet : le chargement se fait dans le cache hors dépôt.
+    /// Vendor Git repository at a frozen revision (J5); YAML `repository-git`, with
+    /// [`ProfileExtensions::model_repository`] mandatory. No model is ever committed to the project
+    /// repository: loading is done in the cache outside the repository.
     GitRepository,
-    /// Modèles annoncés par `Capabilities` gNMI (J5) ; YAML `capabilities-gnmi`. Seul le transport gNMI
-    /// l'admet. Capabilities ne donne que des **noms** : le texte YANG vient du dépôt ou du cache.
+    /// Models announced by `Capabilities` gNMI (J5); YAML `capabilities-gnmi`. Only the gNMI transport
+    /// admits it. Capabilities only gives **names**: the YANG text comes from the repository or the cache.
     GnmiCapabilities,
 }
 
-/// Sélection des modules (motifs avec `*`, voir [`matches_pattern`]).
+/// Module selection (patterns with `*`, see [`matches_pattern`]).
 ///
 /// ```
 /// use nos_connect::profile::{SelectionModules, ModelSource};
@@ -200,19 +200,19 @@ pub enum ModelSource {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionModules {
-    /// Source des modèles.
+    /// Model source.
     pub source: ModelSource,
-    /// Modules implémentés de départ : doivent exister dans le jeu de l'équipement.
+    /// Initially implemented modules: must exist in the device's set.
     pub departure: Vec<String>,
-    /// Autres modules implémentés à garder.
+    /// Other implemented modules to keep.
     pub include: Vec<String>,
-    /// Modules à retirer ; prioritaire sur `departure` et `include`.
+    /// Modules to remove; takes precedence over `departure` and `include`.
     pub exclude: Vec<String>,
 }
 
-/// Profil déclaratif d'un équipement.
+/// Declarative profile of a device.
 ///
-/// Voir le format YAML dans la documentation du module. `PartialEq` compare tous les champs.
+/// See the YAML format in the module documentation. `PartialEq` compares all fields.
 ///
 /// ```
 /// use nos_connect::profile::DeviceProfile;
@@ -223,50 +223,50 @@ pub struct SelectionModules {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceProfile {
-    /// Identifiant unique du profil (`nokia-sros`).
+    /// Unique identifier of the profile (`nokia-sros`).
     pub name: String,
-    /// Marque (`nokia`).
+    /// Vendor (`nokia`).
     pub brand: String,
-    /// Modèle d'équipement ou de simulateur (`sr-os` pour le profil Nokia SR OS). Informatif ;
-    /// obligatoire dans le YAML.
+    /// Device or simulator model (`sr-os` for the Nokia SR OS profile). Informational;
+    /// mandatory in the YAML.
     pub model: String,
-    /// Famille de produits (`sros`).
+    /// Product family (`sros`).
     pub family: String,
-    /// Versions logicielles testées (informatif).
+    /// Software versions tested (informational).
     pub software_versions: Vec<String>,
-    /// Niveau de support affiché.
+    /// Support level displayed.
     pub support_level: SupportLevel,
-    /// Motifs qui doivent **tous** correspondre à au moins une capacité du `<hello>`.
+    /// Patterns that must **all** match at least one capability of the `<hello>`.
     pub recognition: Vec<String>,
-    /// Sélection des modules.
+    /// Module selection.
     pub modules: SelectionModules,
-    /// Fonctionnalités à activer par module (clé : nom exact du module). Quand un module du jeu
-    /// a une entrée ici, la liste **remplace** celle annoncée par l'équipement.
+    /// Features to enable per module (key: exact module name). When a module in the set
+    /// has an entry here, the list **replaces** the one announced by the device.
     pub features: BTreeMap<String, Vec<String>>,
-    /// Datastore où écrire : `Running` ou `Candidate`.
+    /// Datastore to write to: `Running` or `Candidate`.
     pub target_datastore: IdDatastore,
-    /// Prendre le verrou de la cible avant d'éditer.
+    /// Take the target's lock before editing.
     pub acquire_lock: bool,
-    /// Valider avant d'appliquer (si l'équipement annonce `:validate`).
+    /// Validate before applying (if the device announces `:validate`).
     pub validate_before_commit: bool,
-    /// Opération utilisée pour les suppressions envoyées.
+    /// Operation used for the deletions sent.
     pub deletion: Deletion,
-    /// `default-operation` d'`edit-config` (`merge`, `replace`, `none`). Défaut : `Merge`
-    /// (`merge`). YAML : `default_operation`.
+    /// `default-operation` of `edit-config` (`merge`, `replace`, `none`). Default: `Merge`
+    /// (`merge`). YAML: `default_operation`.
     pub default_operation: DefaultOperation,
-    /// Mode des valeurs par défaut imposé par le profil ; `None` : celui de l'équipement.
+    /// Default-values mode imposed by the profile; `None`: that of the device.
     pub defaults_mode: Option<DefaultMode>,
-    /// Racines de configuration à lire, chacune un filtre de sous-arbre XML complet.
+    /// Configuration roots to read, each one a complete XML subtree filter.
     pub read_filters: Vec<String>,
-    /// Délais du transport.
+    /// Transport timeouts.
     pub timeouts: TransportTimeouts,
-    /// Extensions de J5 (transport, stratégie d'écriture, particularités, OpenConfig, kit). Pour un
-    /// profil au format J1 : [`ProfileExtensions::by_default_j1`].
+    /// J5 extensions (transport, write strategy, quirks, OpenConfig, kit). For a
+    /// profile in J1 format: [`ProfileExtensions::by_default_j1`].
     pub extensions: ProfileExtensions,
 }
 
-/// Réglages calculés à partir d'un profil et des capacités annoncées : c'est tout ce que M4 et M5
-/// savent d'un profil.
+/// Settings computed from a profile and the announced capabilities: this is all that M4 and M5
+/// know about a profile.
 ///
 /// ```
 /// use nos_connect::profile::EffectiveSettings;
@@ -274,26 +274,26 @@ pub struct DeviceProfile {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectiveSettings {
-    /// Datastore où écrire.
+    /// Datastore to write to.
     pub target: IdDatastore,
-    /// Prendre le verrou de la cible.
+    /// Take the target's lock.
     pub acquire_lock: bool,
-    /// Valider avant d'appliquer : vrai si le profil le veut **et** que `:validate` est annoncée.
+    /// Validate before applying: true if the profile wants it **and** `:validate` is announced.
     pub validate: bool,
-    /// Opération pour les suppressions.
+    /// Operation for deletions.
     pub deletion: Deletion,
-    /// `default-operation` à écrire dans l'`edit-config` : M4 la place dans
-    /// `OptionsEdition::default_operation` (`Some(value)`, donc écrite dans la requête).
+    /// `default-operation` to write in the `edit-config`: M4 places it in
+    /// `OptionsEdition::default_operation` (`Some(value)`, so it is written in the request).
     pub default_operation: DefaultOperation,
-    /// Mode des valeurs par défaut : celui du profil s'il est forcé, sinon le mode de base annoncé
-    /// (`with-defaults`), sinon `Explicit`.
+    /// Default-values mode: that of the profile if forced, otherwise the announced base mode
+    /// (`with-defaults`), otherwise `Explicit`.
     pub defaults_mode: DefaultMode,
-    /// Filtres de lecture (copie de ceux du profil).
+    /// Read filters (copy of those of the profile).
     pub read_filters: Vec<String>,
 }
 
-/// Transport d'un équipement (J5) : union étiquetée par `type`. L'ordre de la liste
-/// [`ProfileExtensions::transports`] est la **priorité** : le premier est le principal.
+/// Transport of a device (J5): tagged union by `type`. The order of the list
+/// [`ProfileExtensions::transports`] is the **priority**: the first one is the primary.
 ///
 /// ```
 /// use nos_connect::profile::{NetconfParameters, ProfileTransport};
@@ -302,16 +302,16 @@ pub struct EffectiveSettings {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProfileTransport {
-    /// NETCONF sur SSH.
+    /// NETCONF over SSH.
     Netconf(NetconfParameters),
-    /// gNMI sur TLS.
+    /// gNMI over TLS.
     Gnmi(GnmiProfileParameters),
-    /// Ligne de commande, par un plugin.
+    /// Command line, through a plugin.
     Cli(CliProfileParameters),
 }
 
 impl ProfileTransport {
-    /// Nom YAML du transport : `netconf`, `gnmi` ou `cli`.
+    /// YAML name of the transport: `netconf`, `gnmi` or `cli`.
     ///
     /// ```
     /// use nos_connect::profile::{NetconfParameters, ProfileTransport};
@@ -326,8 +326,8 @@ impl ProfileTransport {
     }
 }
 
-/// Paramètres NETCONF du profil. Les secrets et la clé d'hôte sont ceux de l'inventaire (M5), jamais
-/// du profil.
+/// NETCONF parameters of the profile. The secrets and the host key are those of the inventory (M5), never
+/// of the profile.
 ///
 /// ```
 /// use nos_connect::profile::NetconfParameters;
@@ -335,12 +335,12 @@ impl ProfileTransport {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetconfParameters {
-    /// Port SSH (830 par défaut, RFC 6242).
+    /// SSH port (830 by default, RFC 6242).
     pub port: u16,
 }
 
 impl NetconfParameters {
-    /// Valeurs de J1 : port 830.
+    /// J1 values: port 830.
     ///
     /// ```
     /// use nos_connect::profile::NetconfParameters;
@@ -351,10 +351,10 @@ impl NetconfParameters {
     }
 }
 
-/// Paramètres gNMI du profil (YAML `transport` avec `type: gnmi`).
+/// gNMI parameters of the profile (YAML `transport` with `type: gnmi`).
 ///
-/// Ni certificat, ni empreinte, ni mot de passe : ils viennent de l'inventaire (M5) et des
-/// variables d'environnement.
+/// Neither certificate, nor fingerprint, nor password: they come from the inventory (M5) and from the
+/// environment variables.
 ///
 /// ```
 /// use nos_connect::gnmi::{GnmiEncoding, GnmiOrigin};
@@ -372,25 +372,25 @@ impl NetconfParameters {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GnmiProfileParameters {
-    /// Port gRPC (6030 pour Arista EOS ; 9339 par défaut).
+    /// gRPC port (6030 for Arista EOS; 9339 by default).
     pub port: u16,
-    /// Encodage exigé à la connexion : `json_ietf` seulement en J5 (`json` est refusé par la validation).
+    /// Encoding required at connection: `json_ietf` only in J5 (`json` is rejected by validation).
     pub encoding: GnmiEncoding,
-    /// Origine écrite dans chaque chemin : `openconfig` (défaut), `rfc7951`, `native` ou un autre
-    /// texte.
+    /// Origin written in each path: `openconfig` (default), `rfc7951`, `native` or another
+    /// text.
     pub origin: GnmiOrigin,
-    /// Racines de configuration lues, en texte gNMI (`/interfaces`) ; **au moins une**.
+    /// Configuration roots read, in gNMI text (`/interfaces`); **at least one**.
     pub read_paths: Vec<String>,
-    /// Motifs de modules qui doivent être annoncés par `Capabilities` (`openconfig-*`).
+    /// Module patterns that must be announced by `Capabilities` (`openconfig-*`).
     pub required_models: Vec<String>,
-    /// Motifs de reconnaissance : tous doivent correspondre à un nom de modèle annoncé (équivalent du
-    /// `<hello>` NETCONF) ; vide = jamais reconnu automatiquement.
+    /// Recognition patterns: all must match an announced model name (equivalent of the
+    /// `<hello>` NETCONF); empty = never recognized automatically.
     pub recognition: Vec<String>,
-    /// `target` du préfixe, ou `None`.
+    /// `target` of the prefix, or `None`.
     pub target: Option<String>,
 }
 
-/// Paramètres CLI du profil (YAML `transport` avec `type: cli`).
+/// CLI parameters of the profile (YAML `transport` with `type: cli`).
 ///
 /// ```
 /// use nos_connect::profile::CliProfileParameters;
@@ -399,13 +399,13 @@ pub struct GnmiProfileParameters {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliProfileParameters {
-    /// Nom du plugin, tel qu'enregistré dans `CliPluginRegistry`.
+    /// Plugin name, as registered in `CliPluginRegistry`.
     pub plugin: String,
-    /// Port SSH (22 par défaut).
+    /// SSH port (22 by default).
     pub port: u16,
 }
 
-/// Commit confirmé demandé par le profil (RFC 6241 §8.4.1).
+/// Confirmed commit requested by the profile (RFC 6241 §8.4.1).
 ///
 /// ```
 /// use std::time::Duration;
@@ -415,13 +415,13 @@ pub struct CliProfileParameters {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmedCommitProfile {
-    /// Délai de confirmation, de 1 à 3 600 secondes (YAML `timeout_s`).
+    /// Confirmation timeout, from 1 to 3,600 seconds (YAML `timeout_s`).
     pub timeout: Duration,
-    /// Utiliser un `persist-id` (la confirmation peut venir d'une autre session).
+    /// Use a `persist-id` (the confirmation may come from another session).
     pub persist: bool,
 }
 
-/// Stratégie d'écriture (YAML `write_strategy`, champ `type`).
+/// Write strategy (YAML `write_strategy`, field `type`).
 ///
 /// ```
 /// use nos_connect::profile::WriteStrategy;
@@ -429,19 +429,19 @@ pub struct ConfirmedCommitProfile {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteStrategy {
-    /// `candidate-commit` : verrou, `edit-config` sur `candidate`, `validate`, `commit`, déverrouillage ;
-    /// avec `confirmed_commit`, `commit` confirmé puis confirmation sur la même session.
+    /// `candidate-commit`: lock, `edit-config` on `candidate`, `validate`, `commit`, unlock;
+    /// with `confirmed_commit`, `commit` confirmed, then confirmation on the same session.
     CandidateCommit {
-        /// Commit confirmé, ou `None` pour un commit ordinaire.
+        /// Confirmed commit, or `None` for an ordinary commit.
         confirmed_commit: Option<ConfirmedCommitProfile>,
     },
-    /// `running-direct` : `edit-config` directement sur `running`.
+    /// `running-direct`: `edit-config` directly on `running`.
     RunningDirect,
-    /// `set-gnmi` : un `SetRequest` unique (transport gNMI seulement).
+    /// `set-gnmi`: a single `SetRequest` (gNMI transport only).
     SetGnmi,
 }
 
-/// Dépôt Git de modèles à révision figée (YAML `modules.git_repository`).
+/// Git repository of models at a frozen revision (YAML `modules.git_repository`).
 ///
 /// ```
 /// use nos_connect::profile::ModelsRepository;
@@ -450,18 +450,18 @@ pub enum WriteStrategy {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelsRepository {
-    /// URL `https` du dépôt (le schéma `http`, `file` et `ssh` sont refusés).
+    /// `https` URL of the repository (the `http`, `file` and `ssh` schemes are rejected).
     pub url: String,
-    /// Empreinte de commit complète : 40 chiffres hexadécimaux en minuscules (pas de branche ni
-    /// d'étiquette : une révision figée).
+    /// Full commit fingerprint: 40 lowercase hexadecimal digits (no branch nor
+    /// tag: a frozen revision).
     pub revision: String,
-    /// Dossiers de recherche des modèles dans le dépôt, **dans l'ordre** (le premier module trouvé
-    /// gagne) ; chemins relatifs sans `..`, sans lien symbolique qui sorte du dépôt. Plusieurs : les
-    /// modèles OpenConfig sont dispersés (`release/models/...`, `third_party/...`).
+    /// Model search folders in the repository, **in order** (the first module
+    /// found wins); relative paths without `..`, without symbolic links leaving
+    /// the repository. Several: OpenConfig models are scattered (`release/models/...`, `third_party/...`).
     pub search_paths: Vec<String>,
 }
 
-/// Ordre des entrées d'une liste.
+/// Order of the entries of a list.
 ///
 /// ```
 /// use nos_connect::profile::ListOrder;
@@ -469,13 +469,13 @@ pub struct ModelsRepository {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListOrder {
-    /// L'équipement garde l'ordre donné (`ordered-by user`).
+    /// The device keeps the given order (`ordered-by user`).
     User,
-    /// L'équipement range les entrées lui-même : une différence d'ordre n'est pas un écart.
+    /// The device sorts the entries itself: an order difference is not a drift.
     System,
 }
 
-/// Règle d'ordonnancement d'une liste.
+/// List ordering rule.
 ///
 /// ```
 /// use nos_connect::profile::{ListOrder, ListOrderRule};
@@ -484,13 +484,13 @@ pub enum ListOrder {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListOrderRule {
-    /// Chemin de la liste (motif `*` permis).
+    /// List path (pattern `*` allowed).
     pub path: String,
-    /// Ordre.
+    /// Order.
     pub order: ListOrder,
 }
 
-/// Opération que l'équipement ne sait pas faire : M4 refuse un plan qui l'emploierait.
+/// Operation the device cannot perform: M4 rejects a plan that would use it.
 ///
 /// ```
 /// use nos_connect::profile::ProfileOperation;
@@ -504,12 +504,12 @@ pub enum ProfileOperation {
     Creation,
     /// `remove`.
     Removal,
-    /// Insertion positionnée (`yang:insert`).
+    /// Positioned insertion (`yang:insert`).
     Insertion,
 }
 
-/// Particularités de l'équipement (YAML `quirks`). Le mode `with-defaults` reste dans
-/// `defaults_mode` (format J1) : il n'est **pas** répété ici.
+/// Device quirks (YAML `quirks`). The `with-defaults` mode stays in
+/// `defaults_mode` (J1 format): it is **not** repeated here.
 ///
 /// ```
 /// use nos_connect::profile::Quirks;
@@ -517,20 +517,20 @@ pub enum ProfileOperation {
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Quirks {
-    /// Espace de noms XML imposé par module (nom du module vers URI), pour un équipement dont les
-    /// espaces de noms s'écartent du YANG (Junos).
+    /// XML namespace imposed per module (module name to URI), for a
+    /// device whose namespaces differ from the YANG (Junos).
     pub namespaces: BTreeMap<String, String>,
-    /// Règles d'ordonnancement des listes.
+    /// List ordering rules.
     pub list_order: Vec<ListOrderRule>,
-    /// Opérations non supportées.
+    /// Unsupported operations.
     pub unsupported_operations: Vec<ProfileOperation>,
-    /// Motifs de chemin dont la valeur est sensible (`*` = toute suite de caractères) : masquée dans
-    /// le plan affiché, les journaux et les rapports (`MaskedValues`). S'ajoutent au masquage par
-    /// type YANG.
+    /// Path patterns whose value is sensitive (`*` = any sequence of
+    /// characters): masked in the displayed plan, the logs and the
+    /// reports (`MaskedValues`). Added to the masking by YANG type.
     pub sensitive_patterns: Vec<String>,
 }
 
-/// Action d'une déviation OpenConfig.
+/// Action of an OpenConfig deviation.
 ///
 /// ```
 /// use nos_connect::profile::ActionDeviation;
@@ -539,28 +539,28 @@ pub struct Quirks {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionDeviation {
-    /// Le nœud n'est pas accepté : il est omis du fragment.
+    /// The node is not accepted: it is omitted from the fragment.
     Ignore,
-    /// Le nœud va ailleurs (par exemple VLAN rattaché sous `network-instance`) : chemin cible.
+    /// The node goes elsewhere (for example a VLAN attached under `network-instance`): target path.
     Relocate {
-        /// Chemin de destination.
+        /// Destination path.
         to: String,
     },
-    /// Le nœud prend cette valeur fixe (en forme canonique).
+    /// The node takes this fixed value (in canonical form).
     Fix {
-        /// Valeur.
+        /// Value.
         value: String,
     },
-    /// La plage de valeurs acceptée est réduite.
+    /// The accepted value range is reduced.
     Restrict {
-        /// Minimum accepté.
+        /// Minimum accepted.
         min: i64,
-        /// Maximum accepté.
+        /// Maximum accepted.
         max: i64,
     },
 }
 
-/// Une déviation OpenConfig déclarée par un profil.
+/// An OpenConfig deviation declared by a profile.
 ///
 /// ```
 /// use nos_connect::openconfig::CurrentFunction;
@@ -575,17 +575,17 @@ pub enum ActionDeviation {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviationOpenconfig {
-    /// Fonction concernée.
+    /// Function concerned.
     pub function: CurrentFunction,
-    /// Chemin du nœud dévié, dans le fragment OpenConfig.
+    /// Path of the deviated node, in the OpenConfig fragment.
     pub path: String,
-    /// Ce que le fragment doit faire.
+    /// What the fragment must do.
     pub action: ActionDeviation,
-    /// Pourquoi (texte libre, obligatoire : la déviation doit se justifier).
+    /// Why (free text, mandatory: the deviation must justify itself).
     pub explanation: String,
 }
 
-/// Section `openconfig` : modules pris en charge et déviations.
+/// `openconfig` section: supported modules and deviations.
 ///
 /// ```
 /// use nos_connect::profile::OpenconfigParameters;
@@ -593,13 +593,13 @@ pub struct DeviationOpenconfig {
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenconfigParameters {
-    /// Modules OpenConfig pris en charge (noms exacts).
+    /// Supported OpenConfig modules (exact names).
     pub modules: Vec<String>,
-    /// Déviations, dans l'ordre d'application.
+    /// Deviations, in order of application.
     pub deviations: Vec<DeviationOpenconfig>,
 }
 
-/// Section `conformance_kit` : fragments de test que `nos-conformance` applique.
+/// `conformance_kit` section: test fragments that `nos-conformance` applies.
 ///
 /// ```
 /// use nos_connect::profile::KitConformance;
@@ -607,14 +607,14 @@ pub struct OpenconfigParameters {
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KitConformance {
-    /// Chemins de fichiers **relatifs au dossier du profil**, sans `..` ni chemin absolu. `do_load` les
-    /// **canonicalise** et refuse tout fichier dont le chemin réel sort du dossier du profil (lien
-    /// symbolique, jonction Windows), qui n'existe pas ou n'est pas un fichier ordinaire. Le **format**
-    /// d'un fragment (YAML de configuration de test) est fixé par le contrat du kit (WP502), pas ici.
+    /// File paths **relative to the profile folder**, without `..` or absolute path. `do_load`
+    /// **canonicalizes** them and refuses any file whose real path leaves the profile folder (symbolic
+    /// link, Windows junction), that does not exist, or that is not an ordinary file. The **format** of
+    /// a fragment (test configuration YAML) is fixed by the kit contract (WP502), not here.
     pub fragments: Vec<String>,
 }
 
-/// Extensions du format de profil introduites en J5. Tout est optionnel pour un profil au format J1.
+/// Profile format extensions introduced in J5. Everything is optional for a J1-format profile.
 ///
 /// ```
 /// use nos_connect::profile::ProfileExtensions;
@@ -623,24 +623,24 @@ pub struct KitConformance {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProfileExtensions {
-    /// Transports par priorité ; **jamais vide**. Format J1 : un seul, NETCONF port 830.
+    /// Transports by priority; **never empty**. J1 format: one only, NETCONF port 830.
     pub transports: Vec<ProfileTransport>,
-    /// Stratégie d'écriture déclarée ; `None` : déduite de `target_datastore` (voir
+    /// Declared write strategy; `None`: deduced from `target_datastore` (see
     /// [`DeviceProfile::effective_write_strategy`]).
     pub write_strategy: Option<WriteStrategy>,
-    /// Dépôt de modèles (source `repository-git`).
+    /// Model repository (source `repository-git`).
     pub model_repository: Option<ModelsRepository>,
-    /// Particularités.
+    /// Quirks.
     pub quirks: Quirks,
-    /// Section `openconfig`, ou `None`.
+    /// `openconfig` section, or `None`.
     pub openconfig: Option<OpenconfigParameters>,
-    /// Section `conformance_kit`, ou `None`.
+    /// `conformance_kit` section, or `None`.
     pub conformance_kit: Option<KitConformance>,
 }
 
 impl ProfileExtensions {
-    /// Valeurs d'un profil au format J1 : NETCONF port 830, rien d'autre. Le profil Nokia SR OS
-    /// produit exactement ceci (`p02`).
+    /// Values of a J1-format profile: NETCONF port 830, nothing else.
+    /// The Nokia SR OS profile produces exactly this (`p02`).
     ///
     /// ```
     /// use nos_connect::profile::ProfileExtensions;
@@ -659,41 +659,41 @@ impl ProfileExtensions {
 }
 
 impl Default for ProfileExtensions {
-    /// Comme [`ProfileExtensions::by_default_j1`].
+    /// Same as [`ProfileExtensions::by_default_j1`].
     fn default() -> ProfileExtensions {
         ProfileExtensions::by_default_j1()
     }
 }
 
-/// Réglages d'écriture et de lecture d'un profil non NETCONF : l'équivalent de
-/// [`EffectiveSettings`] pour gNMI. [`EffectiveSettings`] ne change pas (M4 et M5 l'emploient tel
-/// quel).
+/// Write and read settings of a non-NETCONF
+/// profile: the equivalent of [`EffectiveSettings`] for gNMI. [`EffectiveSettings`]
+/// does not change (M4 and M5 use it as is).
 ///
 /// ```no_run
 /// # fn exemple(r: &nos_connect::profile::GnmiSettings) -> usize { r.read_paths.len() }
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct GnmiSettings {
-    /// Stratégie d'écriture effective (`SetGnmi`).
+    /// Effective write strategy (`SetGnmi`).
     pub strategy: WriteStrategy,
-    /// Encodage exigé.
+    /// Required encoding.
     pub encoding: GnmiEncoding,
-    /// Origine des chemins.
+    /// Path origin.
     pub origin: GnmiOrigin,
-    /// Chemins de lecture, déjà analysés.
+    /// Read paths, already parsed.
     pub read_paths: Vec<GnmiPath>,
-    /// Opérations que M4 ne doit pas employer.
+    /// Operations that M4 must not use.
     pub unsupported_operations: Vec<ProfileOperation>,
-    /// `target` du préfixe.
+    /// `target` of the prefix.
     pub target: Option<String>,
-    /// Délais du profil.
+    /// Profile timeouts.
     pub timeouts: TransportTimeouts,
-    /// Motifs de chemin sensibles (`quirks.sensitive_patterns`).
+    /// Sensitive path patterns (`quirks.sensitive_patterns`).
     pub sensitive_patterns: Vec<String>,
 }
 
 impl DeviceProfile {
-    /// Transports par priorité (jamais vide).
+    /// Transports by priority (never empty).
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_connect::profile::DeviceProfile) -> usize { p.transports_by_priority().len() }
@@ -702,27 +702,27 @@ impl DeviceProfile {
         &self.extensions.transports
     }
 
-    /// Transport principal : le premier, **le seul employé en J5** (un seul schéma de modèles actif
-    /// par profil ; plusieurs transports peuvent être déclarés, sans repli automatique). Règle de
-    /// repli future (appliquée par l'appelant, jamais en silence), **avant toute écriture
-    /// seulement** (connexion, `Capabilities`, lecture) : après `Network`, `TimeoutExceeded` ou
-    /// `UnsupportedTransport` ; **jamais** après `InvalidCertificate`, `HostKeyRefused` ou
-    /// `AuthenticationDenied`, **jamais après l'envoi d'un `Set` ou d'un commit** (alors on relit,
-    /// on n'écrit pas par l'autre transport).
+    /// Primary transport: the first one, **the only one used in J5** (only
+    /// one model schema active per profile; several transports may be
+    /// declared, without automatic fallback). Future fallback rule
+    /// (applied by the caller, never silently), **before any write only**
+    /// (connection, `Capabilities`, read): after `Network`, `TimeoutExceeded` or `UnsupportedTransport`; **never** after
+    /// `InvalidCertificate`, `HostKeyRefused` or `AuthenticationDenied`, **never after sending a `Set` or a commit** (then we
+    /// re-read, we do not write through the other transport).
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_connect::profile::DeviceProfile) -> &'static str { p.transport_principal().name() }
     /// ```
     pub fn transport_principal(&self) -> &ProfileTransport {
         self.extensions.transports.first().unwrap_or_else(|| {
-            // Un profil construit en Rust peut violer l'invariant du parseur YAML.
-            // Le type public conserve la garantie documentée sans inventer de transport.
+            // A profile built in Rust may violate the invariant of the YAML parser.
+            // The public type keeps the documented guarantee without inventing a transport.
             static DEFAULT: std::sync::OnceLock<ProfileTransport> = std::sync::OnceLock::new();
             DEFAULT.get_or_init(|| ProfileTransport::Netconf(NetconfParameters::by_default()))
         })
     }
 
-    /// Paramètres gNMI du profil, s'il déclare ce transport.
+    /// gNMI parameters of the profile, if it declares this transport.
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_connect::profile::DeviceProfile) -> bool { p.parameters_gnmi().is_some() }
@@ -734,13 +734,13 @@ impl DeviceProfile {
         })
     }
 
-    /// Stratégie d'écriture effective : la déclarée ; sinon, déduite de `target_datastore` (`candidate`
-    /// donne `CandidateCommit` sans commit confirmé, `running` donne `RunningDirect`).
+    /// Effective write strategy: the declared one; otherwise, deduced from `target_datastore` (`candidate`
+    /// gives `CandidateCommit` without confirmed commit, `running` gives `RunningDirect`).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ConnectionError::InvalidProfile`] si la stratégie contredit `target_datastore` ou le transport
-    /// (`SetGnmi` sans transport gNMI, `CandidateCommit` ou `RunningDirect` avec gNMI).
+    /// [`ConnectionError::InvalidProfile`] if the strategy contradicts `target_datastore` or the transport
+    /// (`SetGnmi` without gNMI transport, `CandidateCommit` or `RunningDirect` with gNMI).
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_connect::profile::DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
@@ -767,15 +767,15 @@ impl DeviceProfile {
         })
     }
 
-    /// Validation statique de la structure, **sans réseau** ni fichier ; appelée par `from_yaml`.
-    /// Règles complètes : proposition de contrat, section 2.2. En bref : champs obligatoires selon le
-    /// transport (`recognition`, `read_filters`, `target_datastore` seulement pour NETCONF ;
-    /// `read_paths` non vide pour gNMI ; `plugin` pour CLI) ; stratégie cohérente ; dépôt Git
-    /// complet quand la source est `repository-git` ; chemins du kit relatifs ; déviations justifiées.
+    /// Static validation of the structure, **without network** or file; called by
+    /// `from_yaml`. Full rules: contract proposal, section 2.2. In short: mandatory fields
+    /// depending on the transport (`recognition`, `read_filters`, `target_datastore` only for NETCONF; `read_paths` non-empty
+    /// for gNMI; `plugin` for CLI); consistent strategy; complete Git repository when
+    /// the source is `repository-git`; kit paths relative; deviations justified.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ConnectionError::InvalidProfile`] (`field` renseigné).
+    /// [`ConnectionError::InvalidProfile`] (`field` filled in).
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_connect::profile::DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
@@ -995,9 +995,9 @@ impl DeviceProfile {
         Ok(())
     }
 
-    /// Un profil gNMI reconnaît-il l'équipement d'après ses `Capabilities` ? Vrai si le profil a un
-    /// transport gNMI, des motifs de `recognition` non vides, et que chacun correspond à un modèle
-    /// annoncé. Un profil NETCONF seul rend `false`.
+    /// Does a gNMI profile recognize the device from its `Capabilities`? True if the
+    /// profile has a gNMI transport, non-empty `recognition` patterns, and each one
+    /// matches an announced model. A NETCONF-only profile returns `false`.
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_connect::profile::DeviceProfile, c: &nos_connect::gnmi::GnmiCapabilities) -> bool { p.recognizes_gnmi(c) }
@@ -1008,13 +1008,13 @@ impl DeviceProfile {
         })
     }
 
-    /// Réglages gNMI : vérifie les capacités (encodage exigé, modèles requis) puis rend les réglages.
+    /// gNMI settings: checks the capabilities (required encoding, required modules), then returns the settings.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ConnectionError::UnsupportedTransport`] (`gnmi` : le profil n'a pas ce transport),
-    /// [`ConnectionError::UnsupportedFunction`] (encodage), [`ConnectionError::ModelAbsent`]
-    /// (module requis), [`ConnectionError::InvalidGnmiPath`] (chemin de lecture).
+    /// [`ConnectionError::UnsupportedTransport`] (`gnmi`: the profile does not have this transport),
+    /// [`ConnectionError::UnsupportedFunction`] (encoding), [`ConnectionError::ModelAbsent`]
+    /// (required module), [`ConnectionError::InvalidGnmiPath`] (read path).
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_connect::profile::DeviceProfile, c: &nos_connect::gnmi::GnmiCapabilities) -> Result<(), nos_connect::errors::ConnectionError> {
@@ -1072,11 +1072,11 @@ impl DeviceProfile {
 }
 
 impl ProfileRegistry {
-    /// Comme `recognize`, pour un équipement gNMI : le profil dont `recognizes_gnmi` est vrai.
+    /// Same as `recognize`, for a gNMI device: the profile for which `recognizes_gnmi` is true.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ConnectionError::NoProfileRecognized`] ; [`ConnectionError::AmbiguousProfiles`] si plusieurs.
+    /// [`ConnectionError::NoProfileRecognized`]; [`ConnectionError::AmbiguousProfiles`] if several.
     ///
     /// ```no_run
     /// # fn exemple(r: &nos_connect::profile::ProfileRegistry, c: &nos_connect::gnmi::GnmiCapabilities) -> Result<(), nos_connect::errors::ConnectionError> {
@@ -1106,23 +1106,23 @@ impl ProfileRegistry {
 }
 
 impl DeviceProfile {
-    /// Lit un profil YAML.
+    /// Reads a YAML profile.
     ///
-    /// Refuse `yaml` au-delà de 1 Mio avant toute analyse. [`Self::do_load`] applique le même
-    /// plafond aux fichiers lus. Les deux méthodes bornent également le contenu YAML développé.
+    /// Refuses `yaml` beyond 1 MiB before any parsing. [`Self::do_load`] applies the same limit
+    /// to the files read. Both methods also bound the expanded YAML content.
     ///
     /// # Validation
     ///
-    /// - Champs inconnus refusés ; champs obligatoires voir le module ; types vérifiés.
-    /// - `support_level`, `target_datastore` (`running` ou `candidate` seulement), `deletion`,
-    ///   `defaults_mode`, `modules.source` : valeur hors liste → `InvalidProfile` qui donne la
-    ///   valeur reçue **et** les valeurs permises.
-    /// - `name` : identifiant (lettres minuscules, chiffres, `-`, `_` ; 1 à 64 caractères).
-    /// - `recognition`, `modules.departure`, `read_filters` non vides ; chaque filtre est un
-    ///   XML bien formé à un seul élément racine ; délais entiers de 1 à 3600 secondes.
+    /// - Unknown fields refused; mandatory fields: see the module; types checked.
+    /// - `support_level`, `target_datastore` (`running` or `candidate` only), `deletion`, `defaults_mode`, `modules.source`:
+    ///   value not in the list → `InvalidProfile` giving the
+    ///   received value **and** the permitted values.
+    /// - `name`: identifier (lowercase letters, digits, `-`, `_`; 1 to 64 characters).
+    /// - `recognition`, `modules.departure`, `read_filters` non-empty; each filter is well-formed XML with a
+    ///   single root element; timeouts are integers from 1 to 3600 seconds.
     ///
-    /// Les erreurs sont des `InvalidProfile { path_or_name: "(text)", line, field, reason }` ;
-    /// `do_load` remplace `path_or_name` par le chemin du fichier.
+    /// Errors are `InvalidProfile { path_or_name: "(text)", line, field, reason }`;
+    /// `do_load` replaces `path_or_name` with the file path.
     ///
     /// ```no_run
     /// use nos_connect::profile::DeviceProfile;
@@ -1523,10 +1523,10 @@ impl DeviceProfile {
         Ok(profile)
     }
 
-    /// Lit un profil dans un fichier, ou dans le fichier `profile.yaml` du dossier donné.
+    /// Reads a profile from a file, or from the `profile.yaml` file of the given folder.
     ///
-    /// Fichier illisible : `Io`. Erreur de contenu : `InvalidProfile` avec le chemin, la ligne si
-    /// le lecteur YAML la donne, et le champ.
+    /// Unreadable file: `Io`. Content error: `InvalidProfile` with the path, the line if
+    /// the YAML reader gives it, and the field.
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -1630,9 +1630,9 @@ impl DeviceProfile {
         Ok(profile)
     }
 
-    /// `true` si **chaque** motif de `recognition` correspond (en entier, voir
-    /// [`matches_pattern`]) à au moins une capacité de `Capabilities::all_of_them`, paramètres `?…`
-    /// compris.
+    /// `true` if **each** pattern of `recognition` matches (in
+    /// full, see [`matches_pattern`]) at least one capability of
+    /// `Capabilities::all_of_them`, parameters `?…` included.
     ///
     /// ```no_run
     /// # use nos_connect::{netconf_client::Capabilities, profile::DeviceProfile};
@@ -1647,25 +1647,25 @@ impl DeviceProfile {
         })
     }
 
-    /// Calcule les réglages à appliquer à cet équipement.
+    /// Computes the settings to apply to this device.
     ///
-    /// - `target` = `target_datastore`. `Candidate` sans `:candidate`, ou `Running` sans
+    /// - `target` = `target_datastore`. `Candidate` without `:candidate`, or `Running` without
     ///   `:writable-running` → `IncompatibleProfile { profile, reason }`.
-    /// - `validate` = `validate_before_commit` **et** `:validate` annoncée.
-    /// - `acquire_lock`, `deletion`, `default_operation`, `read_filters` : ceux du profil.
-    /// - `with-defaults` est une **déclaration** de l'équipement, pas une demande : on lit son
-    ///   mode de base, on n'envoie jamais le paramètre `with-defaults`.
+    /// - `validate` = `validate_before_commit` **and** `:validate` advertised.
+    /// - `acquire_lock`, `deletion`, `default_operation`, `read_filters`: those of the profile.
+    /// - `with-defaults` is a **declaration** by the device, not a request: its
+    ///   base mode is read, and the `with-defaults` parameter is never sent.
     ///
-    /// # Flux des réglages
+    /// # Settings flow
     ///
-    /// 1. Avec une connexion : `NetconfConnector::per_profile(profile)` calcule les réglages à
-    ///    l'ouverture depuis le `<hello>` ; la session les expose (`DeviceSession::settings`).
-    /// 2. Sans connexion (M4 `compute_plan`, fonction pure) : M5 conserve dans l'inventaire les
-    ///    `Capabilities` du dernier `<hello>` (`Capabilities::all_of_them` suffit, relue par
-    ///    `Capabilities::from_uris`) et M4 appelle cette méthode avec elles.
-    /// 3. Les deux voies appliquent la même règle : mêmes capacités, mêmes réglages.
-    /// - `defaults_mode` : `defaults_mode` du profil s'il est donné (il prime sur l'équipement) ;
-    ///   sinon `Capabilities::with_defaults.base` ; sinon `Explicit`.
+    /// 1. With a connection: `NetconfConnector::per_profile(profile)` computes the settings at
+    ///    open time from the `<hello>`; the session exposes them (`DeviceSession::settings`).
+    /// 2. Without a connection (M4 `compute_plan`, pure function): M5 keeps in the inventory the
+    ///    `Capabilities` of the last `<hello>` (`Capabilities::all_of_them` is enough, read by
+    ///    `Capabilities::from_uris`), and M4 calls this method with them.
+    /// 3. Both paths apply the same rule: same capabilities, same settings.
+    /// - `defaults_mode`: `defaults_mode` of the profile if given (it takes precedence over the device);
+    ///   otherwise `Capabilities::with_defaults.base`; otherwise `Explicit`.
     ///
     /// ```no_run
     /// # use nos_connect::{netconf_client::Capabilities, profile::DeviceProfile};
@@ -1709,21 +1709,21 @@ impl DeviceProfile {
         })
     }
 
-    /// Applique la sélection de modules du profil à un jeu lu sur l'équipement
+    /// Applies the profile's module selection to a set read from the device
     /// (`schemas::read_library`).
     ///
-    /// 1. Parmi les entrées `Implemented`, ne garde que celles dont le nom correspond à un motif de
-    ///    `departure` ou `include` et à aucun motif de `exclude`. Les entrées `ImportOnly` sont
-    ///    retirées (les imports sont résolus par la fermeture des dépendances de
+    /// 1. Among the entries `Implemented`, keep only those whose name matches a pattern of
+    ///    `departure` or `include` and no pattern of `exclude`. The `ImportOnly` entries are
+    ///    removed (imports are resolved by the dependency closure of
     ///    `ContextBuilder::from_set`).
-    /// 2. Les modules de déviation cités par une entrée gardée sont gardés aussi ; s'ils sont
-    ///    exclus → `IncompatibleProfile`.
-    /// 3. Pour chaque module ayant une entrée dans `features`, la liste de l'entrée du jeu
-    ///    est remplacée par `ModuleSet::define_features(name, None, …)` (qui conserve
-    ///    `identifier_content` et `format_source`) ; son erreur est transmise en `Schema`.
+    /// 2. Deviation modules cited by a kept entry are kept too; if they are
+    ///    excluded → `IncompatibleProfile`.
+    /// 3. For each module with an entry in `features`, the set's
+    ///    entry list is replaced by `ModuleSet::define_features(name, None, …)` (which keeps `identifier_content`
+    ///    and `format_source`); its error is passed on as `Schema`.
     ///
-    /// Erreur `IncompatibleProfile` si un motif de `departure` ne correspond à aucun module de
-    /// l'équipement, ou s'il n'en reste aucun. Le jeu est inchangé en cas d'erreur.
+    /// Error `IncompatibleProfile` if a pattern of `departure` matches no module of the
+    /// device, or if none remains. The set is unchanged on error.
     ///
     /// ```no_run
     /// # use nos_connect::profile::DeviceProfile;
@@ -1806,9 +1806,9 @@ impl DeviceProfile {
     }
 }
 
-/// Compare un motif avec `*` (toute suite de caractères, y compris vide) à un texte **en
-/// entier**. Pas d'autre caractère spécial. Sert à la reconnaissance et à la sélection des
-/// modules.
+/// Compares a pattern with `*` (any sequence of characters,
+/// including empty) against a text **in full**. No other special
+/// character. Used for recognition and module selection.
 ///
 /// ```no_run
 /// use nos_connect::profile::matches_pattern;
@@ -2175,8 +2175,8 @@ fn yaml_bounded_message(message: String) -> String {
     }
 }
 
-// yaml_serde ne publie pas ses événements Alias/Anchor. On parcourt donc l'arbre produit par
-// son désérialiseur, sans le stocker, et on arrête dès que l'expansion dépasse les plafonds.
+// yaml_serde does not publish its Alias/Anchor events. We therefore walk the tree produced by
+// its deserializer, without storing it, and stop as soon as expansion exceeds the caps.
 const YAML_NODES_MAX: usize = 1_000_000;
 const YAML_DEPTH_MAX: usize = 256;
 const YAML_BYTES_STRINGS_MAX: usize = 1024 * 1024;
@@ -2595,7 +2595,7 @@ fn validate_filter(xml: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Registre des profils connus : un dossier par profil, `profiles/<name>/profile.yaml`.
+/// Registry of known profiles: one directory per profile, `profiles/<name>/profile.yaml`.
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -2612,7 +2612,7 @@ pub struct ProfileRegistry {
 }
 
 impl ProfileRegistry {
-    /// Registre vide.
+    /// Empty registry.
     ///
     /// ```no_run
     /// use nos_connect::profile::ProfileRegistry;
@@ -2624,7 +2624,7 @@ impl ProfileRegistry {
         }
     }
 
-    /// Ajoute un profil. Un deuxième profil de même `name` → `InvalidProfile`.
+    /// Adds a profile. A second profile with the same `name` → `InvalidProfile`.
     ///
     /// ```no_run
     /// # use nos_connect::profile::*;
@@ -2646,9 +2646,9 @@ impl ProfileRegistry {
         Ok(())
     }
 
-    /// Charge tous les sous-dossiers de `directory` qui contiennent un `profile.yaml` (les autres
-    /// entrées sont ignorées, ordre alphabétique). Le dossier doit porter le nom du profil, sinon
-    /// `InvalidProfile`. Dossier illisible : `Io`.
+    /// Loads all subdirectories of `directory` that contain a `profile.yaml` (other
+    /// entries are ignored, alphabetical order). The directory must carry the profile's name, otherwise
+    /// `InvalidProfile`. Unreadable directory: `Io`.
     ///
     /// ```no_run
     /// # use std::path::Path;
@@ -2690,7 +2690,7 @@ impl ProfileRegistry {
         Ok(registry)
     }
 
-    /// Noms des profils, triés.
+    /// Profile names, sorted.
     ///
     /// ```no_run
     /// # fn exemple(r: &nos_connect::profile::ProfileRegistry) -> Vec<&str> { r.names() }
@@ -2699,7 +2699,7 @@ impl ProfileRegistry {
         self.profiles.iter().map(|p| p.name.as_str()).collect()
     }
 
-    /// Profil de ce nom.
+    /// Profile with this name.
     ///
     /// ```no_run
     /// # fn exemple(r: &nos_connect::profile::ProfileRegistry) -> bool { r.obtain("nokia-sros").is_some() }
@@ -2708,10 +2708,10 @@ impl ProfileRegistry {
         self.profiles.iter().find(|p| p.name == name)
     }
 
-    /// Cherche le profil qui reconnaît ces capacités.
+    /// Looks up the profile that recognizes these capabilities.
     ///
-    /// Aucun → `NoProfileRecognized { tried }` (tous les noms, triés) ; plusieurs →
-    /// `AmbiguousProfiles { candidates }` (on ne choisit jamais le premier).
+    /// None → `NoProfileRecognized { tried }` (all names, sorted); several →
+    /// `AmbiguousProfiles { candidates }` (the first one is never chosen).
     ///
     /// ```no_run
     /// # use nos_connect::{netconf_client::Capabilities, profile::*};
@@ -3226,10 +3226,10 @@ mod tests {
     fn loading_rejects_yaml_alias_before_deserialization() {
         let huge = "z".repeat(500_000);
         let prefixes = [
-            "",                      // bombe simple
-            "a: x'y\n",              // apostrophe dans un scalaire simple
-            "a: 'a''b'\n",           // apostrophes doublées dans une chaîne YAML
-            "a: |\n  l'interface\n", // apostrophe dans un scalaire bloc
+            "",                      // simple YAML bomb
+            "a: x'y\n",              // apostrophe in a plain scalar
+            "a: 'a''b'\n",           // doubled apostrophes in a YAML string
+            "a: |\n  l'interface\n", // apostrophe in a block scalar
         ];
         for path_prefix in prefixes {
             let mut text = yaml("");

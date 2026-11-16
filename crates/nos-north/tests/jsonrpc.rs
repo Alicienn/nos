@@ -1,33 +1,33 @@
-//! Tests d'acceptation verrouillés (WP417T) : API JSON-RPC compatible NSO de `nos-north` (J4).
+//! Locked acceptance tests (WP417T): JSON-RPC API of `nos-north` compatible with NSO (J4).
 //!
-//! Écrits contre le contrat WP402 (`jsonrpc.rs`, `tls.rs`, proposition § 5) et la documentation
-//! publique de l'API JSON-RPC (pages `jsonrpc-overview(7)`, `jsonrpc_session(7)`, `jsonrpc_tx(7)`,
-//! `jsonrpc_data(7)`, `jsonrpc_tx-changes-commit(7)`, `jsonrpc_schema(7)`, `jsonrpc_general(7)`). Les
-//! messages d'exemple et le modèle YANG `example` sont écrits par le projet.
+//! Written against the contract WP402 (`jsonrpc.rs`, `tls.rs`, proposal § 5) and the public
+//! documentation of the JSON-RPC API (pages `jsonrpc-overview(7)`, `jsonrpc_session(7)`, `jsonrpc_tx(7)`,
+//! `jsonrpc_data(7)`, `jsonrpc_tx-changes-commit(7)`, `jsonrpc_schema(7)`, `jsonrpc_general(7)`). The
+//! example messages and the YANG model `example` are written by the project.
 //!
-//! # Banc
+//! # Testbed
 //!
-//! Appels directs à `jsonrpc::process` avec un `ListenersContext` de test :
+//! Direct calls to `jsonrpc::process` with a test `ListenersContext`:
 //!
-//! - `FakeCore` implémente `Core` **en mémoire**. Il garde un arbre `running` (modèle `example`),
-//!   calcule de vrais plans (`prepare_plan` applique les modifications puis valide avec
-//!   `nos_data::validation::validate`, donc un `must` violé donne un vrai rapport de validation),
-//!   applique ou « montre » (`without_effect`) un plan, tient les verrous par datastore, un commit
-//!   confirmé avec retour arrière automatique (évalué à chaque appel), l'historique (auteur et
-//!   message) et un journal de ce qui a été « envoyé à l'équipement simulé » (un plan appliqué dont
-//!   `steps` n'est pas vide). Il n'utilise **aucune** fonction de `codec_json` (WP410).
-//! - `AuthTest` est un authentificateur en mémoire (mots de passe générés pendant le test) : le vrai
-//!   (WP425) vient après ce paquet.
-//! - Le cookie `Secure` (S-01) est vérifié sur l'en-tête `Set-Cookie` rendu par `process` : le
-//!   serveur HTTPS de WP427 n'existe pas encore (voir le rapport).
+//! - `FakeCore` implements `Core` **in memory**. It keeps a `running` tree (model `example`),
+//!   computes real plans (`prepare_plan` applies the changes then validates with
+//!   `nos_data::validation::validate`, so a violated `must` gives a real validation report),
+//!   applies or "shows" (`without_effect`) a plan, holds the locks per datastore, a confirmed
+//!   commit with automatic rollback (evaluated on each call), the history (author and
+//!   message) and a log of what was "sent to the simulated device" (an applied plan whose
+//!   `steps` is not empty). It uses **no** function of `codec_json` (WP410).
+//! - `AuthTest` is an in-memory authenticator (passwords generated during the test): the real one
+//!   (WP425) comes after this package.
+//! - The `Secure` cookie (S-01) is checked on the `Set-Cookie` header returned by `process`: the
+//!   HTTPS server of WP427 does not exist yet (see the report).
 //!
-//! # Choix d'interprétation (détaillés dans `agentwork/reports/wp417t.md`)
+//! # Interpretation choices (detailed in `agentwork/reports/wp417t.md`)
 //!
-//! - les noms de paramètres que la doc ne donne pas (`comment`, `label`, `confirm_commit {}`) suivent
-//!   l'usage de l'API ; les résultats que le contrat ne fixe pas (`get_schema`, `show_config`, sortie
-//!   de `dry-run`, résultat de `run_action`) ne sont testés que par leur contenu, pas leur forme ;
-//! - `no-networking` : le contrat n'a aucun champ pour ce drapeau (`NorthCommitOptions`) ; le test
-//!   exige que le plan appliqué n'ait aucune étape (rien n'est envoyé) tout en changeant `running`.
+//! - parameter names that the docs do not give (`comment`, `label`, `confirm_commit {}`) follow
+//!   the usage of the API; results that the contract does not fix (`get_schema`, `show_config`, output
+//!   of `dry-run`, result of `run_action`) are tested only by their content, not their shape;
+//! - `no-networking`: the contract has no field for this flag (`NorthCommitOptions`); the test
+//!   requires the applied plan to have no step (nothing is sent) while changing `running`.
 
 #[cfg(test)]
 mod tests {
@@ -65,7 +65,7 @@ mod tests {
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
 
-    // ------------------------------------------------------------------ modèle YANG de test
+    // ------------------------------------------------------------------ test YANG model
 
     const MODEL_EXAMPLE: &str = r#"
 module ex {
@@ -106,8 +106,8 @@ module ex {
         DataPath::parse(text).expect("chemin de test valide")
     }
 
-    /// Config de départ de `running` : `name`, `floor` et cinq entrées dans un ordre qui n'est pas
-    /// l'ordre alphabétique (b, a, e, c, d).
+    /// Starting config of `running`: `name`, `floor` and five entries in an order that is not
+    /// alphabetical order (b, a, e, c, d).
     fn tree_initial(schema: &Arc<YangContext>) -> DataTree {
         let mut a = DataTree::new(schema.clone());
         a.define_text(&path("/ex:top/name"), "alpha")
@@ -161,7 +161,7 @@ module ex {
         PlanFingerprint::from_bytes(bytes)
     }
 
-    // ------------------------------------------------------------------ faux cœur en mémoire
+    // ------------------------------------------------------------------ in-memory fake core
 
     struct Confirmation {
         prior: DataTree,
@@ -177,9 +177,9 @@ module ex {
         locks: HashMap<Datastore, NorthboundLock>,
         confirmation: Option<Confirmation>,
         history_log: Vec<CommitSummary>,
-        /// Plans appliqués avec au moins une étape : « envoyés à l'équipement simulé ».
+        /// Plans applied with at least one step: "sent to the simulated device".
         sends: Vec<PlanFingerprint>,
-        /// Tous les plans appliqués pour de bon (pas `without_effect`).
+        /// All plans applied for real (not `without_effect`).
         applied_list: Vec<PlanFingerprint>,
         options_received: Vec<NorthCommitOptions>,
         session_ends: Vec<u32>,
@@ -188,7 +188,7 @@ module ex {
     }
 
     impl FakeState {
-        /// Retour arrière automatique d'un commit confirmé dont le délai est passé.
+        /// Automatic rollback of a confirmed commit whose timeout has passed.
         fn expire(&mut self) {
             let due = self
                 .confirmation
@@ -260,14 +260,14 @@ module ex {
             self.state.lock().expect("verrou du faux cœur")
         }
 
-        /// Texte de la feuille de `running` (après un éventuel retour arrière automatique).
+        /// Text of the leaf of `running` (after any automatic rollback).
         fn running_text(&self, text_path: &str) -> Option<String> {
             let mut e = self.state();
             e.expire();
             text_of(&e.running, text_path)
         }
 
-        /// Un commit confirmé lancé par une autre porte (NETCONF).
+        /// A confirmed commit started through another listener (NETCONF).
         fn force_confirmation(&self, user: &str, session: u32) {
             let mut e = self.state();
             let prior = e.running.clone();
@@ -666,7 +666,7 @@ module ex {
         }
     }
 
-    // ------------------------------------------------------------------ authentificateur de test
+    // ------------------------------------------------------------------ test authenticator
 
     struct AuthTest {
         counts: HashMap<String, String>,
@@ -726,7 +726,7 @@ module ex {
         )
     }
 
-    // ------------------------------------------------------------------ banc
+    // ------------------------------------------------------------------ testbed
 
     struct Bench {
         ctx: ListenersContext,
@@ -788,7 +788,7 @@ module ex {
             process(&self.ctx, &self.state, request).await
         }
 
-        /// Un `POST /jsonrpc` avec ce corps JSON ; rend la réponse HTTP et son corps analysé.
+        /// A `POST /jsonrpc` with this JSON body; returns the HTTP response and its parsed body.
         async fn post_json(
             &self,
             cookie: Option<&str>,
@@ -813,7 +813,7 @@ module ex {
             self.post_json(cookie, Vec::new(), &body).await
         }
 
-        /// Un appel : la réponse JSON-RPC complète.
+        /// One call: the full JSON-RPC response.
         async fn rpc(&self, cookie: &str, method: &str, params: Value) -> Value {
             self.rpc_http(Some(cookie), method, params).await.1
         }
@@ -823,7 +823,7 @@ module ex {
                 .await
         }
 
-        /// Ouvre une session de `name` et rend la valeur du cookie.
+        /// Opens a `name` session and returns the cookie value.
         async fn connect(&self, name: &str) -> String {
             let password = self.password.get(name).cloned().unwrap_or_default();
             let (http, json) = self.login_http(name, &password).await;
@@ -855,7 +855,7 @@ module ex {
             .await
         }
 
-        /// `new_trans` en écriture, un `set_value`, `validate_commit` : rend le `th`.
+        /// `new_trans` in write mode, a `set_value`, `validate_commit`: returns the `th`.
         async fn prepare(&self, cookie: &str, path: &str, value: Value) -> u64 {
             let th = self.trans_write(cookie).await;
             ok(&self.set_value(cookie, th, path, value).await);
@@ -898,7 +898,7 @@ module ex {
             .collect()
     }
 
-    /// Valeur du cookie `sessionid` posé par la réponse.
+    /// Value of the `sessionid` cookie set by the response.
     fn value_cookie(r: &HttpResponse) -> Option<String> {
         named_in_headers(r, "set-cookie")
             .into_iter()
@@ -919,7 +919,7 @@ module ex {
         ok(v).to_string().contains(text)
     }
 
-    /// Les 64 chiffres hexadécimaux consécutifs d'un texte (empreintes de plan).
+    /// The 64 consecutive hexadecimal digits of a text (plan fingerprints).
     fn fingerprints_in(text: &str) -> Vec<String> {
         let mut found_items = Vec::new();
         let mut current = String::new();
@@ -939,7 +939,7 @@ module ex {
         found_items
     }
 
-    // ================================================================== Protocole
+    // ================================================================== Protocol
 
     #[tokio::test]
     async fn protocol_response_jsonrpc_2_with_id() {
@@ -1120,7 +1120,7 @@ module ex {
         );
         let json: Value = serde_json::from_slice(&response.body).expect("corps JSON");
         assert_eq!(error_type(&json), "rpc.request.too_big");
-        // le lecteur pur refuse aussi au-delà de 16 Mio
+        // the pure reader also refuses beyond 16 MiB
         let huge = vec![b' '; 16 * 1024 * 1024 + 1];
         let read_items = parse_requests(&huge);
         match read_items {
@@ -1140,7 +1140,7 @@ module ex {
         }
     }
 
-    // ================================================================== Session et sécurité
+    // ================================================================== Session and security
 
     #[tokio::test]
     async fn login_ok_cookie_httponly_secure() {
@@ -1245,13 +1245,13 @@ module ex {
         };
         let b = Bench::with_limits(limits);
         let c = b.connect("alice").await;
-        // activité régulière : la session reste vivante au-delà du délai total
+        // regular activity: the session stays alive beyond the total timeout
         for _ in 0..5 {
             tokio::time::sleep(Duration::from_millis(150)).await;
             let v = b.rpc(&c, "get_trans", Value::Null).await;
             assert!(v.get("result").is_some(), "session vivante : {v}");
         }
-        // inactivité : détruite
+        // inactivity: destroyed
         tokio::time::sleep(Duration::from_millis(900)).await;
         let v = b.rpc(&c, "get_trans", Value::Null).await;
         assert_eq!(error_type(&v), "session.invalid_sessionid", "{v}");
@@ -1376,7 +1376,7 @@ module ex {
         assert_eq!(t2["db"], "running");
         assert_eq!(t2["mode"], "read");
         assert_eq!(t2["conf_mode"], "private");
-        // les transactions d'une session ne sont pas celles d'une autre
+        // the transactions of one session are not those of another
         let other = b.connect("bob").await;
         let bob = b.rpc(&other, "get_trans", Value::Null).await;
         assert_eq!(ok(&bob)["trans"], json!([]));
@@ -1426,7 +1426,7 @@ module ex {
             .as_array()
             .expect("data.sessions");
         assert!(!sessions.is_empty(), "{v}");
-        // verrou libéré : la transaction exclusive réussit
+        // lock released: the exclusive transaction succeeds
         b.ctx
             .core
             .release_lock(&netconf, Datastore::Candidate)
@@ -1459,7 +1459,7 @@ module ex {
         // exigence: NSO-NB-JSONRPC-07
         let b = Bench::new();
         let c = b.connect("alice").await;
-        // private (par défaut) : copie sans verrou, deux transactions privées coexistent
+        // private (default): copy without lock, two private transactions coexist
         let p1 = b.trans_write(&c).await;
         let p2 = b
             .new_trans(&c, json!({"mode": "read_write", "conf_mode": "private"}))
@@ -1469,7 +1469,7 @@ module ex {
             b.core.state().locks.is_empty(),
             "private ne verrouille rien"
         );
-        // shared : édite candidate sans le verrouiller
+        // shared: edits candidate without locking it
         let s = b
             .new_trans(&c, json!({"mode": "read_write", "conf_mode": "shared"}))
             .await;
@@ -1477,7 +1477,7 @@ module ex {
             !b.core.state().locks.contains_key(&Datastore::Candidate),
             "shared ne verrouille pas candidate"
         );
-        // exclusive : verrouille candidate
+        // exclusive: locks candidate
         let x = b
             .new_trans(&c, json!({"mode": "read_write", "conf_mode": "exclusive"}))
             .await;
@@ -1496,7 +1496,7 @@ module ex {
         assert_eq!(mode_of(p1), "private");
         assert_eq!(mode_of(s), "shared");
         assert_eq!(mode_of(x), "exclusive");
-        // la fin de session libère le verrou pris par la transaction exclusive
+        // end of session releases the lock taken by the exclusive transaction
         ok(&b.rpc(&c, "logout", Value::Null).await);
         assert!(b.core.state().locks.is_empty());
     }
@@ -1583,12 +1583,12 @@ module ex {
         let a = b.connect("alice").await;
         let bob = b.connect("bob").await;
         let carol = b.connect("carol").await;
-        // par nom
+        // by name
         let v = b.rpc(&bob, "kick_user", json!({"user": "alice"})).await;
         assert_eq!(ok(&v), &json!({}));
         let after = b.rpc(&a, "get_trans", Value::Null).await;
         assert_eq!(error_type(&after), "session.invalid_sessionid", "{after}");
-        // par numéro de session
+        // by session number
         let number_value = b
             .ctx
             .sessions
@@ -1601,14 +1601,14 @@ module ex {
         assert_eq!(ok(&v), &json!({}));
         let after = b.rpc(&carol, "get_trans", Value::Null).await;
         assert_eq!(error_type(&after), "session.invalid_sessionid", "{after}");
-        // bob, lui, est resté connecté
+        // bob, for his part, stayed connected
         let v = b.rpc(&bob, "get_trans", Value::Null).await;
         assert!(v.get("result").is_some(), "{v}");
         assert_eq!(b.ctx.sessions.count(), 1);
         assert!(b.core.state().session_ends.len() >= 2);
     }
 
-    // ================================================================== Données
+    // ================================================================== Data
 
     #[tokio::test]
     async fn get_value_leaf() {
@@ -1716,14 +1716,14 @@ module ex {
         let b = Bench::new();
         let c = b.connect("alice").await;
         let th = b.trans_write(&c).await;
-        // null : comme delete
+        // null: same as delete
         let v = b.set_value(&c, th, "/ex:top/name", Value::Null).await;
         assert_eq!(ok(&v), &json!({}));
         let exists = b
             .rpc(&c, "exists", json!({"th": th, "path": "/ex:top/name"}))
             .await;
         assert_eq!(ok(&exists), &json!({"exists": false}));
-        // tableau sur une leaf-list : toutes les valeurs
+        // array on a leaf-list: all values
         let v = b
             .set_value(&c, th, "/ex:top/tag", json!(["x", "y", "z"]))
             .await;
@@ -1869,7 +1869,7 @@ module ex {
         assert!(!text.trim().is_empty());
     }
 
-    // ================================================================== Validation et commit
+    // ================================================================== Validation and commit
 
     #[tokio::test]
     async fn get_trans_changes() {
@@ -1911,7 +1911,7 @@ module ex {
         let b = Bench::new();
         let c = b.connect("alice").await;
         let th = b.trans_write(&c).await;
-        // floor vaut 10 : limit à 5 viole `must ". >= ../floor"`
+        // floor is 10: limit set to 5 violates `must ". >= ../floor"`
         ok(&b.set_value(&c, th, "/ex:top/limit", json!("5")).await);
         let v = b.rpc(&c, "validate_commit", json!({"th": th})).await;
         assert_eq!(error(&v)["code"], -32000, "{v}");
@@ -1927,11 +1927,11 @@ module ex {
             .filter_map(|p| p.as_str().map(str::to_owned))
             .collect();
         assert!(paths.iter().any(|p| p.ends_with("/limit")), "{paths:?}");
-        // rien n'est appliqué, et le commit n'est pas possible
+        // nothing is applied, and the commit is not possible
         let commit = b.rpc(&c, "commit", json!({"th": th})).await;
         assert!(commit.get("error").is_some(), "{commit}");
         assert!(b.core.state().applied_list.is_empty());
-        // corrigé : la validation passe
+        // corrected: validation passes
         ok(&b.set_value(&c, th, "/ex:top/limit", json!("50")).await);
         ok(&b.rpc(&c, "validate_commit", json!({"th": th})).await);
     }
@@ -1991,7 +1991,7 @@ module ex {
                 last.message
             );
         }
-        // le th est libéré
+        // the th is released
         let still = b
             .rpc(&c, "get_value", json!({"th": th, "path": "/ex:top/name"}))
             .await;
@@ -2004,7 +2004,7 @@ module ex {
                 .iter()
                 .any(|t| t["th"] == th)
         );
-        // une nouvelle transaction voit la config appliquée
+        // a new transaction sees the applied config
         let reading = b.trans_read(&c).await;
         let lu = b
             .rpc(
@@ -2046,7 +2046,7 @@ module ex {
             !fingerprints_shown.is_empty(),
             "le résultat montre le plan : {shows}"
         );
-        // la même transaction, pour de bon : le plan appliqué est celui qui a été montré
+        // the same transaction, for real: the applied plan is the one that was shown
         let th2 = b.prepare(&c, "/ex:top/name", json!("simule")).await;
         ok(&b.rpc(&c, "commit", json!({"th": th2})).await);
         let e = b.core.state();
@@ -2062,7 +2062,7 @@ module ex {
         // exigence: NSO-NB-JSONRPC-11, NSO-NB-JSONRPC-13
         let b = Bench::new();
         let c = b.connect("alice").await;
-        // sans confirm_commit : retour automatique après 2 s
+        // without confirm_commit: automatic rollback after 2 s
         let th = b.prepare(&c, "/ex:top/name", json!("conf1")).await;
         ok(&b.rpc(&c, "commit", json!({"th": th, "timeout": 2})).await);
         {
@@ -2090,7 +2090,7 @@ module ex {
             &json!({"value": "alpha"}),
             "retour arrière automatique"
         );
-        // avec confirm_commit avant le délai : la config reste
+        // with confirm_commit before the timeout: the config stays
         let th = b.prepare(&c, "/ex:top/name", json!("conf2")).await;
         ok(&b.rpc(&c, "commit", json!({"th": th, "timeout": 2})).await);
         let v = b.rpc(&c, "confirm_commit", json!({})).await;
@@ -2122,7 +2122,7 @@ module ex {
             "retour immédiat"
         );
         assert!(b.core.state().confirmation.is_none());
-        // plus rien à annuler
+        // nothing left to cancel
         let still = b.rpc(&c, "abort_commit", json!({})).await;
         assert!(still.get("error").is_some(), "{still}");
     }
@@ -2160,18 +2160,18 @@ module ex {
         let a = b.connect("alice").await;
         let bob = b.connect("bob").await;
         let th_a = b.prepare(&a, "/ex:top/name", json!("de-alice")).await;
-        // alice tient le verrou de validation : bob ne peut pas valider
+        // alice holds the validation lock: bob cannot validate
         let th_b = b.trans_write(&bob).await;
         ok(&b.set_value(&bob, th_b, "/ex:top/floor", json!("11")).await);
         let v = b.rpc(&bob, "validate_commit", json!({"th": th_b})).await;
         assert_eq!(error_type(&v), "db.locked", "{v}");
         assert_eq!(error(&v)["code"], -32000);
-        // clear_validate_lock libère
+        // clear_validate_lock releases
         let v = b.rpc(&a, "clear_validate_lock", json!({"th": th_a})).await;
         assert_eq!(ok(&v), &json!({}));
         let v = b.rpc(&bob, "validate_commit", json!({"th": th_b})).await;
         assert!(v.get("result").is_some(), "{v}");
-        // et alice ne peut plus committer sans valider de nouveau
+        // and alice can no longer commit without validating again
         let v = b.rpc(&a, "commit", json!({"th": th_a})).await;
         assert!(v.get("error").is_some(), "{v}");
     }
@@ -2200,7 +2200,7 @@ module ex {
         }
     }
 
-    // ================================================================== Schéma, actions, requêtes
+    // ================================================================== Schema, actions, queries
 
     #[tokio::test]
     async fn get_schema() {
@@ -2322,7 +2322,7 @@ module ex {
         assert!(unknown.get("error").is_some(), "{unknown}");
     }
 
-    /// Les chaînes d'un résultat de requête, aplaties (une chaîne par résultat ou un tableau).
+    /// The strings of a query result, flattened (one string per result or an array).
     fn chains_of_results(r: &Value) -> Vec<String> {
         let mut output = Vec::new();
         if let Some(list) = r["results"].as_array() {
@@ -2405,12 +2405,12 @@ module ex {
             chains_of_results(ok(&end)).is_empty(),
             "fin des résultats : {end}"
         );
-        // reset_query : la lecture repart au début
+        // reset_query: the read starts again from the beginning
         let v = b.rpc(&c, "reset_query", json!({"qh": qh})).await;
         assert!(v.get("result").is_some(), "{v}");
         let v = b.rpc(&c, "run_query", json!({"qh": qh})).await;
         assert_eq!(chains_of_results(ok(&v)), vec!["b", "a"]);
-        // stop_query : la requête n'existe plus
+        // stop_query: the query no longer exists
         let v = b.rpc(&c, "stop_query", json!({"qh": qh})).await;
         assert!(v.get("result").is_some(), "{v}");
         let v = b.rpc(&c, "run_query", json!({"qh": qh})).await;
@@ -2480,7 +2480,7 @@ module ex {
         let parent_b = format!("00-{trace_b}-b7ad6b7169203331-01");
         let b = Bench::new();
         let c = b.connect("alice").await;
-        // un traceparent valide sur validate_commit est repris dans la trace de la transaction
+        // a valid traceparent on validate_commit is carried into the transaction trace
         let th = b.trans_write(&c).await;
         ok(&b.set_value(&c, th, "/ex:top/name", json!("trace")).await);
         let body =
@@ -2496,7 +2496,7 @@ module ex {
             log.contains(trace_a),
             "le trace-id de l'en-tête est repris : {log}"
         );
-        // un traceparent en plus du trace-id hérité de validate_commit : la requête échoue
+        // a traceparent in addition to the trace-id inherited from validate_commit: the request fails
         let th2 = b.trans_write(&c).await;
         ok(&b.set_value(&c, th2, "/ex:top/name", json!("trace2")).await);
         let body =
@@ -2545,11 +2545,11 @@ module ex {
             assert_eq!(error(&v)["code"], -32601, "{method} : {v}");
             assert_eq!(error_type(&v), "rpc.method.not_found", "{method}");
         }
-        // une méthode de J4 reste servie
+        // a J4 method remains served
         assert!(RpcMethod::from_name("login").is_some());
     }
 
-    // ================================================================== Robustesse
+    // ================================================================== Robustness
 
     fn json_arbitrary() -> impl Strategy<Value = Value> {
         let leaf = proptest::prop_oneof![
@@ -2593,7 +2593,7 @@ module ex {
         ]
     }
 
-    /// Une réponse JSON-RPC bien formée : un objet avec `jsonrpc`, et `result` ou `error` (un seul).
+    /// A well-formed JSON-RPC response: an object with `jsonrpc`, and `result` or `error` (only one).
     fn response_well_formed(v: &Value) -> bool {
         match v {
             Value::Object(o) => {
@@ -2665,7 +2665,7 @@ module ex {
             type_ == "rpc.request.too_big" || type_ == "rpc.request.invalid",
             "type {type_}"
         );
-        // la session n'a pas été consommée par 100 000 requêtes
+        // the session is not consumed by 100,000 requests
         let v = b.rpc(&c, "get_trans", Value::Null).await;
         assert!(v.get("result").is_some(), "{v}");
     }

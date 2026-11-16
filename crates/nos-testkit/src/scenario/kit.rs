@@ -1,4 +1,4 @@
-//! Appel du kit de conformité depuis un scénario.
+//! Call to the conformance kit from a scenario.
 use crate::conformance::{
     self, DeviceAccess, ProfilePath, VerificationTarget, KitControl, OptionsAudit,
     RestconfDriver, GnmiProbe, TargetTransport, Verdict,
@@ -6,7 +6,7 @@ use crate::conformance::{
 use crate::sim_gnmi::{GnmiSimulatorHandle, TlsControlVerification};
 use std::path::Path;
 
-/// Exécute les contrôles demandés, sans inscrire de résultat dans le registre.
+/// Runs the requested checks, without recording any result in the registry.
 pub(super) async fn execute(
     profile: &Path,
     checks: &[String],

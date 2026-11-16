@@ -1,20 +1,20 @@
-//! Tests d'acceptation (WP121T) de la lecture de la config d'un équipement (`sync-from`) : la copie
-//! enregistrée est remplacée par ce que l'équipement renvoie, avec une version dans l'historique.
+//! Acceptance tests (WP121T) for reading a device's config (`sync-from`): the kept copy
+//! is replaced by what the device returns, with a version in the history.
 //!
-//! Écrits contre les signatures et la documentation du contrat `contrats/nos-devices/` (WP105),
-//! sans lire `src/` au-delà des signatures publiques. Là où la spec du paquet et le contrat
-//! divergent, le test suit le contrat (voir `agentwork/reports/wp121t.md`).
+//! Written against the signatures and the documentation of contract `contrats/nos-devices/` (WP105),
+//! without reading `src/` beyond the public signatures. Where the package spec and the contract
+//! diverge, the test follows the contract (see `agentwork/reports/wp121t.md`).
 //!
-//! Équipement d'en face : le simulateur de `nos-testkit` (SSH réel, local). La plupart des tests
-//! ouvrent la session eux-mêmes et appellent `sync_on_session` (les identifiants sont
-//! alors passés directement à `SshTarget`). `sync_from` lit ses identifiants dans
-//! l'environnement ; l'édition 2024 interdit `set_var` sans `unsafe` (`unsafe_code = "forbid"`),
-//! donc les tests qui l'appellent relancent le binaire de test sur un seul test (`--exact`) avec
-//! des variables posées par `Command::env` (valeurs aléatoires tirées par le parent). Le parent
-//! vérifie que l'enfant a réussi ; l'enfant porte les vraies assertions.
+//! Device on the other side: the simulator of `nos-testkit` (real SSH, local). Most tests
+//! open the session themselves and call `sync_on_session` (the credentials are
+//! then passed directly to `SshTarget`). `sync_from` reads its credentials from
+//! the environment; the 2024 edition forbids `set_var` without `unsafe` (`unsafe_code = "forbid"`),
+//! so the tests that call it re-run the test binary on a single test (`--exact`) with
+//! variables set by `Command::env` (random values drawn by the parent). The parent
+//! checks that the child succeeded; the child carries the real assertions.
 //!
-//! Le simulateur ne sait pas renvoyer un XML mal formé : `sync_unreadable_response` utilise une
-//! doublure de `DeviceSession` (le contrat prévoit `sync_on_session` pour elles).
+//! The simulator cannot return malformed XML: `sync_unreadable_response` uses a
+//! test double of `DeviceSession` (the contract provides `sync_on_session` for them).
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -78,7 +78,7 @@ const MODULE_YANG: &str = r#"module nos-wp121t {
 }
 "#;
 
-/// Profil de test : une seule racine lue (`conf`), le module `nos-wp121t` comme point de départ.
+/// Test profile: a single root read (`conf`), the module `nos-wp121t` as starting point.
 const YAML_PROFILE: &str = r#"name: profil-wp121t
 brand: test
 model: simulateur
@@ -95,20 +95,20 @@ read_filters:
 "#;
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (no unwrap nor expect)
 // ---------------------------------------------------------------------------------------
 
-/// Déballe un `Result` en citant le contexte.
+/// Unwraps a `Result`, citing the context.
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
     outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-/// Déballe un `Option` en citant le contexte.
+/// Unwraps a `Option`, citing the context.
 fn present<T>(value: Option<T>, context: &str) -> T {
     value.unwrap_or_else(|| panic!("{context} : absent"))
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `path_prefix`, tirée à l'exécution.
+/// Random (hexadecimal) string prefixed with `path_prefix`, drawn at runtime.
 fn random(path_prefix: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -125,7 +125,7 @@ fn random(path_prefix: &str) -> String {
     output
 }
 
-/// Dossier temporaire supprimé à la fin du test.
+/// Temporary directory removed at the end of the test.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -146,14 +146,14 @@ impl Drop for Folder {
     }
 }
 
-/// Identifiants posés par le processus parent dans l'environnement de l'enfant.
+/// Credentials set by the parent process in the child's environment.
 struct Credentials {
     user: String,
     password: String,
 }
 
-/// Dans l'enfant : rend les identifiants posés par le parent. Dans le parent : relance le binaire
-/// de test sur `test` seul, avec deux variables aléatoires, et rend la sortie de l'enfant.
+/// In the child: returns the credentials set by the parent. In the parent: re-runs the test binary
+/// on `test` only, with two random variables, and returns the child's output.
 fn in_child(test: &str) -> Result<Credentials, Output> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Ok(Credentials {
@@ -171,12 +171,12 @@ fn in_child(test: &str) -> Result<Credentials, Output> {
     Err(ok(output, "lancement du test enfant"))
 }
 
-/// L'enfant a réussi et a bien exécuté exactement un test (un filtre qui ne trouve rien échoue).
+/// The child succeeded and ran exactly one test (a filter that matches nothing fails).
 fn succeeded(output: &Output) -> bool {
     output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed")
 }
 
-/// Texte de diagnostic d'un enfant.
+/// Diagnostic text of a child.
 fn text(output: &Output) -> String {
     format!(
         "{}\n{}",
@@ -186,7 +186,7 @@ fn text(output: &Output) -> String {
 }
 
 // ---------------------------------------------------------------------------------------
-// Données de test
+// Test data
 // ---------------------------------------------------------------------------------------
 
 fn element(name: &str) -> NodeXml {
@@ -199,7 +199,7 @@ fn interface(name: &str, mtu: u32) -> NodeXml {
         .with_child(element("mtu").with_text(&mtu.to_string()))
 }
 
-/// `<conf>` avec un nom et les interfaces données.
+/// `<conf>` with a name and the given interfaces.
 fn conf(name: &str, interfaces: &[(&str, u32)]) -> NodeXml {
     let mut c = element("conf").with_child(element("nom").with_text(name));
     for (n, mtu) in interfaces {
@@ -208,7 +208,7 @@ fn conf(name: &str, interfaces: &[(&str, u32)]) -> NodeXml {
     c
 }
 
-/// Élément `<data>` d'un simulateur.
+/// `<data>` item of a simulator.
 fn data(children: Vec<NodeXml>) -> NodeXml {
     let mut d = NodeXml::element(Some(NS_NETCONF_BASE), "data");
     for e in children {
@@ -217,7 +217,7 @@ fn data(children: Vec<NodeXml>) -> NodeXml {
     d
 }
 
-/// Config de départ : une dizaine de nœuds.
+/// Starting config: about ten nodes.
 fn config_a() -> NodeXml {
     data(vec![conf(
         "routeur",
@@ -230,7 +230,7 @@ fn config_a() -> NodeXml {
     )])
 }
 
-/// Autre config : `eth0` modifiée, `eth1` disparue, `eth4` ajoutée.
+/// Other config: `eth0` modified, `eth1` removed, `eth4` added.
 fn config_b() -> NodeXml {
     data(vec![conf(
         "routeur",
@@ -259,7 +259,7 @@ fn path(text: &str) -> DataPath {
     ok(DataPath::parse(text), "chemin")
 }
 
-/// Ce que doit contenir la copie : les racines `conf` de la config du simulateur, décodées.
+/// What the copy must contain: the `conf` roots of the simulator config, decoded.
 fn expected(schema: &Arc<YangContext>, sim: &SimulatorHandle) -> DataTree {
     let root = sim.config(Datastore::Running);
     let xml: String = root
@@ -277,7 +277,7 @@ fn expected(schema: &Arc<YangContext>, sim: &SimulatorHandle) -> DataTree {
     )
 }
 
-/// Nombre de messages `get-schema` reçus par le simulateur.
+/// Count of `get-schema` messages received by the simulator.
 fn get_schema_count(sim: &SimulatorHandle) -> usize {
     sim.log()
         .iter()
@@ -285,7 +285,7 @@ fn get_schema_count(sim: &SimulatorHandle) -> usize {
         .count()
 }
 
-/// Fichiers d'un dossier, récursivement.
+/// Files of a directory, recursively.
 fn files(folder: &Path, output: &mut Vec<PathBuf>) {
     if let Ok(entries) = std::fs::read_dir(folder) {
         for entry in entries.flatten() {
@@ -299,7 +299,7 @@ fn files(folder: &Path, output: &mut Vec<PathBuf>) {
     }
 }
 
-/// Octets des racines `conf` de la config courante du simulateur (réponse d'un `get-config`).
+/// Bytes of the `conf` roots of the simulator's current config (reply of a `get-config`).
 fn conf_bytes(bench: &Bench) -> Vec<u8> {
     let root = bench.sim.config(Datastore::Running);
     root
@@ -311,7 +311,7 @@ fn conf_bytes(bench: &Bench) -> Vec<u8> {
         .into_bytes()
 }
 
-/// État observable du magasin pour `r1`.
+/// Observable state of the store for `r1`.
 #[derive(Debug, PartialEq)]
 struct State {
     last: Option<CommitNumber>,
@@ -319,7 +319,7 @@ struct State {
     copy: Option<(CommitNumber, DataTree)>,
 }
 
-/// Simulateur, magasin, inventaire à un équipement `r1` et profil de test.
+/// Simulator, store, inventory with one device `r1` and test profile.
 struct Bench {
     sim: SimulatorHandle,
     store: Store,
@@ -331,12 +331,12 @@ struct Bench {
 }
 
 impl Bench {
-    /// Banc avec des identifiants aléatoires.
+    /// Bench with random credentials.
     async fn new(config: NodeXml) -> Bench {
         Bench::with(config, random("u"), random("mdp")).await
     }
 
-    /// Banc avec ces identifiants, `r1` déclaré dans l'inventaire.
+    /// Bench with these credentials, `r1` declared in the inventory.
     async fn with(config: NodeXml, user: String, password: String) -> Bench {
         let mut cfg = ConfigSimulator::new_value(
             "sim-wp121t",
@@ -397,7 +397,7 @@ impl Bench {
         Timestamp(1_700_000_000_000 + self.clock.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// Fiche courante de `r1`.
+    /// Current record of `r1`.
     fn device(&self) -> Device {
         present(
             ok(
@@ -430,7 +430,7 @@ impl Bench {
         )
     }
 
-    /// Réglages calculés d'après le `<hello>` du simulateur.
+    /// Settings computed from the simulator's `<hello>`.
     fn settings(&self) -> EffectiveSettings {
         let capabilities = ok(
             Capabilities::from_uris(&self.sim.capabilities()),
@@ -439,7 +439,7 @@ impl Bench {
         ok(self.profile.effective_settings(&capabilities), "réglages")
     }
 
-    /// `sync-from` de `r1` sur une session ouverte ici, fermée ensuite.
+    /// `sync-from` of `r1` on a session opened here, closed afterwards.
     async fn sync_with(
         &self,
         schema: &Arc<YangContext>,
@@ -482,12 +482,12 @@ impl Bench {
     }
 }
 
-/// Doublure de session : renvoie une réponse imposée au `get-config`.
+/// Session test double: returns an imposed reply to the `get-config`.
 struct TestDouble<'a> {
     capabilities: Capabilities,
     response: Result<Vec<u8>, ConnectionError>,
     filters: Arc<Mutex<Vec<Option<Filter>>>>,
-    /// Action exécutée au `get-config`, avant la réponse (écriture concurrente dans le magasin).
+    /// Action run at the `get-config`, before the reply (concurrent write into the store).
     during_read: Option<Box<dyn Fn() + Send + 'a>>,
 }
 
@@ -579,7 +579,7 @@ impl DeviceSession for TestDouble<'_> {
     }
 }
 
-/// Nombre de `close-session` reçus par le simulateur.
+/// Count of `close-session` received by the simulator.
 fn close_session_count(sim: &SimulatorHandle) -> usize {
     sim.log()
         .iter()
@@ -587,7 +587,7 @@ fn close_session_count(sim: &SimulatorHandle) -> usize {
         .count()
 }
 
-/// Attend que le simulateur ait reçu au moins `n` `close-session`.
+/// Waits until the simulator has received at least `n` `close-session`.
 async fn wait_close_session(sim: &SimulatorHandle, n: usize) -> bool {
     for _ in 0..100 {
         if close_session_count(sim) >= n {
@@ -598,7 +598,7 @@ async fn wait_close_session(sim: &SimulatorHandle, n: usize) -> bool {
     close_session_count(sim) >= n
 }
 
-/// Attend que le simulateur n'ait plus de session ouverte (la fermeture arrive de façon asynchrone).
+/// Waits until the simulator has no open session (the close arrives asynchronously).
 async fn wait_close(sim: &SimulatorHandle) -> bool {
     for _ in 0..100 {
         if sim.sessions_open() == 0 {
@@ -645,7 +645,7 @@ async fn sync_replaces_copy() {
         "eth1 est dans la copie A"
     );
 
-    // modifié hors de l'outil
+    // changed outside the tool
     bench.sim.replace_config(Datastore::Running, config_b());
     let report = ok(bench.syncing("alice").await, "seconde synchronisation");
     let b = present(bench.copy(), "copie B");
@@ -728,7 +728,7 @@ async fn sync_created_version() {
         latest.message
     );
 
-    // la fiche (capacités du <hello>) et la config sont écrites dans le même commit
+    // the record (<hello> capabilities) and the config are written in the same commit
     let detail = present(
         ok(bench.store.detail_commit(number_value, &bench.schema), "détail"),
         "détail du commit",
@@ -796,7 +796,7 @@ async fn sync_unreachable_device() {
         ),
         "r1",
     );
-    sim.stop().await; // l'équipement ne répond plus
+    sim.stop().await; // the device no longer responds
 
     let connector = NetconfConnector::per_profile(profile);
     let outcome = sync_from(
@@ -840,8 +840,8 @@ async fn sync_unreadable_response() {
     let prior = bench.state();
     let settings = bench.settings();
 
-    // 1. le client rend un fragment qui n'est pas du XML bien formé (la balise `conf` est fermée
-    //    par `name`) : le décodage échoue, `Data`
+    // 1. the client returns a fragment that is not well-formed XML (the tag `conf` is closed
+    //    by `name`): decoding fails, `Data`
     let unreadable = format!("<conf xmlns=\"{NS}\"><nom>x</conf>").into_bytes();
     let mut test_double = TestDouble::new_value(&bench, Ok(unreadable));
     let outcome = sync_on_session(
@@ -862,7 +862,7 @@ async fn sync_unreadable_response() {
     }
     assert!(bench.state() == prior, "rien n'est écrit (XML mal formé)");
 
-    // 2. le client signale lui-même une réponse illisible ou une trame cassée : `Connection`
+    // 2. the client itself reports an unreadable reply or a broken frame: `Connection`
     let broken = [
         ConnectionError::XmlInvalid {
             reason: "réponse sans <data>".to_owned(),
@@ -901,7 +901,7 @@ async fn sync_obsolete_base() {
     let (version, copy) = present(bench.state().copy, "copie");
     let id = bench.id();
 
-    // une autre écriture modifie la copie pendant la lecture de l'équipement
+    // another write modifies the copy during the read of the device
     let written = AtomicU64::new(0);
     let writing = || {
         let mut altered = copy.clone();
@@ -925,7 +925,7 @@ async fn sync_obsolete_base() {
         );
         written.store(number_value.0, Ordering::SeqCst);
     };
-    // l'équipement a changé : un commit est tenté, sur une base devenue périmée
+    // the device changed: a commit is attempted, on a base that has become stale
     bench.sim.replace_config(Datastore::Running, config_b());
     let bytes = conf_bytes(&bench);
     let mut test_double = TestDouble::new_value(&bench, Ok(bytes));
@@ -955,7 +955,7 @@ async fn sync_obsolete_base() {
         }
         other => panic!("Stockage(BaseObsolete) attendue, reçu {other:?}"),
     }
-    // le seul commit en plus est celui de l'écriture concurrente
+    // the only extra commit is that of the concurrent write
     let after = bench.state();
     let number_value = written.load(Ordering::SeqCst);
     assert!(number_value > 0, "l'écriture concurrente a eu lieu");
@@ -967,8 +967,8 @@ async fn sync_obsolete_base() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_incompatible_schema() {
     let bench = Bench::new(config_a()).await;
-    // la copie est écrite avec un autre jeu de modèles (une feuille de plus et une autre révision :
-    // l'empreinte de nos-yang dépend du nom et de la révision des modules, pas de leur texte)
+    // the copy is written with another set of models (one extra leaf and another revision:
+    // the nos-yang fingerprint depends on the name and revision of the modules, not on their text)
     let other_text = MODULE_YANG
         .replace(
             "leaf nom { type string; }\n    list interface",
@@ -1012,7 +1012,7 @@ async fn sync_incompatible_schema() {
         }
         other => panic!("Stockage(SchemaIncompatible) attendue, reçu {other:?}"),
     }
-    // refus : rien n'est converti ni remplacé
+    // refused: nothing is converted or replaced
     assert_eq!(ok(bench.store.last_commit(), "dernier"), last);
     assert_eq!(
         ok(bench.store.log(&LogFilter::default()), "journal").len(),
@@ -1183,7 +1183,7 @@ async fn sync_first_connection_load_models() {
         "le module est dans le cache donné : {in_cache:?}"
     );
 
-    // la config est décodée avec ces modèles
+    // the config is decoded with these models
     let report = ok(
         sync_on_session(
             &mut session,
@@ -1205,7 +1205,7 @@ async fn sync_first_connection_load_models() {
     );
     assert!(stored.tree == expected(&schema, &bench.sim));
 
-    // cache plein : aucun nouveau get-schema, même schéma
+    // cache full: no new get-schema, same schema
     bench.sim.clear_log();
     let mut session = bench.session().await;
     let schema2 = ok(
@@ -1247,7 +1247,7 @@ async fn sync_config_read_empty_copy_filled() {
     ok(bench.syncing("alice").await, "première synchronisation");
     assert!(!present(bench.copy(), "copie A").is_empty());
 
-    // la vérité de l'équipement prime : la copie est vidée, le journal garde l'ancienne
+    // the device's truth takes precedence: the copy is emptied, the log keeps the old one
     bench.sim
         .replace_config(Datastore::Running, data(Vec::new()));
     let prior = bench.state();
@@ -1266,7 +1266,7 @@ async fn sync_capacities_only_record_commit() {
     let first = ok(bench.syncing("alice").await, "première synchronisation");
     let (version_copie, _) = present(bench.state().copy, "copie");
 
-    // la fiche garde d'autres capacités que celles du <hello>
+    // the record keeps other capabilities than those of the <hello>
     let others = vec!["urn:ietf:params:netconf:base:1.0".to_owned()];
     assert_ne!(others, first.capabilities);
     ok(
@@ -1304,7 +1304,7 @@ async fn sync_closed_session() {
     };
     let bench = Bench::with(config_a(), ids.user, ids.password).await;
 
-    // succès : la session est fermée après le commit
+    // success: the session is closed after the commit
     let report = ok(
         sync_from(
             &bench.connector(),
@@ -1329,7 +1329,7 @@ async fn sync_closed_session() {
     );
     assert!(present(bench.copy(), "copie") == expected(&bench.schema, &bench.sim));
 
-    // erreur : la session est aussi fermée
+    // error: the session is also closed
     bench.sim.replace_config(
         Datastore::Running,
         data(vec![conf("routeur", &[]).with_child(element("inconnu"))]),

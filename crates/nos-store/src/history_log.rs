@@ -1,9 +1,9 @@
-//! Historique minimal : journal des commits et relecture d'une version passée (BRIEF-SIG-3).
+//! Minimal history: commit log and replay of a past version (BRIEF-SIG-3).
 //!
-//! Chaque commit garde son numéro, son auteur, son heure, son message et les équipements touchés ;
-//! on relit la config d'un équipement à n'importe quel commit. L'historique est en ajout seul : un
-//! commit écrit ne change plus jamais. Recherche par date, « qui a changé ce chemin » et retour en
-//! arrière : J2 (WP202, WP212, WP213).
+//! Each commit keeps its number, author, time, message and the devices touched;
+//! the config of a device can be read at any commit. The history is append-only: a written
+//! commit never changes. Search by date, "who changed this path" and rollback:
+//! J2 (WP202, WP212, WP213).
 //!
 //! ```no_run
 //! use nos_store::history_log::LogFilter;
@@ -30,7 +30,7 @@ use crate::engine::{
     Timestamp, DeviceId, Snapshot, Store, CommitNumber, LOG_TABLE, TABLE_VERSIONS,
 };
 
-/// Filtre de [`Store::log`]. Tous les champs à `None` : tout le journal.
+/// Filter on [`Store::log`]. All fields at `None`: the whole log.
 ///
 /// ```
 /// use nos_store::history_log::LogFilter;
@@ -39,17 +39,17 @@ use crate::engine::{
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LogFilter {
-    /// Ne garde que les commits qui touchent cet équipement (config ou fiche).
+    /// Keeps only the commits that touch this device (config or record).
     pub device: Option<DeviceId>,
-    /// Ne garde que les commits de numéro supérieur ou égal (borne incluse). Une borne plus grande
-    /// que le dernier commit rend une liste vide (sans erreur) ; `CommitNumber(0)` équivaut à 1.
+    /// Keeps only commits with a number greater than or equal to the bound (inclusive). A bound
+    /// larger than the last commit returns an empty list (no error); `CommitNumber(0)` is equivalent to 1.
     pub since: Option<CommitNumber>,
-    /// Nombre maximal de commits rendus (les plus récents d'abord). Appliqué après les autres
-    /// filtres. `Some(0)` rend une liste vide (sans erreur).
+    /// Maximum number of commits returned (most recent first). Applied after the
+    /// other filters. `Some(0)` returns an empty list (no error).
     pub limit: Option<usize>,
 }
 
-/// Résumé d'un commit, sans ses différences.
+/// Summary of a commit, without its differences.
 ///
 /// ```no_run
 /// # use nos_store::history_log::CommitSummary;
@@ -59,19 +59,19 @@ pub struct LogFilter {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitSummary {
-    /// Numéro du commit.
+    /// Commit number.
     pub number_value: CommitNumber,
-    /// Qui.
+    /// Who.
     pub author: String,
-    /// Quand.
+    /// When.
     pub timestamp: Timestamp,
     /// Pourquoi.
     pub message: String,
-    /// Équipements touchés (config ou fiche), triés, sans doublon.
+    /// Devices touched (config or record), sorted, without duplicates.
     pub devices: Vec<DeviceId>,
 }
 
-/// Détail d'un commit : le résumé et les changements enregistrés (avec les différences).
+/// Detail of a commit: the summary and the recorded changes (with the differences).
 ///
 /// ```no_run
 /// # use nos_store::history_log::DetailCommit;
@@ -83,13 +83,13 @@ pub struct CommitSummary {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct DetailCommit {
-    /// Résumé.
+    /// Summary.
     pub summary: CommitSummary,
-    /// Changements dans l'ordre d'application.
+    /// Changes in order of application.
     pub changes: Vec<RecordedChange>,
 }
 
-/// Fournisseur de schéma simple pour un schéma unique connu.
+/// Simple schema provider for a single known schema.
 struct SchemaUnique<'a>(&'a Arc<YangContext>);
 
 impl SchemasProvider for SchemaUnique<'_> {
@@ -103,14 +103,14 @@ impl SchemasProvider for SchemaUnique<'_> {
 }
 
 impl Store {
-    /// Journal des commits, **du plus récent au plus ancien**, selon le filtre.
+    /// Commit log, **from most recent to oldest**, according to the filter.
     ///
-    /// Un filtre `device` qui nomme un équipement inconnu rend une liste vide (sans erreur).
+    /// A filter `device` that names an unknown device returns an empty list (no error).
     ///
-    /// Coût : proportionnel au nombre de commits rendus (index par équipement quand le filtre en
-    /// nomme un), pas à la taille du journal.
+    /// Cost: proportional to the number of commits returned (per-device index when the
+    /// filter names one), not to the size of the log.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`StorageError::Corrupted`], [`StorageError::Engine`].
     ///
@@ -128,10 +128,10 @@ impl Store {
         view.log(filter)
     }
 
-    /// Détail d'un commit (résumé et différences par équipement), ou `None` si ce numéro n'existe
-    /// pas. `schemas` sert à relire les différences (par empreinte de schéma).
+    /// Detail of a commit (summary and differences per device), or `None` if this number
+    /// does not exist. `schemas` is used to reread the differences (by schema fingerprint).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`StorageError::SchemaAbsent`], [`StorageError::Corrupted`], [`StorageError::Data`].
     ///
@@ -153,20 +153,20 @@ impl Store {
         view.detail_commit(number_value, schemas)
     }
 
-    /// Config de l'équipement **juste après** le commit `number_value`, même si ce commit ne l'a pas
-    /// touchée (dernière config écrite à ou avant ce numéro). Rend `None` si l'équipement n'avait
-    /// pas encore de config à ce moment, ou si elle venait d'être retirée.
+    /// Config of the device **just after** commit `number_value`, even if that commit did not touch it
+    /// (last config written at or before this number). Returns `None` if the device
+    /// did not yet have a config at that moment, or if it had just been removed.
     ///
-    /// Propriété testable : pour tout commit `n`, `read_version(eq, n, s)` est égal à l'application
-    /// successive, depuis un arbre vide, des différences de `eq` des commits `1..=n`.
+    /// Testable property: for any commit `n`, `read_version(eq, n, s)` equals the successive application,
+    /// from an empty tree, of the differences of `eq` of commits `1..=n`.
     ///
-    /// # Erreurs, dans cet ordre de contrôle
+    /// # Errors, in this order of checks
     ///
-    /// 1. [`StorageError::UnknownCommit`] si `number_value` n'existe pas (0 ou plus grand que le
-    ///    dernier), **même si l'équipement est inconnu** ;
-    /// 2. `Ok(None)` si l'équipement n'a pas de config à ce moment (aucun contrôle de schéma) ;
-    /// 3. [`StorageError::SchemaIncompatible`] si la config à relire (instantané ou différences
-    ///    rejouées) a été écrite avec une empreinte autre que celle de `schema` ;
+    /// 1. [`StorageError::UnknownCommit`] if `number_value` does not exist (0 or greater than the
+    ///    last), **even if the device is unknown**;
+    /// 2. `Ok(None)` if the device has no config at that moment (no schema check);
+    /// 3. [`StorageError::SchemaIncompatible`] if the config to reread (snapshot or replayed differences) was written
+    ///    with a fingerprint other than that of `schema`;
     /// 4. [`StorageError::Corrupted`], [`StorageError::Data`], [`StorageError::Engine`].
     ///
     /// ```no_run
@@ -190,8 +190,8 @@ impl Store {
 }
 
 impl Snapshot<'_> {
-    /// Comme [`Store::log`], sur l'état figé (cohérent avec les autres lectures du même
-    /// instantané).
+    /// Same as [`Store::log`], on the frozen state (consistent with the other reads of the same
+    /// snapshot).
     ///
     /// ```no_run
     /// # use nos_store::history_log::LogFilter;
@@ -320,7 +320,7 @@ impl Snapshot<'_> {
         Ok(outcome)
     }
 
-    /// Comme [`Store::detail_commit`], sur l'état figé.
+    /// Same as [`Store::detail_commit`], on the frozen state.
     ///
     /// ```no_run
     /// # use nos_store::format::SchemasProvider;
@@ -392,7 +392,7 @@ impl Snapshot<'_> {
         }))
     }
 
-    /// Comme [`Store::read_version`], sur l'état figé (mêmes erreurs, même ordre de contrôle).
+    /// Same as [`Store::read_version`], on the frozen state (same errors, same order of checks).
     ///
     /// ```no_run
     /// # use std::sync::Arc;
@@ -409,7 +409,7 @@ impl Snapshot<'_> {
         number_value: CommitNumber,
         schema: &Arc<YangContext>,
     ) -> Result<Option<DataTree>, StorageError> {
-        // 1. Contrôle du numéro demandé : ErreurStockage::CommitInconnu si numero == 0 ou > dernier commit
+        // 1. Check of the requested number: ErreurStockage::CommitInconnu if numero == 0 or > last commit
         let last = match self.last_commit()? {
             Some(d) => d.0,
             None => {
@@ -421,7 +421,7 @@ impl Snapshot<'_> {
             return Err(StorageError::UnknownCommit { number_value });
         }
 
-        // 2. Recherche dans TABLE_VERSIONS de la dernière écriture <= numero.0
+        // 2. Search in TABLE_VERSIONS for the last write <= numero.0
         let table_versions = self
             .transaction_read()
             .open_table(TABLE_VERSIONS)
@@ -480,7 +480,7 @@ impl Snapshot<'_> {
                     }
                 }
                 3 => {
-                    // Fiche seule (pas de modification de config)
+                    // Record only (no config change)
                     continue;
                 }
                 unknown_entry => {
@@ -531,7 +531,7 @@ impl Snapshot<'_> {
         }
         let mut tree = cfg_stored.tree;
 
-        // 3. Rejouer les deltas en sens avant (du plus ancien au plus récent)
+        // 3. Replay the deltas forward (from oldest to most recent)
         if !deltas_to_replay.is_empty() {
             let table_log = self
                 .transaction_read()
@@ -615,17 +615,17 @@ impl Snapshot<'_> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// J2 (contrat WP202, corps de WP212) : historique dans le temps. Rien ci-dessous ne modifie le
-// code de J1 ci-dessus.
+// J2 (WP202 contract, WP212 body): history over time. Nothing below
+// changes the J1 code above.
 // ---------------------------------------------------------------------------------------------
 
-/// Filtre de [`Store::versions_between`] et de [`Store::history_path`]. Tous les champs à
-/// `None` : tout le journal, jusqu'à la fin.
+/// Filter on [`Store::versions_between`] and [`Store::history_path`]. All fields at
+/// `None`: the whole log, up to the end.
 ///
-/// Les bornes de temps portent sur l'horodatage **de chaque commit** (et non sur les numéros) :
-/// `since` et `until` sont **inclus**. `prior` est le curseur de page : il ne garde que les commits
-/// de numéro **strictement inférieur** ; pour lire la page suivante, on le règle sur le numéro du
-/// dernier commit de la page précédente. La réunion des pages est la liste complète, sans doublon.
+/// The time bounds apply to the timestamp **of each commit** (not to the numbers):
+/// `since` and `until` are **inclusive**. `prior` is the page cursor: it keeps only the commits
+/// with a number **strictly lower**; to read the next page, set it to the number of the
+/// last commit of the previous page. The union of the pages is the complete list, without duplicates.
 ///
 /// ```
 /// use nos_store::history_log::TimeFilter;
@@ -634,27 +634,27 @@ impl Snapshot<'_> {
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TimeFilter {
-    /// Ne garde que les commits d'horodatage supérieur ou égal.
+    /// Keeps only commits with a timestamp greater than or equal.
     pub since: Option<Timestamp>,
-    /// Ne garde que les commits d'horodatage inférieur ou égal. `since` strictement après
-    /// `until` : [`StorageError::InstantInvalid`].
+    /// Keeps only commits with a timestamp less than or equal. `since` strictly after
+    /// `until`: [`StorageError::InstantInvalid`].
     pub until: Option<Timestamp>,
-    /// Ne garde que les commits qui touchent cet équipement (config ou fiche). Inconnu : liste vide.
-    /// Ignoré par `history_path`, qui a son propre paramètre `device`.
+    /// Keeps only commits that touch this device (config or record). Unknown: empty list.
+    /// Ignored by `history_path`, which has its own parameter `device`.
     pub device: Option<DeviceId>,
-    /// Ne garde que les commits de cet auteur (égalité exacte, casse comprise). Inconnu ou vide :
-    /// liste vide, sans erreur.
+    /// Keeps only commits by this author (exact match, case included). Unknown or empty:
+    /// empty list, no error.
     pub author: Option<String>,
-    /// Curseur de page : ne garde que les numéros strictement inférieurs. `CommitNumber(0)` : liste
-    /// vide ; une valeur plus grande que le dernier commit : pas de borne.
+    /// Page cursor: keeps only numbers strictly lower. `CommitNumber(0)`: empty list; a value
+    /// greater than the last commit: no bound.
     pub prior: Option<CommitNumber>,
-    /// Nombre maximal d'éléments rendus (les plus récents d'abord), appliqué après tous les autres
-    /// filtres. `Some(0)` : liste vide sans erreur. `None` : pas de limite (l'appelant pagine pour
-    /// borner la mémoire).
+    /// Maximum number of elements returned (most recent first), applied after all the
+    /// other filters. `Some(0)`: empty list, no error. `None`: no limit (the caller paginates
+    /// to bound memory).
     pub limit: Option<usize>,
 }
 
-/// Nature du changement d'un chemin dans un commit.
+/// Nature of the change of a path in a commit.
 ///
 /// ```
 /// use nos_store::history_log::ChangeNature;
@@ -662,16 +662,16 @@ pub struct TimeFilter {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeNature {
-    /// La branche n'existait pas avant le commit et existe après.
+    /// The branch did not exist before the commit and exists after.
     Creation,
-    /// La branche existait avant et après, avec un contenu différent (une valeur, un descendant, ou
-    /// l'ordre d'une liste `ordered-by user` sous la branche).
+    /// The branch existed before and after, with different content (a value, a descendant, or
+    /// the order of a `ordered-by user` list under the branch).
     Modification,
-    /// La branche existait avant le commit et n'existe plus après.
+    /// The branch existed before the commit and no longer exists after.
     Deletion,
 }
 
-/// Un commit qui a changé un chemin, avec la nature du changement.
+/// A commit that changed a path, with the nature of the change.
 ///
 /// ```no_run
 /// # use nos_store::history_log::PathChange;
@@ -681,26 +681,26 @@ pub enum ChangeNature {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathChange {
-    /// Le commit (numéro, auteur, heure, message, équipements touchés).
+    /// The commit (number, author, time, message, devices touched).
     pub commit: CommitSummary,
-    /// Ce qui est arrivé à la branche.
+    /// What happened to the branch.
     pub nature: ChangeNature,
 }
 
 impl Store {
-    /// Numéro du **plus grand** commit dont l'horodatage est inférieur ou égal à `instant`, ou
-    /// `None` si aucun (instant avant le premier commit, ou journal vide). Règle valable même si les
-    /// horodatages ne sont pas croissants (J1 ne l'interdit pas) : on prend le plus grand numéro qui
-    /// convient, pas le premier trouvé. L'instant est fourni par l'appelant (le magasin ne lit pas
-    /// l'horloge).
+    /// Number of the **largest** commit whose timestamp is less than or equal to
+    /// `instant`, or `None` if none (instant before the first commit, or empty log). Rule
+    /// valid even if timestamps are not increasing (J1 does not forbid it): we
+    /// take the largest suitable number, not the first one found. The instant is
+    /// provided by the caller (the store does not read the clock).
     ///
-    /// Lecture seule. Coût : proportionnel au nombre de commits relus à rebours depuis le dernier
-    /// (`decode_summary`), mémoire constante.
+    /// Read-only. Cost: proportional to the number of commits reread backwards from the last
+    /// (`decode_summary`), constant memory.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`StorageError::Corrupted`], [`StorageError::Engine`]. Aucune erreur d'instant : tout
-    /// `u64` est valide.
+    /// [`StorageError::Corrupted`], [`StorageError::Engine`]. No instant error: any
+    /// `u64` is valid.
     ///
     /// ```no_run
     /// # use nos_store::engine::{Timestamp, Store};
@@ -714,17 +714,17 @@ impl Store {
         self.reading()?.version_a(instant)
     }
 
-    /// Commits du journal, **du plus récent au plus ancien** (par numéro), selon le filtre
-    /// ([`TimeFilter`]). Équivalent de `commit list` de NSO avec dates et auteurs.
+    /// Commits of the log, **from most recent to oldest** (by number), according to the filter
+    /// ([`TimeFilter`]). Equivalent of `commit list` in NSO with dates and authors.
     ///
-    /// # Erreurs, dans cet ordre de contrôle
+    /// # Errors, in this order of checks
     ///
-    /// 1. [`StorageError::InstantInvalid`] si `since` est strictement après `until` ;
-    /// 2. liste vide (sans erreur) si `limit` vaut `Some(0)`, si `prior` vaut 0, si l'équipement ou
-    ///    l'auteur est inconnu ;
+    /// 1. [`StorageError::InstantInvalid`] if `since` is strictly after `until`;
+    /// 2. empty list (no error) if `limit` equals `Some(0)`, if `prior` is 0, if the device or
+    ///    the author is unknown;
     /// 3. [`StorageError::Corrupted`], [`StorageError::Engine`].
     ///
-    /// Lecture seule ; les commits sans changement (marqueurs de M4) sont rendus comme les autres.
+    /// Read-only; commits without change (M4 markers) are returned like the others.
     ///
     /// ```no_run
     /// # use nos_store::history_log::TimeFilter;
@@ -747,11 +747,11 @@ impl Store {
         self.reading()?.versions_between(filter)
     }
 
-    /// Dernier commit qui touche `device` (config ou fiche) avec un horodatage inférieur ou égal
-    /// à `instant`, ou `None` (équipement inconnu, ou pas encore touché à cet instant). C'est le plus
-    /// grand numéro parmi ceux que `versions_between` rendrait pour cet équipement.
+    /// Last commit that touches `device` (config or record) with a timestamp less than or equal
+    /// to `instant`, or `None` (unknown device, or not yet touched at this instant). This is the
+    /// largest number among those that `versions_between` would return for this device.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`StorageError::Corrupted`], [`StorageError::Engine`].
     ///
@@ -770,14 +770,14 @@ impl Store {
         self.reading()?.version_for(device, instant)
     }
 
-    /// Config de `device` à l'instant donné : `read_version(device, version_a(instant), schema)`.
-    /// `None` si aucun commit n'a eu lieu à cet instant, si l'équipement n'avait pas encore de
-    /// config, ou si elle venait d'être retirée.
+    /// Config of `device` at the given instant: `read_version(device, version_a(instant), schema)`.
+    /// `None` if no commit happened at this instant, if the device did not yet have a
+    /// config, or if it had just been removed.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Celles de [`Store::read_version`] sauf `UnknownCommit` (jamais rendue : un instant avant le
-    /// premier commit donne `Ok(None)`).
+    /// Those of [`Store::read_version`] except `UnknownCommit` (never returned: an instant before the first commit gives
+    /// `Ok(None)`).
     ///
     /// ```no_run
     /// # use std::sync::Arc;
@@ -797,23 +797,23 @@ impl Store {
         self.reading()?.read_version_a(device, instant, schema)
     }
 
-    /// Qui a changé ce chemin, et quand : les commits où la **branche** `path` de la config de
-    /// `device` a changé, du plus récent au plus ancien. Un commit est rendu si et seulement si
-    /// l'empreinte de la branche diffère entre la version précédente de l'équipement et la sienne
-    /// (modification d'un descendant comprise ; une feuille sœur hors du chemin ne compte pas). Sa
-    /// [`ChangeNature`] dit si la branche est créée, modifiée ou supprimée. Les filtres de
-    /// [`TimeFilter`] s'appliquent, sauf `device` (le paramètre prime) ; `limit` porte sur les
-    /// éléments rendus.
+    /// Who changed this path, and when: the commits where the **branch** `path` of the config
+    /// of `device` changed, from most recent to oldest. A commit is returned if and only if the
+    /// fingerprint of the branch differs between the device's previous version and its own
+    /// (change of a descendant included; a sibling leaf outside the path does not count). Its
+    /// [`ChangeNature`] says whether the branch is created, modified or deleted. The filters of
+    /// [`TimeFilter`] apply, except `device` (the parameter takes precedence); `limit` applies to the
+    /// returned elements.
     ///
-    /// `path` doit être **normalisé** (chaque pas porte son module, comme ceux de
-    /// `DataPath::resolve` ou de `Difference::touched_paths`) ; le chemin vide désigne toute
-    /// la config. `schemas` sert à relire les différences du journal.
+    /// `path` must be **normalized** (each step carries its module, like those of
+    /// `DataPath::resolve` or of `Difference::touched_paths`); the empty path designates the whole config. `schemas` is used to reread the
+    /// differences of the log.
     ///
-    /// # Erreurs, dans cet ordre de contrôle
+    /// # Errors, in this order of checks
     ///
-    /// 1. [`StorageError::InstantInvalid`] (`since` après `until`) ;
-    /// 2. [`StorageError::InvalidPath`] si un pas n'a pas de module ;
-    /// 3. liste vide (sans erreur) si l'équipement est inconnu, ou si `limit` vaut `Some(0)` ;
+    /// 1. [`StorageError::InstantInvalid`] (`since` after `until`);
+    /// 2. [`StorageError::InvalidPath`] if a step has no module;
+    /// 3. empty list (no error) if the device is unknown, or if `limit` equals `Some(0)`;
     /// 4. [`StorageError::SchemaAbsent`], [`StorageError::Corrupted`], [`StorageError::Data`],
     ///    [`StorageError::Engine`].
     ///
@@ -839,15 +839,15 @@ impl Store {
             .history_path(device, path, filter, schemas)
     }
 
-    /// Empreinte du schéma avec lequel la config de `device` a été écrite **à la version**
-    /// `number_value` (celle du dernier changement de config à ou avant ce numéro), ou `None` si
-    /// l'équipement n'avait pas de config à ce moment. Ne demande aucun schéma ; sert à savoir
-    /// « a-t-il une config à cette version » et quel schéma choisir (utilisé par `prepare_return`).
+    /// Fingerprint of the schema with which the config of `device` was written **at version**
+    /// `number_value` (that of the last config change at or before this number), or `None` if
+    /// the device had no config at that moment. Requires no schema; used to know "does it have
+    /// a config at this version" and which schema to choose (used by `prepare_return`).
     ///
-    /// # Erreurs, dans cet ordre de contrôle
+    /// # Errors, in this order of checks
     ///
-    /// 1. [`StorageError::UnknownCommit`] si `number_value` n'existe pas (même pour un équipement
-    ///    inconnu) ;
+    /// 1. [`StorageError::UnknownCommit`] if `number_value` does not exist
+    ///    (even for an unknown device);
     /// 2. [`StorageError::Corrupted`], [`StorageError::Engine`].
     ///
     /// ```no_run
@@ -867,8 +867,8 @@ impl Store {
 }
 
 impl Snapshot<'_> {
-    /// Comme [`Store::version_a`], sur l'état figé (les commits écrits après la prise de
-    /// l'instantané sont invisibles).
+    /// Same as [`Store::version_a`], on the frozen state (commits written after the snapshot was taken are
+    /// invisible).
     ///
     /// ```no_run
     /// # use nos_store::engine::{Timestamp, Snapshot};
@@ -913,7 +913,7 @@ impl Snapshot<'_> {
         Ok(None)
     }
 
-    /// Comme [`Store::versions_between`], sur l'état figé (mêmes erreurs, même ordre de contrôle).
+    /// Same as [`Store::versions_between`], on the frozen state (same errors, same order of checks).
     ///
     /// ```no_run
     /// # use nos_store::history_log::TimeFilter;
@@ -986,7 +986,7 @@ impl Snapshot<'_> {
         Ok(outcome)
     }
 
-    /// Comme [`Store::version_for`], sur l'état figé.
+    /// Same as [`Store::version_for`], on the frozen state.
     ///
     /// ```no_run
     /// # use nos_store::engine::{Timestamp, DeviceId, Snapshot};
@@ -1009,7 +1009,7 @@ impl Snapshot<'_> {
         Ok(self.versions_between(&filter)?.first().map(|r| r.number_value))
     }
 
-    /// Comme [`Store::read_version_a`], sur l'état figé.
+    /// Same as [`Store::read_version_a`], on the frozen state.
     ///
     /// ```no_run
     /// # use std::sync::Arc;
@@ -1032,7 +1032,7 @@ impl Snapshot<'_> {
         self.read_version(device, number_value, schema)
     }
 
-    /// Comme [`Store::history_path`], sur l'état figé (mêmes erreurs, même ordre de contrôle).
+    /// Same as [`Store::history_path`], on the frozen state (same errors, same check order).
     ///
     /// ```no_run
     /// # use nos_data::path::DataPath;
@@ -1065,8 +1065,8 @@ impl Snapshot<'_> {
         if filter.limit == Some(0) {
             return Ok(Vec::new());
         }
-        // Les détails sont relus un par un : la page borne la mémoire, même si l'historique est
-        // long ou si peu de commits touchent le chemin demandé.
+        // Details are read back one by one: the page bounds memory, even if the history is
+        // long or few commits touch the requested path.
         const PAGE_SIZE: usize = 64;
         let mut outcome = Vec::new();
         let mut prior = filter.prior;
@@ -1110,7 +1110,7 @@ impl Snapshot<'_> {
                         _ => {}
                     }
                 }
-                // Une modification d'un chemin frère n'a pas besoin de relire les deux versions.
+                // A change to a sibling path does not need to re-read both versions.
                 if schema_config.is_some() && !touched_path {
                     continue;
                 }
@@ -1176,8 +1176,8 @@ impl Snapshot<'_> {
                     }
                 }
             }
-            // `prior` est une borne exclusive : utiliser le numéro terminal garantit qu'il ne
-            // sera pas relu, et garde le numéro immédiatement précédent dans la page suivante.
+            // `prior` is an exclusive bound: using the terminal number guarantees that it will
+            // not be re-read, and keeps the immediately preceding number for the next page.
             prior = Some(dernier_numero_page);
             if dernier_numero_page.0 <= 1 {
                 break;
@@ -1186,7 +1186,7 @@ impl Snapshot<'_> {
         Ok(outcome)
     }
 
-    /// Comme [`Store::fingerprint_schema_version`], sur l'état figé.
+    /// Same as [`Store::fingerprint_schema_version`], on the frozen state.
     ///
     /// ```no_run
     /// # use nos_store::engine::{DeviceId, Snapshot, CommitNumber};
@@ -1529,7 +1529,7 @@ fn skip_text(bytes: &[u8], pos: &mut usize) -> Option<()> {
     read_body_text(bytes, pos).map(|_| ())
 }
 
-// Les types publics de J2 sont `Send + Sync` (contrôle à la compilation).
+// The public types of J2 are `Send + Sync` (compile-time check).
 const _: fn() = || {
     fn sendable<T: Send + Sync>() {}
     sendable::<TimeFilter>();
@@ -1612,7 +1612,7 @@ module t-unit-perf {
         let id_r1 = DeviceId::new("r1").expect("id");
         let id_r2 = DeviceId::new("r2").expect("id");
 
-        // Équipement inconnu aux bornes
+        // Unknown device at the bounds
         assert!(matches!(
             m.read_version(&id_r1, CommitNumber(1), &ctx),
             Err(StorageError::UnknownCommit { .. })
@@ -1645,7 +1645,7 @@ module t-unit-perf {
         })
         .expect("commit 1");
 
-        // Première version : r1 présent, r2 absent (sans écriture)
+        // First version: r1 present, r2 absent (no write)
         assert!(
             m.read_version(&id_r1, CommitNumber(1), &ctx)
                 .expect("lire")
@@ -1657,7 +1657,7 @@ module t-unit-perf {
             None
         );
 
-        // Commit 2 : modification de r1
+        // Commit 2: change to r1
         let mut a2 = a1.clone();
         a2.define_text(
             &DataPath::parse("/t-unit-histo:systeme/nom-hote").expect("ch"),
@@ -1678,7 +1678,7 @@ module t-unit-perf {
         })
         .expect("commit 2");
 
-        // Commit 3 : commit où seul r2 change (fiche de r2)
+        // Commit 3: commit where only r2 changes (inventory record of r2)
         m.validate_commit(NewCommit {
             author: "charlie".to_owned(),
             message: "c3 r2 seul".to_owned(),
@@ -1690,14 +1690,14 @@ module t-unit-perf {
         })
         .expect("commit 3");
 
-        // Lecture de r1 à la version 3 où seul r2 a changé : rend toujours la version de r1 à c2
+        // Read of r1 at version 3, where only r2 changed: still returns the version of r1 at c2
         let l3 = m
             .read_version(&id_r1, CommitNumber(3), &ctx)
             .expect("lire v3")
             .expect("arbre");
         assert_eq!(l3, a2);
 
-        // Commit 4 : commit de fiche seule sur r1 (balise 3 dans versions)
+        // Commit 4: record-only commit on r1 (tag 3 in versions)
         m.validate_commit(NewCommit {
             author: "david".to_owned(),
             message: "c4 r1 fiche seule".to_owned(),
@@ -1709,14 +1709,14 @@ module t-unit-perf {
         })
         .expect("commit 4");
 
-        // Lecture de r1 à la version 4 après une fiche seule (balise 3) : config inchangée
+        // Read of r1 at version 4 after a record-only commit (tag 3): config unchanged
         let l4 = m
             .read_version(&id_r1, CommitNumber(4), &ctx)
             .expect("lire v4")
             .expect("arbre");
         assert_eq!(l4, a2);
 
-        // Commit 5 : nouvelle modification de config de r1
+        // Commit 5: new config change on r1
         let mut a3 = a2.clone();
         a3.define_text(
             &DataPath::parse("/t-unit-histo:systeme/description").expect("ch"),
@@ -1737,7 +1737,7 @@ module t-unit-perf {
         })
         .expect("commit 5");
 
-        // Vérification de toutes les versions précédentes et courante
+        // Check of all previous versions and the current one
         assert_eq!(
             m.read_version(&id_r1, CommitNumber(5), &ctx)
                 .expect("v5")
@@ -1769,7 +1769,7 @@ module t-unit-perf {
             a1
         );
 
-        // Commit 6 : retrait de r1
+        // Commit 6: removal of r1
         m.validate_commit(NewCommit {
             author: "frank".to_owned(),
             message: "c6 retrait r1".to_owned(),
@@ -1793,7 +1793,7 @@ module t-unit-perf {
         let m = Store::in_memory().expect("magasin");
         let id = DeviceId::new("r1").expect("id");
 
-        // Message vide
+        // Empty message
         m.validate_commit(NewCommit {
             author: "alice".to_owned(),
             message: "".to_owned(),
@@ -1816,7 +1816,7 @@ module t-unit-perf {
             .expect("some");
         assert_eq!(dc_empty.summary.message, "");
 
-        // Message long de 64 Kio avec caractères accentués UTF-8
+        // Message of 64 KiB with accented UTF-8 characters
         let pattern = "Événement Réseau #12345 € — Mise à jour de sécurité et routage.\n";
         let repeat = (65536 / pattern.len()) + 1;
         let mut msg_long = pattern.repeat(repeat);
@@ -1858,7 +1858,7 @@ module t-unit-perf {
         let m = Store::in_memory().expect("magasin");
         let id = DeviceId::new("r1").expect("id");
 
-        // Deux commits horodatés exactement au même instant (même seconde et milliseconde)
+        // Two commits timestamped at exactly the same instant (same second and millisecond)
         let ts = Timestamp(1_700_000_000_000);
         m.validate_commit(NewCommit {
             author: "alice".to_owned(),
@@ -1884,7 +1884,7 @@ module t-unit-perf {
 
         let j = m.log(&LogFilter::default()).expect("journal");
         assert_eq!(j.len(), 2);
-        // Le plus récent d'abord (commit 2 puis commit 1)
+        // Most recent first (commit 2, then commit 1)
         assert_eq!(j[0].number_value, CommitNumber(2));
         assert_eq!(j[1].number_value, CommitNumber(1));
         assert_eq!(j[0].timestamp, ts);
@@ -1920,7 +1920,7 @@ module t-unit-perf {
         })
         .expect("c2");
 
-        // Limite 0 rend vide
+        // Limit 0 returns empty
         let j_empty = m
             .log(&LogFilter {
                 limit: Some(0),
@@ -1929,7 +1929,7 @@ module t-unit-perf {
             .expect("j");
         assert!(j_empty.is_empty());
 
-        // Équipement inconnu rend vide
+        // Unknown device returns empty
         let j_incomplete = m
             .log(&LogFilter {
                 device: Some(id_unknown),
@@ -1938,7 +1938,7 @@ module t-unit-perf {
             .expect("j");
         assert!(j_incomplete.is_empty());
 
-        // Filtre depuis borne commit 2
+        // Filter from bound commit 2
         let j_since2 = m
             .log(&LogFilter {
                 since: Some(CommitNumber(2)),
@@ -1948,7 +1948,7 @@ module t-unit-perf {
         assert_eq!(j_since2.len(), 1);
         assert_eq!(j_since2[0].number_value, CommitNumber(2));
 
-        // Filtre depuis au-delà du dernier commit rend vide
+        // Filter from beyond the last commit returns empty
         let j_since_far = m
             .log(&LogFilter {
                 since: Some(CommitNumber(999)),
@@ -1957,7 +1957,7 @@ module t-unit-perf {
             .expect("j");
         assert!(j_since_far.is_empty());
 
-        // detail_commit aux bornes (0, inconnu, connu)
+        // detail_commit at the bounds (0, unknown, known)
         let ctx = test_ctx();
         assert_eq!(m.detail_commit(CommitNumber(0), &ctx).expect("dc 0"), None);
         assert_eq!(
@@ -1973,7 +1973,7 @@ module t-unit-perf {
         assert_eq!(d1.summary.message, "msg 1");
         assert_eq!(d1.summary.devices, vec![id_r1]);
 
-        // lire_version avec numero 0
+        // lire_version with number 0
         assert!(matches!(
             m.read_version(&DeviceId::new("r1").unwrap(), CommitNumber(0), &ctx),
             Err(StorageError::UnknownCommit { number_value }) if number_value == CommitNumber(0)
@@ -1989,7 +1989,7 @@ module t-unit-perf {
         let id_r1 = DeviceId::new("r1").expect("id");
         let id_r2 = DeviceId::new("r2").expect("id");
 
-        // Commit 1 : r1 initialisé avec le schéma 1
+        // Commit 1: r1 initialized with schema 1
         let mut a1_r1 = DataTree::new(Arc::clone(&ctx1));
         a1_r1
             .define_text(
@@ -2017,7 +2017,7 @@ module t-unit-perf {
         })
         .expect("commit 1");
 
-        // Commit 2 : modification de r1 (schéma 1) ET modification de r2 (schéma 2)
+        // Commit 2: change to r1 (schema 1) AND change to r2 (schema 2)
         let mut a2_r1 = a1_r1.clone();
         a2_r1
             .define_text(
@@ -2059,7 +2059,7 @@ module t-unit-perf {
         })
         .expect("commit 2");
 
-        // Commit 3 : modification suivante de r1 (schéma 1)
+        // Commit 3: next change to r1 (schema 1)
         let mut a3_r1 = a2_r1.clone();
         a3_r1
             .define_text(
@@ -2081,9 +2081,9 @@ module t-unit-perf {
         })
         .expect("commit 3");
 
-        // Relecture de r1 à la version 3 avec UNIQUEMENT le schéma 1 (ctx1).
-        // L'ancien code échouait ici avec ErreurStockage::SchemaIncompatible car le commit 2
-        // contenait r2 qui nécessitait ctx2. Le nouveau code décode uniquement les changements de r1.
+        // Re-read of r1 at version 3 with ONLY schema 1 (ctx1).
+        // The old code failed here with ErreurStockage::SchemaIncompatible because commit 2
+        // contained r2, which required ctx2. The new code decodes only the changes of r1.
         let reread = m
             .read_version(&id_r1, CommitNumber(3), &ctx1)
             .expect("relecture sans SchemaIncompatible")
@@ -2158,7 +2158,7 @@ module t-unit-perf {
         })
         .expect("c5");
 
-        // Journal de r1 avec limite 2 : doit rendre les commits 4 puis 3
+        // Journal of r1 with limit 2: must return commits 4 then 3
         let j_r1 = m
             .log(&LogFilter {
                 device: Some(id_r1.clone()),
@@ -2170,7 +2170,7 @@ module t-unit-perf {
         assert_eq!(j_r1[0].number_value, CommitNumber(4));
         assert_eq!(j_r1[1].number_value, CommitNumber(3));
 
-        // Journal de r1 depuis 3 avec limite 1 : doit rendre le commit 4
+        // Journal of r1 from 3 with limit 1: must return commit 4
         let j_r1_since = m
             .log(&LogFilter {
                 device: Some(id_r1),
@@ -2222,7 +2222,7 @@ module t-unit-perf {
             .expect("c1");
         }
 
-        // Test A : Valeur vide dans versions -> Corrompu
+        // Test A: empty value in versions -> Corrompu
         {
             let raw_db = redb::Database::open(&path).expect("open raw");
             let write_tx = raw_db.begin_write().expect("tx");
@@ -2248,7 +2248,7 @@ module t-unit-perf {
             );
         }
 
-        // Test B : Balise inconnue 4 dans versions -> Corrompu
+        // Test B: unknown tag 4 in versions -> Corrompu
         {
             let raw_db = redb::Database::open(&path).expect("open raw");
             let write_tx = raw_db.begin_write().expect("tx");
@@ -2270,13 +2270,13 @@ module t-unit-perf {
             );
         }
 
-        // Test C : Ligne versions sans entrée de journal -> Corrompu
+        // Test C: versions line without journal entry -> Corrompu
         {
             let raw_db = redb::Database::open(&path).expect("open raw");
             let write_tx = raw_db.begin_write().expect("tx");
             {
                 let mut tv = write_tx.open_table(TABLE_VERSIONS).expect("open versions");
-                // On insère une ligne pointant vers commit 99 (absent du journal)
+                // We insert a line pointing to commit 99 (absent from the journal)
                 tv.insert(("r1", 99), &[0u8][..])
                     .expect("insert version vers 99");
                 let mut tm = write_tx
@@ -2301,15 +2301,15 @@ module t-unit-perf {
             );
         }
 
-        // Test D : Index décodé incohérent dans detail_commit
+        // Test D: inconsistent decoded index in detail_commit
         {
             let raw_db = redb::Database::open(&path).expect("open raw");
             let write_tx = raw_db.begin_write().expect("tx");
             {
                 let mut tj = write_tx.open_table(LOG_TABLE).expect("open journal");
-                // On récupère le commit 1 qui a l'index 1
+                // We fetch commit 1, which has index 1
                 let bytes_c1 = tj.get(1).expect("get").expect("exists").value().to_vec();
-                // On l'insère sous la clé 2
+                // We insert it under key 2
                 tj.insert(2, bytes_c1.as_slice())
                     .expect("insert c1 at key 2");
                 let mut tm = write_tx
@@ -2331,13 +2331,13 @@ module t-unit-perf {
             );
         }
 
-        // Test E : Index décodé incohérent dans le rejeu de lire_version
+        // Test E: inconsistent decoded index in the replay of lire_version
         {
             let raw_db = redb::Database::open(&path).expect("open raw");
             let write_tx = raw_db.begin_write().expect("tx");
             {
                 let mut tv = write_tx.open_table(TABLE_VERSIONS).expect("open versions");
-                // On met une balise delta (0) pour commit 2 sur r1
+                // We put a delta tag (0) for commit 2 on r1
                 tv.insert(("r1", 2), &[0u8][..])
                     .expect("insert version delta 2");
             }
@@ -2365,8 +2365,8 @@ module t-unit-perf {
         let id_r2500 = DeviceId::new("r-2500").expect("id");
         let id_r12500 = DeviceId::new("r-12500").expect("id");
 
-        // 1. Configuration de référence de 2 500 interfaces (15 001 nœuds au total)
-        // Permet de vérifier rigoureusement l'assertion « < 100 ms » de la spécification
+        // 1. Reference configuration of 2 500 interfaces (15 001 nodes in total)
+        // Allows rigorous verification of the spec assertion "< 100 ms"
         let mut a_2500 = DataTree::new(Arc::clone(&ctx));
         for i in 0..2_500 {
             let name = format!("eth{i}");
@@ -2417,7 +2417,7 @@ module t-unit-perf {
         })
         .expect("commit 1 r2500");
 
-        // Mesure sur r-2500 (15 001 nœuds) : assertion active hors debug < 100 ms
+        // Measurement on r-2500 (15 001 nodes): assertion active outside debug, < 100 ms
         let start_2500 = std::time::Instant::now();
         let reread_2500 = m
             .read_version(&id_r2500, CommitNumber(1), &ctx)
@@ -2437,8 +2437,8 @@ module t-unit-perf {
             );
         }
 
-        // 2. Configuration à grande échelle de 12 500 interfaces
-        // (12 500 × 4 feuilles définies = 50 000 feuilles de configuration réseau, 75 001 nœuds au total)
+        // 2. Large-scale configuration of 12 500 interfaces
+        // (12 500 × 4 leaves defined = 50 000 network configuration leaves, 75 001 nodes in total)
         let mut a_12500 = DataTree::new(Arc::clone(&ctx));
         for i in 0..12_500 {
             let name = format!("eth{i}");
@@ -2489,7 +2489,7 @@ module t-unit-perf {
         })
         .expect("commit 2 r12500");
 
-        // Modification incrémentale de 10 interfaces sur r-12500
+        // Incremental change of 10 interfaces on r-12500
         let mut a_12500_v2 = a_12500.clone();
         for i in 0..10 {
             let name = format!("eth{i}");
@@ -2516,7 +2516,7 @@ module t-unit-perf {
         })
         .expect("commit 3 r12500");
 
-        // Mesure instantané pur sur r-12500 (commit 2, 75 001 nœuds)
+        // Pure snapshot measurement on r-12500 (commit 2, 75 001 nodes)
         let debut1_12500 = std::time::Instant::now();
         let relu1_12500 = m
             .read_version(&id_r12500, CommitNumber(2), &ctx)
@@ -2529,7 +2529,7 @@ module t-unit-perf {
         );
         assert_eq!(relu1_12500, a_12500);
 
-        // Mesure instantané + delta sur r-12500 (commit 3)
+        // Snapshot + delta measurement on r-12500 (commit 3)
         let debut2_12500 = std::time::Instant::now();
         let relu2_12500 = m
             .read_version(&id_r12500, CommitNumber(3), &ctx)
@@ -2542,9 +2542,9 @@ module t-unit-perf {
         );
         assert_eq!(relu2_12500, a_12500_v2);
 
-        // Exigence de la spec WP117 (partie LIBRE) : 50 000 lignes relues en moins de 100 ms.
-        // Mesuré à environ 390 ms (reconstruction de l arbre dans nos-data) : ce contrôle reste
-        // rouge en profil release tant que WP034 (performance du décodage) n est pas fait.
+        // Requirement of spec WP117 (FREE part): 50 000 lines re-read in under 100 ms.
+        // Measured at about 390 ms (tree reconstruction in nos-data): this check
+        // stays red in the release profile until WP034 (decoding performance) is done.
         if !cfg!(debug_assertions) {
             assert!(
                 duree1_12500 < std::time::Duration::from_millis(100),

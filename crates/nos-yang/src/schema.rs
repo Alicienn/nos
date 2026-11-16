@@ -1,41 +1,41 @@
-//! Arbre de schéma YANG exposé sans type libyang (contrat de WP101).
+//! YANG schema tree exposed without libyang types (WP101 contract).
 //!
-//! Un [`NodeSchema`] est une **poignée empruntée** (`Copy`) à un
-//! [`crate::context::YangContext`] ; son identité stockable est
-//! [`SchemaNodeId`]. Le schéma est copié une fois pour toutes à la compilation du contexte dans
-//! une arène de données Rust (aucun pointeur libyang n'en sort).
+//! A [`NodeSchema`] is a **borrowed handle** (`Copy`) to a [`crate::context::YangContext`]; its
+//! storable identity is [`SchemaNodeId`]. The schema is copied once and
+//! for all when the context is compiled into a Rust data
+//! arena (no libyang pointer comes out of it).
 //!
-//! # Ordre des enfants (déterministe)
+//! # Child order (deterministic)
 //!
-//! `children()` et `children_data()` rendent, dans cet ordre :
-//! 1. les nœuds définis par le **module principal** du parent : ordre du texte, `uses` développés
-//!    sur place (le module d'un nœud venu d'un `grouping` est celui qui fait le `uses`, pas celui
-//!    qui définit le `grouping`) ;
-//! 2. puis ceux définis par ses **sous-modules**, dans l'ordre des `include` du module, chacun dans
-//!    l'ordre de son texte ;
-//! 3. puis ceux ajoutés par un `augment` **du même module** (module principal puis sous-modules,
-//!    dans l'ordre du texte) ;
-//! 4. puis ceux ajoutés par un `augment` d'**un autre module**, groupés par nom de module
-//!    (ordre croissant), et dans l'ordre précédent à l'intérieur d'un module.
+//! `children()` and `children_data()` return, in this order:
+//! 1. the nodes defined by the parent's **main module**: text order,
+//!    `uses` expanded in place (the module of a node coming from a `grouping` is
+//!    the one that makes the `uses`, not the one that defines the `grouping`);
+//! 2. then those defined by its **submodules**, in the
+//!    order of the module's `include`, each in its text order;
+//! 3. then those added by a `augment` **of the same module**
+//!    (main module then submodules, in text order);
+//! 4. then those added by a `augment` of **another module**, grouped by module
+//!    name (ascending), and in the previous order within a module.
 //!
-//! Dans chaque groupe, les `Action` puis les `Notification` imbriquées viennent **après** les
-//! nœuds de données. Cet ordre ne dépend jamais de l'ordre de chargement des modules ni du
-//! processus (WP110 le garantit, au besoin en retriant les enfants de libyang). C'est aussi
-//! l'ordre qui définit le rang des [`SchemaNodeId`].
+//! Within each group, the `Action` then the nested `Notification` come **after** the
+//! data nodes. This order never depends on the module load order or on
+//! the process (WP110 guarantees it, re-sorting libyang's children if
+//! needed). It is also the order that defines the rank of the [`SchemaNodeId`].
 //!
-//! # Nœuds « de données »
+//! # "Data" nodes
 //!
-//! Tous les genres sont des nœuds de données **sauf** [`NodeKind::Choice`] et
-//! [`NodeKind::Case`], qui sont transparents dans les chemins, dans `parent_data`,
-//! `children_data` et `child`. Les cas abrégés (`choice` dont un cas est un simple nœud) sont
-//! représentés par un nœud `Case` implicite portant le nom du nœud qu'il contient (RFC 7950 §7.9.2).
+//! All kinds are data nodes **except** [`NodeKind::Choice`] and [`NodeKind::Case`], which are
+//! transparent in paths, in `parent_data`, `children_data` and `child`. Shorthand cases (`choice` of
+//! which one case is a simple node) are represented by an implicit `Case`
+//! node carrying the name of the node it contains (RFC 7950 §7.9.2).
 //!
-//! # Chemins
+//! # Paths
 //!
-//! `schema_path()` suit le format de [`YangContext::node`](crate::contexte::ContexteYang::noeud).
-//! L'aller-retour `ctx.node(&n.schema_path())` rend un nœud de même `id()` pour **tout nœud
-//! sauf `Choice` et `Case`** ; pour ces deux genres, `schema_path()` rend le chemin de leur plus
-//! proche ancêtre de données (voir la méthode).
+//! `schema_path()` follows the format of [`YangContext::node`](crate::contexte::ContexteYang::noeud).
+//! The round trip `ctx.node(&n.schema_path())` returns a node with the same `id()` for **every node
+//! except `Choice` and `Case`**; for these two kinds, `schema_path()` returns the path of
+//! their nearest data ancestor (see the method).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -45,7 +45,7 @@ use crate::context::{YangContext, SchemaNodeId, Identity};
 use crate::errors::YangError;
 use crate::extensions::{DefinitionExtension, UsageExtension};
 
-/// Genre d'un nœud de schéma.
+/// Kind of a schema node.
 ///
 /// ```
 /// use nos_yang::schema::NodeKind;
@@ -54,9 +54,9 @@ use crate::extensions::{DefinitionExtension, UsageExtension};
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NodeKind {
-    /// `container`. `presence` vaut `true` si l'énoncé `presence` existe.
+    /// `container`. `presence` is `true` if the statement `presence` exists.
     Container {
-        /// Conteneur avec présence (RFC 7950 §7.5.1).
+        /// Container with presence (RFC 7950 §7.5.1).
         presence: bool,
     },
     /// `leaf`.
@@ -67,7 +67,7 @@ pub enum NodeKind {
     List,
     /// `choice`.
     Choice,
-    /// `case` (explicite ou abrégé).
+    /// `case` (explicit or shorthand).
     Case,
     /// `anydata`.
     Anydata,
@@ -79,14 +79,14 @@ pub enum NodeKind {
     Action,
     /// `notification`.
     Notification,
-    /// `input` d'un `rpc` ou d'une `action` (nom `input`).
+    /// `input` of a `rpc` or of a `action` (name `input`).
     Entry,
-    /// `output` d'un `rpc` ou d'une `action` (nom `output`).
+    /// `output` of a `rpc` or of a `action` (name `output`).
     Output,
 }
 
 impl NodeKind {
-    /// `false` pour `Choice` et `Case`, `true` pour tous les autres genres.
+    /// `false` for `Choice` and `Case`, `true` for all other kinds.
     ///
     /// ```
     /// use nos_yang::schema::NodeKind;
@@ -98,7 +98,7 @@ impl NodeKind {
     }
 }
 
-/// Type de base **effectif** d'une feuille (après résolution des `typedef`).
+/// **Effective** base type of a leaf (after resolution of the `typedef`).
 ///
 /// ```
 /// use nos_yang::schema::TypeKind;
@@ -122,9 +122,9 @@ pub enum TypeKind {
     Uint32,
     /// `uint64`.
     Uint64,
-    /// `decimal64` avec son `fraction-digits`.
+    /// `decimal64` with its `fraction-digits`.
     Decimal64 {
-        /// Nombre de chiffres après la virgule (1 à 18).
+        /// Number of digits after the decimal point (1 to 18).
         digits: u8,
     },
     /// `string`.
@@ -149,13 +149,13 @@ pub enum TypeKind {
     InstanceIdentifier,
 }
 
-/// Borne d'une plage ou d'une longueur.
+/// Bound of a range or a length.
 ///
-/// - Types entiers, longueurs de `string` et de `binary` : toujours `Integer`. Les mots-clés `min`
-///   et `max` sont remplacés par les bornes réelles du type (`int8` : -128 et 127 ; longueur
-///   `max` : 18446744073709551615).
-/// - `decimal64` : toujours `Decimal`, avec `digits` égal au `fraction-digits` du type ; la
-///   valeur est `mantissa / 10^digits` (`0..10000` à 2 chiffres : mantisses 0 et 1000000).
+/// - Integer types, lengths of `string` and of `binary`: always `Integer`. The
+///   keywords `min` and `max` are replaced by the real bounds of the
+///   type (`int8`: -128 and 127; length `max`: 18446744073709551615).
+/// - `decimal64`: always `Decimal`, with `digits` equal to the `fraction-digits` of the type; the
+///   value is `mantissa / 10^digits` (`0..10000` with 2 digits: mantissas 0 and 1000000).
 ///
 /// ```
 /// use nos_yang::schema::Bound;
@@ -163,18 +163,18 @@ pub enum TypeKind {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Bound {
-    /// Entier signé 128 bits (couvre `uint64`).
+    /// Signed 128-bit integer (covers `uint64`).
     Integer(i128),
-    /// Décimal à virgule fixe.
+    /// Fixed-point decimal.
     Decimal {
-        /// Valeur multipliée par `10^digits`.
+        /// Value multiplied by `10^digits`.
         mantissa: i64,
-        /// Nombre de chiffres après la virgule.
+        /// Number of digits after the decimal point.
         digits: u8,
     },
 }
 
-/// Intervalle fermé `min..max` (bornes comprises).
+/// Closed interval `min..max` (bounds included).
 ///
 /// ```
 /// use nos_yang::schema::{Bound, Range};
@@ -182,14 +182,14 @@ pub enum Bound {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Range {
-    /// Borne basse.
+    /// Lower bound.
     pub min: Bound,
-    /// Borne haute.
+    /// Upper bound.
     pub max: Bound,
 }
 
 impl Range {
-    /// Plage d'entiers.
+    /// Integer range.
     ///
     /// ```
     /// use nos_yang::schema::Range;
@@ -204,7 +204,7 @@ impl Range {
     }
 }
 
-/// Un énoncé `pattern`.
+/// A `pattern` statement.
 ///
 /// ```
 /// use nos_yang::schema::Pattern;
@@ -213,14 +213,14 @@ impl Range {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Pattern {
-    /// Expression régulière XSD, **telle qu'écrite** dans le modèle. Elle est implicitement
-    /// ancrée au début et à la fin (RFC 7950 §9.4.5).
+    /// XSD regular expression, **as written** in the model. It is
+    /// implicitly anchored at the start and end (RFC 7950 §9.4.5).
     pub expression: String,
-    /// `true` pour `modify invert-match`.
+    /// `true` for `modify invert-match`.
     pub inverse: bool,
 }
 
-/// Valeur vérifiée et mise en forme canonique (RFC 7950 §9.1).
+/// Value checked and put in canonical form (RFC 7950 §9.1).
 ///
 /// ```
 /// use nos_yang::schema::{TypeKind, CanonicalValue};
@@ -229,19 +229,19 @@ pub struct Pattern {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalValue {
-    /// Forme canonique.
+    /// Canonical form.
     pub text: String,
-    /// Genre du type **effectif** de la valeur : le membre retenu pour une `union` (récursivement),
-    /// le type de la cible pour un `leafref`. Ce n'est donc jamais `Union` ni `Leafref`.
+    /// Kind of the **effective** type of the value: the member selected for a `union`
+    /// (recursively), the target type for a `leafref`. It is therefore never `Union` nor `Leafref`.
     pub kind: TypeKind,
-    /// Rang (à partir de 0) du membre de l'`union` de premier niveau qui a accepté la valeur ;
-    /// `None` si le type de la feuille n'est pas une `union`.
+    /// Rank (from 0) of the member of the first-level `union` that
+    /// accepted the value; `None` if the leaf's type is not a `union`.
     pub union_member: Option<usize>,
 }
 
-/// Poignée sur un nœud du schéma compilé. `Copy`, `Send + Sync`.
+/// Handle to a node of the compiled schema. `Copy`, `Send + Sync`.
 ///
-/// Deux poignées sont `==` si et seulement si elles ont le même [`SchemaNodeId`].
+/// Two handles are `==` if and only if they have the same [`SchemaNodeId`].
 ///
 /// ```no_run
 /// # fn main() -> Result<(), nos_yang::errors::YangError> {
@@ -281,7 +281,7 @@ impl fmt::Debug for NodeSchema<'_> {
 }
 
 impl<'c> NodeSchema<'c> {
-    /// Identité stockable du nœud.
+    /// Storable identity of the node.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _id = n.id(); }
@@ -290,7 +290,7 @@ impl<'c> NodeSchema<'c> {
         SchemaNodeId::new(self.idx)
     }
 
-    /// Nom local du nœud (`input` / `output` pour `Entry` / `Output`).
+    /// Local name of the node (`input` / `output` for `Entry` / `Output`).
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert_eq!(n.name(), "mtu"); }
@@ -299,8 +299,8 @@ impl<'c> NodeSchema<'c> {
         &self.d().name
     }
 
-    /// Nom du module qui **définit** le nœud : celui de l'`augment` le cas échéant ; un sous-module
-    /// compte pour son module ; pour un nœud issu d'un `grouping`, le module qui fait le `uses`.
+    /// Name of the module that **defines** the node: that of the `augment` if applicable; a submodule
+    /// counts as its module; for a node coming from a `grouping`, the module that performs the `uses`.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert_eq!(n.module(), "ex-reseau"); }
@@ -309,7 +309,7 @@ impl<'c> NodeSchema<'c> {
         &self.d().module
     }
 
-    /// Espace de noms XML du module de [`NodeSchema::module`].
+    /// XML namespace of the module of [`NodeSchema::module`].
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _ns = n.namespace(); }
@@ -318,7 +318,7 @@ impl<'c> NodeSchema<'c> {
         &self.d().ns
     }
 
-    /// Genre du nœud.
+    /// Kind of the node.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
@@ -330,9 +330,9 @@ impl<'c> NodeSchema<'c> {
         self.d().kind
     }
 
-    /// `true` pour une donnée de configuration (`config true`, valeur par défaut héritée du
-    /// parent). `false` sous `config false`, et toujours `false` pour `Rpc`, `Action`,
-    /// `Notification`, `Entry` et `Output`. `Choice` et `Case` héritent du parent.
+    /// `true` for a configuration data node (`config true`, default value inherited
+    /// from the parent). `false` under `config false`, and always `false` for `Rpc`, `Action`,
+    /// `Notification`, `Entry` and `Output`. `Choice` and `Case` inherit from the parent.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert!(n.is_config()); }
@@ -341,7 +341,7 @@ impl<'c> NodeSchema<'c> {
         self.d().config
     }
 
-    /// `true` si le nœud est une clé de sa liste (énoncé `key`).
+    /// `true` if the node is a key of its list (`key` statement).
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert!(n.is_key()); }
@@ -350,8 +350,8 @@ impl<'c> NodeSchema<'c> {
         self.d().key
     }
 
-    /// Parent direct dans le schéma, **sans sauter** les `Choice` et `Case`. `None` pour un nœud de
-    /// premier niveau d'un module (donnée, `rpc` ou `notification`). Temps constant.
+    /// Direct parent in the schema, **without skipping** `Choice` and `Case`. `None`
+    /// for a top-level node of a module (data, `rpc` or `notification`). Constant time.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _p = n.parent(); }
@@ -360,7 +360,7 @@ impl<'c> NodeSchema<'c> {
         self.d().parent.map(|p| self.neighbor(p))
     }
 
-    /// Plus proche ancêtre qui n'est ni `Choice` ni `Case`.
+    /// Nearest ancestor that is neither `Choice` nor `Case`.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _p = n.parent_data(); }
@@ -371,9 +371,9 @@ impl<'c> NodeSchema<'c> {
             .map(|p| self.neighbor(p))
     }
 
-    /// Enfants directs dans l'ordre décrit en tête du module, `Choice` et `Case` compris. Un `rpc`
-    /// ou une `action` a pour enfants `input` puis `output` quand ils existent ; une feuille n'en
-    /// a pas.
+    /// Direct children in the order described at the head of
+    /// the module, `Choice` and `Case` included. A `rpc` or a `action` has as
+    /// children `input` then `output` when they exist; a leaf has none.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
@@ -384,8 +384,8 @@ impl<'c> NodeSchema<'c> {
         self.d().children.iter().map(|&e| self.neighbor(e)).collect()
     }
 
-    /// Enfants de données : comme [`NodeSchema::children`] mais en traversant les `Choice` et `Case`
-    /// (ils n'apparaissent pas ; leurs enfants oui, dans l'ordre du schéma).
+    /// Data children: like [`NodeSchema::children`] but traversing `Choice` and `Case`
+    /// (they do not appear; their children do, in schema order).
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _e = n.children_data(); }
@@ -398,9 +398,9 @@ impl<'c> NodeSchema<'c> {
             .collect()
     }
 
-    /// Enfant de données de nom `name` (temps constant en moyenne : index par nom). `module: None` signifie « le même module que ce nœud » (règle
-    /// des chemins sans préfixe) ; `Some(m)` exige le module `m`. Les `Choice` et `Case` ne sont
-    /// jamais rendus (les parcourir par [`NodeSchema::children`]).
+    /// Data child named `name` (constant time on average: index by name). `module: None` means
+    /// "the same module as this node" (rule for unprefixed paths); `Some(m)` requires
+    /// module `m`. The `Choice` and `Case` are never rendered (traverse them via [`NodeSchema::children`]).
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
@@ -415,8 +415,8 @@ impl<'c> NodeSchema<'c> {
             .map(|e| self.neighbor(e))
     }
 
-    /// Texte de la clause `description` du nœud, tel qu'écrit dans le module (`None` s'il n'en
-    /// a pas).
+    /// Text of the `description` clause of the node, as
+    /// written in the module (`None` if it has none).
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
@@ -428,9 +428,9 @@ impl<'c> NodeSchema<'c> {
         self.d().description.as_deref()
     }
 
-    /// Chemin de schéma texte (format de `YangContext::node`). Pour un `Choice` ou un `Case`, le
-    /// chemin de leur plus proche ancêtre de données ; s'ils sont de premier niveau, le chemin
-    /// `/module:` suivi du nom du nœud lui-même.
+    /// Textual schema path (format of `YangContext::node`). For a `Choice` or a `Case`, the
+    /// path of their nearest data ancestor; if they are top-level,
+    /// the path `/module:` followed by the name of the node itself.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
@@ -441,8 +441,8 @@ impl<'c> NodeSchema<'c> {
         self.d().path.clone()
     }
 
-    /// Clés d'une `List`, **dans l'ordre de l'énoncé `key`** (pas dans l'ordre de définition des
-    /// feuilles). Vide pour tout autre genre et pour une liste sans clé (`config false`).
+    /// Keys of a `List`, **in the order of the `key` statement** (not in the definition
+    /// order of leaves). Empty for any other kind and for a list without key (`config false`).
     ///
     /// ```no_run
     /// # fn exemple(neighbor: nos_yang::schema::NodeSchema<'_>) {
@@ -454,7 +454,7 @@ impl<'c> NodeSchema<'c> {
         self.d().keys.iter().map(|&c| self.neighbor(c)).collect()
     }
 
-    /// `true` pour une `List` ou une `LeavesList` `ordered-by user` ; `false` sinon.
+    /// `true` for a `List` or a `LeavesList` `ordered-by user`; `false` otherwise.
     ///
     /// ```no_run
     /// # fn exemple(rule: nos_yang::schema::NodeSchema<'_>) { assert!(rule.ordered_by_user()); }
@@ -463,10 +463,10 @@ impl<'c> NodeSchema<'c> {
         self.d().ordered
     }
 
-    /// `true` si le nœud porte **explicitement** `mandatory true` (`Leaf`, `Choice`, `Anydata`,
-    /// `Anyxml`). Une clé de liste n'est pas `mandatory()` pour autant (elle l'est par nature : utiliser
-    /// `is_key`). Ne calcule pas l'obligation transitive d'un conteneur (c'est le travail de la
-    /// validation, M2, à partir de ceci et de `min_elements`).
+    /// `true` if the node **explicitly** carries `mandatory true` (`Leaf`, `Choice`, `Anydata`, `Anyxml`).
+    /// A list key is not `mandatory()` for all that (it is so by nature: use `is_key`).
+    /// Does not compute the transitive obligation of a container (that
+    /// is the job of validation, M2, from this and `min_elements`).
     ///
     /// ```no_run
     /// # fn exemple(threshold: nos_yang::schema::NodeSchema<'_>) { assert!(threshold.mandatory()); }
@@ -475,8 +475,8 @@ impl<'c> NodeSchema<'c> {
         self.d().mandatory
     }
 
-    /// `min-elements` d'une `List` ou d'une `LeavesList` ; 0 si absent et pour tous les autres
-    /// genres.
+    /// `min-elements` of a `List` or a `LeavesList`; 0 if absent
+    /// and for all other kinds.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert_eq!(n.min_elements(), 0); }
@@ -485,8 +485,8 @@ impl<'c> NodeSchema<'c> {
         self.d().min
     }
 
-    /// `max-elements` d'une `List` ou d'une `LeavesList` ; `None` si `unbounded`, absent, ou
-    /// pour tout autre genre.
+    /// `max-elements` of a `List` or a `LeavesList`; `None` if `unbounded`, absent, or
+    /// for any other kind.
     ///
     /// ```no_run
     /// # fn exemple(groups: nos_yang::schema::NodeSchema<'_>) { assert_eq!(groups.max_elements(), Some(8)); }
@@ -495,12 +495,12 @@ impl<'c> NodeSchema<'c> {
         self.d().max
     }
 
-    /// Valeurs par défaut **effectives**, en forme canonique, dans l'ordre des énoncés `default`.
+    /// **Effective** default values, in canonical form, in the order of the `default` statements.
     ///
-    /// - `Leaf` / `LeavesList` avec des énoncés `default` : ces valeurs (après déviation).
-    /// - Sans énoncé `default`, **et** feuille non obligatoire (`mandatory() == false`) : la
-    ///   valeur par défaut du `typedef` du type, s'il en a une (RFC 7950 §7.6.1, §7.7.2).
-    /// - Sinon, et pour tout autre genre (dont `Choice` : voir `case_default_value`) : liste vide.
+    /// - `Leaf` / `LeavesList` with `default` statements: these values (after deviation).
+    /// - Without `default` statement, **and** non-mandatory leaf (`mandatory() == false`): the default
+    ///   value of the `typedef` type, if it has one (RFC 7950 §7.6.1, §7.7.2).
+    /// - Otherwise, and for any other kind (including `Choice`: see `case_default_value`): empty list.
     ///
     /// ```no_run
     /// # fn exemple(mtu: nos_yang::schema::NodeSchema<'_>) { assert_eq!(mtu.defaults(), ["1500"]); }
@@ -509,7 +509,7 @@ impl<'c> NodeSchema<'c> {
         self.d().defaults.clone()
     }
 
-    /// Pour un `Choice` : son cas par défaut (`default`), s'il existe. `None` sinon.
+    /// For a `Choice`: its default case (`default`), if it exists. `None` otherwise.
     ///
     /// ```no_run
     /// # fn exemple(mode: nos_yang::schema::NodeSchema<'_>) { assert_eq!(mode.case_default_value().map(|c| c.name()), Some("acces")); }
@@ -518,8 +518,8 @@ impl<'c> NodeSchema<'c> {
         self.d().case_default.map(|c| self.neighbor(c))
     }
 
-    /// Le `(choice, case)` qui contiennent **directement** ce nœud, le plus interne. Pour un `Case` :
-    /// `(son choice, lui-même)`. `None` si le parent du nœud n'est pas un `Case`.
+    /// The `(choice, case)` that **directly** contain this node, the innermost.
+    /// For a `Case`: `(son choice, lui-même)`. `None` if the parent of the node is not a `Case`.
     ///
     /// ```no_run
     /// # fn exemple(vlan: nos_yang::schema::NodeSchema<'_>) {
@@ -532,11 +532,11 @@ impl<'c> NodeSchema<'c> {
             .map(|(choice, case)| (self.neighbor(choice), self.neighbor(case)))
     }
 
-    /// `true` si le nœud lui-même porte une condition `when`, y compris celle d'un `uses`, d'un
-    /// `augment`, d'un `choice` ou d'un `case` qui s'applique à lui : un nœud sous un `case` ou un
-    /// `choice` qui a un `when` rend donc `true`. Le `when` d'un autre ancêtre ne compte pas. Vrai
-    /// si et seulement si [`conditions_when`](NoeudSchema::conditions_when) n'est pas vide ; le
-    /// texte des conditions y est exposé.
+    /// `true` if the node itself carries a `when` condition, including that of a `uses`,
+    /// a `augment`, a `choice` or a `case` that applies to it: a node under a `case` or a `choice`
+    /// that has a `when` therefore returns `true`. The `when` of another ancestor does
+    /// not count. True if and only if [`conditions_when`](NoeudSchema::conditions_when) is
+    /// not empty; the text of the conditions is exposed there.
     ///
     /// ```no_run
     /// # fn exemple(role: nos_yang::schema::NodeSchema<'_>) { assert!(role.a_condition_when()); }
@@ -545,8 +545,8 @@ impl<'c> NodeSchema<'c> {
         !self.d().whens.is_empty()
     }
 
-    /// Type d'une `Leaf` ou d'une `LeavesList` ; `None` pour tout autre genre. Temps
-    /// constant (poignée, aucune copie des restrictions).
+    /// Type of a `Leaf` or a `LeavesList`; `None` for any other kind.
+    /// Constant time (handle, no copy of the restrictions).
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _t = n.leaf_type(); }
@@ -559,43 +559,43 @@ impl<'c> NodeSchema<'c> {
         })
     }
 
-    /// Vérifie `text` contre le type de la feuille et le rend en forme canonique. Aucune
-    /// normalisation d'espaces : le texte est pris tel quel.
+    /// Checks `text` against the leaf type and returns it in canonical
+    /// form. No whitespace normalization: the text is taken as is.
     ///
-    /// Forme lexicale **interne** (RFC 7951 pour les types dépendant du contexte XML) :
+    /// **Internal** lexical form (RFC 7951 for types depending on the XML context):
     ///
-    /// | Type | Accepté | Forme canonique |
+    /// | Type | Accepted | Canonical form |
     /// |---|---|---|
-    /// | entiers | `[+-]?[0-9]+` (décimal seulement : `0x10` est refusé), dans le type et les plages | décimal, sans `+` ni zéro de tête, `-0` devient `0` |
-    /// | `decimal64` | `[+-]?[0-9]+(\.[0-9]+)?` ; au plus `fraction-digits` décimales **significatives** (zéros finaux en trop tolérés : `1.500` à 2 chiffres donne `1.5`, mais `1.234` à 2 chiffres est refusé) ; valeur dans les plages et dans les bornes de `i64` mis à l'échelle | voir la règle ci-dessous |
-    /// | `string` | longueur **en caractères** (pas en octets) dans les `length`, tous les `pattern` respectés (`invert-match` compris), uniquement des caractères autorisés par XML 1.0 (donc pas de NUL) | inchangée |
-    /// | `boolean` | `true` ou `false` exactement | inchangée |
-    /// | `enumeration` | un nom exact (casse comprise) | le nom |
-    /// | `bits` | noms séparés par des espaces ASCII (vide accepté), sans doublon, tous connus | noms triés par position croissante, séparés par un espace |
-    /// | `binary` | base64 standard (RFC 4648 §4) avec remplissage, espaces ASCII ignorés, bits de remplissage **à zéro** (sinon refusé), longueur décodée dans les `length` | base64 sans espace |
-    /// | `empty` | chaîne vide seulement | chaîne vide |
-    /// | `identityref` | `module:identity` dérivée strictement de **toutes** les bases (la base elle-même est refusée) ; sans préfixe, tolérée si l'identité est celle du module du nœud | `module:identity` |
-    /// | `leafref` | valide pour le type réel de la cible ; l'existence de la cible n'est **pas** vérifiée (J2) | celle du type réel |
-    /// | `union` | premier membre, dans l'ordre, qui accepte (un `leafref` vers une feuille `union` : le type effectif de la cible, `union_member` rendu `None`) | celle de ce membre |
-    /// | `instance-identifier` | syntaxe RFC 7950 §9.13 avec des **noms de modules** comme préfixes, dont chaque pas désigne un nœud du schéma (l'existence de l'instance n'est pas vérifiée) | inchangée (M2 normalise via `DataPath`) |
+    /// | integers | `[+-]?[0-9]+` (decimal only: `0x10` is rejected), within the type and the ranges | decimal, without `+` or leading zero, `-0` becomes `0` |
+    /// | `decimal64` | `[+-]?[0-9]+(\.[0-9]+)?`; at most `fraction-digits` **significant** decimals (trailing zeros in excess tolerated: `1.500` with 2 digits gives `1.5`, but `1.234` with 2 digits is rejected); value within the ranges and within the bounds of `i64` scaled | see the rule below |
+    /// | `string` | length **in characters** (not in bytes) within the `length`, all `pattern` respected (`invert-match` included), only characters allowed by XML 1.0 (so no NUL) | unchanged |
+    /// | `boolean` | `true` or `false` exactly | unchanged |
+    /// | `enumeration` | an exact name (case included) | the name |
+    /// | `bits` | names separated by ASCII spaces (empty accepted), no duplicate, all known | names sorted by increasing position, separated by a space |
+    /// | `binary` | standard base64 (RFC 4648 §4) with padding, ASCII spaces ignored, padding bits **zero** (otherwise rejected), decoded length within the `length` | base64 without spaces |
+    /// | `empty` | empty string only | empty string |
+    /// | `identityref` | `module:identity` strictly derived from **all** bases (the base itself is rejected); without prefix, tolerated if the identity is that of the module of the node | `module:identity` |
+    /// | `leafref` | valid for the actual type of the target; existence of the target is **not** checked (J2) | that of the actual type |
+    /// | `union` | first member, in order, that accepts (a `leafref` to a `union` leaf: the effective type of the target, `union_member` rendered `None`) | that of this member |
+    /// | `instance-identifier` | RFC 7950 §9.13 syntax with **module names** as prefixes, each step of which designates a schema node (existence of the instance is not checked) | unchanged (M2 normalizes via `DataPath`) |
     ///
-    /// **Forme canonique `decimal64`** (RFC 7950 §9.3.2) : partie entière sans zéro de tête (un seul
-    /// `0` si elle est nulle), sans `+`, signe `-` seulement si la valeur est non nulle, partie
-    /// décimale sans zéro final mais d'**au moins un** chiffre. Exemples : `007.50` donne `7.5` ;
-    /// `+1.5` donne `1.5` ; `00.5` donne `0.5` ; `-0.0` donne `0.0` ; `-0` donne `0.0` ; `7` donne
-    /// `7.0` ; `1.50` donne `1.5` ; `-12.340` donne `-12.34`. Le nombre de décimales est borné par
-    /// `fraction-digits` du type : à 2 chiffres, `1.234` est refusé, `1.20` et `1.200` sont
-    /// acceptés. Refus aussi de `.5`, `1.`, `1e3`, `NaN`, d'un espace, d'une chaîne vide.
+    /// **Canonical form `decimal64`** (RFC 7950 §9.3.2): integer part without leading zero (a
+    /// single `0` if it is zero), without `+`, sign `-` only if the value is non-zero,
+    /// decimal part without trailing zero but with **at least one** digit. Examples: `007.50`
+    /// gives `7.5`; `+1.5` gives `1.5`; `00.5` gives `0.5`; `-0.0` gives `0.0`; `-0` gives `0.0`;
+    /// `7` gives `7.0`; `1.50` gives `1.5`; `-12.340` gives `-12.34`. The number of decimals is
+    /// bounded by `fraction-digits` of the type: with 2 digits, `1.234` is rejected, `1.20` and `1.200` are
+    /// accepted. Also rejects `.5`, `1.`, `1e3`, `NaN`, a space, an empty string.
     ///
-    /// **Limites** : un texte de plus de 1 Mio (1 048 576 octets) est refusé (`InvalidValue`,
-    /// avant tout appel à libyang) ; l'évaluation d'un `pattern` est bornée en temps et en
-    /// mémoire (limite de correspondance de PCRE2) : dépassement, `InvalidValue` avec une raison
-    /// qui cite le motif et la limite.
+    /// **Limits**: a text of more than 1 MiB (1,048,576 bytes) is
+    /// rejected (`InvalidValue`, before any call to libyang); the evaluation of a
+    /// `pattern` is bounded in time and memory (PCRE2 match limit): on
+    /// overrun, `InvalidValue` with a reason citing the pattern and the limit.
     ///
-    /// Erreurs : `InvalidValue { path: schema_path(), value: text, reason }`, `reason`
-    /// nommant la règle violée (plage avec ses bornes, longueur, motif, nom inconnu...). Un nœud qui
-    /// n'est ni `Leaf` ni `LeavesList` rend aussi `InvalidValue`. Aucune panique, y compris
-    /// pour un texte contenant NUL ou très long.
+    /// Errors: `InvalidValue { path: schema_path(), value: text, reason }`, `reason`
+    /// naming the rule violated (range with its bounds, length, pattern, unknown name...). A node that
+    /// is neither `Leaf` nor `LeavesList` also returns `InvalidValue`. No panic, including
+    /// for a text containing NUL or very long.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), nos_yang::errors::YangError> {
@@ -611,11 +611,11 @@ impl<'c> NodeSchema<'c> {
     }
 }
 
-/// Type d'une feuille : restrictions **effectives** après résolution des `typedef`.
+/// Type of a leaf: **effective** restrictions after resolution of the `typedef`.
 ///
-/// `Send + Sync`. `==` compare l'**identité** du type compilé dans un même contexte (même type
-/// de la même feuille ou du même membre), pas l'égalité structurelle de deux types écrits
-/// séparément qui seraient identiques.
+/// `Send + Sync`. `==` compares the **identity** of the compiled type within the same
+/// context (same type of the same leaf or of the same member), not the
+/// structural equality of two separately written types that would be identical.
 ///
 /// ```no_run
 /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
@@ -626,7 +626,7 @@ impl<'c> NodeSchema<'c> {
 pub struct LeafType<'c> {
     ctx: &'c YangContext,
     idx: u32,
-    /// Nœud d'où le type a été obtenu (pour la cible d'un `leafref` de premier niveau).
+    /// Node from which the type was obtained (for the target of a `leafref` of top level).
     node: Option<u32>,
 }
 
@@ -648,8 +648,8 @@ impl fmt::Debug for LeafType<'_> {
 }
 
 impl<'c> LeafType<'c> {
-    /// Type de base déclaré : `Leafref` et `Union` restent tels quels (la valeur, elle, rend le
-    /// type effectif).
+    /// Declared base type: `Leafref` and `Union` remain as they are
+    /// (the value, itself, returns the effective type).
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { let _g = t.kind(); }
@@ -658,8 +658,8 @@ impl<'c> LeafType<'c> {
         self.d().kind
     }
 
-    /// Nom du `typedef` le plus proche utilisé, sous la forme `module:name` (`example-types:throughput`) ;
-    /// `None` pour un type intégré écrit directement.
+    /// Name of the nearest `typedef` used, in the form `module:name` (`example-types:throughput`);
+    /// `None` for a built-in type written directly.
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { assert_eq!(t.typedef_name().as_deref(), Some("ex-types:debit")); }
@@ -668,9 +668,9 @@ impl<'c> LeafType<'c> {
         self.d().typedef.clone()
     }
 
-    /// Plages (`range`) effectives des entiers et du `decimal64`, disjointes, en ordre croissant,
-    /// non fusionnées. **Vide** si aucune restriction `range` n'existe dans la chaîne de types (les
-    /// bornes naturelles du type restent appliquées par `canonize`).
+    /// Effective ranges (`range`) of the integers and of the `decimal64`, disjoint, in
+    /// increasing order, not merged. **Empty** if no `range` restriction exists in
+    /// the type chain (the natural bounds of the type remain applied by `canonize`).
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
@@ -682,8 +682,8 @@ impl<'c> LeafType<'c> {
         self.d().ranges.clone()
     }
 
-    /// Longueurs (`length`) effectives de `string` et `binary` (en caractères / en octets décodés),
-    /// mêmes règles que [`LeafType::ranges`].
+    /// Effective lengths (`length`) of `string` and `binary` (in
+    /// characters / in decoded bytes), same rules as [`LeafType::ranges`].
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
@@ -695,8 +695,8 @@ impl<'c> LeafType<'c> {
         self.d().lengths.clone()
     }
 
-    /// Motifs de la chaîne, tous à respecter : ceux du `typedef` le plus ancien d'abord, puis ceux
-    /// des types dérivés, chacun dans l'ordre du modèle.
+    /// Patterns of the string, all to be respected: those of the oldest
+    /// `typedef` first, then those of the derived types, each in model order.
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { assert_eq!(t.patterns().len(), 1); }
@@ -705,8 +705,8 @@ impl<'c> LeafType<'c> {
         self.d().patterns.clone()
     }
 
-    /// Membres de l'énumération effective `(name, value)`, dans l'ordre de déclaration. Une valeur
-    /// non écrite vaut 0 pour le premier membre, puis le plus grand déjà attribué plus 1.
+    /// Members of the effective enumeration `(name, value)`, in declaration order. An unwritten
+    /// value is 0 for the first member, then the greatest already assigned plus 1.
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
@@ -717,8 +717,8 @@ impl<'c> LeafType<'c> {
         self.d().enums.clone()
     }
 
-    /// Bits effectifs `(name, position)`, triés par **position croissante**. Une position non
-    /// écrite vaut 0 pour le premier bit, puis la plus grande déjà attribuée plus 1.
+    /// Effective bits `(name, position)`, sorted by **increasing position**. An unwritten position
+    /// is 0 for the first bit, then the greatest already assigned plus 1.
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
@@ -729,8 +729,8 @@ impl<'c> LeafType<'c> {
         self.d().bits.clone()
     }
 
-    /// Membres directs d'une `union`, dans l'ordre de déclaration (les unions imbriquées ne sont
-    /// pas aplaties). Vide pour un autre genre.
+    /// Direct members of a `union`, in declaration order (nested
+    /// unions are not flattened). Empty for another kind.
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
@@ -749,7 +749,7 @@ impl<'c> LeafType<'c> {
             .collect()
     }
 
-    /// Texte de l'énoncé `path` d'un `leafref`, tel qu'écrit dans le modèle ; `None` sinon.
+    /// Text of the `path` statement of a `leafref`, as written in the model; `None` otherwise.
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { assert_eq!(t.leafref_path().as_deref(), Some("../../interface/nom")); }
@@ -758,10 +758,10 @@ impl<'c> LeafType<'c> {
         self.d().leafref_path.clone()
     }
 
-    /// Nœud désigné par le `path` d'un `leafref` (la cible directe) ; `None` sinon.
+    /// Node designated by the `path` of a `leafref` (the direct target); `None` otherwise.
     ///
-    /// **Limite** : seule la cible d'un `leafref` de premier niveau d'une feuille est rendue ; la
-    /// cible d'un `leafref` **membre d'une union** (obtenu par `union_members`) vaut `None`.
+    /// **Limit**: only the target of a `leafref` of top level of a leaf is returned;
+    /// the target of a `leafref` **member of a union** (obtained via `union_members`) is `None`.
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { let _target = t.leafref_target(); }
@@ -777,7 +777,7 @@ impl<'c> LeafType<'c> {
         Some(NodeSchema::new(self.ctx, target))
     }
 
-    /// Bases d'une `identityref`, dans l'ordre du modèle ; vide pour un autre genre.
+    /// Bases of a `identityref`, in model order; empty for another kind.
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
@@ -789,8 +789,8 @@ impl<'c> LeafType<'c> {
         self.d().bases.clone()
     }
 
-    /// Valeur de `require-instance` pour un `leafref` ou un `instance-identifier` (vrai par
-    /// défaut) ; `false` pour les autres genres.
+    /// Value of `require-instance` for a `leafref` or a `instance-identifier` (true
+    /// by default); `false` for the other kinds.
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { let _r = t.requires_instance(); }
@@ -801,14 +801,14 @@ impl<'c> LeafType<'c> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Expressions du modèle : `must`, `when`, `unique`, motifs (WP224T : squelette, WP224 : corps).
+// Model expressions: `must`, `when`, `unique`, patterns (WP224T: skeleton, WP224: body).
 // ---------------------------------------------------------------------------------------------
 
-/// Une expression XPath d'un modèle, avec ce qu'il faut pour l'évaluer.
+/// An XPath expression of a model, with what is needed to evaluate it.
 ///
-/// Le texte est rendu **tel qu'écrit** dans le modèle. La table des préfixes est celle du module
-/// où l'expression est écrite, pas celle du module du nœud qui la porte : un `grouping` utilisé
-/// depuis un autre module garde les préfixes de son module d'origine (RFC 7950 §6.4.2).
+/// The text is returned **as written** in the model. The prefix table is that of the module
+/// where the expression is written, not that of the module of the node that carries it: a `grouping`
+/// used from another module keeps the prefixes of its original module (RFC 7950 §6.4.2).
 ///
 /// ```no_run
 /// # fn exemple(c: nos_yang::schema::XPathConstraint) {
@@ -819,20 +819,20 @@ impl<'c> LeafType<'c> {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XPathConstraint {
-    /// Texte de l'expression, tel qu'écrit dans le modèle.
+    /// Text of the expression, as written in the model.
     pub text: String,
-    /// Table des préfixes du module où l'expression est écrite : (préfixe, nom de module),
-    /// `import` et propre préfixe compris.
+    /// Prefix table of the module where the expression is written:
+    /// (prefix, module name), `import` and its own prefix included.
     pub prefixes: Vec<(String, String)>,
-    /// Module qui écrit l'expression (le module courant de la table des préfixes).
+    /// Module that writes the expression (the current module of the prefix table).
     pub module_definition: String,
-    /// `error-message` du `must` ; `None` pour un `when` ou un `must` sans message.
+    /// `error-message` of the `must`; `None` for a `when` or a `must` without message.
     pub error_message: Option<String>,
-    /// `error-app-tag` du `must` ; `None` pour un `when` ou un `must` sans étiquette.
+    /// `error-app-tag` of the `must`; `None` for a `when` or a `must` without label.
     pub application_label: Option<String>,
 }
 
-/// Un `when` applicable à un nœud, avec la règle de contexte de RFC 7950 §7.21.5.
+/// A `when` applicable to a node, with the context rule of RFC 7950 §7.21.5.
 ///
 /// ```no_run
 /// # fn exemple(w: nos_yang::schema::ConditionWhen) {
@@ -842,23 +842,23 @@ pub struct XPathConstraint {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConditionWhen {
-    /// Le texte, les préfixes et le module de l'expression (`error_message` et
-    /// `application_label` valent `None`).
+    /// The text, prefixes and module of the expression (`error_message` and
+    /// `application_label` are `None`).
     pub constraint: XPathConstraint,
-    /// Vrai si le `when` est un enfant d'un `uses`, d'un `augment`, d'un `choice` ou d'un `case` :
-    /// le contexte est alors le plus proche ancêtre qui est un nœud de données (la racine à
-    /// défaut). Faux pour un `when` écrit sur le nœud lui-même : le contexte est le nœud.
+    /// True if the `when` is a child of a `uses`, a `augment`, a `choice` or a `case`: the context
+    /// is then the nearest ancestor that is a data node (the root by default).
+    /// False for a `when` written on the node itself: the context is the node.
     pub parent_context: bool,
-    /// Chemins de schéma des nœuds de données de premier niveau que l'énoncé (`uses`, `augment`,
-    /// `choice`, `case`) ajoute, dans l'ordre de déclaration : leurs instances sont retirées de
-    /// l'arbre accessible pendant l'évaluation. Vide quand `parent_context` est faux. Un nœud
-    /// que `nos-yang` n'extrait pas (genre inconnu) n'y figure pas.
+    /// Schema paths of the top-level data nodes that the statement (`uses`, `augment`,
+    /// `choice`, `case`) adds, in declaration order: their instances are removed from
+    /// the tree accessible during evaluation. Empty when `parent_context` is false. A node
+    /// that `nos-yang` does not extract (unknown kind) is not listed there.
     pub added_nodes: Vec<String>,
 }
 
 impl<'c> NodeSchema<'c> {
-    /// Les `must` du nœud, dans l'ordre de déclaration (ceux ajoutés par une déviation `add`
-    /// compris, ceux retirés par `delete` exclus). Vide si le nœud n'en a pas.
+    /// The `must` of the node, in declaration order (those added by a deviation `add`
+    /// included, those removed by `delete` excluded). Empty if the node has none.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
@@ -870,10 +870,10 @@ impl<'c> NodeSchema<'c> {
         self.d().musts.clone()
     }
 
-    /// Les `when` du nœud, de son `uses`, de son `augment`, de son `choice` et de son `case`
-    /// (jamais ceux d'un ancêtre ordinaire), dans l'ordre de déclaration.
-    /// [`a_condition_when`](NoeudSchema::a_condition_when) est vrai si et seulement si la liste
-    /// n'est pas vide.
+    /// The `when` of the node, of its `uses`, of its `augment`, of its `choice`
+    /// and of its `case` (never those of an ordinary ancestor), in
+    /// declaration order. [`a_condition_when`](NoeudSchema::a_condition_when)
+    /// is true if and only if the list is not empty.
     ///
     /// ```no_run
     /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
@@ -897,11 +897,11 @@ impl<'c> NodeSchema<'c> {
             .collect()
     }
 
-    /// Pour une `List` : un élément par clause `unique` (déviations appliquées), dans l'ordre de
-    /// déclaration ; chaque clause est la liste des chemins des feuilles relatifs à la liste, sous
-    /// **une seule forme** : noms des nœuds de données séparés par `/` (`"a/b"` reste un seul
-    /// chemin), sans préfixe de module et sans nom de `choice` ni de `case`. Vide pour un autre
-    /// genre ou une liste sans `unique`.
+    /// For a `List`: one element per `unique` clause (deviations applied), in declaration
+    /// order; each clause is the list of the paths of the leaves relative to the
+    /// list, in **a single form**: names of the data nodes separated by `/` (`"a/b"`
+    /// remains a single path), without module prefix and without name of `choice` nor
+    /// of `case`. Empty for another kind or for a list without `unique`.
     ///
     /// ```no_run
     /// # fn exemple(l: nos_yang::schema::NodeSchema<'_>) {
@@ -914,9 +914,9 @@ impl<'c> NodeSchema<'c> {
 }
 
 impl<'c> LeafType<'c> {
-    /// Module où le `path` d'un `leafref` est écrit et sa table de préfixes (préfixe, nom de
-    /// module) ; `None` si le type n'est pas un `leafref`. Le texte du `path` est rendu par
-    /// [`leafref_path`](TypeFeuille::chemin_leafref).
+    /// Module where the `path` of a `leafref` is written and its prefix table
+    /// (prefix, module name); `None` if the type is not a `leafref`. The text
+    /// of the `path` is returned by [`leafref_path`](TypeFeuille::chemin_leafref).
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
@@ -931,10 +931,10 @@ impl<'c> LeafType<'c> {
 }
 
 impl YangContext {
-    /// `text` correspond-il **en entier** à l'expression régulière XSD `expression` (ancrée aux
-    /// deux bouts, RFC 7950 §9.4.5) ? `inverse` vaut `invert-match` de YANG : le résultat est
-    /// alors inversé. Sert à `re-match()`. Une expression invalide rend une [`YangError`], sans
-    /// panique.
+    /// Does `text` match **in full** the XSD regular expression
+    /// `expression` (anchored at both ends, RFC 7950 §9.4.5)? `inverse` is
+    /// YANG's `invert-match`: the result is then inverted. Used to `re-match()`.
+    /// An invalid expression returns a [`YangError`], without panic.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), nos_yang::errors::YangError> {
@@ -955,135 +955,135 @@ impl YangContext {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Arène de données du schéma (copie faite une fois pour toutes par `binding.rs`).
+// Data arena of the schema (copy made once and for all by `binding.rs`).
 // ---------------------------------------------------------------------------------------------
 
-/// Valeur « pas de parent » dans l'index des enfants (nœuds de premier niveau).
+/// "No parent" value in the children index (top-level nodes).
 const WITHOUT_PARENT: u32 = u32::MAX;
 
-/// Longueur maximale d'un chemin de schéma texte.
+/// Maximum length of a textual schema path.
 const PATH_MAX_LENGTH: usize = 4096;
 
-/// Taille maximale d'un texte à canoniser (1 Mio).
+/// Maximum size of a text to canonicalize (1 MiB).
 const VALUE_SIZE_MAX: usize = 1024 * 1024;
 
-/// Un `when` copié hors de libyang (réservé à l'implémentation de la crate).
+/// A `when` copied out of libyang (reserved for the crate's implementation).
 #[derive(Debug, Clone)]
 pub(crate) struct WhenData {
-    /// Texte, préfixes et module de l'expression.
+    /// Text, prefixes and module of the expression.
     pub constraint: XPathConstraint,
-    /// Le contexte est le plus proche nœud de données ancêtre, pas le nœud lui-même.
+    /// The context is the nearest ancestor data node, not the node itself.
     pub parent_context: bool,
-    /// Rangs des nœuds de données de premier niveau ajoutés par l'énoncé (vide si le `when` est
-    /// écrit sur le nœud).
+    /// Ranks of the top-level data nodes added by the
+    /// statement (empty if the `when` is written on the node).
     pub added_items: Vec<u32>,
 }
 
-/// Données d'un nœud de schéma (réservé à l'implémentation de la crate).
+/// Data of a schema node (reserved for the crate's implementation).
 #[derive(Debug, Clone)]
 pub(crate) struct NodeData {
-    /// Nom local.
+    /// Local name.
     pub name: String,
-    /// Nom du module qui définit le nœud.
+    /// Name of the module that defines the node.
     pub module: String,
-    /// Espace de noms XML de ce module.
+    /// XML namespace of this module.
     pub ns: String,
-    /// Genre.
+    /// Kind.
     pub kind: NodeKind,
     /// `config true`.
     pub config: bool,
-    /// Clé de liste.
+    /// List key.
     pub key: bool,
-    /// Parent direct (rang).
+    /// Direct parent (rank).
     pub parent: Option<u32>,
-    /// Enfants directs, dans l'ordre canonique.
+    /// Direct children, in canonical order.
     pub children: Vec<u32>,
-    /// Clés d'une liste, dans l'ordre de `key`.
+    /// Keys of a list, in the order of `key`.
     pub keys: Vec<u32>,
     /// `ordered-by user`.
     pub ordered: bool,
-    /// `mandatory true` explicite.
+    /// Explicit `mandatory true`.
     pub mandatory: bool,
     /// `min-elements`.
     pub min: u32,
     /// `max-elements`.
     pub max: Option<u32>,
-    /// Valeurs par défaut canoniques.
+    /// Canonical default values.
     pub defaults: Vec<String>,
-    /// Cas par défaut d'un choix.
+    /// Default case of a choice.
     pub case_default: Option<u32>,
-    /// Les `must` du nœud (déviations comprises), dans l'ordre de déclaration.
+    /// The `must` of the node (deviations included), in declaration order.
     pub musts: Vec<XPathConstraint>,
-    /// Les `when` qui s'appliquent au nœud (le sien, ceux d'un `uses`, d'un `augment`, d'un
-    /// `choice` ou d'un `case` englobant).
+    /// The `when` that apply to the node (its own, those of
+    /// a `uses`, of a `augment`, of a `choice` or of an enclosing `case`).
     pub whens: Vec<WhenData>,
-    /// Les clauses `unique` d'une liste.
+    /// The `unique` clauses of a list.
     pub uniques: Vec<Vec<String>>,
-    /// Type (feuilles et listes de feuilles).
+    /// Type (leaves and lists of leaves).
     pub type_: Option<u32>,
-    /// Cible du `leafref` de premier niveau.
+    /// Target of the `leafref` of top level.
     pub leafref_target: Option<u32>,
-    /// Chemin de schéma texte (calculé par [`Schema::finalize`]).
+    /// Textual schema path (computed by [`Schema::finalize`]).
     pub path: String,
-    /// Texte de la clause `description` du nœud, s'il en a une.
+    /// Text of the `description` clause of the node, if it has one.
     pub description: Option<String>,
 }
 
-/// Données d'un type (réservé à l'implémentation de la crate).
+/// Data of a type (reserved for the crate's implementation).
 #[derive(Debug, Clone)]
 pub(crate) struct TypeData {
-    /// Genre déclaré.
+    /// Declared type.
     pub kind: TypeKind,
-    /// `module:typedef` le plus proche.
+    /// Nearest `module:typedef`.
     pub typedef: Option<String>,
-    /// Plages effectives.
+    /// Effective ranges.
     pub ranges: Vec<Range>,
-    /// Longueurs effectives.
+    /// Effective lengths.
     pub lengths: Vec<Range>,
-    /// Motifs, du plus ancien au plus récent.
+    /// Patterns, from oldest to newest.
     pub patterns: Vec<Pattern>,
-    /// Jeton opaque des motifs compilés par libyang (0 : aucun).
+    /// Opaque token of the patterns compiled by libyang (0: none).
     pub token_patterns: usize,
-    /// Membres d'énumération.
+    /// Enumeration members.
     pub enums: Vec<(String, i32)>,
-    /// Bits, triés par position.
+    /// Bits, sorted by position.
     pub bits: Vec<(String, u32)>,
-    /// Membres directs d'une union.
+    /// Direct members of a union.
     pub members: Vec<u32>,
-    /// Texte du `path` d'un `leafref`.
+    /// Text of the `path` of a `leafref`.
     pub leafref_path: Option<String>,
-    /// Module d'écriture et table de préfixes du `path` d'un `leafref`.
+    /// Write module and prefix table of the `path` of a `leafref`.
     pub leafref_context: Option<(String, Vec<(String, String)>)>,
-    /// Type réel d'un `leafref`.
+    /// Actual type of a `leafref`.
     pub real: Option<u32>,
-    /// Bases d'une `identityref`.
+    /// Bases of a `identityref`.
     pub bases: Vec<Identity>,
     /// `require-instance`.
     pub requires_instance: bool,
 }
 
-/// Le schéma complet d'un contexte compilé, immuable.
+/// The complete schema of a compiled, immutable context.
 #[derive(Debug)]
 pub(crate) struct Schema {
-    /// Nœuds, indexés par rang.
+    /// Nodes, indexed by rank.
     pub nodes: Vec<NodeData>,
     /// Types.
     pub types: Vec<TypeData>,
-    /// Données de premier niveau (ni `rpc` ni `notification`, choix traversés).
+    /// Top-level data (neither `rpc` nor `notification`, choices traversed).
     pub roots: Vec<u32>,
-    /// `rpc` de premier niveau, dans l'ordre des racines.
+    /// Top-level `rpc`, in root order.
     pub rpcs: Vec<u32>,
-    /// `(parent, "module\0nom")` vers l'enfant de données.
+    /// `(parent, "module\0nom")` to the data child.
     index: HashMap<(u32, String), u32>,
-    /// Identités : pour chacune, ses identités directement dérivées.
+    /// Identities: for each, its directly derived identities.
     identities: BTreeMap<Identity, Vec<Identity>>,
-    /// `(module who définit, name local)` de l'extension vers les rangs des nœuds qui la portent,
-    /// dans l'ordre croissant (construit une fois, par [`Schema::finalize`]).
+    /// `(module who définit, name local)` of the extension to the ranks of the nodes that carry it,
+    /// in ascending order (built once, by [`Schema::finalize`]).
     index_ext: BTreeMap<(String, String), Vec<u32>>,
-    /// Instances d'extension, triées par rang de nœud : seuls les nœuds qui en portent y figurent
-    /// (un nœud sans extension ne coûte rien).
+    /// Extension instances, sorted by node rank: only the nodes that carry them appear
+    /// (a node without an extension costs nothing).
     extensions: Vec<(u32, Box<[UsageExtension]>)>,
-    /// `(module, révision)` vers les `extension` que le module déclare.
+    /// `(module, révision)` to the `extension` that the module declares.
     definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>>,
 }
 
@@ -1092,10 +1092,10 @@ fn index_key(module: &str, name: &str) -> String {
 }
 
 impl Schema {
-    /// Termine la construction : chemins, racines, index des enfants.
+    /// Finishes construction: paths, roots, child index.
     ///
-    /// `tops` liste les nœuds de premier niveau dans l'ordre canonique (données, `rpc`, puis
-    /// `notification`, module par module). Les parents précèdent les enfants dans `nodes`.
+    /// `tops` lists the top-level nodes in canonical order (data, `rpc`, then
+    /// `notification`, module by module). Parents precede children in `nodes`.
     pub(crate) fn finalize(
         mut nodes: Vec<NodeData>,
         types: Vec<TypeData>,
@@ -1170,8 +1170,8 @@ impl Schema {
         schema
     }
 
-    /// Pose les instances d'extension des nœuds (couples `(rank, instances)` triés par rang, sans
-    /// liste vide) et construit l'index `(module, name) -> ranks`.
+    /// Sets the extension instances of the nodes (`(rank, instances)` pairs sorted by rank, without
+    /// empty lists) and builds the `(module, name) -> ranks` index.
     pub(crate) fn set_extensions(&mut self, extensions: Vec<(u32, Box<[UsageExtension]>)>) {
         self.index_ext.clear();
         for (rank, list) in &extensions {
@@ -1180,7 +1180,7 @@ impl Schema {
                     .index_ext
                     .entry((u.module().to_owned(), u.name().to_owned()))
                     .or_default();
-                // Un nœud n'apparaît qu'une fois, même s'il porte l'extension deux fois.
+                // A node appears only once, even if it carries the extension twice.
                 if ranks.last() != Some(rank) {
                     ranks.push(*rank);
                 }
@@ -1189,7 +1189,7 @@ impl Schema {
         self.extensions = extensions;
     }
 
-    /// Pose les `extension` déclarées par chaque module (copiées pendant `compile()`).
+    /// Sets the `extension` declared by each module (copied during `compile()`).
     pub(crate) fn set_definitions(
         &mut self,
         definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>>,
@@ -1197,14 +1197,14 @@ impl Schema {
         self.definitions = definitions;
     }
 
-    /// Rangs (croissants) des nœuds qui portent l'extension `name` du module `module`.
+    /// Ranks (ascending) of the nodes that carry the extension `name` of the module `module`.
     pub(crate) fn nodes_with_extension(&self, module: &str, name: &str) -> &[u32] {
         self.index_ext
             .get(&(module.to_owned(), name.to_owned()))
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Les `extension` déclarées par le module `(name, révision)`.
+    /// The `extension` declared by the module `(name, révision)`.
     pub(crate) fn definitions(
         &self,
         module: &str,
@@ -1226,12 +1226,12 @@ impl Schema {
         None
     }
 
-    /// Plus proche ancêtre qui n'est ni `Choice` ni `Case`.
+    /// Nearest ancestor that is neither `Choice` nor `Case`.
     pub(crate) fn parent_data(&self, i: u32) -> Option<u32> {
         Schema::ancestor_data(&self.nodes, self.nodes[i as usize].parent)
     }
 
-    /// Ajoute à `output` les nœuds de données de `list`, en traversant `Choice` et `Case`.
+    /// Adds to `output` the data nodes of `list`, traversing `Choice` and `Case`.
     fn flatten(&self, list: &[u32], output: &mut Vec<u32>) {
         for &e in list {
             let n = &self.nodes[e as usize];
@@ -1243,14 +1243,14 @@ impl Schema {
         }
     }
 
-    /// Enfants de données de `i`.
+    /// Data children of `i`.
     pub(crate) fn children_data(&self, i: u32) -> Vec<u32> {
         let mut output = Vec::new();
         self.flatten(&self.nodes[i as usize].children, &mut output);
         output
     }
 
-    /// Enfant de données `module:name` de `parent` (`None` : premier niveau).
+    /// Data child `module:name` of `parent` (`None`: top level).
     pub(crate) fn lookup_child(
         &self,
         parent: Option<u32>,
@@ -1262,7 +1262,7 @@ impl Schema {
             .copied()
     }
 
-    /// `(choice, case)` qui contiennent directement le nœud.
+    /// `(choice, case)` that directly contain the node.
     pub(crate) fn parent_choice(&self, i: u32) -> Option<(u32, u32)> {
         let n = &self.nodes[i as usize];
         let parent = n.parent?;
@@ -1276,7 +1276,7 @@ impl Schema {
         None
     }
 
-    /// Résout un chemin de schéma texte.
+    /// Resolves a text schema path.
     pub(crate) fn resolve(&self, path: &str) -> Result<u32, YangError> {
         let step = analyze_path(path).map_err(|reason| YangError::InvalidSchemaPath {
             path: path.to_owned(),
@@ -1300,12 +1300,12 @@ impl Schema {
         current.ok_or_else(missing)
     }
 
-    /// L'identité existe.
+    /// The identity exists.
     pub(crate) fn identity_exists(&self, id: &Identity) -> bool {
         self.identities.contains_key(id)
     }
 
-    /// Fermeture transitive triée des identités dérivées de `base` (sans `base`).
+    /// Sorted transitive closure of the identities derived from `base` (excluding `base`).
     pub(crate) fn derived_all(&self, base: &Identity) -> Vec<Identity> {
         let mut views: BTreeSet<Identity> = BTreeSet::new();
         let mut stack: Vec<&Identity> = vec![base];
@@ -1322,7 +1322,7 @@ impl Schema {
         views.into_iter().collect()
     }
 
-    /// `x` est strictement dérivée de `base`.
+    /// `x` is strictly derived from `base`.
     pub(crate) fn is_derived(&self, base: &Identity, x: &Identity) -> bool {
         self.derived_all(base).contains(x)
     }
@@ -1341,7 +1341,7 @@ impl<'c> NodeSchema<'c> {
         &self.schema().nodes[self.idx as usize]
     }
 
-    /// Les instances d'extension du nœud (copiées pendant `compile()`).
+    /// The extension instances of the node (copied during `compile()`).
     pub(crate) fn extensions_data(&self) -> &'c [UsageExtension] {
         let schema = self.schema();
         match schema
@@ -1390,10 +1390,10 @@ impl<'c> LeafType<'c> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Analyse des chemins de schéma
+// Schema path parsing
 // ---------------------------------------------------------------------------------------------
 
-/// Identifiant YANG : `[A-Za-z_][A-Za-z0-9_.-]*`.
+/// YANG identifier: `[A-Za-z_][A-Za-z0-9_.-]*`.
 pub(crate) fn is_identifier(s: &str) -> bool {
     let mut it = s.chars();
     match it.next() {
@@ -1403,10 +1403,10 @@ pub(crate) fn is_identifier(s: &str) -> bool {
     it.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
-/// Un pas de chemin : module éventuel et nom.
+/// One path step: optional module and name.
 type Step<'a> = (Option<&'a str>, &'a str);
 
-/// Découpe un chemin de schéma texte en pas `(module, name)`.
+/// Splits a text schema path into `(module, name)` steps.
 fn analyze_path(path: &str) -> Result<Vec<Step<'_>>, String> {
     if path.len() > PATH_MAX_LENGTH {
         return Err(format!(
@@ -1452,10 +1452,10 @@ fn analyze_path(path: &str) -> Result<Vec<Step<'_>>, String> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Vérification et mise en forme canonique des valeurs
+// Value checking and canonical formatting
 // ---------------------------------------------------------------------------------------------
 
-/// Caractère autorisé par XML 1.0.
+/// Character allowed by XML 1.0.
 pub(crate) fn character_xml_valid(c: char) -> bool {
     matches!(
         c,
@@ -1463,7 +1463,7 @@ pub(crate) fn character_xml_valid(c: char) -> bool {
     )
 }
 
-/// Contrôles communs à tous les types : taille et caractères.
+/// Checks common to all types: size and characters.
 fn verify_text(text: &str) -> Result<(), String> {
     if text.len() > VALUE_SIZE_MAX {
         return Err(format!(
@@ -1479,7 +1479,7 @@ fn verify_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Résultat interne d'une vérification.
+/// Internal result of a check.
 struct Outcome {
     text: String,
     kind: TypeKind,
@@ -1596,8 +1596,8 @@ fn describe_ranges(ranges: &[Range]) -> String {
     format!("[{}]", parts.join(" | "))
 }
 
-/// La valeur est dans l'une des plages (vide : aucune restriction). Bornes `Integer` et
-/// `Decimal` (mantisse) comparées telles quelles.
+/// The value is within one of the ranges (empty: no restriction). Bounds `Integer` and
+/// `Decimal` (mantissa) compared as they are.
 fn in_ranges(v: i128, ranges: &[Range]) -> bool {
     if ranges.is_empty() {
         return true;
@@ -1611,7 +1611,7 @@ fn in_ranges(v: i128, ranges: &[Range]) -> bool {
         .any(|p| value(&p.min) <= v && v <= value(&p.max))
 }
 
-/// Sépare un signe optionnel du reste.
+/// Splits an optional sign from the rest.
 fn separate_sign(text: &str) -> (bool, &str) {
     match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
@@ -1624,7 +1624,7 @@ fn only_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Bornes naturelles d'un type entier.
+/// Natural bounds of an integer type.
 fn bounds_integer(kind: TypeKind) -> (i128, i128) {
     match kind {
         TypeKind::Int8 => (i128::from(i8::MIN), i128::from(i8::MAX)),
@@ -1638,7 +1638,7 @@ fn bounds_integer(kind: TypeKind) -> (i128, i128) {
     }
 }
 
-/// Entier : `[+-]?[0-9]+`, décimal seulement, dans le type et dans les plages.
+/// Integer: `[+-]?[0-9]+`, decimal only, within the type and the ranges.
 fn validate_integer(kind: TypeKind, text: &str, ranges: &[Range]) -> Result<String, String> {
     let (negative, digits) = separate_sign(text);
     if !only_digits(digits) {
@@ -1669,7 +1669,7 @@ fn validate_integer(kind: TypeKind, text: &str, ranges: &[Range]) -> Result<Stri
     Ok(v.to_string())
 }
 
-/// `decimal64` : `[+-]?[0-9]+(\.[0-9]+)?`, au plus `digits` décimales significatives.
+/// `decimal64`: `[+-]?[0-9]+(\.[0-9]+)?`, at most `digits` significant decimal digits.
 fn validate_decimal(digits: u8, text: &str, ranges: &[Range]) -> Result<String, String> {
     if digits == 0 || digits > 18 {
         return Err("fraction-digits hors de 1..18".to_owned());
@@ -1723,7 +1723,7 @@ fn is_ascii_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
 
-/// `bits` : noms connus séparés par des espaces, sans doublon, triés par position.
+/// `bits`: known names separated by spaces, no duplicates, sorted by position.
 fn validate_bits(text: &str, bits: &[(String, u32)]) -> Result<String, String> {
     let mut chosen_items: Vec<&(String, u32)> = Vec::new();
     for word in text.split(is_ascii_space).filter(|m| !m.is_empty()) {
@@ -1751,7 +1751,7 @@ fn value_base64(c: u8) -> Option<u8> {
     }
 }
 
-/// `binary` : base64 standard avec remplissage, bits de remplissage nuls, longueur décodée.
+/// `binary`: standard base64 with padding, zero padding bits, decoded length.
 fn validate_binary(text: &str, lengths: &[Range]) -> Result<String, String> {
     let s: String = text.chars().filter(|&c| !is_ascii_space(c)).collect();
     let bytes = s.as_bytes();
@@ -1788,7 +1788,7 @@ fn validate_binary(text: &str, lengths: &[Range]) -> Result<String, String> {
     Ok(s)
 }
 
-/// `identityref` : `module:identité` dérivée strictement de toutes les bases.
+/// `identityref`: `module:identité` strictly derived from all the bases.
 fn validate_identity(
     schema: &Schema,
     dt: &TypeData,
@@ -1813,7 +1813,7 @@ fn validate_identity(
     Ok(id.to_string())
 }
 
-/// Lit `[module:]name` au début de `s` ; rend le pas et le reste.
+/// Reads `[module:]name` at the start of `s`; returns the step and the rest.
 fn read_step_instance(s: &str) -> Option<(Step<'_>, &str)> {
     let end = s
         .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | ':')))
@@ -1829,7 +1829,7 @@ fn read_step_instance(s: &str) -> Option<(Step<'_>, &str)> {
     Some(((module, name), remains))
 }
 
-/// Saute un prédicat `[...]` au début de `s` (qui commence par `[`) ; rend le reste.
+/// Skips a `[...]` predicate at the start of `s` (which begins with `[`); returns the rest.
 fn skip_predicate(s: &str) -> Result<&str, String> {
     let inner = s.strip_prefix('[').unwrap_or(s);
     let mut quote: Option<char> = None;
@@ -1868,7 +1868,7 @@ fn skip_predicate(s: &str) -> Result<&str, String> {
     Ok(&inner[end + 1..])
 }
 
-/// `instance-identifier` : syntaxe RFC 7950 §9.13, chaque pas désigne un nœud du schéma.
+/// `instance-identifier`: RFC 7950 §9.13 syntax, each step designates a schema node.
 fn validate_instance(schema: &Schema, text: &str) -> Result<(), String> {
     if !text.starts_with('/') {
         return Err("un instance-identifier commence par « / »".to_owned());
@@ -2124,7 +2124,7 @@ mod tests {
         }
     }
 
-    /// Schéma jouet : `/m:c/{choice/{case/f}, n:h}` et un `rpc` de premier niveau.
+    /// Toy schema: `/m:c/{choice/{case/f}, n:h}` and a top-level `rpc`.
     fn toy() -> Schema {
         let mut n = vec![
             node("c", "m", NodeKind::Container { presence: false }, None),

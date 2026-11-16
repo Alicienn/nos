@@ -1,16 +1,16 @@
-//! Moteur de stockage transactionnel de M3 : ouverture du magasin, lecture de la config courante,
-//! écriture atomique d'un commit.
+//! Transactional storage engine of M3: opening the store, reading the current config,
+//! atomic write of a commit.
 //!
-//! Le magasin garde, par équipement, la config de référence (l'équivalent de la config « intended »
-//! que l'outil pousse, RFC 8342 §5.1) et une fiche d'inventaire opaque. Toute modification passe
-//! par un **commit** : un numéro, un auteur, un message, une heure et une liste de changements,
-//! écrits dans le journal et dans l'état courant **dans une seule transaction** `redb`.
+//! The store keeps, per device, the reference config (the equivalent of the "intended" config
+//! that the tool pushes, RFC 8342 §5.1) and an opaque inventory record. Any change goes through a
+//! **commit**: a number, an author, a message, a time and a list of changes,
+//! written to the journal and to the current state **in a single transaction** `redb`.
 //!
-//! - L'API est **synchrone** ; [`Store`] est `Send + Sync`, ses méthodes prennent `&self`. Les
-//!   appelants asynchrones utilisent `tokio::task::spawn_blocking`.
-//! - Un seul écrivain à la fois (les autres attendent), lecteurs concurrents : un lecteur ne voit
-//!   jamais un commit à moitié écrit (RFC 8342 §5.1.3).
-//! - Aucun type de `redb` n'apparaît dans une signature publique (BRIEF-TECH-7).
+//! - The API is **synchronous**; [`Store`] is `Send + Sync`, and its methods take `&self`. Asynchronous
+//!   callers use `tokio::task::spawn_blocking`.
+//! - One writer at a time (the others wait), concurrent readers: a reader never sees
+//!   a half-written commit (RFC 8342 §5.1.3).
+//! - No type of `redb` appears in any public signature (BRIEF-TECH-7).
 //!
 //! ```no_run
 //! use std::path::Path;
@@ -80,10 +80,10 @@ fn is_storage_disk_full(e: &redb::StorageError) -> bool {
     }
 }
 
-/// Identifiant d'équipement : 1 à 64 caractères parmi `[A-Za-z0-9._-]`.
+/// Device identifier: 1 to 64 characters from `[A-Za-z0-9._-]`.
 ///
-/// Défini ici parce que M3 est le premier module qui en a besoin ; M4, M5 et M8 le réutilisent.
-/// L'ordre (`Ord`) est l'ordre des octets du texte. `Display` écrit le texte tel quel.
+/// Defined here because M3 is the first module that needs it; M4, M5 and M8 reuse it.
+/// The order (`Ord`) is the byte order of the text. `Display` writes the text as is.
 ///
 /// ```no_run
 /// use nos_store::engine::DeviceId;
@@ -99,12 +99,12 @@ fn is_storage_disk_full(e: &redb::StorageError) -> bool {
 pub struct DeviceId(String);
 
 impl DeviceId {
-    /// Valide et construit un identifiant.
+    /// Validates and builds an identifier.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`StorageError::InvalidIdentifier`] si le texte est vide, dépasse 64 caractères ou
-    /// contient un caractère hors `[A-Za-z0-9._-]`.
+    /// [`StorageError::InvalidIdentifier`] if the text is empty, exceeds 64 characters, or
+    /// contains a character outside `[A-Za-z0-9._-]`.
     ///
     /// ```no_run
     /// use nos_store::engine::DeviceId;
@@ -134,7 +134,7 @@ impl DeviceId {
         Ok(DeviceId(text.to_owned()))
     }
 
-    /// Le texte de l'identifiant.
+    /// The text of the identifier.
     ///
     /// ```no_run
     /// use nos_store::engine::DeviceId;
@@ -157,17 +157,17 @@ impl fmt::Display for DeviceId {
 impl FromStr for DeviceId {
     type Err = StorageError;
 
-    /// Même règle que [`DeviceId::new`].
+    /// Same rule as [`DeviceId::new`].
     fn from_str(text: &str) -> Result<DeviceId, StorageError> {
         DeviceId::new(text)
     }
 }
 
-/// Numéro d'un commit : commence à 1, strictement croissant, **sans trou**.
+/// Number of a commit: starts at 1, strictly increasing, **without gaps**.
 ///
-/// C'est aussi l'`index` de l'entrée de journal correspondante (futur index Raft). Il sert de
-/// « version » à la config d'un équipement : la version d'une config est le numéro du dernier commit
-/// qui l'a écrite.
+/// It is also the `index` of the corresponding journal entry (future Raft
+/// index). It serves as the "version" of a device's config: the version
+/// of a config is the number of the last commit that wrote it.
 ///
 /// ```
 /// use nos_store::engine::CommitNumber;
@@ -179,10 +179,10 @@ impl FromStr for DeviceId {
 pub struct CommitNumber(pub u64);
 
 impl CommitNumber {
-    /// Le premier numéro (1).
+    /// The first number (1).
     pub const PREMIER: CommitNumber = CommitNumber(1);
 
-    /// Le numéro suivant (saturé à `u64::MAX`, jamais atteint en pratique).
+    /// The next number (saturated at `u64::MAX`, never reached in practice).
     pub fn next(self) -> CommitNumber {
         CommitNumber(self.0.saturating_add(1))
     }
@@ -194,10 +194,10 @@ impl fmt::Display for CommitNumber {
     }
 }
 
-/// Heure d'un commit : millisecondes depuis l'époque Unix, en UTC.
+/// Time of a commit: milliseconds since the Unix epoch, in UTC.
 ///
-/// **Fournie par l'appelant** (testabilité ; déterminisme pour la réplication : tous les serveurs
-/// rejouent la même valeur). Le magasin ne lit jamais l'horloge.
+/// **Provided by the caller** (testability; determinism for replication: all servers
+/// replay the same value). The store never reads the clock.
 ///
 /// ```
 /// use nos_store::engine::Timestamp;
@@ -212,7 +212,7 @@ impl fmt::Display for Timestamp {
     }
 }
 
-/// Réglages d'ouverture du magasin.
+/// Store opening settings.
 ///
 /// ```
 /// use nos_store::engine::StoreOptions;
@@ -221,16 +221,16 @@ impl fmt::Display for Timestamp {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreOptions {
-    /// Une config complète (instantané) est gardée toutes les `interval_snapshots` versions
-    /// d'un équipement, pour borner le coût de `read_version` (voir la proposition, §4.4).
-    /// Défaut : 16. Valeur 0 interdite : traitée comme 1.
+    /// A full config (snapshot) is kept every `interval_snapshots` versions
+    /// of a device, to bound the cost of `read_version` (see the proposal, §4.4).
+    /// Default: 16. Value 0 is forbidden: treated as 1.
     ///
-    /// Cet intervalle est enregistré dans la table `meta` à la création du magasin (clé
-    /// `interval_snapshots`, u64 petit-boutiste). À l'ouverture d'un magasin existant, la
-    /// valeur enregistrée fait foi ; si la valeur passée en option diffère, la valeur enregistrée
-    /// est conservée sans erreur.
+    /// This interval is recorded in the table `meta` when the store is created (key
+    /// `interval_snapshots`, little-endian u64). When opening an existing store, the
+    /// recorded value prevails; if the value passed as an option differs, the recorded value
+    /// is kept without error.
     pub interval_snapshots: u32,
-    /// Taille du cache de pages du moteur, en octets (mémoire bornée, brief). Défaut : 64 Mio.
+    /// Page cache size of the engine, in bytes (bounded memory, brief). Default: 64 MiB.
     pub cache_bytes: usize,
 }
 
@@ -243,7 +243,7 @@ impl Default for StoreOptions {
     }
 }
 
-/// Config courante d'un équipement, telle que relue du magasin.
+/// Current config of a device, as re-read from the store.
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -258,18 +258,18 @@ impl Default for StoreOptions {
 /// ```
 #[derive(Debug, Clone)]
 pub struct ConfigStored {
-    /// L'arbre de données, dans le schéma demandé à la lecture.
+    /// The data tree, in the schema requested at read time.
     pub tree: DataTree,
-    /// Numéro du dernier commit qui a écrit cette config (à donner comme `base` au commit suivant).
+    /// Number of the last commit that wrote this config (to give as `base` to the next commit).
     pub version: CommitNumber,
-    /// Empreinte du schéma avec lequel la config a été écrite (égale à celle du schéma demandé).
+    /// Fingerprint of the schema with which the config was written (equal to that of the requested schema).
     pub fingerprint_schema: SchemaFingerprint,
 }
 
-/// Un changement visant un équipement, dans un commit.
+/// A change targeting a device, in a commit.
 ///
-/// Les changements d'un commit s'appliquent **dans l'ordre**. Les changements d'inventaire passent
-/// par le journal, comme tout ce qui devra être répliqué par Raft.
+/// The changes of a commit apply **in order**. Inventory changes go
+/// through the journal, like everything that must be replicated by Raft.
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -284,44 +284,44 @@ pub struct ConfigStored {
 /// ```
 #[derive(Debug, Clone)]
 pub enum DeviceChange {
-    /// Modification de la config de l'équipement.
+    /// Change to the device's config.
     ///
-    /// `base` est la version sur laquelle la différence a été calculée (`None` : pas de config
-    /// jusque-là, la différence part d'un arbre vide). Si elle n'est pas égale à la version de la
-    /// config au moment où ce changement s'applique → [`StorageError::BaseObsolete`]. La
-    /// différence est appliquée par `nos_data::diff::apply` (stricte : un désaccord est une
-    /// [`StorageError::Data`]). L'équipement doit avoir une fiche (déjà enregistrée, ou
-    /// ajoutée plus tôt dans le même commit), sinon [`StorageError::UnknownDevice`].
+    /// `base` is the version on which the diff was computed (`None`: no config
+    /// up to then, the diff starts from an empty tree). If it does not equal the version of the
+    /// config at the moment this change applies → [`StorageError::BaseObsolete`]. The
+    /// diff is applied by `nos_data::diff::apply` (strict: a disagreement is a
+    /// [`StorageError::Data`]). The device must have a record (already registered, or
+    /// added earlier in the same commit), otherwise [`StorageError::UnknownDevice`].
     ///
-    /// Le schéma de la config est celui de la différence (`Difference::schema`) ; son empreinte
-    /// est enregistrée dans le journal.
+    /// The config schema is that of the diff (`Difference::schema`); its fingerprint
+    /// is recorded in the journal.
     Config {
-        /// Équipement visé.
+        /// Targeted device.
         device: DeviceId,
-        /// Version de la config sur laquelle la différence s'appuie.
+        /// Version of the config on which the diff relies.
         base: Option<CommitNumber>,
-        /// Ce qui change (porte son propre schéma : `Difference::schema`).
+        /// What changes (carries its own schema: `Difference::schema`).
         difference: Difference,
     },
-    /// Enregistre (`Some`) ou retire (`None`) la fiche d'inventaire de l'équipement, octets
-    /// opaques encodés par M5. Retirer la fiche retire aussi la config courante de l'équipement
-    /// (le journal la garde). Retirer la fiche d'un équipement qui n'en a pas est permis : sans
-    /// effet sur l'état, mais le changement est écrit dans le journal.
+    /// Registers (`Some`) or removes (`None`) the inventory record of the device, opaque
+    /// bytes encoded by M5. Removing the record also removes the current config of the
+    /// device (the journal keeps it). Removing the record of a device that has none is
+    /// allowed: no effect on state, but the change is written to the journal.
     Record {
-        /// Équipement visé.
+        /// Targeted device.
         device: DeviceId,
-        /// Nouvelle fiche, ou `None` pour retirer l'équipement.
+        /// New record, or `None` to remove the device.
         record: Option<Vec<u8>>,
     },
-    /// Écrit (`Some`, remplace) ou retire (`None`) une **annexe** : des octets opaques rangés sous
-    /// une clé, qui ne sont ni une config ni une fiche d'équipement (WP325T ; par exemple la mémoire
-    /// d'un service, WP316). L'annexe entre dans le **même** commit atomique que les autres
-    /// changements : tout est écrit ou rien. Les annexes ne comptent pas parmi les équipements
-    /// touchés du commit. Retirer une annexe absente est permis : sans effet sur l'état, mais le
-    /// changement est écrit dans le journal. Pas de version par annexe : le dernier écrit gagne
-    /// (le numéro du commit qui l'a écrite se lit par [`Store::commit_number_annex`]).
+    /// Writes (`Some`, replaces) or removes (`None`) an **annex**: opaque bytes stored under a
+    /// key, which are neither a config nor a device record (WP325T; for example the
+    /// memory of a service, WP316). The annex enters the **same** atomic commit as the
+    /// other changes: everything is written or nothing is. Annexes do not count among the
+    /// devices touched by the commit. Removing an absent annex is allowed: no effect on
+    /// state, but the change is written to the journal. No version per annex: the last
+    /// write wins (the number of the commit that wrote it is read via [`Store::commit_number_annex`]).
     ///
-    /// La clé est validée par [`validate_annex_key`] avant toute écriture
+    /// The key is validated by [`validate_annex_key`] before any write
     /// ([`StorageError::InvalidIdentifier`]).
     ///
     /// ```no_run
@@ -330,29 +330,29 @@ pub enum DeviceChange {
     /// let _retire = DeviceChange::Annex { key: "service_memoire/a".to_owned(), bytes: None };
     /// ```
     Annex {
-        /// Clé de l'annexe (voir [`validate_annex_key`]).
+        /// Key of the annex (see [`validate_annex_key`]).
         key: String,
-        /// Nouveaux octets, ou `None` pour retirer l'annexe.
+        /// New bytes, or `None` to remove the annex.
         bytes: Option<Vec<u8>>,
     },
 }
 
-/// Longueur maximale, en **octets** UTF-8, d'une clé d'annexe.
+/// Maximum length, in **UTF-8 bytes**, of an annex key.
 ///
 /// ```
 /// assert_eq!(nos_store::engine::ANNEX_KEY_MAX_LENGTH, 4096);
 /// ```
 pub const ANNEX_KEY_MAX_LENGTH: usize = 4096;
 
-/// Vérifie une clé d'annexe. Règle fixée par WP325T (elle remplace `[A-Za-z0-9._-]` de 1 à 128
-/// caractères de la spec, parce que le contrat WP302 §4.5 range le texte d'une `IdInstance`, par
-/// exemple `/l3vpn:vpn[name='v1']`, après le préfixe `service_memoire/`) : de 1 à
-/// [`ANNEX_KEY_MAX_LENGTH`] **octets** UTF-8, aucun caractère de contrôle (`char::is_control` :
-/// NUL, retour à la ligne, tabulation, etc.). Espaces, `/`, `[`, `'`, `:` et lettres accentuées sont admis.
+/// Checks an annex key. Rule set by WP325T (it replaces `[A-Za-z0-9._-]` of 1 to 128
+/// characters of the spec, because the WP302 §4.5 contract places the text of a `IdInstance`, for
+/// example `/l3vpn:vpn[name='v1']`, after the prefix `service_memoire/`): from 1 to
+/// [`ANNEX_KEY_MAX_LENGTH`] **UTF-8 bytes**, no control character (`char::is_control`:
+/// NUL, line feed, tab, etc.). Spaces, `/`, `[`, `'`, `:` and accented letters are allowed.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`StorageError::InvalidIdentifier`] (clé vide, trop longue ou avec un caractère de contrôle).
+/// [`StorageError::InvalidIdentifier`] (empty key, too long, or with a control character).
 ///
 /// ```no_run
 /// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
@@ -396,9 +396,9 @@ fn validate_key(key: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// Un commit à enregistrer.
+/// A commit to record.
 ///
-/// Un commit sans changement est accepté et enregistré (le refus d'un commit vide relève de M4).
+/// A commit without change is accepted and recorded (refusing an empty commit is M4's job).
 ///
 /// ```no_run
 /// # use nos_store::engine::{Timestamp, Store, NewCommit};
@@ -414,61 +414,61 @@ fn validate_key(key: &str) -> Result<(), StorageError> {
 /// ```
 #[derive(Debug, Clone)]
 pub struct NewCommit {
-    /// Qui fait le changement. Non vide, sinon [`StorageError::InvalidIdentifier`].
+    /// Who makes the change. Non-empty, otherwise [`StorageError::InvalidIdentifier`].
     pub author: String,
-    /// Pourquoi (peut être vide, jusqu'à 64 Kio au moins).
+    /// Why (may be empty, up to at least 64 KiB).
     pub message: String,
-    /// Quand.
+    /// When.
     pub timestamp: Timestamp,
-    /// Les changements, appliqués dans l'ordre.
+    /// The changes, applied in order.
     pub changes: Vec<DeviceChange>,
 }
 
-/// Opération sur l'espace auxiliaire atomique avec un commit appliqué.
+/// Operation on the atomic auxiliary space, with an applied commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Operation {
-    /// Espace logique (par exemple `file` ou `migration`).
+    /// Logical space (for example `file` or `migration`).
     pub space: String,
-    /// Clé UTF-8 dans cet espace.
+    /// UTF-8 key in this space.
     pub key: String,
-    /// Octets à écrire, ou `None` pour supprimer la clé.
+    /// Bytes to write, or `None` to delete the key.
     pub value: Option<Vec<u8>>,
-    /// Version à comparer avant modification, ou `None` sans comparaison.
+    /// Version to compare before modification, or `None` for no comparison.
     pub expected_version: Option<u64>,
 }
 
-/// Commit et opérations auxiliaires proposés ensemble au journal Raft.
+/// Commit and auxiliary operations proposed together to the Raft journal.
 #[derive(Debug, Clone)]
 pub struct ReplicatedWrite {
-    /// Commit métier à appliquer.
+    /// Business commit to apply.
     pub commit: NewCommit,
-    /// Modifications atomiques des espaces auxiliaires.
+    /// Atomic modifications of the auxiliary spaces.
     pub auxiliaries: Vec<Operation>,
-    /// Entrées d'audit J7 déjà masquées et bornées, incluses dans la même application atomique.
+    /// J7 audit entries, already masked and bounded, included in the same atomic application.
     pub audit: Vec<crate::audit::AuditEntry>,
 }
 
-/// Valeur auxiliaire et version de sa dernière modification.
+/// Auxiliary value and version of its last modification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuxiliaryValue {
-    /// Octets persistés.
+    /// Persisted bytes.
     pub bytes: Vec<u8>,
-    /// Version incrémentée à chaque modification.
+    /// Version incremented at each modification.
     pub version: u64,
 }
 
-/// Résultat idempotent de l'application d'un index Raft.
+/// Idempotent result of applying a Raft index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplicationResult {
-    /// L'entrée a avancé le journal local.
+    /// The entry advanced the local journal.
     WasApplied,
-    /// L'entrée avait déjà été appliquée et n'a rien modifié.
+    /// The entry had already been applied and changed nothing.
     AlreadyApplicable,
 }
 
-/// Passerelle synchrone utilisée par le magasin pour proposer une écriture à Raft.
+/// Synchronous gateway used by the store to propose a write to Raft.
 pub trait GatewayWrite: Send + Sync + Debug {
-    /// Propose une écriture et rend son numéro après majorité et application locale.
+    /// Proposes a write and returns its number after majority and local application.
     fn propose(&self, writing: ReplicatedWrite) -> Result<CommitNumber, StorageError>;
 }
 
@@ -520,15 +520,15 @@ impl Drop for WriterGuard<'_> {
     }
 }
 
-/// Le magasin transactionnel (un fichier `redb`, ou la mémoire pour les tests).
+/// The transactional store (a `redb` file, or memory for tests).
 ///
-/// `Send + Sync`. Garanties de durabilité : voir la proposition de contrat, §6. Après une erreur
-/// d'entrée-sortie ou de disque plein pendant un commit, le magasin passe à l'état « à rouvrir » :
-/// toute écriture suivante rend [`StorageError::Engine`] (« magasin à rouvrir ») ; il faut le
-/// refermer et le rouvrir, la relecture donne alors l'état d'avant le commit échoué. Résumé : quand
-/// `validate_commit` (ou `TransactionWrite::validate`) rend `Ok`, le commit est sur disque ;
-/// après un arrêt brutal, la relecture donne l'état d'avant ou l'état d'après un commit, jamais
-/// un état intermédiaire.
+/// `Send + Sync`. Durability guarantees: see the contract proposal, §6. After an I/O
+/// error or a disk-full error during a commit, the store enters the "to
+/// reopen" state: any later write returns [`StorageError::Engine`] ("store to reopen"); it must
+/// be closed and reopened, and the re-read then gives the state from before
+/// the failed commit. Summary: when `validate_commit` (or `TransactionWrite::validate`) returns `Ok`, the commit is
+/// on disk; after a sudden stop, the re-read gives the state before or the
+/// state after a commit, never an intermediate state.
 ///
 /// ```no_run
 /// use nos_store::engine::Store;
@@ -792,26 +792,26 @@ impl Store {
         Ok(lines)
     }
 
-    /// Ouvre le fichier (le crée s'il n'existe pas ; le dossier parent doit exister) et vérifie
-    /// `VERSION_FORMAT`. Deux processus ne peuvent pas ouvrir le même fichier.
+    /// Opens the file (creates it if it does not exist; the parent folder must exist) and checks
+    /// `VERSION_FORMAT`. Two processes cannot open the same file.
     ///
-    /// Un fichier absent, de taille 0, ou une base `redb` sans aucune table est **neuve** : les
-    /// cinq tables et `meta.version_format` ainsi que `meta.interval_snapshots` sont créées dans
-    /// **une seule** transaction (une coupure laisse donc une base neuve, jamais une base à moitié
-    /// créée). Une base qui contient d'autres tables mais pas notre table `meta` avec `version_format`
-    /// n'est pas à nous : elle est refusée sans être modifiée, par
-    /// `UnknownFormat { found_entry: 0, expected_value: VERSION_FORMAT }`.
+    /// A missing file, a file of size 0, or a database `redb` with no
+    /// table at all is **new**: the five tables, `meta.version_format` and `meta.interval_snapshots` are
+    /// created in **a single** transaction (a cut therefore leaves a
+    /// new database, never a half-created one). A database that
+    /// contains other tables but not our table `meta` with `version_format` is not
+    /// ours: it is refused without being modified, by `UnknownFormat { found_entry: 0, expected_value: VERSION_FORMAT }`.
     ///
-    /// À l'ouverture d'un magasin existant, la valeur d'`interval_snapshots` enregistrée dans `meta`
-    /// fait foi pour l'écriture des balises et pour `rebuild_from_log`. La valeur passée
-    /// dans `options` ne sert qu'à la création : si elle diffère sur une base existante, la valeur
-    /// enregistrée est conservée sans erreur.
+    /// When opening an existing store, the value of `interval_snapshots` recorded in `meta`
+    /// prevails for writing the tags and for `rebuild_from_log`. The value passed
+    /// in `options` serves only for creation: if it differs on an existing database, the
+    /// recorded value is kept without error.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`StorageError::Io`] (chemin inaccessible), [`StorageError::Engine`] (fichier déjà
-    /// ouvert ailleurs), [`StorageError::UnknownFormat`] (autre version de format),
-    /// [`StorageError::Corrupted`] (table `meta` illisible).
+    /// [`StorageError::Io`] (inaccessible path), [`StorageError::Engine`] (file already
+    /// open elsewhere), [`StorageError::UnknownFormat`] (other format version),
+    /// [`StorageError::Corrupted`] (table `meta` unreadable).
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -906,8 +906,8 @@ impl Store {
         })
     }
 
-    /// Magasin en mémoire, vide, perdu à la fermeture (tests). Mêmes règles que `open`, mais
-    /// **sans durabilité** : rien n'est écrit sur disque, un arrêt du processus perd tout.
+    /// In-memory store, empty, lost on close (tests). Same rules as `open`, but
+    /// **without durability**: nothing is written to disk, and a process stop loses everything.
     ///
     /// ```no_run
     /// use nos_store::engine::Store;
@@ -937,7 +937,7 @@ impl Store {
         })
     }
 
-    /// Les réglages avec lesquels le magasin a été ouvert.
+    /// The settings with which the store was opened.
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
@@ -949,7 +949,7 @@ impl Store {
         &self.options
     }
 
-    /// Branche une passerelle de réplication; un second branchement est refusé.
+    /// Attaches a replication gateway; a second attachment is refused.
     pub fn attach_replication(
         &self,
         gateway: Arc<dyn GatewayWrite>,
@@ -964,12 +964,12 @@ impl Store {
         Ok(())
     }
 
-    /// Retire la passerelle de réplication du magasin.
+    /// Removes the replication gateway from the store.
     pub fn disconnect_replication(&self) {
         *self.gateway.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
-    /// Valide un commit métier et ses écritures auxiliaires en une seule entrée Raft.
+    /// Validates a business commit and its auxiliary writes in a single Raft entry.
     pub fn validate_commit_with(
         &self,
         commit: NewCommit,
@@ -1003,7 +1003,7 @@ impl Store {
         tx.validate(commit.author, commit.message, commit.timestamp)
     }
 
-    /// Lit une valeur auxiliaire versionnée.
+    /// Reads a versioned auxiliary value.
     pub fn read_auxiliary(&self, space: &str, key: &str) -> Result<Option<AuxiliaryValue>, StorageError> {
         validate_space(space)?;
         validate_key(key)?;
@@ -1018,7 +1018,7 @@ impl Store {
         Ok(Some(AuxiliaryValue { bytes, version }))
     }
 
-    /// Liste les valeurs dont la clé commence par le préfixe, dans l'ordre des clés.
+    /// Lists values whose key starts with the prefix, in key order.
     pub fn list_items(
         &self,
         space: &str,
@@ -1051,7 +1051,7 @@ impl Store {
         Ok(outcome)
     }
 
-    /// Applique une entrée répliquée au numéro de commit fourni, de façon idempotente.
+    /// Applies a replicated entry at the given commit number, idempotently.
     pub fn apply_replicated_entry(
         &self,
         number_value: CommitNumber,
@@ -1099,7 +1099,7 @@ impl Store {
         Ok(ApplicationResult::WasApplied)
     }
 
-    /// Applique atomiquement un lot continu d'entrées répliquées en une seule transaction `redb`.
+    /// Atomically applies a continuous batch of replicated entries in a single transaction `redb`.
     pub(crate) fn apply_replicated_batch(
         &self,
         first: CommitNumber,
@@ -1171,24 +1171,24 @@ impl Store {
         validate_write_tx(self, write_tx)
     }
 
-    /// Active ou désactive le refus des écritures locales.
+    /// Enables or disables the refusal of local writes.
     pub fn define_read_only(&self, active: bool) {
         self.read_only.store(active, Ordering::SeqCst);
     }
 
-    /// Indique si le magasin refuse les écritures locales.
+    /// Indicates whether the store refuses local writes.
     pub fn is_read_only(&self) -> bool {
         self.read_only.load(Ordering::SeqCst)
     }
 
-    /// Config courante de l'équipement, ou `None` s'il n'en a pas (équipement inconnu, sans config,
-    /// ou fiche retirée). Ouvre un instantané le temps de l'appel.
+    /// Current config of the device, or `None` if it has none (unknown device, no
+    /// config, or record removed). Opens a snapshot for the duration of the call.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`StorageError::SchemaIncompatible`] si l'empreinte enregistrée diffère de celle de
-    /// `schema` (l'appelant convertit alors avec `nos_data::validation::revalidate_in`, en
-    /// décodant avec le schéma d'origine) ; [`StorageError::Corrupted`] ; [`StorageError::Engine`].
+    /// [`StorageError::SchemaIncompatible`] if the recorded fingerprint differs from that
+    /// of `schema` (the caller then converts with `nos_data::validation::revalidate_in`,
+    /// decoding with the original schema); [`StorageError::Corrupted`]; [`StorageError::Engine`].
     ///
     /// ```no_run
     /// # use std::sync::Arc;
@@ -1207,18 +1207,18 @@ impl Store {
         self.reading()?.read_config(device, schema)
     }
 
-    /// Enregistre un commit, **atomiquement** : tout est écrit dans une seule transaction `redb`
-    /// (entrée de journal, configs, fiches, index), ou rien. Rend le numéro du commit.
+    /// Records a commit, **atomically**: everything is written in a single transaction `redb`
+    /// (journal entry, configs, records, index), or nothing. Returns the commit number.
     ///
-    /// Si un changement échoue, le commit entier est refusé et rien n'est écrit. Les horodatages
-    /// ne sont pas contrôlés : un horodatage plus ancien que celui du commit précédent est permis
-    /// (l'ordre de l'historique est celui des numéros).
+    /// If a change fails, the whole commit is rejected and nothing is written.
+    /// Timestamps are not checked: a timestamp older than that of the previous
+    /// commit is allowed (history order is that of the numbers).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`StorageError::InvalidIdentifier`] (auteur vide), [`StorageError::BaseObsolete`],
-    /// [`StorageError::UnknownDevice`], [`StorageError::Data`] (différence qui ne
-    /// s'applique pas), [`StorageError::InsufficientSpace`], [`StorageError::Engine`].
+    /// [`StorageError::InvalidIdentifier`] (empty author), [`StorageError::BaseObsolete`],
+    /// [`StorageError::UnknownDevice`], [`StorageError::Data`] (difference that
+    /// does not apply), [`StorageError::InsufficientSpace`], [`StorageError::Engine`].
     ///
     /// ```no_run
     /// # use nos_store::engine::{DeviceChange, Timestamp, DeviceId, Store, NewCommit};
@@ -1264,15 +1264,15 @@ impl Store {
         tx.validate(commit.author, commit.message, commit.timestamp)
     }
 
-    /// Ouvre une transaction d'écriture explicite (pour les appelants qui écrivent en plusieurs
-    /// appels). Un seul écrivain à la fois.
+    /// Opens an explicit write transaction (for callers that
+    /// write over several calls). Only one writer at a time.
     ///
-    /// - Si une `TransactionWrite` (ou un `validate_commit`) est encore ouverte **dans le même
-    ///   fil**, cet appel rend tout de suite [`StorageError::Engine`] (« transaction d'écriture déjà
-    ///   ouverte dans ce fil ») : pas de blocage silencieux.
-    /// - Depuis un **autre fil**, cet appel attend la fin de l'écrivain précédent, **sans délai
-    ///   maximal**. Gardez les transactions courtes ; les appelants asynchrones passent par
-    ///   `spawn_blocking`.
+    /// - If a `TransactionWrite` (or a `validate_commit`) is still open **in the same thread**,
+    ///   this call immediately returns [`StorageError::Engine`] ("write transaction
+    ///   already open in this thread"): no silent blocking.
+    /// - From **another thread**, this call waits for the end
+    ///   of the previous writer, **with no maximum delay**. Keep
+    ///   transactions short; asynchronous callers go through `spawn_blocking`.
     ///
     /// ```no_run
     /// # use nos_store::engine::{Timestamp, Store};
@@ -1321,7 +1321,7 @@ impl Store {
         })
     }
 
-    /// Ouvre une vue figée de l'état (instantané `redb`).
+    /// Opens a frozen view of the state (snapshot `redb`).
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
@@ -1341,7 +1341,7 @@ impl Store {
         })
     }
 
-    /// Fiche d'inventaire de l'équipement, ou `None`.
+    /// Device inventory record, or `None`.
     ///
     /// ```no_run
     /// # use nos_store::engine::{DeviceId, Store};
@@ -1354,7 +1354,7 @@ impl Store {
         self.reading()?.read_record(device)
     }
 
-    /// Toutes les fiches, triées par identifiant.
+    /// All records, sorted by identifier.
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
@@ -1368,7 +1368,7 @@ impl Store {
         self.reading()?.records()
     }
 
-    /// Numéro du dernier commit, ou `None` si le journal est vide.
+    /// Number of the last commit, or `None` if the journal is empty.
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
@@ -1381,8 +1381,8 @@ impl Store {
         self.reading()?.last_commit()
     }
 
-    /// Octets de l'annexe, ou `None` si elle n'a jamais été écrite ou a été retirée. Des octets
-    /// vides (`Some(vec![])`) sont distincts de l'absence.
+    /// Annex bytes, or `None` if it was never written or was
+    /// removed. Empty bytes (`Some(vec![])`) are distinct from absence.
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
@@ -1395,7 +1395,7 @@ impl Store {
         self.reading()?.read_annex(key)
     }
 
-    /// Clés des annexes présentes qui commencent par `path_prefix` (`""` : toutes), triées par octets.
+    /// Keys of the present annexes that start with `path_prefix` (`""`: all), sorted by bytes.
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
@@ -1408,10 +1408,10 @@ impl Store {
         self.reading()?.annex_keys(path_prefix)
     }
 
-    /// Numéro du commit qui a écrit la valeur **courante** de l'annexe, ou `None` si elle est
-    /// absente (jamais écrite ou retirée). Sert au contrôle de fraîcheur de `nos-services`
-    /// (`ServiceFreshness`, contrat WP302 §5.3) : une annexe réécrite avec les mêmes octets reçoit
-    /// quand même le numéro du nouveau commit.
+    /// Number of the commit that wrote the **current** value of the annex, or
+    /// `None` if it is absent (never written or removed). Used for the freshness
+    /// check of `nos-services` (`ServiceFreshness`, WP302 contract §5.3): an annex rewritten with the
+    /// same bytes still receives the number of the new commit.
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
@@ -1424,7 +1424,7 @@ impl Store {
         self.reading()?.commit_number_annex(key)
     }
 
-    /// Équipements qui ont une config, triés par identifiant.
+    /// Devices that have a config, sorted by identifier.
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
@@ -1995,7 +1995,7 @@ fn validate_audit_entry(entry: &AuditEntry) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// Encode une entrée d'audit selon le format exact de J7 (`audit.rs`).
+/// Encodes an audit entry according to the exact J7 format (`audit.rs`).
 pub(crate) fn encode_audit_entry(e: &AuditEntry) -> Result<Vec<u8>, StorageError> {
     validate_audit_entry(e)?;
     let mut b = Vec::new();
@@ -2079,7 +2079,7 @@ pub(crate) fn encode_audit_entry(e: &AuditEntry) -> Result<Vec<u8>, StorageError
     Ok(b)
 }
 
-/// Décode et valide une entrée d'audit selon le format exact de J7 (`audit.rs`).
+/// Decodes and validates an audit entry according to the exact J7 format (`audit.rs`).
 pub(crate) fn decode_audit_entry(b: &[u8]) -> Result<AuditEntry, StorageError> {
     if b.len() > EVENT_SIZE_MAX {
         return Err(audit_corrupted(
@@ -2660,11 +2660,11 @@ fn validate_write_tx(
     }
 }
 
-/// Transaction d'écriture explicite : plusieurs appels, un seul commit, même garantie que
-/// [`Store::validate_commit`].
+/// Explicit write transaction: several calls, a
+/// single commit, same guarantee as [`Store::validate_commit`].
 ///
-/// Rien n'est visible des lecteurs avant `validate`. Une transaction détruite sans `validate` est
-/// abandonnée et ne laisse aucune trace (pas de numéro consommé).
+/// Nothing is visible to readers before `validate`. A transaction dropped
+/// without `validate` is abandoned and leaves no trace (no number consumed).
 ///
 /// ```no_run
 /// # use nos_store::engine::{DeviceChange, Timestamp, DeviceId, Store};
@@ -2877,9 +2877,9 @@ impl TransactionWrite<'_> {
         Ok(())
     }
 
-    /// Numéro que prendra le commit s'il est validé (stable : un seul écrivain à la fois). C'est
-    /// aussi la « version » que prend, dans cette transaction, une config écrite plus tôt par
-    /// cette même transaction.
+    /// Number the commit will take if validated (stable: only one writer
+    /// at a time). It is also the "version" that a config written earlier
+    /// by this same transaction takes within this transaction.
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
@@ -2892,9 +2892,9 @@ impl TransactionWrite<'_> {
         self.number_value
     }
 
-    /// Ajoute un changement, **en l'appliquant tout de suite** à l'état de la transaction (mêmes
-    /// contrôles et mêmes erreurs que `validate_commit`). Une erreur n'ajoute rien et laisse la
-    /// transaction utilisable.
+    /// Adds a change, **applying it immediately** to the
+    /// transaction state (same checks and same errors as `validate_commit`). An
+    /// error adds nothing and leaves the transaction usable.
     ///
     /// ```no_run
     /// # use nos_store::engine::{DeviceChange, DeviceId, TransactionWrite};
@@ -3059,8 +3059,8 @@ impl TransactionWrite<'_> {
         }
     }
 
-    /// Écrit le commit (entrée de journal et état, dans la même transaction `redb`) et rend son
-    /// numéro. Mêmes erreurs que `validate_commit` pour l'auteur et le disque.
+    /// Writes the commit (journal entry and state, in the same transaction `redb`)
+    /// and returns its number. Same errors as `validate_commit` for the author and the disk.
     ///
     /// ```no_run
     /// # use nos_store::engine::{Timestamp, TransactionWrite};
@@ -3125,7 +3125,7 @@ impl TransactionWrite<'_> {
                     })
                     .collect();
                 let secondary_number = std::mem::take(&mut self.secondary_number);
-                // Libère le verrou d'écrivain avant d'attendre le quorum et l'application répliquée.
+                // Releases the writer lock before waiting for the quorum and the replicated application.
                 let _ = self._guard.take();
                 return gateway.propose(ReplicatedWrite {
                     commit: NewCommit {
@@ -3188,7 +3188,7 @@ impl TransactionWrite<'_> {
         })
     }
 
-    /// Abandonne la transaction (équivaut à la laisser tomber).
+    /// Abandons the transaction (equivalent to dropping it).
     ///
     /// ```no_run
     /// # use nos_store::engine::TransactionWrite;
@@ -3199,10 +3199,10 @@ impl TransactionWrite<'_> {
     pub fn abandon(self) {}
 }
 
-/// Vue figée de l'état du magasin (instantané `redb`).
+/// Frozen view of the store state (snapshot `redb`).
 ///
-/// Un instantané ouvert avant une écriture voit l'état d'avant, même après la validation de cette
-/// écriture. Plusieurs lectures dans un même instantané sont cohérentes entre elles.
+/// A snapshot opened before a write sees the state from before, even after that write
+/// is committed. Several reads within the same snapshot are consistent with each other.
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -3223,13 +3223,13 @@ pub struct Snapshot<'a> {
 }
 
 impl Snapshot<'_> {
-    /// Accès interne à la transaction de lecture `redb` pour les modules du crate
-    /// (notamment `history_log` pour parcourir les tables de versions et de journal).
+    /// Internal access to the read transaction `redb` for the crate's modules
+    /// (notably `history_log` to traverse the version and journal tables).
     pub(crate) fn transaction_read(&self) -> &redb::ReadTransaction {
         &self.rx
     }
 
-    /// Comme [`Store::read_config`], sur l'état figé.
+    /// Same as [`Store::read_config`], on the frozen state.
     ///
     /// ```no_run
     /// # use std::sync::Arc;
@@ -3269,7 +3269,7 @@ impl Snapshot<'_> {
         }
     }
 
-    /// Comme [`Store::read_record`], sur l'état figé.
+    /// Same as [`Store::read_record`], on the frozen state.
     ///
     /// ```no_run
     /// # use nos_store::engine::{DeviceId, Snapshot};
@@ -3297,7 +3297,7 @@ impl Snapshot<'_> {
         Ok(res.map(|v| v.value().to_vec()))
     }
 
-    /// Comme [`Store::records`], sur l'état figé.
+    /// Same as [`Store::records`], on the frozen state.
     ///
     /// ```no_run
     /// # use nos_store::engine::Snapshot;
@@ -3341,7 +3341,7 @@ impl Snapshot<'_> {
         Ok(records)
     }
 
-    /// Comme [`Store::read_annex`], sur l'état figé.
+    /// Same as [`Store::read_annex`], on the frozen state.
     ///
     /// ```no_run
     /// # use nos_store::engine::Snapshot;
@@ -3370,7 +3370,7 @@ impl Snapshot<'_> {
             })
     }
 
-    /// Comme [`Store::annex_keys`], sur l'état figé.
+    /// Same as [`Store::annex_keys`], on the frozen state.
     ///
     /// ```no_run
     /// # use nos_store::engine::Snapshot;
@@ -3413,7 +3413,7 @@ impl Snapshot<'_> {
         Ok(keys)
     }
 
-    /// Comme [`Store::commit_number_annex`], sur l'état figé.
+    /// Same as [`Store::commit_number_annex`], on the frozen state.
     ///
     /// ```no_run
     /// # use nos_store::engine::Snapshot;
@@ -3443,7 +3443,7 @@ impl Snapshot<'_> {
         Ok(number_value.map(CommitNumber))
     }
 
-    /// Comme [`Store::last_commit`], sur l'état figé.
+    /// Same as [`Store::last_commit`], on the frozen state.
     ///
     /// ```no_run
     /// # use nos_store::engine::Snapshot;
@@ -3587,7 +3587,7 @@ mod tests {
         assert_eq!(m.last_commit().expect("dernier"), None);
         assert_eq!(m.read_record(&id).expect("fiche"), None);
 
-        // Réouverture d'une tx sans trou
+        // Reopening a tx without gap
         let mut tx2 = m.writing().expect("tx2");
         assert_eq!(tx2.number_value(), CommitNumber(1));
         tx2.add(DeviceChange::Record {
@@ -3637,7 +3637,7 @@ mod tests {
             );
         }
 
-        // Réouverture
+        // Reopening
         {
             let m = Store::open(&path, StoreOptions::default()).expect("reouvrir");
             let id = DeviceId::new("r1").expect("id");
@@ -3748,7 +3748,7 @@ mod tests {
         })
         .expect("commit");
 
-        // vue_avant reste figée sur None
+        // vue_avant stays frozen on None
         assert_eq!(view_before.last_commit().expect("dernier"), None);
         assert_eq!(view_before.read_record(&id).expect("fiche"), None);
 
@@ -3813,7 +3813,7 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&p1);
 
-        // 2. Table meta avec version_format de mauvaise taille
+        // 2. Meta table with version_format of wrong size
         let p2 = dir.join(format!("test_meta_bad_len_{}.nos", std::process::id()));
         {
             let db = redb::Database::create(&p2).expect("create");
@@ -3829,7 +3829,7 @@ mod tests {
         assert!(matches!(err2, StorageError::Corrupted { .. }));
         let _ = std::fs::remove_file(&p2);
 
-        // 3. Table meta avec version_format inconnue
+        // 3. Meta table with unknown version_format
         let p3 = dir.join(format!("test_meta_bad_ver_{}.nos", std::process::id()));
         {
             let db = redb::Database::create(&p3).expect("create");
@@ -3859,7 +3859,7 @@ mod tests {
         let tx = m.writing().expect("tx");
         tx.abandon();
 
-        // Test flag a_rouvrir
+        // Flag test a_rouvrir
         m.to_reopen.store(true, Ordering::SeqCst);
         let err_reopen = m.writing().unwrap_err();
         assert!(matches!(err_reopen, StorageError::Engine { .. }));
@@ -3888,7 +3888,7 @@ mod tests {
         });
 
         rx_start.recv().unwrap();
-        // Deuxième thread attend que le premier finisse
+        // Second thread waits for the first one to finish
         let tx2 = m.writing().expect("tx thread 2");
         rx_done.recv().unwrap();
         handle.join().unwrap();
@@ -3916,7 +3916,7 @@ mod tests {
                 .unwrap(),
         );
 
-        // 1. Transaction avec premier changement valide (fiche), puis un changement invalide (config sur id2 sans fiche)
+        // 1. Transaction with a first valid change (record), then an invalid change (config on id2 without record)
         let mut tx = m.writing().expect("tx");
         tx.add(DeviceChange::Record {
             device: id1.clone(),
@@ -3933,14 +3933,14 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, StorageError::UnknownDevice { .. }));
 
-        // Abandon de la transaction
+        // Transaction abandoned
         tx.abandon();
 
-        // Le magasin ne contient aucune entrée et aucune fiche
+        // The store contains no entry and no record
         assert_eq!(m.last_commit().expect("dernier"), None);
         assert_eq!(m.read_record(&id1).expect("fiche"), None);
 
-        // 2. Transaction via valider_commit avec auteur vide
+        // 2. Transaction via valider_commit with empty author
         let err2 = m
             .validate_commit(NewCommit {
                 author: "".to_owned(),
@@ -3975,7 +3975,7 @@ mod tests {
         let m = Store::in_memory().expect("en memoire");
         let id = DeviceId::new("r1").unwrap();
 
-        // Commit 1 : enregistre fiche
+        // Commit 1: records record
         m.validate_commit(NewCommit {
             author: "alice".to_owned(),
             message: "fiche".to_owned(),
@@ -3987,8 +3987,8 @@ mod tests {
         })
         .expect("commit 1");
 
-        // Commit 2 : ouvre tx, applique une première config (charge la fiche depuis le magasin),
-        // puis applique une seconde config sur la même tx (utilise configs_modifiees)
+        // Commit 2: opens tx, applies a first config (loads the record from the store),
+        // then applies a second config in the same tx (uses configs_modifiees)
         let mut a1 = nos_data::tree::DataTree::new(Arc::clone(&ctx));
         let path = nos_data::path::DataPath::parse("/test-cfg:c/v").unwrap();
         a1.define_text(&path, "val1").unwrap();
@@ -4010,7 +4010,7 @@ mod tests {
         })
         .expect("ajout diff 1");
 
-        // Deuxième config dans la même transaction : base doit être la version en cours de la transaction
+        // Second config in the same transaction: base must be the current version of the transaction
         tx.add(DeviceChange::Config {
             device: id.clone(),
             base: Some(CommitNumber(2)),
@@ -4070,7 +4070,7 @@ mod tests {
         let id = DeviceId::new("r1").unwrap();
         let path = nos_data::path::DataPath::parse("/test-v:l").unwrap();
 
-        // 1. Fiche seule -> balise 3
+        // 1. Record alone -> tag 3
         m.validate_commit(NewCommit {
             author: "alice".to_owned(),
             message: "f".to_owned(),
@@ -4082,7 +4082,7 @@ mod tests {
         })
         .expect("c1");
 
-        // 2. Première config -> balise 1 (instantané)
+        // 2. First config -> tag 1 (snapshot)
         let mut a1 = nos_data::tree::DataTree::new(Arc::clone(&ctx));
         a1.define_text(&path, "1").unwrap();
         let d1 = nos_data::diff::diff(
@@ -4102,7 +4102,7 @@ mod tests {
         })
         .expect("c2");
 
-        // 3. Deuxième config -> balise 0 (delta)
+        // 3. Second config -> tag 0 (delta)
         let mut a2 = a1.clone();
         a2.define_text(&path, "2").unwrap();
         let d2 = nos_data::diff::diff(&a1, &a2).unwrap();
@@ -4118,7 +4118,7 @@ mod tests {
         })
         .expect("c3");
 
-        // 4. Troisième config -> intervalle atteint -> balise 1 (instantané)
+        // 4. Third config -> interval reached -> tag 1 (snapshot)
         let mut a3 = a2.clone();
         a3.define_text(&path, "3").unwrap();
         let d3 = nos_data::diff::diff(&a2, &a3).unwrap();
@@ -4134,7 +4134,7 @@ mod tests {
         })
         .expect("c4");
 
-        // 5. Retrait de fiche -> balise 2
+        // 5. Record removal -> tag 2
         m.validate_commit(NewCommit {
             author: "alice".to_owned(),
             message: "retrait".to_owned(),
@@ -4146,7 +4146,7 @@ mod tests {
         })
         .expect("c5");
 
-        // 6. Retrait de fiche sur un équipement qui n'avait pas de config -> balise 3
+        // 6. Record removal on a device that had no config -> tag 3
         let id_empty = DeviceId::new("r2").unwrap();
         m.validate_commit(NewCommit {
             author: "alice".to_owned(),
@@ -4159,7 +4159,7 @@ mod tests {
         })
         .expect("c6");
 
-        // 7. Ré-ajout fiche puis config -> balise 1 après retrait (balise 2 antérieure)
+        // 7. Record re-added then config -> tag 1 after removal (tag 2 earlier)
         m.validate_commit(NewCommit {
             author: "alice".to_owned(),
             message: "re-fiche".to_owned(),
@@ -4216,7 +4216,7 @@ mod tests {
             }
         }
 
-        // Altération directe de meta.dernier_index
+        // Direct alteration of meta.dernier_index
         {
             let wtx = m.db.begin_write().unwrap();
             {
@@ -4229,7 +4229,7 @@ mod tests {
         let err = m.rebuild_from_log(&EmptySchema).unwrap_err();
         assert!(matches!(err, StorageError::Corrupted { .. }));
 
-        // Restauration dernier_index mais altération fiches
+        // Restoration of dernier_index but alteration of records
         {
             let wtx = m.db.begin_write().unwrap();
             {
@@ -4249,7 +4249,7 @@ mod tests {
     #[test]
     fn test_store_snapshot_last_commit_corrupted_or_zero() {
         let m = Store::in_memory().expect("en memoire");
-        // Insertion de dernier_index = 0 dans meta
+        // Insertion of dernier_index = 0 into meta
         {
             let wtx = m.db.begin_write().unwrap();
             {
@@ -4262,7 +4262,7 @@ mod tests {
         let view = m.reading().unwrap();
         assert_eq!(view.last_commit().unwrap(), None);
 
-        // Insertion de dernier_index de taille invalide (ex: 3 octets)
+        // Insertion of dernier_index with invalid size (e.g. 3 bytes)
         {
             let wtx = m.db.begin_write().unwrap();
             {
@@ -4294,7 +4294,7 @@ mod tests {
             tx.validate("alice".to_owned(), "c1".to_owned(), Timestamp(1))
                 .unwrap();
 
-            // Vérification directe des octets dans redb : tout doit être en petit-boutiste
+            // Direct check of the bytes in redb: everything must be little-endian
             let rx = m.db.begin_read().unwrap();
             let table = rx.open_table(TABLE_META).unwrap();
             let vf_bytes = table
@@ -4320,8 +4320,8 @@ mod tests {
             assert_eq!(ii_bytes, 16u64.to_le_bytes().to_vec());
         }
 
-        // Si version_format est écrite en gros-boutiste [0, 1] au lieu de [1, 0],
-        // from_le_bytes donne 256, ce qui doit échouer avec FormatInconnu { trouvee: 256, attendue: 1 }
+        // If version_format is written big-endian [0, 1] instead of [1, 0], from_le_bytes
+        // gives 256, which must fail with FormatInconnu { trouvee: 256, attendue: 1 }
         {
             let db = redb::Database::open(&p).unwrap();
             let wtx = db.begin_write().unwrap();
@@ -4368,7 +4368,7 @@ mod tests {
         let m = Store::in_memory().unwrap();
         let eq = DeviceId::new("pe1").unwrap();
 
-        // Commit 1: Fiche Some et Config
+        // Commit 1: Record Some and Config
         let route_c = nos_data::path::DataPath::parse("/test-inst:c").unwrap();
         let mut tree = DataTree::new(ctx.clone());
         tree.create(&route_c).unwrap();
@@ -4389,7 +4389,7 @@ mod tests {
         tx1.validate("alice".to_owned(), "c1".to_owned(), Timestamp(1))
             .unwrap();
 
-        // Commit 2: Fiche None, Fiche Some, Config base None
+        // Commit 2: Record None, Record Some, Config base None
         let mut tx2 = m.writing().unwrap();
         tx2.add(DeviceChange::Record {
             device: eq.clone(),
@@ -4412,7 +4412,7 @@ mod tests {
             .unwrap();
         assert_eq!(num2, CommitNumber(2));
 
-        // Vérification dans table_versions : doit être balise 1 (instantané)
+        // Check in table_versions: must be tag 1 (snapshot)
         let rx = m.db.begin_read().unwrap();
         let table_version = rx.open_table(TABLE_VERSIONS).unwrap();
         let bytes = table_version
@@ -4421,7 +4421,7 @@ mod tests {
             .unwrap()
             .value()
             .to_vec();
-        assert_eq!(bytes[0], 1u8); // Balise 1 : instantané forcé
+        assert_eq!(bytes[0], 1u8); // Tag 1: forced snapshot
     }
 
     // exigence: BRIEF-TECH-8
@@ -4453,10 +4453,10 @@ mod tests {
         tx.validate("alice".to_owned(), "c1".to_owned(), Timestamp(1))
             .unwrap();
 
-        // Reconstruction normale : Ok
+        // Normal reconstruction: Ok
         m.rebuild_from_log(&ctx).unwrap();
 
-        // Altération directe de table_versions
+        // Direct alteration of table_versions
         {
             let wtx = m.db.begin_write().unwrap();
             {
@@ -4534,7 +4534,7 @@ mod tests {
             tx.validate("alice".to_owned(), "c1".to_owned(), Timestamp(1))
                 .unwrap();
 
-            // Altération de l'entrée 1 dans le journal
+            // Alteration of entry 1 in the journal
             {
                 let wtx = m.db.begin_write().unwrap();
                 {
@@ -4559,13 +4559,13 @@ mod tests {
             match err {
                 StorageError::Corrupted { table, key, .. } => {
                     assert_eq!(table, "journal");
-                    assert_eq!(key, "1"); // Vraie clé (index 1), pas "entree"
+                    assert_eq!(key, "1"); // Real key (index 1), not "entree"
                 }
                 other => panic!("attendu Corrompu journal cle 1, reçu : {other:?}"),
             }
         }
 
-        // Chemin présent dans le message d'erreur
+        // Path present in the error message
         let nonexistent_path = Path::new("/dossier_totalement_inexistant/sub/db.nos");
         let err_io = Store::open(nonexistent_path, StoreOptions::default()).unwrap_err();
         let msg = err_io.to_string();
@@ -4627,7 +4627,7 @@ mod tests {
         let id = DeviceId::new("r1").unwrap();
         let route = nos_data::path::DataPath::parse("/test-interv:val").unwrap();
 
-        // 1. Création avec intervalle_instantanes = 3
+        // 1. Creation with intervalle_instantanes = 3
         {
             let opt = StoreOptions {
                 interval_snapshots: 3,
@@ -4636,7 +4636,7 @@ mod tests {
             let m = Store::open(&p, opt).expect("ouvrir 3");
             assert_eq!(m.options().interval_snapshots, 3);
 
-            // Initialise avec fiche
+            // Initialized with record
             let mut tx = m.writing().unwrap();
             tx.add(DeviceChange::Record {
                 device: id.clone(),
@@ -4646,7 +4646,7 @@ mod tests {
             tx.validate("alice".to_owned(), "c1".to_owned(), Timestamp(1))
                 .unwrap();
 
-            // Commit 2 (version 1 de config) -> balise 1 (instantané premier)
+            // Commit 2 (config version 1) -> tag 1 (first snapshot)
             let mut a1 = nos_data::tree::DataTree::new(Arc::clone(&ctx));
             a1.define_text(&route, "1").unwrap();
             let d1 = nos_data::diff::diff(
@@ -4664,7 +4664,7 @@ mod tests {
             tx.validate("alice".to_owned(), "c2".to_owned(), Timestamp(2))
                 .unwrap();
 
-            // Commit 3 (version 2 de config) -> balise 0 (delta 1)
+            // Commit 3 (config version 2) -> tag 0 (delta 1)
             let mut a2 = a1.clone();
             a2.define_text(&route, "2").unwrap();
             let d2 = nos_data::diff::diff(&a1, &a2).unwrap();
@@ -4678,7 +4678,7 @@ mod tests {
             tx.validate("alice".to_owned(), "c3".to_owned(), Timestamp(3))
                 .unwrap();
 
-            // Commit 4 (version 3 de config) -> balise 0 (delta 2)
+            // Commit 4 (config version 3) -> tag 0 (delta 2)
             let mut a3 = a2.clone();
             a3.define_text(&route, "3").unwrap();
             let d3 = nos_data::diff::diff(&a2, &a3).unwrap();
@@ -4692,7 +4692,7 @@ mod tests {
             tx.validate("alice".to_owned(), "c4".to_owned(), Timestamp(4))
                 .unwrap();
 
-            // Commit 5 (version 4 de config) -> balise 1 (instantané, intervalle 3 atteint !)
+            // Commit 5 (config version 4) -> tag 1 (snapshot, interval 3 reached!)
             let mut a4 = a3.clone();
             a4.define_text(&route, "4").unwrap();
             let d4 = nos_data::diff::diff(&a3, &a4).unwrap();
@@ -4707,28 +4707,28 @@ mod tests {
                 .unwrap();
         }
 
-        // 2. Réouverture avec un autre intervalle (ex. 10)
+        // 2. Reopening with a different interval (e.g. 10)
         {
             let opt_other = StoreOptions {
                 interval_snapshots: 10,
                 cache_bytes: 1024 * 1024,
             };
             let m = Store::open(&p, opt_other).expect("reouvrir avec opt 10");
-            // La valeur enregistrée (3) fait foi
+            // The recorded value (3) prevails
             assert_eq!(m.options().interval_snapshots, 3);
 
-            // Pas de Corrompu, la reconstruction réussit car elle utilise l'intervalle 3 enregistré
+            // No Corrompu, the reconstruction succeeds because it uses the recorded interval 3
             m.rebuild_from_log(&ctx)
                 .expect("reconstruction ok");
 
-            // Vérification des balises inchangées
+            // Check that the tags are unchanged
             let rx = m.db.begin_read().unwrap();
             let tbl = rx.open_table(TABLE_VERSIONS).unwrap();
             assert_eq!(
                 tbl.get((id.as_str(), 1)).unwrap().unwrap().value(),
                 &[3u8][..]
-            ); // Fiche seule
-            assert_eq!(tbl.get((id.as_str(), 2)).unwrap().unwrap().value()[0], 1u8); // Instantané 1
+            ); // Record alone
+            assert_eq!(tbl.get((id.as_str(), 2)).unwrap().unwrap().value()[0], 1u8); // Snapshot 1
             assert_eq!(
                 tbl.get((id.as_str(), 3)).unwrap().unwrap().value(),
                 &[0u8][..]
@@ -4737,7 +4737,7 @@ mod tests {
                 tbl.get((id.as_str(), 4)).unwrap().unwrap().value(),
                 &[0u8][..]
             ); // Delta 2
-            assert_eq!(tbl.get((id.as_str(), 5)).unwrap().unwrap().value()[0], 1u8); // Instantané 2 (tous les 3)
+            assert_eq!(tbl.get((id.as_str(), 5)).unwrap().unwrap().value()[0], 1u8); // Snapshot 2 (every 3)
         }
 
         let _ = std::fs::remove_file(&p);
@@ -4764,7 +4764,7 @@ mod tests {
                 let mut meta = tx.open_table(TABLE_META).unwrap();
                 meta.insert("version_format", &VERSION_FORMAT.to_le_bytes()[..])
                     .unwrap();
-                // 5 octets au lieu de 8
+                // 5 bytes instead of 8
                 meta.insert("intervalle_instantanes", &[1u8, 2, 3, 4, 5][..])
                     .unwrap();
             }
@@ -4857,17 +4857,17 @@ mod tests {
         })
         .expect("ajout");
 
-        // Déclenche une vraie panne d'E/S au niveau du backend
+        // Triggers a real I/O failure at the backend level
         failure.store(true, Ordering::SeqCst);
 
-        // La validation échoue suite à l'erreur d'E/S du stockage
+        // Validation fails following the storage I/O error
         let err_validate = tx.validate("alice".to_owned(), "c1".to_owned(), Timestamp(1));
         assert!(err_validate.is_err());
 
-        // Le magasin est désormais marqué à rouvrir
+        // The store is now marked as needing reopening
         assert!(m.to_reopen.load(Ordering::SeqCst));
 
-        // Toute nouvelle tentative d'écriture est refusée avec "à rouvrir"
+        // Any new write attempt is refused with "needs reopening"
         let err_write = m.writing().unwrap_err();
         match err_write {
             StorageError::Engine { message } => {

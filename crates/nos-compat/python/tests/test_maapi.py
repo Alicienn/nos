@@ -192,7 +192,7 @@ def test_apply_validation_error_open_transaction(fake_server, bridge_environment
         texte = str(info.value)
         assert "/ex:top/leaf" in texte
         assert "valeur hors limites" in texte
-        # La transaction reste ouverte et utilisable.
+        # The transaction stays open and usable.
         assert len(fake_server.open_transactions) == 1
         assert "CloseTransaction" not in fake_server.names()
         assert str(t.get_elem("/ex:top/leaf")) == "999"
@@ -245,7 +245,7 @@ def test_retry_on_conflict_retries_then_propagates(fake_server, bridge_environme
     assert fake_server.commits == 1
     assert fake_server.open_transactions == {}
 
-    # Une seule reprise autorisee : deux essais, puis le conflit remonte.
+    # Only one retry allowed: two attempts, then the conflict is raised.
     attempts.clear()
     start = len(fake_server.appels)
 
@@ -263,7 +263,7 @@ def test_retry_on_conflict_retries_then_propagates(fake_server, bridge_environme
     assert fake_server.names(start).count("Apply") == 2
     assert fake_server.open_transactions == {}
 
-    # Une autre exception remonte aussitot, sans reprise.
+    # Any other exception is raised immediately, without retry.
     attempts.clear()
 
     @ncs.maapi.retry_on_conflict()
@@ -280,7 +280,7 @@ def test_retry_on_conflict_retries_then_propagates(fake_server, bridge_environme
 def test_run_with_retry_method(fake_server, bridge_environment):
     with ncs.maapi.Maapi() as m:
         with ncs.maapi.Session(m, "admin", "python"):
-            # fun rend True : transaction appliquee.
+            # fun returns True: transaction applied.
             views = []
 
             def func_true(t):
@@ -300,7 +300,7 @@ def test_run_with_retry_method(fake_server, bridge_environment):
             assert fake_server.commits == 1
             assert fake_server.open_transactions == {}
 
-            # fun rend False : transaction abandonnee, rien d'applique.
+            # fun returns False: transaction abandoned, nothing applied.
             start = len(fake_server.appels)
             assert m.run_with_retry(lambda t: False) is False
             names = fake_server.names(start)
@@ -309,7 +309,7 @@ def test_run_with_retry_method(fake_server, bridge_environment):
             assert fake_server.commits == 1
             assert fake_server.open_transactions == {}
 
-            # fun leve une exception : elle remonte, sans reprise.
+            # fun raises an exception: it is raised, without retry.
             failure = _Failure("panne de fun")
             count = []
 
@@ -326,7 +326,7 @@ def test_run_with_retry_method(fake_server, bridge_environment):
             assert "Apply" not in fake_server.names(start)
             assert fake_server.open_transactions == {}
 
-            # conflit a l'application : rejoue dans une transaction neuve a chaque fois.
+            # conflict at apply: replayed in a new transaction each time.
             count.clear()
 
             def func_counted(t):
@@ -338,7 +338,7 @@ def test_run_with_retry_method(fake_server, bridge_environment):
             assert len(count) == 3
             assert len(set(count)) == 3
 
-            # conflit levé par fun elle-meme : rejoue aussi.
+            # conflict raised by fun itself: also replayed.
             count.clear()
 
             def func_conflict_then_true(t):
@@ -350,7 +350,7 @@ def test_run_with_retry_method(fake_server, bridge_environment):
             assert m.run_with_retry(func_conflict_then_true) is True
             assert len(count) == 2
 
-            # trop de conflits : la derniere erreur de conflit est levee (une reprise = deux essais).
+            # too many conflicts: the last conflict error is raised (one retry = two attempts).
             count.clear()
             fake_server.inject_error("Apply", "CONFLIT", "conflit sans fin", times=2)
             with pytest.raises(ncs.maapi.ConflictError):
@@ -361,7 +361,7 @@ def test_run_with_retry_method(fake_server, bridge_environment):
 
 # exigence: NSO-PYAPI-MAAPI-01, BRIEF-PROD-1, BRIEF-TEST-1
 def test_connection_parameters_and_bridge_address(fake_server, bridge_environment, monkeypatch):
-    # Les parametres ip, port et path sont acceptes ; la connexion passe par NOS_PONT_ADRESSE.
+    # The ip, port and path parameters are accepted; the connection goes through NOS_PONT_ADRESSE.
     with ncs.maapi.Maapi(ip="127.0.0.1", port=4569, path="/x") as m:
         number_value = m.start_user_session("admin", "python")
         assert number_value == fake_server.ids_sessions[0]
@@ -369,7 +369,7 @@ def test_connection_parameters_and_bridge_address(fake_server, bridge_environmen
     assert fake_server.names() == ["OpenSession", "CloseSession"]
     assert all(c["context"]["vm"] == fake_server.vm for c in fake_server.fields("OpenSession"))
 
-    # Sans adresse : erreur claire qui nomme la variable, jamais le jeton ; aucun appel.
+    # Without an address: clear error that names the variable, never the token; no call.
     monkeypatch.delenv("NOS_PONT_ADRESSE")
     monkeypatch.setenv("NOS_PONT_JETON", fake_server.jeton)
     _pont.reset()
@@ -384,7 +384,7 @@ def test_connection_parameters_and_bridge_address(fake_server, bridge_environmen
 
 # exigence: BRIEF-SEC-1
 def test_invalid_token_connection_refused(fake_server, bridge_environment, monkeypatch):
-    # Jeton faux : refuse par le serveur, exception claire, aucune donnee servie.
+    # Wrong token: refused by the server, clear exception, no data served.
     fake_server.data["/ex:top/leaf"] = "secret-de-test"
     false_token = "ab" * 32
     monkeypatch.setenv("NOS_PONT_JETON", false_token)
@@ -399,7 +399,7 @@ def test_invalid_token_connection_refused(fake_server, bridge_environment, monke
     assert fake_server.refus >= 1
     assert fake_server.appels == []
 
-    # Jeton absent : l'erreur nomme la variable (ou le jeton), aucun appel n'est servi.
+    # Token absent: the error names the variable (or the token); no call is served.
     monkeypatch.delenv("NOS_PONT_JETON", raising=False)
     _pont.reset()
     refus = fake_server.refus
@@ -411,7 +411,7 @@ def test_invalid_token_connection_refused(fake_server, bridge_environment, monke
     assert fake_server.appels == []
     assert fake_server.refus >= refus
 
-    # Le bon jeton est lu une fois, puis retire de l'environnement (et de lui seul).
+    # The correct token is read once, then removed from the environment (and only from it).
     import os
     _resume(fake_server, monkeypatch)
     assert _pont.read_token() == fake_server.jeton
@@ -506,19 +506,19 @@ def test_close_without_remaining_session_or_transaction(fake_server, bridge_envi
         assert fake_server.sessions_open == {}
         assert fake_server.open_transactions == {}
 
-    # a : sortie normale.
+    # a: normal exit.
     with ncs.maapi.single_read_trans("admin", "python") as t:
         t.exists("/ex:top")
     nothing_open()
 
-    # b : exception du client dans le bloc.
+    # b: client exception inside the block.
     with pytest.raises(_Failure):
         with ncs.maapi.single_write_trans("admin", "python") as t:
             t.exists("/ex:top")
             raise _Failure("b")
     nothing_open()
 
-    # c : Maapi, Session et transaction imbriquees, exception au plus profond.
+    # c: nested Maapi, Session and transaction, exception at the deepest level.
     with pytest.raises(_Failure):
         with ncs.maapi.Maapi() as m:
             with ncs.maapi.Session(m, "admin", "python"):
@@ -527,7 +527,7 @@ def test_close_without_remaining_session_or_transaction(fake_server, bridge_envi
                     raise _Failure("c")
     nothing_open()
 
-    # d : erreur du serveur dans le bloc.
+    # d: server error inside the block.
     fake_server.inject_error("Write", "DONNEES", "refus simule")
     with pytest.raises(ncs.maagic.Error):
         with ncs.maapi.single_write_trans("admin", "python") as t:
@@ -541,7 +541,7 @@ def test_close_without_remaining_session_or_transaction(fake_server, bridge_envi
 
 # exigence: BRIEF-SIG-4
 def test_traceparent_passed_each_call(fake_server, bridge_environment, monkeypatch):
-    # Variable TRACEPARENT posee avant le premier appel : tous les appels la portent.
+    # TRACEPARENT variable set before the first call: all calls carry it.
     value = "00-1234567890abcdef1234567890abcdef-1122334455667788-01"
     monkeypatch.setenv("TRACEPARENT", value)
     _resume(fake_server, monkeypatch)
@@ -552,7 +552,7 @@ def test_traceparent_passed_each_call(fake_server, bridge_environment, monkeypat
     assert len(fake_server.appels) == 7
     assert [c["context"]["traceparent"] for _, c in fake_server.appels] == [value] * 7
 
-    # Variable absente : un identifiant W3C est cree, le meme pour tous les appels du processus.
+    # Variable absent: a W3C identifier is created, the same for all calls of the process.
     monkeypatch.delenv("TRACEPARENT")
     _resume(fake_server, monkeypatch)
     start = len(fake_server.appels)
@@ -572,26 +572,26 @@ def test_safe_create_safe_delete_safe_get_elem(fake_server, bridge_environment):
     path = "/ex:top/item{k1}"
     fake_server.data[path] = ""
     with ncs.maapi.single_write_trans("admin", "python") as t:
-        # safe_create sur un element existant : rien d'envoye a creer, aucune erreur.
+        # safe_create on an existing element: nothing sent to create, no error.
         t.safe_create(path)
         assert fake_server.count_items("Create") == 0
-        # puis sur un element absent : cree.
+        # then on a missing element: creates.
         del fake_server.data[path]
         t.safe_create(path)
         assert fake_server.count_items("Create") == 1
         assert path in fake_server.data
-        # safe_delete present : supprime ; absent : aucune erreur, rien d'envoye a supprimer.
+        # safe_delete present: deletes; absent: no error, nothing sent to delete.
         t.safe_delete(path)
         assert fake_server.count_items("Delete") == 1
         assert path not in fake_server.data
         t.safe_delete(path)
         assert fake_server.count_items("Delete") == 1
-        # safe_get_elem : None si absent, la valeur sinon.
+        # safe_get_elem: None if absent, the value otherwise.
         feuille = "/ex:top/leaf"
         assert t.safe_get_elem(feuille) is None
         fake_server.data[feuille] = "12"
         assert str(t.safe_get_elem(feuille)) == "12"
-        # formes de Maapi (avec th).
+        # Maapi forms (with th).
         m = t.maapi
         m.safe_create(t.th, path)
         assert path in fake_server.data
@@ -668,7 +668,7 @@ def test_commit_params_j6_options(fake_server, bridge_environment):
     assert appels[3] == dict(base, comment="seul")
     assert appels[4] == base
 
-    # Une option que le pont ne transmet pas reste un squelette nomme.
+    # An option that the bridge does not pass on remains a named stub.
     with pytest.raises(NotImplementedError) as info:
         ncs.maapi.CommitParams().commit_queue_async()
     assert str(info.value).endswith(SUFFIX)
@@ -685,7 +685,7 @@ def test_load_schemas_and_msock(fake_server, bridge_environment):
     assert fake_server.sessions_open == {}
     assert fake_server.count_items("OpenSession") == len(values)
 
-    # msock : l'objet de connect() est accepte ; ip, port et path restent sans effet.
+    # msock: the object of connect() is accepted; ip, port and path remain without effect.
     msock = ncs.maapi.connect(ip="127.0.0.1", port=4569, path="/x")
     with ncs.maapi.Maapi(ip="198.51.100.7", port=1, path="/inexistant/nso-ipc", msock=msock) as m:
         number_value = m.start_user_session("admin", "python")
@@ -693,7 +693,7 @@ def test_load_schemas_and_msock(fake_server, bridge_environment):
         m.end_user_session()
     assert fake_server.count_items("OpenSession") == len(values) + 1
     assert fake_server.sessions_open == {}
-    # Ce que la doc dit d'un rechargement de schema (objets `maagic` invalides) est verifie par WP614T.
+    # What the documentation says about a schema reload (`maagic` objects invalid) is verified by WP614T.
 
 
 # exigence: BRIEF-SEC-5
@@ -712,7 +712,7 @@ def test_bridge_errors_converted_without_token(fake_server, bridge_environment):
 
     servies = 0
 
-    # Fautes de protocole (statut gRPC) : exceptions Python typees.
+    # Protocol faults (gRPC status): typed Python exceptions.
     for code, expected in [
         (grpc.StatusCode.UNAVAILABLE, ConnectionError),
         (grpc.StatusCode.DEADLINE_EXCEEDED, TimeoutError),
@@ -725,7 +725,7 @@ def test_bridge_errors_converted_without_token(fake_server, bridge_environment):
         assert isinstance(exc, expected), (code, exc)
         verify_text(exc)
 
-    # Message mal forme.
+    # Malformed message.
     fake_server.inject_bytes("OpenSession", b"\xff\xff\xff\xff")
     exc = tenter()
     servies += 1
@@ -733,7 +733,7 @@ def test_bridge_errors_converted_without_token(fake_server, bridge_environment):
     assert not isinstance(exc, NotImplementedError)
     verify_text(exc)
 
-    # Erreurs metier rendues dans la reponse.
+    # Business errors returned in the response.
     for code, expected in [
         ("TIMEOUT", TimeoutError),
         ("NON_SUPPORTE", NotImplementedError),
@@ -752,7 +752,7 @@ def test_bridge_errors_converted_without_token(fake_server, bridge_environment):
             assert "erreur interne du serveur" in str(exc)
         verify_text(exc)
 
-    # Serveur arrete : la faute vient de la bibliotheque gRPC, dont le texte nomme la socket.
+    # Server stopped: the fault comes from the gRPC library, whose text names the socket.
     fake_server.stop()
     outcome = {}
 

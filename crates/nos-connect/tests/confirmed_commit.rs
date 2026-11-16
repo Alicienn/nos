@@ -1,24 +1,24 @@
-//! Tests d'acceptation verrouillés (WP225T) : commit confirmé, `persist`, `persist-id` et
-//! `cancel-commit` dans le client NETCONF de `nos-connect` (RFC 6241 §8.4).
+//! Locked acceptance tests (WP225T): confirmed commit, `persist`, `persist-id` and
+//! `cancel-commit` in the NETCONF client of `nos-connect` (RFC 6241 §8.4).
 //!
-//! Écrits contre les signatures du squelette de `netconf_client.rs` (WP225T, contrat WP203 §11) et
-//! contre le simulateur J2 de `nos-testkit` (WP223) : `ConfigSimulator::new_j2`, horloge
-//! manuelle (`advance`), pannes à une étape (`Trigger::Step`), journal des messages reçus.
-//! Le journal du simulateur est l'oracle indépendant de ce que le client envoie réellement.
+//! Written against the signatures of the skeleton of `netconf_client.rs` (WP225T, WP203
+//! contract §11) and against the J2 simulator of `nos-testkit` (WP223): `ConfigSimulator::new_j2`, manual
+//! clock (`advance`), single-step failures (`Trigger::Step`), log of received messages. The
+//! simulator log is the independent oracle of what the client actually sends.
 //!
-//! Choix de lecture :
-//! - une erreur rendue par `ClientNetconf` est `Operation { .. }` ; sa nature se teste par
-//!   `cause()` ; les méthodes par défaut du trait `DeviceSession` rendent `AbsentCapability`
-//!   **sans** enveloppe ;
-//! - la forme exacte de l'échappement XML d'un jeton n'est pas fixée (`&quot;` ou `"` dans un
-//!   texte) : le test relit le texte avec l'oracle `NodeXml` et vérifie `&amp;`, `&lt;` ;
-//! - le simulateur à l'horloge manuelle part de zéro : l'échéance d'un commit confirmé lancé avant
-//!   tout `advance` vaut le délai demandé ;
-//! - un équipement qui n'annonce que `confirmed-commit:1.0` (URI ajoutée par
-//!   `capabilities_additional`) reçoit un refus local pour `persist` et `AbsentCapability` pour
-//!   `cancel-commit` (contrat WP203 §11).
+//! Reading choices:
+//! - an error returned by `ClientNetconf` is `Operation { .. }`; its nature is tested by
+//!   `cause()`; the default methods of the trait `DeviceSession` return `AbsentCapability`
+//!   **without** an envelope;
+//! - the exact form of the XML escaping of a token is not fixed (`&quot;` or `"` in a
+//!   text): the test reads the text back with the oracle `NodeXml` and checks `&amp;`, `&lt;`;
+//! - the manual-clock simulator starts from zero: the deadline of a
+//!   confirmed commit started before any `advance` equals the requested timeout;
+//! - a device that only announces `confirmed-commit:1.0` (URI added by
+//!   `capabilities_additional`) receives a local refusal for `persist` and `AbsentCapability` for
+//!   `cancel-commit` (WP203 contract §11).
 //
-// exigence-na: RFC6241-8.3.4.1-MUST-1 règle du serveur (commit refusé si candidate invalide) ; non-régression du seul message `<commit/>` ci-dessous
+// exigence-na: RFC6241-8.3.4.1-MUST-1 server rule (commit refused if candidate is invalid); non-regression of the single message `<commit/>` below
 
 #[cfg(test)]
 mod tests {
@@ -54,7 +54,7 @@ mod tests {
 
     const CAP_CC_1_0: &str = "urn:ietf:params:netconf:capability:confirmed-commit:1.0";
 
-    // ------------------------------------------------------------------ aides : simulateur
+    // ------------------------------------------------------------------ helpers: simulator
 
     fn random() -> String {
         let mut h = RandomState::new().build_hasher();
@@ -73,7 +73,7 @@ mod tests {
     }
 
     impl Bench {
-        /// Simulateur J2 (`confirmed-commit:1.1`), horloge manuelle.
+        /// J2 simulator (`confirmed-commit:1.1`), manual clock.
         async fn j2() -> Bench {
             Bench::start(|c| {
                 c.manual_clock = true;
@@ -81,7 +81,7 @@ mod tests {
             .await
         }
 
-        /// Simulateur J2 dont le premier `commit` est coupé à l'étape donnée.
+        /// J2 simulator whose first `commit` is cut at the given step.
         async fn j2_cut_at(step: OperationStep) -> Bench {
             Bench::start(|c| {
                 c.manual_clock = true;
@@ -97,12 +97,12 @@ mod tests {
             .await
         }
 
-        /// Simulateur de J0/J1 : ni `confirmed-commit`, ni `validate`.
+        /// J0/J1 simulator: neither `confirmed-commit` nor `validate`.
         async fn without_confirmed_commit() -> Bench {
             Bench::start_base(|_| {}).await
         }
 
-        /// Simulateur qui n'annonce que `confirmed-commit:1.0`.
+        /// Simulator that only announces `confirmed-commit:1.0`.
         async fn confirmed_commit_1_0() -> Bench {
             Bench::start_base(|c| {
                 c.capabilities_additional.push(CAP_CC_1_0.to_owned());
@@ -207,7 +207,7 @@ mod tests {
         matches!(e.cause(), ConnectionError::DeniedOperation { .. })
     }
 
-    /// Messages `<rpc>` reçus par le simulateur, dans l'ordre.
+    /// `<rpc>` messages received by the simulator, in order.
     fn rpcs_received(sim: &SimulatorHandle) -> Vec<LogMessage> {
         sim.log()
             .into_iter()
@@ -215,7 +215,7 @@ mod tests {
             .collect()
     }
 
-    /// Contenu d'un `<rpc>` : ce qui est entre la balise ouvrante et `</rpc>`.
+    /// Content of a `<rpc>`: what lies between the opening tag and `</rpc>`.
     fn rpc_content(message: &str) -> String {
         let start = message.find('>').map_or(0, |p| p + 1);
         let end = message.rfind("</rpc>").unwrap_or(message.len());
@@ -269,7 +269,7 @@ mod tests {
         sim.sessions_open()
     }
 
-    // ------------------------------------------------------------------ envoi des messages
+    // ------------------------------------------------------------------ sending messages
 
     // exigence: RFC6241-8.4.1-MUST-3
     #[tokio::test]
@@ -463,7 +463,7 @@ mod tests {
         assert!(other.is_usable());
     }
 
-    // ------------------------------------------------------------------ contrôles locaux
+    // ------------------------------------------------------------------ local checks
 
     // exigence: RFC6241-8.4.1-MUST-1
     #[tokio::test]
@@ -581,7 +581,7 @@ mod tests {
         assert!(client.is_usable());
     }
 
-    // ------------------------------------------------------------------ jeton hostile
+    // ------------------------------------------------------------------ hostile token
 
     // exigence: BRIEF-TEST-7
     #[tokio::test]
@@ -640,7 +640,7 @@ mod tests {
             .enable_all()
             .build()
             .expect("runtime");
-        // Les destructeurs des sessions ont besoin du contexte du runtime, même en cas de panique.
+        // Session destructors need the runtime context, even on panic.
         let _context = rt.enter();
         let bench = rt.block_on(Bench::j2());
         let mut launcher = rt.block_on(bench.open());
@@ -688,7 +688,7 @@ mod tests {
 
     // ------------------------------------------------------------------ trait SessionEquipement
 
-    /// Lance, confirme, annule et prolonge par le trait seulement.
+    /// Launches, confirms, cancels and extends through the trait only.
     async fn run_via_trait<S: DeviceSession>(s: &mut S) -> Result<(), ConnectionError> {
         s.confirmed_commit(Duration::from_secs(90), Some("jeton-a"))
             .await?;
@@ -722,7 +722,7 @@ mod tests {
             .expect("déroulé par le trait");
         assert_eq!(received_contents(&bench_trait.sim), expected);
 
-        // Mêmes messages par les méthodes de `ClientNetconf`.
+        // Same messages through the methods of `ClientNetconf`.
         let bench_direct = Bench::j2().await;
         let mut direct = bench_direct.open().await;
         direct
@@ -750,7 +750,7 @@ mod tests {
         );
     }
 
-    /// Doublure écrite comme en J1 : aucune des méthodes de commit confirmé n'est écrite.
+    /// Double written as in J1: none of the confirmed commit methods is written.
     struct TestDouble {
         capabilities: Capabilities,
     }
@@ -843,7 +843,7 @@ mod tests {
         );
         assert!(exact(&e), "{e:?}");
 
-        // La même fonction générique tourne sur une vraie session : elle doit y réussir.
+        // The same generic function runs on a real session: it must succeed there.
         let bench = Bench::j2().await;
         let mut client = bench.open().await;
         run_via_trait(&mut client)
@@ -851,7 +851,7 @@ mod tests {
             .expect("déroulé sur une session réelle");
     }
 
-    // ------------------------------------------------------------------ pannes et échéance
+    // ------------------------------------------------------------------ failures and deadline
 
     // exigence: RFC6241-8.4.1-MUST-1
     #[tokio::test]
@@ -874,7 +874,7 @@ mod tests {
             "une coupure n'est ni une erreur de l'équipement ni un refus local : {e}"
         );
         assert!(!client.is_usable());
-        // Une session coupée n'envoie plus rien.
+        // A cut session sends nothing more.
         let e = error(client.confirm_commit(Some("mon-jeton")).await);
         assert!(matches!(e.cause(), ConnectionError::ClosedSession), "{e}");
     }
@@ -973,7 +973,7 @@ mod tests {
         bench.sim.advance(Duration::from_secs(80));
         assert!(running_contains(&bench.sim, "pe-confirme"), "140 s < 150 s");
 
-        // L'ancien jeton n'identifie plus rien ; le nouveau confirme.
+        // The old token identifies nothing anymore; the new one confirms.
         let e = error(other.confirm_commit(Some("jeton-1")).await);
         assert!(matches!(e.cause(), ConnectionError::Rpc { .. }), "{e}");
         other
@@ -1008,7 +1008,7 @@ mod tests {
         );
     }
 
-    // ------------------------------------------------------------------ non-régression et octets
+    // ------------------------------------------------------------------ non-regression and bytes
 
     // exigence: RFC6241-8.3.4.1-MUST-2
     #[tokio::test]

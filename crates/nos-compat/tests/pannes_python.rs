@@ -1,11 +1,11 @@
-//! Tests verrouillés de WP612T : supervision du processus Python, une panne par test.
+//! Locked tests of WP612T: supervision of the Python process, one failure per test.
 //!
-//! Contrat : proposition WP601 § 6 (`agentwork/proposals/contrats/WP601-contrat-j6-compat.md`). Pour chaque
-//! panne, en plus du résultat propre, le test vérifie que le serveur répond toujours (un `create` sur une VM
-//! témoin réussit) et que la mémoire du serveur reste bornée (`VmRSS` de `/proc/self/status` avant et après).
-//! Les VM de test sont des scripts Python écrits par les tests (talons `ncs._proto` seulement) ; les signaux
-//! sont envoyés par le script lui-même. Le banc (script, capture du journal, espion) est le même que celui de
-//! `python_bridge.rs`, recopié ici car chaque fichier de tests est autonome.
+//! Contract: proposal WP601 § 6 (`agentwork/proposals/contrats/WP601-contrat-j6-compat.md`). For each failure, in addition to the clean
+//! result, the test checks that the server still responds (a `create` on a control VM
+//! succeeds) and that the server's memory stays bounded (`VmRSS` of `/proc/self/status` before and after).
+//! The test VMs are Python scripts written by the tests (`ncs._proto` stubs only); the signals
+//! are sent by the script itself. The testbed (script, log capture, spy) is the same
+//! as that of `python_bridge.rs`, copied here because each test file is self-contained.
 
 use std::fs;
 use std::io::Write;
@@ -26,11 +26,11 @@ use nos_services::servicepoint::{
     NodeKind, KeyBatch, TemplateParameters, Properties, CallbackResult,
 };
 
-// ================================================================== script de la VM de test
+// ================================================================== test VM script
 
-/// VM de test : parle au pont par les talons gRPC de `ncs._proto` ; aucun code NSO. Arguments : le fichier
-/// de notes, puis des options `clusteré=value` (`clusteré@<n>=value` : seulement pour le n-ième lancement, à partir
-/// de 0). Le comportement d'un `create` vient de l'option `create`, ou du chemin du service `/m-<mode>/...`.
+/// Test VM: talks to the bridge through the gRPC stubs of `ncs._proto`; no NSO code. Arguments:
+/// the notes file, then options `clusteré=value` (`clusteré@<n>=value`: only for the nth launch, counting from 0).
+/// The behavior of a `create` comes from option `create`, or from the service path `/m-<mode>/...`.
 const SCRIPT_VM: &str = r##"# VM de test de WP612T, ecrite par les tests (jamais livree).
 import os
 import queue
@@ -447,15 +447,15 @@ if RESTER[0]:
 os._exit(0)
 "##;
 
-// ================================================================== environnement Python
+// ================================================================== Python environment
 
-/// Le Python des tests : programme absolu et dossiers à mettre dans `python_bridge_paths`.
+/// The test Python: absolute program and folders to put in `python_bridge_paths`.
 struct EnvPython {
     program: String,
     paths: Vec<PathBuf>,
 }
 
-/// Trouve `python3` avec `grpcio` et `protobuf` ; échoue avec un message explicite sinon (jamais d'`ignore`).
+/// Finds `python3` with `grpcio` and `protobuf`; fails with an explicit message otherwise (never `ignore`).
 fn env_python() -> &'static EnvPython {
     static E: OnceLock<EnvPython> = OnceLock::new();
     E.get_or_init(|| {
@@ -492,7 +492,7 @@ fn env_python() -> &'static EnvPython {
     })
 }
 
-// ================================================================== capture du journal du serveur
+// ================================================================== server log capture
 
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -534,7 +534,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
     }
 }
 
-/// Abonné global (une fois par processus) : le pont journalise depuis ses propres tâches.
+/// Global subscriber (once per process): the bridge logs from its own tasks.
 fn capture() -> &'static Capture {
     static C: OnceLock<Capture> = OnceLock::new();
     C.get_or_init(|| {
@@ -554,7 +554,7 @@ fn log() -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-// ================================================================== dossier temporaire et banc
+// ================================================================== temporary folder and testbed
 
 struct Folder(PathBuf);
 
@@ -598,7 +598,7 @@ impl Bench {
         &self.folder.0
     }
 
-    /// Réglages courts pour les tests (jamais les défauts).
+    /// Short settings for the tests (never the defaults).
     fn config(&self) -> ConfigBridge {
         let py = env_python();
         ConfigBridge {
@@ -628,7 +628,7 @@ impl Bench {
         self.root().join(format!("notes-{vm}.txt"))
     }
 
-    /// Une VM de test : paquet `package-<vm>`, point `point-<vm>` (sauf option `points`).
+    /// A test VM: package `package-<vm>`, point `point-<vm>` (unless option `points`).
     fn definition(&self, vm: &str, options: &[&str]) -> DefinitionVm {
         self.definition_packages(vm, &[&format!("paquet-{vm}")], options)
     }
@@ -661,7 +661,7 @@ impl Bench {
             .collect()
     }
 
-    /// Les champs (après la clé) de chaque note `key` de la VM, dans l'ordre.
+    /// The fields (after the key) of each `key` note of the VM, in order.
     fn notes_of(&self, vm: &str, key: &str) -> Vec<Vec<String>> {
         self.notes(vm)
             .into_iter()
@@ -677,7 +677,7 @@ impl Bench {
             .collect()
     }
 
-    /// Attend au moins `n` notes `key` (30 s au plus).
+    /// Waits for at least `n` `key` notes (30 s at most).
     async fn wait_notes(&self, vm: &str, key: &str, n: usize) -> Vec<Vec<String>> {
         let start = Instant::now();
         loop {
@@ -714,9 +714,9 @@ fn unescape(s: &str) -> String {
     r
 }
 
-// ================================================================== espion de la transaction
+// ================================================================== transaction spy
 
-/// Transaction du service vue par le pont : enregistre chaque appel relayé.
+/// Service transaction as seen by the bridge: records each relayed call.
 #[derive(Default)]
 struct Spy {
     calls: Mutex<Vec<String>>,
@@ -734,7 +734,7 @@ impl Spy {
     }
 }
 
-/// Note l'instant où le `read` lent est abandonné (futur détruit).
+/// Notes the moment the slow `read` is abandoned (future dropped).
 struct Guard<'a>(&'a Mutex<Option<Instant>>);
 
 impl Drop for Guard<'_> {
@@ -850,7 +850,7 @@ impl ServiceTransactionAccess for Spy {
     }
 }
 
-// ================================================================== outils
+// ================================================================== helpers
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -897,7 +897,7 @@ fn state_of(bridge: &PythonBridge, vm: &str) -> Option<VmState> {
     bridge.vms_state().into_iter().find(|e| e.id.name() == vm)
 }
 
-/// Attend que la VM ait le statut voulu (au plus `limit`).
+/// Waits for the VM to reach the wanted status (at most `limit`).
 async fn wait_status(
     bridge: &PythonBridge,
     vm: &str,
@@ -924,7 +924,7 @@ async fn wait_ready(bridge: &PythonBridge, vm: &str) -> VmState {
     wait_status(bridge, vm, VmStatus::Ready, Duration::from_secs(20)).await
 }
 
-/// Vrai tant que le processus existe et n'est pas un zombie.
+/// True as long as the process exists and is not a zombie.
 fn alive(pid: u32) -> bool {
     match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(s) => match s.rfind(')') {
@@ -950,12 +950,12 @@ async fn wait_dead(pids: &[u32], limit: Duration) {
     }
 }
 
-// ================================================================== outils des pannes
+// ================================================================== failure helpers
 
-/// Croissance maximale admise de la mémoire du serveur pendant une panne : 256 Mio.
+/// Maximum allowed growth of server memory during a failure: 256 MiB.
 const MEMORY_BUDGET_KIO: u64 = 256 * 1024;
 
-/// Mémoire résidente du processus des tests (le serveur), en Kio.
+/// Resident memory of the test process (the server), in KiB.
 fn rss_kio() -> u64 {
     fs::read_to_string("/proc/self/status")
         .unwrap_or_default()
@@ -975,13 +975,13 @@ fn memory_bounded(prior: u64) {
     );
 }
 
-/// Lance la VM témoin (saine) et attend qu'elle soit prête.
+/// Starts the control VM (healthy) and waits for it to be ready.
 async fn launch_probe(bench: &Bench, bridge: &PythonBridge, vm: &str) {
     launch(bridge, bench.definition(vm, &[])).await;
     wait_ready(bridge, vm).await;
 }
 
-/// Le serveur répond toujours : un `create` sur la VM témoin réussit.
+/// The server still responds: a `create` on the control VM succeeds.
 async fn server_responds(bridge: &PythonBridge, probe: &str) {
     let r = create(
         bridge,
@@ -1003,7 +1003,7 @@ fn is_dead_vm(r: &Result<CallbackResult, ExternalCallbackError>, vm: &str) -> bo
     matches!(r, Err(ExternalCallbackError::VmDead { vm: v }) if v == vm)
 }
 
-/// Attend un lancement de plus que `n` puis le statut `Ready`.
+/// Waits for one more launch than `n`, then status `Ready`.
 async fn wait_relaunch(bench: &Bench, bridge: &PythonBridge, vm: &str, n: usize) -> VmState {
     bench.wait_notes(vm, "pid", n + 1).await;
     wait_ready(bridge, vm).await
@@ -1300,7 +1300,7 @@ async fn failure_vm_never_says_hello() {
 async fn failure_memory_endless_vm_limit() {
     let bench = Bench::new("memoire");
 
-    // En dessous du minimum (512 Mio) : refus net, aucune VM lancée.
+    // Below the minimum (512 MiB): clear refusal, no VM launched.
     let mut too_small = bench.config();
     too_small.max_memory_mib = Some(256);
     if let Ok(bridge) = PythonBridge::start(too_small).await {

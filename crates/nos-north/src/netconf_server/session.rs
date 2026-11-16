@@ -1,44 +1,44 @@
-//! Session SSH et trames NETCONF du serveur (contrat de WP402, J4) : serveur SSH partagé avec la CLI,
-//! `hello`, trames 1.0 (`]]>]]>`) et 1.1 (morceaux, RFC 6242 §4).
+//! SSH session and NETCONF frames of the server (contract of WP402, J4): SSH server shared
+//! with the CLI, `hello`, 1.0 frames (`]]>]]>`) and 1.1 (chunks, RFC 6242 §4).
 //!
-//! # Cycle de vie d'une session NETCONF
+//! # Lifecycle of a NETCONF session
 //!
-//! 1. **Connexion** : le client ouvre le port 830 (`PORT_NETCONF`). Sont comptées, **avant**
-//!    l'authentification, les connexions non authentifiées (`max_unauthenticated_connections`) et les
-//!    connexions par adresse (`max_connections_per_address`) ; la poignée de main SSH a un délai
-//!    (`handshake_timeout`). Au-delà, la connexion est coupée (jamais de plantage).
-//! 2. **Authentification** (`RFC6242-6-MUST-2`) : SSH demande le mot de passe ou la clé publique,
-//!    vérifiés par l'[`Authenticator`] unique, avec au plus `max_authentication_attempts` essais.
-//!    Rien n'est échangé avant la réussite. Le mode `kex-strict` d'OpenSSH est exigé (contre
-//!    l'attaque Terrapin). Une fois authentifiée, la connexion devient une **session** : le
-//!    [`SessionRegistry`] lui attribue un `session-id` unique et refuse au-delà de `sessions_max`
-//!    (compté **après** l'authentification, pour qu'un client non authentifié ne vide pas les places).
-//! 3. **Sous-système** : le client demande `netconf` ; **sur le port NETCONF seul le sous-système
-//!    `netconf` est accepté** : `shell`, `exec`, `pty-req`, transferts de ports, agent sont refusés,
-//!    avec un message écrit sur le canal avant la fermeture. Le serveur envoie son `hello`
-//!    ([`build_server_hello`]) avec `base:1.1` et `session-id` (`RFC6241-8.1-MUST-6`).
-//! 4. **`hello` du client**, reçu avant `hello_timeout` : lu par [`parse_hello`] ;
-//!    [`negotiated_version`] choisit `1.1` si les deux côtés l'annoncent, sinon `1.0`. Pas de `rpc`
-//!    avant le `hello`.
-//! 5. **Requêtes** : le [`FrameReader`] découpe l'entrée en messages ; chaque `<rpc>` va au
-//!    [`RpcProcessing`] avec l'[`InfoSession`] ; le registre compte les `rpc` ; la réponse est écrite
-//!    par [`write_frame`] (au plus `max_response_size`). Un message plus grand que
-//!    `message_max_size`, ou une trame mal formée, ferme la session après un `rpc-error`.
-//! 6. **Fermeture** (`close-session`, `kill-session` par le signal du registre, coupure, inactivité) :
-//!    `RpcProcessing::session_closed` appelle `Core::session_terminated` (verrous libérés, commit
-//!    confirmé sans `persist` annulé), puis `SessionRegistry::close` retire la session du compte et
-//!    de la liste du monitoring (`RFC6241-2.1-MUST-2`).
+//! 1. **Connection**: the client opens port 830 (`PORT_NETCONF`). Counted, **before**
+//!    authentication, are unauthenticated connections (`max_unauthenticated_connections`) and per-address
+//!    connections (`max_connections_per_address`); the SSH handshake has a timeout
+//!    (`handshake_timeout`). Beyond that, the connection is cut (never a crash).
+//! 2. **Authentication** (`RFC6242-6-MUST-2`): SSH asks for the password or public key,
+//!    verified by the single [`Authenticator`], with at most `max_authentication_attempts` attempts.
+//!    Nothing is exchanged before success. OpenSSH's `kex-strict` mode is required
+//!    (against the Terrapin attack). Once authenticated, the connection becomes a **session**: the
+//!    [`SessionRegistry`] assigns it a unique `session-id` and refuses beyond `sessions_max`
+//!    (counted **after** authentication, so that an unauthenticated client does not empty the slots).
+//! 3. **Subsystem**: the client requests `netconf`; **on the NETCONF port only the
+//!    `netconf` subsystem is accepted**: `shell`, `exec`, `pty-req`, port forwarding and agent are refused,
+//!    with a message written on the channel before closing. The server sends its `hello`
+//!    ([`build_server_hello`]) with `base:1.1` and `session-id` (`RFC6241-8.1-MUST-6`).
+//! 4. **`hello` of the client**, received before `hello_timeout`: read by [`parse_hello`];
+//!    [`negotiated_version`] chooses `1.1` if both sides announce it, otherwise `1.0`. No `rpc`
+//!    before the `hello`.
+//! 5. **Requests**: the [`FrameReader`] splits the input into messages; each `<rpc>` goes to the
+//!    [`RpcProcessing`] with the [`InfoSession`]; the registry counts the `rpc`; the response is written
+//!    by [`write_frame`] (at most `max_response_size`). A message larger than
+//!    `message_max_size`, or a malformed frame, closes the session after a `rpc-error`.
+//! 6. **Closing** (`close-session`, `kill-session` by the registry's signal, cut,
+//!    inactivity): `RpcProcessing::session_closed` calls `Core::session_terminated` (locks released, confirmed
+//!    commit without `persist` canceled), then `SessionRegistry::close` removes the session
+//!    from the count and from the monitoring list (`RFC6241-2.1-MUST-2`).
 //!
-//! # Sur le port de la CLI
+//! # On the CLI port
 //!
-//! Même serveur, autre configuration : seuls `pty-req` (type de terminal, colonnes, lignes),
-//! `window-change` et `shell` sont acceptés ; le sous-système `netconf` et `exec` sont refusés. Les
-//! octets du terminal vont à une [`SessionBytes`] créée par la [`CliSessionFactory`].
+//! Same server, other configuration: only `pty-req` (terminal type, columns, rows),
+//! `window-change` and `shell` are accepted; the `netconf` subsystem and `exec` are refused. The
+//! terminal bytes go to a [`SessionBytes`] created by the [`CliSessionFactory`].
 //!
-//! Le lecteur de trames est écrit ici, pas repris de `nos-connect` (le sens est inversé : le serveur
-//! lit des `rpc`).
+//! The frame reader is written here, not taken from `nos-connect`
+//! (the direction is reversed: the server reads `rpc`).
 //!
-//! Corps : WP415 (lecteur, `hello`, trames) et WP416 (serveur SSH).
+//! Body: WP415 (reader, `hello`, frames) and WP416 (SSH server).
 //!
 //! ```
 //! use nos_north::netconf_server::session::{write_frame, VersionBase};
@@ -364,7 +364,7 @@ fn parse_document(bytes: &[u8], expected_root: &str) -> Result<(), NorthError> {
     Ok(())
 }
 
-/// Version du cadrage et du protocole de base négociée par le `hello`.
+/// Version of the framing and of the base protocol negotiated by the `hello`.
 ///
 /// ```
 /// use nos_north::netconf_server::session::VersionBase;
@@ -373,13 +373,13 @@ fn parse_document(bytes: &[u8], expected_root: &str) -> Result<(), NorthError> {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VersionBase {
-    /// `base:1.0` : fin de message `]]>]]>`.
+    /// `base:1.0`: end of message `]]>]]>`.
     V1_0,
-    /// `base:1.1` : morceaux `\n#<size>\n...\n##\n`.
+    /// `base:1.1`: chunks `\n#<size>\n...\n##\n`.
     V1_1,
 }
 
-/// Un `hello` lu (celui du client).
+/// A `hello` read (the client's).
 ///
 /// ```
 /// use nos_north::netconf_server::session::Hello;
@@ -389,14 +389,14 @@ pub enum VersionBase {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hello {
-    /// URI des capacités annoncées.
+    /// URI of the announced capabilities.
     pub capabilities: Vec<String>,
-    /// `session-id` (présent dans le `hello` du serveur seulement).
+    /// `session-id` (present in the server's `hello` only).
     pub id_session: Option<u32>,
 }
 
 impl Hello {
-    /// `true` si la capacité exacte est annoncée. Fonction écrite.
+    /// `true` if the exact capability is announced. Written function.
     ///
     /// ```
     /// use nos_north::netconf_server::session::Hello;
@@ -409,8 +409,8 @@ impl Hello {
     }
 }
 
-/// Écrit le `hello` du serveur : espace de noms de base, `capabilities`, `session-id`
-/// (`RFC6241-8.1-MUST-6`). Corps : WP415.
+/// Writes the server's `hello`: base namespace, `capabilities`, `session-id`
+/// (`RFC6241-8.1-MUST-6`). Body: WP415.
 ///
 /// ```no_run
 /// use nos_north::netconf_server::session::build_server_hello;
@@ -432,10 +432,10 @@ pub fn build_server_hello(capabilities: &[String], id_session: u32) -> String {
     xml
 }
 
-/// Lit le `hello` du client. Refuse : XML mal formé, élément racine autre que `hello`, aucune
-/// capacité `base:1.0` ni `base:1.1`, `session-id` présent (`malformed-message`). Corps : WP415.
+/// Reads the client's `hello`. Refuses: malformed XML, root element other than `hello`, no
+/// `base:1.0` or `base:1.1` capability, `session-id` present (`malformed-message`). Body: WP415.
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// [`NorthError::Protocol`].
 ///
@@ -576,8 +576,8 @@ pub fn parse_hello(bytes: &[u8]) -> Result<Hello, NorthError> {
     })
 }
 
-/// Choisit la version : `1.1` si le client **et** le serveur l'annoncent, sinon `1.0`.
-/// Corps : WP415.
+/// Chooses the version: `1.1` if the client **and** the server announce it, otherwise `1.0`.
+/// Body: WP415.
 ///
 /// ```no_run
 /// use nos_north::netconf_server::session::{negotiated_version, Hello, VersionBase};
@@ -595,12 +595,12 @@ pub fn negotiated_version(client: &Hello, server: &[String]) -> VersionBase {
     }
 }
 
-/// Lecteur de trames **pur** (aucun réseau) : reçoit des octets par paquets quelconques et rend les
-/// messages complets. Sert aussi de cible de fuzzing (`fuzz_netconf_serveur`).
+/// **Pure** frame reader (no network): receives bytes in arbitrary chunks and returns complete
+/// messages. Also serves as a fuzzing target (`fuzz_netconf_serveur`).
 ///
-/// Règles : en `1.0`, le message finit à `]]>]]>` ; en `1.1`, suite de morceaux `\n#<size>\n<bytes>`
-/// finie par `\n##\n` (taille 1 à 4 294 967 295, RFC 6242 §4.2). Taille d'un message (somme des
-/// morceaux) au plus `max_size` : sinon `too-big`. Trame mal formée : `malformed-message`.
+/// Rules: in `1.0`, the message ends at `]]>]]>`; in `1.1`, a sequence of chunks `\n#<size>\n<bytes>`
+/// terminated by `\n##\n` (size 1 to 4 294 967 295, RFC 6242 §4.2). Size of a message (sum of the
+/// chunks) at most `max_size`: otherwise `too-big`. Malformed frame: `malformed-message`.
 ///
 /// ```no_run
 /// use nos_north::netconf_server::session::{FrameReader, VersionBase};
@@ -622,8 +622,8 @@ pub struct FrameReader {
 }
 
 impl FrameReader {
-    /// Lecteur vide pour `version`, qui refuse tout message plus grand que `max_size`.
-    /// Fonction écrite.
+    /// Empty reader for `version`, which refuses any message larger than `max_size`.
+    /// Function written.
     ///
     /// ```
     /// use nos_north::netconf_server::session::{FrameReader, VersionBase};
@@ -641,8 +641,8 @@ impl FrameReader {
         }
     }
 
-    /// Passe à la version négociée (après le `hello`). Les octets déjà reçus sont conservés.
-    /// Fonction écrite.
+    /// Switches to the negotiated version (after the `hello`). Bytes already received are kept.
+    /// Function written.
     ///
     /// ```
     /// use nos_north::netconf_server::session::{FrameReader, VersionBase};
@@ -655,12 +655,12 @@ impl FrameReader {
         self.position = 0;
     }
 
-    /// Ajoute des octets reçus ; rend les messages complets (zéro, un ou plusieurs). Corps : WP415.
+    /// Adds received bytes; returns complete messages (zero, one or several). Body: WP415.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`NorthError::Protocol`] (`too-big`, `malformed-message`) : le lecteur est alors inutilisable
-    /// et la session doit se fermer.
+    /// [`NorthError::Protocol`] (`too-big`, `malformed-message`): the reader is then unusable
+    /// and the session must close.
     ///
     /// ```no_run
     /// use nos_north::netconf_server::session::{FrameReader, VersionBase};
@@ -865,9 +865,9 @@ impl FrameReader {
     }
 }
 
-/// Enveloppe un message sortant : `1.0` ajoute `]]>]]>` ; `1.1` l'écrit en un seul morceau
-/// `\n#<size>\n...\n##\n` (un message vide n'est pas permis en `1.1` : le résultat est alors
-/// seulement `\n##\n`). Fonction écrite.
+/// Wraps an outgoing message: `1.0` adds `]]>]]>`; `1.1` writes it as a single chunk
+/// `\n#<size>\n...\n##\n` (an empty message is not allowed in `1.1`: the result is then only
+/// `\n##\n`). Function written.
 ///
 /// ```
 /// use nos_north::netconf_server::session::{write_frame, VersionBase};
@@ -892,7 +892,7 @@ pub fn write_frame(version: VersionBase, message: &[u8]) -> Vec<u8> {
     output
 }
 
-/// Réponse à une `<rpc>`. Le `Debug` écrit la taille, jamais le XML (il peut contenir de la
+/// Reply to a `<rpc>`. The `Debug` writes the size, never the XML (it may contain
 /// configuration).
 ///
 /// ```
@@ -904,14 +904,14 @@ pub fn write_frame(version: VersionBase, message: &[u8]) -> Vec<u8> {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct RpcResponse {
-    /// `<rpc-reply>` complet (ou `rpc-error`), sans cadrage.
+    /// `<rpc-reply>` complete (or `rpc-error`), without framing.
     pub xml: Vec<u8>,
-    /// `true` après `close-session` : la session se ferme une fois la réponse envoyée.
+    /// `true` after `close-session`: the session closes once the reply has been sent.
     pub close_session: bool,
 }
 
 impl std::fmt::Debug for RpcResponse {
-    /// Taille du XML et drapeau de fermeture.
+    /// Size of the XML and close flag.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReponseRpc")
             .field("xml", &self.xml.len())
@@ -920,11 +920,11 @@ impl std::fmt::Debug for RpcResponse {
     }
 }
 
-/// Le futur d'un traitement de `<rpc>`.
+/// The future of a `<rpc>` processing.
 pub type FutureRpc<'a> = Pin<Box<dyn Future<Output = RpcResponse> + Send + 'a>>;
 
-/// Ce que le serveur SSH demande à la couche des opérations : traiter **une** `<rpc>` décodée.
-/// Implémenté par `netconf_server::operations` ; `session.rs` se teste avec un faux.
+/// What the SSH server asks of the operations layer: process **one** decoded `<rpc>`.
+/// Implemented by `netconf_server::operations`; `session.rs` is tested with a fake.
 ///
 /// ```no_run
 /// use nos_north::netconf_server::session::{InfoSession, RpcProcessing};
@@ -935,11 +935,11 @@ pub type FutureRpc<'a> = Pin<Box<dyn Future<Output = RpcResponse> + Send + 'a>>;
 /// # }
 /// ```
 pub trait RpcProcessing: Send + Sync {
-    /// Traite une `<rpc>` (octets d'un message complet, sans cadrage). Ne rend jamais d'erreur Rust :
-    /// toute erreur est un `rpc-error` dans la réponse.
+    /// Processes a `<rpc>` (bytes of a complete message, without framing). Never returns a Rust error:
+    /// any error is a `rpc-error` in the reply.
     fn process_rpc<'a>(&'a self, rpc: &'a [u8], session: &'a InfoSession) -> FutureRpc<'a>;
 
-    /// À la fermeture de la session : appelle `Core::session_terminated` (verrous, commit confirmé).
+    /// When the session closes: calls `Core::session_terminated` (locks, confirmed commit).
     fn session_closed<'a>(
         &'a self,
         session: &'a InfoSession,
@@ -963,7 +963,7 @@ async fn finalize_session(
     tracked.terminate(info.id);
 }
 
-/// Résultat d'un échange avec une session par octets (CLI).
+/// Result of an exchange with a byte-based session (CLI).
 ///
 /// ```
 /// use nos_north::netconf_server::session::SessionOutput;
@@ -973,13 +973,13 @@ async fn finalize_session(
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionOutput {
-    /// Octets à écrire vers le client.
+    /// Bytes to write to the client.
     pub bytes: Vec<u8>,
-    /// `true` : fermer la session après l'écriture.
+    /// `true`: close the session after writing.
     pub close: bool,
 }
 
-/// Paramètres du terminal d'une session CLI (`pty-req`, puis `window-change`).
+/// Terminal parameters of a CLI session (`pty-req`, then `window-change`).
 ///
 /// ```
 /// use nos_north::netconf_server::session::TerminalParameters;
@@ -989,16 +989,16 @@ pub struct SessionOutput {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalParameters {
-    /// Type de terminal (`TERM`), par exemple `xterm-256color`.
+    /// Terminal type (`TERM`), for example `xterm-256color`.
     pub type_terminal: String,
-    /// Nombre de colonnes.
+    /// Number of columns.
     pub columns: u16,
-    /// Nombre de lignes.
+    /// Number of rows.
     pub lines: u16,
 }
 
 impl TerminalParameters {
-    /// `vt100`, 80 colonnes, 24 lignes : pour un `shell` sans `pty-req`. Fonction écrite.
+    /// `vt100`, 80 columns, 24 rows: for a `shell` without `pty-req`. Function written.
     ///
     /// ```
     /// use nos_north::netconf_server::session::TerminalParameters;
@@ -1014,7 +1014,7 @@ impl TerminalParameters {
     }
 }
 
-/// Une session « octets reçus, octets à écrire » : la forme que le serveur SSH donne à la CLI.
+/// A "bytes received, bytes to write" session: the form that the SSH server gives the CLI.
 ///
 /// ```no_run
 /// use nos_north::netconf_server::session::SessionBytes;
@@ -1025,20 +1025,20 @@ impl TerminalParameters {
 /// # }
 /// ```
 pub trait SessionBytes: Send {
-    /// Octets à envoyer à l'ouverture (invite, bannière).
+    /// Bytes to send on opening (prompt, banner).
     fn opening(&mut self) -> Vec<u8>;
 
-    /// Le terminal a changé de taille (`window-change`).
+    /// The terminal has changed size (`window-change`).
     fn resize(&mut self, terminal: &TerminalParameters);
 
-    /// Traite des octets reçus du terminal.
+    /// Processes bytes received from the terminal.
     fn receive<'a>(
         &'a mut self,
         bytes: &'a [u8],
     ) -> Pin<Box<dyn Future<Output = SessionOutput> + Send + 'a>>;
 }
 
-/// Crée une [`SessionBytes`] par session CLI ouverte.
+/// Creates a [`SessionBytes`] per opened CLI session.
 ///
 /// ```no_run
 /// use nos_north::netconf_server::session::{CliSessionFactory, TerminalParameters};
@@ -1048,15 +1048,15 @@ pub trait SessionBytes: Send {
 /// # }
 /// ```
 pub trait CliSessionFactory: Send + Sync {
-    /// Ouvre la session d'un utilisateur déjà authentifié et enregistré dans le
-    /// [`SessionRegistry`] (`info` en vient).
+    /// Opens the session of a user already authenticated and registered in the
+    /// [`SessionRegistry`] (`info` comes from it).
     fn open(&self, info: InfoSession, terminal: TerminalParameters) -> Box<dyn SessionBytes>;
 
-    /// Libère les verrous et commits confirmés à la fermeture de la session CLI.
+    /// Releases locks and confirmed commits when the CLI session closes.
     ///
-    /// Méthode ajoutée au contrat WP402 avec une version par défaut qui ne fait rien : une fabrique
-    /// qui ne garde ni verrou ni commit confirmé (les fabriques de test, par exemple) n'a pas à
-    /// l'écrire. La fabrique réelle de la CLI (WP419) la redéfinit.
+    /// Method added to the WP402 contract with a default version that does nothing: a factory that keeps
+    /// neither lock nor confirmed commit (test factories, for example) does not have to write it. The real
+    /// CLI factory (WP419) overrides it.
     fn session_closed<'a>(
         &'a self,
         session: &'a InfoSession,
@@ -1086,7 +1086,7 @@ impl RpcProcessing for CliFactoryCleanup {
     }
 }
 
-/// Sous-système que le serveur SSH sert.
+/// Subsystem served by the SSH server.
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -1097,15 +1097,15 @@ impl RpcProcessing for CliFactoryCleanup {
 /// # }
 /// ```
 pub enum Subsystem {
-    /// Sous-système `netconf` (port 830) ; tout autre canal est refusé.
+    /// Subsystem `netconf` (port 830); any other channel is refused.
     Netconf(Arc<dyn RpcProcessing>),
-    /// Terminal interactif de la CLI (port 2024) : `pty-req` et `shell` ; tout autre canal est
-    /// refusé.
+    /// Interactive CLI terminal (port 2024): `pty-req` and `shell`; any other channel is
+    /// refused.
     Cli(Arc<dyn CliSessionFactory>),
 }
 
-/// Algorithmes SSH permis (point n° 12). Les champs sont privés : on part de [`by_default`] et on ne
-/// peut que **restreindre** ([`restrict`]). Impossible d'ajouter `3des`, `ssh-rsa` (SHA-1) ou
+/// SSH algorithms allowed (point no. 12). The fields are private: we start from [`by_default`] and can
+/// only **restrict** ([`restrict`]). Impossible to add `3des`, `ssh-rsa` (SHA-1) or
 /// `diffie-hellman-group1-sha1`.
 ///
 /// [`by_default`]: AlgorithmesSsh::par_defaut
@@ -1128,11 +1128,11 @@ pub struct SshAlgorithms {
 }
 
 impl SshAlgorithms {
-    /// La liste du contrat : échange de clés `curve25519-sha256`, `ecdh-sha2-nistp256` et le
-    /// marqueur `kex-strict-s-v00@openssh.com` ; chiffrement `chacha20-poly1305@openssh.com`,
-    /// `aes256-gcm@openssh.com`, `aes128-gcm@openssh.com` (MAC intégrés) ; clés d'hôte `ssh-ed25519`,
-    /// `rsa-sha2-512` ; clés de l'utilisateur `ssh-ed25519`, `rsa-sha2-512`, `rsa-sha2-256`,
-    /// `ecdsa-sha2-nistp256` (jamais `ssh-rsa` SHA-1). Fonction écrite.
+    /// The contract list: key exchange `curve25519-sha256`, `ecdh-sha2-nistp256` and the
+    /// marker `kex-strict-s-v00@openssh.com`; encryption `chacha20-poly1305@openssh.com`,
+    /// `aes256-gcm@openssh.com`, `aes128-gcm@openssh.com` (built-in MACs); host keys `ssh-ed25519`,
+    /// `rsa-sha2-512`; user keys `ssh-ed25519`, `rsa-sha2-512`, `rsa-sha2-256`,
+    /// `ecdsa-sha2-nistp256` (never `ssh-rsa` SHA-1). Function written.
     ///
     /// ```
     /// use nos_north::netconf_server::session::SshAlgorithms;
@@ -1162,7 +1162,7 @@ impl SshAlgorithms {
         }
     }
 
-    /// Échange de clés permis.
+    /// Key exchange allowed.
     ///
     /// ```
     /// use nos_north::netconf_server::session::SshAlgorithms;
@@ -1173,7 +1173,7 @@ impl SshAlgorithms {
         &self.exchange_keys
     }
 
-    /// Chiffrements permis.
+    /// Ciphers allowed.
     ///
     /// ```
     /// use nos_north::netconf_server::session::SshAlgorithms;
@@ -1184,7 +1184,7 @@ impl SshAlgorithms {
         &self.encryption
     }
 
-    /// Algorithmes de clé d'hôte permis.
+    /// Host key algorithms allowed.
     ///
     /// ```
     /// use nos_north::netconf_server::session::SshAlgorithms;
@@ -1195,7 +1195,7 @@ impl SshAlgorithms {
         &self.host_keys
     }
 
-    /// Algorithmes de clé publique d'utilisateur acceptés.
+    /// User public key algorithms accepted.
     ///
     /// ```
     /// use nos_north::netconf_server::session::SshAlgorithms;
@@ -1206,13 +1206,13 @@ impl SshAlgorithms {
         &self.user_keys
     }
 
-    /// Ne garde que les algorithmes demandés, dans l'ordre demandé. Une catégorie `None` reste
-    /// inchangée. Fonction écrite.
+    /// Keeps only the requested algorithms, in the requested order. A `None` category
+    /// remains unchanged. Function written.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`NorthError::Tls`] : un nom demandé n'est pas dans la liste actuelle (on ne peut rien
-    /// ajouter), ou une catégorie demandée devient vide.
+    /// [`NorthError::Tls`]: a requested name is not in the current list (nothing can be
+    /// added), or a requested category becomes empty.
     ///
     /// ```
     /// use nos_north::netconf_server::session::SshAlgorithms;
@@ -1258,8 +1258,8 @@ impl SshAlgorithms {
     }
 }
 
-/// Une clé d'hôte : **une par algorithme** de [`SshAlgorithms::host_keys`], pour qu'un client qui
-/// n'accepte qu'un algorithme puisse se connecter.
+/// A host key: **one per algorithm** of [`SshAlgorithms::host_keys`], so that a client that accepts only one
+/// algorithm can connect.
 ///
 /// ```
 /// use std::path::PathBuf;
@@ -1270,13 +1270,13 @@ impl SshAlgorithms {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostKey {
-    /// Algorithme (`ssh-ed25519`, `rsa-sha2-512`).
+    /// Algorithm (`ssh-ed25519`, `rsa-sha2-512`).
     pub algorithm: String,
-    /// Fichier de la clé privée. Jamais écrit dans un journal.
+    /// Private key file. Never written to a log.
     pub path: PathBuf,
 }
 
-/// Configuration d'un serveur SSH (NETCONF ou CLI).
+/// Configuration of an SSH server (NETCONF or CLI).
 ///
 /// ```
 /// use std::path::PathBuf;
@@ -1288,16 +1288,16 @@ pub struct HostKey {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigSsh {
-    /// Adresse d'écoute.
+    /// Listen address.
     pub address: SocketAddr,
-    /// Clés d'hôte, une par algorithme.
+    /// Host keys, one per algorithm.
     pub host_keys: Vec<HostKey>,
-    /// Algorithmes permis.
+    /// Allowed algorithms.
     pub algorithms: SshAlgorithms,
 }
 
 impl ConfigSsh {
-    /// Config avec les algorithmes par défaut. Fonction écrite.
+    /// Config with the default algorithms. Function written.
     ///
     /// ```
     /// use nos_north::netconf_server::session::ConfigSsh;
@@ -1314,7 +1314,7 @@ impl ConfigSsh {
     }
 }
 
-/// Un serveur SSH démarré.
+/// A started SSH server.
 ///
 /// ```no_run
 /// use nos_north::netconf_server::session::SshServer;
@@ -1333,7 +1333,7 @@ pub struct SshServer {
 }
 
 impl SshServer {
-    /// Adresse réellement écoutée (utile avec le port 0 des tests). Fonction écrite.
+    /// Address actually listened on (useful with port 0 in tests). Function written.
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_north::netconf_server::session::SshServer) {
@@ -1344,7 +1344,7 @@ impl SshServer {
         self.address
     }
 
-    /// Arrête l'écoute et ferme les sessions ouvertes après leur nettoyage complet.
+    /// Stops listening and closes open sessions after their full cleanup.
     ///
     /// ```no_run
     /// # async fn exemple(s: nos_north::netconf_server::session::SshServer) {
@@ -2016,9 +2016,9 @@ impl russh::server::Handler for SessionSshNetconf {
                 .await;
             return Ok(());
         }
-        // Contrat WP402 §4 : on ouvre la session, puis on refuse les requêtes qui ne sont pas le
-        // sous-système attendu. Une connexion dont la session est terminée ne peut pas en démarrer
-        // une autre : ses tâches de finalisation ont déjà consommé le signal de fermeture.
+        // WP402 contract §4: the session is opened, then requests that are not the expected subsystem
+        // are refused. A connection whose session has ended cannot start another one: its finalization
+        // tasks have already consumed the close signal.
         if self.session.is_some() || self.closed {
             reply
                 .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
@@ -2534,14 +2534,14 @@ impl russh::server::Handler for SessionSshNetconf {
     }
 }
 
-/// Démarre un serveur SSH (pile `russh`) qui authentifie par l'[`Authenticator`] puis sert le
-/// `sub_system`. Le même code sert NETCONF et la CLI. Il applique les `limits` (poignée de main,
-/// essais, connexions non authentifiées et par adresse, `hello`, inactivité) et enregistre chaque
-/// session authentifiée dans le `registry`. Corps : WP416.
+/// Starts an SSH server (`russh` stack) that authenticates by the [`Authenticator`] then serves the
+/// `sub_system`. The same code serves NETCONF and the CLI. It applies the `limits` (handshake,
+/// attempts, unauthenticated connections and per address, `hello`, inactivity) and records each
+/// authenticated session in the `registry`. Body: WP416.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`NorthError::Tls`] : clé d'hôte illisible ou manquante pour un algorithme, adresse occupée.
+/// [`NorthError::Tls`]: host key unreadable or missing for an algorithm, address already in use.
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -2570,10 +2570,10 @@ pub async fn start_ssh_server(
     let address = listener.local_addr().map_err(|e| NorthError::Tls {
         reason: format!("adresse d'écoute SSH indisponible : {e}"),
     })?;
-    // Le contrat veut une clé par algorithme de `host_keys`. Le test verrouillé WP419T démarre pourtant le
-    // serveur CLI avec la seule clé `ssh-ed25519` sans restreindre la liste : on n'annonce donc que les
-    // algorithmes qui ont une clé, on signale les autres dans le journal, et on refuse seulement s'il n'en
-    // reste aucun (décision de l'orchestrateur du 2026-11-13, à valider par l'humain).
+    // The contract requires one key per algorithm of `host_keys`. The locked test WP419T nevertheless starts the
+    // CLI server with only the `ssh-ed25519` key without restricting the list: so we announce only the algorithms
+    // that have a key, we report the others in the log, and we refuse only if none remains (decision of
+    // the orchestrator of 2026-11-13, to be validated by the human).
     let mut keys = Vec::new();
     let mut algos_with_key: Vec<&String> = Vec::new();
     for algo in &config.algorithms.host_keys {

@@ -1,4 +1,4 @@
-//! Scénarios de réplication Raft locale, TLS et adhésion.
+//! Local Raft replication, TLS and membership scenarios.
 use std::{error::Error, net::TcpListener, sync::Arc, time::Duration};
 
 use nos_store::{
@@ -22,8 +22,8 @@ fn free_address() -> Result<String, Box<dyn Error>> {
     Ok(listener.local_addr()?.to_string())
 }
 
-// Correction de l'orchestrateur (WP825, 2026-11-16) : les nœuds d'une grappe partagent une autorité dédiée (contrat
-// WP801, TLS mutuel) ; chaque appel en créait une nouvelle et aucun nœud ne pouvait vérifier ses pairs.
+// Orchestrator fix (WP825, 2026-11-16): the nodes of a cluster share a dedicated authority (contract
+// WP801, mutual TLS); each call created a new one and no node could verify its peers.
 fn parameters_authority() -> CertificateParams {
     let mut ca_parameters = CertificateParams::default();
     ca_parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -65,7 +65,7 @@ fn certificates(name: &str) -> Result<NodeCertificates, Box<dyn Error>> {
     certificates_signed(name, ca_pem, &ca_key)
 }
 
-/// Certificat signé par une autorité propre, étrangère à la grappe (nœud intrus).
+/// Certificate signed by its own authority, foreign to the cluster (intruder node).
 fn certificates_authority_isolated(name: &str) -> Result<NodeCertificates, Box<dyn Error>> {
     let ca_key = KeyPair::generate()?;
     let ca = parameters_authority().self_signed(&ca_key)?;
@@ -354,7 +354,7 @@ async fn rr_abdicate_triggers_new_election() -> TestResult {
     Ok(())
 }
 
-/// Propose `count` écritures sur le premier nœud et rend vrai si tous les nœuds finissent dans le même état.
+/// Proposes `count` writes on the first node and returns true if all nodes end in the same state.
 async fn catch_up_run(count: u64) -> Result<bool, Box<dyn std::error::Error>> {
     let b = bench(3).await?;
     for i in 0..count {

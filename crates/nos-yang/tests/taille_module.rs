@@ -1,4 +1,4 @@
-//! Tests de taille maximale des modules YANG (NSO-DEVICE-SCHEMAS-04).
+//! Maximum size tests for YANG modules (NSO-DEVICE-SCHEMAS-04).
 
 use nos_yang::context::{ContextBuilder, FormatSource};
 use nos_yang::errors::YangError;

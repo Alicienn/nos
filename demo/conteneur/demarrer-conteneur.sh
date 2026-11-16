@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Démarrage de la démo NOS dans un seul conteneur : trois routeurs simulés (nos-sim) et le serveur NOS.
-# Tout est recréé à chaque démarrage (certificats, magasin, routeurs) : aucune donnée n'est conservée.
+# Starts the NOS demo in a single container: three simulated routers (nos-sim) and the NOS server.
+# Everything is recreated at each start (certificates, store, routers): no data is kept.
 set -euo pipefail
 d=/var/lib/nos-demo
 o=/opt/nos-demo

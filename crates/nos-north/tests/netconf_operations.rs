@@ -1,37 +1,37 @@
-//! Tests d'acceptation verrouillés (WP416T) : serveur NETCONF de `nos-north`, J4 : opérations, filtres,
-//! datastores, verrous, `candidate`, commit confirmé, `with-defaults`, surveillance (RFC 6022).
+//! Locked acceptance tests (WP416T): NETCONF server of `nos-north`, J4: operations, filters,
+//! datastores, locks, `candidate`, confirmed commit, `with-defaults`, monitoring (RFC 6022).
 //!
-//! Écrits contre le CONTRAT WP402 (§2 façade `Core`, §4 serveur NETCONF) et la spec WP416T, sans lire
-//! d'implémentation. La plupart des cas appellent `OperationsNetconf::process_rpc` avec une `<rpc>` XML et
-//! lisent la réponse XML ; les cas qui dépendent de la fermeture d'une session (verrous, `kill-session`,
-//! commit confirmé) passent par le serveur SSH (`start_ssh_server`) et le client de `nos-testkit`.
+//! Written against the WP402 CONTRACT (§2 facade `Core`, §4 NETCONF server) and the WP416T spec, without reading
+//! any implementation. Most cases call `OperationsNetconf::process_rpc` with an XML `<rpc>` and
+//! read the XML response; the cases that depend on the closing of a session (locks, `kill-session`,
+//! confirmed commit) go through the SSH server (`start_ssh_server`) and the `nos-testkit` client.
 //!
-//! # Banc
+//! # Testbed
 //!
-//! - Le cœur des tests (`TestCore`) implémente `Core` en mémoire : `running` et `candidate` (arbre du
-//!   serveur et copie de deux équipements `sim1` et `sim2`), données d'état, verrous, commit confirmé avec
-//!   une **horloge simulée** (`advance`), refus d'un équipement (`refuse_device`). La validation est
-//!   celle de `nos-data` (`must`, plages) et le plan celui de `nos_txn::plan::compute_plan`.
-//! - Les équipements sont des copies en mémoire dans le cœur de test : la porte NETCONF ne parle jamais à
-//!   un équipement (c'est le cœur qui le fait), donc le simulateur de `nos-testkit` n'apporterait rien ici ;
-//!   le cœur de test enregistre ce que `apply_plan` reçoit (message, charge, empreinte).
-//! - Un `Edition` est appliqué par le cœur avec l'opération par défaut `merge` (contrat de
-//!   `ModificationTarget::Edition`) : `default-operation` `none` ou `replace` est donc à la charge de la
-//!   porte (par `ModificationTarget::Wanted`).
+//! - The test core (`TestCore`) implements `Core` in memory: `running` and `candidate` (the server
+//!   tree and a copy of two devices `sim1` and `sim2`), state data, locks, confirmed commit with
+//!   a **simulated clock** (`advance`), refusal of a device (`refuse_device`). The validation is
+//!   that of `nos-data` (`must`, ranges) and the plan is that of `nos_txn::plan::compute_plan`.
+//! - The devices are in-memory copies inside the test core: the NETCONF listener never talks to
+//!   a device (it is the core that does), so the simulator of `nos-testkit` would add nothing here;
+//!   the test core records what `apply_plan` receives (message, payload, fingerprint).
+//! - A `Edition` is applied by the core with the default operation `merge` (contract of
+//!   `ModificationTarget::Edition`): `default-operation` `none` or `replace` is therefore the responsibility of the
+//!   listener (per `ModificationTarget::Wanted`).
 //!
-//! # Choix d'interprétation (détail dans `agentwork/reports/wp416t.md`)
+//! # Interpretation choices (detail in `agentwork/reports/wp416t.md`)
 //!
-//! - W-08 : le contrat WP402 refuse `stop-on-error` et `continue-on-error` (`operation-not-supported`),
-//!   la spec WP416T dit « toujours tout ou rien » : le test accepte les deux réponses, et exige dans tous
-//!   les cas une erreur et aucun changement quand un des deux équipements refuse.
-//! - L-02 et P-05 : le cœur de test refuse avec `in-use` (spec) ; le test accepte `in-use` ou `lock-denied`
-//!   (le contrat écrit `lock-denied`).
-//! - V-01 : la liste des capacités du contrat (12 entrées) n'a pas l'URI de module de
-//!   `ietf-netconf-with-defaults` : le module est vérifié par `get` de `/netconf-state/schemas` et par
+//! - W-08: the WP402 contract refuses `stop-on-error` and `continue-on-error` (`operation-not-supported`),
+//!   the WP416T spec says "always all or nothing": the test accepts both answers, and requires in all
+//!   cases an error and no change when one of the two devices refuses.
+//! - L-02 and P-05: the test core refuses with `in-use` (spec); the test accepts `in-use` or `lock-denied`
+//!   (the contract writes `lock-denied`).
+//! - V-01: the contract's list of capabilities (12 entries) does not have the module URI of
+//!   `ietf-netconf-with-defaults`: the module is checked by `get` of `/netconf-state/schemas` and by
 //!   `get-schema`.
-//! - Y-05 : le retour arrière « au démarrage » est une affaire du cœur ; le test vérifie l'arrêt du serveur
-//!   SSH (sessions fermées, commit sans `persist` annulé) et que le commit avec `persist` survit à l'arrêt.
-//! - G-07 : une donnée YANG n'a pas d'attribut XML : un filtre qui exige un attribut ne retient rien.
+//! - Y-05: the rollback "at startup" is a matter for the core; the test checks the stop of the SSH
+//!   server (sessions closed, commit without `persist` cancelled) and that the commit with `persist` survives the stop.
+//! - G-07: a YANG data node has no XML attribute: a filter that requires an attribute selects nothing.
 
 #[cfg(test)]
 mod tests {
@@ -94,10 +94,10 @@ mod tests {
     const PASSWORD: &str = "mdp-test-wp416t";
     const URI_WITH_DEFAULTS: &str = "urn:ietf:params:netconf:capability:with-defaults:1.0?basic-mode=explicit&also-supported=report-all,trim,report-all-tagged";
 
-    // ------------------------------------------------------------------ modèles YANG d'exemple (écrits par le projet)
+    // ------------------------------------------------------------------ example YANG models (written by the project)
 
-    /// Module du « serveur » : container, leaf à `default` et à plage, leaf-list `ordered-by user`, list,
-    /// `must` avec `error-app-tag`, nœuds `config false`.
+    /// "Server" module: container, leaf with `default` and with a range, leaf-list `ordered-by user`, list,
+    /// `must` with `error-app-tag`, `config false` nodes.
     const EXAMPLE_YANG: &str = r#"module ex {
   yang-version 1.1;
   namespace "urn:nos:ex416";
@@ -146,7 +146,7 @@ mod tests {
 }
 "#;
 
-    /// Mini-modèle `ncs` : les équipements sont montés sous `devices/device/config`.
+    /// Mini `ncs` model: the devices are mounted under `devices/device/config`.
     const NCS_YANG: &str = r#"module ncs {
   yang-version 1.1;
   namespace "urn:nos:ncs416";
@@ -162,7 +162,7 @@ mod tests {
 }
 "#;
 
-    /// Schéma d'un équipement.
+    /// Schema of a device.
     const DEVICE_YANG: &str = r#"module eq {
   yang-version 1.1;
   namespace "urn:nos:eq416";
@@ -205,7 +205,7 @@ mod tests {
         })
     }
 
-    // ------------------------------------------------------------------ aides : arbres de données
+    // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
         DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
@@ -229,7 +229,7 @@ mod tests {
             .and_then(|v| v.value().map(|x| x.canonical_form()))
     }
 
-    /// Valeurs des enfants nommés `name` sous `parent` (liste de feuilles), dans l'ordre de l'arbre.
+    /// Values of the children named `name` under `parent` (list of leaves), in tree order.
     fn child_values(tree: &DataTree, parent: &str, name: &str) -> Vec<String> {
         tree.obtain(&cur_path(parent)).map_or_else(Vec::new, |p| {
             p.children()
@@ -240,7 +240,7 @@ mod tests {
         })
     }
 
-    /// Valeurs de la feuille clé `key` des entrées `list` sous `parent`, dans l'ordre.
+    /// Values of the key leaf `key` of the entries `list` under `parent`, in order.
     fn entry_keys(tree: &DataTree, parent: &str, list: &str, key: &str) -> Vec<String> {
         tree.obtain(&cur_path(parent)).map_or_else(Vec::new, |p| {
             p.children()
@@ -256,7 +256,7 @@ mod tests {
         })
     }
 
-    /// Contenu initial de `running` du serveur.
+    /// Initial content of the `running` of the server.
     fn populate_server(a: &mut DataTree) {
         set(a, "/ex:top/nom", "coeur");
         create_node(a, "/ex:top/tags[.='rouge']");
@@ -284,7 +284,7 @@ mod tests {
         set(a, "/eq:interfaces/interface[name='eth0']/mtu", "1500");
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
     type Res<T> = Result<T, NorthError>;
 
@@ -331,14 +331,14 @@ mod tests {
         vec![("session-id".to_owned(), session.to_string())]
     }
 
-    /// La configuration d'un datastore : arbre du serveur et copie de chaque équipement.
+    /// The configuration of a datastore: server tree and copy of each device.
     #[derive(Clone)]
     struct Set {
         server: DataTree,
         devices: BTreeMap<DeviceId, DataTree>,
     }
 
-    /// Un commit confirmé en attente.
+    /// A pending confirmed commit.
     struct Confirmation {
         persist: Option<String>,
         deadline: u64,
@@ -347,14 +347,14 @@ mod tests {
         prior: Set,
     }
 
-    /// Un plan préparé par la porte (ce que `apply_plan` doit retrouver).
+    /// A plan prepared by the listener (what `apply_plan` must find again).
     struct Prepare {
         fingerprint: PlanFingerprint,
         desired: Set,
         from_candidate: bool,
     }
 
-    /// Un commit appliqué (ce que `apply_plan` a reçu).
+    /// An applied commit (what `apply_plan` received).
     #[derive(Clone)]
     struct Applied {
         message: String,
@@ -370,7 +370,7 @@ mod tests {
         candidate: Set,
         version_running: u64,
         base_candidate: u64,
-        /// Session qui a modifié `candidate` depuis la dernière synchronisation.
+        /// Session that modified `candidate` since the last sync.
         candidate_modified_by: Option<u32>,
         state: DataTree,
         locks: BTreeMap<&'static str, NorthboundLock>,
@@ -389,7 +389,7 @@ mod tests {
         state: Mutex<CoreState>,
     }
 
-    /// Extrait du `path` de `tree` (ancêtres compris). `None` : le nœud n'existe pas.
+    /// Extract of the `path` of `tree` (ancestors included). `None`: the node does not exist.
     fn extract_path(tree: &DataTree, path: &DataPath) -> Option<DataTree> {
         if path.is_root() {
             return Some(tree.clone());
@@ -418,8 +418,8 @@ mod tests {
         has_entries.then_some(extracted)
     }
 
-    /// Validation complète (`must`, plages) ; `All` parce que `full_form` ajoute les défauts
-    /// `config false` de l'arbre.
+    /// Full validation (`must`, ranges); `All` because `full_form` adds the defaults
+    /// `config false` of the tree.
     fn options_validation() -> OptionsValidationComplete {
         OptionsValidationComplete {
             scope: Scope::All,
@@ -440,7 +440,7 @@ mod tests {
         Ok(())
     }
 
-    /// Applique des modifications à un jeu (sans valider).
+    /// Applies changes to a set (without validating).
     fn apply_modifications(set: &mut Set, modifications: Vec<NorthboundModification>) -> Res<()> {
         for m in modifications {
             let tree = match &m.device {
@@ -482,8 +482,8 @@ mod tests {
             .map_err(|e| NorthError::Transaction(Box::new(e)))
     }
 
-    /// Les écritures sont refusées si une **autre** session tient le verrou de `running` (et de
-    /// `candidate` si `candidate_also`).
+    /// Writes are refused if an **other** session holds the lock of `running` (and of
+    /// `candidate` if `candidate_also`).
     fn verify_write(state: &CoreState, identity: &Identity, candidate_also: bool) -> Res<()> {
         let mut names = vec!["running"];
         if candidate_also {
@@ -560,7 +560,7 @@ mod tests {
             self.state.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        // ---- ce que les tests inspectent ou provoquent, hors du trait
+        // ---- what the tests inspect or provoke, outside the trait
 
         fn running_server(&self) -> DataTree {
             self.acquire_lock().running.server.clone()
@@ -610,7 +610,7 @@ mod tests {
             self.acquire_lock().confirmation.is_some()
         }
 
-        /// Un client a écrit `value` dans `running` (hors NETCONF) : un commit de plus.
+        /// A client wrote `value` in `running` (outside NETCONF): one more commit.
         fn set_running(&self, path: &str, value: &str) {
             let mut state = self.acquire_lock();
             set(&mut state.running.server, path, value);
@@ -621,7 +621,7 @@ mod tests {
             }
         }
 
-        /// Le temps passe de `seconds` : un commit confirmé échu est annulé.
+        /// Time passes by `seconds`: an expired confirmed commit is cancelled.
         fn advance(&self, seconds: u64) {
             let mut state = self.acquire_lock();
             state.now += seconds;
@@ -635,8 +635,8 @@ mod tests {
             }
         }
 
-        /// Redémarrage du serveur (le cœur reprend son stockage) : un commit confirmé non confirmé est
-        /// annulé au démarrage (RFC 6241 §8.4.1).
+        /// Restart of the server (the core resumes its storage): an unconfirmed confirmed commit is
+        /// cancelled at startup (RFC 6241 §8.4.1).
         fn restart_server(&self) {
             let mut state = self.acquire_lock();
             state.locks.clear();
@@ -651,7 +651,7 @@ mod tests {
             self.acquire_lock().transaction_in_progress = in_progress;
         }
 
-        // ---- écriture
+        // ---- write
 
         fn prepare_set(
             state: &mut CoreState,
@@ -870,7 +870,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ le trait Coeur
+    // ------------------------------------------------------------------ the Coeur trait
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
@@ -1178,7 +1178,7 @@ mod tests {
         }
     }
 
-    /// Authentificateur de test : un seul mot de passe pour tous les noms.
+    /// Test authenticator: a single password for all names.
     struct TestAuthenticator;
 
     impl Authenticator for TestAuthenticator {
@@ -1222,10 +1222,10 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ lecture du XML des réponses
+    // ------------------------------------------------------------------ reading the XML of responses
 
-    /// Un élément XML lu : nom local, espace de noms résolu, attributs (espace, nom local, valeur), texte
-    /// direct et enfants.
+    /// An XML element read: local name, resolved namespace, attributes (namespace, local name, value), direct text
+    /// and children.
     #[derive(Debug, Clone, Default)]
     struct Node {
         name: String,
@@ -1248,12 +1248,12 @@ mod tests {
             self.text.trim().to_owned()
         }
 
-        /// Texte de l'enfant `name`.
+        /// Text of the child `name`.
         fn text_of(&self, name: &str) -> Option<String> {
             self.child(name).map(Node::net_text)
         }
 
-        /// Tous les descendants (profondeur d'abord) de nom local `name`.
+        /// All descendants (depth first) with local name `name`.
         fn descendants(&self, name: &str) -> Vec<&Node> {
             let mut found_all = Vec::new();
             for e in &self.children {
@@ -1272,7 +1272,7 @@ mod tests {
                 .map(|(_, _, v)| v.as_str())
         }
 
-        /// Noms locaux des enfants, dans l'ordre.
+        /// Local names of the children, in order.
         fn children_names(&self) -> Vec<String> {
             self.children.iter().map(|e| e.name.clone()).collect()
         }
@@ -1331,7 +1331,7 @@ mod tests {
         String::new()
     }
 
-    /// Fin (`>`) de la balise qui commence à `remains[0]`, hors guillemets.
+    /// End (`>`) of the tag that starts at `remains[0]`, outside quotes.
     fn end_of_tag(remains: &str) -> Option<usize> {
         let mut quote: Option<char> = None;
         for (i, c) in remains.char_indices() {
@@ -1346,7 +1346,7 @@ mod tests {
         None
     }
 
-    /// Lit les attributs d'une balise : `(name qualifié, value)`.
+    /// Reads the attributes of a tag: `(name qualifié, value)`.
     fn read_attributes(mut s: &str) -> Result<Vec<(String, String)>, String> {
         let mut attrs = Vec::new();
         loop {
@@ -1373,7 +1373,7 @@ mod tests {
         }
     }
 
-    /// Un lecteur XML minimal (les réponses du serveur sont du XML bien formé).
+    /// A minimal XML reader (the server responses are well-formed XML).
     fn parse_xml(text: &str) -> Result<Node, String> {
         let mut stack: Vec<Node> = Vec::new();
         let mut scopes: Vec<Vec<(String, String)>> = Vec::new();
@@ -1472,7 +1472,7 @@ mod tests {
         root.ok_or_else(|| "aucun élément".to_owned())
     }
 
-    /// Une réponse du serveur lue.
+    /// A server response read.
     struct Rep {
         raw: String,
         root: Node,
@@ -1536,20 +1536,20 @@ mod tests {
         assert!(!r.is_ok(), "pas de <ok/> avec une erreur : {}", r.raw);
     }
 
-    /// Le `<data>` de la réponse, ou échec du test.
+    /// The `<data>` of the response, or test failure.
     fn data_of(r: &Rep) -> &Node {
         r.data()
             .unwrap_or_else(|| panic!("<data> attendu : {}", r.raw))
     }
 
-    /// L'élément `top` du serveur dans `<data>`.
+    /// The `top` element of the server in `<data>`.
     fn top_of(r: &Rep) -> &Node {
         data_of(r)
             .child("top")
             .unwrap_or_else(|| panic!("<top> attendu : {}", r.raw))
     }
 
-    // ------------------------------------------------------------------ le banc
+    // ------------------------------------------------------------------ the testbed
 
     struct Bench {
         core: Arc<TestCore>,
@@ -1579,7 +1579,7 @@ mod tests {
             }
         }
 
-        /// Une session fabriquée (hors registre) : numéro `id`.
+        /// A fabricated session (outside the registry): number `id`.
         fn session(&self, id: u32, name: &str) -> InfoSession {
             InfoSession {
                 id,
@@ -1596,7 +1596,7 @@ mod tests {
             }
         }
 
-        /// Une session ouverte dans le registre du contexte.
+        /// A session opened in the context registry.
         fn session_registry(&self, name: &str) -> InfoSession {
             let identity =
                 Identity::new_value(name, Method::Password, test_address(), Listener::Netconf);
@@ -1607,7 +1607,7 @@ mod tests {
                 .info
         }
 
-        /// Envoie `<rpc>` avec `content` et lit la réponse.
+        /// Sends `<rpc>` with `content` and reads the response.
         async fn rpc(&self, session: &InfoSession, content: &str) -> Rep {
             let id = MESSAGES.fetch_add(1, Ordering::SeqCst);
             let message = format!("<rpc xmlns=\"{NS_BASE}\" message-id=\"{id}\">{content}</rpc>");
@@ -1623,7 +1623,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ le banc SSH
+    // ------------------------------------------------------------------ the SSH testbed
 
     struct SshBench {
         bench: Bench,
@@ -1719,7 +1719,7 @@ mod tests {
         s.rpc(content).await.map(|r| Rep::from_text(&r.raw))
     }
 
-    /// Attend (au plus `max`) que `condition` soit vraie.
+    /// Waits (at most `max`) until `condition` is true.
     async fn wait(max: Duration, condition: impl Fn() -> bool) -> bool {
         let start = std::time::Instant::now();
         while start.elapsed() < max {
@@ -1731,7 +1731,7 @@ mod tests {
         condition()
     }
 
-    // ------------------------------------------------------------------ constructeurs de requêtes
+    // ------------------------------------------------------------------ request builders
 
     fn get_config(source: &str, filter: &str) -> String {
         format!("<get-config><source><{source}/></source>{filter}</get-config>")
@@ -1784,12 +1784,12 @@ mod tests {
         )
     }
 
-    // ================================================================== E : erreurs (§4.3)
+    // ================================================================== E: errors (§4.3)
 
     // exigence: RFC6241-4.3-MUST-1
     #[tokio::test]
     async fn rpc_error_complete() {
-        // Partie 1 : la fonction pure écrit tous les champs et recopie tous les attributs du <rpc>.
+        // Part 1: the pure function writes all the fields and copies all the attributes of the <rpc>.
         let attributes = vec![
             ("message-id".to_owned(), "7".to_owned()),
             ("xmlns".to_owned(), NS_BASE.to_owned()),
@@ -1830,7 +1830,7 @@ mod tests {
         );
         assert!(rep.root.child("ok").is_none(), "{xml}");
 
-        // Partie 2 : un message illisible donne un rpc-error, pas un silence ni une panique.
+        // Part 2: an unreadable message gives an rpc-error, not a silence nor a panic.
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let r = bench
@@ -1864,7 +1864,7 @@ mod tests {
             rep.raw
         );
 
-        // Un <rpc> sans message-id : missing-attribute (contrat de `parse_rpc`).
+        // An <rpc> without message-id: missing-attribute (contract of `parse_rpc`).
         let r = bench
             .ops
             .process_rpc(
@@ -1879,7 +1879,7 @@ mod tests {
             "{}",
             rep.raw
         );
-        // La fonction pure rend la même erreur.
+        // The pure function returns the same error.
         let direct = parse_rpc(format!("<rpc xmlns=\"{NS_BASE}\"><get/></rpc>").as_bytes());
         assert!(
             matches!(
@@ -1896,7 +1896,7 @@ mod tests {
     // exigence: RFC6241-4.3-MUST-3
     #[tokio::test]
     async fn error_app_tag_model_has_priority() {
-        // Partie 1 : un rapport de validation dont le `must` porte un error-app-tag du modèle.
+        // Part 1: a validation report whose `must` carries an error-app-tag of the model.
         let report = ValidationReport {
             errors: vec![ValidationError {
                 path: cur_path("/ex:top/b"),
@@ -1919,7 +1919,7 @@ mod tests {
             "le tag du modèle prime : {xml}"
         );
 
-        // Partie 2 : de bout en bout, un edit-config qui viole ce `must`.
+        // Part 2: end to end, an edit-config that violates this `must`.
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let r = bench.rpc(&a, &edit_top("running", "", "<b>0</b>")).await;
@@ -1927,7 +1927,7 @@ mod tests {
         assert_eq!(bench.core.value_running("/ex:top/b").as_deref(), Some("2"));
     }
 
-    // ================================================================== G : lecture et filtrage
+    // ================================================================== G: reading and filtering
 
     // exigence: BRIEF-TEST-1
     #[tokio::test]
@@ -1992,7 +1992,7 @@ mod tests {
         let a = bench.session(101, "alice");
         let r = bench.rpc(&a, &get_config("startup", "")).await;
         wait_error(&r, &["invalid-value"]);
-        // `candidate` est annoncé : la lecture réussit.
+        // `candidate` is announced: the read succeeds.
         let r = bench
             .rpc(&a, &get_config("candidate", &filter_top("<nom/>")))
             .await;
@@ -2054,7 +2054,7 @@ mod tests {
     async fn filter_attribute_matching() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // Une donnée YANG n'a aucun attribut XML : un filtre qui en exige un ne retient aucune entrée.
+        // A YANG data node has no XML attribute: a filter that requires one selects no entry.
         let r = bench
             .rpc(
                 &a,
@@ -2066,7 +2066,7 @@ mod tests {
             "aucune entrée ne porte l'attribut : {}",
             r.raw
         );
-        // Sans l'attribut, les trois entrées sont rendues (le témoin que le filtre est bien lu).
+        // Without the attribute, all three entries are returned (the witness that the filter is read).
         let r = bench
             .rpc(&a, &get_config("running", &filter_top("<item/>")))
             .await;
@@ -2078,7 +2078,7 @@ mod tests {
     async fn filter_content_matching() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // Contenu = clé : seule l'entrée eth0, avec le frère demandé (mtu) et pas desc.
+        // Content = key: only the entry eth0, with the requested sibling (mtu) and not desc.
         let r = bench
             .rpc(
                 &a,
@@ -2095,7 +2095,7 @@ mod tests {
         assert_eq!(items[0].text_of("mtu").as_deref(), Some("1500"));
         assert!(items[0].child("desc").is_none(), "{}", r.raw);
 
-        // Contenu sur une feuille qui n'est pas la clé : les entrées eth0 et eth2.
+        // Content on a leaf that is not the key: the entries eth0 and eth2.
         let r = bench
             .rpc(
                 &a,
@@ -2119,8 +2119,8 @@ mod tests {
     async fn filter_content_with_children() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // `item` porte du texte ET un élément enfant : ce n'est pas un nœud de correspondance mais un
-        // nœud conteneur : les trois entrées sont rendues avec leur mtu.
+        // `item` carries text AND a child element: this is not a match node but a
+        // container node: the three entries are returned with their mtu.
         let r = bench
             .rpc(
                 &a,
@@ -2141,7 +2141,7 @@ mod tests {
     async fn filter_content_spaces_only() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // « nom » ne contient que des espaces : nœud de sélection, pas une correspondance de contenu.
+        // "name" contains only spaces: selection node, not a content match.
         let r = bench
             .rpc(&a, &get_config("running", &filter_top("<nom>   </nom>")))
             .await;
@@ -2192,7 +2192,7 @@ mod tests {
             let r = bench.rpc(&a, &get_config("running", &filter)).await;
             wait_error(&r, &["invalid-value"]);
         }
-        // Un ensemble de nœuds est accepté (le témoin).
+        // A set of nodes is accepted (the witness).
         let filter =
             format!("<filter type=\"xpath\" select=\"/ex:top/ex:nom\" xmlns:ex=\"{NS_EXAMPLE}\"/>");
         let r = bench.rpc(&a, &get_config("running", &filter)).await;
@@ -2209,7 +2209,7 @@ mod tests {
         );
         let r = bench.rpc(&a, &get_config("running", &filter)).await;
         assert!(r.errors().is_empty(), "{}", r.raw);
-        // Les ancêtres sont encodés d'abord : <data><top><item>...
+        // The ancestors are encoded first: <data><top><item>...
         let top = top_of(&r);
         assert_eq!(
             top.children_names(),
@@ -2219,7 +2219,7 @@ mod tests {
         );
         let items = top.named_children("item");
         assert_eq!(items.len(), 1, "{}", r.raw);
-        // La clé qui identifie l'entrée est encodée aussi, bien que non sélectionnée.
+        // The key that identifies the entry is encoded too, although not selected.
         assert_eq!(
             items[0].text_of("name").as_deref(),
             Some("eth1"),
@@ -2235,7 +2235,7 @@ mod tests {
         assert!(items[0].child("desc").is_none(), "{}", r.raw);
     }
 
-    // ------------------------------------------------------------------ filtres aléatoires
+    // ------------------------------------------------------------------ random filters
 
     fn filter_names() -> impl Strategy<Value = &'static str> {
         select(vec![
@@ -2305,15 +2305,15 @@ mod tests {
         }
     }
 
-    // ================================================================== W : édition (§7.2, §8.2, §8.5)
+    // ================================================================== W: editing (§7.2, §8.2, §8.5)
 
     // exigence: RFC6241-7.2-MUST-2, BRIEF-SIG-1
     #[tokio::test]
     async fn edit_config_merge_reached_device() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // Équipement : la valeur change dans la copie, une seule transaction, le plan appliqué est celui
-        // qui a été préparé (le cœur de test refuse un autre plan).
+        // Device: the value changes in the copy, a single transaction, the applied plan is the one
+        // that was prepared (the test core refuses another plan).
         let r = bench
             .rpc(&a, &edit_device("running", "", &[("sim1", 9000)]))
             .await;
@@ -2333,7 +2333,7 @@ mod tests {
             applied_list[0].message
         );
         let _ = (applied_list[0].fingerprint, applied_list[0].transaction);
-        // Serveur : le merge change la valeur de running, sans toucher candidate.
+        // Server: the merge changes the value of running, without touching candidate.
         let r = bench
             .rpc(&a, &edit_top("running", "", "<nom>neuf</nom>"))
             .await;
@@ -2367,7 +2367,7 @@ mod tests {
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("coeur")
         );
-        // Sur un nœud absent, `create` réussit (le témoin).
+        // On an absent node, `create` succeeds (the witness).
         let r = bench
             .rpc(
                 &a,
@@ -2414,7 +2414,7 @@ mod tests {
             )
             .await;
         wait_ok(&r);
-        // `delete` d'une entrée présente réussit : eth2 disparaît.
+        // `delete` of a present entry succeeds: eth2 disappears.
         let r = bench
             .rpc(
                 &a,
@@ -2455,7 +2455,7 @@ mod tests {
             vec!["m3"],
             "les entrées non envoyées disparaissent"
         );
-        // Le reste de `top` n'est pas touché.
+        // The rest of `top` is not touched.
         assert_eq!(text_of(&tree, "/ex:top/nom").as_deref(), Some("coeur"));
         assert_eq!(entry_keys(&tree, "/ex:top", "item", "name").len(), 3);
     }
@@ -2494,13 +2494,13 @@ mod tests {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let none = "<default-operation>none</default-operation>";
-        // Nœud absent, sans attribut operation : rien n'est créé, data-missing.
+        // Absent node, without an operation attribute: nothing is created, data-missing.
         let r = bench
             .rpc(&a, &edit_top("running", none, "<niveau>7</niveau>"))
             .await;
         wait_error(&r, &["data-missing"]);
         assert!(bench.core.value_running("/ex:top/niveau").is_none());
-        // Avec une opération explicite, l'édition passe (le témoin).
+        // With an explicit operation, the edit passes (the witness).
         let r = bench
             .rpc(
                 &a,
@@ -2530,11 +2530,11 @@ mod tests {
             "test-only n'écrit rien"
         );
         assert_eq!(bench.core.call_count("apply_plan"), 0);
-        // Une édition invalide est refusée par le test.
+        // An invalid edit is refused by the test.
         let r = bench.rpc(&a, &edit_top("running", test, "<b>0</b>")).await;
         wait_one_error(&r);
         assert_eq!(bench.core.value_running("/ex:top/b").as_deref(), Some("2"));
-        // Sans test-only la même édition valide est écrite (le témoin).
+        // Without test-only the same valid edit is written (the witness).
         let r = bench
             .rpc(&a, &edit_top("running", "", "<nom>temporaire</nom>"))
             .await;
@@ -2548,9 +2548,9 @@ mod tests {
     // exigence: NSO-NB-NCCAPA-03
     #[tokio::test]
     async fn edit_config_error_option_all_or_nothing() {
-        // Deux équipements touchés, `sim2` refuse : aucun ne change, quelle que soit l'option d'erreur
-        // (le contrat WP402 refuse `stop-on-error` et `continue-on-error` ; la spec WP416T veut du tout
-        // ou rien : dans les deux cas, une erreur et aucun changement).
+        // Two devices touched, `sim2` refuses: none changes, whatever the error option
+        // (the WP402 contract refuses `stop-on-error` and `continue-on-error`; the WP416T spec wants all
+        // or nothing: in both cases, an error and no change).
         for option in [
             "",
             "<error-option>rollback-on-error</error-option>",
@@ -2576,8 +2576,8 @@ mod tests {
             assert_eq!(bench.core.mtu_device("sim2").as_deref(), Some("1500"));
             assert!(bench.core.applied_list().is_empty(), "option « {option} »");
         }
-        // Sans refus, les deux équipements changent ensemble dans une seule transaction (rollback-on-error
-        // est accepté par le contrat).
+        // Without refusal, the two devices change together in a single transaction (rollback-on-error
+        // is accepted by the contract).
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let r = bench
@@ -2618,7 +2618,7 @@ mod tests {
             vec!["bleu", "rouge", "vert"],
             "insert=first place l'entrée en tête"
         );
-        // `last` la place en queue.
+        // `last` places it at the end.
         let r = bench
             .rpc(
                 &a,
@@ -2638,16 +2638,16 @@ mod tests {
     async fn edit_config_violation_must_refused() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // b doit être >= a (1) : b = 0 viole le `must`.
+        // b must be >= a (1): b = 0 violates the `must`.
         let r = bench.rpc(&a, &edit_top("running", "", "<b>0</b>")).await;
         wait_error(&r, &["operation-failed", "invalid-value"]);
-        // running reste valide et inchangé.
+        // running remains valid and unchanged.
         assert_eq!(bench.core.value_running("/ex:top/b").as_deref(), Some("2"));
         assert!(validate_complete(&bench.core.running_server(), &options_validation()).is_ok());
         assert!(bench.core.applied_list().is_empty());
     }
 
-    // ================================================================== K : copie et suppression
+    // ================================================================== K: copy and deletion
 
     // exigence: BRIEF-TEST-1
     #[tokio::test]
@@ -2673,7 +2673,7 @@ mod tests {
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("cand")
         );
-        // running est égal à candidate pour le reste de la configuration.
+        // running equals candidate for the rest of the configuration.
         assert_eq!(
             entry_keys(&bench.core.running_server(), "/ex:top", "item", "name"),
             entry_keys(&bench.core.candidate_server(), "/ex:top", "item", "name")
@@ -2722,7 +2722,7 @@ mod tests {
                 .await;
             wait_error(&r, &["operation-not-supported"]);
         }
-        // Rien n'est supprimé.
+        // Nothing is deleted.
         assert_eq!(
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("coeur")
@@ -2734,7 +2734,7 @@ mod tests {
         assert_eq!(bench.core.call_count("apply_plan"), 0);
     }
 
-    // ================================================================== L : verrous
+    // ================================================================== L: locks
 
     // exigence: RFC6241-7.5-MUST-1, RFC6241-7.5-MUST-5
     #[tokio::test]
@@ -2765,7 +2765,7 @@ mod tests {
         let a = bench.session(101, "alice");
         let b = bench.session(102, "bob");
         wait_ok(&bench.rpc(&a, &lock("running")).await);
-        // Une autre session NETCONF ne peut pas écrire.
+        // Another NETCONF session cannot write.
         let r = bench
             .rpc(&b, &edit_top("running", "", "<nom>pirate</nom>"))
             .await;
@@ -2774,8 +2774,8 @@ mod tests {
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("coeur")
         );
-        // Le verrou est celui du cœur, partagé avec les autres portes : une écriture par la CLI ou
-        // RESTCONF (identité sans la session de A) est refusée aussi.
+        // The lock is the core's, shared with the other listeners: a write by the CLI or
+        // RESTCONF (identity without the session of A) is refused too.
         let lock = bench.core.lock(Datastore::Running);
         assert_eq!(lock.map(|v| v.session), Some(101));
         let restconf = Identity::new_value(
@@ -2795,7 +2795,7 @@ mod tests {
             ),
             "{denial:?}"
         );
-        // La session A qui tient le verrou écrit normalement.
+        // Session A, which holds the lock, writes normally.
         wait_ok(
             &bench
                 .rpc(&a, &edit_top("running", "", "<nom>alice</nom>"))
@@ -2813,10 +2813,10 @@ mod tests {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let b = bench.session(102, "bob");
-        // candidate est propre : le verrou passe (le témoin), puis est rendu.
+        // candidate is clean: the lock passes (the witness), then is released.
         wait_ok(&bench.rpc(&b, &lock("candidate")).await);
         wait_ok(&bench.rpc(&b, &unlock("candidate")).await);
-        // A modifie candidate : le verrou de B est refusé.
+        // A modifies candidate: B's lock is refused.
         wait_ok(
             &bench
                 .rpc(&a, &edit_top("candidate", "", "<nom>cand</nom>"))
@@ -2834,7 +2834,7 @@ mod tests {
         let a = bench.session(101, "alice");
         let b = bench.session(102, "bob");
         wait_ok(&bench.rpc(&a, &lock("running")).await);
-        // Un autre ne peut pas rendre le verrou de A.
+        // Another cannot release A's lock.
         let r = bench.rpc(&b, &unlock("running")).await;
         wait_one_error(&r);
         assert_eq!(
@@ -2843,7 +2843,7 @@ mod tests {
         );
         wait_ok(&bench.rpc(&a, &unlock("running")).await);
         assert!(bench.core.lock(Datastore::Running).is_none());
-        // Verrou non tenu : operation-failed.
+        // Lock not held: operation-failed.
         let r = bench.rpc(&a, &unlock("running")).await;
         wait_error(&r, &["operation-failed"]);
     }
@@ -2852,7 +2852,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lock_released_at_end_of_session() {
         let ssh = SshBench::start().await;
-        // Fermeture propre : close-session.
+        // Clean close: close-session.
         let mut a = ssh.connect("alice").await;
         let id_a = a.id_session();
         wait_ok(&rpc_ssh(&mut a, &lock("running")).await);
@@ -2870,7 +2870,7 @@ mod tests {
             .await,
             "le verrou est libéré à la fermeture de la session"
         );
-        // Coupure : la connexion tombe sans close-session.
+        // Drop: the connection falls without close-session.
         let mut b = ssh.connect("bob").await;
         wait_ok(&rpc_ssh(&mut b, &lock("candidate")).await);
         assert!(ssh.bench.core.lock(Datastore::Candidate).is_some());
@@ -2901,12 +2901,12 @@ mod tests {
     async fn lock_during_transaction_in_progress() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // Une écriture d'une autre porte est en cours : le lock est refusé, jamais posé au milieu.
+        // A write from another listener is in progress: the lock is refused, never taken in the middle.
         bench.core.simulate_transaction_in_progress(true);
         let r = bench.rpc(&a, &lock("running")).await;
         wait_error(&r, &["lock-denied"]);
         assert!(bench.core.lock(Datastore::Running).is_none());
-        // La transaction finie, le lock passe.
+        // Transaction finished, the lock passes.
         bench.core.simulate_transaction_in_progress(false);
         wait_ok(&bench.rpc(&a, &lock("running")).await);
         assert!(bench.core.lock(Datastore::Running).is_some());
@@ -2929,10 +2929,10 @@ mod tests {
         )
         .await;
         wait_ok(&r);
-        // La session B est fermée : son prochain échange échoue.
+        // Session B is closed: its next exchange fails.
         let sequence = rpc_ssh_result(&mut b, "<get/>").await;
         assert!(sequence.is_err(), "la session tuée est fermée");
-        // Ses verrous sont libérés et elle quitte le registre.
+        // Its locks are released and it leaves the registry.
         let core = Arc::clone(&ssh.bench.core);
         assert!(
             wait(Duration::from_secs(5), || core
@@ -2952,7 +2952,7 @@ mod tests {
             })
             .await
         );
-        // A reste utilisable.
+        // A remains usable.
         wait_ok(&rpc_ssh(&mut a, &lock("running")).await);
         ssh.stop().await;
     }
@@ -2972,7 +2972,7 @@ mod tests {
             )
             .await;
         wait_error(&r, &["invalid-value"]);
-        // Une session inconnue : invalid-value aussi.
+        // An unknown session: invalid-value too.
         let r = bench
             .rpc(
                 &a,
@@ -2980,7 +2980,7 @@ mod tests {
             )
             .await;
         wait_error(&r, &["invalid-value"]);
-        // Rien n'est tué.
+        // Nothing is killed.
         assert!(bench.context.sessions.list_entries().iter().any(|s| s.id == a.id));
     }
 
@@ -3021,7 +3021,7 @@ mod tests {
         ssh.stop().await;
     }
 
-    // ================================================================== P : candidate et commit
+    // ================================================================== P: candidate and commit
 
     // exigence: BRIEF-TEST-1
     #[tokio::test]
@@ -3148,7 +3148,7 @@ mod tests {
         );
         let r = bench.rpc(&a, "<commit/>").await;
         wait_one_error(&r);
-        // running et les équipements sont inchangés.
+        // running and the devices are unchanged.
         assert_eq!(
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("coeur")
@@ -3170,13 +3170,13 @@ mod tests {
                     .rpc(&a, &edit_top("candidate", "", "<nom>cand</nom>"))
                     .await,
             );
-            // B ne peut pas verrouiller un candidate modifié : on verrouille running ou on fait
-            // verrouiller candidate par B avant la modification d'A.
+            // B cannot lock a modified candidate: we lock running, or have
+            // candidate locked by B before A's modification.
             if ds == "candidate" {
                 wait_ok(&bench.rpc(&a, "<discard-changes/>").await);
                 wait_ok(&bench.rpc(&b, &lock("candidate")).await);
-                // A écrit dans le cœur de test : candidate verrouillé par B, la modification est refusée,
-                // donc on prépare l'état par la modification du cœur avant le verrou.
+                // A writes into the test core: candidate locked by B, the modification is refused,
+                // so the state is prepared by the modification of the core before the lock.
                 bench.core.set_running("/ex:top/niveau", "6");
             } else {
                 wait_ok(&bench.rpc(&b, &lock("running")).await);
@@ -3230,32 +3230,32 @@ mod tests {
     async fn validate_candidate() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // candidate valide : <ok/>.
+        // valid candidate: <ok/>.
         wait_ok(
             &bench
                 .rpc(&a, "<validate><source><candidate/></source></validate>")
                 .await,
         );
-        // candidate qui viole le `must` : rpc-error.
+        // candidate that violates the `must`: rpc-error.
         wait_ok(&bench.rpc(&a, &edit_top("candidate", "", "<b>0</b>")).await);
         let r = bench
             .rpc(&a, "<validate><source><candidate/></source></validate>")
             .await;
         wait_one_error(&r);
         assert_eq!(r.app_tag().as_deref(), Some("b-trop-petit"), "{}", r.raw);
-        // Corrigé, il redevient valide.
+        // Corrected, it becomes valid again.
         wait_ok(&bench.rpc(&a, &edit_top("candidate", "", "<b>3</b>")).await);
         wait_ok(
             &bench
                 .rpc(&a, "<validate><source><candidate/></source></validate>")
                 .await,
         );
-        // Rien n'a été écrit dans running.
+        // Nothing was written to running.
         assert_eq!(bench.core.value_running("/ex:top/b").as_deref(), Some("2"));
         assert!(bench.core.applied_list().is_empty());
     }
 
-    // ================================================================== Y : commit confirmé
+    // ================================================================== Y: confirmed commit
 
     // exigence: RFC6241-8.4.1-MUST-1
     #[tokio::test]
@@ -3289,14 +3289,14 @@ mod tests {
             applied_list[0].confirmed.as_ref().map(|c| c.timeout),
             Some(Duration::from_secs(2))
         );
-        // Une seconde après : pas trop tôt (échéance à 2 s).
+        // One second later: not too early (deadline at 2 s).
         bench.core.advance(1);
         assert_eq!(
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("essai")
         );
         assert!(bench.core.confirmation_pending());
-        // Trois secondes en tout : l'échéance est passée, tout revient à l'état d'avant.
+        // Three seconds in total: the deadline has passed, everything returns to the earlier state.
         bench.core.advance(2);
         assert_eq!(
             bench.core.value_running("/ex:top/nom").as_deref(),
@@ -3321,14 +3321,14 @@ mod tests {
             )
             .await,
         );
-        // Une autre session ne confirme pas.
+        // Another session does not confirm.
         let r = rpc_ssh(&mut b, "<commit/>").await;
         wait_one_error(&r);
         assert!(ssh.bench.core.confirmation_pending());
-        // La même session confirme.
+        // The same session confirms.
         wait_ok(&rpc_ssh(&mut a, "<commit/>").await);
         assert!(!ssh.bench.core.confirmation_pending());
-        // Le délai passe : rien n'est annulé.
+        // The timeout passes: nothing is cancelled.
         ssh.bench.core.advance(1000);
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
@@ -3352,15 +3352,15 @@ mod tests {
             )
             .await,
         );
-        // Un mauvais persist-id est refusé et le commit reste en attente.
+        // A wrong persist-id is refused and the commit remains pending.
         let r = rpc_ssh(&mut b, "<commit><persist-id>zzz</persist-id></commit>").await;
         wait_error(&r, &["invalid-value"]);
         assert!(ssh.bench.core.confirmation_pending());
-        // Sans persist-id : refusé aussi (le commit a un persist).
+        // Without persist-id: refused too (the commit has a persist).
         let r = rpc_ssh(&mut b, "<commit/>").await;
         wait_one_error(&r);
         assert!(ssh.bench.core.confirmation_pending());
-        // Le bon persist-id, depuis une autre session : confirmé.
+        // The right persist-id, from another session: confirmed.
         wait_ok(&rpc_ssh(&mut b, "<commit><persist-id>abc</persist-id></commit>").await);
         assert!(!ssh.bench.core.confirmation_pending());
         ssh.bench.core.advance(1000);
@@ -3375,7 +3375,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn commit_confirmed_session_closed() {
         let ssh = SshBench::start().await;
-        // Sans persist : la fermeture de la session restaure la config.
+        // Without persist: closing the session restores the config.
         let mut a = ssh.connect("alice").await;
         wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>essai</nom>")).await);
         wait_ok(
@@ -3399,7 +3399,7 @@ mod tests {
             .await,
             "config restaurée à la fermeture de la session"
         );
-        // Avec persist : rien n'est restauré tant que le délai court.
+        // With persist: nothing is restored while the timeout runs.
         let mut c = ssh.connect("carole").await;
         wait_ok(&rpc_ssh(&mut c, &edit_top("candidate", "", "<nom>durable</nom>")).await);
         wait_ok(
@@ -3424,7 +3424,7 @@ mod tests {
             Some("durable")
         );
         assert!(ssh.bench.core.confirmation_pending());
-        // Le délai échu, le retour arrière a lieu.
+        // The timeout expired, the rollback takes place.
         ssh.bench.core.advance(601);
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
@@ -3436,7 +3436,7 @@ mod tests {
     // exigence: RFC6241-8.4.1-MUST-5
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn commit_confirmed_restart() {
-        // Sans persist : l'arrêt du serveur ferme les sessions, le commit non confirmé est annulé.
+        // Without persist: stopping the server closes the sessions, the unconfirmed commit is cancelled.
         let ssh = SshBench::start().await;
         let mut a = ssh.connect("alice").await;
         wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>essai</nom>")).await);
@@ -3463,8 +3463,8 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&folder);
 
-        // Avec persist : le commit survit à l'arrêt du serveur et le redémarrage (reprise du stockage
-        // par le cœur) le restaure.
+        // With persist: the commit survives the server stop and the restart (resumption of the storage
+        // by the core) restores it.
         let ssh = SshBench::start().await;
         let mut c = ssh.connect("carole").await;
         wait_ok(&rpc_ssh(&mut c, &edit_top("candidate", "", "<nom>durable</nom>")).await);
@@ -3508,14 +3508,14 @@ mod tests {
             )
             .await,
         );
-        // Une autre session ne peut pas annuler.
+        // Another session cannot cancel.
         let r = rpc_ssh(&mut b, "<cancel-commit/>").await;
         wait_one_error(&r);
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
             Some("essai")
         );
-        // La même session annule : restauration.
+        // The same session cancels: restoration.
         wait_ok(&rpc_ssh(&mut a, "<cancel-commit/>").await);
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
@@ -3556,7 +3556,7 @@ mod tests {
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("essai")
         );
-        // Le bon persist-id, depuis une autre session : annulé.
+        // The right persist-id, from another session: cancelled.
         wait_ok(
             &bench
                 .rpc(
@@ -3582,7 +3582,7 @@ mod tests {
                 .await,
         );
         wait_ok(&bench.rpc(&a, "<commit><confirmed/></commit>").await);
-        // La valeur lue dans l'état du commit en attente, sans attendre.
+        // The value read from the state of the pending commit, without waiting.
         let state = bench
             .core
             .confirmation_state()
@@ -3600,7 +3600,7 @@ mod tests {
                 persist: None
             })
         );
-        // Un confirm-timeout explicite est transmis tel quel.
+        // An explicit confirm-timeout is passed through as is.
         bench.core.advance(1000);
         wait_ok(
             &bench
@@ -3631,7 +3631,7 @@ mod tests {
     async fn defaults_capability_in_hello() {
         let ssh = SshBench::start().await;
         let mut a = ssh.connect("alice").await;
-        // Le hello du serveur : l'URI de capacité exacte, avec le paramètre `basic-mode`.
+        // The server hello: the exact capability URI, with the parameter `basic-mode`.
         let capabilities = a.capabilities_server().to_vec();
         assert!(
             capabilities.iter().any(|c| c == URI_WITH_DEFAULTS),
@@ -3641,7 +3641,7 @@ mod tests {
             URI_WITH_DEFAULTS.contains("basic-mode=explicit"),
             "un seul mode de base annoncé"
         );
-        // Les capacités du contrat sont toutes annoncées, dans le hello aussi.
+        // All the contract's capabilities are announced, in the hello too.
         for expected_value in capabilities_announced("x")
             .iter()
             .filter(|c| !c.contains("content-id="))
@@ -3651,7 +3651,7 @@ mod tests {
                 "{expected_value} absente du hello"
             );
         }
-        // Le module `ietf-netconf-with-defaults` est annoncé (liste des schémas) et implémenté (servi).
+        // The module `ietf-netconf-with-defaults` is announced (schema list) and implemented (served).
         let r = rpc_ssh(&mut a, &get_monitoring("<schemas/>")).await;
         let schemas = schemas_announced(&r);
         assert!(
@@ -3676,7 +3676,7 @@ mod tests {
         ssh.stop().await;
     }
 
-    /// Les paires (identifiant, version) du `get` de `/netconf-state/schemas`.
+    /// The pairs (identifier, version) of the `get` of `/netconf-state/schemas`.
     fn schemas_announced(r: &Rep) -> Vec<(String, String)> {
         data_of(r)
             .descendants("schema")
@@ -3696,10 +3696,10 @@ mod tests {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let filter = filter_top("<nom/><niveau/>");
-        // Mode de base explicit : `level` jamais écrit n'est pas rapporté.
+        // Explicit base mode: `level` never written is not reported.
         let r = bench.rpc(&a, &get_config("running", &filter)).await;
         assert!(top_of(&r).child("niveau").is_none(), "{}", r.raw);
-        // Même réponse avec `explicit` demandé : c'est le mode de base.
+        // Same response with `explicit` requested: this is the base mode.
         let explicit = format!(
             "<get-config><source><running/></source>{filter}{}</get-config>",
             with_defaults("explicit")
@@ -3708,7 +3708,7 @@ mod tests {
         assert!(r2.errors().is_empty(), "{}", r2.raw);
         assert!(top_of(&r2).child("niveau").is_none(), "{}", r2.raw);
         assert_eq!(top_of(&r2).text_of("nom").as_deref(), Some("coeur"));
-        // Écrit par le client à son défaut, il est rapporté sans paramètre.
+        // Written by the client at its default, it is reported without parameter.
         bench.core.set_running("/ex:top/niveau", "5");
         let r = bench.rpc(&a, &get_config("running", &filter)).await;
         assert_eq!(
@@ -3754,7 +3754,7 @@ mod tests {
             "pas de marque en report-all : {}",
             r.raw
         );
-        // Le paramètre est accepté pour chaque mode pris en charge.
+        // The parameter is accepted for each supported mode.
         for mode in ["report-all", "trim", "explicit", "report-all-tagged"] {
             let r = bench
                 .rpc(&a, &get_config_defaults(mode, &filter_top("<nom/>")))
@@ -3768,7 +3768,7 @@ mod tests {
     async fn defaults_trim() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // Un nœud écrit par le client à son défaut n'est pas rapporté en trim.
+        // A node written by the client at its default is not reported in trim.
         bench.core.set_running("/ex:top/niveau", "5");
         let r = bench
             .rpc(
@@ -3784,7 +3784,7 @@ mod tests {
             r.raw
         );
         assert_eq!(top.text_of("nom").as_deref(), Some("coeur"));
-        // Une valeur différente du défaut est rapportée.
+        // A value different from the default is reported.
         bench.core.set_running("/ex:top/niveau", "8");
         let r = bench
             .rpc(&a, &get_config_defaults("trim", &filter_top("<niveau/>")))
@@ -3795,7 +3795,7 @@ mod tests {
             "{}",
             r.raw
         );
-        // Donnée d'état égale à son défaut : absente en trim, présente en explicit.
+        // State data equal to its default: absent in trim, present in explicit.
         let r = bench
             .rpc(
                 &a,
@@ -3827,10 +3827,10 @@ mod tests {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let filter = filter_top("<niveau/>");
-        // Mis par le serveur (jamais écrit) : pas rapporté.
+        // Set by the server (never written): not reported.
         let r = bench.rpc(&a, &get_config_defaults("explicit", &filter)).await;
         assert!(top_of(&r).child("niveau").is_none(), "{}", r.raw);
-        // Écrit par le client à son défaut : rapporté.
+        // Written by the client at its default: reported.
         bench.core.set_running("/ex:top/niveau", "5");
         let r = bench.rpc(&a, &get_config_defaults("explicit", &filter)).await;
         assert_eq!(
@@ -3839,7 +3839,7 @@ mod tests {
             "{}",
             r.raw
         );
-        // Donnée d'état à son défaut : rapportée.
+        // State data at its default: reported.
         let r = bench
             .rpc(
                 &a,
@@ -3862,7 +3862,7 @@ mod tests {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let filter = filter_top("<niveau/>");
-        // Mis par le serveur à son défaut : porte default="true" dans l'espace de noms du module.
+        // Set by the server at its default: carries default="true" in the namespace of the module.
         let r = bench
             .rpc(&a, &get_config_defaults("report-all-tagged", &filter))
             .await;
@@ -3877,7 +3877,7 @@ mod tests {
             "default=\"true\" attendu ({brand:?}) : {}",
             r.raw
         );
-        // Écrit par le client : pas de marque.
+        // Written by the client: no mark.
         bench.core.set_running("/ex:top/niveau", "5");
         let r = bench
             .rpc(&a, &get_config_defaults("report-all-tagged", &filter))
@@ -3886,7 +3886,7 @@ mod tests {
             .child("niveau")
             .unwrap_or_else(|| panic!("niveau attendu : {}", r.raw));
         assert_eq!(level.attribute(NS_WD, "default"), None, "{}", r.raw);
-        // L'attribut est accepté en entrée.
+        // The attribute is accepted as input.
         let r = bench
             .rpc(
                 &a,
@@ -3947,7 +3947,7 @@ mod tests {
     async fn defaults_explicit_create_set_by_server() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // `level` n'a jamais été écrit : il n'existe que par le défaut du serveur.
+        // `level` was never written: it exists only through the server default.
         let r = bench
             .rpc(
                 &a,
@@ -3999,7 +3999,7 @@ mod tests {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         bench.core.set_running("/ex:top/niveau", "8");
-        // `report-all-tagged` est annoncé : l'attribut est accepté ; le nœud revient à son défaut.
+        // `report-all-tagged` is announced: the attribute is accepted; the node returns to its default.
         let r = bench
             .rpc(
                 &a,
@@ -4030,7 +4030,7 @@ mod tests {
     async fn defaults_attribute_default_value_equal_or_not() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // Valeur égale au défaut : accepté.
+        // Value equal to the default: accepted.
         let r = bench
             .rpc(
                 &a,
@@ -4038,7 +4038,7 @@ mod tests {
             )
             .await;
         wait_ok(&r);
-        // Valeur différente du défaut (7 au lieu de 5) : invalid-value.
+        // Value different from the default (7 instead of 5): invalid-value.
         let r = bench
             .rpc(
                 &a,
@@ -4046,7 +4046,7 @@ mod tests {
             )
             .await;
         wait_error(&r, &["invalid-value"]);
-        // `default` avec delete : invalid-value.
+        // `default` with delete: invalid-value.
         let r = bench
             .rpc(
                 &a,
@@ -4067,7 +4067,7 @@ mod tests {
     async fn defaults_attribute_default_operation_effective() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // L'opération effective doit être create, merge ou replace : `remove` et `none` sont refusés.
+        // The effective operation must be create, merge or replace: `remove` and `none` are refused.
         let r = bench
             .rpc(
                 &a,
@@ -4090,7 +4090,7 @@ mod tests {
             )
             .await;
         wait_error(&r, &["invalid-value"]);
-        // Les trois opérations permises passent.
+        // The three permitted operations pass.
         for operation in ["merge", "replace", "create"] {
             let bench = Bench::new();
             let a = bench.session(101, "alice");
@@ -4108,7 +4108,7 @@ mod tests {
                 .await;
             wait_ok(&r);
         }
-        // Un `create` avec `default` reste un `create` : le nœud déjà présent est une erreur.
+        // A `create` with `default` remains a `create`: the node already present is an error.
         bench.core.set_running("/ex:top/niveau", "5");
         let r = bench
             .rpc(
@@ -4130,7 +4130,7 @@ mod tests {
     async fn defaults_create_existing_and_write_default() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // `create` d'un nœud existant : erreur.
+        // `create` of an existing node: error.
         let r = bench
             .rpc(
                 &a,
@@ -4138,7 +4138,7 @@ mod tests {
             )
             .await;
         wait_error(&r, &["data-exists"]);
-        // Écrire la valeur par défaut d'un nœud est accepté ; en mode de base explicit elle est gardée.
+        // Writing the default value of a node is accepted; in explicit base mode it is kept.
         let r = bench
             .rpc(&a, &edit_top("running", "", "<niveau>5</niveau>"))
             .await;
@@ -4185,7 +4185,7 @@ mod tests {
                 "default=\"{lexical}\" remet le défaut"
             );
         }
-        // Une valeur qui n'est pas un booléen XML est refusée.
+        // A value that is not an XML boolean is refused.
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let r = bench
@@ -4202,7 +4202,7 @@ mod tests {
     async fn defaults_copy_config_ignores_parameter() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // candidate porte un nœud écrit par le client à son défaut.
+        // candidate carries a node written by the client at its default.
         wait_ok(
             &bench
                 .rpc(&a, &edit_top("candidate", "", "<niveau>5</niveau>"))
@@ -4218,13 +4218,13 @@ mod tests {
             )
             .await;
         wait_ok(&r);
-        // Le paramètre est ignoré : le mode de base (explicit) garde le nœud écrit à son défaut.
+        // The parameter is ignored: the base mode (explicit) keeps the node written at its default.
         assert_eq!(
             bench.core.value_running("/ex:top/niveau").as_deref(),
             Some("5"),
             "trim n'est pas appliqué à une copie"
         );
-        // Une valeur non prise en charge est ignorée de même (le paramètre n'est pas lu).
+        // An unsupported value is ignored likewise (the parameter is not read).
         wait_ok(
             &bench
                 .rpc(&a, &edit_top("candidate", "", "<niveau>6</niveau>"))
@@ -4246,7 +4246,7 @@ mod tests {
         );
     }
 
-    // ================================================================== N : surveillance (RFC 6022)
+    // ================================================================== N: monitoring (RFC 6022)
 
     // exigence: RFC6022-2-MUST-1, NSO-NB-NCEXT-17
     #[tokio::test]
@@ -4263,7 +4263,7 @@ mod tests {
             }
             format!("<get-schema xmlns=\"{NS_MONITORING}\">{body}</get-schema>")
         };
-        // Un module servi : le texte du module.
+        // A served module: the text of the module.
         let r = bench
             .rpc(&a, &get_schema("ex", Some("2025-01-10"), Some("yang")))
             .await;
@@ -4271,10 +4271,10 @@ mod tests {
         let data = data_of(&r);
         assert_eq!(data.space, NS_MONITORING, "{}", r.raw);
         assert_eq!(data.text, EXAMPLE_YANG, "le texte du module : {}", r.raw);
-        // Sans version ni format : la révision courante, format yang.
+        // Without version or format: the current revision, yang format.
         let r = bench.rpc(&a, &get_schema("ex", None, None)).await;
         assert_eq!(data_of(&r).text, EXAMPLE_YANG, "{}", r.raw);
-        // Un module IETF servi.
+        // A served IETF module.
         let r = bench
             .rpc(
                 &a,
@@ -4287,7 +4287,7 @@ mod tests {
             "{}",
             r.raw
         );
-        // Module inconnu, version inconnue, format non yang : invalid-value.
+        // Unknown module, unknown version, non-yang format: invalid-value.
         for request in [
             get_schema("module-inconnu", None, Some("yang")),
             get_schema("ex", Some("1999-01-01"), Some("yang")),
@@ -4296,7 +4296,7 @@ mod tests {
             let r = bench.rpc(&a, &request).await;
             wait_error(&r, &["invalid-value"]);
         }
-        // Un module d'équipement (licence non validée) : refusé comme inconnu, son texte n'est jamais servi.
+        // A device module (license not validated): refused as unknown, its text is never served.
         let r = bench
             .rpc(&a, &get_schema("eq", Some("2025-01-10"), Some("yang")))
             .await;
@@ -4318,7 +4318,7 @@ mod tests {
             .map(|c| c.net_text())
             .collect();
         assert!(!list.is_empty(), "{}", r.raw);
-        // Toutes les capacités échangées à l'ouverture figurent dans la liste.
+        // All the capabilities exchanged at opening appear in the list.
         for c in &hello {
             assert!(
                 list.iter().any(|l| l == c),
@@ -4342,7 +4342,7 @@ mod tests {
         let r = bench.rpc(&a, &get_monitoring("<schemas/>")).await;
         assert!(r.errors().is_empty(), "{}", r.raw);
         let schemas = schemas_announced(&r);
-        // Chaque module du schéma du serveur est rapporté avec sa révision.
+        // Each module of the server schema is reported with its revision.
         for m in bench.core.schema_server().modules() {
             let version = m.revision.clone().unwrap_or_default();
             assert!(
@@ -4351,7 +4351,7 @@ mod tests {
                 m.name
             );
         }
-        // Les modules IETF servis par le serveur lui-même, avec leur révision.
+        // The IETF modules served by the server itself, with their revision.
         assert!(
             schemas.contains(&(
                 "ietf-netconf-monitoring".to_owned(),
@@ -4366,10 +4366,10 @@ mod tests {
             )),
             "{schemas:?}"
         );
-        // Aucune version n'est rapportée deux fois.
+        // No version is reported twice.
         let uniques: BTreeSet<&(String, String)> = schemas.iter().collect();
         assert_eq!(uniques.len(), schemas.len(), "{schemas:?}");
-        // Chaque entrée dit son format et son espace de noms.
+        // Each entry states its format and its namespace.
         for s in data_of(&r).descendants("schema") {
             assert_eq!(s.text_of("format").as_deref(), Some("yang"), "{}", r.raw);
             assert!(s.child("namespace").is_some(), "{}", r.raw);
@@ -4392,13 +4392,13 @@ mod tests {
             .collect();
         let expected_all: BTreeSet<String> = [a.id, b.id].iter().map(u32::to_string).collect();
         assert_eq!(ids, expected_all, "toutes les sessions actives : {}", r.raw);
-        // La session courante est dans la liste, avec son utilisateur.
+        // The current session is in the list, with its user.
         let current_entry = sessions
             .iter()
             .find(|s| s.text_of("session-id").as_deref() == Some(a.id.to_string().as_str()))
             .unwrap_or_else(|| panic!("session courante absente : {}", r.raw));
         assert_eq!(current_entry.text_of("username").as_deref(), Some("alice"));
-        // Une session fermée quitte la liste.
+        // A closed session leaves the list.
         bench.context.sessions.close(b.id);
         let r = bench.rpc(&a, &get_monitoring("<sessions/>")).await;
         let ids: BTreeSet<String> = data_of(&r)

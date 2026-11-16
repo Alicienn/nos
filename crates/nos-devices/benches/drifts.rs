@@ -1,8 +1,8 @@
-//! Banc de mesure Criterion « ecarts » (WP122).
+//! Criterion measurement bench « ecarts » (WP122).
 //!
-//! Mesures requises :
-//! - `drifts_comparison_50k` : normalisation + comparaison seules, config inchangée de 50 000 lignes, en mémoire ;
-//! - `drifts_simulator_50k` : détection complète contre le simulateur `nos-testkit` local, sans lenteur, même config.
+//! Required measurements:
+//! - `drifts_comparison_50k`: normalization + comparison only, unchanged 50,000-line config, in memory;
+//! - `drifts_simulator_50k`: full detection against the local simulator `nos-testkit`, without slowdown, same config.
 
 use std::hint::black_box;
 use std::sync::Arc;
@@ -58,7 +58,7 @@ fn bench_ctx() -> Arc<YangContext> {
     Arc::new(ok_or_panic(builder.compile(), "compilation YANG"))
 }
 
-/// Prépare un arbre de 50 000 feuilles (25 000 items x 2 feuilles : id + val).
+/// Prepares a tree of 50,000 leaves (25,000 items x 2 leaves: id + val).
 fn prepare_tree_50k(ctx: &Arc<YangContext>) -> DataTree {
     let mut a = DataTree::new(Arc::clone(ctx));
     for i in 0..25_000u32 {
@@ -74,7 +74,7 @@ fn prepare_tree_50k(ctx: &Arc<YangContext>) -> DataTree {
     a
 }
 
-/// Prépare l'arbre XML équivalent pour le simulateur.
+/// Prepares the equivalent XML tree for the simulator.
 fn prepare_xml_data_50k() -> NodeXml {
     let mut container = NodeXml::element(Some(NS), "ecarts");
     for i in 0..25_000u32 {
@@ -137,7 +137,7 @@ fn drifts_comparison_50k(c: &mut Criterion) {
     let kept = prepare_tree_50k(&ctx);
     let read_data = kept.clone();
 
-    // Vérification hors de la boucle mesurée
+    // Check outside the measured loop.
     let d = ok_or_panic(compare(&kept, &read_data, DefaultMode::Reduce), "comparer");
     assert!(d.is_empty(), "la config inchangée doit donner diff vide");
 
@@ -255,7 +255,7 @@ fn drifts_simulator_50k(c: &mut Criterion) {
 
         let connector = NetconfConnector::per_profile(profile);
 
-        // Vérification à blanc que tout fonctionne
+        // Dry run to check that everything works.
         let report = ok_or_panic(
             verify_drifts(&connector, &eq, None, &ctx, &store).await,
             "première vérification d'écarts",

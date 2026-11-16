@@ -1,15 +1,15 @@
-//! Cycle de vie d'un service : création, modification, suppression en une transaction (contrat de
-//! WP302, corps de WP316).
+//! Lifecycle of a service: creation, modification, deletion in one transaction (contract of
+//! WP302, body of WP316).
 //!
-//! - [`CycleServices::compute`] est **pure** : ni connexion, ni magasin, ni horloge ;
-//! - [`CycleServices::schedule`] construit la `Transaction` de `nos-txn` et la planifie, **sans
-//!   connexion** ;
-//! - [`CycleServices::apply`] applique, la mémoire de service entrant dans le même commit final du
-//!   magasin que les configs (annexe de transaction, WP325).
+//! - [`CycleServices::compute`] is **pure**: no connection, no store, no clock;
+//! - [`CycleServices::schedule`] builds the `Transaction` of `nos-txn` and schedules it, **without
+//!   connection**;
+//! - [`CycleServices::apply`] applies, the incoming service memory entering the same final store commit
+//!   as the configs (transaction annex, WP325).
 //!
-//! `nos-services` ne dépend pas de `nos-connect` : `TransactionContext<C: Connector>` ne peut pas
-//! apparaître ici. [`TransactionExecutor`] est la petite porte que `nos-server` (WP323) réalise
-//! au-dessus d'un `TransactionContext`. Déroulé de FASTMAP pas à pas : proposition §5.
+//! `nos-services` does not depend on `nos-connect`: `TransactionContext<C: Connector>` cannot
+//! appear here. [`TransactionExecutor`] is the small gate that `nos-server` (WP323) implements
+//! on top of a `TransactionContext`. Step-by-step FASTMAP walkthrough: proposal §5.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -37,10 +37,10 @@ use crate::template::evaluation::{
     TemplateContext, DeviceEffect, SchemasProvider, TemplateLimits,
 };
 
-/// Limite maximale d'opérations acceptées par un calcul de cycle de service.
+/// Maximum operation limit accepted by a service cycle computation.
 pub const OPERATIONS_LIMIT: usize = 1_000_000;
 
-/// Une opération demandée sur une instance, avec son point de service.
+/// A requested operation on an instance, with its service point.
 ///
 /// ```
 /// use nos_services::cycle::OperationService;
@@ -52,29 +52,29 @@ pub const OPERATIONS_LIMIT: usize = 1_000_000;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperationService {
-    /// Crée l'instance (elle ne doit pas être dans la mémoire, elle doit être dans les données).
+    /// Creates the instance (it must not be in memory, it must be in the data).
     Create {
-        /// L'instance.
+        /// The instance.
         instance: IdInstance,
-        /// Son point de service.
+        /// Its service point.
         point: String,
     },
-    /// Modifie l'instance (défaire, réévaluer).
+    /// Modifies the instance (undo, re-evaluate).
     Modify {
-        /// L'instance.
+        /// The instance.
         instance: IdInstance,
-        /// Son point de service.
+        /// Its service point.
         point: String,
     },
-    /// Supprime l'instance (défaire).
+    /// Deletes the instance (undo).
     Delete {
-        /// L'instance.
+        /// The instance.
         instance: IdInstance,
     },
 }
 
 impl OperationService {
-    /// L'instance visée. Fonction écrite.
+    /// The targeted instance. Function written.
     ///
     /// ```
     /// # fn exemple(o: &nos_services::cycle::OperationService) {
@@ -90,12 +90,12 @@ impl OperationService {
     }
 }
 
-/// Entrée de `compute` : tout est emprunté, rien n'est modifié.
+/// Input of `compute`: everything is borrowed, nothing is modified.
 ///
-/// `data` : la vue de données de NSO **après** l'opération (instances de service, et
-/// `/ncs:devices` projeté par WP311) ; `configs` : les copies gardées des équipements **avant**
-/// l'opération (un équipement absent de la table est vu avec une config vide) ; `memory` : la mémoire
-/// avant l'opération.
+/// `data`: the NSO data view **after** the operation (service instances, and
+/// `/ncs:devices` projected by WP311); `configs`: the guarded copies of the devices **before**
+/// the operation (a device absent from the table is seen with an empty config); `memory`: the memory
+/// before the operation.
 ///
 /// ```no_run
 /// use nos_services::cycle::CycleEntry;
@@ -107,18 +107,18 @@ impl OperationService {
 /// ```
 #[derive(Clone, Copy)]
 pub struct CycleEntry<'a> {
-    /// Vue de données après l'opération.
+    /// Data view after the operation.
     pub data: &'a DataTree,
-    /// Configs gardées des équipements avant l'opération.
+    /// Guarded configs of the devices before the operation.
     pub configs: &'a DevicesState,
-    /// Mémoire avant l'opération.
+    /// Memory before the operation.
     pub memory: &'a ServiceMemory,
-    /// Opérations demandées.
+    /// Requested operations.
     pub operations: &'a [OperationService],
 }
 
 impl std::fmt::Debug for CycleEntry<'_> {
-    /// Tailles seulement (jamais de valeur de config).
+    /// Sizes only (never any config value).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EntreeCycle")
             .field("noeuds_donnees", &self.data.size())
@@ -129,7 +129,7 @@ impl std::fmt::Debug for CycleEntry<'_> {
     }
 }
 
-/// Avertissement d'un calcul (jamais une erreur).
+/// Warning from a computation (never an error).
 ///
 /// ```
 /// use nos_services::cycle::ServiceWarning;
@@ -141,19 +141,19 @@ impl std::fmt::Debug for CycleEntry<'_> {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceWarning {
-    /// Deux instances écrivent des valeurs différentes dans la même feuille : la dernière appliquée
-    /// (ordre des `IdInstance`) l'emporte (`NSO-SERVICE-MODIFY-04`).
+    /// Two instances write different values into the same leaf: the last applied
+    /// (order of the `IdInstance`) wins (`NSO-SERVICE-MODIFY-04`).
     ConcurrentWrite {
-        /// Équipement.
+        /// Device.
         device: String,
-        /// Feuille.
+        /// Leaf.
         path: nos_data::path::DataPath,
-        /// Instances aux valeurs différentes, triées.
+        /// Instances with different values, sorted.
         instances: Vec<IdInstance>,
     },
 }
 
-/// Résultat de `compute` : ce que ferait la demande, sans rien avoir fait.
+/// Result of `compute`: what the request would do, without having done anything.
 ///
 /// ```no_run
 /// # fn exemple(p: &nos_services::cycle::PlanService) {
@@ -172,9 +172,9 @@ pub struct PlanService {
 }
 
 impl PlanService {
-    /// Construit un plan à partir de ses parties, sans contrôle (WP316 s'en sert ; les tests de mise en
-    /// forme aussi). Invariant que l'appelant respecte : `targets` et `differences` ont les mêmes clés.
-    /// Fonction écrite.
+    /// Builds a plan from its parts, without checking (WP316 uses it;
+    /// the formatting tests too). Invariant that the caller respects:
+    /// `targets` and `differences` have the same keys. Function written.
     pub fn from_parts(
         operations: Vec<OperationService>,
         differences: BTreeMap<String, Difference>,
@@ -195,15 +195,15 @@ impl PlanService {
         }
     }
 
-    /// XML des données de chaque instance `Create` ou `Modify` du plan (sous-arbre de l'instance dans
-    /// `entry.data`, encodé compact) : c'est le contenu des annexes de données de service.
-    /// Fonction écrite.
+    /// XML of the data of each instance `Create` or `Modify` of the plan (subtree of the instance in
+    /// `entry.data`, compact encoding): this is the content of the service data annexes.
+    /// Function written.
     pub fn data_instances(&self) -> &BTreeMap<IdInstance, String> {
         &self.data_instances
     }
 
-    /// Instances touchées par l'opération (celles de `operations()`) : ce sont les **seules** dont les
-    /// annexes sont écrites. Fonction écrite.
+    /// Instances touched by the operation (those of `operations()`): these are the **only** ones whose
+    /// annexes are written. Function written.
     pub fn modified_instances(&self) -> BTreeSet<IdInstance> {
         self.operations
             .iter()
@@ -211,59 +211,59 @@ impl PlanService {
             .collect()
     }
 
-    /// Différences nettes, un équipement seulement s'il a une différence non vide. Fonction écrite.
+    /// Net differences, one device only if it has a non-empty difference. Function written.
     pub fn differences(&self) -> &BTreeMap<String, Difference> {
         &self.differences
     }
 
-    /// Config voulue des équipements à différence non vide (mêmes clés que `differences`). Fonction
-    /// écrite.
+    /// Desired config of the devices with a non-empty difference (same keys as `differences`). Function
+    /// written.
     pub fn targets(&self) -> &DevicesState {
         &self.targets
     }
 
-    /// Mémoire après la demande. Fonction écrite.
+    /// Memory after the request. Function written.
     pub fn memory_after(&self) -> &ServiceMemory {
         &self.memory_after
     }
 
-    /// `true` si la mémoire après la demande diffère de celle d'avant (même quand aucun équipement ne
-    /// change : création identique à une instance existante). Fonction écrite.
+    /// `true` if the memory after the request differs from the one before (even when no device
+    /// changes: creation identical to an existing instance). Function written.
     pub fn memory_modified(&self) -> bool {
         self.memory_modified
     }
 
-    /// Équipements à différence non vide. Fonction écrite.
+    /// Devices with a non-empty difference. Function written.
     pub fn touched_devices(&self) -> BTreeSet<String> {
         self.differences.keys().cloned().collect()
     }
 
-    /// Opérations traitées, triées par instance. Fonction écrite.
+    /// Operations processed, sorted by instance. Function written.
     pub fn operations(&self) -> &[OperationService] {
         &self.operations
     }
 
-    /// Avertissements, triés par (équipement, chemin). Fonction écrite.
+    /// Warnings, sorted by (device, path). Function written.
     pub fn warnings(&self) -> &[ServiceWarning] {
         &self.warnings
     }
 
-    /// `true` si aucun équipement n'a de différence (la mémoire peut tout de même changer). Fonction
-    /// écrite.
+    /// `true` if no device has a difference (the memory may still change). Function
+    /// written.
     pub fn is_empty(&self) -> bool {
         self.differences.is_empty()
     }
 
-    /// Consomme le plan et rend les configs cibles ainsi que la mémoire après le calcul.
+    /// Consumes the plan and returns the target configs as well as the memory after the computation.
     ///
-    /// Cette extraction évite de cloner ces structures quand l'appelant doit les reprendre.
+    /// This extraction avoids cloning these structures when the caller needs to take them back.
     pub fn into_parts(self) -> (DevicesState, ServiceMemory) {
         (self.targets, self.memory_after)
     }
 }
 
 impl std::fmt::Debug for PlanService {
-    /// Tailles seulement (jamais de valeur de config).
+    /// Sizes only (never any config value).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlanService")
             .field("operations", &self.operations.len())
@@ -274,7 +274,7 @@ impl std::fmt::Debug for PlanService {
     }
 }
 
-/// Résultat de `apply`. L'appelant garde `memory` comme nouvelle mémoire.
+/// Result of `apply`. The caller keeps `memory` as the new memory.
 ///
 /// ```no_run
 /// # fn exemple(r: &nos_services::cycle::ServiceResult) {
@@ -283,19 +283,19 @@ impl std::fmt::Debug for PlanService {
 /// ```
 #[derive(Clone)]
 pub struct ServiceResult {
-    /// Issue de la transaction : `NothingToDo` (plan vide, mémoire inchangée : aucun appel) ; `WasApplied`
-    /// (équipements, ou annexe seule : `version` du commit qui ne contient que les annexes).
+    /// Outcome of the transaction: `NothingToDo` (empty plan, memory unchanged: no call); `WasApplied`
+    /// (devices, or annex only: `version` of the commit which contains only the annexes).
     pub transaction: TransactionResult,
-    /// Rapport de `nos-txn` : `None` pour `NothingToDo` ; `Some(report de write_annex_only)` pour une
-    /// annexe seule (aucun équipement, un identifiant de transaction **neuf** tiré comme pour une
-    /// transaction, `IdTransaction::new`, et le même que celui donné à `MemoryStorage::record`).
+    /// Report of `nos-txn`: `None` for `NothingToDo`; `Some(report de write_annex_only)` for an
+    /// annex only (no device, a **new** transaction identifier drawn as for a
+    /// transaction, `IdTransaction::new`, and the same as the one given to `MemoryStorage::record`).
     pub report: Option<TransactionReport>,
-    /// La mémoire après l'opération (celle qui est dans le commit).
+    /// The memory after the operation (the one in the commit).
     pub memory: ServiceMemory,
 }
 
 impl std::fmt::Debug for ServiceResult {
-    /// Issue et tailles seulement.
+    /// Outcome and sizes only.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ResultatService")
             .field("transaction", &self.transaction)
@@ -305,8 +305,8 @@ impl std::fmt::Debug for ServiceResult {
     }
 }
 
-/// Porte vers `nos-txn` : `nos-server` la réalise au-dessus d'un `TransactionContext` (WP323). Les
-/// futures sont `Send`.
+/// Gate toward `nos-txn`: `nos-server` implements it on top of a `TransactionContext` (WP323). The futures are
+/// `Send`.
 ///
 /// ```no_run
 /// use nos_services::cycle::TransactionExecutor;
@@ -317,22 +317,22 @@ impl std::fmt::Debug for ServiceResult {
 /// # Ok(()) }
 /// ```
 pub trait TransactionExecutor: Send + Sync {
-    /// Garde des verrous fins d'instances (relâchés à sa destruction).
+    /// Guard for fine-grained instance locks (released when it is dropped).
     type Guard: Send;
 
-    /// Prend, **dans l'ordre trié**, les verrous fins `service:<point>/<instance>` de
-    /// `CycleServices::lock_keys`, avant `compute` (deux opérations de service sur la même instance
-    /// sont ainsi sérialisées). L'appelant garde la garde jusqu'à la fin de `apply`. Erreur :
+    /// Takes, **in sorted order**, the fine-grained locks `service:<point>/<instance>` of
+    /// `CycleServices::lock_keys`, before `compute` (two service operations on the same instance are thus
+    /// serialized). The caller keeps the guard until the end of `apply`. Error:
     /// `Transaction(LockNotObtained | LockAlreadyHeld)`.
     fn lock_instances(
         &self,
         keys: &[String],
     ) -> impl Future<Output = Result<Self::Guard, ServiceError>> + Send;
 
-    /// Planifie la transaction sans connexion. Les annexes sont ajoutées par
-    /// `Transaction::write_annex` et `Transaction::remove_annex` ; `options` conserve les options
-    /// ordinaires. La validation des clés et le refus `AnnexeEtConfirmation` se font ici, avant toute
-    /// connexion.
+    /// Schedules the transaction without connection. The annexes are added by
+    /// `Transaction::write_annex` and `Transaction::remove_annex`; `options` keeps the
+    /// ordinary options. Key validation and the `AnnexeEtConfirmation` refusal happen here, before any
+    /// connection.
     fn schedule(
         &self,
         transaction: &Transaction,
@@ -340,10 +340,10 @@ pub trait TransactionExecutor: Send + Sync {
         annexes: &AnnexesService,
     ) -> Result<PlanTransaction, TxnError>;
 
-    /// Applique la transaction. **Sous les verrous, avant d'écrire**, l'exécuteur vérifie la fraîcheur :
-    /// la copie de chaque équipement et chaque annexe de mémoire lue par `compute` doivent avoir le
-    /// numéro de commit de `freshness` (à la manière de `verify_freshness` de J2) ; sinon
-    /// `ServiceConflict { element }` et **rien n'est écrit**. Les erreurs de `nos-txn` sont rangées en
+    /// Applies the transaction. **Under the locks, before writing**, the executor checks freshness:
+    /// the copy of each device and each memory annex read by `compute` must have the
+    /// commit number of `freshness` (in the manner of `verify_freshness` of J2); otherwise
+    /// `ServiceConflict { element }` and **nothing is written**. The errors of `nos-txn` are filed in
     /// `Transaction(..)`.
     fn apply(
         &self,
@@ -354,9 +354,9 @@ pub trait TransactionExecutor: Send + Sync {
         freshness: &ServiceFreshness,
     ) -> impl Future<Output = Result<TransactionReport, ServiceError>> + Send;
 
-    /// Commit qui ne contient que les annexes : aucune connexion, aucun marqueur, un seul commit du
-    /// magasin, identifiant de transaction `id` (demande à M4, proposition §12). Même contrôle de
-    /// fraîcheur des annexes de mémoire.
+    /// Commit containing only the annexes: no connection, no marker, a single commit of the
+    /// store, transaction identifier `id` (request to M4, proposal §12). Same freshness check
+    /// on the memory annexes.
     fn write_annex_only(
         &self,
         id: IdTransaction,
@@ -366,7 +366,7 @@ pub trait TransactionExecutor: Send + Sync {
     ) -> impl Future<Output = Result<TransactionReport, ServiceError>> + Send;
 }
 
-/// Orchestration des services : FASTMAP, planification, application.
+/// Orchestration of services: FASTMAP, scheduling, application.
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -385,7 +385,7 @@ pub struct CycleServices {
 }
 
 impl CycleServices {
-    /// Construit le cycle. Fonction écrite.
+    /// Builds the cycle. Function written.
     pub fn new(
         registry: Arc<ServicePointRegistry>,
         schemas: Arc<dyn SchemasProvider>,
@@ -397,20 +397,20 @@ impl CycleServices {
         }
     }
 
-    /// Remplace les limites appliquées à chaque évaluation de template par ce cycle.
-    /// Les limites par défaut restent celles de [`TemplateLimits::default`].
+    /// Replaces the limits applied to each template evaluation by this cycle.
+    /// The default limits remain those of [`TemplateLimits::default`].
     pub fn with_limits(mut self, limits: TemplateLimits) -> Self {
         self.limits = limits;
         self
     }
 
-    /// Clés des verrous fins `service:<point>/<instance>` à prendre (par
-    /// `TransactionExecutor::lock_instances`) **avant** `compute`, triées, sans doublon. Le point
-    /// est celui du **schéma** du nœud de l'instance (`service_point`, dans `data.schema()`), pas
-    /// celui donné dans l'opération. Erreurs : `UnknownServicePoint` (le nœud n'a pas de point de
-    /// service ; un `point` d'opération différent de celui du schéma est refusé de même). Pour
-    /// `Delete`, si le nœud a disparu des données, le repli documenté est
-    /// `service:unknown/<instance>` : le verrou reste fin à l'instance.
+    /// Keys of the fine-grained locks `service:<point>/<instance>` to take (per
+    /// `TransactionExecutor::lock_instances`) **before** `compute`, sorted, without duplicates. The point
+    /// is that of the **schema** of the instance's node (`service_point`, in `data.schema()`), not
+    /// the one given in the operation. Errors: `UnknownServicePoint` (the node has no service
+    /// point; an operation `point` different from the schema's is likewise refused). For
+    /// `Delete`, if the node has disappeared from the data, the documented fallback is
+    /// `service:unknown/<instance>`: the lock remains fine-grained per instance.
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_services::cycle::CycleServices, d: &nos_data::tree::DataTree, o: &[nos_services::cycle::OperationService]) -> Result<(), nos_services::errors::ServiceError> {
@@ -486,21 +486,21 @@ impl CycleServices {
         Ok(schema)
     }
 
-    /// Calcule la demande (FASTMAP, proposition §5.2). **Pure** : n'écrit rien, ne se connecte à rien,
-    /// ne lit pas l'heure ; `entry` n'est pas modifiée. Le plan ne garde que les équipements à
-    /// différence non vide.
+    /// Computes the request (FASTMAP, proposal §5.2). **Pure**: writes nothing, connects to nothing,
+    /// does not read the time; `entry` is not modified. The plan keeps only the devices with a
+    /// non-empty difference.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// En trois phases, la **première** erreur de la phase la plus précoce est rendue, rien n'est
-    /// gardé :
-    /// 1. `LimitExceeded { Operations }`, puis `OperationsConflict` (une instance nommée plusieurs
-    ///    fois ; la plus petite instance fautive) ;
-    /// 2. opérations triées par instance : `InstanceAlreadyExisting` (`Create` d'une instance déjà dans la
-    ///    mémoire), `InstanceUnknown` (`Modify` ou `Delete` hors mémoire ; `Create` ou `Modify`
-    ///    d'une instance absente de `data`), `UnknownServicePoint` ;
-    /// 3. opérations triées : `Template(..)` (dont `UnknownDevice` rendu en
-    ///    `AbsentDeviceSchema`), `CallbackFailed` (ou l'erreur du rappel), `AbsentDeviceSchema`,
+    /// In three phases, the **first** error of the
+    /// earliest phase is returned, nothing is kept:
+    /// 1. `LimitExceeded { Operations }`, then `OperationsConflict` (an instance named several
+    ///    times; the smallest faulty instance);
+    /// 2. operations sorted by instance: `InstanceAlreadyExisting` (`Create` of an instance already in
+    ///    memory), `InstanceUnknown` (`Modify` or `Delete` outside memory; `Create` or `Modify`
+    ///    of an instance absent from `data`), `UnknownServicePoint`;
+    /// 3. sorted operations: `Template(..)` (including `UnknownDevice` returned as
+    ///    `AbsentDeviceSchema`), `CallbackFailed` (or the error of the callback), `AbsentDeviceSchema`,
     ///    `Data`.
     ///
     /// ```no_run
@@ -709,8 +709,8 @@ impl CycleServices {
         ))
     }
 
-    /// Construit la `Transaction` du plan : une `ModificationTarget::Wanted` par équipement de
-    /// `plan.targets()`. Erreur : `InvalidDevice` (nom refusé par `DeviceId`).
+    /// Builds the `Transaction` of the plan: one `ModificationTarget::Wanted` per device of
+    /// `plan.targets()`. Error: `InvalidDevice` (name refused by `DeviceId`).
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_services::cycle::CycleServices, p: &nos_services::cycle::PlanService) -> Result<(), nos_services::errors::ServiceError> {
@@ -732,15 +732,15 @@ impl CycleServices {
         Ok(transaction)
     }
 
-    /// Planifie le plan avec `nos-txn` : **aucune connexion**. `options` porte **déjà** `annexes`
-    /// (`plan_annexes`) : clés validées et refus `AnnexeEtConfirmation` avant toute connexion. L'empreinte
-    /// du `PlanTransaction` ne dépend ni de l'identifiant de transaction ni des annexes : deux appels sur
-    /// le même plan donnent la même empreinte et les mêmes charges.
+    /// Schedules the plan with `nos-txn`: **no connection**. `options` carries **already** `annexes`
+    /// (`plan_annexes`): keys validated and refusal `AnnexeEtConfirmation` before any connection. The fingerprint
+    /// of the `PlanTransaction` depends neither on the transaction identifier nor on the annexes: two calls on
+    /// the same plan give the same fingerprint and the same payloads.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `InvalidDevice`, puis `Transaction(..)` : `EmptyTransaction` quand `plan.is_empty()` (l'appelant
-    /// teste `is_empty` d'abord), `DeviceValidationDenied`, `DeviceNotSynchronized`…
+    /// `InvalidDevice`, then `Transaction(..)`: `EmptyTransaction` when `plan.is_empty()` (the caller
+    /// tests `is_empty` first), `DeviceValidationDenied`, `DeviceNotSynchronized`…
     ///
     /// ```no_run
     /// # use nos_services::cycle::*;
@@ -763,16 +763,16 @@ impl CycleServices {
             .map_err(|e| ServiceError::Transaction(Box::new(e)))
     }
 
-    /// Prépare les annexes, planifie, applique (proposition §5.3). Les verrous d'instances
-    /// (`lock_keys`) sont déjà pris par l'appelant, avant `compute`. Ordre : plan vide et mémoire
-    /// inchangée : `NothingToDo` ; identifiant de transaction (celui de la `Transaction`, ou un
-    /// `IdTransaction::new()` pour une annexe seule) ; `storage.record` (refus :
-    /// `MemoryStorage`, **avant** toute connexion) ; planification avec les annexes ; application avec
-    /// `options` telles que données (l'empreinte attendue par l'utilisateur y est) et `freshness` (copies
-    /// et annexes lues par `compute`, vérifiées sous les verrous : `ServiceConflict`, rien d'écrit). Plan
-    /// vide et mémoire changée : `write_annex_only`. Un échec n'écrit aucune annexe.
+    /// Prepares the annexes, schedules, applies (proposal §5.3). The instance locks
+    /// (`lock_keys`) are already taken by the caller, before `compute`. Order: empty plan and memory
+    /// unchanged: `NothingToDo`; transaction identifier (that of the `Transaction`, or a
+    /// `IdTransaction::new()` for an annex only); `storage.record` (refusal:
+    /// `MemoryStorage`, **before** any connection); scheduling with the annexes; application with
+    /// `options` as given (the fingerprint expected by the user is there) and `freshness` (copies
+    /// and annexes read by `compute`, checked under the locks: `ServiceConflict`, nothing written). Empty plan
+    /// and memory changed: `write_annex_only`. A failure writes no annex.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `InvalidDevice`, `MemoryStorage`, `LimitExceeded { MemorySize }`, `ServiceConflict`,
     /// `Transaction(..)`.
@@ -969,7 +969,7 @@ fn warnings_write(
         .collect())
 }
 
-/// Garde de compilation : `Send + Sync`.
+/// Compile guard: `Send + Sync`.
 const fn verify_send_sync<T: Send + Sync>() {}
 const _: () = {
     verify_send_sync::<CycleServices>();

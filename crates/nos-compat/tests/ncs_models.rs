@@ -1,17 +1,17 @@
-//! Tests d'acceptation (WP311T) : modèles `ncs` compatibles, vue d'inventaire et traduction de
-//! chemins de `nos_compat::ncs_models` (contrat WP301, § 3).
+//! Acceptance tests (WP311T): compatible `ncs` models, inventory view and path translation of
+//! `nos_compat::ncs_models` (contract WP301, § 3).
 //!
-//! Aucun modèle `ncs` n'est dans le dépôt (`BRIEF-JUR-3`) : les vrais modèles viennent du dossier
-//! donné par `NOS_MODELES_NCS`. Les tests qui en ont besoin commencent par
-//! `NcsModelSource::from_environment()` ; variable absente, ils sortent tôt avec un message
-//! (jamais d'attribut d'exclusion). Les fichiers de test fabriqués ici ne sont que des
-//! coquilles à l'en-tête de provenance, écrites dans un dossier temporaire supprimé à la fin.
+//! No `ncs` model is in the repository (`BRIEF-JUR-3`): the operator-supplied models come from the folder
+//! given by `NOS_MODELES_NCS`. The tests that need them start with
+//! `NcsModelSource::from_environment()`; if the variable is absent, they exit early with a message
+//! (never an exclusion attribute). The test files built here are only shells
+//! with the provenance header, written in a temporary folder deleted at the end.
 //!
-//! Le modèle de service d'essai (`example-vpn`) est une chaîne de ce fichier : aucun `.yang` n'est versionné.
+//! The test service model (`example-vpn`) is a string from this file: no `.yang` is versioned.
 //!
-//! Lectures du contrat que ces tests fixent :
-//! - `Internal` porte le chemin donné, inchangé ;
-//! - les contrôles de `project_inventory` se font ligne par ligne, dans l'ordre des lignes.
+//! Readings of the contract that these tests fix:
+//! - `Internal` carries the path given, unchanged;
+//! - the checks of `project_inventory` are done line by line, in line order.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,7 @@ use nos_data::value::DataValue;
 use nos_data::validation::{OptionsValidationComplete, validate_complete};
 use nos_yang::context::{ContextBuilder, YangContext, FormatSource, VersionYang};
 
-/// Modèle de service d'essai : écrit pour ces tests, il imite seulement la forme d'un service.
+/// Test service model: written for these tests, it only imitates the shape of a service.
 const EXAMPLE_VPN: &str = r#"
 module ex-vpn {
   yang-version 1.1;
@@ -48,7 +48,7 @@ module ex-vpn {
 }
 "#;
 
-/// Module sans rapport avec `ncs` (pour `ModelsAbsent`).
+/// Module unrelated to `ncs` (for `ModelsAbsent`).
 const EXAMPLE_OTHER: &str = r#"
 module ex-autre {
   namespace "urn:nos:test:ex-autre";
@@ -58,7 +58,7 @@ module ex-autre {
 "#;
 
 // ---------------------------------------------------------------------------------------
-// Aides (sans unwrap ni expect)
+// Helpers (without unwrap or expect)
 // ---------------------------------------------------------------------------------------
 
 fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
@@ -68,7 +68,7 @@ fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
     }
 }
 
-/// Source des vrais modèles `ncs` : `None` (avec un message) si `NOS_MODELES_NCS` est absente.
+/// Source of the real `ncs` models: `None` (with a message) if `NOS_MODELES_NCS` is absent.
 fn source() -> Option<NcsModelSource> {
     match NcsModelSource::from_environment() {
         Ok(Some(s)) => Some(s),
@@ -84,7 +84,7 @@ fn cur_path(text: &str) -> DataPath {
     succeeded(DataPath::parse(text), text)
 }
 
-/// Contexte `tailf-common` + `tailf-ncs` + `example-vpn`.
+/// Context `tailf-common` + `tailf-ncs` + `example-vpn`.
 fn vpn_context(source: &NcsModelSource) -> Arc<YangContext> {
     let b = succeeded(
         source.add_to_builder(ContextBuilder::new()),
@@ -97,7 +97,7 @@ fn vpn_context(source: &NcsModelSource) -> Arc<YangContext> {
     Arc::new(succeeded(b.compile(), "compilation avec ex-vpn"))
 }
 
-/// Contexte `tailf-common` + `tailf-ncs` seuls.
+/// Context `tailf-common` + `tailf-ncs` only.
 fn ncs_context(source: &NcsModelSource) -> Arc<YangContext> {
     let b = succeeded(
         source.add_to_builder(ContextBuilder::new()),
@@ -123,13 +123,13 @@ fn three_lines() -> Vec<InventoryLine> {
     ]
 }
 
-/// Texte (forme canonique) de la valeur de la feuille désignée.
+/// Text (canonical form) of the value of the designated leaf.
 fn text_of(a: &DataTree, path: &str) -> Option<String> {
     a.obtain(&cur_path(path))
         .and_then(|v| v.value().map(DataValue::canonical_form))
 }
 
-/// Noms des équipements de la vue, dans l'ordre de l'arbre.
+/// Names of the devices in the view, in tree order.
 fn device_names(a: &DataTree) -> Vec<String> {
     let Some(devices) = a.obtain(&cur_path("/tailf-ncs:devices")) else {
         return Vec::new();
@@ -163,7 +163,7 @@ fn inventory_error(r: Result<DataTree, CompatError>) -> (String, String) {
     }
 }
 
-/// Dossier temporaire supprimé à la fin du test.
+/// Temporary folder deleted at the end of the test.
 struct TempFolder(PathBuf);
 
 impl TempFolder {
@@ -194,7 +194,7 @@ impl Drop for TempFolder {
     }
 }
 
-/// Coquille de test : l'en-tête de provenance puis un module qui n'imite que la forme.
+/// Test shell: the provenance header then a module that only imitates the shape.
 fn typo(name: &str) -> Vec<u8> {
     format!(
         "{PROVENANCE_HEADER}\n// Licence : essai\nmodule {name} {{ namespace \"urn:nos:test:{name}\"; prefix t; }}\n"
@@ -221,7 +221,7 @@ fn file_without_header(r: Result<NcsModelSource, CompatError>) -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------------------
-// Chargement des modèles et service d'essai
+// Loading the models and test service
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-SERVICE-MODELE-04, BRIEF-JUR-2
@@ -306,7 +306,7 @@ fn service_leafref_to_devices() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Vue d'inventaire
+// Inventory view
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-SERVICE-MODELE-06, BRIEF-PROD-7
@@ -334,7 +334,7 @@ fn inventory_view_projection() {
                 .is_some(),
             "device-type/netconf absent pour {name}"
         );
-        // Le profil n'est pas projeté, pas de ned-id ni de config (N6).
+        // The profile is not projected: no ned-id nor config (N6).
         let entry = a.obtain(&cur_path(&base));
         let mut children: Vec<String> = entry
             .map(|e| e.children().iter().map(|c| c.name().to_owned()).collect())
@@ -477,11 +477,11 @@ fn inventory_view_first_failure_in_order() {
         return;
     };
     let ctx = ncs_context(&source);
-    // Le port 0 de « a » (ligne 1) passe avant le nom vide de la ligne 2.
+    // Port 0 of "a" (line 1) comes before the empty name on line 2.
     let lines = [line("a", "192.0.2.1", 0), line("", "192.0.2.2", 830)];
     let (device, _) = inventory_error(project_inventory(&ctx, &lines));
     assert_eq!(device, "a");
-    // Une ligne valide ne cache pas l'erreur de la suivante.
+    // A valid line does not hide the error of the next one.
     let lines = [line("ok", "192.0.2.1", 830), line("", "192.0.2.2", 830)];
     let (device, _) = inventory_error(project_inventory(&ctx, &lines));
     assert_eq!(device, "");
@@ -538,7 +538,7 @@ fn inventory_view_absent_models() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Traduction de chemins
+// Path translation
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TEMPLATE-STRUCTURE-12
@@ -585,7 +585,7 @@ fn translation_path_others_internal() {
         "/ncs:devices",
         "/ncs:devices/ncs:device[name='r1']",
         "/ncs:devices/ncs:device/ncs:address",
-        // même forme, mais un autre module que ncs (le premier pas d'un chemin a toujours un module)
+        // same shape, but a module other than ncs (the first step of a path always has a module)
         "/ex:devices/device[name='r1']/config/x",
     ] {
         let c = cur_path(text);
@@ -626,7 +626,7 @@ fn translation_path_explicit_module_guard() {
 // exigence: NSO-TEMPLATE-STRUCTURE-12
 #[test]
 fn translation_path_module_inherits_omitted() {
-    // Un pas restant écrit avec ncs: ou tailf-ncs: perd son module ; les autres pas sont inchangés.
+    // A remaining step written with ncs: or tailf-ncs: loses its module; the other steps are unchanged.
     for text in [
         "/ncs:devices/ncs:device[name='r1']/ncs:config/ncs:x/y",
         "/ncs:devices/ncs:device[name='r1']/ncs:config/tailf-ncs:x/y",
@@ -645,7 +645,7 @@ fn translation_path_module_inherits_omitted() {
 // exigence: NSO-TEMPLATE-STRUCTURE-12
 #[test]
 fn translation_path_module_tailf_ncs_and_without_module() {
-    // devices avec tailf-ncs, device et config sans module.
+    // devices with tailf-ncs, device and config without module.
     let c = cur_path("/tailf-ncs:devices/device[name='r2']/config/ex:a/b[k='v']");
     assert_eq!(
         translate_path(&c),
@@ -688,7 +688,7 @@ fn translation_path_config_without_valid_name() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Provenance et dossier incomplet
+// Provenance and incomplete folder
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-JUR-2, BRIEF-JUR-3
@@ -697,7 +697,7 @@ fn provenance_header_mandatory() {
     let Some(source) = source() else {
         return;
     };
-    // Le dossier des vrais modèles passe la même vérification.
+    // The folder of the operator-supplied models passes the same check.
     assert_eq!(
         NcsModelSource::from_folder(source.folder()),
         Ok(source)
@@ -709,19 +709,19 @@ fn provenance_header_mandatory() {
     let file = file_without_header(NcsModelSource::from_folder(d.path()));
     assert_eq!(file, d.path().join("tailf-common.yang"));
 
-    // tailf-common est bon, tailf-ncs sans en-tête : c'est lui qui est nommé.
+    // tailf-common is good, tailf-ncs without header: it is the one named.
     d.write("tailf-common.yang", &typo("tailf-common"));
     let file = file_without_header(NcsModelSource::from_folder(d.path()));
     assert_eq!(file, d.path().join("tailf-ncs.yang"));
 
-    // L'en-tête sur la deuxième ligne ne compte pas : seule la première ligne est lue.
+    // The header on the second line does not count: only the first line is read.
     let mut shifted = b"// autre chose\n".to_vec();
     shifted.extend_from_slice(&typo("tailf-ncs"));
     d.write("tailf-ncs.yang", &shifted);
     let file = file_without_header(NcsModelSource::from_folder(d.path()));
     assert_eq!(file, d.path().join("tailf-ncs.yang"));
 
-    // Un contenu qui n'est pas de l'UTF-8 n'a pas l'en-tête.
+    // Content that is not UTF-8 has no header.
     d.write("tailf-ncs.yang", &[0xff, 0xfe, 0x00, 0x41, 0x0a, 0x42]);
     let file = file_without_header(NcsModelSource::from_folder(d.path()));
     assert_eq!(file, d.path().join("tailf-ncs.yang"));
@@ -731,7 +731,7 @@ fn provenance_header_mandatory() {
 #[test]
 fn provenance_comparison_tolerant() {
     let d = TempFolder::new("tolerant");
-    // BOM initial, apostrophe typographique, espaces et retour chariot en fin de ligne.
+    // Initial BOM, typographic apostrophe, spaces and carriage return at end of line.
     let mut bom = vec![0xef, 0xbb, 0xbf];
     bom.extend_from_slice(PROVENANCE_HEADER.replace('\'', "’").as_bytes());
     bom.extend_from_slice(
@@ -741,7 +741,7 @@ fn provenance_comparison_tolerant() {
     d.write("tailf-ncs.yang", &typo("tailf-ncs"));
     let r = NcsModelSource::from_folder(d.path());
     assert_eq!(r.as_ref().map(|s| s.folder()), Ok(d.path()));
-    // Une ligne qui ne fait que commencer comme l'en-tête n'est pas l'en-tête.
+    // A line that merely starts like the header is not the header.
     let mut long = PROVENANCE_HEADER.as_bytes().to_vec();
     long.extend_from_slice(b" et autre chose\nmodule x {}\n");
     d.write("tailf-common.yang", &long);
@@ -774,7 +774,7 @@ fn folder_models_absent_or_empty() {
     let file = missing_file(NcsModelSource::from_folder(&absent));
     assert_eq!(file, absent);
 
-    // Un fichier vide compte comme manquant.
+    // An empty file counts as missing.
     d.write("tailf-common.yang", b"");
     d.write("tailf-ncs.yang", &typo("tailf-ncs"));
     let file = missing_file(NcsModelSource::from_folder(d.path()));
@@ -785,11 +785,11 @@ fn folder_models_absent_or_empty() {
 #[test]
 fn folder_models_checked_in_order() {
     let d = TempFolder::new("ordre");
-    // Existence des deux fichiers avant toute lecture d'en-tête.
+    // Both files exist before any header read.
     d.write("tailf-common.yang", &without_header("tailf-common"));
     let file = missing_file(NcsModelSource::from_folder(d.path()));
     assert_eq!(file, d.path().join("tailf-ncs.yang"));
-    // Les deux fichiers présents et complets : accepté, dossier gardé tel que donné.
+    // Both files present and complete: accepted, folder kept as given.
     d.write("tailf-common.yang", &typo("tailf-common"));
     d.write("tailf-ncs.yang", &typo("tailf-ncs"));
     let r = NcsModelSource::from_folder(d.path());

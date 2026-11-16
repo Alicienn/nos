@@ -1,19 +1,19 @@
-//! Erreurs typées de `nos-services` (contrat de WP302, jalon J3).
+//! Typed errors of `nos-services` (contract of WP302, milestone J3).
 //!
-//! Ce fichier est **complet** (aucun `unimplemented!()`) : aucun paquet de code ne le possède après
-//! WP302, donc les types, les messages, [`PositionTemplate`] et [`ServiceError::error_code`] sont
-//! écrits ici. La proposition `agentwork/proposals/contrats/WP302-contrat-j3-services.md` (§10)
-//! donne le tableau « fonction → erreurs possibles » et l'**ordre** dans lequel une fonction rend ses
-//! erreurs.
+//! This file is **complete** (no `unimplemented!()`): no code package owns it after
+//! WP302, so the types, the messages, [`PositionTemplate`] and [`ServiceError::error_code`] are
+//! written here. The proposal `agentwork/proposals/contrats/WP302-contrat-j3-services.md` (§10)
+//! gives the table "function → possible errors" and the **order** in which a function returns its
+//! errors.
 //!
-//! - [`TemplateError`] : tout ce qui peut aller mal en lisant ou en évaluant un template XML ; chaque
-//!   variante porte une [`PositionTemplate`] (`file:line:column`).
-//! - [`ServiceError`] : l'erreur de toutes les autres fonctions du module (mémoire, cycle, registre,
-//!   prévisualisation, bac à sable). Elle range les erreurs de `nos-data` et de `nos-txn` **sans
-//!   conversion implicite** (pas de `From`).
+//! - [`TemplateError`]: anything that can go wrong while reading or evaluating an XML template; each
+//!   variant carries a [`PositionTemplate`] (`file:line:column`).
+//! - [`ServiceError`]: the error of all the other functions of the module (memory, cycle, registry,
+//!   preview, sandbox). It files the errors of `nos-data` and of `nos-txn` **without
+//!   implicit conversion** (no `From`).
 //!
-//! `ServiceError` n'est ni `Clone` ni `PartialEq` : `TxnError` (J1, J2) ne l'est pas, et ce contrat ne
-//! peut pas changer `nos-txn`. Les tests comparent avec `matches!`.
+//! `ServiceError` is neither `Clone` nor `PartialEq`: `TxnError` (J1, J2) is not, and this contract cannot
+//! change `nos-txn`. The tests compare with `matches!`.
 
 use std::fmt;
 
@@ -25,14 +25,14 @@ use thiserror::Error;
 use crate::memory::IdInstance;
 use crate::preview::PreviewFormat;
 
-/// Position dans un fichier de template : ligne et colonne **à partir de 1**, colonne comptée en
-/// **caractères** (valeurs scalaires Unicode) et non en octets. `Display` : `file:line:column`,
-/// comme les messages de NSO (`NSO-TEMPLATE-MACRO-07`).
+/// Position in a template file: line and column **starting from 1**, column counted in
+/// **characters** (Unicode scalar values) and not in bytes. `Display`: `file:line:column`,
+/// like NSO messages (`NSO-TEMPLATE-MACRO-07`).
 ///
-/// Règles de position (valables pour toutes les erreurs de template) : celle d'une **instruction** de
-/// traitement est celle de son `<?`, celle d'une **expression** est celle de son `{`, celle d'un
-/// **élément** est celle de son `<`. Un saut de ligne est `\n`, `\r\n` ou un `\r` seul ; un octet
-/// d'ordre des octets (BOM) en tête de fichier n'est pas compté.
+/// Position rules (valid for all template errors): that of an **instruction** of
+/// processing is that of its `<?`, that of an **expression** is that of its `{`, that of an
+/// **element** is that of its `<`. A line break is `\n`, `\r\n` or a single `\r`; a byte
+/// order mark (BOM) at the start of the file is not counted.
 ///
 /// ```
 /// use nos_services::errors::PositionTemplate;
@@ -42,16 +42,16 @@ use crate::preview::PreviewFormat;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PositionTemplate {
-    /// Nom du fichier (ou nom du template) tel que donné à `Template::parse`.
+    /// Name of the file (or name of the template) as given to `Template::parse`.
     pub file: String,
-    /// Ligne, à partir de 1.
+    /// Line, starting from 1.
     pub line: u32,
-    /// Colonne en caractères, à partir de 1.
+    /// Column in characters, starting from 1.
     pub column: u32,
 }
 
 impl PositionTemplate {
-    /// Construit une position (sans contrôle).
+    /// Builds a position (without checking).
     ///
     /// ```
     /// use nos_services::errors::PositionTemplate;
@@ -75,7 +75,7 @@ impl fmt::Display for PositionTemplate {
     }
 }
 
-/// Limite dépassée par un template ou par une demande de service.
+/// Limit exceeded by a template or by a service request.
 ///
 /// ```
 /// use nos_services::errors::TemplateLimit;
@@ -84,24 +84,24 @@ impl fmt::Display for PositionTemplate {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TemplateLimit {
-    /// Taille du fichier de template (plus de 8 Mio).
+    /// Size of the template file (more than 8 MiB).
     Size,
-    /// Profondeur d'imbrication (éléments, blocs d'instructions, macros, appels de `foreach`).
+    /// Nesting depth (elements, instruction blocks, macros, `foreach` calls).
     Depth,
-    /// Nombre total de tours de `foreach` et de `for`.
+    /// Total number of `foreach` and `for` iterations.
     Iterations,
-    /// Nombre d'effets produits par une application de template.
+    /// Number of effects produced by a template application.
     Effects,
-    /// Nombre de nœuds produits par l'expansion des macros.
+    /// Number of nodes produced by macro expansion.
     Expansion,
-    /// Nombre d'opérations d'une demande de service (plus de 1 000 000).
+    /// Number of operations of a service request (more than 1,000,000).
     Operations,
-    /// Taille de la mémoire de service sérialisée (plus de 256 Mio).
+    /// Size of the serialized service memory (more than 256 MiB).
     MemorySize,
 }
 
 impl fmt::Display for TemplateLimit {
-    /// Nom de la limite, en français.
+    /// Name of the limit, in French.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
             TemplateLimit::Size => "taille du template",
@@ -116,12 +116,12 @@ impl fmt::Display for TemplateLimit {
     }
 }
 
-/// Erreur de lecture (`Template::parse`) ou d'évaluation (`Template::apply`) d'un template.
+/// Read error (`Template::parse`) or evaluation error (`Template::apply`) of a template.
 ///
-/// Les 21 premières variantes sont celles du contrat ; les trois dernières (`ReservedVariable`,
-/// `MacroAlreadyDefined`, `UnknownDevice`) sont ajoutées à la fin. Toutes portent une position (voir
-/// [`TemplateError::position`]). `Clone + PartialEq + Eq` : deux analyses du même texte donnent des
-/// erreurs égales.
+/// The first 21 variants are those of the contract; the last three (`ReservedVariable`,
+/// `MacroAlreadyDefined`, `UnknownDevice`) are added at the end. All carry a position (see
+/// [`TemplateError::position`]). `Clone + PartialEq + Eq`: two parses of the same text give
+/// equal errors.
 ///
 /// ```
 /// use nos_services::errors::{TemplateError, PositionTemplate};
@@ -132,218 +132,218 @@ impl fmt::Display for TemplateLimit {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum TemplateError {
-    /// Le texte n'est pas du XML bien formé (voir la proposition §3.2 pour la position).
+    /// The text is not well-formed XML (see proposal §3.2 for the position).
     #[error("{position} : XML invalide : {reason}")]
     XmlInvalid {
-        /// Où.
+        /// Where.
         position: PositionTemplate,
-        /// Ce qui est invalide, sans recopier le texte du template.
+        /// What is invalid, without copying the template text.
         reason: String,
     },
-    /// La racine n'est pas `config-template` dans l'espace de noms de config Tail-f, ou le document
-    /// n'a pas de racine (position `1:1`).
+    /// The root is not `config-template` in the Tail-f config namespace, or the document
+    /// has no root (position `1:1`).
     #[error(
         "{position} : la racine doit être config-template dans l'espace de noms http://tail-f.com/ns/config/1.0"
     )]
     InvalidRoot {
-        /// Où.
+        /// Where.
         position: PositionTemplate,
     },
-    /// Instruction de traitement inconnue.
+    /// Unknown processing instruction.
     #[error("{position} : instruction inconnue « {name} »")]
     UnknownInstruction {
-        /// Où (le `<?`).
+        /// Where (the `<?`).
         position: PositionTemplate,
-        /// Nom de l'instruction.
+        /// Instruction name.
         name: String,
     },
-    /// Instruction ouverte (`if`, `foreach`, `for`, `macro`, `if-ned-id*`) sans `end` / `endmacro`.
+    /// Open instruction (`if`, `foreach`, `for`, `macro`, `if-ned-id*`) without `end` / `endmacro`.
     #[error("{position} : l'instruction « {instruction} » n'est pas fermée")]
     InstructionNotClosed {
-        /// Où : l'**ouverture**.
+        /// Where: the **opening**.
         position: PositionTemplate,
-        /// Nom de l'instruction ouverte.
+        /// Name of the open instruction.
         instruction: String,
     },
-    /// `elif`, `else`, `end` ou `endmacro` sans ouverture correspondante, ou `macro` hors de la tête.
+    /// `elif`, `else`, `end` or `endmacro` without a matching opening, or `macro` outside the head.
     #[error("{position} : instruction « {name} » inattendue")]
     UnexpectedInstruction {
-        /// Où (le `<?`).
+        /// Where (the `<?`).
         position: PositionTemplate,
-        /// Nom de l'instruction.
+        /// Instruction name.
         name: String,
     },
-    /// Instruction connue mais hors du jalon J3 : `if-ned-id*`, `cbtype` autre que `create`.
+    /// Instruction known but outside milestone J3: `if-ned-id*`, `cbtype` other than `create`.
     #[error("{position} : « {name} » n'est pas pris en charge dans cette version")]
     InstructionNotSupported {
-        /// Où.
+        /// Where.
         position: PositionTemplate,
-        /// Nom de l'instruction ou de l'attribut.
+        /// Instruction or attribute name.
         name: String,
     },
-    /// Argument d'instruction ou valeur `{...}` mal formé : accolade non fermée, expression vide, `=`
-    /// manquant, clause de `for` absente, argument en trop.
+    /// Instruction argument or `{...}` value malformed: unclosed brace, empty expression, `=`
+    /// missing, `for` clause absent, extra argument.
     #[error("{position} : expression mal formée « {expression} » : {reason}")]
     MalformedExpression {
-        /// Où (l'accolade ouvrante, ou le `<?` quand l'erreur est celle de l'instruction).
+        /// Where (the opening brace, or the `<?` when the error is that of the instruction).
         position: PositionTemplate,
-        /// Le texte fautif (jamais une valeur secrète : un template n'en contient pas).
+        /// The faulty text (never a secret value: a template contains none).
         expression: String,
-        /// Explication.
+        /// Explanation.
         reason: String,
     },
-    /// Valeur d'attribut refusée (`tags`, `child-tags`, `inherit`, `insert`, `value`, `guard`,
-    /// `servicepoint`, `cbtype`, `xmlns`) ou attribut inconnu.
+    /// Rejected attribute value (`tags`, `child-tags`, `inherit`, `insert`, `value`, `guard`,
+    /// `servicepoint`, `cbtype`, `xmlns`) or unknown attribute.
     #[error("{position} : attribut {name}=« {value} » invalide")]
     InvalidAttribute {
-        /// Où (le `<` de l'élément).
+        /// Where (the element's `<`).
         position: PositionTemplate,
-        /// Nom de l'attribut.
+        /// Attribute name.
         name: String,
-        /// Valeur donnée.
+        /// Value given.
         value: String,
     },
-    /// `expand` d'une macro qui n'existe pas (ou pas encore).
+    /// `expand` of a macro that does not exist (or not yet).
     #[error("{position} : macro inconnue « {name} »")]
     MacroUnknown {
-        /// Où (le `<?` de l'`expand`).
+        /// Where (the `<?` of the `expand`).
         position: PositionTemplate,
-        /// Nom de la macro.
+        /// Macro name.
         name: String,
     },
-    /// Définition de macro à l'intérieur d'une autre définition.
+    /// Macro definition inside another definition.
     #[error("{position} : une macro ne peut pas être définie dans une autre macro")]
     MacroNested {
-        /// Où (le `<?macro` intérieur).
+        /// Where (the inner `<?macro`).
         position: PositionTemplate,
     },
-    /// `expand` sans valeur pour un paramètre qui n'a pas de valeur par défaut.
+    /// `expand` without value for a parameter that has no default value.
     #[error("{position} : la macro « {macro_name} » demande le paramètre « {parameter} »")]
     MacroMissingParameter {
-        /// Où (le `<?` de l'`expand`).
+        /// Where (the `<?` of the `expand`).
         position: PositionTemplate,
-        /// Nom de la macro.
+        /// Macro name.
         macro_name: String,
-        /// Paramètre sans valeur.
+        /// Parameter without value.
         parameter: String,
     },
-    /// Élément de config dont l'espace de noms n'est connu d'**aucun** équipement (mode strict ;
-    /// rendue par `Template::apply` avant tout effet, `NSO-TEMPLATE-NAMESPACE-02`).
+    /// Config element whose namespace is known to **no** device (strict mode;
+    /// raised by `Template::apply` before any effect, `NSO-TEMPLATE-NAMESPACE-02`).
     #[error("{position} : espace de noms « {space} » inconnu de tous les équipements")]
     UnknownNamespace {
-        /// Où (le `<` de l'élément).
+        /// Where (the element's `<`).
         position: PositionTemplate,
-        /// L'espace de noms.
+        /// The namespace.
         space: String,
     },
-    /// Élément absent du schéma de l'équipement.
+    /// Element absent from the device schema.
     #[error("{position} : nœud « {path} » inconnu du schéma de l'équipement")]
     NodeUnknown {
-        /// Où (le `<` de l'élément).
+        /// Where (the element's `<`).
         position: PositionTemplate,
-        /// Chemin textuel du nœud fautif, relatif à la config de l'équipement.
+        /// Textual path of the faulty node, relative to the device config.
         path: String,
     },
-    /// Valeur refusée pour son type YANG. La raison ne recopie **jamais** la valeur refusée
-    /// (elle peut être une valeur de config sensible) : elle dit le type attendu et la règle violée.
+    /// Value rejected for its YANG type. The reason **never** copies the rejected value
+    /// (it may be a sensitive config value): it states the expected type and the rule violated.
     #[error("{position} : valeur refusée pour {path} : {reason}")]
     InvalidValue {
-        /// Où (l'élément feuille).
+        /// Where (the leaf element).
         position: PositionTemplate,
-        /// Chemin de la feuille, relatif à la config de l'équipement.
+        /// Path of the leaf, relative to the device config.
         path: DataPath,
-        /// Explication (celle de `nos-data`).
+        /// Explanation (that of `nos-data`).
         reason: String,
     },
-    /// Erreur de l'évaluateur XPath, avec la position de l'expression.
+    /// XPath evaluator error, with the position of the expression.
     #[error("{position} : {error}")]
     ExpressionXPath {
-        /// Où (l'accolade ouvrante de l'expression).
+        /// Where (the opening brace of the expression).
         position: PositionTemplate,
-        /// L'erreur de `nos-data` (`Syntax`, `UnknownPrefix`, `Type`, `NodeUnknown`…).
+        /// The `nos-data` error (`Syntax`, `UnknownPrefix`, `Type`, `NodeUnknown`…).
         error: Box<XPathError>,
     },
-    /// Variable utilisée sans avoir été définie (ni par le contexte, ni par `set` / `for`, ni prédéfinie).
+    /// Variable used without having been defined (neither by the context, nor by `set` / `for`, nor predefined).
     #[error("{position} : variable « ${name} » absente")]
     AbsentVariable {
-        /// Où (l'expression).
+        /// Where (the expression).
         position: PositionTemplate,
-        /// Nom de la variable, sans le `$`.
+        /// Variable name, without the `$`.
         name: String,
     },
-    /// `switch-context` d'un nom jamais sauvé par `save-context`.
+    /// `switch-context` of a name never saved by `save-context`.
     #[error("{position} : contexte « {name} » inconnu")]
     UnknownContext {
-        /// Où (le `<?`).
+        /// Where (the `<?`).
         position: PositionTemplate,
-        /// Nom demandé.
+        /// Requested name.
         name: String,
     },
-    /// `set-root-node`, `set-context-node` ou `copy-tree` dont l'expression ne donne pas exactement
-    /// un nœud.
+    /// `set-root-node`, `set-context-node` or `copy-tree` whose expression does not yield exactly
+    /// one node.
     #[error("{position} : « {instruction} » demande exactement un nœud, {found_all} trouvé(s)")]
     NonUniqueSet {
-        /// Où (le `<?`).
+        /// Where (the `<?`).
         position: PositionTemplate,
-        /// Nom de l'instruction.
+        /// Instruction name.
         instruction: String,
-        /// Nombre de nœuds obtenus.
+        /// Number of nodes obtained.
         found_all: usize,
     },
-    /// `tags="create"` sur un nœud qui existe déjà.
+    /// `tags="create"` on a node that already exists.
     #[error("{position} : create sur un nœud existant : {path}")]
     ExistingCreation {
-        /// Où (l'élément).
+        /// Where (the element).
         position: PositionTemplate,
-        /// Chemin du nœud, relatif à la config de l'équipement.
+        /// Node path, relative to the device config.
         path: DataPath,
     },
-    /// Une limite est dépassée (`TemplateLimits`, taille du fichier, expansion des macros).
+    /// A limit is exceeded (`TemplateLimits`, file size, macro expansion).
     #[error("{position} : limite dépassée : {limit}")]
     LimitExceeded {
-        /// Où.
+        /// Where.
         position: PositionTemplate,
-        /// La limite.
+        /// The limit.
         limit: TemplateLimit,
     },
-    /// Erreur dans le texte d'une macro : `call` est la position de l'`expand`, `source` l'erreur
-    /// trouvée dans le corps (position dans le fichier qui définit la macro).
+    /// Error in a macro's text: `call` is the position of the `expand`, `source` the error
+    /// found in the body (position in the file that defines the macro).
     #[error("{call} : dans la macro appelée ici : {source}")]
     InMacro {
-        /// Position de l'`expand`.
+        /// Position of the `expand`.
         call: PositionTemplate,
-        /// L'erreur du corps de la macro.
+        /// The error of the macro body.
         source: Box<TemplateError>,
     },
-    /// `set` ou `for` qui affecte une variable prédéfinie (`DEVICE`, `TEMPLATE_NAME`).
+    /// `set` or `for` that affects a predefined variable (`DEVICE`, `TEMPLATE_NAME`).
     #[error("{position} : la variable « {name} » est prédéfinie et ne se modifie pas")]
     ReservedVariable {
-        /// Où (le `<?`).
+        /// Where (the `<?`).
         position: PositionTemplate,
-        /// Nom de la variable.
+        /// Variable name.
         name: String,
     },
-    /// Deux définitions de la même macro dans un template.
+    /// Two definitions of the same macro in a template.
     #[error("{position} : la macro « {name} » est déjà définie")]
     MacroAlreadyDefined {
-        /// Où (le second `<?macro`).
+        /// Where (the second `<?macro`).
         position: PositionTemplate,
-        /// Nom de la macro.
+        /// Macro name.
         name: String,
     },
-    /// Équipement nommé par le template qui n'est pas fourni par `SchemasProvider`
-    /// (`Template::apply` ; `CycleServices::compute` la range en `AbsentDeviceSchema`).
+    /// Device named by the template that is not provided by `SchemasProvider`
+    /// (`Template::apply`; `CycleServices::compute` ranges it in `AbsentDeviceSchema`).
     #[error("{position} : équipement « {device} » inconnu")]
     UnknownDevice {
-        /// Où (l'élément `device`).
+        /// Where (the `device` element).
         position: PositionTemplate,
-        /// Nom de l'équipement.
+        /// Device name.
         device: String,
     },
 }
 
 impl TemplateError {
-    /// Position de l'erreur ; pour `InMacro`, celle de l'appel. Fonction écrite.
+    /// Position of the error; for `InMacro`, that of the call. Written function.
     ///
     /// ```
     /// use nos_services::errors::{TemplateError, PositionTemplate};
@@ -383,10 +383,10 @@ impl TemplateError {
     }
 }
 
-/// Erreur d'une fonction de `nos-services` hors lecture de template.
+/// Error of a function of `nos-services` outside template reading.
 ///
-/// Les erreurs des modules voisins sont dans une `Box` (lint `result_large_err`) et rangées
-/// **explicitement** (aucun `From`). `Debug` + `Error` seulement : voir la documentation du module.
+/// Errors of neighbouring modules are in a `Box` (lint `result_large_err`) and filed
+/// **explicitly** (no `From`). `Debug` + `Error` only: see the module documentation.
 ///
 /// ```
 /// use nos_services::errors::ServiceError;
@@ -397,103 +397,103 @@ impl TemplateError {
 /// ```
 #[derive(Debug, Error)]
 pub enum ServiceError {
-    /// Erreur de lecture ou d'évaluation d'un template.
+    /// Error reading or evaluating a template.
     #[error("template : {0}")]
     Template(Box<TemplateError>),
-    /// Point de service absent du registre (ou nom vide).
+    /// Service point absent from the registry (or empty name).
     #[error("point de service « {point} » inconnu")]
     UnknownServicePoint {
-        /// Le point demandé (ou, pour une instance, le chemin de schéma sans point de service).
+        /// The requested point (or, for an instance, the schema path without service point).
         point: String,
     },
-    /// Une seconde implémentation pour un point déjà enregistré, quelle que soit sa nature.
+    /// A second implementation for an already registered point, whatever its kind.
     #[error("point de service « {point} » déjà enregistré")]
     ServicePointAlreadyRecorded {
-        /// Le point.
+        /// The point.
         point: String,
     },
-    /// Instance absente de la mémoire (ou des données pour `Create` et `Modify`).
+    /// Instance absent from memory (or from data for `Create` and `Modify`).
     #[error("instance de service {instance} inconnue")]
     InstanceUnknown {
-        /// L'instance.
+        /// The instance.
         instance: IdInstance,
     },
-    /// Instance déjà dans la mémoire (`record`, `Create`).
+    /// Instance already in memory (`record`, `Create`).
     #[error("instance de service {instance} déjà existante")]
     InstanceAlreadyExisting {
-        /// L'instance.
+        /// The instance.
         instance: IdInstance,
     },
-    /// Une même instance nommée deux fois dans une demande (par exemple modifiée et supprimée).
+    /// Same instance named twice in one request (for example modified and deleted).
     #[error("l'instance {instance} figure plusieurs fois dans la demande")]
     OperationsConflict {
-        /// L'instance.
+        /// The instance.
         instance: IdInstance,
     },
-    /// Erreur de `nos-data` (chemin, valeur, validation).
+    /// `nos-data` error (path, value, validation).
     #[error("données : {0}")]
     Data(Box<DataError>),
-    /// Erreur de `nos-txn` (planification, application). Code selon `exit_code_transaction`.
+    /// `nos-txn` error (planning, application). Code according to `exit_code_transaction`.
     #[error("{0}")]
     Transaction(Box<TxnError>),
-    /// Octets de mémoire de service illisibles (troncature, version inconnue, incohérence).
+    /// Unreadable service memory bytes (truncation, unknown version, inconsistency).
     #[error("mémoire de service corrompue : {reason}")]
     CorruptedMemory {
-        /// Explication (dit la version quand c'est la cause).
+        /// Explanation (states the version when it is the cause).
         reason: String,
     },
-    /// Équipement sans schéma dans `SchemasProvider` (ou dans le bac à sable).
+    /// Device without schema in `SchemasProvider` (or in the sandbox).
     #[error("schéma de l'équipement « {device} » absent")]
     AbsentDeviceSchema {
-        /// Nom de l'équipement.
+        /// Device name.
         device: String,
     },
-    /// Un rappel Rust de point de service a échoué.
+    /// A Rust service point callback failed.
     #[error("le rappel du point de service « {point} » a échoué : {reason}")]
     CallbackFailed {
-        /// Le point.
+        /// The point.
         point: String,
         /// Pourquoi.
         reason: String,
     },
-    /// Format de prévisualisation impossible avec les éléments donnés (`Native` sans `PlanTransaction`).
+    /// Preview format impossible with the given elements (`Native` without `PlanTransaction`).
     #[error("format de prévisualisation « {format} » indisponible")]
     UnavailableFormat {
-        /// Le format demandé.
+        /// The requested format.
         format: PreviewFormat,
     },
-    /// Le stockage de la mémoire de service a refusé de charger ou de préparer l'annexe.
+    /// The service memory store refused to load or prepare the annex.
     #[error("stockage de la mémoire de service : {reason}")]
     MemoryStorage {
         /// Pourquoi.
         reason: String,
     },
-    /// Limite dépassée (`Operations`, `MemorySize`).
+    /// Limit exceeded (`Operations`, `MemorySize`).
     #[error("limite dépassée : {limit}")]
     LimitExceeded {
-        /// La limite.
+        /// The limit.
         limit: TemplateLimit,
     },
-    /// Équipement refusé (nom invalide pour l'inventaire, profil vide, doublon, schéma différent de
-    /// celui de la config) par le bac à sable ou par la construction de la transaction.
+    /// Device refused (invalid name for the inventory, empty profile, duplicate, schema different from
+    /// that of the config) by the sandbox or by the transaction construction.
     #[error("équipement « {device} » refusé : {reason}")]
     InvalidDevice {
-        /// Nom de l'équipement.
+        /// Device name.
         device: String,
         /// Pourquoi.
         reason: String,
     },
-    /// Fraîcheur : sous les verrous, une copie d'équipement ou une annexe de mémoire lue par `compute`
-    /// a changé depuis ; rien n'est écrit (code 5, comme `TransactionConflict`).
+    /// Freshness: under the locks, a device copy or a memory annex read by `compute`
+    /// has changed since; nothing is written (code 5, as `TransactionConflict`).
     #[error("conflit : {element} a changé depuis le calcul du plan")]
     ServiceConflict {
-        /// Ce qui a changé : `device <name>` ou `annex <clusteré>`.
+        /// What changed: `device <name>` or `annex <clusteré>`.
         element: String,
     },
 }
 
 impl ServiceError {
-    /// Nom stable de la variante, pour les journaux et les scénarios. Fonction écrite.
+    /// Stable name of the variant, for logs and scenarios. Written function.
     ///
     /// ```
     /// use nos_services::errors::{ServiceError, TemplateLimit};

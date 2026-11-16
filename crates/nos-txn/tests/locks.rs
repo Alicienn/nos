@@ -1,14 +1,14 @@
-//! Tests d'acceptation (WP214T) des verrous fins par équipement (contrat WP203, `locks.rs`).
+//! Acceptance tests (WP214T) of the per-device fine-grained locks (WP203 contract, `locks.rs`).
 //!
-//! Écrits contre l'API publique du squelette (`LockManager`, `LockGuard`, `LocksState`,
-//! `LockWaiting`, `TxnError::{LockNotObtained, LockAlreadyHeld}`), sans lire d'implémentation.
-//! Les délais sont en temps `tokio` **en pause** (`start_paused`, `advance`) : aucune attente réelle. Les
-//! tâches concurrentes sont des tâches `tokio` sur un runtime à un fil ; `leave_run` leur donne
-//! la main pour qu'elles avancent jusqu'à leur prochain point d'attente.
+//! Written against the public API of the skeleton (`LockManager`, `LockGuard`, `LocksState`,
+//! `LockWaiting`, `TxnError::{LockNotObtained, LockAlreadyHeld}`), without reading any implementation.
+//! The timeouts are in **paused** `tokio` time (`start_paused`, `advance`): no real waiting. The
+//! concurrent tasks are `tokio` tasks on a single-thread runtime; `leave_run` gives them the
+//! floor so they advance up to their next wait point.
 //!
-//! Choix du contrat repris ici : file FIFO par clé (une demande plus récente ne dépasse pas une
-//! demande plus ancienne qui attend une de ses clés, même si celle-ci ne tient encore rien) ;
-//! ré-entrance refusée tout de suite (`LockAlreadyHeld`).
+//! Contract choices taken up here: FIFO queue per key (a more recent request does not
+//! overtake an older request waiting for one of its keys, even if that key does not yet hold
+//! anything); re-entrance refused immediately (`LockAlreadyHeld`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -23,7 +23,7 @@ use tokio::time::Instant;
 type Outcome = Result<LockGuard, TxnError>;
 
 // ---------------------------------------------------------------------------------------
-// Aides (aucune assertion de comportement ici)
+// Helpers (no behavior assertion here)
 // ---------------------------------------------------------------------------------------
 
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
@@ -46,14 +46,14 @@ fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
-/// Donne la main aux autres tâches jusqu'à ce qu'elles soient bloquées.
+/// Yields to the other tasks until they are blocked.
 async fn leave_run() {
     for _ in 0..50 {
         tokio::task::yield_now().await;
     }
 }
 
-/// Lance une demande d'acquisition dans une tâche séparée.
+/// Launches an acquisition request in a separate task.
 fn request(
     v: &LockManager,
     names: &[&str],
@@ -65,7 +65,7 @@ fn request(
     tokio::spawn(async move { v.acquire(&c, t(n), timeout).await })
 }
 
-/// Acquisition qui doit réussir tout de suite ; l'échec ou un blocage fait échouer le test.
+/// Acquisition that must succeed right away; a failure or a blocking makes the test fail.
 async fn acquire_fast(v: &LockManager, names: &[&str], n: u64) -> LockGuard {
     let c = keys(names);
     let prior = Instant::now();
@@ -80,7 +80,7 @@ async fn acquire_fast(v: &LockManager, names: &[&str], n: u64) -> LockGuard {
     guard
 }
 
-/// Récupère la garde d'une tâche d'acquisition terminée.
+/// Retrieves the guard of a finished acquisition task.
 async fn guard_of(h: JoinHandle<Outcome>) -> LockGuard {
     ok(ok(h.await, "tâche"), "acquisition")
 }
@@ -98,7 +98,7 @@ fn waited_names(v: &LockManager) -> Vec<u64> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Cas d'acceptation
+// Acceptance cases
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-VERROU-05
@@ -179,7 +179,7 @@ async fn lock_atomic_acquisition_does_not_hold_part() {
         "A ne doit pas être tenue par T2 pendant l'attente"
     );
     assert_eq!(state.holders.get(&eq("B")), Some(&t(1)));
-    // une demande sur une autre clé passe tout de suite
+    // a request on another key passes right away
     let g3 = acquire_fast(&v, &["C"], 3).await;
     drop(g3);
     drop(g1);
@@ -344,7 +344,7 @@ async fn lock_empty_set() {
     assert!(g.keys().is_empty());
     assert_eq!(g.owner(), t(1));
     assert!(v.state().is_empty());
-    // même quand une clé est tenue par un autre
+    // even when a key is held by another
     let _other = acquire_fast(&v, &["A"], 2).await;
     let g2 = acquire_fast(&v, &[], 3).await;
     assert!(g2.keys().is_empty());
@@ -447,7 +447,7 @@ async fn lock_timeout_zero_fails_immediately() {
     assert_eq!(tient, Some(t(1)));
     assert_eq!(timeout, Duration::ZERO);
     assert!(v.state().waits.is_empty());
-    // clé libre : succès
+    // free key: success
     let g = ok(
         v.acquire(&keys(&["B"]), t(2), Some(Duration::ZERO)).await,
         "clé libre avec un délai de zéro",
@@ -514,7 +514,7 @@ async fn lock_many_keys() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lock_poisoned_mutex_no_effect() {
     let v = LockManager::new();
-    // un fil système qui panique en tenant une garde
+    // a system thread that panics while holding a guard
     let v2 = v.clone();
     let thread = std::thread::spawn(move || {
         let rt = ok(
@@ -529,7 +529,7 @@ async fn lock_poisoned_mutex_no_effect() {
         });
     });
     assert!(thread.join().is_err());
-    // une tâche qui panique pendant que d'autres acquièrent
+    // a task that panics while others acquire
     let v3 = v.clone();
     let panic = tokio::spawn(async move {
         let _g = v3.acquire(&keys(&["B"]), t(2), None).await;
@@ -594,7 +594,7 @@ async fn lock_same_transaction_pending_ask_again() {
     let h2 = request(&v, &["A"], 2, None);
     leave_run().await;
     assert_eq!(waited_names(&v), vec![2]);
-    // la transaction 2 redemande pendant que sa première demande attend
+    // transaction 2 requests again while its first request waits
     let prior = Instant::now();
     let r = tokio::time::timeout(
         Duration::from_secs(1),
@@ -631,7 +631,7 @@ async fn lock_exit_by_timeout_wakes_multi_key_request() {
     let _g1 = acquire_fast(&v, &["B"], 1).await;
     let h2 = request(&v, &["A", "B"], 2, Some(ms(100)));
     leave_run().await;
-    // T3 veut A et C (C libre) : bloquée seulement par T2 sur A
+    // T3 wants A and C (C free): blocked only by T2 on A
     let h3 = request(&v, &["A", "C"], 3, None);
     leave_run().await;
     assert!(!h3.is_finished());

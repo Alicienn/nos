@@ -1,20 +1,20 @@
-//! Transport NETCONF sur SSH (RFC 6242) : découpage des messages, session SSH, secrets.
+//! NETCONF transport over SSH (RFC 6242): message splitting, SSH session, secrets.
 //!
-//! Ce module ne connaît pas le contenu des messages NETCONF (c'est le rôle de
-//! `netconf_client`). Il fait trois choses :
+//! This module does not know the content of NETCONF messages (that is the role of
+//! `netconf_client`). It does three things:
 //!
-//! 1. **Découper** un flux d'octets en messages complets, selon les deux mécanismes de la
-//!    RFC 6242 §4 : fin de message `]]>]]>` (NETCONF 1.0, et pour les `<hello>`) et morceaux
-//!    `\n#<size>\n…\n##\n` (NETCONF 1.1). [`FrameDecoder`] et [`encode_frame`] n'ont **aucune
-//!    entrée-sortie** : ils se testent et se fuzzent sans réseau.
-//! 2. **Ouvrir** une session SSH (`russh`) vers le sous-système `netconf`, en vérifiant la clé
-//!    d'hôte **avant** toute authentification (RFC 6242 §6) : [`TransportNetconf::connect_ssh`].
-//! 3. **Envoyer et recevoir** des messages entiers avec des délais : [`TransportNetconf`],
-//!    générique sur un flux `AsyncRead + AsyncWrite + Unpin + Send`, donc utilisable avec un
-//!    flux en mémoire (tests, simulateur).
+//! 1. **Split** a byte stream into complete messages, according to
+//!    the two mechanisms of RFC 6242 §4: end-of-message `]]>]]>` (NETCONF
+//!    1.0, and for the `<hello>`) and chunks `\n#<size>\n…\n##\n` (NETCONF 1.1). [`FrameDecoder`] and [`encode_frame`]
+//!    have **no I/O**: they are tested and fuzzed without network.
+//! 2. **Open** an SSH session (`russh`) to the subsystem `netconf`, checking
+//!    the host key **before** any authentication (RFC 6242 §6): [`TransportNetconf::connect_ssh`].
+//! 3. **Send and receive** complete messages with
+//!    timeouts: [`TransportNetconf`], generic over a `AsyncRead + AsyncWrite + Unpin + Send` stream, so
+//!    usable with an in-memory stream (tests, simulator).
 //!
-//! Aucun secret ne sort de ce module dans une erreur, un `Debug`, un `Display` ou une trace
-//! `tracing` : voir [`Secret`].
+//! No secret leaves this module in an error,
+//! a `Debug`, a `Display` or a `tracing` trace: see [`Secret`].
 //!
 //! ```no_run
 //! use nos_connect::netconf_transport::{
@@ -47,16 +47,16 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use crate::errors::ConnectionError;
 
-/// Port NETCONF sur SSH assigné par l'IANA (RFC 6242 §3), valeur par défaut de [`SshTarget`].
+/// IANA-assigned NETCONF over SSH port (RFC 6242 §3), default value of [`SshTarget`].
 pub const NETCONF_DEFAULT_PORT: u16 = 830;
 
-/// Taille maximale par défaut d'un message : 256 Mio.
+/// Default maximum size of a message: 256 MiB.
 pub const DEFAULT_MESSAGE_LIMIT: usize = 256 * 1024 * 1024;
 
-/// Séquence qui termine un message en mode [`FrameMode::EndOfMessage`] (RFC 6242 §4.3).
+/// Sequence that ends a message in [`FrameMode::EndOfMessage`] mode (RFC 6242 §4.3).
 pub const END_OF_MESSAGE: &[u8] = b"]]>]]>";
 
-/// Mécanisme de découpage des messages (RFC 6242 §4).
+/// Message splitting mechanism (RFC 6242 §4).
 ///
 /// ```
 /// use nos_connect::netconf_transport::FrameMode;
@@ -64,50 +64,50 @@ pub const END_OF_MESSAGE: &[u8] = b"]]>]]>";
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FrameMode {
-    /// Chaque message est suivi de `]]>]]>` (`base:1.0`). Aussi utilisé pour les deux `<hello>`
-    /// quelle que soit la version négociée.
+    /// Each message is followed by `]]>]]>` (`base:1.0`). Also used for
+    /// the two `<hello>` regardless of the negotiated version.
     EndOfMessage,
-    /// Messages en morceaux : `\n#<size>\n<bytes>` répété, puis `\n##\n` (`base:1.1`). La
-    /// taille va de 1 à 4294967295 et compte des **octets**.
+    /// Chunked messages: `\n#<size>\n<bytes>` repeated, then `\n##\n` (`base:1.1`). The size
+    /// ranges from 1 to 4294967295 and counts **bytes**.
     Chunks,
 }
 
-/// Découpeur de flux incrémental, sans entrée-sortie.
+/// Incremental stream splitter, without I/O.
 ///
-/// # Règles
+/// # Rules
 ///
-/// - `push` reçoit des octets (autant qu'on veut, coupés n'importe où, même au milieu d'un
-///   séparateur ou d'un en-tête de morceau) et rend les **messages complets** déjà reçus, sans
-///   le découpage ; le reste est gardé pour l'appel suivant.
-/// - Mode [`FrameMode::Chunks`] : en-tête `\n#` + 1 à 10 chiffres (sans zéro initial, valeur
-///   de 1 à 4294967295) + `\n`. Fin de message `\n##\n` seulement après au moins un morceau.
-///   Tout autre octet à ces places donne `InvalidFrame` : en particulier `]]>]]>` reçu à la
-///   place d'un en-tête (un équipement resté en NETCONF 1.0), une taille de morceau `0`, un
-///   zéro initial, plus de 10 chiffres, une valeur supérieure à 4294967295, un LF initial
-///   manquant. Jamais un `panic!`. Dans la charge d'un morceau, `]]>]]>` est une donnée comme
-///   une autre.
-/// - Mode [`FrameMode::EndOfMessage`] : le message se termine au premier `]]>]]>`, même si le
-///   séparateur est coupé entre deux appels. Les blancs (espace, tabulation, `\r`, `\n`) **entre**
-///   deux messages, avant le début du suivant, sont ignorés. Un message vide (rien d'autre que
-///   des blancs avant `]]>]]>`) donne `InvalidFrame`, de même qu'un message de morceaux sans
-///   octet.
-/// - **Limite de taille** (`with_limit`) : elle porte sur la **charge utile** d'un message,
-///   sans séparateur ni en-têtes. Un message de `limit` octets est accepté, `limit + 1` octets
-///   est refusé (`MessageTooBig { limit }`) dans les deux modes. En mode morceaux la taille
-///   annoncée suffit à refuser (cumul des morceaux du message) : le décodeur ne réserve
-///   **jamais** de mémoire d'après une taille annoncée (RFC 6242 §4.2 : pas de débordement).
-/// - Après une erreur, le décodeur est **inutilisable** : tout appel suivant rend la même
-///   catégorie d'erreur. Le transport ferme alors la session.
+/// - `push` receives bytes (as many as wanted, cut anywhere, even in the middle of
+///   a separator or chunk header) and returns the **complete messages** already
+///   received, without the splitting; the rest is kept for the next call.
+/// - [`FrameMode::Chunks`] mode: header `\n#` + 1 to 10 digits (no leading zero, value
+///   from 1 to 4294967295) + `\n`. End of message `\n##\n` only after at
+///   least one chunk. Any other byte in these places gives `InvalidFrame`: in
+///   particular `]]>]]>` received instead of a header (a device still in
+///   NETCONF 1.0), a chunk size `0`, a leading zero, more than 10
+///   digits, a value above 4294967295, a missing initial LF. Never a
+///   `panic!`. In the payload of a chunk, `]]>]]>` is data like any other.
+/// - [`FrameMode::EndOfMessage`] mode: the message ends at the first `]]>]]>`, even if the
+///   separator is cut between two calls. Whitespace (space, tab, `\r`,
+///   `\n`) **between** two messages, before the start of the next, is
+///   ignored. An empty message (nothing but whitespace before `]]>]]>`)
+///   gives `InvalidFrame`, as does a chunked message without any byte.
+/// - **Size limit** (`with_limit`): it applies to the **payload** of a message, without
+///   separator or headers. A message of `limit` bytes is accepted, `limit + 1` bytes is
+///   refused (`MessageTooBig { limit }`) in both modes. In chunked mode the announced size is enough to
+///   refuse (sum of the chunks of the message): the decoder **never** reserves
+///   memory based on an announced size (RFC 6242 §4.2: no overflow).
+/// - After an error, the decoder is **unusable**: any following call returns
+///   the same error category. The transport then closes the session.
 ///
-/// # Changement de mode
+/// # Mode change
 ///
-/// Après les deux `<hello>`, si les deux pairs annoncent `base:1.1`, on passe en
-/// [`FrameMode::Chunks`] avec [`FrameDecoder::change_mode`], **entre deux messages**. Les
-/// octets déjà reçus mais pas encore consommés sont relus dans le nouveau mode. Pour que ce
-/// passage soit sûr même quand un seul paquet réseau contient le `<hello>` et le message
-/// suivant, le transport utilise [`FrameDecoder::feed`] puis
-/// [`FrameDecoder::next`] (un message à la fois) ; `push` rend tous les messages
-/// complets du mode courant, à n'utiliser que quand le mode ne change plus.
+/// After the two `<hello>`, if both peers announce `base:1.1`, we switch to [`FrameMode::Chunks`]
+/// with [`FrameDecoder::change_mode`], **between two messages**. Bytes already received but
+/// not yet consumed are re-read in the new mode. To make this switch
+/// safe even when a single network packet contains the `<hello>` and the
+/// next message, the transport uses [`FrameDecoder::feed`] then [`FrameDecoder::next`] (one message at a
+/// time); `push` returns all complete messages of the current mode, to
+/// be used only when the mode no longer changes.
 ///
 /// ```no_run
 /// use nos_connect::netconf_transport::{FrameDecoder, FrameMode};
@@ -122,43 +122,43 @@ pub enum FrameMode {
 pub struct FrameDecoder {
     mode: FrameMode,
     limit: usize,
-    /// Octets reçus, pas encore analysés : `buffer[pos..]`.
+    /// Bytes received, not yet parsed: `buffer[pos..]`.
     buffer: Vec<u8>,
     pos: usize,
-    /// Mode fin de message : à partir de cet indice du tampon, le séparateur n'a pas été cherché.
+    /// End-of-message mode: from this index of the buffer, the separator has not been searched for.
     scan: usize,
-    /// Mode fin de message : aucun octet du message en cours n'a encore été vu.
+    /// End-of-message mode: no byte of the current message has yet been seen.
     message_start: bool,
-    /// Mode morceaux : charge des morceaux déjà reçus du message en cours.
+    /// Chunked mode: payload of the chunks already received of the current message.
     current: Vec<u8>,
     state: ChunksState,
-    /// `true` juste après qu'`next` a rendu un message, tant qu'aucun octet n'est ajouté.
+    /// `true` right after `next` returned a message, as long as no byte is added.
     boundary: bool,
     error: Option<ConnectionError>,
 }
 
-/// État de l'analyse en mode morceaux.
+/// State of parsing in chunked mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChunksState {
-    /// En-tête attendu ; `first` vaut `true` tant qu'aucun morceau du message n'est arrivé.
+    /// Expected header; `first` is `true` as long as no chunk of the message has arrived.
     Header { first: bool },
-    /// Charge d'un morceau : octets restant à lire.
+    /// Chunk payload: bytes remaining to read.
     Load { remaining: u64 },
 }
 
-/// Taille maximale d'un en-tête de morceau (`\n#` + 10 chiffres + `\n`).
+/// Maximum size of a chunk header (`\n#` + 10 digits + `\n`).
 const HEADER_MAX: usize = 13;
-/// Plus grande taille de morceau (RFC 6242 §4.2).
+/// Largest chunk size (RFC 6242 §4.2).
 const CHUNK_MAX: u64 = 4_294_967_295;
-/// Marge (séparateurs, blancs, en-têtes) acceptée au-delà de la limite par `feed`.
+/// Margin (separators, whitespace, headers) accepted beyond the limit by `feed`.
 const BUFFER_MARGIN: usize = 64;
-/// Taille des tranches avec lesquelles `push` alimente le décodeur.
+/// Size of the slices with which `push` feeds the decoder.
 const PUSH_SLICE: usize = 64 * 1024;
 
-/// Résultat de l'analyse d'un en-tête de morceau.
+/// Result of parsing a chunk header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Header {
-    /// `\n#<size>\n` : taille et nombre d'octets de l'en-tête.
+    /// `\n#<size>\n`: size and byte count of the header.
     Chunk { size: u64, length: usize },
     /// `\n##\n`.
     End,
@@ -170,8 +170,8 @@ fn invalid_frame(reason: &str) -> ConnectionError {
     }
 }
 
-/// Analyse un en-tête de morceau au début de `bytes`. `Ok(None)` : il manque des octets.
-/// Chaque octet est validé dès qu'il est là (un octet invalide est refusé sans attendre la suite).
+/// Parses a chunk header at the start of `bytes`. `Ok(None)`: bytes are missing.
+/// Each byte is validated as soon as it is there (an invalid byte is refused without waiting for the rest).
 fn parse_header(bytes: &[u8]) -> Result<Option<Header>, ConnectionError> {
     let Some(&first) = bytes.first() else {
         return Ok(None);
@@ -212,8 +212,8 @@ fn parse_header(bytes: &[u8]) -> Result<Option<Header>, ConnectionError> {
                 }));
             }
             b'0'..=b'9' => {
-                // Un nombre sans zéro initial de 11 chiffres dépasse déjà 4294967295 : la borne
-                // de valeur impose aussi la borne de 10 chiffres, et `size` ne déborde jamais.
+                // A number without leading zero of 11 digits already exceeds 4294967295: the
+                // value bound also imposes the 10-digit bound, and `size` never overflows.
                 size = size * 10 + u64::from(byte - b'0');
                 if size > CHUNK_MAX {
                     return Err(invalid_frame(
@@ -235,7 +235,7 @@ fn is_blank(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
 }
 
-/// Position du premier `]]>]]>` dans `bytes` à partir de `since`.
+/// Position of the first `]]>]]>` in `bytes` starting from `since`.
 fn find_separator(bytes: &[u8], since: usize) -> Option<usize> {
     bytes
         .get(since..)?
@@ -245,7 +245,7 @@ fn find_separator(bytes: &[u8], since: usize) -> Option<usize> {
 }
 
 impl FrameDecoder {
-    /// Décodeur dans le mode donné, avec la limite par défaut ([`DEFAULT_MESSAGE_LIMIT`]).
+    /// Decoder in the given mode, with the default limit ([`DEFAULT_MESSAGE_LIMIT`]).
     ///
     /// ```no_run
     /// use nos_connect::netconf_transport::{FrameDecoder, FrameMode};
@@ -266,8 +266,8 @@ impl FrameDecoder {
         }
     }
 
-    /// Règle la taille maximale d'un message, en octets (`0` est refusé en pratique : tout message
-    /// non vide dépasse la limite).
+    /// Sets the maximum size of a message, in bytes (`0` is refused
+    /// in practice: any non-empty message exceeds the limit).
     ///
     /// ```no_run
     /// use nos_connect::netconf_transport::{FrameDecoder, FrameMode};
@@ -278,7 +278,7 @@ impl FrameDecoder {
         self
     }
 
-    /// Mode courant.
+    /// Current mode.
     ///
     /// ```no_run
     /// use nos_connect::netconf_transport::{FrameDecoder, FrameMode};
@@ -289,7 +289,7 @@ impl FrameDecoder {
         self.mode
     }
 
-    /// Limite de taille d'un message, en octets.
+    /// Size limit of a message, in bytes.
     ///
     /// ```no_run
     /// # fn exemple(d: &nos_connect::netconf_transport::FrameDecoder) -> usize {
@@ -300,12 +300,12 @@ impl FrameDecoder {
         self.limit
     }
 
-    /// Ajoute des octets et rend tous les messages complets du mode courant (voir le type).
+    /// Adds bytes and returns all complete messages of the current mode (see the type).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `InvalidFrame`, `MessageTooBig` (voir le type). Les messages complets décodés avant
-    /// l'erreur dans le même appel sont perdus : l'erreur ferme la session.
+    /// `InvalidFrame`, `MessageTooBig` (see the type). Complete messages decoded before the
+    /// error in the same call are lost: the error closes the session.
     ///
     /// ```no_run
     /// use nos_connect::netconf_transport::{FrameDecoder, FrameMode};
@@ -327,17 +327,17 @@ impl FrameDecoder {
         Ok(messages)
     }
 
-    /// Ajoute des octets au tampon **sans rien décoder** : ni syntaxe, ni taille de message (ces
-    /// contrôles se font dans `next`). Elle ne vérifie que deux choses, immédiatement :
+    /// Adds bytes to the buffer **without decoding anything**: neither syntax nor message
+    /// size (these checks are done in `next`). It only checks two things, immediately:
     ///
-    /// - le décodeur n'est pas déjà en erreur (sinon la même catégorie d'erreur) ;
-    /// - le tampon des octets **pas encore analysés** ne dépasse pas `limit + 64` octets
-    ///   (marge pour séparateurs, blancs et en-têtes) : `MessageTooBig`. Cela borne la mémoire
-    ///   quand l'appelant oublie d'appeler `next` ; `next` consomme les octets au fur et à
-    ///   mesure (un morceau complet passe du tampon au message en cours), donc `feed` suivi
-    ///   de `next` en boucle ne dépasse jamais cette borne tant que les lectures sont de taille
-    ///   raisonnable. `push` découpe lui-même une grosse entrée en tranches pour que la règle
-    ///   ne s'applique pas à tort.
+    /// - the decoder is not already in error (otherwise the same error category);
+    /// - the buffer of **not yet parsed** bytes does not exceed `limit + 64` bytes
+    ///   (margin for separators, whitespace and headers): `MessageTooBig`. This bounds
+    ///   memory when the caller forgets to call `next`; `next` consumes bytes as it
+    ///   goes (a complete chunk passes from the buffer to the current
+    ///   message), so `feed` followed by `next` in a loop never exceeds this bound
+    ///   as long as reads are of reasonable size. `push` itself splits a large
+    ///   input into slices so that the rule is not applied wrongly.
     ///
     /// ```no_run
     /// use nos_connect::netconf_transport::{FrameDecoder, FrameMode};
@@ -359,7 +359,7 @@ impl FrameDecoder {
         Ok(())
     }
 
-    /// Rend le prochain message complet déjà alimenté, s'il y en a un (`Ok(None)` sinon).
+    /// Returns the next complete message already fed, if any (`Ok(None)` otherwise).
     ///
     /// ```no_run
     /// # fn exemple(d: &mut nos_connect::netconf_transport::FrameDecoder)
@@ -390,9 +390,9 @@ impl FrameDecoder {
         }
     }
 
-    /// Change de mode entre deux messages. Les octets en attente sont relus dans le nouveau
-    /// mode. Ne fait rien si le mode est déjà celui demandé. Appelé au milieu d'un message
-    /// (octets en attente d'un message incomplet), le décodeur passe à l'état d'erreur.
+    /// Changes mode between two messages. Bytes pending are re-read in the new mode. Does
+    /// nothing if the mode is already the requested one. Called in the middle of a message
+    /// (bytes pending of an incomplete message), the decoder goes into the error state.
     ///
     /// ```no_run
     /// use nos_connect::netconf_transport::{FrameDecoder, FrameMode};
@@ -415,7 +415,7 @@ impl FrameDecoder {
         self.scan = self.pos;
     }
 
-    /// Nombre d'octets reçus et pas encore rendus (message incomplet).
+    /// Number of bytes received and not yet returned (incomplete message).
     ///
     /// ```no_run
     /// # fn exemple(d: &nos_connect::netconf_transport::FrameDecoder) -> usize {
@@ -426,8 +426,8 @@ impl FrameDecoder {
         (self.buffer.len() - self.pos) + self.current.len()
     }
 
-    /// À appeler quand le flux se termine : `InvalidFrame` (« flux terminé au milieu d'un
-    /// message ») s'il reste un message incomplet, `Ok(())` sinon.
+    /// To call when the stream ends: `InvalidFrame` ("stream ended in the middle
+    /// of a message") if an incomplete message remains, `Ok(())` otherwise.
     ///
     /// ```no_run
     /// use nos_connect::netconf_transport::{FrameDecoder, FrameMode};
@@ -438,7 +438,7 @@ impl FrameDecoder {
         self.end_of_flow()
     }
 
-    /// Contrôle de fin de flux, sans consommer le décodeur.
+    /// End-of-stream check, without consuming the decoder.
     fn end_of_flow(&self) -> Result<(), ConnectionError> {
         if let Some(error) = &self.error {
             return Err(error.clone());
@@ -457,7 +457,7 @@ impl FrameDecoder {
         }
     }
 
-    /// Passe à l'état d'erreur (définitif) et rend l'erreur.
+    /// Goes into the (final) error state and returns the error.
     fn fail(&mut self, error: ConnectionError) -> ConnectionError {
         self.error = Some(error.clone());
         self.buffer = Vec::new();
@@ -466,13 +466,13 @@ impl FrameDecoder {
         error
     }
 
-    /// Ajoute des octets sans contrôle de taille (l'appelant borne les tranches).
+    /// Adds bytes without size check (the caller bounds the slices).
     fn add(&mut self, bytes: &[u8]) {
         self.buffer.extend_from_slice(bytes);
         self.boundary = false;
     }
 
-    /// Libère les octets déjà consommés quand ils sont nombreux.
+    /// Frees already consumed bytes when they are numerous.
     fn compact(&mut self) {
         if self.pos == self.buffer.len() {
             self.buffer.clear();
@@ -485,7 +485,7 @@ impl FrameDecoder {
         }
     }
 
-    /// Un message est commencé (octets non blancs en attente, ou analyse entamée).
+    /// A message has started (non-whitespace bytes pending, or parsing begun).
     fn middle_of_message_strict(&self) -> bool {
         let waiting = &self.buffer[self.pos..];
         match self.mode {
@@ -500,8 +500,8 @@ impl FrameDecoder {
         }
     }
 
-    /// Comme la version stricte, mais les octets en attente juste après un message rendu par
-    /// `next` appartiennent au message suivant : ils seront relus dans le nouveau mode.
+    /// Like the strict version, but the bytes pending just after a message returned by
+    /// `next` belong to the next message: they will be re-read in the new mode.
     fn middle_of_message(&self) -> bool {
         if self.boundary {
             match self.mode {
@@ -543,7 +543,7 @@ impl FrameDecoder {
             self.message_start = true;
             return Ok(Some(message));
         }
-        // Le séparateur peut commencer dans les derniers octets : on les réexaminera.
+        // The separator may start in the last bytes: they will be re-examined.
         let remains = END_OF_MESSAGE.len() - 1;
         self.scan = self.buffer.len().saturating_sub(remains).max(self.pos);
         if self.scan - self.pos > self.limit {
@@ -587,7 +587,7 @@ impl FrameDecoder {
                     if socket == 0 {
                         return Ok(None);
                     }
-                    // `socket` <= octets disponibles : tient dans un usize.
+                    // `socket` <= available bytes: fits in a usize.
                     let socket_bytes = socket as usize;
                     self.current
                         .extend_from_slice(&self.buffer[self.pos..self.pos + socket_bytes]);
@@ -605,17 +605,17 @@ impl FrameDecoder {
     }
 }
 
-/// Encode un message pour l'envoi.
+/// Encodes a message for sending.
 ///
-/// - [`FrameMode::EndOfMessage`] : le message suivi de `]]>]]>`.
-/// - [`FrameMode::Chunks`] : `\n#<size>\n<message>\n##\n`, en **un seul morceau** (la
-///   taille est le nombre d'octets UTF-8) ; un message de plus de 4294967295 octets est
-///   découpé en plusieurs morceaux de cette taille au plus. Exemple : `<rpc/>` donne
+/// - [`FrameMode::EndOfMessage`]: the message followed by `]]>]]>`.
+/// - [`FrameMode::Chunks`]: `\n#<size>\n<message>\n##\n`, as **a single chunk** (the
+///   size is the number of UTF-8 bytes); a message of more than 4294967295 bytes is
+///   split into several chunks of at most that size. Example: `<rpc/>` gives
 ///   `\n#6\n<rpc/>\n##\n`.
 ///
-/// Précondition (vérifiée par [`TransportNetconf::send`], pas ici) : le message est non vide,
-/// et ne contient pas `]]>]]>` en mode fin de message. Un message vide est encodé en
-/// `\n##\n` / `]]>]]>` seuls, que le décodeur refuse.
+/// Precondition (checked by [`TransportNetconf::send`], not here): the message is non-empty,
+/// and does not contain `]]>]]>` in end-of-message mode. An empty message is encoded as
+/// `\n##\n` / `]]>]]>` alone, which the decoder rejects.
 ///
 /// ```no_run
 /// use nos_connect::netconf_transport::{encode_frame, FrameMode};
@@ -643,12 +643,12 @@ pub fn encode_frame(message: &[u8], mode: FrameMode) -> Vec<u8> {
     }
 }
 
-/// Secret (mot de passe, phrase de passe) : `Debug` et `Display` affichent `***`.
+/// Secret (password, passphrase): `Debug` and `Display` display `***`.
 ///
-/// Le contenu ne se lit que par [`Secret::expose`], appelé uniquement au moment de
-/// l'authentification SSH. La mémoire n'est **pas effacée** à la destruction (pas de `zeroize`
-/// en J1 : point ouvert). Pas de `PartialEq` ni de `Hash` (pas de comparaison de secrets), pas
-/// de `serde`. En J1, les secrets viennent de variables d'environnement
+/// The content can only be read via [`Secret::expose`], called only at the time of
+/// SSH authentication. The memory is **not wiped** on destruction (no `zeroize`
+/// in J1: open point). No `PartialEq` nor `Hash` (no secret comparison), no
+/// `serde`. In J1, secrets come from environment variables
 /// ([`Secret::from_env`], catalogue §6.8).
 ///
 /// ```
@@ -663,7 +663,7 @@ pub struct Secret {
 }
 
 impl Secret {
-    /// Enveloppe une valeur déjà en mémoire (tests, valeurs lues ailleurs).
+    /// Wraps a value already in memory (tests, values read elsewhere).
     ///
     /// ```
     /// use nos_connect::netconf_transport::Secret;
@@ -673,12 +673,12 @@ impl Secret {
         Secret { value }
     }
 
-    /// Lit la variable d'environnement `variable_name`.
+    /// Reads the environment variable `variable_name`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `SecretAbsent { variable }` si elle est absente, vide ou non UTF-8 ; l'erreur nomme la
-    /// variable, jamais une valeur.
+    /// `SecretAbsent { variable }` if it is missing, empty or not UTF-8; the error names the
+    /// variable, never a value.
     ///
     /// ```no_run
     /// use nos_connect::netconf_transport::Secret;
@@ -695,8 +695,8 @@ impl Secret {
         }
     }
 
-    /// Valeur en clair. À n'appeler que pour authentifier ; ne jamais l'afficher, la journaliser
-    /// ni la mettre dans une erreur.
+    /// Plaintext value. Call only to authenticate; never display it, log it
+    /// nor put it in an error.
     ///
     /// ```
     /// use nos_connect::netconf_transport::Secret;
@@ -720,10 +720,10 @@ impl fmt::Display for Secret {
     }
 }
 
-/// Moyen d'authentification auprès de l'équipement. `Debug` ne montre aucun secret.
+/// Authentication method for the device. `Debug` shows no secret.
 ///
-/// En J1 seul `Password` est réalisé (WP118) ; `Key` est accepté par le type mais rend
-/// `Ssh { message: "authentication by clusteré non available" }` tant qu'un WP ne le réalise pas.
+/// In J1 only `Password` is implemented (WP118); `Key` is accepted by the type but returns
+/// `Ssh { message: "authentication by clusteré non available" }` until a WP implements it.
 ///
 /// ```
 /// use nos_connect::netconf_transport::{Authentication, Secret};
@@ -732,19 +732,19 @@ impl fmt::Display for Secret {
 /// ```
 #[derive(Debug, Clone)]
 pub enum Authentication {
-    /// Mot de passe (SSH `password`).
+    /// Password (SSH `password`).
     Password(Secret),
-    /// Clé privée lue dans un fichier.
+    /// Private key read from a file.
     Key {
-        /// Chemin de la clé privée (format OpenSSH).
+        /// Path to the private key (OpenSSH format).
         path: PathBuf,
-        /// Phrase de passe de la clé, si elle est chiffrée.
+        /// Passphrase of the key, if it is encrypted.
         phrase: Option<Secret>,
     },
 }
 
-/// Politique de vérification de la clé d'hôte SSH. **Il n'existe aucune option qui accepte une
-/// clé inconnue sans vérification** (RFC 6242 §6, `NSO-DEVICE-HOSTKEY-03`).
+/// SSH host key verification policy. **There is no option that accepts an
+/// unknown key without verification** (RFC 6242 §6, `NSO-DEVICE-HOSTKEY-03`).
 ///
 /// ```
 /// use nos_connect::netconf_transport::HostVerification;
@@ -752,29 +752,29 @@ pub enum Authentication {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostVerification {
-    /// Empreinte SHA-256 attendue de la clé d'hôte, au format OpenSSH :
-    /// `SHA256:` suivi de 43 caractères base64 sans `=`. Une valeur vide ou mal formée est
-    /// refusée **avant** toute connexion réseau (`Ssh`).
+    /// Expected SHA-256 fingerprint of the host key, in OpenSSH format:
+    /// `SHA256:` followed by 43 base64 characters without `=`. An empty or malformed value is
+    /// rejected **before** any network connection (`Ssh`).
     Fingerprint(String),
-    /// Fichier au format `known_hosts` d'OpenSSH. Règles :
+    /// File in OpenSSH `known_hosts` format. Rules:
     ///
-    /// - la cible est cherchée sous `[host]:port` ; une entrée `host` sans crochets ne vaut que
-    ///   pour le port 22 et ne convient donc pas au port 830 ;
-    /// - plusieurs clés pour le même hôte : **une seule** doit correspondre ;
-    /// - une entrée `@revoked` qui correspond à la clé présentée : refus (`HostKeyRefused`),
-    ///   même si une autre entrée l'accepte ;
-    /// - entrées d'hôte **hachées** (`|1|...`) et `@cert-authority` : refus explicite en J1,
-    ///   jamais ignorées en silence (`Ssh`, dont le message dit que ce type d'entrée n'est pas
-    ///   pris en charge) ;
-    /// - hôte absent : `HostKeyRefused` avec `fingerprint_expected: None` ; hôte présent avec
-    ///   d'autres clés seulement : `HostKeyRefused` avec l'empreinte d'une des clés attendues.
+    /// - the target is looked up under `[host]:port`; an entry `host` without brackets only applies
+    ///   to port 22 and therefore does not match port 830;
+    /// - several keys for the same host: **exactly one** must match;
+    /// - an entry `@revoked` that matches the presented key: rejection (`HostKeyRefused`),
+    ///   even if another entry accepts it;
+    /// - **hashed** host entries (`|1|...`) and `@cert-authority`: explicit rejection in J1,
+    ///   never silently ignored (`Ssh`, whose message says this kind of entry is not
+    ///   supported);
+    /// - host absent: `HostKeyRefused` with `fingerprint_expected: None`; host present with
+    ///   other keys only: `HostKeyRefused` with the fingerprint of one of the expected keys.
     ///
-    /// Fichier illisible : `Io`.
+    /// Unreadable file: `Io`.
     KnownFile(PathBuf),
 }
 
-/// Délais du transport. Défauts : 10 s pour la connexion, 60 s pour une réponse (délai
-/// d'**inactivité** : voir `TransportNetconf::receive`).
+/// Transport timeouts. Defaults: 10 s for connection, 60 s for a response (an
+/// **idle** timeout: see `TransportNetconf::receive`).
 ///
 /// ```
 /// use std::time::Duration;
@@ -785,11 +785,11 @@ pub enum HostVerification {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransportTimeouts {
-    /// Délai pour établir la connexion TCP, la session SSH et ouvrir le sous-système. Au-delà :
+    /// Timeout to establish the TCP connection, the SSH session and open the subsystem. Beyond it:
     /// `TimeoutExceeded { operation: "connection" }`.
     pub connection: Duration,
-    /// Délai d'inactivité pendant l'attente d'un message de l'équipement (`receive`) : relancé à
-    /// chaque octet reçu. Au-delà : `TimeoutExceeded`.
+    /// Idle timeout while waiting for a message from the device (`receive`): reset on
+    /// each received byte. Beyond it: `TimeoutExceeded`.
     pub response: Duration,
 }
 
@@ -802,7 +802,7 @@ impl Default for TransportTimeouts {
     }
 }
 
-/// Où et comment se connecter. `Debug` ne montre aucun secret.
+/// Where and how to connect. `Debug` shows no secret.
 ///
 /// ```
 /// use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
@@ -817,20 +817,20 @@ impl Default for TransportTimeouts {
 /// ```
 #[derive(Debug, Clone)]
 pub struct SshTarget {
-    /// Nom ou adresse de l'équipement.
+    /// Name or address of the device.
     pub host: String,
-    /// Port TCP ; 830 par défaut ([`NETCONF_DEFAULT_PORT`]).
+    /// TCP port; 830 by default ([`NETCONF_DEFAULT_PORT`]).
     pub port: u16,
-    /// Nom d'utilisateur SSH.
+    /// SSH user name.
     pub user: String,
-    /// Authentification.
+    /// Authentication.
     pub authentication: Authentication,
-    /// Vérification de la clé d'hôte (obligatoire).
+    /// Host key verification (mandatory).
     pub verification: HostVerification,
 }
 
 impl SshTarget {
-    /// Cible sur le port 830.
+    /// Target on port 830.
     ///
     /// ```
     /// # use nos_connect::netconf_transport::*;
@@ -853,8 +853,8 @@ impl SshTarget {
         }
     }
 
-    /// `host:port`, forme utilisée dans les erreurs (`[host]:port` si l'hôte est une adresse
-    /// IPv6).
+    /// `host:port`, form used in errors (`[host]:port` if the host is an
+    /// IPv6 address).
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_connect::netconf_transport::SshTarget) -> String {
@@ -870,8 +870,8 @@ impl SshTarget {
     }
 }
 
-/// Flux d'une session SSH ouverte sur le sous-système `netconf` (type opaque : le type de canal
-/// de `russh` ne fait pas partie du contrat).
+/// Stream of an SSH session opened on the subsystem `netconf` (opaque type: the channel type of
+/// `russh` is not part of the contract).
 ///
 /// ```no_run
 /// # fn exige_flux<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>() {}
@@ -913,8 +913,8 @@ impl AsyncWrite for SshFlow {
         Pin::new(&mut self.get_mut().channel).poll_flush(cx)
     }
 
-    /// Envoie la fin de flux sur le canal puis déconnecte la session SSH. Les erreurs de cette
-    /// fermeture sont ignorées : le pair a pu partir avant nous.
+    /// Sends end-of-stream on the channel then disconnects the SSH session. Errors from this
+    /// close are ignored: the peer may have left before us.
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
         if !this.eof_sent {
@@ -936,23 +936,23 @@ impl AsyncWrite for SshFlow {
     }
 }
 
-/// Transport NETCONF : envoie et reçoit des **messages entiers** (sans découpage visible).
+/// NETCONF transport: sends and receives **whole messages** (with no visible splitting).
 ///
-/// # Comportement
+/// # Behavior
 ///
-/// - Mode initial [`FrameMode::EndOfMessage`] (les `<hello>`). [`TransportNetconf::pass_chunks`]
-///   bascule en [`FrameMode::Chunks`] pour les deux sens ; `ClientNetconf` l'appelle quand
-///   `base:1.1` est annoncé des deux côtés (RFC 6241 §8.1).
-/// - `send` refuse un message vide, et en mode fin de message un message qui contient
+/// - Initial mode [`FrameMode::EndOfMessage`] (the `<hello>`). [`TransportNetconf::pass_chunks`]
+///   switches to [`FrameMode::Chunks`] in both directions; `ClientNetconf` calls it when
+///   `base:1.1` is announced on both sides (RFC 6241 §8.1).
+/// - `send` rejects an empty message, and in end-of-message mode a message that contains
 ///   `]]>]]>` (`InvalidFrame`).
-/// - `receive` rend le prochain message complet ; il échoue (`TimeoutExceeded`) si rien n'arrive
-///   pendant `TransportTimeouts::response` (délai d'inactivité). Fin du flux au milieu d'un message : `InvalidFrame` ; fin du flux entre
-///   deux messages : `ClosedSession`. Après toute erreur de `receive` ou d'`send`, le
-///   transport est inutilisable (`ClosedSession`).
-/// - Les erreurs de réseau et de SSH nomment l'équipement (`host:port`, ou le nom donné par
-///   [`TransportNetconf::with_name`]) ; aucune ne contient un secret. `send` et `receive`
-///   rendent l'erreur de fond (sans `Operation`) : c'est `ClientNetconf` qui ajoute l'équipement
-///   et l'opération.
+/// - `receive` returns the next complete message; it fails (`TimeoutExceeded`) if nothing arrives
+///   during `TransportTimeouts::response` (idle timeout). End of stream in the middle of a message: `InvalidFrame`; end of stream between
+///   two messages: `ClosedSession`. After any error from `receive` or `send`, the
+///   transport is unusable (`ClosedSession`).
+/// - Network and SSH errors name the device (`host:port`, or the name given by
+///   [`TransportNetconf::with_name`]); none contains a secret. `send` and `receive`
+///   return the underlying error (without `Operation`): it is `ClientNetconf` that adds the device
+///   and the operation.
 ///
 /// ```no_run
 /// use nos_connect::netconf_transport::{TransportTimeouts, TransportNetconf};
@@ -976,9 +976,9 @@ impl<F> TransportNetconf<F>
 where
     F: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    /// Transport sur un flux déjà ouvert (flux en mémoire, simulateur, canal SSH déjà ouvert).
-    /// Le nom de l'équipement dans les erreurs est `"flow"` tant que [`TransportNetconf::with_name`]
-    /// n'est pas appelé.
+    /// Transport over an already open stream (in-memory stream, simulator, already open SSH channel).
+    /// The device name in errors is `"flow"` until [`TransportNetconf::with_name`]
+    /// is not called.
     ///
     /// ```no_run
     /// # use nos_connect::netconf_transport::*;
@@ -996,7 +996,7 @@ where
         }
     }
 
-    /// Donne le nom (équipement ou `host:port`) utilisé dans les erreurs.
+    /// Gives the name (device or `host:port`) used in errors.
     ///
     /// ```no_run
     /// # use nos_connect::netconf_transport::*;
@@ -1008,7 +1008,7 @@ where
         self
     }
 
-    /// Règle la taille maximale d'un message reçu (voir [`FrameDecoder::with_limit`]).
+    /// Sets the maximum size of a received message (see [`FrameDecoder::with_limit`]).
     ///
     /// ```no_run
     /// # use nos_connect::netconf_transport::*;
@@ -1020,7 +1020,7 @@ where
         self
     }
 
-    /// Nom utilisé dans les erreurs.
+    /// Name used in errors.
     ///
     /// ```no_run
     /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
@@ -1032,7 +1032,7 @@ where
         &self.name
     }
 
-    /// Mode de découpage courant.
+    /// Current chunking mode.
     ///
     /// ```no_run
     /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
@@ -1045,8 +1045,8 @@ where
         self.decoder.mode()
     }
 
-    /// Nom de l'opération NETCONF mis dans `TimeoutExceeded.operation` (`hello`, `get-config`...).
-    /// `ClientNetconf` le règle avant chaque échange ; sans lui la valeur est `"transport"`.
+    /// NETCONF operation name stored in `TimeoutExceeded.operation` (`hello`, `get-config`...).
+    /// `ClientNetconf` sets it before each exchange; without it the value is `"transport"`.
     ///
     /// ```no_run
     /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
@@ -1058,7 +1058,7 @@ where
         self.operation = operation.to_owned();
     }
 
-    /// Délais réglés.
+    /// Timeouts set.
     ///
     /// ```no_run
     /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
@@ -1071,13 +1071,13 @@ where
         self.timeouts
     }
 
-    /// Envoie un message entier (encodé selon le mode courant, écrit d'un seul bloc puis vidé).
+    /// Sends a whole message (encoded according to the current mode, written in a single block then flushed).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `InvalidFrame` (message vide ou contenant `]]>]]>` en mode fin de message), `Network`,
-    /// `ClosedSession`, `TimeoutExceeded` (écriture bloquée pendant `TransportTimeouts::response`, avec
-    /// l'opération courante).
+    /// `InvalidFrame` (empty message or one containing `]]>]]>` in end-of-message mode), `Network`,
+    /// `ClosedSession`, `TimeoutExceeded` (write blocked for `TransportTimeouts::response`, with
+    /// the current operation).
     ///
     /// ```no_run
     /// # async fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
@@ -1097,15 +1097,15 @@ where
         outcome
     }
 
-    /// Reçoit le prochain message complet (sans découpage).
+    /// Receives the next complete message (without splitting).
     ///
-    /// Le délai `TransportTimeouts::response` est un délai d'**inactivité** : il est relancé à
-    /// chaque lecture qui rapporte des octets, et expire quand rien n'arrive pendant cette durée.
+    /// The `TransportTimeouts::response` timeout is an **idle** timeout: it is reset on
+    /// each read that returns bytes, and expires when nothing arrives during that duration.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `TimeoutExceeded` (avec l'opération courante, voir [`TransportNetconf::current_operation`]), `InvalidFrame`, `MessageTooBig`, `Network`,
-    /// `ClosedSession` (voir le type).
+    /// `TimeoutExceeded` (with the current operation, see [`TransportNetconf::current_operation`]), `InvalidFrame`, `MessageTooBig`, `Network`,
+    /// `ClosedSession` (see the type).
     ///
     /// ```no_run
     /// # async fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
@@ -1125,7 +1125,7 @@ where
         outcome
     }
 
-    /// Passe au découpage en morceaux, dans les deux sens, à partir du prochain message.
+    /// Switches to chunked framing, in both directions, starting from the next message.
     ///
     /// ```no_run
     /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
@@ -1137,8 +1137,8 @@ where
         self.decoder.change_mode(FrameMode::Chunks);
     }
 
-    /// Ferme le canal (et la session SSH) proprement. Ne cherche pas à lire ce que l'équipement
-    /// pourrait encore envoyer.
+    /// Closes the channel (and the SSH session) cleanly. Does not try to read what the device
+    /// might still send.
     ///
     /// ```no_run
     /// # async fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
@@ -1228,14 +1228,14 @@ where
     }
 }
 
-/// Taille d'une lecture sur le flux.
+/// Size of one read from the stream.
 const READ_SIZE: usize = 16 * 1024;
 
 fn contains_separator(message: &[u8]) -> bool {
     find_separator(message, 0).is_some()
 }
 
-/// Erreurs d'écriture qui disent seulement que le pair est déjà parti.
+/// Write errors that only say the peer has already gone.
 fn closing_already_done(kind: std::io::ErrorKind) -> bool {
     use std::io::ErrorKind;
     matches!(
@@ -1247,14 +1247,14 @@ fn closing_already_done(kind: std::io::ErrorKind) -> bool {
     )
 }
 
-/// Ce que la politique de clé d'hôte a retenu pour la cible.
+/// What the host key policy decided for the target.
 #[derive(Debug)]
 enum Policy {
     Fingerprint(String),
     Known(Vec<KnownEntry>),
 }
 
-/// Entrée `known_hosts` qui vise la cible.
+/// Entry `known_hosts` that targets the target.
 #[derive(Debug)]
 struct KnownEntry {
     fingerprint: String,
@@ -1295,7 +1295,7 @@ impl Policy {
     }
 }
 
-/// Une empreinte attendue est `SHA256:` suivi de 43 caractères base64 sans `=`.
+/// An expected fingerprint is `SHA256:` followed by 43 base64 characters without `=`.
 fn fingerprint_well_formed(fingerprint: &str) -> bool {
     match fingerprint.strip_prefix("SHA256:") {
         Some(remains) => {
@@ -1308,8 +1308,8 @@ fn fingerprint_well_formed(fingerprint: &str) -> bool {
     }
 }
 
-/// Lit un fichier `known_hosts` et garde les entrées qui visent `pattern` (`[host]:port`).
-/// Les entrées hachées et `@cert-authority` sont refusées, jamais ignorées.
+/// Reads a `known_hosts` file and keeps the entries that target `pattern` (`[host]:port`).
+/// Hashed entries and `@cert-authority` are rejected, never ignored.
 fn read_known_hosts(
     text: &str,
     pattern: &str,
@@ -1371,7 +1371,7 @@ fn read_known_hosts(
     Ok(entries)
 }
 
-/// Vérifie la politique sans réseau : forme de l'empreinte, lecture du fichier `known_hosts`.
+/// Checks the policy without network: fingerprint format, reading of the `known_hosts` file.
 async fn prepare_policy(target: &SshTarget, address: &str) -> Result<Policy, ConnectionError> {
     match &target.verification {
         HostVerification::Fingerprint(expected_value) => {
@@ -1402,10 +1402,10 @@ async fn read_file(path: &Path) -> Result<String, ConnectionError> {
         })
 }
 
-/// Refus de clé d'hôte noté par le gestionnaire, repris par `connect_ssh`.
+/// Host key rejection recorded by the handler, reported by `connect_ssh`.
 type SharedDenial = Arc<Mutex<Option<ConnectionError>>>;
 
-/// Gestionnaire `russh` côté client : seule tâche, comparer la clé d'hôte à la politique.
+/// Client-side `russh` handler: sole task, compare the host key to the policy.
 struct ClientManager {
     policy: Policy,
     address: String,
@@ -1444,7 +1444,7 @@ fn note_denial(denial: &SharedDenial) -> Option<ConnectionError> {
     denial.lock().ok().and_then(|mut r| r.take())
 }
 
-/// Étapes 2 à 5 de `connect_ssh` (TCP, clés, authentification, sous-système).
+/// Steps 2 to 5 of `connect_ssh` (TCP, keys, authentication, subsystem).
 async fn establish(
     target: &SshTarget,
     password: &Secret,
@@ -1544,28 +1544,28 @@ async fn open_ssh(
 }
 
 impl TransportNetconf<SshFlow> {
-    /// Ouvre une session SSH et le sous-système `netconf`.
+    /// Opens an SSH session and the subsystem `netconf`.
     ///
-    /// # Ordre imposé
+    /// # Required order
     ///
-    /// 1. Validation de la cible sans réseau : empreinte attendue bien formée (`Ssh`).
-    /// 2. Connexion TCP (au plus `TransportTimeouts::connection` pour l'ensemble des étapes 2 à 5 ;
-    ///    `TimeoutExceeded { operation: "connection" }`) : `Network` avec `host:port`.
-    /// 3. Échange de clés SSH. La clé d'hôte est comparée à `verification` **avant toute
-    ///    authentification** : en cas de désaccord, la connexion est coupée et l'erreur est
-    ///    `HostKeyRefused` ; aucun mot de passe n'a été envoyé (RFC 6242 §6).
-    /// 4. Authentification : `AuthenticationDenied { host, user }`.
-    /// 5. Ouverture d'un canal de session et demande du **sous-système `netconf`** (jamais un
-    ///    shell, RFC 6242 §3) ; refus : `Ssh`.
+    /// 1. Validate the target without network: expected fingerprint well formed (`Ssh`).
+    /// 2. TCP connection (at most `TransportTimeouts::connection` for all of steps 2 to 5;
+    ///    `TimeoutExceeded { operation: "connection" }`): `Network` with `host:port`.
+    /// 3. SSH key exchange. The host key is compared to `verification` **before any
+    ///    authentication**: on mismatch, the connection is cut and the error is
+    ///    `HostKeyRefused`; no password has been sent (RFC 6242 §6).
+    /// 4. Authentication: `AuthenticationDenied { host, user }`.
+    /// 5. Opening a session channel and requesting the **subsystem `netconf`** (never a
+    ///    shell, RFC 6242 §3); refusal: `Ssh`.
     ///
-    /// Toutes les erreurs de cette fonction sont enveloppées dans `ConnectionError::Operation`
-    /// (équipement `host:port`, opération `connection`) ; `cause()` donne `Network`, `Ssh`,
+    /// All errors of this function are wrapped in `ConnectionError::Operation`
+    /// (device `host:port`, operation `connection`); `cause()` yields `Network`, `Ssh`,
     /// `HostKeyRefused`, `AuthenticationDenied`, `TimeoutExceeded`, `Io`...
     ///
-    /// Le transport rendu est en mode [`FrameMode::EndOfMessage`]. Aucun `<hello>` n'est
-    /// échangé ici (c'est `ClientNetconf::open`). Le nom du transport est `host:port`.
+    /// The returned transport is in [`FrameMode::EndOfMessage`] mode. No `<hello>` is
+    /// exchanged here (it is `ClientNetconf::open`). The transport's name is `host:port`.
     ///
-    /// Aucun secret n'apparaît dans les erreurs ni dans les traces `tracing`.
+    /// No secret appears in errors nor in the `tracing` traces.
     ///
     /// ```no_run
     /// use nos_connect::netconf_transport::*;
@@ -1627,7 +1627,7 @@ mod tests {
                 length: digits + 3,
             };
             assert_eq!(parse_header(header.as_bytes()), Ok(Some(expected)));
-            // Avec un zéro initial : toujours refusé.
+            // With a leading zero: always rejected.
             let with_zero = format!("\n#0{count}\n");
             assert!(
                 matches!(
@@ -1654,7 +1654,7 @@ mod tests {
         assert!(parse_header(b"\n#0\n").is_err());
         assert_eq!(parse_header(b"\n##\n"), Ok(Some(Header::End)));
         assert!(parse_header(b"\n##x").is_err());
-        // Tout préfixe d'un en-tête valide demande la suite sans erreur.
+        // Any prefix of a valid header requests the rest without error.
         let valid = b"\n#1234\n";
         for cut in 0..valid.len() {
             assert_eq!(parse_header(&valid[..cut]), Ok(None), "coupe {cut}");
@@ -1715,7 +1715,7 @@ mod tests {
             FrameDecoder::new(FrameMode::Chunks).limit(),
             268_435_456
         );
-        // Les octets déjà consommés ne comptent pas dans la borne limite + 64.
+        // Bytes already consumed do not count toward the limit bound + 64.
         let mut decoder = FrameDecoder::new(FrameMode::EndOfMessage).with_limit(10);
         assert!(decoder.feed(b"<a/>]]>]]>xxxx").is_ok());
         assert_eq!(decoder.next(), Ok(Some(b"<a/>".to_vec())));
@@ -1733,7 +1733,7 @@ mod tests {
             denial,
             Err(ConnectionError::MessageTooBig { limit: 10 })
         ));
-        // Le décodeur reste en erreur.
+        // The decoder stays in error.
         assert!(matches!(
             other.next(),
             Err(ConnectionError::MessageTooBig { limit: 10 })
@@ -1775,7 +1775,7 @@ mod tests {
         decoder.change_mode(FrameMode::EndOfMessage);
         assert_eq!(decoder.mode(), FrameMode::EndOfMessage);
         assert_eq!(decoder.push(b"<b/>]]>]]>"), Ok(vec![b"<b/>".to_vec()]));
-        // Au milieu d'un morceau : refusé.
+        // In the middle of a chunk: rejected.
         let mut middle = FrameDecoder::new(FrameMode::Chunks);
         assert!(middle.push(b"\n#5\nab").is_ok());
         middle.change_mode(FrameMode::EndOfMessage);
@@ -1817,7 +1817,7 @@ mod tests {
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
         let pattern = "[198.51.100.7]:830";
 
-        // Entrée avec port : retenue ; entrée sans crochets (port 22) : ignorée.
+        // Entry with port: kept; entry without brackets (port 22): ignored.
         let text = format!(
             "# commentaire\n\n[198.51.100.7]:830,autre {openssh}\n198.51.100.7 {openssh}\n[198.51.100.8]:830 {openssh}\n"
         );
@@ -1826,11 +1826,11 @@ mod tests {
         assert_eq!(entries[0].fingerprint, fingerprint);
         assert!(!entries[0].revoked_entry);
 
-        // @revoked : retenue, marquée.
+        // @revoked: kept, marked.
         let revoked = read_known_hosts(&format!("@revoked {pattern} {openssh}\n"), pattern, "h");
         assert!(matches!(revoked, Ok(ref e) if e.len() == 1 && e[0].revoked_entry));
 
-        // Hachée et @cert-authority : refus explicite.
+        // Hashed and @cert-authority: explicit rejection.
         let hashed = read_known_hosts(&format!("|1|aaaa|bbbb {openssh}\n"), pattern, "h");
         assert!(
             matches!(hashed, Err(ConnectionError::Ssh { ref message, .. })
@@ -1845,12 +1845,12 @@ mod tests {
         let unknown = read_known_hosts(&format!("@autre {pattern} {openssh}\n"), pattern, "h");
         assert!(matches!(unknown, Err(ConnectionError::Ssh { .. })));
 
-        // Clé illisible sur une entrée qui vise la cible : erreur ; ailleurs : ignorée.
+        // Unreadable key on an entry that targets the target: error; elsewhere: ignored.
         let unreadable = read_known_hosts(&format!("{pattern} ssh-ed25519 !!!\n"), pattern, "h");
         assert!(matches!(unreadable, Err(ConnectionError::Ssh { .. })));
         let elsewhere = read_known_hosts("[autre]:830 ssh-ed25519 !!!\n", pattern, "h");
         assert!(matches!(elsewhere, Ok(ref e) if e.is_empty()));
-        // Casse du nom d'hôte ignorée.
+        // Host name case ignored.
         let letter_case = read_known_hosts(
             &format!("[HOTE.EXEMPLE]:830 {openssh}\n"),
             "[hote.exemple]:830",
@@ -1883,17 +1883,17 @@ mod tests {
             fingerprint: e.to_owned(),
             revoked_entry,
         };
-        // Une seule clé sur plusieurs doit correspondre.
+        // Among several keys, exactly one must match.
         let several = Policy::Known(vec![entry(&other, false), entry(&fingerprint, false)]);
         assert!(several.verify("h", &key).is_ok());
-        // Révoquée : refus même si une autre entrée l'accepte.
+        // Revoked: rejected even if another entry accepts it.
         let revoked_entry =
             Policy::Known(vec![entry(&fingerprint, false), entry(&fingerprint, true)]);
         assert!(matches!(
             revoked_entry.verify("h", &key),
             Err(ConnectionError::HostKeyRefused { .. })
         ));
-        // Hôte absent : pas d'empreinte attendue.
+        // Host absent: no expected fingerprint.
         let absent = Policy::Known(Vec::new());
         assert!(matches!(
             absent.verify("h", &key),
@@ -1902,7 +1902,7 @@ mod tests {
                 ..
             })
         ));
-        // Autres clés seulement : l'empreinte d'une des clés attendues.
+        // Other keys only: the fingerprint of one of the expected keys.
         let others = Policy::Known(vec![entry(&other, false)]);
         assert!(matches!(
             others.verify("h", &key),
@@ -1919,7 +1919,7 @@ mod tests {
             Authentication::Password(Secret::new("x".to_owned())),
             HostVerification::Fingerprint("vide".to_owned()),
         );
-        // Port fermé : si le réseau était tenté, l'erreur serait `Network`.
+        // Closed port: if the network were attempted, the error would be `Network`.
         target.port = 1;
         let malformed = TransportNetconf::connect_ssh(&target, short_timeouts()).await;
         assert!(matches!(
@@ -1970,7 +1970,7 @@ mod tests {
             transport.send(b"<a>]]>]]></a>").await,
             Err(ConnectionError::InvalidFrame { .. })
         ));
-        // En mode morceaux, le séparateur est une donnée comme une autre.
+        // In chunked mode, the separator is just data like any other.
         let (client, _pair) = tokio::io::duplex(1024);
         let mut transport = TransportNetconf::on_flow(client, short_timeouts());
         transport.pass_chunks();
@@ -1980,7 +1980,7 @@ mod tests {
     // exigence: RFC6242-4.2-MUST-1
     #[tokio::test]
     async fn receive_end_of_flow() {
-        // Entre deux messages : session fermée.
+        // Between two messages: session closed.
         let (client, mut pair) = tokio::io::duplex(1024);
         let mut transport = TransportNetconf::on_flow(client, short_timeouts());
         assert!(pair.write_all(b"<a/>]]>]]>").await.is_ok());
@@ -1990,7 +1990,7 @@ mod tests {
             transport.receive().await,
             Err(ConnectionError::ClosedSession)
         );
-        // Au milieu d'un message : trame invalide.
+        // In the middle of a message: invalid frame.
         let (client, mut pair) = tokio::io::duplex(1024);
         let mut transport = TransportNetconf::on_flow(client, short_timeouts());
         assert!(pair.write_all(b"<a/").await.is_ok());
@@ -2007,7 +2007,7 @@ mod tests {
         let (client, mut pair) = tokio::io::duplex(1024);
         let mut transport = TransportNetconf::on_flow(client, short_timeouts());
         let writer = tokio::spawn(async move {
-            // Au total plus long que le délai (400 ms), mais jamais 400 ms sans octet.
+            // In total longer than the timeout (400 ms), but never 400 ms without a byte.
             for chunk in [&b"<a"[..], b"/>", b"]]>", b"]]>"] {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 let _ = pair.write_all(chunk).await;
@@ -2016,7 +2016,7 @@ mod tests {
         });
         assert_eq!(transport.receive().await, Ok(b"<a/>".to_vec()));
         let _pair = writer.await;
-        // Rien n'arrive plus : le délai expire avec l'opération courante.
+        // Nothing more arrives: the timeout expires with the current operation.
         transport.current_operation("get-config");
         assert!(matches!(
             transport.receive().await,

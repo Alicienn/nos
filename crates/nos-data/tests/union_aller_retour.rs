@@ -1,4 +1,4 @@
-//! Exigences : RFC7951-6.10-MUST-1 et RFC7950-9.12-MUST-1.
+//! Requirements: RFC7951-6.10-MUST-1 and RFC7950-9.12-MUST-1.
 
 use std::fmt::Write as FmtWrite;
 use std::sync::Arc;

@@ -1,4 +1,4 @@
-//! Exécution des étapes gNMI du moteur de scénarios.
+//! Execution of the gNMI steps of the scenario engine.
 use crate::scenario::Expected;
 use crate::sim_gnmi::{
     ControlPath, GnmiControlClient, ConfigGnmiSimulator, GetRequest, SetRequest,
@@ -7,7 +7,7 @@ use crate::sim_gnmi::{
 };
 use serde_json::Value;
 
-/// Vérifie la forme de la commande et des attentes sans réseau.
+/// Checks the form of the command and the expectations without network.
 pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
     let Some(obj) = v.as_object() else {
         return vec!["gnmi : dictionnaire attendu".into()];
@@ -117,7 +117,7 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
     e
 }
 
-/// Construit une configuration du serveur avec les données du scénario.
+/// Builds a server configuration with the scenario's data.
 pub(super) fn config(
     name: &str,
     data: &std::collections::BTreeMap<String, Value>,
@@ -135,7 +135,7 @@ pub(super) fn config(
     Ok(c)
 }
 
-/// Joue une commande gNMI puis compare les résultats demandés.
+/// Runs a gNMI command then compares the requested results.
 pub(super) async fn execute(
     v: &Value,
     a: Option<&Expected>,

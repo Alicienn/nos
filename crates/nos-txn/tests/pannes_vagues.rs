@@ -1,4 +1,4 @@
-//! Scénarios de résilience du contrat WP701 §5.3.
+//! Resilience scenarios of contract WP701 §5.3.
 
 #[cfg(test)]
 mod tests {
@@ -53,8 +53,8 @@ mod tests {
     // exigence: BRIEF-TEST-6
     #[test]
     fn failure_disk_full_log_deployment() {
-        // Le contrat impose un plan persisté avant toute émission ; la borne refusée doit être
-        // détectée avant d'ouvrir une vague.
+        // The contract requires a plan persisted before any emission; the refused bound must be
+        // detected before opening a wave.
         let options = WaveOptions {
             observation_timeout: Duration::from_secs(600),
             ..WaveOptions::default()

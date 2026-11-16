@@ -1,96 +1,96 @@
-//! Modèles et lecture de la config d'un équipement : l'équivalent J1 de `sync-from` (contrat WP105).
+//! Models and reading of a device's config: the J1 equivalent of `sync-from` (contract WP105).
 //!
-//! `sync-from` lit la config de l'équipement et **remplace** la copie gardée par l'outil
-//! (`NSO-DEVICE-SYNCFROM-01`), pour un équipement désigné par son nom (`NSO-DEVICE-SYNCFROM-02`) ;
-//! le résultat dit, par équipement, si la synchronisation a réussi, ce qu'elle a changé ou pourquoi
-//! elle a échoué (`NSO-DEVICE-SYNCFROM-03`). M5 ne parle à l'équipement qu'à travers les traits
-//! `Connector` et `DeviceSession` de `nos-connect`, et au stockage qu'à travers `Store`.
+//! `sync-from` reads the device's config and **replaces** the copy kept by the
+//! tool (`NSO-DEVICE-SYNCFROM-01`), for a device designated by its name (`NSO-DEVICE-SYNCFROM-02`). The result
+//! states, per device, whether the synchronization succeeded, what it
+//! changed or why it failed (`NSO-DEVICE-SYNCFROM-03`). M5 talks to the device only through
+//! the traits `Connector` and `DeviceSession` of `nos-connect`, and to storage only through `Store`.
 //!
-//! ## Séquence de `sync_from`
+//! ## Sequence of `sync_from`
 //!
-//! 1. L'équipement doit avoir une fiche dans le magasin, sinon `UnknownDevice` **sans
-//!    connexion**.
-//! 2. `Inventory::ssh_target` (variables d'environnement lues ici), `Connector::open`.
-//! 3. [`sync_on_session`] (étapes 4 à 7) ; l'étape 8 (fermeture) est à `sync_from`.
-//! 4. Réglages : si la session en a (`session.settings()`, calculés depuis le `<hello>`), ce sont
-//!    **eux** qui servent ; ceux de l'argument ne servent que si la session n'en a pas ; si les deux
-//!    existent et diffèrent, un `tracing::warn!` (sans contenu de config ni secret) le signale ; si
-//!    aucun n'existe, `IncompatibleProfile`.
-//! 5. Lecture de la copie gardée **et de sa version** (`Store::read_config` dans un instantané),
-//!    **avant** toute lecture de l'équipement (comme `verify_drifts`) : la version lue est la
-//!    `base` du commit.
-//! 6. [`read_device_config`] : un seul `get-config` du datastore `running` (instantané cohérent
-//!    de la config), puis décodage. `diff(gardée, read_data)` (`gardée` = arbre vide sans copie).
-//! 7. Écriture dans **un seul** commit (copie, version et fiche ensemble ; en cas d'erreur, rien
-//!    n'est écrit) : `Store::writing()`, relecture de la fiche, `add` de
-//!    `[Record Some(f'), Config { base, difference }]`, `validate` (un seul commit). `f'` est la fiche **relue dans la
-//!    transaction d'écriture** (pas l'argument `eq`, qui peut être périmé) dont `capabilities` est
-//!    remplacée par les URI du `<hello>`, telles que M6 les rend (aucun contrôle : une
-//!    synchronisation réussie ne peut pas échouer sur une capacité). Le message est `sync-from <id> :
-//!    <crées> créé(s), <supprimés> supprimé(s), <modifiés> modifié(s), <déplacés> déplacé(s)`.
-//!    Selon ce qui a changé : config changée (ou première copie) → commit `[Record?, Config]` (la
-//!    fiche n'est incluse que si ses capacités changent) ; **capacités changées sans différence de
-//!    config → commit de fiche seul**, message `inventory : capacités de <id>` (`unchanged == true`, `version` = ce commit) ; **rien de changé
-//!    → aucun commit**.
-//! 8. `sync_from` ferme la session (`close`) **après** l'étape 7, et aussi en cas
-//!    d'erreur à n'importe quelle étape ; une erreur de fermeture est journalisée
-//!    (`tracing::warn!`, nom de l'équipement et erreur, jamais de contenu) et ne remplace jamais le
-//!    résultat ni l'erreur d'origine.
+//! 1. The device must have a record in the store,
+//!    otherwise `UnknownDevice` **without connection**.
+//! 2. `Inventory::ssh_target` (environment variables read here), `Connector::open`.
+//! 3. [`sync_on_session`] (steps 4 to 7); step 8 (closing) is at `sync_from`.
+//! 4. Settings: if the session has some (`session.settings()`, computed from the
+//!    `<hello>`), **they** are used; those of the argument are used only if
+//!    the session has none; if both exist and differ, a `tracing::warn!` (without
+//!    config content or secret) reports it; if neither exists, `IncompatibleProfile`.
+//! 5. Reading the kept copy **and its version** (`Store::read_config` in
+//!    a snapshot), **before** any reading of the device (as
+//!    `verify_drifts`): the version read is the `base` of the commit.
+//! 6. [`read_device_config`]: a single `get-config` of the datastore `running` (consistent snapshot of
+//!    the config), then decoding. `diff(gardée, read_data)` (`gardée` = empty tree without copy).
+//! 7. Writing in **a single** commit (copy, version and record together; on
+//!    error, nothing is written): `Store::writing()`, re-reading of the record, `add` of `[Record Some(f'), Config { base, difference }]`,
+//!    `validate` (a single commit). `f'` is the record **re-read in the write
+//!    transaction** (not the argument `eq`, which may be stale) whose `capabilities` is
+//!    replaced by the URIs of the `<hello>`, as M6 returns them (no check: a successful
+//!    synchronization cannot fail on a capability). The message is `sync-from <id>
+//!    : <crées> créé(s), <supprimés> supprimé(s), <modifiés> modifié(s), <déplacés>
+//!    déplacé(s)`. Depending on what changed: config changed (or first copy) →
+//!    commit `[Record?, Config]` (the record is included only if its capabilities change);
+//!    **capabilities changed without config difference → record-only commit**,
+//!    message `inventory : capacités de <id>` (`unchanged == true`, `version` = this commit); **nothing changed → no commit**.
+//! 8. `sync_from` closes the session (`close`) **after** step 7, and
+//!    also on error at any step; a closing error is logged
+//!    (`tracing::warn!`, device name and error, never content) and never
+//!    replaces the result or the original error.
 //!
-//! La connexion est ouverte puis fermée à chaque appel de `sync_from` (permis en J1).
-//! Les opérations du magasin sont synchrones : M5 les appelle directement dans ses `async fn`
-//! (appels bloquants courts) ; l'appelant fournit un runtime tokio multi-fil. `Inventory::memorize_capabilities`
-//! reste utile quand on charge les modèles sans synchroniser (`do_load-models`) : l'appeler après
-//! `load_models` pour que `Device::offline_settings` fonctionne.
+//! The connection is opened then closed at each call of `sync_from` (allowed in
+//! J1). The store operations are synchronous: M5 calls them directly in
+//! its `async fn` (short blocking calls); the caller provides a multi-threaded
+//! tokio runtime. `Inventory::memorize_capabilities` remains useful when loading the models without
+//! synchronizing (`do_load-models`): call it after `load_models` so that `Device::offline_settings` works.
 //!
-//! ## Règles de remplacement
+//! ## Replacement rules
 //!
-//! - **Remplacement, pas fusion** : la copie après synchronisation est exactement la config lue ;
-//!   un nœud présent seulement dans l'ancienne copie disparaît (`apply(diff(a, b))` donne `b`,
-//!   invariant I7 de `nos-data`).
-//! - Une config lue **vide** alors que la copie est remplie est **acceptée** : la vérité de
-//!   l'équipement prime, la copie est vidée et le journal garde l'ancienne (écrit et testé).
-//! - Différence vide, copie existante, capacités identiques : aucun commit, `unchanged == true`,
-//!   `version == None`.
-//! - Aucune copie : un commit est **toujours** écrit, même si la config lue est vide
-//!   (`Config { base: None }` à différence vide sur un équipement sans config crée une config vide :
-//!   précision ajoutée au contrat `nos-store`) ; `unchanged == false`. Test attendu :
-//!   `sync_config_empty_first_time`.
-//! - La copie est comparée sur les arbres de `nos-data`, jamais sur du texte XML.
-//! - Aucun nœud inconnu n'est toléré : le décodage utilise `Unknowns::Reject` (recommandation du
-//!   contrat `nos-data` pour toute synchronisation : un élément ignoré est une donnée perdue en
-//!   silence). Un élément hors schéma donne [`DeviceError::Data`] qui porte son chemin
-//!   (`DataError::path()`), et rien n'est écrit. Le filtre de lecture limite déjà la
-//!   lecture aux racines du profil. Risque noté pour WP128 : `anydata`, `anyxml` et les
-//!   augmentations exclues du profil seront rejetés.
-//! - Les nœuds marqués `wd:default` (mode `report-all-tagged`) sont lus puis **retirés** de la copie
-//!   (`explicit_form`) : la copie ne contient jamais de marque. Écart assumé et écrit : la copie
-//!   ne reflète pas ces nœuds ; la comparaison des écarts les traite comme des défauts de toute façon.
-//! - Copie écrite avec un autre jeu de modèles (empreinte différente) : **refus**,
-//!   `Storage { SchemaIncompatible }` ; rien n'est converti ni remplacé. Seul remède en J1 :
-//!   `remove`, `add`, `sync-from` (le journal reste). La conversion par `revalidate_in` est
-//!   renvoyée à J2.
-//! - Les modules qui lisent la copie après une synchronisation (M4 : `prepare_plan`, WP106 et
-//!   WP124) doivent relire la config par [`read_device_config`] ou `Store::read_config` ;
-//!   `SyncReport` ne porte pas l'arbre.
-//! - Une coupure en cours de lecture laisse le dernier commit inchangé (test attendu :
-//!   « coupure en cours de lecture : dernier commit inchangé »).
+//! - **Replacement, not merge**: the copy after synchronization is
+//!   exactly the config read; a node present only in the old copy
+//!   disappears (`apply(diff(a, b))` gives `b`, invariant I7 of `nos-data`).
+//! - A config read **empty** while the copy is filled is **accepted**: the device's truth
+//!   prevails, the copy is emptied and the log keeps the old one (written and tested).
+//! - Empty difference, existing copy, identical
+//!   capabilities: no commit, `unchanged == true`, `version == None`.
+//! - No copy: a commit is **always** written, even if the config
+//!   read is empty (`Config { base: None }` with empty difference on a device without
+//!   config creates an empty config: clarification added to contract
+//!   `nos-store`); `unchanged == false`. Expected test: `sync_config_empty_first_time`.
+//! - The copy is compared on the trees of `nos-data`, never on XML text.
+//! - No unknown node is tolerated: decoding uses `Unknowns::Reject` (contract `nos-data`
+//!   recommendation for any synchronization: an ignored element is silently
+//!   lost data). An out-of-schema element gives [`DeviceError::Data`] which carries its path
+//!   (`DataError::path()`), and nothing is written. The read filter already limits reading
+//!   to the profile's roots. Risk noted for WP128: `anydata`, `anyxml` and the
+//!   augmentations excluded from the profile will be rejected.
+//! - Nodes marked `wd:default` (mode `report-all-tagged`) are read then **removed** from the copy (`explicit_form`): the
+//!   copy never contains a mark. Accepted and documented deviation: the copy does not
+//!   reflect these nodes; the drift comparison treats them as defaults in any case.
+//! - Copy written with another set of models (different
+//!   fingerprint): **refusal**, `Storage { SchemaIncompatible }`; nothing is converted or
+//!   replaced. Only remedy in J1: `remove`, `add`, `sync-from` (the log
+//!   remains). Conversion through `revalidate_in` is deferred to J2.
+//! - Modules reading the copy after a synchronization
+//!   (M4: `prepare_plan`, WP106 and WP124) must re-read the config
+//!   through [`read_device_config`] or `Store::read_config`; `SyncReport` does not carry the tree.
+//! - An interruption during reading leaves the last commit unchanged
+//!   (expected test: "interruption during reading: last commit unchanged").
 //!
-//! ## Erreurs de la lecture
+//! ## Reading errors
 //!
-//! | Cause | Variante |
+//! | Cause | Variant |
 //! |---|---|
-//! | trame cassée, délai, `<rpc-error>`, réseau, échec de `get-schema` | `Connection` |
-//! | XML valide mais invalide pour le schéma, élément hors schéma | `Data` |
-//! | module de `departure` du profil absent de l'équipement | `IncompatibleProfile` |
-//! | import non résolu à la compilation des modèles | `Models` |
+//! | broken frame, timeout, `<rpc-error>`, network, `get-schema` failure | `Connection` |
+//! | valid XML but invalid for the schema, out-of-schema element | `Data` |
+//! | module of `departure` from the profile absent from the device | `IncompatibleProfile` |
+//! | unresolved import at model compilation | `Models` |
 //!
-//! ## Premier contact
+//! ## First contact
 //!
-//! Les modèles se chargent sur une session ouverte ([`load_models`]) ; le schéma qui en sort est
-//! ensuite passé à [`sync_on_session`] sur **la même session** (une seule connexion). Avec
-//! `sync_from`, le schéma est connu d'avance : l'appelant l'a chargé par une session
-//! précédente.
+//! Models load on an open session ([`load_models`]); the schema resulting
+//! from it is then passed to [`sync_on_session`] on **the same session** (a
+//! single connection). With `sync_from`, the schema is known in
+//! advance: the caller loaded it through a previous session.
 //!
 //! ```no_run
 //! use std::sync::Arc;
@@ -132,23 +132,23 @@ use nos_yang::context::{ContextBuilder, YangContext};
 use crate::errors::DeviceError;
 use crate::inventory::{Device, Inventory, decode_record, encode_record};
 
-/// Charge les modèles YANG d'un équipement et compile le contexte de schéma
-/// (`NSO-DEVICE-SCHEMAS-03`, `NSO-DEVICE-SCHEMAS-04`, `NSO-DEVICE-SCHEMAS-08`).
+/// Loads a device's YANG models and compiles
+/// the schema context (`NSO-DEVICE-SCHEMAS-03`, `NSO-DEVICE-SCHEMAS-04`, `NSO-DEVICE-SCHEMAS-08`).
 ///
-/// Séquence : `schemas::read_library(session)` (YANG library, sinon `modules-state`, complétée
-/// par les capacités du `<hello>`) ; `profile.apply_selection(&mut set)` ;
-/// `cache.fill(session, &set)` (les modules absents du cache sont téléchargés par `get-schema`,
-/// une fois chacun) ; `ContextBuilder::from_set(&set, &*cache)?.compile()`. Le résultat est
-/// déterministe : mêmes modules annoncés, même empreinte. Cache déjà plein : aucun `get-schema`.
+/// Sequence: `schemas::read_library(session)` (YANG library, otherwise `modules-state`, completed by
+/// the capabilities of the `<hello>`); `profile.apply_selection(&mut set)`; `cache.fill(session, &set)` (modules absent
+/// from the cache are downloaded by `get-schema`, once each); `ContextBuilder::from_set(&set, &*cache)?.compile()`.
+/// The result is deterministic: same announced modules, same
+/// fingerprint. Cache already full: no `get-schema`.
 ///
-/// `device` ne sert qu'à nommer l'équipement dans les erreurs (paramètre ajouté au contrat
-/// de la spec).
+/// `device` is only used to name the device in errors
+/// (parameter added to the spec contract).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Erreur de `nos-connect` : [`DeviceError::from_connection`] (donc
-/// [`DeviceError::IncompatibleProfile`] pour un profil dont `departure` ne correspond à aucun
-/// module). Erreur de compilation : [`DeviceError::Models`].
+/// `nos-connect` error: [`DeviceError::from_connection`] (hence [`DeviceError::IncompatibleProfile`] for
+/// a profile whose `departure` matches no
+/// module). Compilation error: [`DeviceError::Models`].
 ///
 /// ```no_run
 /// # use nos_connect::{netconf_client::DeviceSession, profile::DeviceProfile, schemas::CacheSchemas};
@@ -194,14 +194,14 @@ pub async fn load_models<S: DeviceSession>(
     Ok(Arc::new(schema))
 }
 
-/// Construit le filtre de lecture : **un seul** `Filter::Subtree` qui concatène, dans l'ordre et
-/// sans séparateur, les octets de `settings.read_filters` (une racine par entrée). Un seul
-/// `get-config` lit donc toutes les racines du profil dans le même instantané.
+/// Builds the read filter: **a single** `Filter::Subtree` which concatenates, in order and
+/// without separator, the bytes of `settings.read_filters` (one root per entry). A single `get-config`
+/// therefore reads all the profile's roots in the same snapshot.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`DeviceError::IncompatibleProfile`] si `read_filters` est vide (un filtre vide ne
-/// retient rien, RFC 6241 §6.4.2 : on refuse plutôt que de « synchroniser » une config vide).
+/// [`DeviceError::IncompatibleProfile`] if `read_filters` is empty (an empty filter selects nothing, RFC 6241
+/// §6.4.2: we refuse rather than "synchronize" an empty config).
 ///
 /// ```no_run
 /// # use nos_connect::profile::EffectiveSettings;
@@ -229,19 +229,19 @@ pub fn build_filter(
     Ok(Filter::Subtree(bytes))
 }
 
-/// Lit la config de l'équipement : `get-config` du datastore `running` avec le filtre de
-/// [`build_filter`], puis `decoder_xml` en portée `Config` avec `Unknowns::Reject` (voir les
-/// règles du module). `attribute_default` vaut `true` seulement si `settings.defaults_mode` est
-/// `ReportAllBrands`, et les nœuds marqués sont alors retirés (`explicit_form`). Le résultat
-/// ne contient aucune marque. Un `get-config` sans donnée rend un arbre vide.
+/// Reads the device's config: `get-config` of the datastore `running` with the
+/// filter of [`build_filter`], then `decoder_xml` in `Config` scope with `Unknowns::Reject` (see the
+/// module rules). `attribute_default` is `true` only if `settings.defaults_mode` is `ReportAllBrands`, and the
+/// marked nodes are then removed (`explicit_form`). The result contains no
+/// mark. An `get-config` without data returns an empty tree.
 ///
-/// Ne touche pas au stockage. `device` ne sert qu'à nommer l'équipement dans les erreurs.
+/// Does not touch storage. `device` is only used to name the device in errors.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`DeviceError::Connection`] (réseau, `<rpc-error>`, délai…) ;
-/// [`DeviceError::Data`] (XML mal formé, élément hors schéma avec son chemin, valeur
-/// invalide) ; [`DeviceError::IncompatibleProfile`] (filtre vide).
+/// [`DeviceError::Connection`] (network, `<rpc-error>`, timeout…); [`DeviceError::Data`]
+/// (malformed XML, out-of-schema element with its
+/// path, invalid value); [`DeviceError::IncompatibleProfile`] (empty filter).
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -289,8 +289,8 @@ pub async fn read_device_config<S: DeviceSession>(
     Ok(tree)
 }
 
-/// Résultat d'une synchronisation (`NSO-DEVICE-SYNCFROM-03`). Un échec est une
-/// [`DeviceError`], pas un rapport.
+/// Result of a synchronization (`NSO-DEVICE-SYNCFROM-03`).
+/// A failure is a [`DeviceError`], not a report.
 ///
 /// ```
 /// use nos_devices::sync::SyncReport;
@@ -309,36 +309,36 @@ pub async fn read_device_config<S: DeviceSession>(
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncReport {
-    /// Commit écrit par cette synchronisation ; `None` si rien n'a changé (ni config, ni
-    /// capacités). Un commit de fiche seul (capacités changées, config identique) donne
-    /// `unchanged == true` et `version == Some(..)`.
+    /// Commit written by this synchronization; `None` if nothing changed
+    /// (neither config nor capabilities). A record-only commit
+    /// (capabilities changed, config identical) gives `unchanged == true` and `version == Some(..)`.
     pub version: Option<CommitNumber>,
-    /// `true` si la config lue est égale à la copie gardée (la config n'a pas changé).
+    /// `true` if the config read is equal to the kept copy (the config has not changed).
     pub unchanged: bool,
-    /// Ce qui a changé dans la copie (compteurs de `Difference::summary`).
+    /// What changed in the copy (counters of `Difference::summary`).
     pub changes: DiffSummary,
-    /// Nombre de nœuds de la config lue (`DataTree::size`).
+    /// Number of nodes in the config read (`DataTree::size`).
     pub size: usize,
-    /// Durée de la synchronisation, de l'ouverture (ou du début de la lecture, pour
-    /// `sync_on_session`) à la fin de l'écriture.
+    /// Duration of the sync, from the opening (or from the start of the read, for
+    /// `sync_on_session`) to the end of the write.
     pub duration: Duration,
-    /// URI du `<hello>` de la session (`Capabilities::all_of_them`, ordre reçu), déjà écrites dans la fiche
-    /// par le commit de la synchronisation quand elles ont changé (étape 7 du module).
+    /// URI of the `<hello>` of the session (`Capabilities::all_of_them`, received order), already written to the record
+    /// by the sync commit when they changed (step 7 of the module).
     pub capabilities: Vec<String>,
 }
 
-/// `sync-from` sur une session déjà ouverte : étapes 4 à 7 de la documentation du module.
-/// La session n'est pas fermée (c'est à l'appelant). Les réglages de la session priment sur
-/// `settings` ; celui-ci sert si la session n'en a pas (`warn` s'ils diffèrent).
+/// `sync-from` on an already open session: steps 4 to 7 of the module documentation.
+/// The session is not closed (that is the caller's job). The session settings take precedence over
+/// `settings`; the latter applies if the session has none (`warn` if they differ).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`DeviceError::UnknownDevice`] (pas de fiche, rien n'est lu) ;
-/// [`DeviceError::IncompatibleProfile`] (aucun réglage disponible) ;
-/// toutes celles de [`read_device_config`] ; [`DeviceError::Storage`]
-/// (`SchemaIncompatible`, `BaseObsolete` si une autre écriture a changé la copie entre la lecture
-/// et le commit, `Engine`…). Le futur est annulable : s'il est abandonné avant l'écriture, rien n'est
-/// écrit (l'écriture est un seul commit).
+/// [`DeviceError::UnknownDevice`] (no record, nothing is read);
+/// [`DeviceError::IncompatibleProfile`] (no settings available);
+/// all those of [`read_device_config`]; [`DeviceError::Storage`]
+/// (`SchemaIncompatible`, `BaseObsolete` if another write changed the copy between the read
+/// and the commit, `Engine`…). The future is cancellable: if it is abandoned before the write, nothing is
+/// written (the write is a single commit).
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -365,7 +365,7 @@ pub async fn sync_on_session<S: DeviceSession>(
 ) -> Result<SyncReport, DeviceError> {
     let start = std::time::Instant::now();
 
-    // 1. Vérifie la présence de la fiche dans le magasin
+    // 1. Checks that the record is present in the store
     if store
         .read_record(&eq.id)
         .map_err(|e| DeviceError::Storage {
@@ -377,7 +377,7 @@ pub async fn sync_on_session<S: DeviceSession>(
         return Err(DeviceError::UnknownDevice { id: eq.id.clone() });
     }
 
-    // 4. Détermine les réglages effectifs
+    // 4. Determines the effective settings
     let session_settings = session.settings().cloned();
     let effectives = match (&session_settings, settings) {
         (Some(s), Some(arg)) => {
@@ -399,7 +399,7 @@ pub async fn sync_on_session<S: DeviceSession>(
         }
     };
 
-    // 5. Lecture de la copie gardée et de sa version AVANT toute lecture de l'équipement
+    // 5. Reads the kept copy and its version BEFORE any read of the device
     let kept_copy =
         store
             .read_config(&eq.id, schema)
@@ -417,7 +417,7 @@ pub async fn sync_on_session<S: DeviceSession>(
         }
     };
 
-    // 6. Lecture et décodage de la configuration de l'équipement
+    // 6. Reads and decodes the device configuration
     let tree_read = read_device_config(&eq.id, session, &effectives, schema).await?;
     let difference = diff(ref_arbre_gardee, &tree_read).map_err(|e| DeviceError::Data {
         device: eq.id.clone(),
@@ -429,7 +429,7 @@ pub async fn sync_on_session<S: DeviceSession>(
     let config_must_be_written = kept_copy.is_none() || !difference.is_empty();
     let unchanged = kept_copy.is_some() && difference.is_empty();
 
-    // 7. Écriture atomique dans un seul commit
+    // 7. Atomic write in a single commit
     let mut tx = store.writing().map_err(|e| DeviceError::Storage {
         device: eq.id.clone(),
         source: e,
@@ -518,17 +518,17 @@ pub async fn sync_on_session<S: DeviceSession>(
     })
 }
 
-/// `sync-from` d'un équipement : ouvre une session, appelle [`sync_on_session`], puis ferme
-/// la session **après** le commit, y compris en cas d'erreur (étapes 1 à 8 de la documentation du
-/// module). L'événement `tracing` de niveau `info`
-/// `sync-from terminé` porte `device`, `version`, `size` et `duration_ms` ; jamais de contenu de
-/// config ni de secret.
+/// `sync-from` of a device: opens a session, calls [`sync_on_session`], then closes
+/// the session **after** the commit, including on error (steps 1 to 8 of the
+/// module documentation). The `tracing` event at level `info`
+/// `sync-from terminé` carries `device`, `version`, `size` and `duration_ms`; never any config content
+/// or secret.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Celles de [`sync_on_session`], plus [`DeviceError::AbsentCredentials`] et
-/// [`DeviceError::Connection`] pour l'ouverture (équipement injoignable, clé d'hôte refusée,
-/// authentification refusée). En cas d'erreur, la copie et l'historique sont inchangés.
+/// Those of [`sync_on_session`], plus [`DeviceError::AbsentCredentials`] and
+/// [`DeviceError::Connection`] for opening (device unreachable, host key refused,
+/// authentication refused). On error, the copy and the history are unchanged.
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -821,7 +821,7 @@ mod tests {
         let mut session =
             SessionMock::new(Ok(b"<conf xmlns=\"urn:m\"><nom>val</nom></conf>".to_vec()));
 
-        // Première synchronisation : crée la version 1
+        // First sync: creates version 1
         let r1 = sync_on_session(
             &mut session,
             &eq,
@@ -837,7 +837,7 @@ mod tests {
         assert!(!r1.unchanged);
         assert_eq!(store.last_commit().unwrap(), Some(CommitNumber(2)));
 
-        // Seconde synchronisation : config identique, aucune nouvelle version
+        // Second sync: identical config, no new version
         let r2 = sync_on_session(
             &mut session,
             &eq,
@@ -882,7 +882,7 @@ mod tests {
         let tree = read_device_config(&id, &mut session, &settings, &schema)
             .await
             .unwrap();
-        // Avec forme_explicite, le noeud marqué wd:default="true" est retiré
+        // With forme_explicite, the node marked wd:default="true" is removed
         assert!(tree.is_empty());
     }
 
@@ -936,7 +936,7 @@ mod tests {
         let schema = Arc::new(c.compile().unwrap());
 
         let mut session = SessionMock::new(Ok(Vec::new()));
-        // 1. Equipement inconnu dans le magasin
+        // 1. Unknown device in the store
         let err = sync_on_session(
             &mut session,
             &eq,
@@ -950,12 +950,12 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, DeviceError::UnknownDevice { .. }));
 
-        // On ajoute l'équipement
+        // Adds the device
         Inventory::on(&store)
             .add(eq.clone(), &["p1".to_owned()], "admin", Timestamp(1))
             .unwrap();
 
-        // 2. Aucun reglage nulle part
+        // 2. No settings anywhere
         let err = sync_on_session(
             &mut session,
             &eq,
@@ -969,7 +969,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, DeviceError::IncompatibleProfile { .. }));
 
-        // 3. Reglages de session et reglages d'argument qui different (tracing::warn!)
+        // 3. Session settings and argument settings that differ (tracing::warn!)
         let reglages1 = EffectiveSettings {
             target: IdDatastore::Running,
             acquire_lock: false,
@@ -1095,7 +1095,7 @@ mod tests {
         .await
         .unwrap();
 
-        // Le rapport et le commit dans le magasin sont valides
+        // The report and the commit in the store are valid
         assert_eq!(report.version, Some(CommitNumber(2)));
         assert!(!report.unchanged);
         assert_eq!(store.last_commit().unwrap(), Some(CommitNumber(2)));
@@ -1143,7 +1143,7 @@ mod tests {
         let mut session =
             SessionMock::new(Ok(b"<conf xmlns=\"urn:m\"><nom>val</nom></conf>".to_vec()));
 
-        // Première synchronisation : crée la version 1
+        // First sync: creates version 1
         let _ = sync_on_session(
             &mut session,
             &eq,
@@ -1157,7 +1157,7 @@ mod tests {
         .unwrap();
         assert_eq!(store.last_commit().unwrap(), Some(CommitNumber(2)));
 
-        // Session avec nouvelle capacité dans hello mais même configuration
+        // Session with new capability in hello but same configuration
         let mut session_caps =
             SessionMock::new(Ok(b"<conf xmlns=\"urn:m\"><nom>val</nom></conf>".to_vec()));
         session_caps.capabilities = Capabilities {
@@ -1184,10 +1184,10 @@ mod tests {
 
         assert_eq!(r2.version, Some(CommitNumber(3)));
         assert!(r2.unchanged);
-        // Un commit a été créé pour mettre à jour la fiche
+        // A commit was created to update the record
         assert_eq!(store.last_commit().unwrap(), Some(CommitNumber(3)));
 
-        // On vérifie que la fiche enregistrée a les nouvelles capacités
+        // Checks that the saved record has the new capabilities
         let record_updated = Inventory::on(&store).obtain(&eq.id).unwrap().unwrap();
         assert_eq!(record_updated.capabilities, session_caps.capabilities.all_of_them);
     }

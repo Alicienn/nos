@@ -1,16 +1,16 @@
-//! Tests d'acceptation verrouillés (WP511T) : simulateur gNMI du testkit et son client de contrôle.
+//! Locked acceptance tests (WP511T): gNMI simulator of the testkit and its control client.
 //!
-//! Écrits contre les signatures et les règles du contrat
-//! `agentwork/proposals/contrats/WP502-contrat-j5-testkit.md` (section 2), sans aucune
-//! dépendance vers `nos-connect` : le client est `GnmiControlClient`, les certificats viennent de
-//! `FixtureTls`. Les octets de protobuf du journal sont fabriqués à la main (petit encodeur écrit
-//! ici), pour ne rien emprunter au code testé.
+//! Written against the signatures and rules of the contract
+//! `agentwork/proposals/contrats/WP502-contrat-j5-testkit.md` (section 2), without any
+//! dependency on `nos-connect`: the client is `GnmiControlClient`, the certificates come from
+//! `FixtureTls`. The protobuf bytes of the log are hand-made (a small encoder written
+//! here), so as to borrow nothing from the code under test.
 //!
-//! Jeu de données : une origine `openconfig` synthétique (interfaces et système), schéma léger
-//! inventé, aucune donnée de constructeur. Les identifiants sont des valeurs de test.
+//! Dataset: a synthetic `openconfig` origin (interfaces and system), invented light schema,
+//! no vendor data. The identifiers are test values.
 //!
-//! Les tests de temps utilisent des marges larges (machine chargée) : seules des bornes basses
-//! strictes sont posées sur les délais voulus, les bornes hautes sont de plusieurs secondes.
+//! Time tests use wide margins (loaded machine): only strict lower bounds are set on the
+//! desired delays, the upper bounds are several seconds.
 
 #[cfg(test)]
 mod tests {
@@ -41,7 +41,7 @@ mod tests {
     const PWD: &str = "mdp-de-test-7f3a91c2";
 
     // ------------------------------------------------------------------------------------
-    // Fabriques : certificats, schéma, données, configuration
+    // Factories: certificates, schema, data, configuration
     // ------------------------------------------------------------------------------------
 
     fn fixture() -> FixtureTls {
@@ -187,7 +187,7 @@ mod tests {
         )
     }
 
-    /// Simulateur démarré et client de contrôle connecté (sans identifiants).
+    /// Simulator started and control client connected (without identifiers).
     struct Bench {
         sim: GnmiSimulatorHandle,
         client: GnmiControlClient,
@@ -234,7 +234,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------------------
-    // Chemins, requêtes, lecture des réponses
+    // Paths, requests, reading responses
     // ------------------------------------------------------------------------------------
 
     fn el(name: &str, keys: &[(&str, &str)]) -> ControlItem {
@@ -247,7 +247,7 @@ mod tests {
         }
     }
 
-    /// Éléments d'un texte `a/b[k=v]/c` (sans échappement : les tests n'en ont pas besoin).
+    /// Elements of a `a/b[k=v]/c` text (without escaping: the tests do not need it).
     fn elements(text: &str) -> Vec<ControlItem> {
         text
             .split('/')
@@ -331,7 +331,7 @@ mod tests {
         s
     }
 
-    /// Segments du chemin absolu (préfixe puis chemin), sans l'origine.
+    /// Segments of the absolute path (prefix then path), without the origin.
     fn absolute(path_prefix: &Option<ControlPrefix>, c: &ControlPath) -> Vec<String> {
         let mut v: Vec<String> = path_prefix
             .iter()
@@ -370,8 +370,8 @@ mod tests {
         }
     }
 
-    /// Toutes les feuilles d'une notification, chemin absolu (sans origine) vers valeur JSON. Rend
-    /// les tests indifférents au découpage en mises à jour (une feuille ou un sous-arbre).
+    /// All the leaves of a notification, absolute path (without origin) to JSON value. Makes
+    /// the tests indifferent to the splitting into updates (one leaf or one subtree).
     fn leaves(n: &ControlNotification) -> BTreeMap<String, Value> {
         let mut output = BTreeMap::new();
         for u in &n.updates {
@@ -430,7 +430,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------------------
-    // Subscribe : événements
+    // Subscribe: events
     // ------------------------------------------------------------------------------------
 
     #[derive(Debug)]
@@ -452,7 +452,7 @@ mod tests {
         }
     }
 
-    /// Lit les notifications jusqu'au premier événement qui n'en est pas une.
+    /// Reads notifications until the first event that is not one.
     async fn initial_state(flow: &mut SubscriptionFlow) -> (Vec<ControlNotification>, Occurrence) {
         let mut notifs = Vec::new();
         for _ in 0..64 {
@@ -464,7 +464,7 @@ mod tests {
         (notifs, Occurrence::Timeout)
     }
 
-    /// Ouvre un flux et lit son premier événement ; une erreur à l'ouverture compte comme tel.
+    /// Opens a stream and reads its first event; an error at opening counts as such.
     async fn open(
         client: &GnmiControlClient,
         request: &SubscribeRequest,
@@ -506,7 +506,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------------------
-    // Protobuf écrit à la main (indépendant du décodeur testé)
+    // Hand-written protobuf (independent of the decoder under test)
     // ------------------------------------------------------------------------------------
 
     fn problem_varint(mut n: u64) -> Vec<u8> {
@@ -529,7 +529,7 @@ mod tests {
         v
     }
 
-    /// `Path` : origine (champ 2) puis `PathElem` (champ 3, nom en champ 1).
+    /// `Path`: origin (field 2) then `PathElem` (field 3, name in field 1).
     fn problem_path(origin: &str, names: &[&str]) -> Vec<u8> {
         let mut v = problem_len(2, origin.as_bytes());
         for n in names {
@@ -538,7 +538,7 @@ mod tests {
         v
     }
 
-    /// `Update` : chemin (champ 1) et `TypedValue.json_ietf_val` (champ 11) dans `val` (champ 3).
+    /// `Update`: path (field 1) and `TypedValue.json_ietf_val` (field 11) inside `val` (field 3).
     fn problem_update(path: &[u8], json: &str) -> Vec<u8> {
         let mut v = problem_len(1, path);
         v.extend(problem_len(3, &problem_len(11, json.as_bytes())));
@@ -546,11 +546,11 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------------------
-    // Session et sécurité
+    // Session and security
     // ------------------------------------------------------------------------------------
 
-    /// Envoie des octets en clair et dit si le serveur a refusé (fermeture, alerte TLS) au lieu de
-    /// répondre en clair.
+    /// Sends plaintext bytes and says whether the server refused (closure, TLS alert) instead of
+    /// answering in plaintext.
     async fn refuse_in_plain(address: std::net::SocketAddr, bytes: &[u8]) -> (bool, Vec<u8>) {
         let mut tcp = TcpStream::connect(address).await.unwrap();
         let _ = tcp.write_all(bytes).await;
@@ -567,21 +567,21 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn g01_tls_session_mandatory() {
         let b = Bench::new(|_| {}).await;
-        // Connexion TLS vérifiée : l'appel aboutit.
+        // Verified TLS connection: the call succeeds.
         let c = b.client.capabilities().await.unwrap();
         assert!(!c.version_gnmi.is_empty());
 
-        // HTTP/2 en clair (préface de gRPC sans TLS) : refusé, jamais de réponse en clair.
+        // HTTP/2 in plaintext (gRPC preface without TLS): refused, never a plaintext response.
         let (refused, received) =
             refuse_in_plain(b.sim.address(), b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await;
         assert!(refused, "le serveur a répondu en clair : {received:?}");
-        // HTTP/1.1 en clair : idem.
+        // HTTP/1.1 in plaintext: same.
         let (refused, received) =
             refuse_in_plain(b.sim.address(), b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").await;
         assert!(refused, "le serveur a répondu en clair : {received:?}");
         assert!(!received.starts_with(b"HTTP"));
 
-        // Le simulateur reste utilisable après ces essais, et ne garde que la connexion TLS.
+        // The simulator remains usable after these attempts, and keeps only the TLS connection.
         assert!(b.client.capabilities().await.is_ok());
         assert!(wait(|| b.sim.open_connections() == 1, Duration::from_secs(5)).await);
         b.end().await;
@@ -591,7 +591,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn g03_certificate_always_verified() {
         let b = Bench::new(|_| {}).await;
-        // Autorité inconnue.
+        // Unknown authority.
         let other = FixtureTls::generate(&OptionsFixtureTls::by_default()).unwrap();
         let bad_authority = GnmiControlClient::connect(GnmiControlParameters::new(
             b.sim.address(),
@@ -600,7 +600,7 @@ mod tests {
         ))
         .await;
         assert!(matches!(bad_authority, Err(TestkitError::Tls { .. })));
-        // Nom qui ne figure pas dans le certificat.
+        // Name that does not appear in the certificate.
         let bad_name = GnmiControlClient::connect(GnmiControlParameters::new(
             b.sim.address(),
             "autre.example",
@@ -608,7 +608,7 @@ mod tests {
         ))
         .await;
         assert!(matches!(bad_name, Err(TestkitError::Tls { .. })));
-        // Le nom `127.0.0.1` du certificat est accepté.
+        // The name `127.0.0.1` of the certificate is accepted.
         let by_ip = GnmiControlClient::connect(GnmiControlParameters::new(
             b.sim.address(),
             "127.0.0.1",
@@ -618,7 +618,7 @@ mod tests {
         .unwrap();
         assert!(by_ip.capabilities().await.is_ok());
 
-        // Empreinte : la bonne passe (le nom n'est pas contrôlé), une autre est refusée.
+        // Fingerprint: the right one passes (the name is not checked), another one is refused.
         let correct = GnmiControlClient::connect(GnmiControlParameters::new(
             b.sim.address(),
             "nom-sans-importance",
@@ -635,7 +635,7 @@ mod tests {
         .await;
         assert!(matches!(spurious, Err(TestkitError::Tls { .. })));
 
-        // L'empreinte annoncée par la poignée est celle de la fixture : 64 chiffres minuscules.
+        // The fingerprint announced by the handshake is that of the fixture: 64 lowercase digits.
         let fingerprint = b.sim.fingerprint_certificate();
         assert_eq!(fingerprint, b.fixture.fingerprint_sha256);
         assert_eq!(fingerprint.len(), 64);
@@ -672,7 +672,7 @@ mod tests {
             ))
             .await;
             assert!(matches!(by_authority, Err(TestkitError::Tls { .. })));
-            // Les dates sont aussi contrôlées avec une empreinte exacte.
+            // The dates are also checked with an exact fingerprint.
             let by_fingerprint = GnmiControlClient::connect(GnmiControlParameters::new(
                 sim.address(),
                 "localhost",
@@ -696,7 +696,7 @@ mod tests {
         let sim = GnmiSimulator::start(ConfigGnmiSimulator::new_value("sim-mtls", identity))
             .await
             .unwrap();
-        // Le client de contrôle n'a pas de certificat : la connexion ou le premier appel échoue.
+        // The control client has no certificate: the connection or the first call fails.
         let attempt = match GnmiControlClient::connect(params(&sim, &f)).await {
             Err(e) => Err(e),
             Ok(c) => c.capabilities().await.map(|_| ()),
@@ -709,13 +709,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn g06_tls_handshake_too_slow_cut() {
         let b = Bench::new(|c| c.limits.tls_handshake_timeout = Duration::from_millis(500)).await;
-        // Une connexion TCP qui ne parle jamais est fermée par le serveur.
+        // A TCP connection that never speaks is closed by the server.
         let mut tcp = TcpStream::connect(b.sim.address()).await.unwrap();
         let mut buffer = [0u8; 16];
         let lu = tokio::time::timeout(Duration::from_secs(6), tcp.read(&mut buffer)).await;
         let closed = matches!(lu, Ok(Ok(0)) | Ok(Err(_)));
         assert!(closed, "la connexion muette n'a pas été fermée : {lu:?}");
-        // Le service reste disponible.
+        // The service remains available.
         assert!(b.client.capabilities().await.is_ok());
         b.end().await;
     }
@@ -724,12 +724,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn g02_authentication_metadata() {
         let b = Bench::new(|c| c.authentication = identifiers()).await;
-        // Identifiants conformes : acceptés.
+        // Compliant credentials: accepted.
         let good = b.client_alice().await;
         assert!(good.capabilities().await.is_ok());
         assert!(good.read(&get(&["system/config/hostname"])).await.is_ok());
 
-        // Absents.
+        // Absent.
         let (c1, m_absent, _) = status(b.client.capabilities().await);
         assert_eq!(c1, 16, "{m_absent}");
         let (c2, _, _) = status(b.client.read(&get(&["system/config/hostname"])).await);
@@ -740,8 +740,8 @@ mod tests {
                 .await,
         );
         assert_eq!(c3, 16);
-        // Mauvais mot de passe, mauvais utilisateur : même code et même message (on ne dit pas
-        // lequel des deux champs est faux).
+        // Wrong password, wrong user: same code and same message (we do not say
+        // which of the two fields is wrong).
         let wrong_password = b
             .client_with(|p| p.with_credentials("alice", SecretGnmi::new("pas-le-bon-mdp")))
             .await
@@ -755,7 +755,7 @@ mod tests {
         assert_eq!((c4, c5), (16, 16));
         assert_eq!(m_mdp, m_nom);
         assert!(!m_mdp.contains(PWD) && !m_nom.contains(PWD));
-        // Rien n'a été écrit par l'appel refusé.
+        // Nothing was written by the refused call.
         assert_eq!(b.data(), data());
         b.end().await;
     }
@@ -772,13 +772,13 @@ mod tests {
             }];
         })
         .await;
-        // Un client non authentifié n'attend pas : l'authentification passe avant la panne.
+        // An unauthenticated client does not wait: authentication happens before the fault.
         let t = Instant::now();
         let (code, _, _) = status(b.client.capabilities().await);
         assert_eq!(code, 16);
         assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
 
-        // Il ne consomme pas non plus une panne « une fois ».
+        // It does not consume a "once" fault either.
         b.sim.define_failures(vec![GnmiFailure {
             trigger: GnmiTrigger::Always,
             effect: GnmiEffect::Status {
@@ -822,7 +822,7 @@ mod tests {
         assert!(capabilities.encodings.contains(&ControlEncoding::Json));
         assert_eq!(capabilities.models, models);
         b.end().await;
-        // Par défaut, aucun modèle n'est inventé.
+        // By default, no model is invented.
         let b = Bench::new(|_| {}).await;
         assert!(b.client.capabilities().await.unwrap().models.is_empty());
         b.end().await;
@@ -842,7 +842,7 @@ mod tests {
         assert_eq!(capabilities.models, models);
         assert_eq!(capabilities.version_gnmi, "0.7.0");
         assert_eq!(capabilities.encodings, vec![ControlEncoding::Json]);
-        // `define_failures` à chaud ne change pas les capacités ; l'encodage retiré est refusé.
+        // `define_failures` hot does not change the capabilities; the removed encoding is refused.
         let (code, message, _) = status(b.client.read(&get(&["system/config/hostname"])).await);
         assert_eq!(code, 12, "{message}");
         assert!(message.to_lowercase().contains("encodage"), "{message}");
@@ -868,11 +868,11 @@ mod tests {
         assert_eq!(n.updates.len(), 1);
         let u = &n.updates[0];
         assert!(u.path.equivalent(&cur_path("system/config/hostname")));
-        // Une feuille est une valeur JSON nue, dans la forme `json_ietf_val`.
+        // A leaf is a bare JSON value, in the form `json_ietf_val`.
         assert!(
             matches!(&u.value, ControlValue::JsonIetf(o) if serde_json::from_slice::<Value>(o).ok() == Some(json!("sim-1")))
         );
-        // Un conteneur est un objet.
+        // A container is an object.
         let response = b
             .client
             .read(&get(&["interfaces/interface[name=eth0]/config"]))
@@ -930,7 +930,7 @@ mod tests {
         assert_eq!(f.get(&format!("{e1}/name")), Some(&json!("eth1")));
         assert!(f.keys().all(|k| k.starts_with(e1)), "{f:?}");
 
-        // Une feuille sous l'entrée, par sa clé.
+        // A leaf under the entry, by its key.
         let response = b
             .client
             .read(&get(&["interfaces/interface[name=eth1]/config/mtu"]))
@@ -941,7 +941,7 @@ mod tests {
         assert_eq!(u.len(), 1);
         assert_eq!(u[0].value.to_json().unwrap(), json!(9000));
 
-        // Une liste entière est un tableau.
+        // A whole list is an array.
         let response = b
             .client
             .read(&get(&["interfaces/interface"]))
@@ -959,7 +959,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn r10_get_wildcards_and_one_notification_per_path() {
         let b = Bench::new(|_| {}).await;
-        // Joker d'un niveau et joker de plusieurs niveaux désignent les deux MTU.
+        // One-level wildcard and multi-level wildcard both designate the two MTUs.
         for pattern in [
             "interfaces/interface[name=*]/config/mtu",
             "interfaces/.../mtu",
@@ -976,7 +976,7 @@ mod tests {
                 Some(&json!(9000))
             );
         }
-        // Une notification par chemin demandé, dans l'ordre de la requête.
+        // One notification per requested path, in the order of the request.
         let response = b
             .client
             .read(&get(&[
@@ -1017,7 +1017,7 @@ mod tests {
         let response = b.client.read(&request).await.unwrap();
         assert_eq!(response.notifications.len(), 1);
         let n = &response.notifications[0];
-        // Le préfixe revient tel que reçu, le chemin reste relatif.
+        // The prefix comes back as received, the path stays relative.
         assert_eq!(n.path_prefix, Some(path_prefix));
         assert_eq!(n.updates.len(), 1);
         assert!(
@@ -1026,7 +1026,7 @@ mod tests {
                 .equivalent(&path(None, "config/mtu"))
         );
         assert_eq!(n.updates[0].value.to_json().unwrap(), json!(9000));
-        // Même résultat que le chemin absolu.
+        // Same result as the absolute path.
         let absolute_value = b
             .client
             .read(&get(&["interfaces/interface[name=eth1]/config/mtu"]))
@@ -1063,7 +1063,7 @@ mod tests {
         ]);
         assert_eq!(fe, expected_state);
 
-        // `Operational` se confond avec `State` (documenté dans le contrat).
+        // `Operational` is confused with `State` (documented in the contract).
         let oper = b
             .client
             .read(&get_type(entry, ControlDataType::Operational))
@@ -1071,7 +1071,7 @@ mod tests {
             .unwrap();
         assert_eq!(leaves_get(&oper), expected_state);
 
-        // Sans type : tout, c'est-à-dire l'union des deux.
+        // Without type: everything, that is to say the union of the two.
         let everything = b.client.read(&get(&[entry])).await.unwrap();
         let ft = leaves_get(&everything);
         let mut union = fc.clone();
@@ -1125,7 +1125,7 @@ mod tests {
             let (code, message, _) = status(b.client.read(&get(&[unknown])).await);
             assert_eq!(code, 5, "{unknown} : {message}");
         }
-        // Un seul chemin fautif fait échouer tout le Get : pas de réponse partielle.
+        // A single faulty path makes the whole Get fail: no partial response.
         let (code, _, _) = status(
             b.client
                 .read(&get(&[
@@ -1200,10 +1200,10 @@ mod tests {
         }
         let (code, message, _) = status(b.client.read(&case[3].1).await);
         assert_eq!(code, 3, "{} : {message}", case[3].0);
-        // Une cible dans le préfixe est permise : la requête n'est pas rejetée pour cela.
+        // A target in the prefix is allowed: the request is not rejected for that.
         let response = b.client.read(&case[4].1).await;
         assert!(response.is_ok(), "{response:?}");
-        // Plus de `max_paths` chemins.
+        // More than `max_paths` paths.
         let too_much: Vec<&str> = vec!["system/config/hostname"; 5];
         let (code, _, _) = status(b.client.read(&get(&too_much)).await);
         assert_eq!(code, 3);
@@ -1237,10 +1237,10 @@ mod tests {
         let v_default = &default_value.notifications[0].updates[0].value;
         assert!(matches!(v_ietf, ControlValue::JsonIetf(_)));
         assert!(matches!(v_json, ControlValue::Json(_)));
-        // Sans encodage dans la requête : `JSON`.
+        // Without encoding in the request: `JSON`.
         assert!(matches!(v_default, ControlValue::Json(_)));
         assert_eq!(v_ietf.to_json().unwrap(), v_json.to_json().unwrap());
-        // Un encodage qui n'est pas pris en charge : UNIMPLEMENTED.
+        // An encoding that is not supported: UNIMPLEMENTED.
         for encoding in [
             ControlEncoding::Proto,
             ControlEncoding::Ascii,
@@ -1278,7 +1278,7 @@ mod tests {
                 .equivalent(&cur_path("interfaces/interface[name=eth0]/config/mtu"))
         );
         assert_eq!(response.timestamp_ns, T0);
-        // L'effet : lu par Get et dans le magasin, et seulement cette feuille a changé.
+        // The effect: read by Get and in the store, and only that leaf changed.
         let reread = b
             .client
             .read(&get(&["interfaces/interface[name=eth0]/config/mtu"]))
@@ -1324,10 +1324,10 @@ mod tests {
         let cfg = b.data()["interfaces"]["interface"][0]["config"].clone();
         assert_eq!(cfg["description"], json!("scalaire"));
         assert_eq!(cfg["enabled"], json!(false));
-        // Un entier de 64 bits est gardé en chaîne décimale (RFC 7951, 6.1).
+        // A 64-bit integer is kept as a decimal string (RFC 7951, 6.1).
         assert_eq!(cfg["speed"], json!("1000000"));
 
-        // Un scalaire ne remplit pas un conteneur.
+        // A scalar does not fill a container.
         let prior = b.data();
         let (code, message, _) = status(
             b.client
@@ -1363,11 +1363,11 @@ mod tests {
             SetControlOperation::Replace
         );
         assert_eq!(response.results[0].code, 0);
-        // Les feuilles non mentionnées ont disparu, l'état et l'autre interface sont intacts.
+        // The leaves not mentioned have disappeared; the state and the other interface are intact.
         let mut expected = data();
         expected["interfaces"]["interface"][0]["config"] = json!({"name": "eth0", "mtu": 1280});
         assert_eq!(b.data(), expected);
-        // Un `update` du même conteneur fusionne au contraire feuille par feuille.
+        // A `update` of the same container merges, on the contrary, leaf by leaf.
         b.client
             .write(&set_update(
                 "interfaces/interface[name=eth1]/config",
@@ -1388,7 +1388,7 @@ mod tests {
     async fn s03_set_delete_idempotent() {
         let b = Bench::new(|_| {}).await;
         let prior = b.data();
-        // Un chemin absent, puis un chemin hors schéma : réussis, rien ne change.
+        // An absent path, then an out-of-schema path: succeed, nothing changes.
         for absent in ["interfaces/interface[name=eth9]", "inconnu/hors/schema"] {
             let request = SetRequest {
                 deletions: vec![cur_path(absent)],
@@ -1400,7 +1400,7 @@ mod tests {
             assert_eq!(response.results[0].code, 0);
             assert_eq!(b.data(), prior);
         }
-        // Supprimer deux fois la même chose réussit deux fois.
+        // Deleting the same thing twice succeeds twice.
         let request = SetRequest {
             deletions: vec![cur_path("interfaces/interface[name=eth1]")],
             ..SetRequest::default()
@@ -1416,7 +1416,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn s08_set_delete_recursive_and_wildcards() {
         let b = Bench::new(|_| {}).await;
-        // Récursif : l'entrée disparaît avec tout ce qu'elle contient.
+        // Recursive: the entry disappears with everything it contains.
         let request = SetRequest {
             deletions: vec![cur_path("interfaces/interface[name=eth0]")],
             ..SetRequest::default()
@@ -1429,7 +1429,7 @@ mod tests {
         assert_eq!(b.data(), expected);
         b.end().await;
 
-        // Les jokers d'un `delete` sont développés.
+        // The wildcards of a `delete` are expanded.
         let b = Bench::new(|_| {}).await;
         let request = SetRequest {
             deletions: vec![cur_path("interfaces/interface[name=*]/config/description")],
@@ -1450,8 +1450,8 @@ mod tests {
     async fn s04_set_order_operations() {
         let b = Bench::new(|_| {}).await;
         let e0 = "interfaces/interface[name=eth0]";
-        // Ordre canonique : delete, puis replace, puis update. Le résultat n'est obtenu dans aucun
-        // autre ordre : un delete tardif effacerait « final », un replace tardif aussi.
+        // Canonical order: delete, then replace, then update. The result is not obtained in any
+        // other order: a late delete would erase "final", a late replace too.
         let request = SetRequest {
             path_prefix: None,
             deletions: vec![cur_path(&format!("{e0}/config/description"))],
@@ -1477,7 +1477,7 @@ mod tests {
             cfg,
             json!({"name": "eth0", "mtu": 1400, "description": "final"})
         );
-        // Un seul `SetRequest` est parti, avec les trois listes dans cet ordre.
+        // A single `SetRequest` was sent, with the three lists in this order.
         let sets = entries_set(&b.sim);
         assert_eq!(sets.len(), 1);
         assert_eq!(sets[0].request_set().unwrap(), Some(request));
@@ -1494,14 +1494,14 @@ mod tests {
             ..SetRequest::default()
         };
         let response = b.client.write(&request).await.unwrap();
-        // Un résultat par opération, dans l'ordre de la requête ; la dernière valeur l'emporte.
+        // One result per operation, in the order of the request; the last value wins.
         assert_eq!(response.results.len(), 2);
         assert!(response.results.iter().all(|r| r.code == 0));
         assert_eq!(
             b.data()["interfaces"]["interface"][0]["config"]["mtu"],
             json!(1450)
         );
-        // Requête sans opération : réponse vide, rien d'appliqué.
+        // Request without operation: empty response, nothing applied.
         let prior = b.data();
         let empty = b.client.write(&SetRequest::default()).await.unwrap();
         assert!(empty.results.is_empty());
@@ -1518,7 +1518,7 @@ mod tests {
         let e0 = "interfaces/interface[name=eth0]";
         let e1 = "interfaces/interface[name=eth1]";
 
-        // Une modification invalide au milieu d'un lot : rejet global, code de l'opération fautive.
+        // An invalid change in the middle of a batch: global rejection, code of the faulty operation.
         let request = SetRequest {
             path_prefix: None,
             deletions: vec![cur_path(&format!("{e1}/config/description"))],
@@ -1538,14 +1538,14 @@ mod tests {
             message.contains("mtu"),
             "le message nomme le chemin : {message}"
         );
-        // Sans `details_set_precise`, aucun détail : le client ne doit pas inventer de rang.
+        // Without `details_set_precise`, no detail: the client must not invent a rank.
         assert!(details.is_empty());
         assert!(!message.starts_with("opération"), "{message}");
-        // Le magasin est identique à l'octet près.
+        // The store is identical down to the byte.
         assert_eq!(b.data(), prior);
         assert_eq!(serde_json::to_vec(&b.data()).unwrap(), bytes_before);
 
-        // Chemin d'écriture hors schéma : NOT_FOUND, et rien n'est appliqué.
+        // Write path out of schema: NOT_FOUND, and nothing is applied.
         let request = SetRequest {
             updates: vec![
                 update(&format!("{e0}/config/mtu"), &json!(1400)),
@@ -1570,7 +1570,7 @@ mod tests {
         let replacement = cur_path(&format!("{e0}/config"));
         let update = cur_path(&format!("{e1}/config/mtu"));
 
-        // Opération fautive en 3e position (mise à jour).
+        // Faulty operation in 3rd position (update).
         let request = SetRequest {
             path_prefix: None,
             deletions: vec![deletion.clone()],
@@ -1603,8 +1603,8 @@ mod tests {
         assert!(details[2].path.equivalent(&update));
         assert_eq!(b.data(), prior);
 
-        // Deux opérations fautives : la première dans l'ordre d'application (le remplacement,
-        // rang 2) porte son code, toutes les autres `ABORTED`.
+        // Two faulty operations: the first one in the order of application (the replacement,
+        // rank 2) carries its code, all the others `ABORTED`.
         let request = SetRequest {
             path_prefix: None,
             deletions: vec![deletion],
@@ -1700,7 +1700,7 @@ mod tests {
             assert!(!message.is_empty(), "{name}");
             assert_eq!(b.data(), prior, "{name} : le magasin a changé");
         }
-        // Les valeurs valides du même genre passent (le refus ci-dessus vient bien de la valeur).
+        // Valid values of the same kind pass (the refusal above does come from the value).
         let ok = SetRequest {
             updates: vec![
                 update(&format!("{e1}/config/mtu"), &json!(9216)),
@@ -1720,7 +1720,7 @@ mod tests {
     // exigence: gNMI-spec-2.5-MUST-1, gNMI-spec-3.4.7-MUST-3, BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn s11_set_codes_per_mode_and_encoding() {
-        // Équipement en lecture seule : PERMISSION_DENIED, Get toujours possible.
+        // Read-only device: PERMISSION_DENIED, Get still possible.
         let b = Bench::new(|c| c.mode_datastore = ModeDatastore::ReadOnly).await;
         let prior = b.data();
         let (code, message, _) = status(
@@ -1741,7 +1741,7 @@ mod tests {
         );
         b.end().await;
 
-        // Encodage `JSON_IETF` non annoncé : UNIMPLEMENTED ; `JSON` accepté.
+        // Encoding `JSON_IETF` not announced: UNIMPLEMENTED; `JSON` accepted.
         let b = Bench::new(|c| c.encodings = vec![ControlEncoding::Json]).await;
         let prior = b.data();
         let (code, _, _) = status(
@@ -1805,7 +1805,7 @@ mod tests {
         for t in out_of_band {
             assert!(t.await.unwrap().is_ok());
         }
-        // Rien n'est perdu : les deux interfaces d'origine, 16 écritures de Set, 16 hors bande.
+        // Nothing is lost: the two original interfaces, 16 Set writes, 16 out of band.
         let data = sim.data("openconfig").unwrap();
         let names: Vec<String> = data["interfaces"]["interface"]
             .as_array()
@@ -1840,7 +1840,7 @@ mod tests {
             b.data()["interfaces"]["interface"][0]["config"]["mtu"],
             json!(1600)
         );
-        // Le chemin est validé comme celui d'un `update`.
+        // The path is validated like that of a `update`.
         let denial = b.sim.write_out_of_band(
             &cur_path("interfaces/interface[name=eth0]/config/mtu"),
             json!("abc"),
@@ -1850,7 +1850,7 @@ mod tests {
             b.data()["interfaces"]["interface"][0]["config"]["mtu"],
             json!(1600)
         );
-        // Suppression hors bande : sans erreur si le chemin est absent.
+        // Out-of-band deletion: without error if the path is absent.
         b.sim
             .delete_out_of_band(&cur_path("interfaces/interface[name=eth1]"))
             .unwrap();
@@ -1863,7 +1863,7 @@ mod tests {
                 .map(Vec::len),
             Some(1)
         );
-        // Remplacement complet : l'origine inconnue donne `None`.
+        // Full replacement: the unknown origin gives `None`.
         b.sim
             .replace_data(
                 "openconfig",
@@ -1875,7 +1875,7 @@ mod tests {
             json!({"system": {"config": {"hostname": "autre"}}})
         );
         assert!(b.sim.data("origine-inconnue").is_none());
-        // Rien de cela n'est passé par un `Set` : le journal est vide.
+        // None of this went through a `Set`: the log is empty.
         assert!(b.sim.log_requests().is_empty());
         let reread = b
             .client
@@ -1893,7 +1893,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------------------
-    // Défauts volontaires
+    // Deliberate faults
     // ------------------------------------------------------------------------------------
 
     fn set_batch_invalid() -> SetRequest {
@@ -1909,14 +1909,14 @@ mod tests {
     // exigence: gNMI-spec-3.4.3-MUST-1, BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn d01_default_set_non_atomic() {
-        // Avec le défaut : l'opération invalide est refusée, mais celle qui la précède reste.
+        // With the defect: the invalid operation is refused, but the one preceding it remains.
         let b = Bench::new(|c| c.defaults.set_non_atomic = true).await;
         let (code, _, _) = status(b.client.write(&set_batch_invalid()).await);
         assert_eq!(code, 3);
         let mut partial = data();
         partial["interfaces"]["interface"][0]["config"]["mtu"] = json!(1400);
         assert_eq!(b.data(), partial);
-        // Un lot valide reste normal, même avec le défaut.
+        // A valid batch stays normal, even with the defect.
         let ok = SetRequest {
             updates: vec![update("system/config/domain-name", &json!("ok.example"))],
             ..SetRequest::default()
@@ -1924,7 +1924,7 @@ mod tests {
         assert!(b.client.write(&ok).await.is_ok());
         b.end().await;
 
-        // Sans le défaut : rien n'est appliqué (le défaut ne casse que ce qu'il annonce).
+        // Without the defect: nothing is applied (the defect only breaks what it announces).
         let b = Bench::new(|_| {}).await;
         let (code, _, _) = status(b.client.write(&set_batch_invalid()).await);
         assert_eq!(code, 3);
@@ -1944,18 +1944,18 @@ mod tests {
             .as_array_mut()
             .map(|a| a.remove(1));
 
-        // Sans le défaut : l'entrée disparaît complètement.
+        // Without the defect: the entry disappears completely.
         let b = Bench::new(|_| {}).await;
         b.client.write(&deletion).await.unwrap();
         assert_eq!(b.data(), without_entry);
         b.end().await;
 
-        // Avec le défaut : le Set réussit mais il reste des morceaux de l'entrée.
+        // With the defect: the Set succeeds but pieces of the entry remain.
         let b = Bench::new(|c| c.defaults.incomplete_deletion = true).await;
         let response = b.client.write(&deletion).await.unwrap();
         assert_eq!(response.results[0].code, 0);
         assert_ne!(b.data(), without_entry);
-        // La suppression d'une feuille n'est pas touchée par le défaut.
+        // The deletion of a leaf is not touched by the defect.
         let leaf = SetRequest {
             deletions: vec![cur_path("system/config/domain-name")],
             ..SetRequest::default()
@@ -1999,7 +1999,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn d03_default_read_reordered() {
         let expected: Vec<String> = (0..5).map(|k| format!("eth{k}")).collect();
-        // Sans le défaut : toujours l'ordre du magasin.
+        // Without the defect: always the order of the store.
         let b = Bench::new(|c| {
             c.data_initial
                 .insert("openconfig".to_string(), data_n(5));
@@ -2009,7 +2009,7 @@ mod tests {
         assert!(orders.iter().all(|o| *o == expected), "{orders:?}");
         b.end().await;
 
-        // Avec le défaut : mêmes entrées, mais pas toujours dans le même ordre.
+        // With the defect: same inputs, but not always in the same order.
         let b = Bench::new(|c| {
             c.data_initial
                 .insert("openconfig".to_string(), data_n(5));
@@ -2030,13 +2030,13 @@ mod tests {
             distinct_items.len() >= 2,
             "l'ordre n'a jamais changé : {orders:?}"
         );
-        // Le magasin, lui, n'est pas réordonné.
+        // The store itself is not reordered.
         assert_eq!(b.data(), data_n(5));
         b.end().await;
     }
 
     // ------------------------------------------------------------------------------------
-    // Latence, mutisme, pannes, particularités
+    // Latency, silence, faults, quirks
     // ------------------------------------------------------------------------------------
 
     // exigence: BRIEF-BANC-2
@@ -2058,7 +2058,7 @@ mod tests {
             "trop rapide : {elapsed:?}"
         );
         assert!(elapsed < Duration::from_secs(5), "trop lent : {elapsed:?}");
-        // La latence s'ajoute à chaque RPC.
+        // Latency is added to each RPC.
         let t = Instant::now();
         assert!(b.client.capabilities().await.is_ok());
         assert!(t.elapsed() >= Duration::from_millis(190));
@@ -2075,7 +2075,7 @@ mod tests {
         assert!(t.elapsed() >= Duration::from_millis(190));
         b.end().await;
 
-        // Latence fixe plus gigue : jamais en dessous du délai fixe.
+        // Fixed latency plus jitter: never below the fixed delay.
         let b = Bench::new(|c| {
             c.behaviors.latency = Latency {
                 fixed: Duration::from_millis(100),
@@ -2124,7 +2124,7 @@ mod tests {
             ))
             .await;
         assert!(is_timeout(&writing, "set"), "{writing:?}");
-        // La connexion reste ouverte et rien n'a été appliqué.
+        // The connection stays open and nothing was applied.
         assert!(b.sim.open_connections() >= 1);
         assert_eq!(b.data(), data());
         let silenced = b
@@ -2135,7 +2135,7 @@ mod tests {
             .count();
         assert!(silenced >= 3, "{silenced}");
 
-        // Le mutisme se lève à chaud.
+        // The silence is lifted hot.
         b.sim.define_failures(vec![]);
         let new = b.client_with(|p| p).await.unwrap();
         assert!(new.read(&get(&["system/config/hostname"])).await.is_ok());
@@ -2175,7 +2175,7 @@ mod tests {
             )];
         })
         .await;
-        // Le chemin visé reçoit le code programmé et le message.
+        // The targeted path receives the programmed code and the message.
         let (code, message, _) = status(
             b.client
                 .read(&get(&["interfaces/interface[name=eth1]/config"]))
@@ -2183,7 +2183,7 @@ mod tests {
         );
         assert_eq!(code, 15);
         assert!(message.contains("panne-programmee"), "{message}");
-        // Un autre chemin, ou un autre RPC, n'est pas touché.
+        // Another path, or another RPC, is not touched.
         assert!(
             b.client
                 .read(&get(&["interfaces/interface[name=eth0]/config"]))
@@ -2199,7 +2199,7 @@ mod tests {
                 .await
                 .is_ok()
         );
-        // `*` remplace aussi une valeur de clé entière.
+        // `*` also replaces an integer key value.
         b.sim.define_failures(vec![failure(
             GnmiTrigger::Path {
                 rpc: None,
@@ -2239,7 +2239,7 @@ mod tests {
     async fn b05_failures_triggers_and_repetition() {
         let b = Bench::new(|_| {}).await;
         let read = || read_hostname(&b.client);
-        // Sur un type de RPC.
+        // On an RPC type.
         b.sim.define_failures(vec![failure(
             GnmiTrigger::Rpc(RpcGnmi::Set),
             status_effect(14, "sur-set"),
@@ -2253,7 +2253,7 @@ mod tests {
         );
         assert_eq!(code, 14);
 
-        // Après deux RPC normaux, une seule fois : le troisième échoue, le quatrième réussit.
+        // After two normal RPCs, once only: the third fails, the fourth succeeds.
         b.sim.define_failures(vec![failure(
             GnmiTrigger::AfterRequests(2),
             status_effect(14, "troisieme"),
@@ -2266,7 +2266,7 @@ mod tests {
         assert!(read().await.is_ok());
         assert!(read().await.is_ok());
 
-        // Toujours, avec deux pannes : la première de la liste l'emporte.
+        // Always, with two faults: the first one in the list wins.
         b.sim.define_failures(vec![
             failure(
                 GnmiTrigger::Always,
@@ -2283,7 +2283,7 @@ mod tests {
             let (code, _, _) = status(read().await);
             assert_eq!(code, 14);
         }
-        // Une panne « une fois » s'épuise dès qu'elle se déclenche, puis la suivante prend le relais.
+        // A "once" fault is exhausted as soon as it triggers, then the next one takes over.
         b.sim.define_failures(vec![
             failure(
                 GnmiTrigger::Always,
@@ -2299,7 +2299,7 @@ mod tests {
         let (c1, _, _) = status(read().await);
         let (c2, _, _) = status(read().await);
         assert_eq!((c1, c2), (14, 9));
-        // Le journal garde le code rendu.
+        // The log keeps the code returned.
         let latest = b.sim.log_requests().pop().unwrap();
         assert_eq!(
             latest.decision,
@@ -2308,7 +2308,7 @@ mod tests {
                 applied_one: false
             }
         );
-        // `define_failures` remet à zéro : le compteur de `AfterRequests` repart.
+        // `define_failures` resets: the counter of `AfterRequests` starts again.
         b.sim.define_failures(vec![failure(
             GnmiTrigger::AfterRequests(1),
             status_effect(14, "deuxieme"),
@@ -2324,7 +2324,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn b06_failures_after_application() {
         let m = "interfaces/interface[name=eth0]/config/mtu";
-        // Mensonge volontaire : refus définitif annoncé, changement appliqué.
+        // Deliberate lie: definitive refusal announced, change applied.
         let b = Bench::new(|c| {
             c.behaviors.outages = vec![failure(
                 GnmiTrigger::Rpc(RpcGnmi::Set),
@@ -2353,7 +2353,7 @@ mod tests {
         );
         b.end().await;
 
-        // Coupure après application : le client n'a pas de réponse, le magasin a changé.
+        // Cut after application: the client gets no response, the store has changed.
         let b = Bench::new(|c| {
             c.behaviors.outages = vec![failure(
                 GnmiTrigger::Rpc(RpcGnmi::Set),
@@ -2382,7 +2382,7 @@ mod tests {
     // exigence: BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn b07_failures_outage_and_connection() {
-        // Coupure avant tout traitement : rien n'est appliqué.
+        // Cut before any processing: nothing is applied.
         let b = Bench::new(|c| {
             c.behaviors.outages = vec![failure(
                 GnmiTrigger::Rpc(RpcGnmi::Set),
@@ -2413,7 +2413,7 @@ mod tests {
         );
         b.end().await;
 
-        // Connexion refusée avant la poignée de main TLS, puis rétablie.
+        // Connection refused before the TLS handshake, then restored.
         let b = Bench::new(|_| {}).await;
         b.sim.define_failures(vec![failure(
             GnmiTrigger::Always,
@@ -2426,7 +2426,7 @@ mod tests {
         assert!(c.capabilities().await.is_ok());
         b.end().await;
 
-        // Après `n` connexions : la `n+1`-ième est refusée.
+        // After `n` connections: the `n+1`-th is refused.
         let b = Bench::new(|_| {}).await;
         b.sim.define_failures(vec![failure(
             GnmiTrigger::AfterConnections(2),
@@ -2459,7 +2459,7 @@ mod tests {
             "{:?}",
             t.elapsed()
         );
-        // Après l'attente, la requête est traitée normalement.
+        // After the wait, the request is processed normally.
         assert_eq!(
             r.unwrap().notifications[0].updates[0]
                 .value
@@ -2488,7 +2488,7 @@ mod tests {
         };
         let (code, message, _) = status(b.client.read(&without_origin).await);
         assert_eq!(code, 3, "{message}");
-        // Origine dans le chemin, ou dans le préfixe : acceptée.
+        // Origin in the path, or in the prefix: accepted.
         assert!(
             b.client
                 .read(&get(&["system/config/hostname"]))
@@ -2501,7 +2501,7 @@ mod tests {
             ..get(&[])
         };
         assert!(b.client.read(&by_prefix).await.is_ok());
-        // Même règle pour Set : refusé sans origine, rien n'est appliqué.
+        // Same rule for Set: refused without origin, nothing is applied.
         let request = SetRequest {
             updates: vec![UpdateControl {
                 path: path(None, "system/config/domain-name"),
@@ -2514,7 +2514,7 @@ mod tests {
         assert_eq!(b.data(), data());
         b.end().await;
 
-        // Sans la particularité, l'origine par défaut s'applique.
+        // Without the quirk, the default origin applies.
         let b = Bench::new(|_| {}).await;
         assert!(b.client.read(&without_origin).await.is_ok());
         b.end().await;
@@ -2542,7 +2542,7 @@ mod tests {
         assert_eq!(flow.mode(), SubscriptionMode::Once);
         let (notifs, end) = initial_state(&mut flow).await;
         assert!(matches!(end, Occurrence::Sync), "{end:?}");
-        // Une notification par abonnement, avec le préfixe de la requête.
+        // One notification per subscription, with the prefix of the request.
         assert_eq!(notifs.len(), 2);
         assert!(notifs.iter().all(|n| n.path_prefix == Some(prefix_oc())));
         assert!(notifs.iter().all(|n| n.timestamp_ns == T0));
@@ -2550,7 +2550,7 @@ mod tests {
             leaves(&notifs[0]),
             BTreeMap::from([("/system/config/hostname".to_string(), json!("sim-1"))])
         );
-        // Une mise à jour par feuille sous le chemin (pas un blob par sous-arbre).
+        // One update per leaf under the path (not one blob per subtree).
         let n1 = &notifs[1];
         assert_eq!(n1.updates.len(), 4);
         for u in &n1.updates {
@@ -2567,9 +2567,9 @@ mod tests {
                 (format!("{e1}/enabled"), json!(true)),
             ])
         );
-        // Puis le RPC se termine avec le statut OK.
+        // Then the RPC ends with status OK.
         assert!(matches!(event_item(&mut flow, 5000).await, Occurrence::End));
-        // Chaque message du flux est une entrée du journal.
+        // Each message of the stream is an entry in the log.
         let log = b.sim.log_requests();
         assert_eq!(
             log
@@ -2591,7 +2591,7 @@ mod tests {
         );
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
         assert_eq!(flow.mode(), SubscriptionMode::Poll);
-        // Rien tant que le client n'interroge pas.
+        // Nothing until the client polls.
         assert!(matches!(event_item(&mut flow, 500).await, Occurrence::Timeout));
         flow.query().await.unwrap();
         let (notifs, end) = initial_state(&mut flow).await;
@@ -2601,7 +2601,7 @@ mod tests {
             leaves(&notifs[0]).get("/system/config/hostname"),
             Some(&json!("sim-1"))
         );
-        // Le flux reste ouvert ; un changement hors bande se lit au prochain `Poll`.
+        // The stream stays open; an out-of-band change is read at the next `Poll`.
         assert!(matches!(event_item(&mut flow, 300).await, Occurrence::Timeout));
         b.sim
             .write_out_of_band(&cur_path("system/config/hostname"), json!("sim-2"))
@@ -2613,7 +2613,7 @@ mod tests {
             leaves(&notifs[0]).get("/system/config/hostname"),
             Some(&json!("sim-2"))
         );
-        // Chaque message (liste, deux `Poll`) est une entrée du journal.
+        // Each message (list, two `Poll`) is an entry in the log.
         assert_eq!(
             b.sim
                 .log_requests()
@@ -2638,7 +2638,7 @@ mod tests {
         let request = list(SubscriptionMode::Stream, vec![a.clone()]);
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
         assert_eq!(flow.mode(), SubscriptionMode::Stream);
-        // État courant, puis `sync_response`, puis des échantillons réguliers.
+        // Current state, then `sync_response`, then regular samples.
         let (notifs, end) = initial_state(&mut flow).await;
         assert!(matches!(end, Occurrence::Sync), "{end:?}");
         assert_eq!(notifs.len(), 1);
@@ -2651,7 +2651,7 @@ mod tests {
         }
         flow.close().await;
 
-        // `delete_redundant` : rien tant que rien ne change, puis le nouvel état.
+        // `delete_redundant`: nothing as long as nothing changes, then the new state.
         a.delete_redundant = true;
         let request = list(SubscriptionMode::Stream, vec![a.clone()]);
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
@@ -2667,7 +2667,7 @@ mod tests {
         }
         flow.close().await;
 
-        // Battement : même sans changement, une notification revient.
+        // Heartbeat: even without a change, a notification comes back.
         a.heartbeat_ns = 300_000_000;
         let request = list(SubscriptionMode::Stream, vec![a]);
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
@@ -2709,7 +2709,7 @@ mod tests {
         let c0 = "/interfaces/interface[name=eth0]/config";
         let c1 = "/interfaces/interface[name=eth1]/config";
 
-        // Un `Set` accepté : une notification pour l'abonnement touché, avec la feuille modifiée.
+        // An accepted `Set`: one notification for the touched subscription, with the modified leaf.
         b.client
             .write(&set_update(
                 "interfaces/interface[name=eth0]/config/mtu",
@@ -2727,15 +2727,15 @@ mod tests {
             }
             other => assert!(matches!(other, Occurrence::Notification(_)), "{other:?}"),
         }
-        // L'autre abonnement n'est pas touché : rien d'autre ne vient.
+        // The other subscription is not touched: nothing else comes.
         assert!(matches!(event_item(&mut flow, 500).await, Occurrence::Timeout));
 
-        // Un `Set` refusé ne produit aucune notification (`3.4.3-MUST-2`).
+        // A rejected `Set` produces no notification (`3.4.3-MUST-2`).
         let (code, _, _) = status(b.client.write(&set_batch_invalid()).await);
         assert_eq!(code, 3);
         assert!(matches!(event_item(&mut flow, 500).await, Occurrence::Timeout));
 
-        // Une écriture hors bande notifie aussi.
+        // An out-of-band write also notifies.
         b.sim
             .write_out_of_band(
                 &cur_path("interfaces/interface[name=eth1]/config/description"),
@@ -2750,7 +2750,7 @@ mod tests {
             other => assert!(matches!(other, Occurrence::Notification(_)), "{other:?}"),
         }
 
-        // Une transaction qui touche les deux abonnements : une notification par abonnement.
+        // A transaction that touches both subscriptions: one notification per subscription.
         let request = SetRequest {
             updates: vec![
                 update("interfaces/interface[name=eth0]/config/mtu", &json!(1410)),
@@ -2790,7 +2790,7 @@ mod tests {
         let (_, end) = initial_state(&mut flow).await;
         assert!(matches!(end, Occurrence::Sync), "{end:?}");
 
-        // Suppression d'une feuille : un chemin dans `deletions`, aucune mise à jour.
+        // Deletion of a leaf: one path in `deletions`, no update.
         let request = SetRequest {
             deletions: vec![cur_path("interfaces/interface[name=eth1]/config/description")],
             ..SetRequest::default()
@@ -2817,7 +2817,7 @@ mod tests {
             other => assert!(matches!(other, Occurrence::Notification(_)), "{other:?}"),
         }
 
-        // Suppression d'un nœud : seulement le plus haut chemin supprimé, pas chaque feuille.
+        // Deletion of a node: only the highest deleted path, not every leaf.
         let request = SetRequest {
             deletions: vec![cur_path("interfaces/interface[name=eth0]")],
             ..SetRequest::default()
@@ -2850,7 +2850,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn u06_subscribe_changes_only() {
         let b = Bench::new(|_| {}).await;
-        // STREAM : pas d'état initial, seulement `sync_response`, puis les changements.
+        // STREAM: no initial state, only `sync_response`, then the changes.
         let mut request = list(
             SubscriptionMode::Stream,
             vec![sub("system/config", FlowMode::OnChange)],
@@ -2878,7 +2878,7 @@ mod tests {
         }
         flow.close().await;
 
-        // ONCE : seulement `sync_response`, puis la fin.
+        // ONCE: only `sync_response`, then the end.
         let mut request = list(
             SubscriptionMode::Once,
             vec![sub("system/config", FlowMode::ChosenByTarget)],
@@ -2903,10 +2903,10 @@ mod tests {
         );
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
         let (initial_items, end) = initial_state(&mut flow).await;
-        // Le RPC n'est pas fermé : la synchronisation arrive quand même, sans valeur.
+        // The RPC is not closed: the sync arrives anyway, without a value.
         assert!(matches!(end, Occurrence::Sync), "{end:?}");
         assert!(initial_items.iter().all(|n| n.updates.is_empty()));
-        // Quand le chemin apparaît, la notification arrive.
+        // When the path appears, the notification arrives.
         b.client
             .write(&set_update(
                 "interfaces/interface[name=eth5]/config",
@@ -2929,10 +2929,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn u08_subscribe_errors() {
         let b = Bench::new(|c| c.subscribe.on_change = false).await;
-        // Liste vide.
+        // Empty list.
         let (_, first) = open(&b.client, &list(SubscriptionMode::Stream, Vec::new())).await;
         assert_eq!(code_event(&first), 3, "{first:?}");
-        // Intervalle d'échantillonnage sous le minimum du simulateur (10 ms par défaut).
+        // Sampling interval below the simulator minimum (10 ms by default).
         let mut too_short = sub("system/config/hostname", FlowMode::Sample);
         too_short.interval_ns = 1_000_000;
         let (_, first) = open(
@@ -2941,7 +2941,7 @@ mod tests {
         )
         .await;
         assert_eq!(code_event(&first), 3, "{first:?}");
-        // `ON_CHANGE` non pris en charge.
+        // `ON_CHANGE` not supported.
         let (_, first) = open(
             &b.client,
             &list(
@@ -2951,7 +2951,7 @@ mod tests {
         )
         .await;
         assert_eq!(code_event(&first), 3, "{first:?}");
-        // `Poll` sur un flux qui n'est pas `POLL`.
+        // `Poll` on a stream that is not `POLL`.
         let mut request = list(
             SubscriptionMode::Stream,
             vec![sub("system/config/hostname", FlowMode::Sample)],
@@ -2965,7 +2965,7 @@ mod tests {
             Ok(()) => event_item(&mut flow, 5000).await,
         };
         assert_eq!(code_event(&outcome), 3, "{outcome:?}");
-        // Les autres RPC ne sont pas touchés par ces erreurs.
+        // The other RPCs are not affected by these errors.
         assert!(b.client.capabilities().await.is_ok());
         b.end().await;
     }
@@ -2986,10 +2986,10 @@ mod tests {
             "{p1:?} {p2:?}"
         );
         assert!(wait(|| b.sim.flows_open() == 2, Duration::from_secs(5)).await);
-        // Au-delà de `flow_max` par connexion : RESOURCE_EXHAUSTED.
+        // Beyond `flow_max` per connection: RESOURCE_EXHAUSTED.
         let (_, p3) = open(&b.client, &request).await;
         assert_eq!(code_event(&p3), 8, "{p3:?}");
-        // Fermer un flux en libère un.
+        // Closing a stream frees one.
         if let Some(f) = f1 {
             f.close().await;
         }
@@ -3029,7 +3029,7 @@ mod tests {
             ],
         );
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
-        // Une notification passe, puis le flux est coupé : une erreur, ni `sync_response` ni fin OK.
+        // One notification goes through, then the stream is cut: an error, neither `sync_response` nor an OK end.
         assert!(matches!(event_item(&mut flow, 5000).await, Occurrence::Notification(_)));
         let sequence = event_item(&mut flow, 5000).await;
         assert!(matches!(sequence, Occurrence::Error(_)), "{sequence:?}");
@@ -3049,9 +3049,9 @@ mod tests {
         assert!(matches!(first, Occurrence::Sync), "{first:?}");
         assert!(wait(|| b.sim.flows_open() == 1, Duration::from_secs(5)).await);
         flow.unwrap().close().await;
-        // L'annulation par le client met fin à l'abonnement côté serveur.
+        // Cancellation by the client ends the subscription on the server side.
         assert!(wait(|| b.sim.flows_open() == 0, Duration::from_secs(5)).await);
-        // Fermer le client ferme aussi ses flux.
+        // Closing the client also closes its streams.
         let c2 = b.client_with(|p| p).await.unwrap();
         let (_f, first) = open(&c2, &request).await;
         assert!(matches!(first, Occurrence::Sync), "{first:?}");
@@ -3065,8 +3065,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn u12_flow_queue_bounded_in_bytes() {
         let b = Bench::new(|c| c.limits.queue_flow_bytes_max = 64).await;
-        // Les notifications de cet abonnement pèsent bien plus de 64 octets : le flux se termine
-        // par RESOURCE_EXHAUSTED au lieu de grossir sans fin.
+        // The notifications of this subscription weigh well over 64 bytes: the
+        // stream ends with RESOURCE_EXHAUSTED instead of growing without end.
         let request = list(
             SubscriptionMode::Once,
             vec![sub("interfaces", FlowMode::ChosenByTarget)],
@@ -3086,15 +3086,15 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------------------
-    // Journal des requêtes
+    // Request log
     // ------------------------------------------------------------------------------------
 
     // exigence: BRIEF-SIG-1, BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn j01_log_exact_bytes() {
         let b = Bench::new(|_| {}).await;
-        // Octets fabriqués à la main : `update` avant `delete` (ordre que personne ne ré-encode
-        // ainsi) et un champ inconnu à la fin. Seul un codec brut les garde tels quels.
+        // Hand-made bytes: `update` before `delete` (an order that nobody re-encodes this way)
+        // and an unknown field at the end. Only a raw codec keeps them as they are.
         let mut raw = problem_len(
             4,
             &problem_update(
@@ -3122,7 +3122,7 @@ mod tests {
         assert_eq!(e.decision, SimulatedDecision::Processed);
         assert!((e.received_to_ns - now_ns()).abs() < 60_000_000_000);
 
-        // Le même décodeur est utilisé partout : ce que le journal relit est ce qui a été appliqué.
+        // The same decoder is used everywhere: what the log reads back is what was applied.
         let expected = SetRequest {
             path_prefix: None,
             deletions: vec![cur_path("system/config/domain-name")],
@@ -3163,7 +3163,7 @@ mod tests {
         };
         b.client.write(&request).await.unwrap();
         let entry = entries_set(&b.sim).pop().unwrap();
-        // La requête relue est celle qui a été envoyée, et le plan en dit autant.
+        // The request read back is the one that was sent, and the plan says as much.
         assert_eq!(entry.request_set().unwrap(), Some(request.clone()));
         let abs = |text: &str| cur_path(&format!("interfaces/{text}")).to_string();
         let plan = request.describe();
@@ -3182,7 +3182,7 @@ mod tests {
                 ),
             ]
         );
-        // Une valeur qui n'est pas du JSON est écrite `<bytes N>`.
+        // A value that is not JSON is written `<bytes N>`.
         let corrupted_entry = SetRequest {
             updates: vec![UpdateControl {
                 path: cur_path("system/config/hostname"),
@@ -3206,7 +3206,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        // Un appel refusé est journalisé comme tel.
+        // A refused call is logged as such.
         let (code, _, _) = status(b.client.capabilities().await);
         assert_eq!(code, 16);
 
@@ -3222,12 +3222,12 @@ mod tests {
                 applied_one: false
             }
         );
-        // Aucun mot de passe nulle part : ni dans les octets, ni dans le `Debug`.
+        // No password anywhere: neither in the bytes nor in the `Debug`.
         for e in &log {
             assert!(!format!("{e:?}").contains(PWD));
             assert!(!String::from_utf8_lossy(&e.bytes).contains(PWD));
         }
-        // `Debug` d'une entrée ne montre que la taille : pas la configuration envoyée.
+        // `Debug` of an entry shows only the size: not the configuration sent.
         assert!(!format!("{:?}", log[0]).contains("journal.example"));
         assert!(format!("{:?}", log[0]).contains("octets"));
         b.end().await;
@@ -3257,7 +3257,7 @@ mod tests {
         );
         assert_eq!(log[0].request_set().unwrap(), None);
 
-        // Vider ne remet pas la numérotation à zéro ni les compteurs.
+        // Clearing does not reset the numbering nor the counters.
         b.sim.clear_log();
         assert!(b.sim.log_requests().is_empty());
         b.client
@@ -3272,7 +3272,7 @@ mod tests {
         assert_eq!(b.sim.counter_requests(RpcGnmi::Capabilities), 0);
         b.end().await;
 
-        // Journal désactivé : rien n'est gardé, les compteurs comptent quand même.
+        // Log disabled: nothing is kept, the counters still count.
         let b = Bench::new(|c| c.write_log = false).await;
         b.client
             .read(&get(&["system/config/hostname"]))
@@ -3297,7 +3297,7 @@ mod tests {
         let log = b.sim.log_requests();
         let total: usize = log.iter().map(|e| e.bytes.len()).sum();
         assert!(total <= 4096, "{total} octets gardés");
-        // Les plus anciennes sont oubliées, les plus récentes gardées, dans l'ordre.
+        // The oldest are forgotten, the most recent kept, in order.
         assert!(log.len() < 30);
         assert!(!log.is_empty());
         assert_eq!(log.last().map(|e| e.number_value), Some(30));
@@ -3307,7 +3307,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------------------
-    // Limites et configuration
+    // Limits and configuration
     // ------------------------------------------------------------------------------------
 
     // exigence: BRIEF-TEST-7, gNMI-spec-2.5-MUST-1
@@ -3320,7 +3320,7 @@ mod tests {
         })
         .await;
         let prior = b.data();
-        // Trop d'opérations dans un Set.
+        // Too many operations in a Set.
         let m = "interfaces/interface[name=eth0]/config/mtu";
         let request = SetRequest {
             updates: vec![update(m, &json!(1400)); 4],
@@ -3329,7 +3329,7 @@ mod tests {
         let (code, _, _) = status(b.client.write(&request).await);
         assert_eq!(code, 3);
         assert_eq!(b.data(), prior);
-        // Valeur JSON trop profonde.
+        // JSON value too deep.
         let mut deep_nested = json!(1);
         for _ in 0..20 {
             deep_nested = json!({"a": deep_nested});
@@ -3344,7 +3344,7 @@ mod tests {
         );
         assert!([3, 8].contains(&code), "{code}");
         assert_eq!(b.data(), prior);
-        // Message plus gros que `message_max` : refusé avant décodage, sans effet.
+        // Message larger than `message_max`: refused before decoding, with no effect.
         let bulk = problem_len(
             4,
             &problem_update(
@@ -3355,7 +3355,7 @@ mod tests {
         let (code, _, _) = status(b.client.call_bytes(RpcGnmi::Set, &bulk).await);
         assert!([3, 8].contains(&code), "{code}");
         assert_eq!(b.data(), prior);
-        // Un octet de moins que la limite ne gêne rien, le simulateur répond toujours.
+        // One byte under the limit causes no problem, the simulator still answers.
         assert!(
             b.client
                 .read(&get(&["system/config/hostname"]))
@@ -3380,14 +3380,14 @@ mod tests {
         for bytes in corrupted_items {
             for rpc in [RpcGnmi::Get, RpcGnmi::Set] {
                 let r = b.client.call_bytes(rpc, bytes).await;
-                // Soit une erreur d'argument, soit (champ inconnu) une réponse vide : jamais de panique.
+                // Either an argument error, or (unknown field) an empty response: never a panic.
                 if let Err(e) = &r {
                     assert!(matches!(e, TestkitError::Status { .. }), "{rpc:?} {e:?}");
                 }
             }
         }
         assert_eq!(b.data(), data());
-        // Le simulateur répond toujours après ces essais.
+        // The simulator still answers after these attempts.
         assert!(
             b.client
                 .read(&get(&["system/config/hostname"]))
@@ -3401,7 +3401,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn l03_connections_max_and_inactivity() {
         let b = Bench::new(|c| c.limits.max_connections = 2).await;
-        // Le client du banc est la première connexion ; une deuxième passe, la troisième est fermée.
+        // The testbed client is the first connection; a second one passes, the third is closed.
         let two = b.client_with(|p| p).await.unwrap();
         assert!(two.capabilities().await.is_ok());
         assert!(wait(|| b.sim.open_connections() == 2, Duration::from_secs(5)).await);
@@ -3417,7 +3417,7 @@ mod tests {
         assert!(after.capabilities().await.is_ok());
         b.end().await;
 
-        // Une connexion sans flux ouvert et sans activité est fermée.
+        // A connection with no open stream and no activity is closed.
         let b = Bench::new(|c| c.limits.inactivity_timeout = Duration::from_millis(500)).await;
         assert!(wait(|| b.sim.open_connections() == 0, Duration::from_secs(10)).await);
         b.end().await;
@@ -3432,7 +3432,7 @@ mod tests {
     fn k01_verify_configuration() {
         assert!(config_k().verify().is_ok());
 
-        // Écoute hors loopback : refusée, sauf autorisation explicite.
+        // Listening off loopback: refused, unless explicitly allowed.
         let mut c = config_k();
         c.listen = "192.0.2.10:0".parse().unwrap();
         assert!(matches!(
@@ -3445,7 +3445,7 @@ mod tests {
         c.listen = "[::1]:0".parse().unwrap();
         assert!(c.verify().is_ok());
 
-        // Incohérences.
+        // Inconsistencies.
         let mut c = config_k();
         c.encodings.clear();
         assert!(matches!(
@@ -3486,7 +3486,7 @@ mod tests {
             Err(TestkitError::Configuration { .. })
         ));
 
-        // Certificat ou clé illisible.
+        // Unreadable certificate or key.
         let mut c = config_k();
         c.tls.chain_pem = "ceci n'est pas un PEM".to_string();
         assert!(matches!(
@@ -3504,24 +3504,24 @@ mod tests {
     // exigence: BRIEF-SEC-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn k02_listen_loopback_default() {
-        // Port choisi par le système, sur loopback.
+        // Port chosen by the system, on loopback.
         let b = Bench::new(|_| {}).await;
         assert!(b.sim.address().ip().is_loopback());
         assert_ne!(b.sim.address().port(), 0);
         assert_eq!(b.sim.name(), "sim-test");
 
-        // Une adresse qui n'est pas du loopback ne démarre pas.
+        // An address that is not loopback does not start.
         let mut c = config_k();
         c.listen = "192.0.2.10:0".parse().unwrap();
         let denial = GnmiSimulator::start(c).await;
         assert!(matches!(denial, Err(TestkitError::Configuration { .. })));
 
-        // Port déjà pris : erreur d'écoute.
+        // Port already taken: listen error.
         let mut c = config_k();
         c.listen = b.sim.address();
         let taken = GnmiSimulator::start(c).await;
         assert!(matches!(taken, Err(TestkitError::Listen { .. })));
-        // Une configuration invalide n'ouvre rien.
+        // An invalid configuration opens nothing.
         let mut c = config_k();
         c.encodings.clear();
         assert!(GnmiSimulator::start(c).await.is_err());
@@ -3536,14 +3536,14 @@ mod tests {
         let Bench { sim, client, .. } = b;
         assert!(client.capabilities().await.is_ok());
         sim.stop().await;
-        // Plus d'écoute : la connexion TCP échoue, et le client existant n'obtient plus de réponse.
+        // No listener: the TCP connection fails, and the existing client gets no more responses.
         let tcp = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(address)).await;
         assert!(matches!(tcp, Ok(Err(_))), "{tcp:?}");
         assert!(client.capabilities().await.is_err());
     }
 
     // ------------------------------------------------------------------------------------
-    // Chemins, valeurs et protobuf : fonctions publiques
+    // Paths, values and protobuf: public functions
     // ------------------------------------------------------------------------------------
 
     // exigence: gNMI-spec-2.2.2-MUST-1, BRIEF-TEST-7
@@ -3558,20 +3558,20 @@ mod tests {
         let c = ControlPath::parse("openconfig:/system/config").unwrap();
         assert_eq!(c.origin.as_deref(), Some("openconfig"));
         assert_eq!(c.elements.len(), 2);
-        // La racine est une liste vide ; les jokers sont des éléments.
+        // The root is an empty list; wildcards are items.
         assert!(ControlPath::parse("/").unwrap().elements.is_empty());
         let c = ControlPath::parse("/a/*/.../b").unwrap();
         let names: Vec<&str> = c.elements.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["a", "*", "...", "b"]);
-        // Échappements dans une valeur de clé.
+        // Escapes in a key value.
         let c = ControlPath::parse("/a[k=x\\]y\\/z\\\\w]").unwrap();
         assert_eq!(
             c.elements[0].keys.get("k").map(String::as_str),
             Some("x]y/z\\w")
         );
-        // Aller-retour avec `Display`.
+        // Round trip with `Display`.
         assert_eq!(ControlPath::parse(&c.to_string()).unwrap(), c);
-        // Textes non analysables : erreur typée, pas de panique.
+        // Unparsable texts: typed error, no panic.
         for bad in ["/a[b=c", "/a//b", "/a\\"] {
             let r = ControlPath::parse(bad);
             assert!(
@@ -3602,7 +3602,7 @@ mod tests {
             ControlValue::Boolean(true).to_json().unwrap(),
             json!(true)
         );
-        // Les entiers de 64 bits sont des chaînes décimales (RFC 7951, 6.1).
+        // 64-bit integers are decimal strings (RFC 7951, 6.1).
         assert_eq!(ControlValue::Integer(-5).to_json().unwrap(), json!("-5"));
         assert_eq!(
             ControlValue::UnsignedInteger(u64::MAX)
@@ -3636,10 +3636,10 @@ mod tests {
         assert!(d.deletions.is_empty() && d.replacements.is_empty());
         assert_eq!(d.path_prefix, None);
         assert!(!d.is_empty());
-        // L'encodeur est l'inverse du décodeur.
+        // The encoder is the inverse of the decoder.
         let bytes = encode_set_request(&d).unwrap();
         assert_eq!(decode_set_request(&bytes).unwrap(), d);
-        // Entrée vide : requête vide ; entrée illisible : erreur typée.
+        // Empty input: empty request; unreadable input: typed error.
         assert!(decode_set_request(&[]).unwrap().is_empty());
         for bad in [&[0x0a, 0x7f][..], &[0xff, 0xff, 0xff][..], b"\x22\x05\x01"] {
             assert!(matches!(
@@ -3764,7 +3764,7 @@ mod tests {
                 lines.len(),
                 d.deletions.len() + d.replacements.len() + d.updates.len()
             );
-            // Ordre d'application : delete, puis replace, puis update.
+            // Order of application: delete, then replace, then update.
             let kinds: Vec<&str> = lines
                 .iter()
                 .map(|l| l.split(' ').next().unwrap_or(""))

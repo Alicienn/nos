@@ -1,4 +1,4 @@
-//! Tests d’acceptation du rôle des serveurs dans une grappe.
+//! Acceptance tests for the role of servers in a cluster.
 
 use std::{
     error::Error,

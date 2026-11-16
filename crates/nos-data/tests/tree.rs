@@ -1,7 +1,7 @@
-//! Tests d'acceptation (WP112T) : arbre de données typé de `nos_data::tree`.
+//! Acceptance tests (WP112T): typed data tree of `nos_data::tree`.
 //!
-//! Les propriétés (A27, A28, A29) sont dans `prop_arbre.rs`. Le module YANG est inventé pour ces tests.
-//! Notation : `i(n)` est le chemin `/t-data:root/interface[name='n']`.
+//! The properties (A27, A28, A29) are in `prop_arbre.rs`. The YANG module is invented for these tests.
+//! Notation: `i(n)` is the path `/t-data:root/interface[name='n']`.
 
 use std::sync::{Arc, OnceLock};
 
@@ -137,7 +137,7 @@ fn exists(a: &DataTree, path: &str) -> bool {
     a.obtain(&cur_path(path)).is_some()
 }
 
-/// Chemins (texte) des enfants du nœud `parent`, dans l'ordre de l'arbre.
+/// Paths (text) of the children of node `parent`, in tree order.
 fn son(a: &DataTree, parent: &str) -> Vec<String> {
     view(a, parent)
         .children()
@@ -146,7 +146,7 @@ fn son(a: &DataTree, parent: &str) -> Vec<String> {
         .collect()
 }
 
-/// Valeurs de prédicat des enfants de `parent` qui s'appellent `name` (clé unique ou valeur).
+/// Predicate values of the children of `parent` named `name` (unique key or value).
 fn entries(a: &DataTree, parent: &str, name: &str) -> Vec<String> {
     view(a, parent)
         .children()
@@ -239,7 +239,7 @@ fn a03_define_text() {
 #[test]
 fn a04_type_incompatible() {
     let mtu = format!("{}/mtu", i("a"));
-    // Sur un arbre vide : rien n'est créé, même pas les parents.
+    // On an empty tree: nothing is created, not even the parents.
     let mut a = tree();
     for bad_value in [DataValue::Chain("x".to_owned()), DataValue::Uint16(9217)] {
         match a.define_leaf(&cur_path(&mtu), bad_value.clone()) {
@@ -249,7 +249,7 @@ fn a04_type_incompatible() {
         assert!(a.is_empty());
         assert_eq!(a.size(), 0);
     }
-    // Sur un arbre non vide : arbre strictement inchangé.
+    // On a non-empty tree: tree strictly unchanged.
     txt(&mut a, &mtu, "1400");
     let prior = a.clone();
     for bad_value in [DataValue::Chain("x".to_owned()), DataValue::Uint16(9217)] {
@@ -271,7 +271,7 @@ fn a05_kind_incompatible() {
         Err(DataError::IncompatibleKind { path, .. }) => assert_eq!(path, cur_path(R)),
         other => panic!("GenreIncompatible attendue, obtenu {other:?}"),
     }
-    // Liste de feuilles sans prédicat [.='…'] : refusée par la résolution du chemin.
+    // Leaf-list without predicate [.='…']: refused by path resolution.
     let groups = format!("{}/groupes", i("a"));
     match a.define_leaf(&cur_path(&groups), DataValue::Chain("g".to_owned())) {
         Err(DataError::MissingKeys { path, keys }) => {
@@ -280,13 +280,13 @@ fn a05_kind_incompatible() {
         }
         other => panic!("ClesManquantes attendue, obtenu {other:?}"),
     }
-    // Prédicat différent de la valeur.
+    // Predicate different from the value.
     let g_x = format!("{}/groupes[.='x']", i("a"));
     match a.define_leaf(&cur_path(&g_x), DataValue::Chain("y".to_owned())) {
         Err(DataError::InvalidPredicate { path, .. }) => assert_eq!(path, cur_path(&g_x)),
         other => panic!("PredicatInvalide attendue, obtenu {other:?}"),
     }
-    // Un conteneur ne prend pas de texte.
+    // A container does not take text.
     assert!(matches!(
         a.define_text(&cur_path(R), "x"),
         Err(DataError::IncompatibleKind { .. })
@@ -306,7 +306,7 @@ fn a06_key_immutable() {
         other => panic!("CleImmuable attendue, obtenu {other:?}"),
     }
     assert_eq!(a, prior);
-    // Même valeur : sans effet.
+    // Same value: no effect.
     succeeded(
         a.define_leaf(&cur_path(&name), DataValue::Chain("a".to_owned())),
         "clé identique",
@@ -347,13 +347,13 @@ fn a08_create() {
     let iteration = format!("{}/boucle-locale", i("a"));
     assert_eq!(a.create(&cur_path(&iteration)), Ok(true));
     assert_eq!(value_of(&a, &iteration), Some(DataValue::Empty));
-    // Entrée de liste : création avec ses clés.
+    // List entry: created with its keys.
     assert_eq!(a.create(&cur_path(&i("b"))), Ok(true));
     assert_eq!(
         value_of(&a, &format!("{}/nom", i("b"))),
         Some(DataValue::Chain("b".to_owned()))
     );
-    // Une feuille d'un autre type que empty ne se crée pas sans valeur.
+    // A leaf of a type other than empty is not created without a value.
     let mtu = format!("{}/mtu", i("a"));
     match a.create(&cur_path(&mtu)) {
         Err(DataError::IncompatibleKind { path, .. }) => assert_eq!(path, cur_path(&mtu)),
@@ -393,20 +393,20 @@ fn a10_no_empty_container() {
     assert!(a.is_empty());
     assert!(!exists(&a, R));
     assert_eq!(a.size(), 0);
-    // Un conteneur sans présence ne se crée pas vide.
+    // A presence-less container is not created empty.
     match a.create(&cur_path(R)) {
         Err(DataError::IncompatibleKind { path, .. }) => assert_eq!(path, cur_path(R)),
         other => panic!("GenreIncompatible attendue, obtenu {other:?}"),
     }
     assert!(a.is_empty());
-    // Les entrées de liste restent, les conteneurs sans présence disparaissent avec leur dernier enfant.
+    // List entries remain; presence-less containers disappear with their last child.
     txt(&mut a, &format!("{}/mtu", i("a")), "1400");
     assert_eq!(a.delete(&cur_path(&format!("{}/mtu", i("a")))), Ok(true));
     assert_eq!(a.size(), 3);
     assert!(exists(&a, &i("a")));
     assert_eq!(a.delete(&cur_path(&i("a"))), Ok(true));
     assert!(a.is_empty());
-    // Un conteneur d'état sans présence disparaît avec sa dernière feuille.
+    // A state container without presence disappears with its last leaf.
     let entries = format!("{}/compteurs/entrees", i("a"));
     succeeded(
         a.define_leaf(&cur_path(&entries), DataValue::Uint64(3)),
@@ -427,7 +427,7 @@ fn a11_empty_existence_retained() {
     assert!(exists(&a, &monitoring));
     assert!(view(&a, &monitoring).children().is_empty());
     assert_eq!(a.size(), 4);
-    // Elle reste quand on supprime son dernier enfant.
+    // It remains when we delete its last child.
     txt(&mut a, &format!("{monitoring}/seuil"), "5");
     assert_eq!(a.size(), 5);
     assert_eq!(a.delete(&cur_path(&format!("{monitoring}/seuil"))), Ok(true));
@@ -447,7 +447,7 @@ fn a12_choice_single_case() {
     assert!(!exists(&a, &vlan));
     assert!(exists(&a, &vlans));
     assert_eq!(a.size(), 4);
-    // L'inverse aussi : écrire `vlan` supprime toutes les entrées de `vlans`.
+    // The reverse too: writing `vlan` removes all entries of `vlans`.
     created(&mut a, &format!("{}/vlans[.='30']", i("a")));
     assert_eq!(a.size(), 5);
     txt(&mut a, &vlan, "11");
@@ -466,22 +466,22 @@ fn a13_order_system() {
         created(&mut a, &i(n));
     }
     assert_eq!(son(&a, R), vec_text(&[&i("a"), &i("b"), &i("c")]));
-    // Ordre des valeurs (numérique), pas des chaînes.
+    // Order of values (numeric), not of strings.
     for n in [10, 9, 100] {
         created(&mut a, &format!("{R}/port[id='{n}']"));
     }
     assert_eq!(entries(&a, R, "port"), vec_text(&["9", "10", "100"]));
-    // Liste de feuilles système.
+    // System leaf-list.
     for v in ["z", "y"] {
         created(&mut a, &format!("{}/etiquettes[.='{v}']", i("a")));
     }
     assert_eq!(entries(&a, &i("a"), "etiquettes"), vec_text(&["y", "z"]));
-    // Plusieurs clés : tri clé par clé.
+    // Several keys: sort key by key.
     for (ad, vrf) in [("1", "z"), ("1", "a"), ("0", "z")] {
         created(&mut a, &format!("{R}/voisin[adresse='{ad}'][vrf='{vrf}']"));
     }
     assert_eq!(entries(&a, R, "voisin"), vec_text(&["0|z", "1|a", "1|z"]));
-    // Les valeurs numériques de ports-libres sont aussi triées numériquement.
+    // Numeric values of ports-libres are also sorted numerically.
     for v in [100, 20, 3] {
         created(&mut a, &format!("{R}/ports-libres[.='{v}']"));
     }
@@ -503,7 +503,7 @@ fn a14_order_user() {
         created(&mut a, &format!("{}/groupes[.='{v}']", i("x")));
     }
     assert_eq!(entries(&a, &i("x"), "groupes"), vec_text(&["z", "a"]));
-    // Réécrire une entrée existante ne la déplace pas.
+    // Rewriting an existing entry does not move it.
     txt(&mut a, &format!("{}/action", rule(10)), "accepter");
     assert_eq!(entries(&a, R, "regle"), vec_text(&["30", "10", "20"]));
     succeeded(
@@ -550,7 +550,7 @@ fn a15_place() {
         vec_text(&["25", "5", "10", "15", "20", "30"])
     );
     assert_eq!(a.size(), size);
-    // Déplacement d'une entrée existante vers l'avant et vers l'arrière.
+    // Moving an existing entry forward and backward.
     succeeded(
         a.place(&cur_path(&rule(25)), Position::After(key_seq(20))),
         "apres 20",
@@ -567,14 +567,14 @@ fn a15_place() {
         entries(&a, R, "regle"),
         vec_text(&["30", "5", "10", "15", "20", "25"])
     );
-    // Le contenu d'une entrée déplacée est conservé.
+    // The content of a moved entry is kept.
     txt(&mut a, &format!("{}/action", rule(10)), "refuser");
     succeeded(a.place(&cur_path(&rule(10)), Position::First), "premier 10");
     assert_eq!(
         value_of(&a, &format!("{}/action", rule(10))),
         Some(DataValue::Enumeration("refuser".to_owned()))
     );
-    // Référence absente.
+    // Absent reference.
     let prior = a.clone();
     match a.place(&cur_path(&rule(40)), Position::After(key_seq(99))) {
         Err(DataError::InstanceMissing { path, reference }) => {
@@ -585,7 +585,7 @@ fn a15_place() {
     }
     assert_eq!(a, prior);
     assert!(!exists(&a, &rule(40)));
-    // Référence à soi-même.
+    // Self-reference.
     match a.place(&cur_path(&rule(5)), Position::Before(key_seq(5))) {
         Err(DataError::InvalidAttribute { path, .. }) => assert_eq!(path, cur_path(&rule(5))),
         other => panic!("AttributInvalide attendue, obtenu {other:?}"),
@@ -671,7 +671,7 @@ fn a18_order_of_children() {
         .map(|e| e.name().to_owned())
         .collect();
     assert_eq!(names, vec_text(&["adresse", "vrf", "poids"]));
-    // Hors clés : ordre du schéma, pas ordre d'écriture.
+    // Outside keys: schema order, not write order.
     txt(&mut a, &format!("{}/vlan", i("a")), "7");
     txt(&mut a, &format!("{}/mtu", i("a")), "1400");
     txt(&mut a, &format!("{}/description", i("a")), "d");
@@ -695,7 +695,7 @@ fn a19_semantic_equality() {
         txt(&mut y, &format!("{}/mtu", i(n)), "1400");
     }
     assert_eq!(x, y);
-    // L'ordre des listes utilisateur compte.
+    // The order of user lists matters.
     let mut r1 = tree();
     let mut r2 = tree();
     for n in [1, 2] {
@@ -705,7 +705,7 @@ fn a19_semantic_equality() {
         created(&mut r2, &rule(n));
     }
     assert_ne!(r1, r2);
-    // Valeurs lues sous deux formes lexicales.
+    // Values read in two lexical forms.
     let mut p = tree();
     let mut q = tree();
     txt(&mut p, &format!("{}/vlan", i("a")), "+7");
@@ -713,13 +713,13 @@ fn a19_semantic_equality() {
     assert_eq!(p, q);
     txt(&mut q, &format!("{}/vlan", i("a")), "8");
     assert_ne!(p, q);
-    // Un nœud de plus ou de moins.
+    // One node more or less.
     assert_ne!(x, tree());
     let mut z = x.clone();
     assert_eq!(x, z);
     created(&mut z, &i("c"));
     assert_ne!(x, z);
-    // La marque « valeur par défaut » est ignorée.
+    // The "default value" mark is ignored.
     let mtu = format!("{}/mtu", i("a"));
     let mut explicit = tree();
     succeeded(
@@ -734,7 +734,7 @@ fn a19_semantic_equality() {
     assert!(view(&brand, &mtu).is_default());
     assert!(!view(&explicit, &mtu).is_default());
     assert_eq!(explicit, brand);
-    // Deux schémas d'empreintes différentes ne sont jamais égaux.
+    // Two different fingerprint schemas are never equal.
     let without_aug = DataTree::new(ctx_without_augmented());
     assert_ne!(tree(), without_aug);
 }
@@ -819,7 +819,7 @@ fn a21_view_node() {
         assert_eq!(found.path(), e.path());
         assert_eq!(found.value(), e.value());
     }
-    // Pas non normalisé (module absent) ; pas inexistant.
+    // Non-normalized path (module absent); not non-existent.
     let by_name = entry.child(&Step::simple(None, "mtu"));
     assert_eq!(by_name.map(|v| v.path()), Some(mtu.path()));
     assert!(entry.child(&Step::simple(None, "description")).is_none());
@@ -854,7 +854,7 @@ fn a22_subtree_and_graft() {
     );
     assert!(!exists(&target, &i("b")));
 
-    // Greffe sur une entrée existante : remplacement complet.
+    // Graft onto an existing entry: complete replacement.
     let mut other = tree();
     txt(&mut other, &format!("{}/etiquettes[.='e']", i("a")), "e");
     txt(&mut other, &format!("{}/vlan", i("a")), "3");
@@ -863,7 +863,7 @@ fn a22_subtree_and_graft() {
     assert!(!exists(&other, &format!("{}/vlan", i("a"))));
     assert_eq!(other, target);
 
-    // Mauvais chemin pour ce sous-arbre.
+    // Wrong path for this subtree.
     let prior = target.clone();
     match target.graft(&cur_path(&i("b")), sub) {
         Err(DataError::InvalidPredicate { .. }) => {}
@@ -904,7 +904,7 @@ fn a23_extract() {
     assert!(!exists(&small, &format!("{}/description", i("a"))));
     assert!(!exists(&small, &i("b")));
     assert!(!exists(&small, &rule(20)));
-    // L'ordre des chemins est sans effet ; un ancêtre l'emporte.
+    // The order of the paths has no effect; an ancestor takes precedence.
     let inverse = a.extract(&[
         cur_path(&rule(10)),
         cur_path(&format!("{}/mtu", i("a"))),
@@ -977,7 +977,7 @@ fn a26_datastores() {
     for (id, identity, name) in expected_all {
         assert_eq!(id.identity(), identity);
         assert_eq!(id.name(), name);
-        // Chaque datastore démarre vide.
+        // Each datastore starts empty.
         let a = tree();
         assert!(a.is_empty());
     }

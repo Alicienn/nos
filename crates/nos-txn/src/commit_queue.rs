@@ -1,8 +1,8 @@
-//! File persistante des commits, contrats M4 J8 (`NSO-TXN-COMMITQUEUE-01`).
+//! Persistent commit queue, M4 J8 contracts (`NSO-TXN-COMMITQUEUE-01`).
 //!
-//! Les éléments sont appliqués dans l'ordre de leur identifiant pour chaque équipement ; des
-//! éléments disjoints peuvent progresser en parallèle. Les opérations métier seront fournies par
-//! WP814.
+//! Items are applied in identifier order for each
+//! device; disjoint items may progress in parallel. The
+//! business operations will be provided by WP814.
 
 use sha2::Digest;
 use std::collections::BTreeMap;
@@ -19,88 +19,88 @@ use crate::plan::PlanFingerprint;
 use crate::tracked::IdTransaction;
 use crate::transaction::PlanTransaction;
 
-/// Identifiant croissant d'un élément de la file. Les identifiants ne sont jamais réutilisés.
+/// Increasing identifier of a queue item. Identifiers are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IdElement(pub u64);
 
 impl std::fmt::Display for IdElement {
-    /// Affiche l'identifiant décimal de l'élément.
+    /// Displays the decimal identifier of the item.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.0)
     }
 }
 
-/// Mode d'application de l'ensemble des équipements d'un élément.
+/// Application mode for all devices of an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode {
-    /// Tous les équipements réussissent, ou les changements déjà appliqués sont restaurés.
+    /// All devices succeed, or the changes already applied are restored.
     Atomic,
-    /// Chaque équipement réussi est enregistré indépendamment.
+    /// Each successful device is recorded independently.
     NotAtomic,
 }
 
-/// Politique suivie lorsqu'un équipement échoue.
+/// Policy followed when a device fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorOption {
-    /// Continue l'élément sur les autres équipements.
+    /// Continues the item on the other devices.
     Continue,
-    /// Restaure les changements déjà appliqués.
+    /// Restores the changes already applied.
     Rollback,
-    /// Arrête l'élément au premier échec.
+    /// Stops the item at the first failure.
     Stop,
 }
 
-/// Mode d'envoi demandé pour un dépôt.
+/// Sending mode requested for a submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Dispatch {
-    /// Rend la main après dépôt de l'élément.
+    /// Returns control after the item is submitted.
     Asynchronous,
-    /// Attend le résultat de l'élément.
+    /// Waits for the item's result.
     Synchronous,
-    /// Utilise directement le chemin J2 si aucun élément antérieur ne chevauche le plan.
+    /// Uses the J2 path directly if no earlier item overlaps the plan.
     Bypass,
 }
 
-/// Options propres à un dépôt dans la file.
+/// Options specific to a submission in the queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueOptions {
-    /// Mode d'envoi.
+    /// Sending mode.
     pub send: Dispatch,
-    /// Mode atomique demandé, ou réglage par défaut.
+    /// Requested atomic mode, or default setting.
     pub mode: Option<Mode>,
-    /// Politique d'erreur demandée, ou réglage par défaut.
+    /// Requested error policy, or default setting.
     pub option_error: Option<ErrorOption>,
-    /// Demande un verrou sur les équipements pendant l'application.
+    /// Requests a lock on the devices during application.
     pub lock: bool,
-    /// Empêche les éléments suivants de dépasser celui-ci.
+    /// Prevents following items from overtaking this one.
     pub block_the_others: bool,
-    /// Délai maximal d'attente du mode synchrone.
+    /// Maximum waiting time in synchronous mode.
     pub synchronous_timeout: Option<Duration>,
 }
 
-/// Réglages de fonctionnement et de capacité de la file.
+/// Operating and capacity settings of the queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueSettings {
-    /// Active la file par défaut ; faux conserve le chemin direct par défaut du projet.
+    /// Enables the queue by default; false keeps the project's direct path by default.
     pub activated_by_default: bool,
-    /// Mode d'application par défaut.
+    /// Default application mode.
     pub default_mode: Mode,
-    /// Politique d'erreur par défaut.
+    /// Default error policy.
     pub default_error_option: ErrorOption,
-    /// Attente entre deux tentatives d'un échec passager.
+    /// Wait between two attempts of a transient failure.
     pub new_attempt_timeout: Duration,
-    /// Nombre maximal d'éléments envoyés en parallèle.
+    /// Maximum number of items sent in parallel.
     pub parallelism: usize,
-    /// Nombre maximal d'éléments terminés conservés.
+    /// Maximum number of finished items kept.
     pub retention_terminated: usize,
-    /// Nombre maximal d'éléments en attente ou en cours.
+    /// Maximum number of items pending or running.
     pub waiting_max: usize,
-    /// Nombre maximal d'octets sérialisés pour les éléments en attente ou en cours.
+    /// Maximum number of bytes serialized for pending or running items.
     pub max_wait_bytes: usize,
 }
 
 impl Default for QueueSettings {
-    /// Réglages choisis pour le premier contrat J8.
+    /// Settings chosen for the first J8 contract.
     fn default() -> Self {
         Self {
             activated_by_default: false,
@@ -115,42 +115,42 @@ impl Default for QueueSettings {
     }
 }
 
-/// Élément durable de la file et charge exacte associée à chaque équipement.
+/// Durable queue item and exact payload associated with each device.
 #[derive(Clone)]
 pub struct ItemQueue {
-    /// Identifiant monotone de l'élément.
+    /// Monotonic item identifier.
     pub id: IdElement,
-    /// Transaction d'origine.
+    /// Originating transaction.
     pub transaction: IdTransaction,
-    /// Auteur de la demande.
+    /// Author of the request.
     pub author: String,
-    /// Description de la demande.
+    /// Description of the request.
     pub message: String,
-    /// Heure de dépôt.
+    /// Submission time.
     pub deposited_at: Timestamp,
-    /// Mode appliqué à l'élément.
+    /// Mode applied to the item.
     pub mode: Mode,
-    /// Politique d'erreur appliquée.
+    /// Error policy applied.
     pub option_error: ErrorOption,
-    /// Changements triés par identifiant d'équipement.
+    /// Changes sorted by device identifier.
     pub changes: BTreeMap<DeviceId, QueueChange>,
 }
 
-/// Changement et charge NETCONF retenus pour un équipement.
+/// Change and NETCONF payload retained for a device.
 #[derive(Clone)]
 pub struct QueueChange {
-    /// Version de base de la configuration, si elle existe.
+    /// Base version of the configuration, if it exists.
     pub base: Option<CommitNumber>,
-    /// Différence encodée selon le format de `nos-store`.
+    /// Difference encoded according to the format of `nos-store`.
     pub difference_encoded: Vec<u8>,
-    /// Charge exacte du plan à transmettre (`BRIEF-SIG-1`).
+    /// Exact payload of the plan to transmit (`BRIEF-SIG-1`).
     pub load: String,
-    /// Empreinte du plan présenté à l'utilisateur.
+    /// Fingerprint of the plan presented to the user.
     pub fingerprint_plan: PlanFingerprint,
 }
 
 impl std::fmt::Debug for ItemQueue {
-    /// N'expose ni charge, ni auteur, ni message, ni différence encodée.
+    /// Exposes neither payload, nor author, nor message, nor encoded difference.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ElementFile")
             .field("id", &self.id)
@@ -161,7 +161,7 @@ impl std::fmt::Debug for ItemQueue {
 }
 
 impl std::fmt::Debug for QueueChange {
-    /// N'expose jamais le contenu de configuration ni les octets encodés.
+    /// Never exposes configuration content nor encoded bytes.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChangementFile")
             .field("base", &self.base)
@@ -172,25 +172,25 @@ impl std::fmt::Debug for QueueChange {
     }
 }
 
-/// État courant d'un élément.
+/// Current state of an item.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ItemState {
-    /// Attend les éléments plus anciens qui touchent ses équipements.
+    /// Waits for older items that touch its devices.
     Waiting {
-        /// Identifiants antérieurs bloquants.
+        /// Blocking earlier identifiers.
         wait: Vec<IdElement>,
     },
-    /// Ses équipements sont en cours de traitement.
+    /// Its devices are being processed.
     InProgress,
-    /// Le traitement est bloqué jusqu'à une action explicite.
+    /// Processing is blocked until an explicit action.
     Locked {
-        /// Raison courte du verrou.
+        /// Short reason for the lock.
         reason: String,
     },
 }
 
 impl std::fmt::Debug for ItemState {
-    /// N'affiche jamais la cause d'un verrou, qui peut provenir d'un pair distant.
+    /// Never displays the cause of a lock, which may come from a remote peer.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Waiting { wait } => {
@@ -202,19 +202,19 @@ impl std::fmt::Debug for ItemState {
     }
 }
 
-/// Échec transitoire associé à un équipement.
+/// Transient failure associated with a device.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TransientError {
-    /// Équipement concerné.
+    /// Device concerned.
     pub device: DeviceId,
-    /// Cause sans secret ni contenu de configuration.
+    /// Cause without secret or configuration content.
     pub reason: String,
-    /// Heure du premier échec observé.
+    /// Time of the first observed failure.
     pub since: Timestamp,
 }
 
 impl std::fmt::Debug for TransientError {
-    /// N'affiche pas le texte distant de la cause.
+    /// Does not display the remote text of the cause.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ErreurPassagere")
             .field("equipement", &self.device)
@@ -224,42 +224,42 @@ impl std::fmt::Debug for TransientError {
     }
 }
 
-/// Vue compacte d'un élément pour les commandes de consultation.
+/// Compact view of an item for read-only commands.
 #[derive(Debug, Clone)]
 pub struct ItemSummary {
-    /// Identifiant de l'élément.
+    /// Item identifier.
     pub id: IdElement,
-    /// Âge à l'instant de lecture.
+    /// Age at the time of reading.
     pub age: Duration,
-    /// État actuel.
+    /// Current state.
     pub state: ItemState,
-    /// Équipements concernés.
+    /// Devices concerned.
     pub devices: Vec<DeviceId>,
-    /// Éléments antérieurs qui le bloquent.
+    /// Earlier items that block it.
     pub wait: Vec<IdElement>,
-    /// Échecs transitoires constatés.
+    /// Transient failures observed.
     pub transient_errors: Vec<TransientError>,
-    /// Vrai si le mode est atomique.
+    /// True if the mode is atomic.
     pub atomic: bool,
-    /// Auteur de la demande.
+    /// Author of the request.
     pub user: String,
 }
 
-/// Résultat final d'un élément traité.
+/// Final result of a processed item.
 #[derive(Clone)]
 pub struct TerminatedItem {
-    /// Identifiant terminé.
+    /// Completed item identifier.
     pub id: IdElement,
-    /// Heure de fin.
+    /// End time.
     pub when: Timestamp,
-    /// Équipements appliqués.
+    /// Devices applied.
     pub succeeded_all: Vec<DeviceId>,
-    /// Équipements refusés avec leur cause.
+    /// Devices rejected with their cause.
     pub failed_items: Vec<(DeviceId, String)>,
 }
 
 impl std::fmt::Debug for TerminatedItem {
-    /// Ne révèle aucune cause d'échec qui pourrait contenir des données distantes.
+    /// Reveals no failure cause that could contain remote data.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ElementTermine")
             .field("id", &self.id)
@@ -270,69 +270,69 @@ impl std::fmt::Debug for TerminatedItem {
     }
 }
 
-/// Résultat d'une attente bornée sur la file.
+/// Result of a bounded wait on the queue.
 #[derive(Debug, Clone)]
 pub enum WaitResult {
-    /// L'élément ou la file a atteint l'état demandé.
+    /// The item or the queue has reached the requested state.
     Finished(TerminatedItem),
-    /// Le délai fourni a expiré.
+    /// The timeout provided has expired.
     Timeout,
 }
 
-/// Résultat du dépôt ; le mode synchrone rend le résultat final plutôt qu'un identifiant ambigu.
+/// Result of the submission; synchronous mode returns the final result rather than an ambiguous identifier.
 #[derive(Debug, Clone)]
 pub enum Deposition {
-    /// L'élément a été écrit et continue en arrière-plan.
+    /// The item was written and continues in the background.
     Identifier(IdElement),
-    /// L'attente synchrone a atteint un résultat final.
+    /// The synchronous wait reached a final result.
     Finished(TerminatedItem),
 }
 
-/// Limites du format durable vérifiées avant toute allocation et avant toute reprise.
+/// Limits of the durable format checked before any allocation and before any resume.
 pub const ITEM_BYTES_MAX: usize = 16_777_216;
-/// Borne maximale d'équipements sérialisés dans un élément.
+/// Maximum bound of devices serialized in an item.
 pub const DEVICES_ITEM_MAX: usize = 100_000;
 
-/// Filtre de consultation de la file.
+/// Queue read filter.
 #[derive(Debug, Clone, Default)]
 pub struct QueueFilter {
-    /// Filtre d'état facultatif.
+    /// Optional state filter.
     pub state: Option<ItemState>,
-    /// Filtre d'équipement facultatif.
+    /// Optional device filter.
     pub device: Option<DeviceId>,
-    /// Nombre maximal de résultats.
+    /// Maximum number of results.
     pub limit: Option<usize>,
 }
 
-/// Résumé des actions effectuées lors de la reprise après redémarrage.
+/// Summary of the actions taken during recovery after restart.
 #[derive(Debug, Clone, Default)]
 pub struct QueueResumptionReport {
-    /// Nombre d'éléments terminés retrouvés.
+    /// Number of completed items found.
     pub terminated_ones: usize,
-    /// Nombre d'éléments relancés.
+    /// Number of items retried.
     pub relaunches: usize,
-    /// Nombre d'éléments gardés verrouillés.
+    /// Number of items kept locked.
     pub locked_items: usize,
-    /// Nombre de retours arrière effectués.
+    /// Number of rollbacks performed.
     pub returns: usize,
 }
 
-/// Alarmes émises par la file, sans dépendance à `nos-devices`.
+/// Alarms raised by the queue, without dependency on `nos-devices`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AlarmQueue {
-    /// Un commit par la file a échoué.
+    /// A commit through the queue failed.
     Unsuccessful,
-    /// L'élément est bloqué.
+    /// The item is blocked.
     Stuck,
-    /// Le commit a échoué de façon transitoire.
+    /// The commit failed transiently.
     TransientlyFailed,
-    /// Le retour arrière a échoué.
+    /// The rollback failed.
     RollbackFailed,
 }
 
-/// Interface d'émission et d'effacement des alarmes de file.
+/// Interface for raising and clearing queue alarms.
 pub trait AlarmQueueSignal: Send + Sync {
-    /// Signale une alarme pour un élément et éventuellement un équipement.
+    /// Raises an alarm for an item and optionally a device.
     fn raise(
         &self,
         alarm: AlarmQueue,
@@ -341,11 +341,11 @@ pub trait AlarmQueueSignal: Send + Sync {
         text: &str,
     );
 
-    /// Efface l'alarme correspondante.
+    /// Clears the matching alarm.
     fn erase(&self, alarm: AlarmQueue, element: IdElement, device: Option<&DeviceId>);
 }
 
-/// File persistante des commits multi-équipements.
+/// Persistent queue of multi-device commits.
 pub struct CommitQueue {
     inner: Arc<QueueState>,
 }
@@ -719,7 +719,7 @@ fn compute_wait(data: &QueueData, e: &ItemQueue) -> Vec<IdElement> {
 }
 
 impl CommitQueue {
-    /// Ouvre la file et relit son état durable.
+    /// Opens the queue and reads back its durable state.
     pub fn open(
         store: Arc<Store>,
         settings: QueueSettings,
@@ -783,7 +783,7 @@ impl CommitQueue {
         Ok(CommitQueue { inner })
     }
 
-    /// Dépose un plan ou attend son résultat selon `options.send`.
+    /// Submits a plan or waits for its result according to `options.send`.
     pub async fn deposit<C: nos_connect::netconf_client::Connector>(
         &self,
         _ctx: &dyn RepositoryContext<C>,
@@ -791,7 +791,7 @@ impl CommitQueue {
         options: QueueOptions,
     ) -> Result<Deposition, CommitQueueError> {
         if options.send == Dispatch::Bypass {
-            // Le contournement n'est sûr que si aucun prédécesseur n'a le même équipement.
+            // The bypass is only safe if no predecessor has the same device.
         }
         let mut changes = BTreeMap::new();
         for pe in &plan.devices {
@@ -882,7 +882,7 @@ impl CommitQueue {
         }
     }
 
-    /// Renvoie l'état courant de l'élément, ou `None` si son identifiant est inconnu.
+    /// Returns the current state of the item, or `None` if its identifier is unknown.
     pub fn state(&self, id: IdElement) -> Option<ItemState> {
         keep(&self.inner.data)
             .active_items
@@ -890,7 +890,7 @@ impl CommitQueue {
             .map(|e| e.state.clone())
     }
 
-    /// Liste les éléments dans l'ordre de leur identifiant.
+    /// Lists items in the order of their identifier.
     pub fn list_entries(&self, filter: QueueFilter) -> Result<Vec<ItemSummary>, CommitQueueError> {
         if filter.limit == Some(0) {
             return Ok(Vec::new());
@@ -928,7 +928,7 @@ impl CommitQueue {
         Ok(out)
     }
 
-    /// Lit le contenu d'un élément, ou `None` si son identifiant est inconnu.
+    /// Reads the content of an item, or `None` if its identifier is unknown.
     pub fn detail(&self, id: IdElement) -> Result<Option<ItemQueue>, CommitQueueError> {
         Ok(keep(&self.inner.data)
             .active_items
@@ -936,7 +936,7 @@ impl CommitQueue {
             .map(|e| e.element.clone()))
     }
 
-    /// Liste les éléments terminés du plus récent au plus ancien.
+    /// Lists completed items from newest to oldest.
     pub fn terminated_ones(&self, limit: usize) -> Result<Vec<TerminatedItem>, CommitQueueError> {
         Ok(keep(&self.inner.data)
             .terminated_ones
@@ -947,7 +947,7 @@ impl CommitQueue {
             .collect())
     }
 
-    /// Verrouille un élément qui n'est pas en cours d'envoi.
+    /// Locks an item that is not being sent.
     pub fn acquire_lock(&self, id: IdElement) -> Result<(), CommitQueueError> {
         modify_internal(&self.inner, id, |e| {
             if matches!(e.state, ItemState::InProgress) {
@@ -960,7 +960,7 @@ impl CommitQueue {
         })
     }
 
-    /// Retire le verrou d'un élément.
+    /// Removes the lock from an item.
     pub fn unlock(&self, id: IdElement) -> Result<(), CommitQueueError> {
         modify_internal(&self.inner, id, |e| {
             if !matches!(e.state, ItemState::Locked { .. }) {
@@ -974,12 +974,12 @@ impl CommitQueue {
         })
     }
 
-    /// Supprime un élément qui n'est pas en cours et réévalue ses successeurs.
+    /// Deletes an item that is not in progress and re-evaluates its successors.
     pub fn delete(&self, id: IdElement) -> Result<(), CommitQueueError> {
         remove_internal(&self.inner, id)
     }
 
-    /// Retire les équipements demandés des éléments admissibles et rend leur nombre.
+    /// Removes the requested devices from eligible items and returns their count.
     pub fn purge(&self, devices: &[DeviceId]) -> Result<usize, CommitQueueError> {
         let ids: Vec<_> = keep(&self.inner.data)
             .active_items
@@ -1006,7 +1006,7 @@ impl CommitQueue {
         Ok(count)
     }
 
-    /// Supprime les éléments qui ne sont pas en cours et rend leur nombre.
+    /// Deletes the items that are not in progress and returns their count.
     pub fn clear(&self) -> Result<usize, CommitQueueError> {
         let ids: Vec<_> = keep(&self.inner.data)
             .active_items
@@ -1021,7 +1021,7 @@ impl CommitQueue {
         Ok(count)
     }
 
-    /// Relance les équipements en échec d'un élément verrouillé.
+    /// Retries the failed devices of a locked item.
     pub fn retry(&self, id: IdElement) -> Result<(), CommitQueueError> {
         modify_internal(&self.inner, id, |e| {
             if !matches!(e.state, ItemState::Locked { .. }) {
@@ -1032,7 +1032,7 @@ impl CommitQueue {
         })
     }
 
-    /// Change le mode d'atomicité d'un élément qui n'est pas en cours.
+    /// Changes the atomicity mode of an item that is not in progress.
     pub fn define_atomic(&self, id: IdElement, mode: Mode) -> Result<(), CommitQueueError> {
         modify_internal(&self.inner, id, |e| {
             if matches!(e.state, ItemState::InProgress) {
@@ -1043,7 +1043,7 @@ impl CommitQueue {
         })
     }
 
-    /// Ajoute un élément fictif de verrouillage pour les équipements indiqués.
+    /// Adds a placeholder lock item for the devices indicated.
     pub fn add_lock(
         &self,
         devices: &[DeviceId],
@@ -1102,7 +1102,7 @@ impl CommitQueue {
         Ok(id)
     }
 
-    /// Attend la fin d'un élément, avec délai facultatif.
+    /// Waits for an item to finish, with an optional timeout.
     pub async fn wait(
         &self,
         id: IdElement,
@@ -1130,7 +1130,7 @@ impl CommitQueue {
         }
     }
 
-    /// Attend que la file soit vide, avec délai facultatif.
+    /// Waits until the queue is empty, with an optional timeout.
     pub async fn wait_empty(
         &self,
         timeout: Option<Duration>,
@@ -1164,7 +1164,7 @@ impl CommitQueue {
         }
     }
 
-    /// Dépose un nouvel élément qui inverse l'effet d'un élément terminé.
+    /// Submits a new item that reverses the effect of a completed item.
     pub fn rollback_terminated(&self, id: IdElement) -> Result<IdElement, CommitQueueError> {
         if !keep(&self.inner.data).terminated_ones.contains_key(&id) {
             return Err(CommitQueueError::UnknownItem { id });
@@ -1172,7 +1172,7 @@ impl CommitQueue {
         Err(CommitQueueError::InvalidSettings)
     }
 
-    /// Démarre l'ordonnanceur sur le meneur courant.
+    /// Starts the scheduler on the current leader.
     pub fn start<C: nos_connect::netconf_client::Connector + 'static>(
         &self,
         executor: Arc<dyn QueueExecutor<C>>,
@@ -1251,7 +1251,7 @@ impl CommitQueue {
         Ok(QueueHandle { task: t, stop })
     }
 
-    /// Réconcilie les éléments en cours après un redémarrage.
+    /// Reconciles in-progress items after a restart.
     pub async fn resume<C: nos_connect::netconf_client::Connector>(
         &self,
         _executor: &dyn QueueExecutor<C>,
@@ -1330,44 +1330,44 @@ fn remove_internal(inner: &Arc<QueueState>, id: IdElement) -> Result<(), CommitQ
     Ok(())
 }
 
-/// Exécuteur possédé par référence comptée, valide pendant toute la vie de l'ordonnanceur.
-/// Son implémentation conserve ses dépendances dans des `Arc` et ne contient aucune référence
-/// empruntée ; son arrêt est attendu par `QueueHandle::stop`.
+/// Executor owned by reference counting, valid for the entire lifetime of the scheduler.
+/// Its implementation keeps its dependencies in `Arc` and contains no
+/// borrowed reference; its shutdown is awaited by `QueueHandle::stop`.
 pub trait QueueExecutor<C: nos_connect::netconf_client::Connector>: Send + Sync + 'static {
-    /// Applique un élément avec les dépendances détenues par l'exécuteur.
+    /// Applies an item with the dependencies held by the executor.
     fn execute<'a>(
         &'a self,
         element: &'a ItemQueue,
     ) -> Pin<Box<dyn Future<Output = Result<TerminatedItem, CommitQueueError>> + Send + 'a>>;
 }
 
-/// Erreur de capacité d'admission de la file, avant écriture durable ni envoi.
+/// Queue admission capacity error, before any durable write or send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FullQueue {
-    /// Nombre d'éléments actifs observé.
+    /// Number of active items observed.
     pub elements: usize,
-    /// Nombre maximal d'éléments actifs.
+    /// Maximum number of active items.
     pub limit_items: usize,
-    /// Octets sérialisés actifs observés.
+    /// Active serialized bytes observed.
     pub bytes: usize,
-    /// Nombre maximal d'octets actifs.
+    /// Maximum number of active bytes.
     pub limit_bytes: usize,
 }
 
-/// Contrat du contexte de dépôt : toutes les valeurs conservées par l'ordonnanceur sont possédées.
+/// Contract of the submission context: all values held by the scheduler are owned.
 pub trait RepositoryContext<C: nos_connect::netconf_client::Connector>: Send + Sync {
-    /// Connecteur disponible pour la requête de dépôt immédiate.
+    /// Connector available for the immediate submission request.
     fn connector(&self) -> &C;
 }
 
-/// Poignée permettant d'arrêter proprement l'ordonnanceur.
+/// Handle allowing the scheduler to be stopped cleanly.
 pub struct QueueHandle {
     task: tokio::task::JoinHandle<()>,
     stop: Arc<Notify>,
 }
 
 impl QueueHandle {
-    /// Arrête l'ordonnanceur après ses opérations en cours.
+    /// Stops the scheduler after its ongoing operations.
     pub async fn stop(self) {
         self.stop.notify_waiters();
         let _ = self.task.await;

@@ -1,26 +1,26 @@
-//! Points de service : à chaque point du modèle YANG (`ncs:servicepoint`), une seule implémentation,
-//! template seul ou rappel Rust (contrat de WP302, corps de WP319).
+//! Service points: for each point of the YANG model (`ncs:servicepoint`), a single implementation,
+//! template alone or Rust callback (contract of WP302, body of WP319).
 //!
-//! Pas de Python en J3. Une seule implémentation par point, quelle que soit sa nature
+//! No Python in J3. A single implementation per point, whatever its nature
 //! (`NSO-TEMPLATE-STRUCTURE-14`).
 //!
-//! # J6 (contrat de WP601, corps de WP616) : rappel externe
+//! # J6 (contract of WP601, body of WP616): external callback
 //!
-//! Un point de service peut aussi être servi par du code **externe** (le Python, dans un processus
-//! séparé, via le pont de `nos-compat`). Ce module définit seulement les types et le trait
-//! [`ExternalServiceCallback`] ; `nos-compat` l'implémente (`PythonBridge::callback_for`), `nos-services` ne
-//! dépend jamais de `nos-compat`. Le trait s'utilise en `Arc<dyn ...>` : ses méthodes rendent des
-//! futurs boxés ([`FutureCallback`]), sans macro de traits asynchrones.
+//! A service point may also be served by **external** code (the
+//! Python, in a separate process, via the bridge of `nos-compat`). This module
+//! defines only the types and the trait [`ExternalServiceCallback`]; `nos-compat` implements it (`PythonBridge::callback_for`),
+//! `nos-services` never depends on `nos-compat`. The trait is used in `Arc<dyn ...>`: its methods
+//! return boxed futures ([`FutureCallback`]), without async-trait macros.
 //!
-//! **Choix du contrat : l'enum [`Implementation`] ne change pas.** Le cycle de J3 (`cycle.rs`) la
-//! filtre par un `match` exhaustif et se calcule en synchrone ; ajouter une variante casserait la
-//! compilation de fichiers qui ne sont pas à ce WP.
-//! [`ServicePointRegistry::record_external_callback`] enregistre donc, dans la table de J3, une
-//! `Implementation::Callback` qui contient un [`ExternalCallbackAdapter`] (rappel synchrone qui attend
-//! le futur externe sur le runtime tokio courant). La question est posée dans la proposition WP601.
+//! **Contract choice: the [`Implementation`] enum does not change.** The J3 cycle (`cycle.rs`)
+//! filters it with an exhaustive `match` and is computed synchronously; adding a
+//! variant would break the compilation of files that are not part of this WP.
+//! [`ServicePointRegistry::record_external_callback`] therefore registers, in the J3 table, a `Implementation::Callback` that contains a [`ExternalCallbackAdapter`]
+//! (synchronous callback that waits for the external future on the current
+//! tokio runtime). The question is raised in the WP601 proposal.
 //!
-//! Toute écriture du rappel passe par [`ServiceTransactionAccess`] : c'est un **bac d'écritures** de
-//! l'appel, jeté en cas d'erreur ou de délai, qui devient la mémoire de service en cas de succès.
+//! Any write from the callback goes through [`ServiceTransactionAccess`]: it is a **write buffer** for the
+//! call, discarded on error or timeout, which becomes the service memory on success.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -40,10 +40,10 @@ use nos_data::path::DataPath;
 use nos_data::errors::DataError;
 use nos_data::value::DataValue;
 
-/// Rappel Rust d'un point de service (équivalent du `create` de NSO, `NSO-SERVICE-MAPPING-06`,
-/// `-07`). Il reçoit le contexte (données, instance, schémas, configs) et rend les effets ; il ne
-/// doit **ni** écrire quelque part **ni** dépendre de l'heure ou du hasard (déterminisme,
-/// `NSO-SERVICE-FASTMAP-03`). Une erreur se rend par `ServiceError::CallbackFailed`.
+/// Rust callback of a service point (equivalent of NSO's `create`, `NSO-SERVICE-MAPPING-06`,
+/// `-07`). It receives the context (data, instance, schemas, configs) and returns the effects; it must
+/// **neither** write anywhere **nor** depend on the time or on chance (determinism,
+/// `NSO-SERVICE-FASTMAP-03`). An error is returned by `ServiceError::CallbackFailed`.
 ///
 /// ```no_run
 /// use nos_services::servicepoint::ServiceCallback;
@@ -58,17 +58,17 @@ use nos_data::value::DataValue;
 /// }
 /// ```
 pub trait ServiceCallback: Send + Sync {
-    /// Calcule les effets de l'instance du contexte.
+    /// Computes the effects of the instance of the context.
     fn create(&self, context: &TemplateContext<'_>) -> Result<Effects, ServiceError>;
 
-    /// Chemins XPath (textes) des données que le rappel lit. Défaut : `["/"]`, c'est-à-dire « tout »
-    /// (le recalcul est alors conservateur).
+    /// XPath paths (texts) of the data the callback reads. Default: `["/"]`, that is "everything"
+    /// (recalculation is then conservative).
     fn dependencies(&self) -> Vec<String> {
         vec!["/".to_owned()]
     }
 }
 
-/// Implémentation d'un point de service.
+/// Implementation of a service point.
 ///
 /// ```
 /// use std::sync::Arc;
@@ -81,14 +81,14 @@ pub trait ServiceCallback: Send + Sync {
 /// ```
 #[derive(Clone)]
 pub enum Implementation {
-    /// Service sans code : le template seul (`NSO-SERVICE-MODEL-08`).
+    /// Service without code: the template alone (`NSO-SERVICE-MODEL-08`).
     OnlyTemplate(Arc<Template>),
-    /// Rappel Rust.
+    /// Rust callback.
     Callback(Arc<dyn ServiceCallback>),
 }
 
 impl fmt::Debug for Implementation {
-    /// Nature seulement.
+    /// Nature only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Implementation::OnlyTemplate(t) => write!(f, "TemplateSeul({})", t.name()),
@@ -97,7 +97,7 @@ impl fmt::Debug for Implementation {
     }
 }
 
-/// Registre des points de service, partagé (`Arc`) entre fils : tous les accès prennent `&self`.
+/// Registry of service points, shared (`Arc`) between threads: all accesses take `&self`.
 ///
 /// ```
 /// use nos_services::servicepoint::ServicePointRegistry;
@@ -107,14 +107,14 @@ impl fmt::Debug for Implementation {
 #[derive(Default)]
 pub struct ServicePointRegistry {
     points: RwLock<BTreeMap<String, Implementation>>,
-    /// J6 : rappels externes, par point (les mêmes points sont aussi dans `points`, sous forme
-    /// d'adaptateur).
+    /// J6: external callbacks, per point (the same points are also in `points`, in the form
+    /// of an adapter).
     external_items: RwLock<BTreeMap<String, Arc<dyn ExternalServiceCallback>>>,
     templates: Arc<RwLock<BTreeMap<String, Arc<Template>>>>,
 }
 
 impl fmt::Debug for ServicePointRegistry {
-    /// Les noms des points seulement.
+    /// The names of the points only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RegistreServicePoint")
             .field("points", &self.points())
@@ -131,18 +131,18 @@ impl fmt::Debug for ServicePointRegistry {
 }
 
 impl ServicePointRegistry {
-    /// Registre vide. Fonction écrite.
+    /// Empty registry. Written function.
     pub fn new() -> ServicePointRegistry {
         ServicePointRegistry::default()
     }
 
-    /// Enregistre l'implémentation d'un point, **atomiquement** : si deux fils se disputent un point,
-    /// exactement un réussit. Un verrou empoisonné est repris, jamais de panique.
+    /// Registers the implementation of a point, **atomically**: if two threads compete for a point,
+    /// exactly one succeeds. A poisoned lock is taken over, never a panic.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Dans l'ordre : `UnknownServicePoint { point: "" }` (nom vide), `ServicePointAlreadyRecorded`
-    /// (point déjà pris, **quelle que soit** la nature des deux implémentations ; la première reste).
+    /// In order: `UnknownServicePoint { point: "" }` (empty name), `ServicePointAlreadyRecorded`
+    /// (point already taken, **whatever** the nature of the two implementations; the first remains).
     ///
     /// ```no_run
     /// # use nos_services::servicepoint::*;
@@ -174,7 +174,7 @@ impl ServicePointRegistry {
         Ok(())
     }
 
-    /// L'implémentation d'un point. Erreur : `UnknownServicePoint`.
+    /// The implementation of a point. Error: `UnknownServicePoint`.
     ///
     /// ```no_run
     /// # fn exemple(r: &nos_services::servicepoint::ServicePointRegistry) -> Result<(), nos_services::errors::ServiceError> {
@@ -192,7 +192,7 @@ impl ServicePointRegistry {
             })
     }
 
-    /// Les points enregistrés, triés.
+    /// The registered points, sorted.
     ///
     /// ```no_run
     /// # fn exemple(r: &nos_services::servicepoint::ServicePointRegistry) {
@@ -208,10 +208,10 @@ impl ServicePointRegistry {
             .collect()
     }
 
-    /// Enregistre un template qui porte l'attribut `servicepoint` et rend le nom du point. Erreurs,
-    /// dans l'ordre : `Template(InvalidRoot)` (pas d'attribut `servicepoint`, ou attribut vide),
-    /// `Template(InstructionNotSupported { name: "cbtype" })` (type de rappel autre que `create`),
-    /// `ServicePointAlreadyRecorded`. Rien n'est enregistré en cas d'erreur.
+    /// Registers a template that carries the attribute `servicepoint` and returns the name of the point. Errors,
+    /// in order: `Template(InvalidRoot)` (no `servicepoint` attribute, or empty attribute),
+    /// `Template(InstructionNotSupported { name: "cbtype" })` (callback type other than `create`),
+    /// `ServicePointAlreadyRecorded`. Nothing is registered in case of error.
     ///
     /// ```no_run
     /// # fn exemple(r: &nos_services::servicepoint::ServicePointRegistry, t: nos_services::template::Template) -> Result<(), nos_services::errors::ServiceError> {
@@ -253,14 +253,14 @@ impl ServicePointRegistry {
 }
 
 impl ServicePointRegistry {
-    /// **J6.** Enregistre un rappel externe pour un point, **atomiquement** et dans la même table que
-    /// J3 (sous la forme d'un [`ExternalCallbackAdapter`]) : un second enregistrement du même point,
-    /// quelle que soit la nature du premier (template, rappel Rust ou externe), est refusé et le
-    /// premier reste en service (cas R17 de WP616T).
+    /// **J6.** Registers an external callback for a point, **atomically** and in the same table as
+    /// J3 (in the form of a [`ExternalCallbackAdapter`]): a second registration of the same point,
+    /// whatever the nature of the first (template, Rust callback or external), is refused and the
+    /// first remains in service (case R17 of WP616T).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Dans l'ordre : `UnknownServicePoint { point: "" }` (nom vide), `ServicePointAlreadyRecorded`.
+    /// In order: `UnknownServicePoint { point: "" }` (empty name), `ServicePointAlreadyRecorded`.
     ///
     /// ```no_run
     /// # use std::sync::Arc;
@@ -301,14 +301,14 @@ impl ServicePointRegistry {
         Ok(())
     }
 
-    /// **J6.** Retire le rappel externe d'un point (rechargement d'un paquet). Un appel **en vol** garde
-    /// l'ancien rappel (il en tient un `Arc`) ; les suivants voient le nouveau, enregistré ensuite.
-    /// Jamais d'état mélangé (cas R18).
+    /// **J6.** Removes the external callback of a point (package reload). A call **in flight** keeps the
+    /// old callback (it holds a `Arc`); the following ones see the new one, registered afterwards.
+    /// Never a mixed state (case R18).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `UnknownServicePoint` si le point n'a pas de rappel externe (un template ou un rappel Rust
-    /// n'est **pas** retiré par cette méthode).
+    /// `UnknownServicePoint` if the point has no external callback (a template or a Rust callback
+    /// is **not** removed by this method).
     ///
     /// ```no_run
     /// # fn exemple(r: &nos_services::servicepoint::ServicePointRegistry) -> Result<(), nos_services::errors::ServiceError> {
@@ -333,17 +333,17 @@ impl ServicePointRegistry {
         Ok(())
     }
 
-    /// **J6.** Remplace **atomiquement** le rappel externe d'un point (rechargement d'un paquet) : sous
-    /// **un seul** verrou d'écriture, la table de J3 et la table des rappels externes passent de
-    /// l'ancien rappel au nouveau ; aucun lecteur ne voit un point sans rappel (pas de trou, pas de
-    /// « retirer puis enregistrer ») ni un état mélangé. Un appel en vol garde l'ancien `Arc` ; le
-    /// suivant voit le nouveau (cas R18). Si le point n'a pas encore de rappel externe et n'a aucune
-    /// autre implémentation, la méthode l'enregistre (comme `record_external_callback`).
+    /// **J6.** Replaces the external callback of a point **atomically** (package reload): under
+    /// **a single** write lock, the J3 table and the external callbacks table move from the
+    /// old callback to the new one; no reader sees a point without a callback (no gap, no "remove then register")
+    /// nor a mixed state. A call in flight keeps the old `Arc`; the
+    /// next one sees the new one (case R18). If the point does not yet have an external callback and has no
+    /// other implementation, the method registers it (as `record_external_callback` does).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `UnknownServicePoint { point: "" }` (nom vide) ; `ServicePointAlreadyRecorded` si le point est servi
-    /// par un template ou un rappel Rust (non externe) : rien ne change.
+    /// `UnknownServicePoint { point: "" }` (empty name); `ServicePointAlreadyRecorded` if the point is served
+    /// by a template or a Rust callback (not external): nothing changes.
     ///
     /// ```no_run
     /// # use std::sync::Arc;
@@ -385,7 +385,7 @@ impl ServicePointRegistry {
         Ok(())
     }
 
-    /// **J6.** Le rappel externe d'un point, s'il y en a un.
+    /// **J6.** The external callback of a point, if there is one.
     ///
     /// ```no_run
     /// # fn exemple(r: &nos_services::servicepoint::ServicePointRegistry) {
@@ -401,7 +401,7 @@ impl ServicePointRegistry {
     }
 }
 
-/// Futur boxé rendu par les méthodes des traits de J6 : le trait reste utilisable en `Arc<dyn ...>`.
+/// Boxed future returned by the methods of the J6 traits: the trait remains usable in `Arc<dyn ...>`.
 ///
 /// ```
 /// use nos_services::servicepoint::FutureCallback;
@@ -413,21 +413,21 @@ impl ServicePointRegistry {
 /// ```
 pub type FutureCallback<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Taille maximale d'un chemin reçu du pont, en octets : 4 096.
+/// Maximum size of a path received from the bridge, in bytes: 4,096.
 pub const PATH_LENGTH_MAX: usize = 4096;
-/// Taille maximale d'une valeur de feuille reçue du pont, en octets : 1 Mio.
+/// Maximum size of a leaf value received from the bridge, in bytes: 1 MiB.
 pub const VALUE_LENGTH_MAX: usize = 1_048_576;
-/// Taille maximale d'un lot de clés de `list_keys` : 1 000 entrées.
+/// Maximum size of a batch of keys of `list_keys`: 1,000 entries.
 pub const KEY_BATCH_MAX: u32 = 1000;
-/// Nombre maximal de propriétés opaques (`proplist`) d'une instance : 1 024.
+/// Maximum number of opaque properties (`proplist`) of an instance: 1,024.
 pub const PROPERTIES_MAX: usize = 1024;
 
-/// Propriétés opaques d'une instance (`proplist` de NSO : liste de couples de chaînes,
-/// `NSO-PYAPI-CBCREATE-02`, `NSO-SERVICE-MAPPING-12`). M7 les range avec l'instance et les rend au
-/// `create` suivant, sans les interpréter.
+/// Opaque properties of an instance (`proplist` of NSO: list of string pairs,
+/// `NSO-PYAPI-CBCREATE-02`, `NSO-SERVICE-MAPPING-12`). M7 stores them with the instance and returns them to the
+/// `create` that follows, without interpreting them.
 pub type Properties = Vec<(String, String)>;
 
-/// Un lot de clés de liste (`list_keys`).
+/// A batch of list keys (`list_keys`).
 ///
 /// ```
 /// use nos_services::servicepoint::KeyBatch;
@@ -437,13 +437,13 @@ pub type Properties = Vec<(String, String)>;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct KeyBatch {
-    /// Les clés du lot, dans l'ordre de la liste ; une entrée par élément, une valeur par clé.
+    /// The keys of the batch, in list order; one entry per element, one value per key.
     pub keys: Vec<Vec<String>>,
-    /// Clé à passer comme `since` pour le lot suivant ; `None` : fin de la liste.
+    /// Key to pass as `since` for the next batch; `None`: end of the list.
     pub resumption: Option<Vec<String>>,
 }
 
-/// Sorte d'un nœud du schéma, pour `Schema`.
+/// Kind of a schema node, for `Schema`.
 ///
 /// ```
 /// assert_ne!(
@@ -453,19 +453,19 @@ pub struct KeyBatch {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NodeKind {
-    /// Conteneur (avec ou sans présence : voir `NodeDescription::presence`).
+    /// Container (with or without presence: see `NodeDescription::presence`).
     Container,
-    /// Liste (avec clés).
+    /// List (with keys).
     List,
-    /// Feuille.
+    /// Leaf.
     Leaf,
-    /// Feuille-liste.
+    /// Leaf-list.
     LeafList,
-    /// Tout autre nœud (choix, cas, action, notification).
+    /// Any other node (choice, case, action, notification).
     Other,
 }
 
-/// Description d'un nœud du schéma (ce que `maagic` lit dans le schéma).
+/// Description of a schema node (what `maagic` reads from the schema).
 ///
 /// ```
 /// use nos_services::servicepoint::{NodeDescription, NodeKind};
@@ -484,27 +484,27 @@ pub enum NodeKind {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeDescription {
-    /// Nom du nœud.
+    /// Name of the node.
     pub name: String,
-    /// Espace de noms du module du nœud.
+    /// Namespace of the module of the node.
     pub namespace: String,
-    /// Sorte du nœud.
+    /// Kind of the node.
     pub kind: NodeKind,
-    /// Type YANG de la feuille (`string`, `uint16`...), `None` pour les autres nœuds.
+    /// YANG type of the leaf (`string`, `uint16`...), `None` for the other nodes.
     pub type_yang: Option<String>,
-    /// Noms des clés, pour une liste.
+    /// Names of the keys, for a list.
     pub keys: Vec<String>,
-    /// Noms des enfants (au plus 10 000), pour un conteneur ou une liste.
+    /// Names of the children (at most 10,000), for a container or a list.
     pub children: Vec<String>,
-    /// Conteneur à présence.
+    /// Presence container.
     pub presence: bool,
-    /// `true` : donnée de configuration ; `false` : donnée d'état (`config false`).
+    /// `true`: configuration data; `false`: state data (`config false`).
     pub config: bool,
 }
 
-/// Demande d'application d'un template depuis un rappel (`Template.apply`, `NSO-PYAPI-TEMPLATE-02`).
+/// Request to apply a template from a callback (`Template.apply`, `NSO-PYAPI-TEMPLATE-02`).
 ///
-/// `Debug` écrit à la main : jamais les valeurs des variables.
+/// `Debug` written by hand: never the values of the variables.
 ///
 /// ```
 /// use nos_services::servicepoint::TemplateParameters;
@@ -519,17 +519,17 @@ pub struct NodeDescription {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct TemplateParameters {
-    /// Nom du template (nom résolu par le chargeur, comme `resolve_template_names`).
+    /// Template name (name resolved by the loader, as `resolve_template_names`).
     pub name: String,
-    /// Variables : (nom, **littéral XPath déjà mis en forme** par le client Python).
+    /// Variables: (name, **XPath literal already formatted** by the Python client).
     pub variables: Vec<(String, String)>,
-    /// Chemin du nœud de contexte ; `None` : le nœud du service.
+    /// Path of the context node; `None`: the service node.
     pub context_path: Option<String>,
     pub flags: u32,
 }
 
 impl fmt::Debug for TemplateParameters {
-    /// Nom et nombre de variables : jamais les valeurs (`BRIEF-SEC-5`).
+    /// Name and count of variables: never the values (`BRIEF-SEC-5`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ParametresTemplate")
             .field("nom", &self.name)
@@ -539,15 +539,15 @@ impl fmt::Debug for TemplateParameters {
     }
 }
 
-/// Ce que la VM peut faire **dans la transaction du service** pendant un rappel. Les chemins sont des
-/// chemins de clés en texte (`/ncs:devices/device{pe0}/config/...`) ; les valeurs sont du texte
-/// canonique YANG. Le pont (`nos-compat`) relaie chaque RPC de la VM vers ces méthodes ; le trait est
-/// implémenté par le cycle de vie de M7 (WP616) et **jamais** par `nos-compat`.
+/// What the VM can do **within the service transaction** during a callback.
+/// Paths are key paths in text (`/ncs:devices/device{pe0}/config/...`); values are canonical YANG text. The
+/// bridge (`nos-compat`) relays each RPC from the VM to these methods; the trait is
+/// implemented by the M7 lifecycle (WP616) and **never** by `nos-compat`.
 ///
-/// Garanties (corps de WP616) : toute écriture va dans le **bac d'écritures** de l'appel ; rien n'est
-/// visible hors du bac avant le succès du rappel ; chaque méthode contrôle les longueurs
-/// ([`PATH_LENGTH_MAX`], [`VALUE_LENGTH_MAX`], [`KEY_BATCH_MAX`]) avant tout travail. Les
-/// erreurs sont celles de `ServiceError` (`Data` pour un chemin ou une valeur refusés).
+/// Guarantees (WP616 body): every write goes to the call's **write
+/// buffer**; nothing is visible outside the buffer before the callback
+/// succeeds; each method checks lengths ([`PATH_LENGTH_MAX`], [`VALUE_LENGTH_MAX`], [`KEY_BATCH_MAX`]) before any work.
+/// Errors are those of `ServiceError` (`Data` for a rejected path or value).
 ///
 /// ```no_run
 /// use nos_services::servicepoint::ServiceTransactionAccess;
@@ -558,30 +558,30 @@ impl fmt::Debug for TemplateParameters {
 /// # Ok(()) }
 /// ```
 pub trait ServiceTransactionAccess: Send + Sync {
-    /// Valeur d'une feuille ; `None` si elle n'existe pas (`maagic` rend `None`).
+    /// Value of a leaf; `None` if it does not exist (`maagic` returns `None`).
     fn read<'a>(
         &'a self,
         path: &'a str,
     ) -> FutureCallback<'a, Result<Option<String>, ServiceError>>;
 
-    /// Écrit une feuille (`set_elem`) ; la valeur est vérifiée contre le type du schéma.
+    /// Writes a leaf (`set_elem`); the value is checked against the schema type.
     fn write<'a>(
         &'a self,
         path: &'a str,
         value: &'a str,
     ) -> FutureCallback<'a, Result<(), ServiceError>>;
 
-    /// Crée une entrée de liste ou un conteneur à présence (`create`).
+    /// Creates a list entry or a presence container (`create`).
     fn create<'a>(&'a self, path: &'a str) -> FutureCallback<'a, Result<(), ServiceError>>;
 
-    /// Supprime un nœud (`delete`).
+    /// Deletes a node (`delete`).
     fn delete<'a>(&'a self, path: &'a str) -> FutureCallback<'a, Result<(), ServiceError>>;
 
-    /// Le nœud existe-t-il (`exists`) ?
+    /// Does the node exist (`exists`)?
     fn exists<'a>(&'a self, path: &'a str) -> FutureCallback<'a, Result<bool, ServiceError>>;
 
-    /// Clés d'une liste par lots : à partir de `since` (exclu ; `None` : début), au plus
-    /// `batch_size` entrées (plafonné à [`KEY_BATCH_MAX`]).
+    /// Keys of a list in batches: starting after `since` (excluded; `None`: start), at most
+    /// `batch_size` entries (capped at [`KEY_BATCH_MAX`]).
     fn list_keys<'a>(
         &'a self,
         path: &'a str,
@@ -589,23 +589,23 @@ pub trait ServiceTransactionAccess: Send + Sync {
         batch_size: u32,
     ) -> FutureCallback<'a, Result<KeyBatch, ServiceError>>;
 
-    /// Schéma d'un nœud.
+    /// Schema of a node.
     fn schema<'a>(
         &'a self,
         path: &'a str,
     ) -> FutureCallback<'a, Result<NodeDescription, ServiceError>>;
 
-    /// Applique un template (M7) dans le bac d'écritures, avec les données auxiliaires déjà écrites.
+    /// Applies a template (M7) in the write buffer, with the auxiliary data already written.
     fn apply_template<'a>(
         &'a self,
         parameters: &'a TemplateParameters,
     ) -> FutureCallback<'a, Result<(), ServiceError>>;
 
-    /// Valide les écritures du bac contre le schéma (`validate`) ; rend les avertissements.
+    /// Validates the buffer's writes against the schema (`validate`); returns the warnings.
     fn validate<'a>(&'a self) -> FutureCallback<'a, Result<Vec<String>, ServiceError>>;
 }
 
-/// Opération qui déclenche `pre_modification` / `post_modification` (`op` de NSO,
+/// Operation that triggers `pre_modification` / `post_modification` (`op` of NSO,
 /// `NSO-PYAPI-CBCREATE-03`).
 ///
 /// ```
@@ -616,18 +616,18 @@ pub trait ServiceTransactionAccess: Send + Sync {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OperationModification {
-    /// Création de l'instance.
+    /// Instance creation.
     Creation,
-    /// Modification de l'instance.
+    /// Instance modification.
     Modification,
-    /// Suppression de l'instance.
+    /// Instance deletion.
     Deletion,
 }
 
-/// Contexte d'un `create` (`NSO-PYAPI-CBCREATE-01`, `NSO-SERVICE-MAPPING-07`) : la transaction, le
-/// nœud du service, les propriétés. La racine est implicite (`/`).
+/// Context of a `create` (`NSO-PYAPI-CBCREATE-01`, `NSO-SERVICE-MAPPING-07`): the transaction, the
+/// service node, the properties. The root is implicit (`/`).
 ///
-/// `Debug` écrit à la main : jamais les valeurs des propriétés.
+/// `Debug` written by hand: never the property values.
 ///
 /// ```no_run
 /// use nos_services::servicepoint::CallbackContext;
@@ -638,25 +638,25 @@ pub enum OperationModification {
 /// ```
 #[derive(Clone)]
 pub struct CallbackContext {
-    /// Point de service.
+    /// Service point.
     pub point: String,
-    /// Chemin de clés de l'instance (`/l3vpn:vpn{v1}`).
+    /// Key path of the instance (`/l3vpn:vpn{v1}`).
     pub service_path: String,
-    /// Propriétés conservées avec l'instance (vides à la création).
+    /// Properties kept with the instance (empty at creation).
     pub properties: Properties,
-    /// La transaction du service (le bac d'écritures de l'appel).
+    /// The service transaction (the call's write buffer).
     pub access: Arc<dyn ServiceTransactionAccess>,
-    /// Contexte de trace W3C (`BRIEF-SIG-4`) : rempli par `nos-server` à partir du span courant ;
-    /// `None` : le pont en crée un.
+    /// W3C trace context (`BRIEF-SIG-4`): filled by `nos-server` from the current span;
+    /// `None`: the bridge creates one.
     pub traceparent: Option<String>,
-    /// Délai maximal de l'appel ; `None` : le délai de requête du pont. Le délai **le plus court** des
-    /// deux l'emporte quand les deux existent (proposition WP601, § 6.4) : un appelant peut resserrer
-    /// le délai du pont, jamais l'allonger.
+    /// Maximum call timeout; `None`: the bridge's request timeout. The **shorter** of
+    /// the two wins when both exist (proposal WP601, § 6.4): a caller may tighten
+    /// the bridge's timeout, never lengthen it.
     pub timeout: Option<Duration>,
 }
 
 impl fmt::Debug for CallbackContext {
-    /// Point, chemin et tailles seulement.
+    /// Point, path and sizes only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ContexteRappel")
             .field("point", &self.point)
@@ -667,9 +667,9 @@ impl fmt::Debug for CallbackContext {
     }
 }
 
-/// Contexte de `pre_modification` / `post_modification` : `(tctx, op, kp, root, proplist)`. Ces
-/// rappels s'exécutent **hors du périmètre suivi** par la mémoire de service
-/// (`NSO-SERVICE-MAPPING-09`, `-10`) : leurs écritures ne sont pas défaites par FASTMAP.
+/// Context of `pre_modification` / `post_modification`: `(tctx, op, kp, root, proplist)`. These
+/// callbacks run **outside the scope tracked** by the service memory
+/// (`NSO-SERVICE-MAPPING-09`, `-10`): their writes are not undone by FASTMAP.
 ///
 /// ```no_run
 /// use nos_services::servicepoint::ChangeContext;
@@ -680,24 +680,24 @@ impl fmt::Debug for CallbackContext {
 /// ```
 #[derive(Clone)]
 pub struct ChangeContext {
-    /// Point de service.
+    /// Service point.
     pub point: String,
-    /// Opération qui déclenche le rappel.
+    /// Operation that triggers the callback.
     pub operation: OperationModification,
-    /// Chemin de clés de l'instance.
+    /// Key path of the instance.
     pub service_path: String,
-    /// Propriétés de l'instance.
+    /// Properties of the instance.
     pub properties: Properties,
-    /// La transaction (accès hors du bac suivi).
+    /// The transaction (access outside the tracked buffer).
     pub access: Arc<dyn ServiceTransactionAccess>,
-    /// Contexte de trace W3C.
+    /// W3C trace context.
     pub traceparent: Option<String>,
-    /// Délai maximal ; `None` : le délai de requête du pont.
+    /// Maximum timeout; `None`: the bridge's request timeout.
     pub timeout: Option<Duration>,
 }
 
 impl fmt::Debug for ChangeContext {
-    /// Point, opération, chemin et tailles seulement.
+    /// Point, operation, path and sizes only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ContexteModification")
             .field("point", &self.point)
@@ -708,8 +708,8 @@ impl fmt::Debug for ChangeContext {
     }
 }
 
-/// Résultat réussi d'un `create` : les propriétés à garder avec l'instance. Les **écritures** ne sont
-/// pas rendues ici : elles sont déjà dans le bac d'écritures ([`ServiceTransactionAccess`]).
+/// Successful result of a `create`: the properties to keep with the instance. The **writes** are
+/// not returned here: they are already in the write buffer ([`ServiceTransactionAccess`]).
 ///
 /// ```
 /// use nos_services::servicepoint::CallbackResult;
@@ -718,14 +718,14 @@ impl fmt::Debug for ChangeContext {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CallbackResult {
-    /// Nouvelles propriétés (la `proplist` rendue par `cb_create`) ; vides : rien ne change.
+    /// New properties (the `proplist` returned by `cb_create`); empty: nothing changes.
     pub properties: Properties,
 }
 
-/// Erreur d'un rappel externe. `nos-services` ne connaît pas `CompatError` : le pont convertit la
-/// sienne en cette erreur, et WP616 la range dans `ServiceError::CallbackFailed { point, reason }`
-/// avec la `reason` du `Display` ci-dessous (texte stable, qui nomme toujours la classe, le délai ou
-/// la VM).
+/// Error of an external callback. `nos-services` does not know `CompatError`: the bridge converts its own
+/// into this error, and WP616 files it under `ServiceError::CallbackFailed { point, reason }`
+/// with the `reason` of the `Display` below (stable text, always naming the class, the timeout or
+/// the VM).
 ///
 /// ```
 /// use nos_services::servicepoint::ExternalCallbackError;
@@ -739,46 +739,46 @@ pub struct CallbackResult {
 /// ```
 #[derive(Debug, thiserror::Error)]
 pub enum ExternalCallbackError {
-    /// Aucun rappel n'est enregistré pour le point.
+    /// No callback is registered for the point.
     #[error("aucun rappel enregistré")]
     Absent,
-    /// Exception du code externe. Textes **déjà assainis et bornés** par le pont (caractères de
-    /// contrôle remplacés par des espaces ; `class_name` 256 octets au plus, `message` 1 024, `trace`
-    /// 8 192) : `nos-services` peut les copier dans un message sans autre précaution. Le `Display`
-    /// n'écrit jamais la trace.
+    /// Exception from the external code. Texts **already sanitized and bounded** by the bridge (control
+    /// characters replaced by spaces; `class_name` at most 256 bytes, `message` 1 024, `trace`
+    /// 8 192): `nos-services` can copy them into a message without further precaution. The `Display`
+    /// never writes the trace.
     #[error("exception {class_name} : {message}")]
     Exception {
-        /// Classe de l'exception.
+        /// Class of the exception.
         class_name: String,
         /// Message.
         message: String,
-        /// Trace (peut être vide).
+        /// Trace (may be empty).
         trace: String,
     },
-    /// Délai dépassé.
+    /// Timeout exceeded.
     #[error("délai dépassé ({timeout_ms} ms)")]
     TimeoutExceeded {
-        /// Le délai réglé.
+        /// The configured timeout.
         timeout_ms: u64,
     },
-    /// Le processus externe est mort.
+    /// The external process died.
     #[error("processus externe mort (VM {vm})")]
     VmDead {
-        /// Nom de la VM.
+        /// Name of the VM.
         vm: String,
     },
-    /// Réponse hors protocole.
+    /// Out-of-protocol response.
     #[error("erreur de protocole : {reason}")]
     Protocol {
-        /// Explication.
+        /// Explanation.
         reason: String,
     },
-    /// Une erreur de M7 pendant un accès à la transaction.
+    /// An M7 error during access to the transaction.
     #[error("{0}")]
     Service(Box<ServiceError>),
 }
 
-/// Les rappels de modification que le code externe a enregistrés pour un point (`EnregistrerPoint`).
+/// The change callbacks that the external code registered for a point (`EnregistrerPoint`).
 ///
 /// ```
 /// use nos_services::servicepoint::CallbackCapabilities;
@@ -788,18 +788,18 @@ pub enum ExternalCallbackError {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CallbackCapabilities {
-    /// `pre_modification` enregistré.
+    /// `pre_modification` registered.
     pub pre_modification: bool,
-    /// `post_modification` enregistré.
+    /// `post_modification` registered.
     pub post_modification: bool,
 }
 
-/// Rappel de point de service **externe** (J6) : équivalent de `cb_create`, `cb_pre_modification`,
-/// `cb_post_modification` de NSO, exécuté dans un autre processus. Utilisable en `Arc<dyn ...>`.
+/// **External** service point callback (J6): equivalent of `cb_create`, `cb_pre_modification`,
+/// `cb_post_modification` of NSO, run in another process. Usable in `Arc<dyn ...>`.
 ///
-/// Règles : `create` repart d'une page blanche et peut être appelé autant de fois que nécessaire
-/// (`NSO-SERVICE-MAPPING-08`) ; un échec, un délai ou la mort du processus ne laissent **rien** (le
-/// bac d'écritures est jeté) ; les futurs sont `Send`.
+/// Rules: `create` starts from a blank slate and may be called as many times as needed
+/// (`NSO-SERVICE-MAPPING-08`); a failure, a timeout or the death of the process leaves **nothing** (the
+/// write buffer is discarded); the futures are `Send`.
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -816,13 +816,13 @@ pub struct CallbackCapabilities {
 /// let _r: Arc<dyn ExternalServiceCallback> = Arc::new(Empty);
 /// ```
 pub trait ExternalServiceCallback: Send + Sync {
-    /// `create` : appelé à la création, à la modification (après l'inverse) et au redéploiement.
+    /// `create`: called on creation, on modification (after the reverse) and on redeployment.
     fn create(
         &self,
         context: CallbackContext,
     ) -> FutureCallback<'_, Result<CallbackResult, ExternalCallbackError>>;
 
-    /// `pre_modification` ; par défaut ne fait rien (rappel non enregistré).
+    /// `pre_modification`; by default does nothing (callback not registered).
     fn pre_modification(
         &self,
         context: ChangeContext,
@@ -831,7 +831,7 @@ pub trait ExternalServiceCallback: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
-    /// `post_modification` ; par défaut ne fait rien.
+    /// `post_modification`; by default does nothing.
     fn post_modification(
         &self,
         context: ChangeContext,
@@ -840,45 +840,45 @@ pub trait ExternalServiceCallback: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
-    /// Quels rappels de modification sont enregistrés ; défaut : aucun.
+    /// Which change callbacks are registered; default: none.
     fn capabilities(&self) -> CallbackCapabilities {
         CallbackCapabilities::default()
     }
 
-    /// Chemins XPath que le rappel lit, pour le recalcul partiel ; défaut `["/"]` (conservateur,
-    /// comme `ServiceCallback::dependencies`).
+    /// XPath paths that the callback reads, for partial recomputation; default `["/"]` (conservative,
+    /// like `ServiceCallback::dependencies`).
     fn dependencies(&self) -> Vec<String> {
         vec!["/".to_owned()]
     }
 }
 
-/// Rappel synchrone de J3 qui appelle un [`ExternalServiceCallback`] : c'est ce que le registre range
-/// dans `Implementation::Callback` pour un point externe (voir l'en-tête du module).
+/// Synchronous J3 callback that calls a [`ExternalServiceCallback`]: this is what the registry files
+/// under `Implementation::Callback` for an external point (see the module header).
 ///
-/// `create` attend le futur externe sur le runtime tokio **courant**. Garde de J6 (durcie) :
-/// `Handle::try_current()` est vérifié, puis `runtime_flavor()` : si aucun runtime n'est en cours, ou
-/// s'il n'est pas **multi-fils** (`RuntimeFlavor::MultiThread`), `create` rend tout de suite
-/// `ServiceError::CallbackFailed { point, reason }` avec une raison nette (`runtime tokio multi-fils
-/// requis` or `aucun runtime tokio`) : jamais de panique, jamais de blocage. Sinon il attend par
-/// `tokio::task::block_in_place` + `Handle::block_on`. **Les tests qui passent par cet adaptateur
-/// doivent s'écrire `#[tokio::test(flavor = "multi_thread")]`** (à exiger de WP616T et WP612T).
+/// `create` waits for the external future on the **current** tokio runtime. J6 guard (hardened):
+/// `Handle::try_current()` is checked, then `runtime_flavor()`: if no runtime is running, or
+/// if it is not **multi-threaded** (`RuntimeFlavor::MultiThread`), `create` immediately returns
+/// `ServiceError::CallbackFailed { point, reason }` with a clear reason (`multi-thread tokio runtime
+/// required` or `no tokio runtime`): never a panic, never a block. Otherwise it waits via
+/// `tokio::task::block_in_place` + `Handle::block_on`. **Tests that go through this adapter
+/// must be written `#[tokio::test(flavor = "multi_thread")]`** (to be required of WP616T and WP612T).
 ///
-/// **Coût** : `CallbackContext::access` est un `Arc<dyn ServiceTransactionAccess>` `'static` ; l'adaptateur
-/// construit donc, pour **chaque** `create`, un bac d'écritures qui possède une **copie** de l'arbre de
-/// données lu par le template (clonage en O(taille de l'arbre) par appel). C'est acceptable pour J6
-/// (quelques instances) et à mesurer par WP616 ; si l'arbre est une structure persistante (partage
-/// structurel) le clonage est gratuit, sinon l'économie viendra du `compute` asynchrone.
+/// **Cost**: `CallbackContext::access` is a `Arc<dyn ServiceTransactionAccess>` `'static`; the adapter
+/// therefore builds, for **each** `create`, a write buffer that owns a **copy** of the data tree
+/// read by the template (cloning in O(tree size) per call). This is acceptable for J6
+/// (a few instances) and to be measured by WP616; if the tree is a persistent structure (structural
+/// sharing) cloning is free, otherwise the saving will come from making `compute` asynchronous.
 ///
-/// **Remède de fond** : rendre `CycleServices::compute` **asynchrone** supprimerait `block_in_place`
-/// et le clonage forcé. Cela rouvre `cycle.rs` : c'est un WP à part, **après J6** (noté dans la
-/// proposition, § 12).
+/// **Root-cause fix**: making `CycleServices::compute` **asynchronous** would remove `block_in_place`
+/// and the forced cloning. This reopens `cycle.rs`: it is a separate WP, **after J6** (noted in the
+/// proposal, § 12).
 ///
-/// **Qui appelle `pre_modification` et `post_modification`** : l'adaptateur, dans `create`, car le cycle
-/// de J3 ne connaît que `create`. Ordre : `pre_modification` (si `capabilities()` l'a enregistré), puis le
-/// `create` externe, puis `post_modification` (si enregistré) **seulement après** un `create` réussi ;
-/// l'opération est `Creation` si l'instance est absente de la mémoire de service, `Modification`
-/// sinon ; `Deletion` n'est jamais produite en J6 (le cycle de J3 n'a pas de point d'entrée pour
-/// elle : WP616 le note comme limite). Le bac d'écritures est jeté si l'un des trois échoue.
+/// **Who calls `pre_modification` and `post_modification`**: the adapter, in `create`, because the cycle
+/// of J3 only knows `create`. Order: `pre_modification` (if `capabilities()` registered it), then the
+/// external `create`, then `post_modification` (if registered) **only after** a successful `create`;
+/// the operation is `Creation` if the instance is absent from the service memory, `Modification`
+/// otherwise; `Deletion` is never produced in J6 (the J3 cycle has no entry point for
+/// it: WP616 notes this as a limit). The write buffer is discarded if any of the three fails.
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -896,7 +896,7 @@ pub struct ExternalCallbackAdapter {
 }
 
 impl ExternalCallbackAdapter {
-    /// Construit l'adaptateur d'un point. Fonction écrite.
+    /// Builds the adapter of a point. Function written.
     pub fn new(point: &str, callback: Arc<dyn ExternalServiceCallback>) -> ExternalCallbackAdapter {
         ExternalCallbackAdapter {
             point: point.to_owned(),
@@ -919,19 +919,19 @@ impl ExternalCallbackAdapter {
         }
     }
 
-    /// Le point servi. Fonction écrite.
+    /// The served point. Function written.
     pub fn point(&self) -> &str {
         &self.point
     }
 
-    /// Le rappel externe. Fonction écrite.
+    /// The external callback. Function written.
     pub fn callback(&self) -> &Arc<dyn ExternalServiceCallback> {
         &self.callback
     }
 }
 
 impl ServiceCallback for ExternalCallbackAdapter {
-    /// Voir la documentation du type. Corps : WP616.
+    /// See the type documentation. Body: WP616.
     fn create(&self, context: &TemplateContext<'_>) -> Result<Effects, ServiceError> {
         let Some(handle) = tokio::runtime::Handle::try_current().ok() else {
             return Err(ServiceError::CallbackFailed {
@@ -1039,7 +1039,7 @@ impl ServiceCallback for ExternalCallbackAdapter {
         }
     }
 
-    /// Dépendances déclarées par le rappel externe.
+    /// Dependencies declared by the external callback.
     fn dependencies(&self) -> Vec<String> {
         self.callback.dependencies()
     }

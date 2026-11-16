@@ -1,8 +1,9 @@
+//! Acceptance tests of the comparison tool with NSO (WP018T).
 //!
-//! Ils ne s'appuient que sur les signatures publiques du contrat `nos-testkit` (§9 et §13 :
-//! chemins sans racine, appariement des frères par premier enfant feuille, échanges comparés
-//! sur le champ `xml` seulement, clés YAML du rapport). Les fichiers d'exemple de
-//! `tests/fixtures/comparison/` sont factices, écrits pour ces tests.
+//! They rely only on the public signatures of the contract `nos-testkit` (§9 and
+//! §13: paths without root, sibling matching by first leaf child,
+//! exchanges compared on the `xml` field only, YAML keys of the report).
+//! The example files of `tests/fixtures/comparison/` are dummies, written for these tests.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,7 +28,7 @@ const GET_CONFIG: &str = "<get-config><source><running/></source></get-config>";
 const LOCK: &str = "<lock><target><running/></target></lock>";
 const GET_SCHEMA: &str = "<get-schema xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\"><identifier>mod-test</identifier></get-schema>";
 
-// ---------------------------------------------------------------- outils
+// ---------------------------------------------------------------- tools
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -228,7 +229,7 @@ async fn play(file: &str, captures: &Path) -> ScenarioReport {
     }
 }
 
-// ---------------------------------------------------------------- canonicaliser
+// ---------------------------------------------------------------- canonicalize
 
 // exigence: BRIEF-BANC-3
 #[test]
@@ -249,7 +250,7 @@ fn canonical_prefixes() {
         Some("urn:exemple:test:ifs")
     );
     assert!(compare_xml(Aspect::Config, DEVICE, &with_prefix, &by_default, &rules).is_empty());
-    // Le même nom dans un autre espace de noms est bien un autre document.
+    // The same name in another namespace is indeed another document.
     assert_ne!(canonical_form, canonicalize(&other_space, &rules));
     assert!(!compare_xml(Aspect::Config, DEVICE, &with_prefix, &other_space, &rules).is_empty());
 }
@@ -284,7 +285,7 @@ fn canonical_spaces() {
     assert_eq!(canonical_form.children[0].text.as_deref(), Some("x"));
     assert!(compare_xml(Aspect::Config, DEVICE, &indented, &compact, &rules).is_empty());
 
-    // Un espace au milieu d'un texte compte.
+    // A space in the middle of a text counts.
     let simple = xml("<r><t>a b</t></r>");
     let double = xml("<r><t>a  b</t></r>");
     assert_ne!(
@@ -319,22 +320,22 @@ fn canonical_lists_ordered() {
     let a = xml(ACL_A);
     let b = xml(ACL_B);
 
-    // Avec les règles par défaut, l'ordre ne compte pas.
+    // With the default rules, order does not matter.
     let default_value = default_rules();
     assert_eq!(canonicalize(&a, &default_value), canonicalize(&b, &default_value));
     assert!(compare_xml(Aspect::Config, DEVICE, &a, &b, &default_value).is_empty());
 
-    // Sous « /acl/regles », l'ordre compte : une seule différence, d'ordre.
+    // Under "/acl/regles", order matters: a single difference, in order.
     assert_ne!(canonicalize(&a, &ordered_values), canonicalize(&b, &ordered_values));
     let differences = compare_xml(Aspect::Config, DEVICE, &a, &b, &ordered_values);
     assert_eq!(differences.len(), 1, "{differences:?}");
     assert_eq!(differences[0].aspect, Aspect::Config);
     assert_eq!(differences[0].device, DEVICE);
     assert_eq!(differences[0].nature, Nature::DifferentOrder);
-    // §14.3 : chemin de la liste ordonnée elle-même, sans prédicat.
+    // §14.3: path of the ordered list itself, without predicate.
     assert_eq!(differences[0].path, "/acl/regles");
 
-    // Même ordre des deux côtés : rien à signaler.
+    // Same order on both sides: nothing to report.
     assert!(compare_xml(Aspect::Config, DEVICE, &a, &a, &ordered_values).is_empty());
 }
 
@@ -349,7 +350,7 @@ fn canonical_message_id() {
     assert!(canonical_form.attributes.is_empty());
     assert!(compare_xml(Aspect::Exchanges, DEVICE, &a, &b, &rules).is_empty());
 
-    // Sans la règle sur les attributs, la différence réapparaît.
+    // Without the attribute rule, the difference reappears.
     let strict = ComparisonRules {
         ignored_attributes: Vec::new(),
         ..ComparisonRules::default()
@@ -358,7 +359,7 @@ fn canonical_message_id() {
     assert!(!compare_xml(Aspect::Exchanges, DEVICE, &a, &b, &strict).is_empty());
 }
 
-// ---------------------------------------------------------------- propriétés
+// ---------------------------------------------------------------- properties
 
 fn names() -> impl Strategy<Value = String> {
     prop::sample::select(vec!["a", "b", "c"]).prop_map(|name| name.to_string())
@@ -417,7 +418,7 @@ fn tree() -> impl Strategy<Value = NodeXml> {
     })
 }
 
-/// Deux arbres qui partagent la même racine (nom et espace de noms).
+/// Two trees that share the same root (name and namespace).
 fn pair() -> impl Strategy<Value = (NodeXml, NodeXml)> {
     (tree(), tree()).prop_map(|(a, mut b)| {
         b.name = a.name.clone();
@@ -426,7 +427,7 @@ fn pair() -> impl Strategy<Value = (NodeXml, NodeXml)> {
     })
 }
 
-/// Vue d'une différence : (chemin, nature, a, b), éventuellement vue de l'autre côté.
+/// View of a difference: (path, kind, a, b), possibly seen from the other side.
 fn view(d: &Difference, invert: bool) -> (String, String, String, String) {
     let (nature, a, b) = match (&d.nature, invert) {
         (Nature::AbsentInA, false) | (Nature::AbsentInB, true) => {
@@ -532,7 +533,7 @@ fn diff_entry_extra() {
     let a = config_ifs(&[("e1", "1500"), ("e2", "1500")]);
     let b = config_ifs(&[("e0", "1500"), ("e1", "1500"), ("e2", "1500")]);
     let rules = default_rules();
-    // Une seule différence : pas de décalage sur e1 et e2.
+    // A single difference: no offset on e1 and e2.
     assert_eq!(
         compare_xml(Aspect::Config, DEVICE, &a, &b, &rules),
         vec![diff(
@@ -561,7 +562,7 @@ fn diff_rank_without_leaf() {
              <entree><sous><x>{x2}</x></sous></entree></liste></data>"
         ))
     };
-    // Entrées sans enfant feuille : appariées par leur rang après tri canonique.
+    // Entries without a leaf child: matched by their rank after canonical sorting.
     let differences = compare_xml(
         Aspect::Plan,
         DEVICE,
@@ -579,7 +580,7 @@ fn diff_rank_without_leaf() {
     );
 }
 
-// ---------------------------------------------------------------- règles
+// ---------------------------------------------------------------- rules
 
 // exigence: BRIEF-TEST-5
 #[test]
@@ -601,7 +602,7 @@ fn rule_ignore() {
     );
     assert!(report.is_identical());
 
-    // Sans la règle, la même différence est signalée.
+    // Without the rule, the same difference is reported.
     let without = compare_captures(&a, &b, &default_rules(), &[Aspect::Config]);
     assert_eq!(without.differences.len(), 1);
     assert!(without.ignored_entries.is_empty());
@@ -665,7 +666,7 @@ fn rule_without_reason() {
         matches!(outcome, Err(ComparisonError::Rules { .. })),
         "{outcome:?}"
     );
-    // Une règle sans raison ou sans décision, ou avec une raison vide, est refusée.
+    // A rule without a reason or without a decision, or with an empty reason, is refused.
     for yaml_invalid in [
         "ignore:\n  - {path: /system/horloge, reason: varie}\n",
         "ignore:\n  - {path: /system/horloge, decision: validee}\n",
@@ -677,7 +678,7 @@ fn rule_without_reason() {
             "{yaml_invalid} -> {r:?}"
         );
     }
-    // Du YAML illisible est aussi une erreur de règles.
+    // Unreadable YAML is also a rules error.
     let unreadable = ComparisonRules::from_yaml("ignore: [");
     assert!(
         matches!(unreadable, Err(ComparisonError::Rules { .. })),
@@ -731,7 +732,7 @@ fn neutral_default_rules() {
     assert!(rules.ignored_operations.is_empty());
 }
 
-// ---------------------------------------------------------------- captures : lecture et écriture
+// ---------------------------------------------------------------- captures: reading and writing
 
 // exigence: BRIEF-BANC-3
 #[test]
@@ -842,7 +843,7 @@ fn capture_round_trip() {
     clean(&root);
 }
 
-// ---------------------------------------------------------------- captures : comparaison
+// ---------------------------------------------------------------- captures: comparison
 
 // exigence: BRIEF-TEST-5
 #[test]
@@ -926,8 +927,8 @@ fn captures_one_side() {
         }]
     );
 
-    // §14.5 : une différence par aspect où l'équipement n'apparaît que d'un côté ;
-    // ici sim-00002 n'existe que dans `config/`, donc une seule différence avec les trois aspects.
+    // §14.5: one difference per aspect where the device appears on one side only; here
+    // sim-00002 exists only in `config/`, hence a single difference with the three aspects.
     let all = compare_captures(&a, &b, &rules, &ALL);
     assert_eq!(
         all.differences,
@@ -940,7 +941,7 @@ fn captures_one_side() {
     );
 }
 
-// ---------------------------------------------------------------- échanges
+// ---------------------------------------------------------------- exchanges
 
 // exigence: BRIEF-BANC-3
 #[test]
@@ -958,7 +959,7 @@ fn exchanges_order() {
         ]
     );
 
-    // Dans le même ordre, plus rien.
+    // In the same order, nothing more.
     let same = compare_captures(&a, &a, &default_rules(), &[Aspect::Exchanges]);
     assert!(same.is_identical());
 }
@@ -975,7 +976,7 @@ fn exchanges_message_too_many() {
     let too_much = &report.differences[0];
     assert_eq!(too_much.aspect, Aspect::Exchanges);
     assert_eq!(too_much.device, DEVICE);
-    // §14.4 : chemin `#<index + 1>`, sans suffixe.
+    // §14.4: path `#<index + 1>`, without suffix.
     assert_eq!(too_much.path, "#2");
     assert_eq!(
         too_much.nature,
@@ -996,7 +997,7 @@ fn exchanges_message_too_many() {
         }
     );
 
-    // Deux messages en trop : une seule différence, au premier message en trop.
+    // Two extra messages: a single difference, at the first extra message.
     let c = capture_exchanges(vec![
         received(&rpc("1", GET_CONFIG)),
         received(&rpc("2", LOCK)),
@@ -1108,12 +1109,12 @@ fn exchanges_operations_ignored() {
     assert_eq!(report.differences, Vec::<Difference>::new());
     assert!(report.is_identical());
 
-    // Sans la règle, le message en plus compte.
+    // Without the rule, the extra message counts.
     let without = compare_captures(&a, &b, &default_rules(), &[Aspect::Exchanges]);
     assert!(!without.is_identical());
 }
 
-// ---------------------------------------------------------------- rapport
+// ---------------------------------------------------------------- report
 
 fn report_example() -> ComparisonReport {
     ComparisonReport {
@@ -1244,12 +1245,12 @@ fn report_identical_with_ignored() {
     assert_eq!(list(&root, "differences").len(), 0);
     assert_eq!(list(&root, "ignorees").len(), 1);
     assert!(report.text().contains(CLOCK_REASON));
-    // Déterminisme : mêmes entrées, mêmes octets.
+    // Determinism: same inputs, same bytes.
     assert_eq!(report.text(), report.text());
     assert_eq!(report.to_yaml(), report.to_yaml());
 }
 
-// ---------------------------------------------------------------- binaire nos-compare
+// ---------------------------------------------------------------- binary nos-compare
 
 // exigence: BRIEF-TEST-5
 #[test]
@@ -1277,7 +1278,7 @@ fn binary_codes() {
 // exigence: BRIEF-TEST-5
 #[test]
 fn binary_errors() {
-    // Témoin : une comparaison correcte réussit.
+    // Control: a correct comparison succeeds.
     let (code, _) = nos_compare(&[
         fixture_path("identiques/a"),
         fixture_path("identiques/b"),
@@ -1370,7 +1371,7 @@ fn binary_options() {
     clean(&root);
 }
 
-// ---------------------------------------------------------------- action « comparer » d'un scénario
+// ---------------------------------------------------------------- 'compare' action of a scenario
 
 // exigence: BRIEF-TEST-5, BRIEF-BANC-3
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1405,7 +1406,7 @@ async fn scenario_compare_drift_expected() {
     for step in &report.steps {
         assert_eq!(step.status, StepStatus::Successful, "étape {}", step.name);
     }
-    // Les deux configurations capturées diffèrent bien.
+    // The two captured configurations do differ.
     let a = read(&captures.join("a").join("config").join("sim-00001.xml"));
     let b = read(&captures.join("b").join("config").join("sim-00001.xml"));
     assert!(a.contains("9000"), "{a}");
@@ -1424,7 +1425,7 @@ async fn scenario_compare_drift_rejected() {
         assert_eq!(step.status, StepStatus::Successful, "étape {}", step.name);
     }
     assert_eq!(report.steps[8].name, "comparer_a_b");
-    // §14.2 : attente non satisfaite = Echouee avec un message non vide.
+    // §14.2: an unmet wait = Echouee with a non-empty message.
     assert!(
         matches!(&report.steps[8].status, StepStatus::Unsuccessful(m) if !m.trim().is_empty()),
         "{:?}",

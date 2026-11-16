@@ -1,10 +1,10 @@
-//! Tests d'acceptation de `diff`, `apply`, `Difference::inverse`, `summary`, `touched_paths` et
-//! `in_revision` (WP114T, contrat WP102).
+//! Acceptance tests of `diff`, `apply`, `Difference::inverse`, `summary`, `touched_paths` and
+//! `in_revision` (WP114T, contract WP102).
 //!
-//! Le module de test `t-data` / `t-aug` est inventé (même texte que WP112T). Notation :
-//! `i(n)` = `/t-data:root/interface[name='n']`, `r(k)` = `/t-data:root/rule[seq='k']`,
-//! `g(n, v)` = `i(n)/groups[.='v']`. Les tests qui attendent des changements comparent la liste
-//! complète de `changes()` (chemins, genres, valeurs, positions, ordre).
+//! The test module `t-data` / `t-aug` is invented (same text as
+//! WP112T). Notation: `i(n)` = `/t-data:root/interface[name='n']`, `r(k)` = `/t-data:root/rule[seq='k']`, `g(n, v)` = `i(n)/groups[.='v']`.
+//! The tests that expect changes compare the full list of
+//! `changes()` (paths, kinds, values, positions, order).
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -74,8 +74,8 @@ module t-aug {
 
 const ROOT: &str = "/t-donnees:racine";
 
-/// Extraction qui fait échouer le test avec un message clair (les aides hors `#[test]` n'ont pas
-/// droit à `unwrap`).
+/// Extraction that makes the test fail with a clear
+/// message (helpers outside `#[test]` may not use `unwrap`).
 trait Expected<T> {
     fn expected(self) -> T;
 }
@@ -162,7 +162,7 @@ fn create(a: &mut DataTree, path: &str) {
     a.create(&p(path)).expected();
 }
 
-/// Arbre dont les feuilles sont données par (chemin, texte), dans l'ordre.
+/// Tree whose leaves are given by (path, text), in order.
 fn tree_abbrev(items: &[(String, &str)]) -> DataTree {
     let mut a = empty();
     for (path, t) in items {
@@ -259,7 +259,7 @@ fn root_edition(children: Vec<NodeEdition>) -> Vec<NodeEdition> {
     vec![nd(ROOT, None, None, None, children)]
 }
 
-// --- Construction des changements attendus ---
+// --- Building the expected changes ---
 
 fn created(b: &DataTree, path: &str, position: Option<Position>) -> Change {
     Change {
@@ -303,7 +303,7 @@ fn paths(d: &Difference) -> Vec<DataPath> {
     d.changes().iter().map(|c| c.path.clone()).collect()
 }
 
-/// Valeurs de clé (ou de feuille) des enfants `name` de `parent`, dans l'ordre de l'arbre.
+/// Key (or leaf) values of the children `name` of `parent`, in tree order.
 fn order(a: &DataTree, parent: &str, name: &str) -> Vec<String> {
     let Some(v) = a.obtain(&p(parent)) else {
         return Vec::new();
@@ -429,7 +429,7 @@ fn s17() -> (DataTree, DataTree) {
     (a, b)
 }
 
-/// Les situations de D02 à D17, dans les deux sens.
+/// The situations D02 to D17, in both directions.
 fn pairs() -> Vec<(DataTree, DataTree)> {
     let mut v = vec![
         s02(),
@@ -455,8 +455,8 @@ fn pairs() -> Vec<(DataTree, DataTree)> {
     v
 }
 
-/// Arbre avec trois interfaces, des listes de feuilles et des règles ; `inverse` change l'ordre
-/// d'insertion des listes `ordered-by system`.
+/// Tree with three interfaces, leaf-lists and rules;
+/// `inverse` changes the insertion order of the lists `ordered-by system`.
 fn bulk(inverse: bool) -> DataTree {
     let mut a = empty();
     let mut names = ["a", "b", "c"];
@@ -602,7 +602,7 @@ fn d09_move_unique() {
 // exigence: RFC7950-7.8.6-MUST-1
 #[test]
 fn d10_moves_minimal() {
-    // Départage : la sous-suite commune {1} est la plus petite pour l'ordre de `DataValue`.
+    // Tie-break: the common subsequence {1} is the smallest for the order of `DataValue`.
     let (a, b) = s10a();
     assert_eq!(
         changes(&a, &b),
@@ -699,7 +699,7 @@ fn d15_presence() {
 fn d16_choice_toggle() {
     let (a, b) = s16();
     let vlans = |v: &str| format!("{}/vlans[.='{v}']", i("a"));
-    // Ordre du schéma (`vlan` avant `vlans`), entrées de la liste système triées.
+    // Schema order (`vlan` before `vlans`), entries of the system list sorted.
     assert_eq!(
         changes(&a, &b),
         vec![
@@ -708,7 +708,7 @@ fn d16_choice_toggle() {
             created(&b, &vlans("30"), None),
         ]
     );
-    // Dans l'autre sens : mêmes changements, quel que soit leur ordre.
+    // In the other direction: same changes, whatever their order.
     let inverse = changes(&b, &a);
     assert_eq!(inverse.len(), 3);
     for expected in [
@@ -739,8 +739,8 @@ fn changes_d17(a: &DataTree, b: &DataTree) -> Vec<Change> {
 #[test]
 fn d17_order_changes() {
     let (a, b) = s17();
-    // Préfixe de l'union : `name-host`, puis les interfaces triées (a : ses feuilles dans l'ordre du
-    // schéma, l'augment ensuite ; b supprimée ; c créée), puis les règles.
+    // Prefix of the union: `name-host`, then the interfaces sorted (a: its leaves in
+    // schema order, the augment after; b removed; c created), then the rules.
     assert_eq!(changes(&a, &b), changes_d17(&a, &b));
 }
 
@@ -759,7 +759,7 @@ fn d18_inverse() {
         assert_eq!(rd.modifies, ri.modifies);
         assert_eq!(rd.moved, ri.moved);
     }
-    // Les positions sont échangées, pas oubliées.
+    // The positions are swapped, not forgotten.
     let (a, b) = s09();
     let inverse = diff(&a, &b).expected().inverse();
     assert_eq!(
@@ -806,12 +806,12 @@ fn conflict(c: &mut DataTree, d: &Difference, path: &str) {
 // exigence: BRIEF-TEST-3
 #[test]
 fn d20_apply_conflict() {
-    // La valeur `prior` diffère.
+    // The value `prior` differs.
     let (a, b) = s04();
     let d = diff(&a, &b).expected();
     let mut c = tree_abbrev(&[(mtu_of("a"), "1500")]);
     conflict(&mut c, &d, &mtu_of("a"));
-    // Le nœud à créer existe déjà.
+    // The node to create already exists.
     let a = tree_abbrev(&[(mtu_of("a"), "1400")]);
     let mut b = a.clone();
     text(&mut b, &mtu_of("c"), "1600");
@@ -819,13 +819,13 @@ fn d20_apply_conflict() {
     let mut c = a.clone();
     text(&mut c, &mtu_of("c"), "1700");
     conflict(&mut c, &d, &i("c"));
-    // Le nœud à supprimer manque.
+    // The node to delete is missing.
     let a = tree_abbrev(&[(mtu_of("a"), "1400"), (mtu_of("b"), "1500")]);
     let b = tree_abbrev(&[(mtu_of("a"), "1400")]);
     let d = diff(&a, &b).expected();
     let mut c = b.clone();
     conflict(&mut c, &d, &i("b"));
-    // Le nœud à supprimer existe mais son contenu diffère.
+    // The node to delete exists but its content differs.
     let mut c = tree_abbrev(&[(mtu_of("a"), "1400"), (mtu_of("b"), "1450")]);
     conflict(&mut c, &d, &i("b"));
     assert_eq!(c.size(), 7);
@@ -892,7 +892,7 @@ fn d21_edition_form() {
     assert_eq!(e.roots, edition_d17(Deletion::Delete));
     let e = d.in_revision(Deletion::Remove);
     assert_eq!(e.roots, edition_d17(Deletion::Remove));
-    // L'édition envoyée produit exactement B.
+    // The edit sent produces exactly B.
     for s in [Deletion::Delete, Deletion::Remove] {
         let mut c = a.clone();
         apply_edition(&mut c, &d.in_revision(s), DefaultOperation::Merge).expected();
@@ -907,7 +907,7 @@ fn d22_edition_reverse_order() {
     let d = diff(&a, &b).expected();
     let e = d.in_revision(Deletion::Delete);
     let entry = |k: u32, next: u32| nd(&r(k), None, None, ins(pos_r(next)), vec![key_r(k)]);
-    // Ordre inverse de B (4, 3, 2, 1) : 2, 3, 4 ; chacune avant l'entrée qui la suit dans B.
+    // Reverse order of B (4, 3, 2, 1): 2, 3, 4; each before the entry that follows it in B.
     assert_eq!(
         e.roots,
         root_edition(vec![entry(2, 1), entry(3, 2), entry(4, 3)])
@@ -916,7 +916,7 @@ fn d22_edition_reverse_order() {
     apply_edition(&mut c, &e, DefaultOperation::Merge).expected();
     equal(&c, &b);
     assert_eq!(order(&c, ROOT, "regle"), list(&["4", "3", "2", "1"]));
-    // Une entrée déplacée en dernier porte `last`.
+    // An entry moved to last carries `last`.
     let (a, b) = s11();
     let e = diff(&a, &b).expected().in_revision(Deletion::Delete);
     assert_eq!(
@@ -949,7 +949,7 @@ fn d23_summary_and_paths() {
     let mut sort = order_changes.clone();
     sort.sort();
     sort.dedup();
-    // Le test est discriminant : l'ordre des changements n'est pas l'ordre trié.
+    // The test is discriminating: the order of the changes is not the sorted order.
     assert_ne!(order_changes, sort);
     assert_eq!(d.touched_paths(), sort);
     assert_eq!(d.touched_paths().len(), 6);
@@ -967,7 +967,7 @@ fn d24_defaults_marked_ignored() {
     assert_eq!(a, b);
     assert!(diff(&a, &b).expected().changes().is_empty());
     assert!(diff(&b, &a).expected().changes().is_empty());
-    // Le nœud marqué existe pour `diff` : sa valeur change.
+    // The marked node exists for `diff`: its value changes.
     let c = tree_abbrev(&[(mtu_of("a"), "9000")]);
     assert_eq!(
         changes(&a, &c),
@@ -998,7 +998,7 @@ fn d25_schemas_different() {
         }
         other => panic!("SchemaDifferent attendu, obtenu {other:?}"),
     }
-    // `apply` compare l'empreinte de l'arbre et celle de la différence.
+    // `apply` compares the fingerprint of the tree and that of the diff.
     let d = diff(&b, &b).expected();
     let prior = a.clone();
     let mut c = a.clone();
@@ -1016,7 +1016,7 @@ fn d25_schemas_different() {
 // exigence: BRIEF-TEST-3
 #[test]
 fn d26_complexity() {
-    // (a) 20 000 interfaces, une seule valeur change.
+    // (a) 20,000 interfaces, only one value changes.
     let mut a = empty();
     for n in 0..20_000 {
         text(&mut a, &mtu_of(&format!("i{n:05}")), "1400");
@@ -1035,7 +1035,7 @@ fn d26_complexity() {
         )]
     );
     assert!(duration < Duration::from_secs(5), "diff trop lent : {duration:?}");
-    // (b) liste `rule` de 10 000 entrées, la 5000e passe en dernier.
+    // (b) list `rule` of 10,000 entries, the 5000th goes last.
     let all: Vec<u32> = (1..=10_000).collect();
     let mut moved_b: Vec<u32> = all.iter().copied().filter(|k| *k != 5000).collect();
     moved_b.push(5000);
@@ -1061,7 +1061,7 @@ fn d27_edition_choice_deletions_first() {
         all.extend(children);
         root_edition(vec![nd(&i("a"), None, None, None, all)])
     };
-    // vlan 10 -> vlans 20, 30 : `delete` de `vlan`, puis les créations.
+    // vlan 10 -> vlans 20, 30: `delete` of `vlan`, then the creations.
     let (a, b) = s16();
     let e = diff(&a, &b).expected().in_revision(Deletion::Delete);
     assert_eq!(
@@ -1081,7 +1081,7 @@ fn d27_edition_choice_deletions_first() {
     let mut c = a.clone();
     apply_edition(&mut c, &e, DefaultOperation::Merge).expected();
     equal(&c, &b);
-    // vlans 20, 30 -> vlan 10 : les `delete` passent avant la création, malgré l'ordre du schéma.
+    // vlans 20, 30 -> vlan 10: the `delete` come before the creation, despite the schema order.
     let e = diff(&b, &a).expected().in_revision(Deletion::Delete);
     assert_eq!(
         e.roots,
@@ -1216,8 +1216,8 @@ fn d30_edition_is_edition_of_same_schema() {
 // exigence: RFC7950-7.8.6-MUST-1
 #[test]
 fn d31_tiebreak_sets_of_multiple_entries() {
-    // Plus longues sous-suites communes : (1, 2) et (3, 4). L'ensemble {1, 2} est le plus petit :
-    // 1 et 2 restent en place, 3 et 4 sont déplacées (dans l'ordre de B).
+    // Longest common subsequences: (1, 2) and (3, 4). The set {1, 2} is the
+    // smallest: 1 and 2 stay in place, 3 and 4 are moved (in B's order).
     let (a, b) = (rules(&[1, 2, 3, 4]), rules(&[3, 4, 1, 2]));
     assert_eq!(
         changes(&a, &b),
@@ -1226,7 +1226,7 @@ fn d31_tiebreak_sets_of_multiple_entries() {
             moved(&r(4), Position::Last, pos_r(1)),
         ]
     );
-    // Sens inverse : la règle est symétrique, {1, 2} reste en place, 3 et 4 sont déplacées.
+    // Reverse direction: the rule is symmetric, {1, 2} stays in place, 3 and 4 are moved.
     assert_eq!(
         changes(&b, &a),
         vec![
@@ -1246,7 +1246,7 @@ fn d32_touched_paths_textual_sort() {
         text(&mut b, &format!("{}/action", r(k)), "refuser");
     }
     let d = diff(&a, &b).expected();
-    // Ordre des changements : celui de B (9 puis 10).
+    // Order of the changes: that of B (9 then 10).
     assert_eq!(
         paths(&d),
         vec![
@@ -1254,7 +1254,7 @@ fn d32_touched_paths_textual_sort() {
             p(&format!("{}/action", r(10)))
         ]
     );
-    // Tri textuel : `[seq='10']` avant `[seq='9']`.
+    // Textual sort: `[seq='10']` before `[seq='9']`.
     assert_eq!(
         d.touched_paths(),
         vec![

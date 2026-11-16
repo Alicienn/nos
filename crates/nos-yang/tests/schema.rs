@@ -1,7 +1,7 @@
-//! Tests d'acceptation verrouillés (WP110T) : interrogation du schéma et des types.
+//! Locked acceptance tests (WP110T): querying the schema and the types.
 //!
-//! Contexte commun : `example-network`, `example-augment` et `example-option` (avec `encryption`), compilés
-//! depuis les modules inventés de `tests/fixtures/context/`.
+//! Common context: `example-network`, `example-augment` and `example-option` (with `encryption`), compiled
+//! from the modules invented in `tests/fixtures/context/`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -130,7 +130,7 @@ fn s01_node_by_path() {
     assert_eq!(mtu.schema_path(), "/ex-reseau:reseau/interface/mtu");
     assert_eq!(mtu.parent(), Some(n("/ex-reseau:reseau/interface")));
     assert_eq!(n("/ex-reseau:reseau").parent(), None);
-    // Un préfixe redondant est toléré en entrée.
+    // A redundant prefix is tolerated on input.
     assert_eq!(
         n("/ex-reseau:reseau/ex-reseau:interface/ex-reseau:mtu"),
         mtu
@@ -206,7 +206,7 @@ fn s03_prefix_required_after_module_change() {
     );
     assert_eq!(interface.child(Some("ex-augment"), "mtu"), None);
     assert_eq!(interface.child(None, "absent"), None);
-    // Les choix ne sont jamais rendus, leurs enfants de données oui.
+    // Choices are never returned; their data children are.
     assert_eq!(interface.child(None, "mode"), None);
     assert_eq!(interface.child(None, "vlan"), Some(iface("vlan")));
 }
@@ -270,7 +270,7 @@ fn s05_config_inherited() {
 fn s06_keys_in_key_order() {
     let neighbor = res("voisin");
     assert_eq!(names(&neighbor.keys()), ["adresse", "vrf"]);
-    // Les feuilles sont définies dans l'ordre inverse.
+    // Leaves are defined in reverse order.
     let children = names(&neighbor.children());
     assert_eq!(children, ["vrf", "adresse"]);
     assert_eq!(names(&res("interface").keys()), ["nom"]);
@@ -307,7 +307,7 @@ fn s08_children_schema_order() {
         .filter(|e| e.module() == "ex-reseau")
         .map(|e| e.name().to_owned())
         .collect();
-    // Les actions viennent après les nœuds de données du même groupe.
+    // Actions come after the data nodes of the same group.
     assert_eq!(
         file,
         [
@@ -329,11 +329,11 @@ fn s08_children_schema_order() {
             "reset",
         ]
     );
-    // L'enfant ajouté par un autre module vient après ceux du module du parent.
+    // The child added by another module comes after those of the parent's module.
     let names_all = names(&data);
     assert_eq!(names_all.last().map(String::as_str), Some("cout"));
     assert_eq!(names_all.len(), file.len() + 1);
-    // Enfants de reseau, dans l'ordre du fichier.
+    // Children of reseau, in file order.
     assert_eq!(
         names(&n("/ex-reseau:reseau").children_data()),
         [
@@ -354,9 +354,9 @@ fn s08_children_schema_order() {
             "trace",
         ]
     );
-    // `trace` vient d'un augment du sous-module (même module) : après les nœuds du texte principal.
+    // `trace` comes from an augment of the submodule (same module): after the nodes of the main text.
     assert_eq!(n("/ex-reseau:reseau/trace").module(), "ex-reseau");
-    // Une feuille n'a pas d'enfants ; rpc : input puis output.
+    // A leaf has no children; rpc: input then output.
     assert!(iface("mtu").children().is_empty());
     assert_eq!(
         names(&n("/ex-reseau:redemarrer").children()),
@@ -412,8 +412,8 @@ fn s10_round_trip_paths() {
     ] {
         assert!(paths.contains(expected), "{expected} non atteint");
     }
-    // Le rang suit le parcours en profondeur, préfixe, des modules implémentés (modules triés,
-    // données puis rpc puis notifications) : il vaut l'indice dans ce parcours.
+    // The rank follows the depth-first, prefix-order traversal of the implemented modules (modules sorted,
+    // data then rpc then notifications): it equals the index in that traversal.
     for (i, x) in all.iter().enumerate() {
         assert_eq!(x.id().rank() as usize, i, "{}", x.schema_path());
     }
@@ -438,7 +438,7 @@ fn s11_credentials() {
     for x in all() {
         assert_eq!(ctx().node_by_id(x.id()), Some(x), "{}", x.schema_path());
     }
-    // Même jeu de modules (même empreinte) compilé à part : un identifiant y désigne le même nœud.
+    // Same module set (same fingerprint) compiled separately: an identifier designates the same node in both.
     let other = build();
     assert_eq!(other.fingerprint(), ctx().fingerprint());
     for x in all() {
@@ -450,7 +450,7 @@ fn s11_credentials() {
             x.schema_path()
         );
     }
-    // Contexte d'une autre empreinte, plus petit : les identifiants hors de son étendue sont refusés.
+    // Context with another fingerprint, smaller: identifiers outside its scope are rejected.
     let small = ContextBuilder::new()
         .add_file(&fixtures().join("ex-yin@2024-03-01.yang"))
         .and_then(|c| c.compile());
@@ -561,7 +561,7 @@ fn s16_bits() {
             ("c".to_owned(), 5)
         ]
     );
-    // Bits déclarés dans un autre ordre que leurs positions : triés par position.
+    // Bits declared in an order other than their positions: sorted by position.
     assert_eq!(
         type_of(res("options")).bits(),
         [
@@ -665,9 +665,9 @@ fn s20_empty_binary_instance() {
 #[test]
 fn s21_effective_defaults() {
     assert_eq!(iface("mtu").defaults(), ["1500"]);
-    // Défaut seulement dans le typedef.
+    // Default only in the typedef.
     assert_eq!(iface("etat").defaults(), ["active"]);
-    // Feuille obligatoire : le défaut du typedef n'est pas donné.
+    // Mandatory leaf: the typedef's default is not given.
     assert!(n("/ex-reseau:reseau/surveillance/etat-requis").mandatory());
     assert_eq!(
         n("/ex-reseau:reseau/surveillance/etat-requis").defaults(),
@@ -677,7 +677,7 @@ fn s21_effective_defaults() {
         n("/ex-reseau:reseau/regle/action").defaults(),
         Vec::<String>::new()
     );
-    // Plusieurs défauts : ordre des énoncés (pas l'ordre alphabétique).
+    // Several defaults: order of the statements (not alphabetical order).
     assert_eq!(res("serveurs").defaults(), ["198.51.100.9", "198.51.100.1"]);
     assert_eq!(iface("description").defaults(), Vec::<String>::new());
     assert_eq!(iface("vlan").defaults(), ["1"]);
@@ -784,7 +784,7 @@ fn s24_canonize_integers_decimal_booleans() {
     for bad in ["True", "1", "0", "", "oui", " true"] {
         refused(active, bad);
     }
-    // Un nœud qui n'est pas une feuille refuse toute valeur.
+    // A node that is not a leaf rejects every value.
     refused(res("interface"), "x");
 }
 
@@ -824,7 +824,7 @@ fn s25_canonize_strings_enum_bits() {
     refused(flags, "a a");
     refused(flags, "a d");
     assert_eq!(canonical(flags, "b").kind, TypeKind::Bits);
-    // Tri par position, pas par nom ni dans l'ordre de la valeur.
+    // Sorted by position, not by name nor in value order.
     accepted(res("options"), "alpha zeta mu", "zeta mu alpha");
     accepted(res("options"), "mu alpha", "mu alpha");
 }
@@ -844,7 +844,7 @@ fn s26_canonize_union_identityref() {
     for bad in ["-1", "4294967296", "Auto", "", "autre"] {
         refused(speed, bad);
     }
-    // Union à membres qui se recouvrent : le premier qui accepte gagne.
+    // Union with overlapping members: the first one that accepts wins.
     let marker = res("repere");
     let v = canonical(marker, "007");
     assert_eq!(v.text, "7");
@@ -925,7 +925,7 @@ fn s28_when_and_roots() {
         ])
     );
     assert_eq!(roots.len(), 3);
-    // Tri par nom de module.
+    // Sorted by module name.
     assert_eq!(roots[0].module(), "ex-option");
     for r in &roots {
         assert!(r.kind().is_data_node());

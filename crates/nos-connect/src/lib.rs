@@ -1,4 +1,4 @@
-//! Connexion aux équipements : NETCONF sur SSH, gNMI, OpenConfig, profils, notifications.
+//! Connection to devices: NETCONF over SSH, gNMI, OpenConfig, profiles, notifications.
 
 pub mod subscriptions;
 pub mod errors;

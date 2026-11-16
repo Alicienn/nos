@@ -1,51 +1,51 @@
-//! Couche OpenConfig (contrat de WP501, réalisation WP514).
+//! OpenConfig layer (contract of WP501, implementation WP514).
 //!
-//! OpenConfig donne **quatre** fonctions communes à plusieurs marques : interfaces, VLAN, BGP et
-//! routage statique (`BRIEF-PROD-5`). La couche construit des fragments `DataTree` conformes aux
-//! modules OpenConfig officiels, à partir d'**intentions** typées, et applique les **déviations** que
-//! le profil déclare pour l'équipement.
+//! OpenConfig provides **four** functions common to several vendors: interfaces,
+//! VLANs, BGP and static routing (`BRIEF-PROD-5`). The layer builds `DataTree` fragments conforming
+//! to the official OpenConfig modules, from typed **intents**, and applies the
+//! **deviations** that the profile declares for the device.
 //!
-//! # Règles
+//! # Rules
 //!
-//! - **Périmètre fermé** : exactement les quatre fonctions de [`CurrentFunction`]. Pas de MPLS, ACL,
-//!   Segment Routing (hors J5).
-//! - **Le natif d'abord** (`BRIEF-PROD-6`) : OpenConfig est une **option**, jamais une traduction
-//!   silencieuse. Une fonction que le profil ne déclare pas est refusée
-//!   ([`ConnectionError::UnsupportedFunction`]), sans repli vers un modèle natif.
-//! - Une déviation est **déclarée dans le profil** (YAML), jamais codée en dur pour une marque.
-//! - Un fragment est **validé** contre le schéma avant d'être rendu ; une intention hors plage est
-//!   refusée avant toute construction ([`ConnectionError::IntentInvalid`]).
-//! - Fonctions pures et déterministes ; aucune entrée-sortie.
+//! - **Closed scope**: exactly the four functions of
+//!   [`CurrentFunction`]. No MPLS, ACL, Segment Routing (outside J5).
+//! - **Native first** (`BRIEF-PROD-6`): OpenConfig is an **option**, never a
+//!   silent translation. A function the profile does not declare is
+//!   refused ([`ConnectionError::UnsupportedFunction`]), without fallback to a native model.
+//! - A deviation is **declared in the profile** (YAML), never hard-coded for a vendor.
+//! - A fragment is **validated** against the schema before being rendered;
+//!   an out-of-range intent is refused before any construction ([`ConnectionError::IntentInvalid`]).
+//! - Pure and deterministic functions; no I/O.
 //!
-//! # Valeurs implicites des fragments (fixées ici, pas laissées à l'implémenteur)
+//! # Implicit fragment values (fixed here, not left to the implementer)
 //!
-//! - **Instance de réseau** : `network-instance` de nom `DEFAULT`, `type` `DEFAULT_INSTANCE` (BGP et
-//!   routes statiques y vivent).
-//! - **Protocoles** : BGP : `protocol` d'`identifier` `BGP` et de `name` `BGP` ; routes statiques :
-//!   `identifier` `STATIC` et `name` `STATIC`. Un autre nom d'instance est une déviation du profil.
-//! - **Sous-interface** : `index` `0` quand l'intention n'en donne pas ; l'adresse IPv4 va dans
-//!   `subinterfaces/subinterface[index]/openconfig-if-ip:ipv4/addresses`. `enabled` est toujours écrit.
-//! - **BGP** : `global/config` : `as` et `router-id` ; chaque voisin : `neighbor-address`, `peer-as`,
-//!   et un `afi-safi` `IPV4_UNICAST` (voisin IPv4) ou `IPV6_UNICAST` (voisin IPv6) **activé**
-//!   (`enabled: true`).
-//! - **Sémantique des voisins** : le fragment dit les voisins **voulus** ; il n'en retire aucun. Un
-//!   voisin qui disparaît de l'intention disparaît de la configuration par la différence de M4 sur la
-//!   configuration voulue complète, pas par la couche OpenConfig. Même règle pour les ports d'un VLAN
-//!   et les sous-interfaces.
-//! - **Routes statiques** : `static` de clé `prefix` (`a.b.c.d/n`), un `next-hop` d'`index` `0`
-//!   avec `next-hop` = adresse du saut.
-//! - **VLAN** : `vlan` de clé `vlan-id` ; l'affectation d'un port d'accès passe par
-//!   `openconfig-vlan` sous `interface/ethernet/switched-vlan` (`interface-mode` `ACCESS`,
-//!   `access-vlan`).
-//! - **Type d'interface** : `config/type` vaut `iana-if-type:ethernetCsmacd` pour les noms
-//!   Ethernet reconnus ; les autres familles de noms n'ont pas de type implicite.
+//! - **Network instance**: `network-instance` named `DEFAULT`, `type`
+//!   `DEFAULT_INSTANCE` (BGP and static routes live there).
+//! - **Protocols**: BGP: `protocol` of `identifier` `BGP` and of `name` `BGP`; static routes:
+//!   `identifier` `STATIC` and `name` `STATIC`. Another instance name is a profile deviation.
+//! - **Subinterface**: `index` `0` when the intent does not give
+//!   one; the IPv4 address goes into `subinterfaces/subinterface[index]/openconfig-if-ip:ipv4/addresses`. `enabled` is always written.
+//! - **BGP**: `global/config`: `as` and `router-id`; each neighbor:
+//!   `neighbor-address`, `peer-as`, and an `afi-safi` `IPV4_UNICAST` (IPv4 neighbor) or
+//!   `IPV6_UNICAST` (IPv6 neighbor) **enabled** (`enabled: true`).
+//! - **Neighbor semantics**: the fragment states the **wanted** neighbors; it
+//!   removes none. A neighbor that disappears from the intent disappears from the
+//!   configuration through the M4 difference on the complete wanted configuration,
+//!   not through the OpenConfig layer. Same rule for VLAN ports and subinterfaces.
+//! - **Static routes**: `static` with key `prefix` (`a.b.c.d/n`), a
+//!   `next-hop` of `index` `0` with `next-hop` = next-hop address.
+//! - **VLAN**: `vlan` with key `vlan-id`; the
+//!   assignment of an access port goes through
+//!   `openconfig-vlan` under `interface/ethernet/switched-vlan` (`interface-mode` `ACCESS`, `access-vlan`).
+//! - **Interface type**: `config/type` is `iana-if-type:ethernetCsmacd` for recognized Ethernet
+//!   names; other name families have no implicit type.
 //!
-//! # Déviations et lecture
+//! # Deviations and reading
 //!
-//! Une déviation s'applique à l'**écriture** (`apply_deviations`) **et** se défait à la
-//! **relecture** (`invert_deviations`) : sinon la différence de M4 verrait un écart permanent. `Relocate`
-//! se remet à sa place ; `Fix` : la valeur fixée relue est retirée ; `Ignore` : le nœud n'existe pas
-//! côté équipement, il est réintroduit absent (rien à faire) ; `Restrict` : sans inverse.
+//! A deviation applies on **write** (`apply_deviations`) **and** is undone on **re-read** (`invert_deviations`):
+//! otherwise the M4 difference would see a permanent drift. `Relocate` returns to its
+//! place; `Fix`: the fixed value read back is removed; `Ignore`: the node does not exist
+//! on the device side, it is reintroduced absent (nothing to do); `Restrict`: no inverse.
 //!
 //! ```no_run
 //! use nos_connect::openconfig::{build_fragment, Intention, IntentionVlan};
@@ -69,7 +69,7 @@ use crate::errors::ConnectionError;
 use crate::profile::ActionDeviation;
 use crate::profile::{DeviationOpenconfig, DeviceProfile};
 
-/// Les quatre fonctions courantes (`BRIEF-PROD-5`).
+/// The four common functions (`BRIEF-PROD-5`).
 ///
 /// ```
 /// use nos_connect::openconfig::CurrentFunction;
@@ -78,18 +78,18 @@ use crate::profile::{DeviationOpenconfig, DeviceProfile};
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CurrentFunction {
-    /// Interfaces et sous-interfaces (`openconfig-interfaces`).
+    /// Interfaces and sub-interfaces (`openconfig-interfaces`).
     Interfaces,
-    /// BGP (`openconfig-network-instance`, protocole BGP).
+    /// BGP (`openconfig-network-instance`, BGP protocol).
     Bgp,
     /// VLAN (`openconfig-vlan`).
     Vlan,
-    /// Routes statiques (`openconfig-network-instance`, protocole STATIC).
+    /// Static routes (`openconfig-network-instance`, STATIC protocol).
     StaticRouting,
 }
 
 impl CurrentFunction {
-    /// Nom employé dans le YAML et les erreurs : `interfaces`, `bgp`, `vlan`, `routage-fixed`.
+    /// Name used in the YAML and in errors: `interfaces`, `bgp`, `vlan`, `routage-fixed`.
     ///
     /// ```
     /// use nos_connect::openconfig::CurrentFunction;
@@ -104,7 +104,7 @@ impl CurrentFunction {
         }
     }
 
-    /// Lit un nom (sensible à la casse) ; `None` s'il n'est pas l'un des quatre.
+    /// Reads a name (case-sensitive); `None` if it is not one of the four.
     ///
     /// ```
     /// use nos_connect::openconfig::CurrentFunction;
@@ -120,7 +120,7 @@ impl CurrentFunction {
         }
     }
 
-    /// Les quatre fonctions, dans l'ordre de la déclaration.
+    /// The four functions, in declaration order.
     ///
     /// ```
     /// use nos_connect::openconfig::CurrentFunction;
@@ -136,7 +136,7 @@ impl CurrentFunction {
     }
 }
 
-/// Description d'une fonction du catalogue.
+/// Description of a catalog function.
 ///
 /// ```
 /// use nos_connect::openconfig::{OpenConfigCatalog, CurrentFunction};
@@ -146,16 +146,16 @@ impl CurrentFunction {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FunctionDescriptor {
-    /// Fonction décrite.
+    /// Described function.
     pub function: CurrentFunction,
-    /// Modules YANG racines (`openconfig-interfaces`, `openconfig-vlan`,
-    /// `openconfig-network-instance` pour BGP et le routage statique).
+    /// Root YANG modules (`openconfig-interfaces`, `openconfig-vlan`,
+    /// `openconfig-network-instance` for BGP and static routing).
     pub root_modules: &'static [&'static str],
-    /// Résumé en une phrase.
+    /// One-sentence summary.
     pub summary: &'static str,
 }
 
-/// Catalogue des quatre fonctions. Statique : pas de fichier à lire.
+/// Catalog of the four functions. Static: no file to read.
 ///
 /// ```
 /// use nos_connect::openconfig::OpenConfigCatalog;
@@ -167,7 +167,7 @@ pub struct OpenConfigCatalog {
 }
 
 impl OpenConfigCatalog {
-    /// Le catalogue du projet (test `c01`).
+    /// The project catalog (test `c01`).
     ///
     /// ```
     /// use nos_connect::openconfig::OpenConfigCatalog;
@@ -200,7 +200,7 @@ impl OpenConfigCatalog {
         }
     }
 
-    /// Les descripteurs, dans l'ordre de [`CurrentFunction::all_of_them`].
+    /// The descriptors, in the order of [`CurrentFunction::all_of_them`].
     ///
     /// ```
     /// use nos_connect::openconfig::OpenConfigCatalog;
@@ -210,7 +210,7 @@ impl OpenConfigCatalog {
         &self.descriptors
     }
 
-    /// Le descripteur d'une fonction.
+    /// The descriptor of a function.
     ///
     /// ```
     /// use nos_connect::openconfig::{OpenConfigCatalog, CurrentFunction};
@@ -227,9 +227,9 @@ impl OpenConfigCatalog {
     }
 }
 
-/// Ce qu'un profil prend en charge, calculé depuis sa section `openconfig` (test `c02`).
+/// What a profile supports, computed from its `openconfig` section (test `c02`).
 ///
-/// Un profil sans section `openconfig` (Nokia SR OS) ne prend en charge **aucune** fonction.
+/// A profile without a `openconfig` section (Nokia SR OS) supports **no** function.
 ///
 /// ```no_run
 /// use nos_connect::openconfig::{CurrentFunction, ProfileSupport};
@@ -246,8 +246,8 @@ pub struct ProfileSupport {
 }
 
 impl ProfileSupport {
-    /// Lit la section `openconfig` du profil : une fonction est prise en charge si **tous** les modules
-    /// racines de son descripteur sont dans `openconfig.modules` du profil.
+    /// Reads the `openconfig` section of the profile: a function is supported if **all** the root modules
+    /// of its descriptor are in `openconfig.modules` of the profile.
     ///
     /// ```no_run
     /// # fn exemple(profile: &nos_connect::profile::DeviceProfile) {
@@ -279,7 +279,7 @@ impl ProfileSupport {
         }
     }
 
-    /// Nom du profil.
+    /// Profile name.
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_connect::openconfig::ProfileSupport) -> &str { p.profile() }
@@ -288,7 +288,7 @@ impl ProfileSupport {
         &self.profile
     }
 
-    /// Fonctions prises en charge.
+    /// Supported functions.
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_connect::openconfig::ProfileSupport) -> usize { p.functions().len() }
@@ -297,7 +297,7 @@ impl ProfileSupport {
         &self.functions
     }
 
-    /// La fonction est-elle prise en charge ?
+    /// Is the function supported?
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_connect::openconfig::ProfileSupport) -> bool { p.takes_charge(nos_connect::openconfig::CurrentFunction::Vlan) }
@@ -306,11 +306,11 @@ impl ProfileSupport {
         self.functions.contains(&function)
     }
 
-    /// Exige une fonction.
+    /// Requires a function.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ConnectionError::UnsupportedFunction`] (`profile`, `function` = nom de la fonction) ; test
+    /// [`ConnectionError::UnsupportedFunction`] (`profile`, `function` = function name) ; test
     /// `f06`.
     ///
     /// ```no_run
@@ -329,7 +329,7 @@ impl ProfileSupport {
         }
     }
 
-    /// Déviations déclarées pour une fonction, dans l'ordre du profil.
+    /// Deviations declared for a function, in profile order.
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_connect::openconfig::ProfileSupport) -> usize { p.deviations_of(nos_connect::openconfig::CurrentFunction::Vlan).len() }
@@ -342,7 +342,7 @@ impl ProfileSupport {
     }
 }
 
-/// Une adresse IPv4 de sous-interface.
+/// An IPv4 sub-interface address.
 ///
 /// ```
 /// use std::net::Ipv4Addr;
@@ -352,13 +352,13 @@ impl ProfileSupport {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ipv4Address {
-    /// Adresse.
+    /// Address.
     pub address: Ipv4Addr,
-    /// Longueur du préfixe, 1 à 32.
+    /// Prefix length, 1 to 32.
     pub length: u8,
 }
 
-/// Une sous-interface.
+/// A sub-interface.
 ///
 /// ```
 /// use nos_connect::openconfig::SubInterface;
@@ -367,16 +367,16 @@ pub struct Ipv4Address {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubInterface {
-    /// Indice (0 par défaut en OpenConfig).
+    /// Index (0 by default in OpenConfig).
     pub index_value: u32,
-    /// Adresse IPv4, ou `None`.
+    /// IPv4 address, or `None`.
     pub ipv4_address: Option<Ipv4Address>,
 }
 
-/// Intention « interface » (test `f01`).
+/// "interface" intent (test `f01`).
 ///
-/// Plages : `name` non vide (au plus 255 caractères) ; `mtu` de 68 à 65 535 si présent ;
-/// `description` au plus 255 caractères ; au plus 4 096 sous-interfaces.
+/// Ranges: `name` non-empty (at most 255 characters); `mtu` from 68 to 65 535 if present;
+/// `description` at most 255 characters; at most 4 096 sub-interfaces.
 ///
 /// ```
 /// use nos_connect::openconfig::IntentionInterface;
@@ -385,7 +385,7 @@ pub struct SubInterface {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntentionInterface {
-    /// Nom de l'interface (clé).
+    /// Interface name (key).
     pub name: String,
     /// Description.
     pub description: Option<String>,
@@ -393,12 +393,12 @@ pub struct IntentionInterface {
     pub active: bool,
     /// MTU.
     pub mtu: Option<u32>,
-    /// Sous-interfaces.
+    /// Sub-interfaces.
     pub sub_interfaces: Vec<SubInterface>,
 }
 
-/// Intention « VLAN » (test `f02`). Plages : `id` de 1 à 4 094 ; `name` au plus 128 caractères ; ports
-/// non vides, sans doublon.
+/// "VLAN" intent (test `f02`). Ranges: `id` from 1 to 4 094; `name` at most 128 characters; ports
+/// non-empty, without duplicates.
 ///
 /// ```
 /// use nos_connect::openconfig::IntentionVlan;
@@ -407,15 +407,15 @@ pub struct IntentionInterface {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntentionVlan {
-    /// Numéro de VLAN.
+    /// VLAN number.
     pub id: u16,
-    /// Nom.
+    /// Name.
     pub name: Option<String>,
-    /// Ports d'accès affectés au VLAN.
+    /// Access ports assigned to the VLAN.
     pub access_ports: Vec<String>,
 }
 
-/// Un voisin BGP.
+/// A BGP neighbor.
 ///
 /// ```
 /// use std::net::{IpAddr, Ipv4Addr};
@@ -425,16 +425,16 @@ pub struct IntentionVlan {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BgpNeighbor {
-    /// Adresse du voisin.
+    /// Neighbor address.
     pub address: IpAddr,
-    /// Numéro d'AS distant, 1 à 4 294 967 295.
+    /// Remote AS number, 1 to 4 294 967 295.
     pub as_remote: u32,
     /// Description.
     pub description: Option<String>,
 }
 
-/// Intention « BGP » (test `f03`). Plages : `as_local` de 1 à 4 294 967 295 ; au plus 10 000 voisins,
-/// sans adresse en double.
+/// "BGP" intent (test `f03`). Ranges: `as_local` from 1 to 4 294 967 295; at most 10 000 neighbors,
+/// without duplicate addresses.
 ///
 /// ```
 /// use std::net::Ipv4Addr;
@@ -446,14 +446,14 @@ pub struct BgpNeighbor {
 pub struct IntentionBgp {
     /// AS local.
     pub as_local: u32,
-    /// Identifiant du routeur.
+    /// Router identifier.
     pub id_router: Ipv4Addr,
-    /// Voisins.
+    /// Neighbors.
     pub neighbors: Vec<BgpNeighbor>,
 }
 
-/// Intention « route statique » (test `f04`). Le préfixe est de la même famille (IPv4 ou IPv6) que le
-/// prochain saut ; longueur de 0 à 32 (IPv4) ou 0 à 128 (IPv6).
+/// "static route" intent (test `f04`). The prefix is of the same family (IPv4 or IPv6) as the next hop;
+/// length from 0 to 32 (IPv4) or 0 to 128 (IPv6).
 ///
 /// ```
 /// use std::net::{IpAddr, Ipv4Addr};
@@ -463,15 +463,15 @@ pub struct IntentionBgp {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaticRoutingIntent {
-    /// Adresse du préfixe.
+    /// Prefix address.
     pub path_prefix: IpAddr,
-    /// Longueur du préfixe.
+    /// Prefix length.
     pub length: u8,
-    /// Prochain saut.
+    /// Next hop.
     pub next_hop: IpAddr,
 }
 
-/// Intention d'une des quatre fonctions.
+/// Intent of one of the four functions.
 ///
 /// ```
 /// use nos_connect::openconfig::{CurrentFunction, Intention, IntentionVlan};
@@ -486,12 +486,12 @@ pub enum Intention {
     Vlan(IntentionVlan),
     /// BGP.
     Bgp(IntentionBgp),
-    /// Route statique.
+    /// Static route.
     StaticRoute(StaticRoutingIntent),
 }
 
 impl Intention {
-    /// Fonction de l'intention.
+    /// Function of the intent.
     ///
     /// ```
     /// use nos_connect::openconfig::{CurrentFunction, Intention, IntentionVlan};
@@ -506,13 +506,13 @@ impl Intention {
         }
     }
 
-    /// Contrôle les plages décrites sur chaque type d'intention, **sans** schéma (VLAN 4096 et MTU
-    /// 100 000 sont refusés ici : test `f07`, propriété `p02`).
+    /// Checks the ranges described on each intent type, **without** schema (VLAN 4096 and MTU
+    /// 100 000 are refused here: test `f07`, property `p02`).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ConnectionError::IntentInvalid`] pour le **premier** champ fautif dans l'ordre de
-    /// déclaration des champs ; `reason` donne la valeur reçue et la plage permise. Ne panique jamais.
+    /// [`ConnectionError::IntentInvalid`] for the **first** faulty field in declaration order of the fields;
+    /// `reason` gives the received value and the allowed range. Never panics.
     ///
     /// ```no_run
     /// use nos_connect::openconfig::{Intention, IntentionVlan};
@@ -701,19 +701,19 @@ impl Intention {
     }
 }
 
-/// Construit le fragment `DataTree` d'une intention, **validé** contre `context`, avec les
-/// déviations du profil appliquées.
+/// Builds the `DataTree` fragment of an intent, **validated** against `context`, with the
+/// profile deviations applied.
 ///
-/// Ordre : `Intention::validate` ; le profil prend-il la fonction en charge
-/// ([`ProfileSupport::require`]) ; construction depuis les modules officiels ; déviations dans
-/// l'ordre du profil ; validation de M2 (`validate` en portée `Config`). Fonction pure : même entrée,
-/// même arbre. Deux profils qui ne diffèrent que par leurs déviations donnent deux fragments qui ne
-/// diffèrent que par elles (`f05`).
+/// Order: `Intention::validate`; does the profile support the function
+/// ([`ProfileSupport::require`]); construction from the official modules; deviations in
+/// profile order; validation of M2 (`validate` in scope `Config`). Pure function: same input,
+/// same tree. Two profiles that differ only by their deviations give two fragments that
+/// differ only by them (`f05`).
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// [`ConnectionError::IntentInvalid`], [`ConnectionError::UnsupportedFunction`],
-/// [`ConnectionError::Data`] (le schéma refuse un nœud : module OpenConfig absent du contexte).
+/// [`ConnectionError::Data`] (the schema refuses a node: OpenConfig module absent from the context).
 ///
 /// ```no_run
 /// use nos_connect::openconfig::{build_fragment, Intention, StaticRoutingIntent};
@@ -862,14 +862,14 @@ pub fn build_fragment(
     Ok(tree)
 }
 
-/// Défait les déviations d'un profil sur une configuration **relue** de l'équipement, pour retrouver la
-/// forme OpenConfig standard que M4 compare à la configuration voulue (inverse de
-/// [`apply_deviations`], règles dans la documentation du module). Appliquer puis inverser un
-/// fragment donne le fragment de départ, sauf pour `Ignore` et `Restrict` (propriété `p05`).
+/// Undoes the deviations of a profile on a **read-back** configuration of the device, to recover the
+/// standard OpenConfig form that M4 compares with the desired configuration (inverse of
+/// [`apply_deviations`], rules in the module documentation). Applying then inverting a
+/// fragment gives back the starting fragment, except for `Ignore` and `Restrict` (property `p05`).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`ConnectionError::Data`] si une déviation désigne un chemin absent du schéma.
+/// [`ConnectionError::Data`] if a deviation designates a path absent from the schema.
 ///
 /// ```no_run
 /// # fn exemple(profile: &nos_connect::profile::DeviceProfile, reread: nos_data::tree::DataTree) -> Result<(), nos_connect::errors::ConnectionError> {
@@ -885,12 +885,12 @@ pub fn invert_deviations(
     transform_deviations(profile, function, reread, false)
 }
 
-/// Applique les déviations d'un profil à un fragment déjà construit (étape exposée pour les tests et
-/// pour WP513).
+/// Applies the deviations of a profile to an already-built fragment (step exposed for the tests and
+/// for WP513).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`ConnectionError::Data`] si une déviation désigne un chemin absent du schéma.
+/// [`ConnectionError::Data`] if a deviation designates a path absent from the schema.
 ///
 /// ```no_run
 /// # fn exemple(profile: &nos_connect::profile::DeviceProfile, f: nos_data::tree::DataTree) -> Result<(), nos_connect::errors::ConnectionError> {
@@ -990,7 +990,7 @@ fn deviation_path(
         });
     }
     let schema = schema_path(&wanted);
-    // Vérifie le chemin même si l'instance n'existe pas dans les données.
+    // Checks the path even if the instance does not exist in the data.
     let schema_node = tree.schema().node(&normalized).map_err(|_| {
         ConnectionError::Data(nos_data::errors::DataError::UnknownPath {
             path: wanted.clone(),
@@ -1226,7 +1226,7 @@ mod tests {
         ));
     }
 
-    // exigence-na: BRIEF-PROD-5 L'ordre inverse d'annulation des déviations est un détail interne absent du brief.
+    // exigence-na: BRIEF-PROD-5 The reverse order of undoing deviations is an internal detail absent from the brief.
     #[test]
     fn reading_undone_deviations_in_reverse_order() {
         let ctx = test_context();
@@ -1294,7 +1294,7 @@ mod tests {
         assert_eq!(leaves_test(&inverse), leaves_test(&standard_moved));
     }
 
-    // exigence-na: BRIEF-PROD-5 La validation des noms sans échappement est un détail interne absent du brief.
+    // exigence-na: BRIEF-PROD-5 Validation of names without escaping is an internal detail absent from the brief.
     #[test]
     fn not_escapable_names_refused_without_widening_keys() {
         let ctx = test_context();
@@ -1313,13 +1313,13 @@ mod tests {
         }
     }
 
-    // exigence-na: BRIEF-PROD-5 Les plafonds précis des ports VLAN sont un détail interne absent du brief.
+    // exigence-na: BRIEF-PROD-5 The precise caps on VLAN ports are an internal detail absent from the brief.
     #[test]
     fn vlan_rejects_count_and_length_of_ports_beyond_caps() {
         let mut ports = IntentionVlan {
             id: 10,
             name: None,
-            // Noms distincts : sans le plafond, aucun autre contrôle ne refuserait cette liste.
+            // Distinct names: without the cap, no other check would refuse this list.
             access_ports: (0..4097).map(|i| format!("e{i}")).collect(),
         };
         assert!(
@@ -1331,14 +1331,14 @@ mod tests {
         assert!(
             matches!(Intention::Vlan(ports.clone()).validate(), Err(ConnectionError::IntentInvalid { ref field, .. }) if field == "ports_acces")
         );
-        // Une barre oblique inverse serait écrite `a\\b` dans le chemin (aucun échappement entre apostrophes).
+        // A backslash would be written `a\\b` in the path (no escaping between single quotes).
         ports.access_ports = vec!["a\\b".to_owned()];
         assert!(
             matches!(Intention::Vlan(ports).validate(), Err(ConnectionError::IntentInvalid { ref field, .. }) if field == "ports_acces")
         );
     }
 
-    // exigence-na: BRIEF-PROD-5 Le refus des prédicats dans les déviations est un détail interne absent du brief.
+    // exigence-na: BRIEF-PROD-5 Refusing predicates in deviations is an internal detail absent from the brief.
     #[test]
     fn deviation_with_predicate_is_refused_explicitly() {
         let ctx = test_context();
@@ -1413,7 +1413,7 @@ mod tests {
         }
     }
 
-    // exigence-na: BRIEF-PROD-5 Le comportement précis des déviations est un détail interne absent du brief.
+    // exigence-na: BRIEF-PROD-5 The precise behavior of deviations is an internal detail absent from the brief.
     #[test]
     fn relocate_to_self_keeps_value_and_container_is_refused() {
         let ctx = test_context();
@@ -1449,7 +1449,7 @@ mod tests {
         ));
     }
 
-    // exigence-na: BRIEF-PROD-5 La longueur des messages d'erreur est un détail interne absent du brief.
+    // exigence-na: BRIEF-PROD-5 The length of error messages is an internal detail absent from the brief.
     #[test]
     fn error_does_not_reproduce_port_name_of_several_mib() {
         let long = "p".repeat(2_000_000);

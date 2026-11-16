@@ -1,12 +1,12 @@
-//! Tests d'acceptation verrouillés de WP515T : kit de conformité des profils et niveaux de support
-//! (`nos_testkit::conformance`, contrat WP502).
+//! Locked acceptance tests of WP515T: conformity kit for profiles and support levels
+//! (`nos_testkit::conformance`, contract WP502).
 //!
-//! Les tests ne s'appuient que sur l'API publique du contrat. Le serveur (`ServerDriver`) et
-//! l'équipement (`DeviceProbe`) sont remplacés par de **faux** qui partagent un même « monde »
-//! (configuration JSON RFC 7951, journal des `Set` reçus, mutisme) et qui savent injecter chaque
-//! défaut visé (plan faux, écriture perdue, résidu, non-atomicité, écart non vu, serveur bloqué...).
-//! Les profils et fragments sont **inventés** et écrits à l'exécution dans des dossiers temporaires.
-//! Ils échouent tant que WP515 n'est pas codé (`unimplemented!`).
+//! The tests rely only on the public API of the contract. The server (`ServerDriver`) and the
+//! device (`DeviceProbe`) are replaced by **fakes** that share a same "world" (RFC 7951 JSON
+//! configuration, log of received `Set`, silence) and that know how to inject each
+//! targeted defect (wrong plan, lost write, residue, non-atomicity, unseen drift,
+//! blocked server...). The profiles and fragments are **invented** and written at
+//! run time into temporary folders. They fail as long as WP515 is not coded (`unimplemented!`).
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -42,7 +42,7 @@ type Edit = fn(&mut Value);
 const TIMESTAMP: &str = "2026-11-13T09:00:00Z";
 
 // ---------------------------------------------------------------------------------------------
-// Dossiers temporaires et fichiers
+// Temporary folders and files
 // ---------------------------------------------------------------------------------------------
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -98,7 +98,7 @@ fn read_registry(path: &Path) -> Result<Value, Box<dyn Error>> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Profils et fragments inventés
+// Invented profiles and fragments
 // ---------------------------------------------------------------------------------------------
 
 const GNMI_PROFILE: &str = "\
@@ -189,7 +189,7 @@ fn config_initial() -> Value {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Chemins et modèle JSON du faux équipement
+// Paths and JSON model of the fake device
 // ---------------------------------------------------------------------------------------------
 
 fn internal_error(reason: impl Into<String>) -> TestkitError {
@@ -220,7 +220,7 @@ fn element(segment: &str) -> Result<ControlItem, TestkitError> {
     })
 }
 
-/// Analyse `[origin:]/a/b[k=v]`. `origin` (s'il est donné) l'emporte sur celle du texte.
+/// Parses `[origin:]/a/b[k=v]`. `origin` (if given) takes precedence over the one from the text.
 fn path(text: &str, origin: Option<&str>) -> Result<ControlPath, TestkitError> {
     let (origine_texte, body) = match text.find(':') {
         Some(i) if !text.starts_with('/') => (Some(text[..i].to_string()), &text[i + 1..]),
@@ -323,7 +323,7 @@ fn delete(node: &mut Value, elems: &[ControlItem], residual: bool) {
     };
     if remains.is_empty() {
         if residual {
-            // Défaut injecté : ne retire que la sous-arborescence `config` (l'entrée reste).
+            // Injected defect: removes only the `config` subtree (the entry stays).
             for e in tab.iter_mut().filter(|e| key_matches(e, &head.keys)) {
                 if let Some(o) = e.as_object_mut() {
                     o.remove("config");
@@ -371,7 +371,7 @@ fn invert_lists(node: &mut Value) {
     }
 }
 
-/// Règle de validation du faux équipement : la feuille `mtu` doit être un nombre.
+/// Validation rule of the fake device: the leaf `mtu` must be a number.
 fn value_invalid(c: &ControlPath, value: &Value) -> bool {
     let leaf_mtu = c.elements.last().is_some_and(|e| e.name == "mtu");
     (leaf_mtu && !value.is_number())
@@ -402,10 +402,10 @@ fn falsify(value: &Value, active: bool) -> Value {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Le monde partagé : faux équipement, faux serveur
+// The shared world: fake device, fake server
 // ---------------------------------------------------------------------------------------------
 
-/// Défauts injectables (tous faux par défaut : monde nominal).
+/// Injectable defects (all false by default: nominal world).
 #[derive(Clone, Default)]
 struct Defaults {
     plan_false_value: bool,
@@ -501,7 +501,7 @@ impl State {
         Ok(None)
     }
 
-    /// Un `Set` arrive à l'équipement. `Ok(Err(message))` : refusé par la cible.
+    /// A `Set` reaches the device. `Ok(Err(message))`: refused by the target.
     fn receive_set(
         &mut self,
         ops: &OperationsFragment,
@@ -653,8 +653,8 @@ struct FakeServer {
 }
 
 impl FakeServer {
-    /// Si la cible est muette : un serveur nominal rend une erreur de délai vite ; un serveur
-    /// défaillant se bloque.
+    /// If the target is silent: a nominal server returns
+    /// a timeout error quickly; a faulty server hangs.
     async fn guard_silent(&self) -> Result<(), TestkitError> {
         let (silent, blocked) = {
             let e = self.world.lock();
@@ -693,7 +693,7 @@ impl ServerDriver for FakeServer {
             self.guard_silent().await?;
             let mut e = self.world.lock();
             if e.d.set_during_plan {
-                // Défaut : « afficher » écrit réellement.
+                // Default: "display" really writes.
                 let _ = e.receive_set(operations, origin)?;
             }
             plan_from(operations, origin, &e.d)
@@ -917,7 +917,7 @@ impl DeviceProbe for FakeProbe {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Le banc : profil sur disque + faux + options
+// The testbed: profile on disk + fakes + options
 // ---------------------------------------------------------------------------------------------
 
 struct Bench {
@@ -1057,7 +1057,7 @@ impl Bench {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Rapports de synthèse (sans passer par un audit)
+// Summary reports (without going through an audit)
 // ---------------------------------------------------------------------------------------------
 
 fn outcome(c: KitControl, verdict: Verdict) -> ControlResult {
@@ -1152,7 +1152,7 @@ fn yaml_registry(entries: &[String]) -> String {
 }
 
 // =============================================================================================
-// Fragments (format et confinement)
+// Fragments (format and confinement)
 // =============================================================================================
 
 // exigence: BRIEF-PROD-4
@@ -1186,7 +1186,7 @@ fn k00_fragments_format_and_confinement() -> Res {
     assert!(f.return_to_empty.is_some());
     assert!(f.invalid.is_some());
 
-    // Champ inconnu, `value` et `absent` ensemble, noms de secret : refusés.
+    // Unknown field, `value` and `absent` together, secret names: refused.
     let unknown = format!("{FRAGMENT_INTERFACE}champ_inconnu: 1\n");
     assert!(FragmentKit::from_yaml(&unknown, "a.yaml").is_err());
     let two = FRAGMENT_INTERFACE.replace("    absent: true", "    value: 1\n    absent: true");
@@ -1199,7 +1199,7 @@ fn k00_fragments_format_and_confinement() -> Res {
         );
     }
 
-    // Plus de 1 000 opérations : refusé.
+    // More than 1,000 operations: refused.
     let mut bulk = String::from("format: 1\nname: gros\napply:\n  updates:\n");
     for i in 0..1001 {
         bulk.push_str(&format!(
@@ -1209,7 +1209,7 @@ fn k00_fragments_format_and_confinement() -> Res {
     bulk.push_str("expected: []\n");
     assert!(FragmentKit::from_yaml(&bulk, "gros.yaml").is_err());
 
-    // Confinement : `..`, fichier absent, dossier au lieu d'un fichier.
+    // Confinement: `..`, missing file, folder instead of a file.
     let folder = Folder::new()?;
     let root = folder.path().join("profils").join("p");
     write(&root, "fragments/ok.yaml", FRAGMENT_INTERFACE)?;
@@ -1230,14 +1230,14 @@ fn k00_fragments_format_and_confinement() -> Res {
 }
 
 // =============================================================================================
-// Contrôles KIT-01 à KIT-14
+// Checks KIT-01 to KIT-14
 // =============================================================================================
 
 // exigence: BRIEF-PROD-4
 #[tokio::test]
 async fn k01_control_format_invalid() -> Res {
     let bench = Bench::gnmi(TargetNature::TestkitSimulator)?;
-    // Nominal : la lecture indépendante voit ce que le profil déclare.
+    // Nominal: the independent read sees what the profile declares.
     assert_eq!(bench.seen.name, "banc-gnmi");
     assert_eq!(bench.seen.transports.len(), 1);
     assert_eq!(
@@ -1302,13 +1302,13 @@ async fn k01_control_format_invalid() -> Res {
             Some((KitControl::Kit01, Verdict::Failed)),
             "{name}"
         );
-        // L'échec de KIT-01 arrête tout : les autres contrôles sont absents.
+        // The failure of KIT-01 stops everything: the other checks are absent.
         assert_eq!(r.checks().len(), 1, "{name}");
         assert_eq!(r.exit_code(), 1, "{name}");
         assert_eq!(r.level_reached(), SupportLevel::Community, "{name}");
     }
 
-    // La lecture seule refuse aussi les trois fautes de structure les plus nettes.
+    // Read-only mode also refuses the three clearest structural faults.
     let bench = Bench::gnmi(TargetNature::TestkitSimulator)?;
     for text in [&variants[0].1, &variants[1].1, &variants[2].1] {
         write(bench.root(), "profil.yaml", text)?;
@@ -1317,11 +1317,11 @@ async fn k01_control_format_invalid() -> Res {
             Err(TestkitError::Profile { .. })
         ));
     }
-    // Fichier de profil trop gros (plus de 1 Mio).
+    // Profile file too large (more than 1 MiB).
     let bulk = format!("{GNMI_PROFILE}# {}\n", "x".repeat(1024 * 1024 + 16));
     write(bench.root(), "profil.yaml", &bulk)?;
     assert!(SeenProfile::read(&bench.profile).is_err());
-    // Dossier de profil introuvable : erreur du kit, pas un rapport.
+    // Profile folder not found: a kit error, not a report.
     let absent = ProfilePath::new(&bench.folder.path().join("profils").join("inexistant"));
     assert!(bench.audit_on(&absent).await.is_err());
     Ok(())
@@ -1341,7 +1341,7 @@ async fn k02_control_cleanliness_secret_present() -> Res {
         (
             "clé privée PEM",
             "cles/cle.pem",
-            // En-tête coupé en deux : le vérificateur juridique refuse l'en-tête entier dans le dépôt.
+            // Header split in two: the legal checker refuses the whole header in the repository.
             concat!(
                 "-----BEGIN ",
                 "PRIVATE KEY-----\nAAAA\n-----END ",
@@ -1385,12 +1385,12 @@ async fn k02_control_cleanliness_secret_present() -> Res {
         write(bench.root(), file, content)?;
         let r = bench.control(KitControl::Kit02).await?;
         assert_eq!(r.verdict, Verdict::Failed, "{name}");
-        // Le diagnostic ne recopie ni le secret, ni la valeur du champ.
+        // The diagnostic copies neither the secret nor the value of the field.
         let text = format!("{} {:?}", r.diagnostic, r);
         assert!(!text.contains(secret), "{name}");
         assert!(!text.contains("valeur-de-test-123"), "{name}");
     }
-    // Chaque mot de la liste unique est refusé comme nom de champ (même liste que le masquage).
+    // Each word of the single list is refused as a field name (same list as for masking).
     for word in SECRET_WORDS {
         let bench = Bench::gnmi(TargetNature::TestkitSimulator)?;
         write(
@@ -1411,7 +1411,7 @@ async fn k03_control_incoherent_capabilities() -> Res {
     let r = bench.control(KitControl::Kit03).await?;
     assert_eq!(r.verdict, Verdict::Succeeded);
 
-    // Modèle requis absent de ce que la cible annonce.
+    // Required model missing from what the target announces.
     bench.set(|e| {
         e.capabilities
             .capabilities
@@ -1419,7 +1419,7 @@ async fn k03_control_incoherent_capabilities() -> Res {
     });
     let r = bench.control(KitControl::Kit03).await?;
     assert_eq!(r.verdict, Verdict::Failed);
-    // Encodage `JSON_IETF` absent.
+    // Missing `JSON_IETF` encoding.
     bench.set(|e| {
         e.capabilities.capabilities = vec![
             "openconfig-interfaces:2.4.3".to_string(),
@@ -1428,12 +1428,12 @@ async fn k03_control_incoherent_capabilities() -> Res {
     });
     let r = bench.control(KitControl::Kit03).await?;
     assert_eq!(r.verdict, Verdict::Failed);
-    // Certificat refusé : échec du contrôle, pas une erreur du kit.
+    // Certificate refused: check failure, not a kit error.
     bench.set(|e| e.d.capabilities_in_error = true);
     let r = bench.control(KitControl::Kit03).await?;
     assert_eq!(r.verdict, Verdict::Failed);
 
-    // NETCONF : la `recognition` du profil doit figurer dans les capacités annoncées.
+    // NETCONF: the `recognition` of the profile must appear in the announced capabilities.
     let nc = Bench::netconf(TargetNature::ImageBuilder, NETCONF_PROFILE)?;
     let r = nc.control(KitControl::Kit03).await?;
     assert_eq!(r.verdict, Verdict::Succeeded);
@@ -1462,7 +1462,7 @@ async fn k04_control_source_models_missing() -> Res {
     let r = bench.control(KitControl::Kit04).await?;
     assert_eq!(r.verdict, Verdict::Failed);
 
-    // `get-schema` : le module de `departure` doit être rendu.
+    // `get-schema`: the module of `departure` must be rendered.
     let nc = Bench::netconf(TargetNature::ImageBuilder, NETCONF_PROFILE)?;
     assert_eq!(
         nc.control(KitControl::Kit04).await?.verdict,
@@ -1483,13 +1483,13 @@ async fn k05_control_read_not_idempotent() -> Res {
     let r = bench.control(KitControl::Kit05).await?;
     assert_eq!(r.verdict, Verdict::Succeeded);
 
-    // Deux lectures dont l'ordre des entrées de liste change : échec (strict par défaut).
+    // Two reads whose list entry order changes: failure (strict by default).
     bench.set(|e| e.d.reading_unstable = true);
     let r = bench.control(KitControl::Kit05).await?;
     assert_eq!(r.verdict, Verdict::Failed);
     assert!(!r.diagnostic.is_empty());
 
-    // Deux lectures vides ne prouvent rien : échec aussi.
+    // Two empty reads prove nothing: failure as well.
     bench.set(|e| {
         e.d.reading_unstable = false;
         e.config = json!({});
@@ -1498,7 +1498,7 @@ async fn k05_control_read_not_idempotent() -> Res {
     let r = bench.control(KitControl::Kit05).await?;
     assert_eq!(r.verdict, Verdict::Failed);
 
-    // Une lecture qui échoue : échec du contrôle.
+    // A read that fails: check failure.
     bench.set(|e| {
         e.config = config_initial();
         e.d.reading_in_error = true;
@@ -1540,7 +1540,7 @@ fn default_write_lost(e: &mut State) {
 // exigence: BRIEF-SIG-1
 #[tokio::test]
 async fn k06_control_plan_differs_from_request() -> Res {
-    // Nominal sur le simulateur : preuve par les octets reçus.
+    // Nominal on the simulator: proof by the bytes received.
     let bench = Bench::gnmi(TargetNature::TestkitSimulator)?;
     let r = bench.control(KitControl::Kit06).await?;
     assert_eq!(r.verdict, Verdict::Succeeded, "{}", r.diagnostic);
@@ -1551,13 +1551,13 @@ async fn k06_control_plan_differs_from_request() -> Res {
         "au moins un Set reçu pour l'application"
     );
 
-    // Nominal sur une image : la preuve est celle de l'effet, écrite comme telle.
+    // Nominal on an image: the proof is that of the effect, written as such.
     let image = Bench::gnmi(TargetNature::ImageBuilder)?;
     let r = image.control(KitControl::Kit06).await?;
     assert_eq!(r.verdict, Verdict::Succeeded, "{}", r.diagnostic);
     assert_eq!(r.proof_level, Some(ProofLevel::RereadEffect));
 
-    // Défauts, sur le simulateur.
+    // Defects, on the simulator.
     let defaults: Vec<(&str, Setting)> = vec![
         ("plan affiché différent de la requête", default_plan_false),
         (
@@ -1575,23 +1575,23 @@ async fn k06_control_plan_differs_from_request() -> Res {
         bench.set(set);
         let r = bench.control(KitControl::Kit06).await?;
         assert_eq!(r.verdict, Verdict::Failed, "{name}");
-        // Le diagnostic ne contient jamais une valeur de configuration.
+        // The diagnostic never contains a configuration value.
         assert!(!r.diagnostic.contains("9000"), "{name} : {}", r.diagnostic);
         assert!(!r.diagnostic.contains("1500"), "{name} : {}", r.diagnostic);
     }
-    // L'écart de valeur nomme le chemin fautif.
+    // The value drift names the faulty path.
     let bench = Bench::gnmi(TargetNature::TestkitSimulator)?;
     bench.set(default_plan_false);
     let r = bench.control(KitControl::Kit06).await?;
     assert!(r.diagnostic.contains("Ethernet1"), "{}", r.diagnostic);
 
-    // Image : une écriture perdue est vue par la relecture de l'effet.
+    // Image: a lost write is seen by the read-back of the effect.
     let image = Bench::gnmi(TargetNature::ImageBuilder)?;
     image.set(default_write_lost);
     let r = image.control(KitControl::Kit06).await?;
     assert_eq!(r.verdict, Verdict::Failed);
 
-    // Sans fragment : donnée absente du profil.
+    // Without fragment: data absent from the profile.
     let without = Bench::gnmi(TargetNature::TestkitSimulator)?;
     let mut seen = without.seen.clone();
     seen.fragments.clear();
@@ -1682,12 +1682,12 @@ fn k06b_comparison_plan_request_and_fragment() -> Res {
     let fragment = fragment_ops();
     let plan = plan_nominal(op, DisplayedValue::Json(value.clone()))?;
 
-    // Nominal : l'ordre des clés d'un objet ne compte pas.
+    // Nominal: the order of the keys of an object does not matter.
     let received = request_nominal(op, &permute)?;
     assert_eq!(plan_equal_request(&plan, &received, &fragment, op), Ok(()));
     assert_eq!(request_equal_fragment(&received, &fragment, op), Ok(()));
 
-    // Valeur différente : écart, avec le chemin et sans la valeur.
+    // Different value: drift, with the path and without the value.
     let other = request_nominal(op, &json!({ "name": "Ethernet1", "mtu": 1500 }))?;
     let Err(diagnostic) = plan_equal_request(&plan, &other, &fragment, op) else {
         return Err("une valeur différente doit être refusée".into());
@@ -1699,12 +1699,12 @@ fn k06b_comparison_plan_request_and_fragment() -> Res {
     );
     assert!(request_equal_fragment(&other, &fragment, op).is_err());
 
-    // Ordre des opérations du plan : `delete` puis `update`.
+    // Order of the plan operations: `delete` then `update`.
     let mut inverse = plan.clone();
     inverse.operations.reverse();
     assert!(plan_equal_request(&inverse, &received, &fragment, op).is_err());
 
-    // Nombre d'opérations.
+    // Number of operations.
     let mut extra = request_nominal(op, &value)?;
     extra
         .deletions
@@ -1715,22 +1715,22 @@ fn k06b_comparison_plan_request_and_fragment() -> Res {
     in_less.deletions.clear();
     assert!(plan_equal_request(&plan, &in_less, &fragment, op).is_err());
 
-    // Chemin : comparaison structurelle (l'origine `native` vaut l'absence d'origine).
+    // Path: structural comparison (the origin `native` equals the absence of origin).
     let without_origin = request_nominal(None, &value)?;
     let plan_native = plan_nominal(Some("native"), DisplayedValue::Json(value.clone()))?;
     assert_eq!(
         plan_equal_request(&plan_native, &without_origin, &fragment, None),
         Ok(())
     );
-    // Une autre origine est un écart.
+    // A different origin is a drift.
     let other_origin = request_nominal(Some("rfc7951"), &value)?;
     assert!(request_equal_fragment(&other_origin, &fragment, op).is_err());
-    // Une autre clé de liste est un écart.
+    // A different list key is a drift.
     let mut other_key = request_nominal(op, &value)?;
     other_key.deletions = vec![path("/interfaces/interface[name=Ethernet99]", op)?];
     assert!(request_equal_fragment(&other_key, &fragment, op).is_err());
 
-    // L'ordre des éléments d'un tableau compte.
+    // The order of the elements of an array matters.
     let array = OperationsFragment {
         deletions: Vec::new(),
         replacements: Vec::new(),
@@ -1747,14 +1747,14 @@ fn k06b_comparison_plan_request_and_fragment() -> Res {
         request_equal_fragment(&request_array(&json!({ "x": [2, 1] }))?, &array, None).is_err()
     );
 
-    // Valeur masquée : jamais acceptée sans comparaison à la valeur du fragment.
+    // Masked value: never accepted without comparison to the value of the fragment.
     let masked = plan_nominal(op, DisplayedValue::Masked)?;
     assert_eq!(plan_equal_request(&masked, &received, &fragment, op), Ok(()));
     assert!(plan_equal_request(&masked, &other, &fragment, op).is_err());
     let empty_fragment = OperationsFragment::default();
     assert!(plan_equal_request(&masked, &received, &empty_fragment, op).is_err());
 
-    // Plan en texte (gNMI) : une ligne par opération, ligne inconnue refusée.
+    // Plan as text (gNMI): one line per operation, unknown line refused.
     let text = "delete openconfig:/interfaces/interface[name=Ethernet7]\n\
                  update openconfig:/interfaces/interface[name=Ethernet1]/config {\"mtu\":9000,\"name\":\"Ethernet1\"}\n";
     let lu = DisplayedPlan::from_gnmi_text(text)?;
@@ -1782,7 +1782,7 @@ fn k06b_comparison_plan_request_and_fragment() -> Res {
         Err(TestkitError::Protocol { .. })
     ));
 
-    // XML : forme canonique (espaces, attributs, préfixes de noms).
+    // XML: canonical form (spaces, attributes, name prefixes).
     let a = canonical_xml(r#"<config xmlns="urn:ex"><a x="1" y="2">v</a></config>"#)?;
     let b = canonical_xml("<config xmlns=\"urn:ex\">\n  <a y=\"2\" x=\"1\">v</a>\n</config>")?;
     let c = canonical_xml(r#"<p:config xmlns:p="urn:ex"><p:a x="1" y="2">v</p:a></p:config>"#)?;
@@ -1804,16 +1804,16 @@ async fn k07_control_deletion_residue() -> Res {
     let prior = bench.world.lock().config.clone();
     let r = bench.control(KitControl::Kit07).await?;
     assert_eq!(r.verdict, Verdict::Succeeded, "{}", r.diagnostic);
-    // Aucune configuration n'est laissée sur l'équipement.
+    // No configuration is left on the device.
     assert_eq!(bench.world.lock().config, prior);
 
-    // Suppression qui laisse un résidu orphelin.
+    // Deletion that leaves an orphan residue.
     let dirty = Bench::gnmi(TargetNature::TestkitSimulator)?;
     dirty.set(|e| e.d.residual_deletion = true);
     let r = dirty.control(KitControl::Kit07).await?;
     assert_eq!(r.verdict, Verdict::Failed);
 
-    // Fragment sans `return_to_empty` : donnée absente du profil.
+    // Fragment without `return_to_empty`: data absent from the profile.
     let without = Bench::gnmi(TargetNature::TestkitSimulator)?;
     write(
         without.root(),
@@ -1849,7 +1849,7 @@ async fn k08_control_atomicity_violation_detected() -> Res {
     let r = bench.control(KitControl::Kit08).await?;
     assert_eq!(r.verdict, Verdict::Succeeded, "{}", r.diagnostic);
     assert_eq!(bench.world.lock().config, prior);
-    // Au moins l'application seule et la transaction refusée ont été reçues.
+    // At least the application alone and the refused transaction were received.
     assert!(bench.set_count() >= 2);
 
     let defaults: Vec<(&str, Setting)> = vec![
@@ -1867,7 +1867,7 @@ async fn k08_control_atomicity_violation_detected() -> Res {
         assert_eq!(r.verdict, Verdict::Failed, "{name}");
     }
 
-    // Fragment sans `invalid` : donnée absente du profil.
+    // Fragment without `invalid`: data absent from the profile.
     let without = Bench::gnmi(TargetNature::TestkitSimulator)?;
     write(
         without.root(),
@@ -1891,13 +1891,13 @@ async fn k09_control_confirmed_commit_missing() -> Res {
     let r = bench.control(KitControl::Kit09).await?;
     assert_eq!(r.verdict, Verdict::Succeeded, "{}", r.diagnostic);
 
-    // Déclaré par le profil mais non annoncé par la cible.
+    // Declared by the profile but not announced by the target.
     bench.set(|e| e.d.commit_not_announced = true);
     assert_eq!(
         bench.control(KitControl::Kit09).await?.verdict,
         Verdict::Failed
     );
-    // Annoncé mais non défait seul dans le délai.
+    // Announced but not undone alone within the timeout.
     bench.set(|e| {
         e.d.commit_not_announced = false;
         e.d.commit_not_undone = true;
@@ -1907,7 +1907,7 @@ async fn k09_control_confirmed_commit_missing() -> Res {
         Verdict::Failed
     );
 
-    // Profil sans commit confirmé : fonction non déclarée (ne compte pas comme contrôle manquant).
+    // Profile without confirmed commit: function not declared (does not count as a missing check).
     let without = Bench::netconf(
         TargetNature::ImageBuilder,
         &NETCONF_PROFILE.replace("  confirmed_commit: { timeout_s: 120, persist: false }\n", ""),
@@ -1919,7 +1919,7 @@ async fn k09_control_confirmed_commit_missing() -> Res {
         r.reason_not_applicable,
         Some(NotApplicableReason::UndeclaredFunction)
     );
-    // Un profil gNMI non plus.
+    // A gNMI profile neither.
     let gnmi = Bench::gnmi(TargetNature::TestkitSimulator)?;
     let r = gnmi.control(KitControl::Kit09).await?;
     assert_eq!(
@@ -1935,17 +1935,17 @@ async fn k10_control_drift_not_detected() -> Res {
     let bench = Bench::gnmi(TargetNature::TestkitSimulator)?;
     let r = bench.control(KitControl::Kit10).await?;
     assert_eq!(r.verdict, Verdict::Succeeded, "{}", r.diagnostic);
-    // Le kit a bien écrit hors bande, directement sur l'équipement.
+    // The kit did write out of band, directly on the device.
     assert!(bench.world.lock().last_out_of_band.is_some());
 
-    // Le serveur ne voit jamais l'écart.
+    // The server never sees the drift.
     let blind = Bench::gnmi(TargetNature::TestkitSimulator)?;
     blind.set(|e| e.d.blind_sync = true);
     assert_eq!(
         blind.control(KitControl::Kit10).await?.verdict,
         Verdict::Failed
     );
-    // L'état de départ n'est pas « en synchro » : le défaut est nommé, ce n'est pas une preuve.
+    // The starting state is not "in sync": the defect is named, it is not a proof.
     let departure = Bench::gnmi(TargetNature::TestkitSimulator)?;
     departure.set(|e| e.d.always_out_of_sync = true);
     assert_eq!(
@@ -1953,7 +1953,7 @@ async fn k10_control_drift_not_detected() -> Res {
         Verdict::Failed
     );
 
-    // Sans fragment : pas de chemin sûr à modifier.
+    // Without fragment: no safe path to modify.
     let without = Bench::gnmi(TargetNature::TestkitSimulator)?;
     let mut seen = without.seen.clone();
     seen.fragments.clear();
@@ -1989,13 +1989,13 @@ async fn k11_control_with_defaults_false() -> Res {
     let r = bench.control(KitControl::Kit11).await?;
     assert_eq!(r.verdict, Verdict::Succeeded, "{}", r.diagnostic);
 
-    // Le mode déclaré n'est pas annoncé par la cible (`with-defaults` de la RFC 6243).
+    // The declared mode is not announced by the target (`with-defaults` of RFC 6243).
     bench.set(|e| e.capabilities.default_modes = vec!["report-all".to_string()]);
     assert_eq!(
         bench.control(KitControl::Kit11).await?.verdict,
         Verdict::Failed
     );
-    // Annoncé mais non respecté : `trim` rend quand même les valeurs par défaut.
+    // Announced but not respected: `trim` still returns the default values.
     bench.set(|e| {
         e.capabilities.default_modes = vec!["report-all".to_string(), "trim".to_string()];
         e.d.trim_ignore = true;
@@ -2005,7 +2005,7 @@ async fn k11_control_with_defaults_false() -> Res {
         Verdict::Failed
     );
 
-    // `report-all` déclaré : la cible doit rendre toutes les valeurs par défaut.
+    // `report-all` declared: the target must return all default values.
     let ra = Bench::netconf(
         TargetNature::ImageBuilder,
         &NETCONF_PROFILE.replace("defaults_mode: trim", "defaults_mode: report-all"),
@@ -2016,7 +2016,7 @@ async fn k11_control_with_defaults_false() -> Res {
         Verdict::Succeeded
     );
 
-    // Profil gNMI, ou profil sans `defaults_mode` : fonction non déclarée.
+    // gNMI profile, or profile without `defaults_mode`: function not declared.
     let gnmi = Bench::gnmi(TargetNature::TestkitSimulator)?;
     let r = gnmi.control(KitControl::Kit11).await?;
     assert_eq!(r.verdict, Verdict::NotApplicable);
@@ -2039,7 +2039,7 @@ async fn k11_control_with_defaults_false() -> Res {
 // exigence: BRIEF-TEST-6
 #[tokio::test]
 async fn k12_control_resilience_failure_silent() -> Res {
-    // Nominal : le serveur rend une erreur de délai, reste disponible, la cible est remise en voix.
+    // Nominal: the server returns a timeout error, stays available, and the target is put back into voting.
     let bench = Bench::gnmi(TargetNature::TestkitSimulator)?;
     let start = Instant::now();
     let r = bench.control(KitControl::Kit12).await?;
@@ -2050,7 +2050,7 @@ async fn k12_control_resilience_failure_silent() -> Res {
         "la cible doit être remise en voix"
     );
 
-    // Serveur qui ne répond plus : le contrôle conclut à l'échec dans ses délais.
+    // Server that no longer answers: the check concludes to failure within its timeouts.
     let blocked = Bench::gnmi(TargetNature::TestkitSimulator)?;
     blocked.set(|e| e.d.server_blocked_if_silent = true);
     let start = Instant::now();
@@ -2067,7 +2067,7 @@ async fn k12_control_resilience_failure_silent() -> Res {
         "la cible est remise en voix même après un échec"
     );
 
-    // Serveur qui tombe pendant le mutisme.
+    // Server that goes down during the silence.
     let fall = Bench::gnmi(TargetNature::TestkitSimulator)?;
     fall.set(|e| e.d.server_unavailable_if_silent = true);
     let r = fall.control(KitControl::Kit12).await?;
@@ -2080,7 +2080,7 @@ async fn k12_control_resilience_failure_silent() -> Res {
 #[tokio::test]
 async fn k13_control_openconfig_unsupported() -> Res {
     let mut bench = Bench::gnmi(TargetNature::TestkitSimulator)?;
-    // Profil sans section `openconfig` : fonction non déclarée.
+    // Profile without `openconfig` section: function not declared.
     assert!(bench.seen.openconfig_functions.is_empty());
     let r = bench.control(KitControl::Kit13).await?;
     assert_eq!(r.verdict, Verdict::NotApplicable);
@@ -2089,12 +2089,12 @@ async fn k13_control_openconfig_unsupported() -> Res {
         Some(NotApplicableReason::UndeclaredFunction)
     );
 
-    // Fonction déclarée et réellement prise en charge : le fragment s'applique et se relit.
+    // Function declared and really supported: the fragment applies and reads back.
     bench.seen.openconfig_functions = vec!["interfaces".to_string()];
     let r = bench.control(KitControl::Kit13).await?;
     assert_eq!(r.verdict, Verdict::Succeeded, "{}", r.diagnostic);
 
-    // Fonction déclarée mais non prise en charge : l'écriture est acceptée puis ne se relit pas.
+    // Function declared but not supported: the write is accepted then does not read back.
     bench.set(|e| e.d.lost_writing = true);
     let r = bench.control(KitControl::Kit13).await?;
     assert_eq!(r.verdict, Verdict::Failed);
@@ -2113,12 +2113,12 @@ async fn k14_measure_performance_informative() -> Res {
     assert_eq!(kit14, Some((KitControl::Kit14, Verdict::Succeeded)));
     let measure = report.measures().reading_complete_ms;
     assert!(measure.is_some_and(|ms| ms >= 150), "{measure:?}");
-    // Une lecture lente n'est jamais bloquante ; l'audit est partiel.
+    // A slow read is never blocking; the audit is partial.
     assert_eq!(report.exit_code(), 0);
     assert!(report.partial());
     assert_eq!(report.level_assigned(), None);
 
-    // Même une lecture qui échoue ne fait pas échouer l'informatif.
+    // Even a read that fails does not make the informational check fail.
     let letter_case = Bench::gnmi(TargetNature::TestkitSimulator)?;
     letter_case.set(|e| e.d.reading_in_error = true);
     let r = letter_case.control(KitControl::Kit14).await?;
@@ -2128,7 +2128,7 @@ async fn k14_measure_performance_informative() -> Res {
 }
 
 // =============================================================================================
-// Niveaux de support
+// Support levels
 // =============================================================================================
 
 const THREE_KINDS: [TargetNature; 3] = [
@@ -2153,8 +2153,8 @@ fn assert_levels_expected(
 async fn n01_community_status_on_simulator() -> Res {
     let bench = Bench::gnmi(TargetNature::TestkitSimulator)?;
     let report = bench.audit().await?;
-    // Les 14 contrôles, dans l'ordre ; aucun échec ; les seuls « non applicable » sont des fonctions
-    // non déclarées (un contrôle manquant ramènerait à `community` pour une autre raison).
+    // The 14 checks, in order; no failure; the only "not applicable" are undeclared functions
+    // (a missing check would bring the level back to `community` for another reason).
     let codes: Vec<String> = report
         .checks()
         .iter()
@@ -2185,9 +2185,9 @@ async fn n01_community_status_on_simulator() -> Res {
         Some(SupportLevel::Community),
         CertificationState::NoneEntry,
     );
-    // Le plafond autonome du kit est `simulator`.
+    // The standalone ceiling of the kit is `simulator`.
     assert_eq!(SupportLevel::autonomous_cap(), SupportLevel::Simulator);
-    // Fonction pure : un simulateur du testkit ne dépasse jamais `community`.
+    // Pure function: a simulator of the testkit never exceeds `community`.
     let levels = compute_levels(TargetNature::TestkitSimulator, &all_succeeded(), false);
     assert_eq!(
         levels,
@@ -2222,7 +2222,7 @@ async fn n02_status_tested_simulator_on_image() -> Res {
         Some(SupportLevel::Simulator),
         CertificationState::NoneEntry,
     );
-    // Image : la preuve de KIT-06 est celle de l'effet, écrite comme telle.
+    // Image: the proof of KIT-06 is that of the effect, written as such.
     let kit06 = report
         .checks()
         .iter()
@@ -2240,7 +2240,7 @@ async fn n02_status_tested_simulator_on_image() -> Res {
             CertificationState::NoneEntry
         )
     );
-    // Le niveau déclaré par le profil n'entre pas dans le calcul (`community` ici).
+    // The level declared by the profile does not enter the calculation (`community` here).
     assert_eq!(report.level_declared(), Some(SupportLevel::Community));
     Ok(())
 }
@@ -2250,7 +2250,7 @@ async fn n02_status_tested_simulator_on_image() -> Res {
 async fn n03_status_certified_requires_signature() -> Res {
     let bench = Bench::gnmi(TargetNature::RealHardware)?;
     let report = bench.audit().await?;
-    // Matériel réel : `certifie` est proposé, jamais attribué ; l'état « proposée » = attente d'un humain.
+    // Real hardware: `certifie` is proposed, never granted; the "proposed" state = waiting for a human.
     assert_levels_expected(
         &report,
         SupportLevel::Certified,
@@ -2264,7 +2264,7 @@ async fn n03_status_certified_requires_signature() -> Res {
         (SupportLevel::Certified, None, CertificationState::Proposed)
     );
 
-    // Le registre garde son niveau et reçoit une proposition en attente de signature.
+    // The registry keeps its level and receives a proposal pending signature.
     let registry = bench.registry();
     let fingerprint = fingerprint_profile(&bench.profile)?;
     update_registry(&registry, &report)?;
@@ -2285,8 +2285,8 @@ async fn n03_status_certified_requires_signature() -> Res {
         }
     );
 
-    // La signature humaine est exigée : sans elle (ou avec une signature qui ne couvre pas
-    // exactement ce rapport et ce profil), rien ne s'écrit.
+    // The human signature is required: without it (or with a signature that does
+    // not cover exactly this report and this profile), nothing is written.
     let prior = std::fs::read(&registry)?;
     let signature = HumanSignature {
         signer: "Camille Test".to_string(),
@@ -2295,20 +2295,20 @@ async fn n03_status_certified_requires_signature() -> Res {
         fingerprint_report: report.fingerprint_proposed()?,
     };
     let authorized_list = vec!["Camille Test".to_string()];
-    // Liste de signataires vide : refus (en J5 `certifie` reste manuel).
+    // Empty list of signers: refusal (in J5 `certifie` stays manual).
     assert!(matches!(
         apply_human_signature(&registry, &bench.profile, &signature, &[]),
         Err(TestkitError::Signature { .. })
     ));
     assert_eq!(std::fs::read(&registry)?, prior);
-    // Signataire non autorisé.
+    // Unauthorized signer.
     let other = vec!["Autre Personne".to_string()];
     assert!(matches!(
         apply_human_signature(&registry, &bench.profile, &signature, &other),
         Err(TestkitError::Signature { .. })
     ));
     assert_eq!(std::fs::read(&registry)?, prior);
-    // Empreinte de rapport qui n'est pas celle de la proposition.
+    // Report fingerprint that is not that of the proposal.
     let bad_report = HumanSignature {
         fingerprint_report: "0".repeat(64),
         ..signature.clone()
@@ -2317,7 +2317,7 @@ async fn n03_status_certified_requires_signature() -> Res {
         apply_human_signature(&registry, &bench.profile, &bad_report, &authorized_list).is_err()
     );
     assert_eq!(std::fs::read(&registry)?, prior);
-    // Empreinte de profil qui n'est pas celle du dossier.
+    // Profile fingerprint that is not that of the folder.
     let bad_profile = HumanSignature {
         fingerprint_profile: "0".repeat(64),
         ..signature.clone()
@@ -2326,13 +2326,13 @@ async fn n03_status_certified_requires_signature() -> Res {
         apply_human_signature(&registry, &bench.profile, &bad_profile, &authorized_list).is_err()
     );
     assert_eq!(std::fs::read(&registry)?, prior);
-    // Profil modifié depuis l'audit : une signature correcte ne le certifie pas.
+    // Profile modified since the audit: a correct signature does not certify it.
     write(bench.root(), "ajout-apres-audit.txt", "modification\n")?;
     assert!(apply_human_signature(&registry, &bench.profile, &signature, &authorized_list).is_err());
     assert_eq!(std::fs::read(&registry)?, prior);
     std::fs::remove_file(bench.root().join("ajout-apres-audit.txt"))?;
 
-    // Signature complète d'une personne autorisée : `certifie`, signature consignée, proposition retirée.
+    // Complete signature by an authorized person: `certifie`, signature recorded, proposal withdrawn.
     apply_human_signature(&registry, &bench.profile, &signature, &authorized_list)?;
     let v = read_registry(&registry)?;
     let entry = v["profils"]["banc-gnmi"].clone();
@@ -2352,7 +2352,7 @@ async fn n03_status_certified_requires_signature() -> Res {
             level: SupportLevel::Certified
         }
     );
-    // Un nouvel audit réussi, même profil : `certifie` et sa signature restent.
+    // A new successful audit, same profile: `certifie` and its signature stay.
     let new = bench.audit().await?;
     update_registry(&registry, &new)?;
     let v = read_registry(&registry)?;
@@ -2362,7 +2362,7 @@ async fn n03_status_certified_requires_signature() -> Res {
         json!("Camille Test")
     );
 
-    // Le fichier `signature-certification.yaml` : quatre champs, rien d'autre.
+    // The file `signature-certification.yaml`: four fields, nothing else.
     let yaml = format!(
         "signer: \"Camille Test\"\ndate: \"2026-11-20T10:00:00Z\"\nfingerprint_profile: \"{fingerprint}\"\nfingerprint_report: \"{}\"\n",
         "d".repeat(64)
@@ -2380,7 +2380,7 @@ async fn n03_status_certified_requires_signature() -> Res {
 // exigence: BRIEF-PROD-4
 #[tokio::test]
 async fn n04_mandatory_failure_lowers_status() -> Res {
-    // Bout en bout : une écriture perdue fait échouer un contrôle obligatoire, sur chaque nature.
+    // End to end: a lost write makes a mandatory check fail, on each kind.
     for nature in THREE_KINDS {
         let bench = Bench::gnmi(nature)?;
         bench.set(|e| e.d.lost_writing = true);
@@ -2400,7 +2400,7 @@ async fn n04_mandatory_failure_lowers_status() -> Res {
         );
     }
 
-    // Fonction pure : chaque contrôle obligatoire en échec, sur chaque nature.
+    // Pure function: each mandatory check failing, on each kind.
     for nature in THREE_KINDS {
         for c in KitControl::all()
             .into_iter()
@@ -2420,7 +2420,7 @@ async fn n04_mandatory_failure_lowers_status() -> Res {
             );
         }
     }
-    // L'échec du seul contrôle informatif ne change rien (code de sortie 0, niveau gardé).
+    // The failure of the only informational check changes nothing (exit code 0, level kept).
     let list = with_verdict(all_succeeded(), KitControl::Kit14, Verdict::Failed);
     let (reached, _, _) = compute_levels(TargetNature::ImageBuilder, &list, false);
     assert_eq!(reached, SupportLevel::Simulator);
@@ -2443,7 +2443,7 @@ fn n05_control_missing_or_partial_lowers_status() -> Res {
         Some(SupportLevel::Community),
         CertificationState::NoneEntry,
     );
-    // Non applicable pour une autre raison que « fonction non déclarée » : contrôle manquant.
+    // Not applicable for a reason other than "function not declared": missing check.
     for reason in [
         NotApplicableReason::AbsentProfileData,
         NotApplicableReason::UnsuitableTarget,
@@ -2466,7 +2466,7 @@ fn n05_control_missing_or_partial_lowers_status() -> Res {
             "{reason:?}"
         );
     }
-    // Fonction non déclarée : le droit au niveau `simulator` reste.
+    // Function not declared: the right to the level `simulator` remains.
     let list = with_verdict(all_succeeded(), KitControl::Kit09, Verdict::NotApplicable);
     assert_eq!(
         compute_levels(TargetNature::ImageBuilder, &list, false),
@@ -2476,14 +2476,14 @@ fn n05_control_missing_or_partial_lowers_status() -> Res {
             CertificationState::NoneEntry
         )
     );
-    // Contrôle obligatoire absent de la liste.
+    // Mandatory check absent from the list.
     let mut incomplete = all_succeeded();
     incomplete.retain(|r| r.control != KitControl::Kit13);
     assert_eq!(
         compute_levels(TargetNature::ImageBuilder, &incomplete, false),
         community
     );
-    // Audit partiel : le registre n'est pas touché (rien n'est attribué).
+    // Partial audit: the registry is not touched (nothing is granted).
     assert_eq!(
         compute_levels(TargetNature::ImageBuilder, &all_succeeded(), true),
         (
@@ -2506,7 +2506,7 @@ fn n05_control_missing_or_partial_lowers_status() -> Res {
 // exigence: BRIEF-PROD-4
 #[tokio::test]
 async fn n06_nature_comes_from_probe() -> Res {
-    // Un simulateur ne peut pas se faire passer pour une image (ni pour du matériel).
+    // A simulator cannot pass itself off as an image (nor as hardware).
     let mut bench = Bench::gnmi(TargetNature::TestkitSimulator)?;
     for target in [
         target_of(TargetNature::ImageBuilder, TargetTransport::Gnmi),
@@ -2518,14 +2518,14 @@ async fn n06_nature_comes_from_probe() -> Res {
             Err(TestkitError::Configuration { .. })
         ));
     }
-    // Et l'inverse : une cible « simulateur » devant une sonde d'image est refusée aussi.
+    // And the reverse: a "simulator" target facing an image probe is refused as well.
     let mut image = Bench::gnmi(TargetNature::ImageBuilder)?;
     image.target = target_of(TargetNature::TestkitSimulator, TargetTransport::Gnmi);
     assert!(matches!(
         image.audit().await,
         Err(TestkitError::Configuration { .. })
     ));
-    // Options invalides : secret trop court, délai nul, horodatage mal formé.
+    // Invalid options: secret too short, zero timeout, malformed timestamp.
     let mut short = Bench::gnmi(TargetNature::TestkitSimulator)?;
     short.options.secrets_known = vec![SecretGnmi::new("xy!7")];
     let Err(error) = short.audit().await else {
@@ -2548,7 +2548,7 @@ async fn n06_nature_comes_from_probe() -> Res {
 }
 
 // =============================================================================================
-// Rapports et registre
+// Reports and registry
 // =============================================================================================
 
 fn forms(secret: &str) -> Result<Vec<String>, Box<dyn Error>> {
@@ -2574,8 +2574,8 @@ async fn r01_report_without_secret() -> Res {
     all_of_them.extend(forms(s2)?);
     let secrets = vec![SecretGnmi::new(s1), SecretGnmi::new(s2)];
 
-    // Le faux serveur et la fausse cible laissent fuiter les secrets partout où ils le peuvent :
-    // message d'application, erreur de négociation, erreur de schéma ; un fichier du profil en porte un.
+    // The fake server and the fake target leak secrets everywhere they can: application
+    // message, negotiation error, schema error; one file of the profile carries one.
     let leak = format!(
         "{} | jeton=autre-valeur-88 | password=valeur-non-declaree-77",
         all_of_them.join(" | ")
@@ -2614,14 +2614,14 @@ async fn r01_report_without_secret() -> Res {
             assert!(!c.diagnostic.contains(form));
             assert!(c.proofs.iter().all(|p| !p.summary.contains(form)));
         }
-        // Les résumés de preuve sont bornés (2 048 caractères) et portent une empreinte.
+        // Proof summaries are bounded (2,048 characters) and carry a fingerprint.
         assert!(
             c.proofs
                 .iter()
                 .all(|p| p.summary.chars().count() <= 2048 && is_sha256(&p.sha256))
         );
     }
-    // KIT-02 a vu le secret dans le profil ; le rapport l'écrit sans le recopier.
+    // KIT-02 saw the secret in the profile; the report writes it without copying it.
     let kit02 = report
         .checks()
         .iter()
@@ -2629,8 +2629,8 @@ async fn r01_report_without_secret() -> Res {
     assert_eq!(kit02.map(|c| c.verdict), Some(Verdict::Failed));
     assert!(report.verify_without_secret(&secrets).is_ok());
 
-    // `mask_secrets` : trois formes, mots de la liste unique jusqu'à la fin de ligne, secrets
-    // trop courts ignorés.
+    // `mask_secrets`: three forms, words of the single list up to the
+    // end of the line, secrets too short are ignored.
     for form in &all_of_them {
         let masked = mask_secrets(&format!("avant {form} après"), &secrets);
         assert!(!masked.contains(form), "{form}");
@@ -2658,7 +2658,7 @@ async fn r01_report_without_secret() -> Res {
         "rien à cacher ici"
     );
 
-    // Un rapport dont un diagnostic porte un secret : refusé à la construction, ou écrit masqué.
+    // A report whose diagnostic carries a secret: refused at construction, or written masked.
     let mut list = all_succeeded();
     if let Some(r) = list.first_mut() {
         r.diagnostic = format!("échec avec {s1} et password=valeur-non-declaree-77");
@@ -2694,7 +2694,7 @@ fn r02_update_registry_targeted() -> Res {
         false,
     )?;
 
-    // Registre absent : créé, version 1, une entrée.
+    // Registry absent: created, version 1, one entry.
     update_registry(&registry, &report)?;
     let v = read_registry(&registry)?;
     assert_eq!(v["version_format"], json!(1));
@@ -2712,7 +2712,7 @@ fn r02_update_registry_targeted() -> Res {
     );
     assert!(g.get("signature_humaine").is_none_or(Value::is_null));
 
-    // Registre déjà peuplé : les autres entrées gardent contenu et ordre.
+    // Registry already populated: the other entries keep their content and order.
     let a = "a".repeat(64);
     let b = "9".repeat(64);
     let text = yaml_registry(&[
@@ -2748,7 +2748,7 @@ fn r02_update_registry_targeted() -> Res {
         "l'ordre des entrées est conservé, la nouvelle est à la suite"
     );
 
-    // Idempotent : refaire le même audit ne change pas le reste.
+    // Idempotent: redoing the same audit does not change the rest.
     update_registry(&populated, &report)?;
     let still = read_registry(&populated)?;
     assert_eq!(
@@ -2759,7 +2759,7 @@ fn r02_update_registry_targeted() -> Res {
         still["profils"]["gamma-profil"],
         after["profils"]["gamma-profil"]
     );
-    // Écriture atomique : aucun fichier temporaire ne reste à côté du registre.
+    // Atomic write: no temporary file remains beside the registry.
     let mut names: Vec<String> = std::fs::read_dir(folder.path())?
         .filter_map(Result::ok)
         .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -2784,7 +2784,7 @@ fn r03_invalidation_on_fingerprint_change() -> Res {
     assert!(is_sha256(&e1), "{e1}");
     assert_eq!(e1, fingerprint_profile(&profile)?, "déterministe");
 
-    // Sensible au contenu, au nom et au découpage nom/contenu ; insensible à la signature seule.
+    // Sensitive to content, to name, and to the name/content split; insensitive to the signature alone.
     write(
         &root,
         "fragments/interface.yaml",
@@ -2809,7 +2809,7 @@ fn r03_invalidation_on_fingerprint_change() -> Res {
     let e3 = fingerprint_profile(&profile)?;
     assert_ne!(e1, e3, "un fichier ajouté change l'empreinte");
     std::fs::remove_file(root.join("autre.txt"))?;
-    // `ab` + `c` n'est pas `a` + `bc` : chemin, longueur et octets sont délimités.
+    // `ab` + `c` is not `a` + `bc`: path, length and bytes are delimited.
     let d1 = folder.path().join("d1");
     let d2 = folder.path().join("d2");
     write(&d1, "ab", "c")?;
@@ -2818,7 +2818,7 @@ fn r03_invalidation_on_fingerprint_change() -> Res {
         fingerprint_profile(&ProfilePath::new(&d1))?,
         fingerprint_profile(&ProfilePath::new(&d2))?
     );
-    // Limites : plus de 256 fichiers, ou un fichier de plus de 1 Mio : erreur.
+    // Limits: more than 256 files, or a file of more than 1 MiB: error.
     let too_much = folder.path().join("trop");
     for i in 0..257 {
         write(&too_much, &format!("f{i:03}.txt"), "x")?;
@@ -2828,7 +2828,7 @@ fn r03_invalidation_on_fingerprint_change() -> Res {
     write(&bulk, "gros.bin", &"x".repeat(1024 * 1024 + 1))?;
     assert!(fingerprint_profile(&ProfilePath::new(&bulk)).is_err());
 
-    // État dans le registre : absent, à jour, à revalider, incohérent.
+    // State in the registry: absent, up to date, to revalidate, inconsistent.
     let registry = folder.path().join("profils").join("registre.yaml");
     assert_eq!(
         profile_registry_state(&registry, "profil-a", &e1)?,
@@ -2852,7 +2852,7 @@ fn r03_invalidation_on_fingerprint_change() -> Res {
         profile_registry_state(&registry, "autre-profil", &e1)?,
         ProfileRegistryState::Absent
     );
-    // Le dossier change : le niveau inscrit n'est plus une preuve.
+    // The folder changes: the recorded level is no longer a proof.
     assert_eq!(
         profile_registry_state(&registry, "profil-a", &e2)?,
         ProfileRegistryState::ToRevalidate {
@@ -2860,7 +2860,7 @@ fn r03_invalidation_on_fingerprint_change() -> Res {
         }
     );
 
-    // `certifie` écrit à la main sans signature, ou avec une signature d'un autre profil : incohérent.
+    // `certifie` written by hand without signature, or with a signature from another profile: inconsistent.
     let without_signature = folder.path().join("sans.yaml");
     std::fs::write(
         &without_signature,
@@ -2901,7 +2901,7 @@ fn r03_invalidation_on_fingerprint_change() -> Res {
         profile_registry_state(&bogus, "profil-a", &e1)?,
         ProfileRegistryState::Incoherent { .. }
     ));
-    // Registre illisible : erreur, pas un état.
+    // Unreadable registry: error, not a state.
     let letter_case = folder.path().join("casse.yaml");
     std::fs::write(&letter_case, "profiles: [pas fermé\n")?;
     assert!(profile_registry_state(&letter_case, "profil-a", &e1).is_err());
@@ -2950,7 +2950,7 @@ fn r04_json_report_edit_refused() -> Res {
     assert_eq!(report.profile().name, "p");
     assert_eq!(report.checks().len(), 14);
 
-    // Aller-retour fidèle.
+    // Faithful round trip.
     let text = report.to_json()?;
     assert_eq!(ConformanceReport::from_json(&text)?, report);
     let v: Value = serde_json::from_str(&text)?;
@@ -2958,7 +2958,7 @@ fn r04_json_report_edit_refused() -> Res {
     assert_eq!(v["niveau_atteint"], json!("communautaire"));
     assert_eq!(v["certification"]["etat"], json!("aucune"));
 
-    // Un JSON retouché pour afficher un niveau plus haut est refusé (les niveaux sont recalculés).
+    // A JSON altered to display a higher level is refused (levels are recalculated).
     let edits: Vec<(&str, Edit)> = vec![
         ("niveau atteint", edit_level_reached),
         ("niveau attribué", edit_level_assigned),
@@ -2973,7 +2973,7 @@ fn r04_json_report_edit_refused() -> Res {
         let r = ConformanceReport::from_json(&serde_json::to_string(&copy)?);
         assert!(r.is_err(), "{name}");
     }
-    // Contrôles dans le désordre ou en double : refusés à la construction.
+    // Checks out of order or duplicated: refused at construction.
     let mut disorder = all_succeeded();
     disorder.reverse();
     assert!(
@@ -3000,14 +3000,14 @@ fn r04_json_report_edit_refused() -> Res {
     );
     assert!(ConformanceReport::from_json("pas du json").is_err());
 
-    // Markdown : titre, les 14 contrôles.
+    // Markdown: title, the 14 checks.
     let md = report.to_markdown();
     assert!(md.contains("Rapport de conformité"));
     for c in KitControl::all() {
         assert!(md.contains(&c.code()), "{}", c.code());
     }
 
-    // Empreinte proposée : stable à l'horodatage et aux durées près, sensible aux verdicts.
+    // Proposed fingerprint: stable to the timestamp and durations, sensitive to verdicts.
     let mut other_entry = entry(
         "p",
         &fingerprint,
@@ -3051,7 +3051,7 @@ fn r05_registry_rules_of_level() -> Res {
         )
     };
 
-    // Audit partiel : n'écrit rien (registre absent : il reste absent ; présent : octets identiques).
+    // Partial audit: writes nothing (registry absent: it stays absent; present: identical bytes).
     let folder = Folder::new()?;
     let partial_list: Vec<ControlResult> = all_succeeded().into_iter().take(5).collect();
     let partial = report_summary("p", &e, TargetNature::ImageBuilder, partial_list, true)?;
@@ -3069,8 +3069,8 @@ fn r05_registry_rules_of_level() -> Res {
     update_registry(&present, &partial)?;
     assert_eq!(std::fs::read(&present)?, prior);
 
-    // Simulateur du testkit : ne baisse jamais un niveau existant, même en cas d'échec ; crée
-    // `community`.
+    // Testkit simulator: never lowers an existing
+    // level, even on failure; creates `community`.
     let sim_failure = report_summary(
         "p",
         &other,
@@ -3097,7 +3097,7 @@ fn r05_registry_rules_of_level() -> Res {
         json!("communautaire")
     );
 
-    // Image : un échec obligatoire abaisse à `community` et retire la signature.
+    // Image: a mandatory failure lowers to `community` and removes the signature.
     let image_failure = report_summary(
         "p",
         &e,
@@ -3115,8 +3115,8 @@ fn r05_registry_rules_of_level() -> Res {
     assert_eq!(p["niveau"], json!("communautaire"));
     assert!(p.get("signature_humaine").is_none_or(Value::is_null));
 
-    // Image qui réussit : un `certifie` de même empreinte reste avec sa signature ; autre
-    // empreinte : signature retirée.
+    // Image that succeeds: a `certifie` with the same fingerprint stays
+    // with its signature; other fingerprint: signature removed.
     let guard = folder.path().join("garde.yaml");
     std::fs::write(
         &guard,
@@ -3137,8 +3137,8 @@ fn r05_registry_rules_of_level() -> Res {
     assert_eq!(p["fingerprint_profile"], json!(other));
     assert!(p.get("signature_humaine").is_none_or(Value::is_null));
 
-    // Matériel réel qui réussit, sans signature : le niveau inscrit ne change pas, une proposition
-    // est écrite.
+    // Real hardware that succeeds, without signature: the
+    // recorded level does not change, a proposal is written.
     let hardware = report_summary("p", &e, TargetNature::RealHardware, all_succeeded(), false)?;
     assert_eq!(hardware.level_assigned(), None);
     let propose = folder.path().join("propose.yaml");
@@ -3151,7 +3151,7 @@ fn r05_registry_rules_of_level() -> Res {
     assert_eq!(p["niveau"], json!("simulateur"));
     assert_eq!(p["proposition"]["niveau"], json!("certifie"));
     assert_eq!(p["proposition"]["en_attente_signature"], json!(true));
-    // Matériel réel qui échoue : abaissé à `community`.
+    // Real hardware that fails: lowered to `community`.
     let hardware_failure = report_summary(
         "p",
         &e,
@@ -3163,7 +3163,7 @@ fn r05_registry_rules_of_level() -> Res {
     let p = read_registry(&propose)?["profils"]["p"].clone();
     assert_eq!(p["niveau"], json!("communautaire"));
 
-    // Version de format inconnue, ou YAML illisible : erreur, fichier inchangé.
+    // Unknown format version, or unreadable YAML: error, file unchanged.
     for (name, content) in [
         ("version", "version_format: 99\nprofiles: {}\n"),
         ("yaml", "profiles: [pas fermé\n"),

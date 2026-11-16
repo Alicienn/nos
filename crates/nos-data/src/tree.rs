@@ -1,44 +1,44 @@
-//! Arbre de données typé (contrat de WP102).
+//! Typed data tree (WP102 contract).
 //!
-//! [`DataTree`] est une configuration (ou des données d'état) validée contre un schéma : il
-//! garde un `Arc<YangContext>` et ne contient que des nœuds du schéma. Les fichiers
-//! `diff.rs`, `defaults.rs`, `validation.rs` et `codec_xml.rs` n'utilisent que l'API publique
-//! ci-dessous (lecture par [`NodeView`], écriture par les méthodes `definir_*`, `create`,
+//! [`DataTree`] is a configuration (or state data) validated against a schema: it keeps a
+//! `Arc<YangContext>` and contains only nodes of the schema. The files
+//! `diff.rs`, `defaults.rs`, `validation.rs` and `codec_xml.rs` use only the public API
+//! below (reading by [`NodeView`], writing by the methods `definir_*`, `create`,
 //! `delete`, `place`, `graft`).
 //!
 //! # Invariants
 //!
-//! - **I1** chaque valeur est conforme au type de sa feuille et en forme canonique ;
-//! - **I2** chaque entrée de liste a toutes ses clés ; une clé ne change jamais (`ImmutableKey`) et
-//!   ne se supprime pas seule ;
-//! - **I3** au plus un cas de chaque choix est présent ; écrire un nœud d'un autre cas supprime les
-//!   nœuds du cas précédent (RFC 7950 §8.2) ;
-//! - **I4** aucun conteneur sans `presence` n'est vide : il disparaît avec son dernier enfant et n'est
-//!   jamais créé vide ;
-//! - **I5** ordre des enfants d'un nœud : clés (ordre de `key`), puis les autres nœuds dans l'ordre de
-//!   `NodeSchema::children_data` ; les entrées d'une liste ou d'une liste de feuilles `ordered-by
-//!   system` sont sortées by values de clusterés (order de `Valeur`, clé par clé), celles d'une liste
-//!   `ordered-by user` sont dans l'ordre de l'utilisateur ;
-//! - **I6** `==` est sémantique : mêmes nœuds, mêmes valeurs, même ordre pour les seules listes
-//!   `ordered-by user` ; la marque « valeur par défaut » est ignorée ; deux arbres de schémas
-//!   d'empreintes différentes ne sont jamais égaux.
+//! - **I1** every value conforms to the type of its leaf and is in canonical form;
+//! - **I2** every list entry has all its keys; a key never changes (`ImmutableKey`) and is not
+//!   removed on its own;
+//! - **I3** at most one case of each choice is present; writing a node of another case removes
+//!   the nodes of the previous case (RFC 7950 §8.2);
+//! - **I4** no container without `presence` is empty: it disappears with its last child and is
+//!   never created empty;
+//! - **I5** child order of a node: keys (order of `key`), then the other nodes in the order of
+//!   `NodeSchema::children_data`; the entries of a list or of a leaf-list `ordered-by
+//!   system` sont sortées by values de clusterés (order de `value`, key by key), those of a list
+//!   `ordered-by user` are in user order;
+//! - **I6** `==` is semantic: same nodes, same values, same order for the only
+//!   `ordered-by user` lists; the « default value » mark is ignored; two trees with schemas
+//!   of different fingerprints are never equal.
 //!
-//! Les écritures sont **atomiques** : en cas d'erreur, l'arbre est inchangé.
+//! Writes are **atomic**: on error, the tree is unchanged.
 //!
-//! # Contextes
+//! # Contexts
 //!
-//! Deux arbres peuvent avoir des `Arc<YangContext>` distincts d'empreinte égale. Depuis la
-//! correction de WP101, un `SchemaNodeId` est le rang du nœud dans l'ordre canonique et vaut
-//! entre deux contextes de **même empreinte** : l'implémentation peut le comparer et le passer d'un
-//! arbre à l'autre à cette condition seulement (toute opération qui combine deux arbres vérifie
-//! d'abord l'égalité des empreintes : `SchemaDifferent`).
+//! Two trees may have distinct `Arc<YangContext>` with equal fingerprint. Since the correction of WP101, a
+//! `SchemaNodeId` is the rank of the node in canonical order and is valid between two contexts of
+//! **same fingerprint**: the implementation may compare it and pass it from one tree to the
+//! other only under that condition (any operation that combines two trees first checks equality
+//! of fingerprints: `SchemaDifferent`).
 //!
-//! # Marque « valeur par défaut »
+//! # « Default value » mark
 //!
-//! Un nœud (feuille ou entrée de liste de feuilles) peut porter `is_default() == true` : il a été
-//! ajouté par `define_default` (calcul des défauts, attribut `wd:default`). Pour `apply_edition`,
-//! un nœud marqué est **absent** (RFC 6243 §2.3.3, mode explicite) ; pour `==`, `diff` et
-//! `apply` (de `diff.rs`), il compte comme un nœud ordinaire.
+//! A node (leaf or leaf-list entry) may carry `is_default() == true`: it was added by
+//! `define_default` (default computation, `wd:default` attribute). For `apply_edition`,
+//! a marked node is **absent** (RFC 6243 §2.3.3, explicit mode); for `==`, `diff` and
+//! `apply` (of `diff.rs`), it counts as an ordinary node.
 
 use std::borrow::Borrow;
 use std::cmp::Ordering;
@@ -79,7 +79,7 @@ pub enum IdDatastore {
 }
 
 impl IdDatastore {
-    /// Identité YANG `ietf-datastores:<name>` (RFC 8342 §5).
+    /// YANG identity `ietf-datastores:<name>` (RFC 8342 §5).
     ///
     /// ```
     /// use nos_data::tree::IdDatastore;
@@ -96,8 +96,8 @@ impl IdDatastore {
         }
     }
 
-    /// Nom court (`running`, `candidate`, `startup`, `intended`, `operational`), celui de l'élément
-    /// NETCONF `<running/>`.
+    /// Short name (`running`, `candidate`, `startup`, `intended`, `operational`), that of the
+    /// NETCONF element `<running/>`.
     ///
     /// ```
     /// use nos_data::tree::IdDatastore;
@@ -115,11 +115,11 @@ impl IdDatastore {
     }
 }
 
-/// Où placer une entrée d'une liste ou d'une liste de feuilles `ordered-by user`.
+/// Where to place an entry of a list or of a leaf-list `ordered-by user`.
 ///
-/// `Before` et `After` portent le prédicat d'une entrée **sœur** : `Predicate::Keys` (toutes les clés,
-/// noms sans préfixe) pour une liste, `Predicate::DataValue` pour une liste de feuilles. `Predicate::NoneValue`
-/// est invalide (`InvalidAttribute`).
+/// `Before` and `After` carry the predicate of a **sibling** entry: `Predicate::Keys` (all keys,
+/// names without prefix) for a list, `Predicate::DataValue` for a leaf-list. `Predicate::NoneValue`
+/// is invalid (`InvalidAttribute`).
 ///
 /// ```
 /// use nos_data::tree::Position;
@@ -130,17 +130,17 @@ impl IdDatastore {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Position {
-    /// En tête (`insert="first"`).
+    /// Head (`insert="first"`).
     First,
-    /// En queue (`insert="last"`).
+    /// Tail (`insert="last"`).
     Last,
-    /// Juste avant l'entrée désignée (`insert="before"`).
+    /// Just before the designated entry (`insert="before"`).
     Before(Predicate),
-    /// Juste après l'entrée désignée (`insert="after"`).
+    /// Just after the designated entry (`insert="after"`).
     After(Predicate),
 }
 
-/// Vue en lecture seule d'un nœud de l'arbre. `Copy`, empruntée à l'arbre (ou au `Subtree`).
+/// Read-only view of a tree node. `Copy`, borrowed from the tree (or from the `Subtree`).
 ///
 /// ```no_run
 /// # fn exemple(tree: &nos_data::tree::DataTree) {
@@ -159,8 +159,8 @@ pub struct NodeView<'a> {
 }
 
 impl<'a> NodeView<'a> {
-    /// Vue sur le nœud `id` ; `None` si le schéma ne connaît pas son nœud de schéma (impossible pour
-    /// un nœud inséré par cette bibliothèque).
+    /// View of node `id`; `None` if the schema does not know its schema node
+    /// (impossible for a node inserted by this library).
     fn new_value(
         arena: &'a Arena,
         ctx: &'a YangContext,
@@ -177,7 +177,7 @@ impl<'a> NodeView<'a> {
         })
     }
 
-    /// Nom local du nœud.
+    /// Local name of the node.
     ///
     /// ```no_run
     /// # fn exemple(v: nos_data::tree::NodeView<'_>) { assert_eq!(v.name(), "interface"); }
@@ -186,7 +186,7 @@ impl<'a> NodeView<'a> {
         self.schema.name()
     }
 
-    /// Nom du module qui définit le nœud.
+    /// Name of the module that defines the node.
     ///
     /// ```no_run
     /// # fn exemple(v: nos_data::tree::NodeView<'_>) { assert_eq!(v.module(), "ex-reseau"); }
@@ -195,7 +195,7 @@ impl<'a> NodeView<'a> {
         self.schema.module()
     }
 
-    /// Nœud de schéma correspondant (jamais `Choice` ni `Case`).
+    /// Corresponding schema node (never `Choice` nor `Case`).
     ///
     /// ```no_run
     /// # fn exemple(v: nos_data::tree::NodeView<'_>) { let _g = v.schema().kind(); }
@@ -204,9 +204,9 @@ impl<'a> NodeView<'a> {
         self.schema
     }
 
-    /// Chemin normalisé du nœud depuis la racine de l'arbre. Pour une vue prise dans un
-    /// `Subtree`, le chemin est prolongé à partir du chemin d'origine du sous-arbre.
-    /// Complexité O(profondeur).
+    /// Normalized path of the node from the root of the tree. For a view taken within a
+    /// `Subtree`, the path is extended from the original path of the subtree.
+    /// Complexity O(depth).
     ///
     /// ```no_run
     /// # fn exemple(v: nos_data::tree::NodeView<'_>) { println!("{}", v.path()); }
@@ -229,9 +229,9 @@ impl<'a> NodeView<'a> {
         DataPath::from_steps(everything)
     }
 
-    /// Le pas qui désigne ce nœud depuis son parent : module `Some`, prédicat `Keys` (ordre de `key`,
-    /// valeurs canoniques) pour une entrée de liste, `DataValue` pour une entrée de liste de feuilles,
-    /// `NoneValue` sinon. Complexité O(nombre de clés).
+    /// The step that designates this node from its parent: module `Some`, predicate `Keys` (order of `key`,
+    /// canonical values) for a list entry, `DataValue` for a leaf-list entry, `NoneValue` otherwise.
+    /// Complexity O(number of keys).
     ///
     /// ```no_run
     /// # fn exemple(v: nos_data::tree::NodeView<'_>) { let _e = v.step(); }
@@ -258,8 +258,8 @@ impl<'a> NodeView<'a> {
         }
     }
 
-    /// Valeur d'une feuille ou d'une entrée de liste de feuilles ; `None` pour les autres genres.
-    /// Une feuille `empty` rend `Some(&DataValue::Empty)`.
+    /// Value of a leaf or leaf-list entry; `None` for the other kinds.
+    /// A leaf `empty` returns `Some(&DataValue::Empty)`.
     ///
     /// ```no_run
     /// # fn exemple(v: nos_data::tree::NodeView<'_>) { let _x = v.value(); }
@@ -268,8 +268,8 @@ impl<'a> NodeView<'a> {
         self.arena.node(self.id).value.as_ref()
     }
 
-    /// Enfants dans l'ordre I5 (clés d'abord). Vide pour une feuille ou une entrée de liste de
-    /// feuilles. Complexité O(nombre d'enfants).
+    /// Children in I5 order (keys first). Empty for a leaf or a leaf-list entry.
+    /// Complexity O(number of children).
     ///
     /// ```no_run
     /// # fn exemple(v: nos_data::tree::NodeView<'_>) {
@@ -284,9 +284,9 @@ impl<'a> NodeView<'a> {
             .collect()
     }
 
-    /// L'enfant désigné par `step`. Le pas peut être non normalisé (module `None`, clés dans le
-    /// désordre, valeurs non canoniques) : il est normalisé avant la recherche ; un pas invalide
-    /// donne `None`. Complexité O(log n) au plus sur la largeur du nœud.
+    /// The child designated by `step`. The step may be non-normalized (module `None`, keys out of
+    /// order, non-canonical values): it is normalized before the lookup; an invalid step gives `None`.
+    /// Complexity O(log n) at most on the node's width.
     ///
     /// ```no_run
     /// # fn exemple(v: nos_data::tree::NodeView<'_>) {
@@ -302,7 +302,7 @@ impl<'a> NodeView<'a> {
         NodeView::new_value(self.arena, self.ctx, self.base, child)
     }
 
-    /// `true` si le nœud porte la marque « valeur par défaut » (voir `define_default`).
+    /// `true` if the node carries the "default" mark (see `define_default`).
     ///
     /// ```no_run
     /// # fn exemple(v: nos_data::tree::NodeView<'_>) { assert!(!v.is_default()); }
@@ -312,7 +312,7 @@ impl<'a> NodeView<'a> {
     }
 }
 
-/// Parcours en profondeur (préfixe) d'un arbre, dans l'ordre I5. Voir [`DataTree::browse`].
+/// Depth-first (prefix) traversal of a tree, in I5 order. See [`DataTree::browse`].
 ///
 /// ```no_run
 /// # fn exemple(tree: &nos_data::tree::DataTree) {
@@ -324,7 +324,7 @@ impl<'a> NodeView<'a> {
 pub struct TreeTraversal<'a> {
     arena: &'a Arena,
     ctx: &'a YangContext,
-    /// Un niveau par ancêtre : ses enfants restant à rendre, le prochain en dernier.
+    /// One level per ancestor: its children still to yield, the next one last.
     stack: Vec<Vec<Id>>,
     path: Vec<Step>,
 }
@@ -332,7 +332,7 @@ pub struct TreeTraversal<'a> {
 impl<'a> Iterator for TreeTraversal<'a> {
     type Item = (DataPath, NodeView<'a>);
 
-    /// Nœud suivant ; chaque nœud est rendu avant ses enfants.
+    /// Next node; each node is yielded before its children.
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let child = match self.stack.last_mut()?.pop() {
@@ -355,10 +355,10 @@ impl<'a> Iterator for TreeTraversal<'a> {
     }
 }
 
-/// Un nœud et ses descendants, détaché de l'arbre. `Clone`, `Debug`, `Send + Sync`.
+/// A node and its descendants, detached from the tree. `Clone`, `Debug`, `Send + Sync`.
 ///
-/// `==` est sémantique (I6) : même schéma (empreinte), même pas racine, mêmes descendants, marques
-/// ignorées.
+/// `==` is semantic (I6): same schema (fingerprint), same root step, same descendants,
+/// marks ignored.
 ///
 /// ```no_run
 /// # fn exemple(tree: &nos_data::tree::DataTree, c: &nos_data::path::DataPath) {
@@ -375,8 +375,8 @@ pub struct Subtree {
 }
 
 impl Subtree {
-    /// Vue sur la racine du sous-arbre ; la navigation est celle d'un arbre. `view().path()` part
-    /// du chemin d'origine du sous-arbre.
+    /// View of the root of the subtree; navigation is that of a tree. `view().path()` starts
+    /// from the original path of the subtree.
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_data::tree::Subtree) { let _n = s.view().name(); }
@@ -384,18 +384,18 @@ impl Subtree {
     pub fn view(&self) -> NodeView<'_> {
         match self.view_if_possible() {
             Some(view) => view,
-            // SÛRETÉ : `view_if_possible` ne rend `None` que si le contexte ne connaît pas
-            // l'identifiant de schéma de la racine ou si l'arène est vide. Or un `Subtree` n'est
-            // construit que par `DataTree::sub_tree`, qui copie un nœud existant de l'arbre
-            // (donc d'identifiant issu de ce même contexte, partagé par `Arc` et immuable) ; le
-            // contexte ne change jamais et l'arène du sous-arbre n'est modifiée par aucune API
-            // publique. La branche est donc impossible ; la signature de `view` n'offre pas de
-            // valeur de repli.
+            // Safety: `view_if_possible` returns `None` only if the context does not know the
+            // schema identifier of the root or if the arena is empty. Now a `Subtree`
+            // is built only by `DataTree::sub_tree`, which copies an existing node of the tree
+            // (hence an identifier coming from this same context, shared by `Arc`
+            // and immutable); the context never changes and the arena of the
+            // subtree is modified by no public API. The branch is therefore
+            // impossible; the signature of `view` offers no fallback value.
             None => unreachable_state(),
         }
     }
 
-    /// Chemin d'origine du nœud racine du sous-arbre.
+    /// Original path of the root node of the subtree.
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_data::tree::Subtree) { let _c = s.path(); }
@@ -404,7 +404,7 @@ impl Subtree {
         self.origin.clone()
     }
 
-    /// Nombre de nœuds (même définition que `DataTree::size`).
+    /// Number of nodes (same definition as `DataTree::size`).
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_data::tree::Subtree) { assert!(s.size() >= 1); }
@@ -413,7 +413,7 @@ impl Subtree {
         self.arena.alive
     }
 
-    /// Empreinte du schéma du sous-arbre.
+    /// Fingerprint of the schema of the subtree.
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_data::tree::Subtree) { let _e = s.fingerprint_schema(); }
@@ -422,12 +422,12 @@ impl Subtree {
         self.schema.fingerprint()
     }
 
-    /// Identifiant du nœud racine du sous-arbre.
+    /// Identifier of the root node of the subtree.
     fn root_id(&self) -> Option<Id> {
         self.arena.child_ids(NONE).first().copied()
     }
 
-    /// Chemin du parent du nœud racine (le prolongement des chemins des vues).
+    /// Path of the parent of the root node (the extension of the view paths).
     fn base(&self) -> &[Step] {
         self.origin
             .steps()
@@ -435,15 +435,15 @@ impl Subtree {
             .map_or(&[][..], |(_, base)| base)
     }
 
-    /// Vue sur la racine, `None` si le schéma ne connaît pas son nœud (impossible pour un sous-arbre
-    /// construit par `DataTree::sub_tree`).
+    /// View of the root, `None` if the schema does not know
+    /// its node (impossible for a subtree built by `DataTree::sub_tree`).
     fn view_if_possible(&self) -> Option<NodeView<'_>> {
         NodeView::new_value(&self.arena, &self.schema, self.base(), self.root_id()?)
     }
 }
 
 impl PartialEq for Subtree {
-    /// Égalité sémantique (I6).
+    /// Semantic equality (I6).
     fn eq(&self, other: &Subtree) -> bool {
         self.schema.fingerprint() == other.schema.fingerprint()
             && match (self.root_id(), other.root_id()) {
@@ -456,9 +456,9 @@ impl PartialEq for Subtree {
 
 impl Eq for Subtree {}
 
-/// Arbre de données validé contre un schéma. `Send + Sync + Clone + Debug`.
+/// Data tree validated against a schema. `Send + Sync + Clone + Debug`.
 ///
-/// `clone` est en O(n). `==` est en O(n) et sémantique (I6).
+/// `clone` is O(n). `==` is O(n) and semantic (I6).
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -478,7 +478,7 @@ pub struct DataTree {
 }
 
 impl DataTree {
-    /// Arbre vide pour ce schéma.
+    /// Empty tree for this schema.
     ///
     /// ```no_run
     /// # fn exemple(ctx: std::sync::Arc<nos_yang::context::YangContext>) {
@@ -493,7 +493,7 @@ impl DataTree {
         }
     }
 
-    /// Réserve de la capacité pour au moins `capability` nœuds supplémentaires dans l'arène interne.
+    /// Reserve capacity for at least `capability` additional nodes in the internal arena.
     ///
     /// ```no_run
     /// # fn exemple(a: &mut nos_data::tree::DataTree) { a.reserve(1024); }
@@ -503,7 +503,7 @@ impl DataTree {
         self.arena.nodes.reserve(capability);
     }
 
-    /// Crée un constructeur en bloc réutilisant les préfixes de chemins et le cache de schéma.
+    /// Creates a bulk builder reusing the path prefixes and the schema cache.
     ///
     /// ```no_run
     /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
@@ -516,7 +516,7 @@ impl DataTree {
         TreeBuilder::new(self)
     }
 
-    /// Le contexte de schéma de l'arbre.
+    /// The schema context of the tree.
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::tree::DataTree) { let _ctx = a.schema(); }
@@ -525,7 +525,7 @@ impl DataTree {
         &self.schema
     }
 
-    /// Empreinte du schéma (`schema().fingerprint()`).
+    /// Fingerprint of the schema (`schema().fingerprint()`).
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::tree::DataTree) { println!("{}", a.fingerprint_schema()); }
@@ -534,7 +534,7 @@ impl DataTree {
         self.schema.fingerprint()
     }
 
-    /// `true` si l'arbre n'a aucun nœud.
+    /// `true` if the tree has no node.
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::tree::DataTree) { assert!(a.is_empty() == (a.size() == 0)); }
@@ -543,9 +543,9 @@ impl DataTree {
         self.arena.alive == 0
     }
 
-    /// Nombre de nœuds : chaque conteneur, entrée de liste, feuille (clés comprises) et entrée de
-    /// liste de feuilles compte pour 1. Les nœuds marqués « défaut » comptent. **O(1)** (l'arbre tient le
-    /// compte).
+    /// Number of nodes: each container, list entry, leaf (keys
+    /// included) and leaf-list entry counts as 1. Nodes marked
+    /// "default" count. **O(1)** (the tree keeps the count).
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::tree::DataTree) { let _n = a.size(); }
@@ -554,9 +554,9 @@ impl DataTree {
         self.arena.alive
     }
 
-    /// Le nœud désigné par `path`, ou `None` s'il n'existe pas ou si le chemin est invalide. Le
-    /// chemin peut être non normalisé (il est résolu d'abord). La racine (chemin vide) n'est pas un
-    /// nœud : `None`. Complexité O(profondeur × log largeur).
+    /// The node designated by `path`, or `None` if it does not exist or if the path is invalid. The
+    /// path may be non-normalized (it is resolved first). The root (empty path) is not a node: `None`.
+    /// Complexity O(depth × log width).
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
@@ -574,7 +574,7 @@ impl DataTree {
         NodeView::new_value(&self.arena, &self.schema, &[], *ids.last()?)
     }
 
-    /// Nœuds de premier niveau, dans l'ordre I5 (ordre des modules puis du schéma).
+    /// First-level nodes, in I5 order (module order then schema order).
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::tree::DataTree) { let _r = a.roots(); }
@@ -587,8 +587,8 @@ impl DataTree {
             .collect()
     }
 
-    /// Parcours préfixe de tous les nœuds avec leur chemin normalisé, dans l'ordre I5. O(n) (plus
-    /// O(profondeur) par chemin construit).
+    /// Prefix traversal of all nodes with their normalized path, in I5 order. O(n) (plus
+    /// O(depth) per path built).
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::tree::DataTree) {
@@ -606,21 +606,21 @@ impl DataTree {
         }
     }
 
-    /// Définit la feuille (ou ajoute l'entrée de liste de feuilles) désignée par `path`.
+    /// Sets the leaf (or adds the leaf-list entry) designated by `path`.
     ///
-    /// Crée les parents : conteneurs, entrées de liste (clés comprises, prises du prédicat). La
-    /// valeur est vérifiée par `DataValue::conforms_to`. Pour une `LeavesList`, le prédicat `[.='v']`
-    /// doit être égal à `value` ; l'entrée est ajoutée en dernier si la liste est `ordered-by user`
-    /// (sans effet si elle existe déjà). Écrire une clé avec sa valeur actuelle est sans effet.
-    /// Retire la marque « défaut » du nœud. Applique I3 (suppression des nœuds d'un autre cas).
+    /// Creates the parents: containers, list entries (keys included, taken from the
+    /// predicate). The value is checked by `DataValue::conforms_to`. For a `LeavesList`, the predicate `[.='v']` must equal
+    /// `value`; the entry is added last if the list is `ordered-by user` (no effect if it already
+    /// exists). Writing a key with its current value is a no-op. Removes the "default"
+    /// mark from the node. Applies I3 (removal of the nodes of another case).
     ///
-    /// Erreurs : résolution du chemin (`UnknownPath`, `MissingKeys`, `InvalidPredicate`,
-    /// `InvalidValue`, `IncompatibleKind` si le nœud n'est ni feuille ni liste de feuilles),
-    /// `InvalidValue` (valeur non conforme, ou `instance-identifier` qui n'est pas déjà sous sa
-    /// forme normalisée ou dont le chemin ne se résout pas), `InvalidPredicate` (`[.='v']`
-    /// différent de la valeur),
-    /// `ImmutableKey` (le chemin désigne la feuille clé d'une entrée, par exemple
-    /// `/interface[name='eth0']/name`, avec une valeur différente de celle du prédicat). Atomique.
+    /// Errors: path resolution (`UnknownPath`, `MissingKeys`, `InvalidPredicate`,
+    /// `InvalidValue`, `IncompatibleKind` if the node is neither a leaf nor a leaf-list entry),
+    /// `InvalidValue` (value not conforming, or `instance-identifier` which is not already in its normalized form or whose path does not
+    /// resolve), `InvalidPredicate` (`[.='v']`
+    /// different from the value),
+    /// `ImmutableKey` (the path designates the key leaf of an entry, for example
+    /// `/interface[name='eth0']/name`, with a value different from that of the predicate). Atomic.
     ///
     /// ```no_run
     /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
@@ -639,11 +639,11 @@ impl DataTree {
         self.arena.write_leaf(&self.schema, &step, value)
     }
 
-    /// Comme `define_leaf`, avec la valeur lue par `DataValue::from_lexical` d'après le type de
-    /// la feuille désignée. Erreur `InvalidValue` avec `path` = chemin de l'instance. Un
-    /// `instance-identifier` est **normalisé** contre le schéma complet de l'arbre
-    /// (`DataPath::resolve` : clés dans l'ordre de `key`, valeurs canoniques, clés
-    /// manquantes refusées), quel que soit le nœud de premier niveau visé.
+    /// Like `define_leaf`, with the value read by `DataValue::from_lexical` according to the type of
+    /// the designated leaf. Error `InvalidValue` with `path` = instance path. A `instance-identifier`
+    /// is **normalized** against the full schema of the tree (`DataPath::resolve`:
+    /// keys in the order of `key`, canonical values, missing keys
+    /// refused), whichever first-level node is targeted.
     ///
     /// ```no_run
     /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
@@ -659,14 +659,14 @@ impl DataTree {
         define_text_internal(&self.schema, &mut self.arena, path, text)
     }
 
-    /// Crée le nœud sans valeur désigné par `path` : conteneur **avec** `presence`, entrée de
-    /// liste (avec ses clés), entrée de liste de feuilles, feuille de type `empty`. Rend `Ok(true)`
-    /// si créé, `Ok(false)` s'il existait déjà (un nœud marqué « défaut » est remplacé par un nœud
-    /// explicite : `Ok(true)`). Crée les parents ; ajoute en dernier dans une liste `ordered-by user` ;
-    /// applique I3 ; retire la marque.
+    /// Creates the valueless node designated by `path`: container **with**
+    /// `presence`, list entry (with its keys), leaf-list entry, leaf of type `empty`.
+    /// Returns `Ok(true)` if created, `Ok(false)` if it already existed (a node marked
+    /// "default" is replaced by an explicit node: `Ok(true)`). Creates the
+    /// parents; adds last in a list `ordered-by user`; applies I3; removes the mark.
     ///
-    /// Erreurs : résolution du chemin ; `IncompatibleKind` pour un conteneur sans `presence` (I4),
-    /// une feuille d'un autre type que `empty` ou tout autre genre. Atomique.
+    /// Errors: path resolution; `IncompatibleKind` for a container without `presence` (I4),
+    /// a leaf of a type other than `empty` or any other kind. Atomic.
     ///
     /// ```no_run
     /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
@@ -680,12 +680,12 @@ impl DataTree {
         self.arena.create_path(&step)
     }
 
-    /// Supprime le nœud et tout son sous-arbre (marqué « défaut » ou non). `Ok(false)` s'il
-    /// n'existait pas (chemin valide). Les ancêtres conteneurs sans `presence` devenus vides sont
-    /// supprimés (I4) ; ceux avec `presence` et les entrées de liste restent.
+    /// Removes the node and its whole subtree (marked "default" or not). `Ok(false)` if
+    /// it did not exist (valid path). The container ancestors without `presence` that became empty are
+    /// removed (I4); those with `presence` and list entries remain.
     ///
-    /// Erreurs : résolution du chemin ; `ImmutableKey` pour une feuille clé désignée seule ;
-    /// `IncompatibleKind` pour la racine. Atomique.
+    /// Errors: path resolution; `ImmutableKey` for a key leaf designated alone;
+    /// `IncompatibleKind` for the root. Atomic.
     ///
     /// ```no_run
     /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
@@ -698,18 +698,18 @@ impl DataTree {
         self.arena.delete_path(&step)
     }
 
-    /// Crée ou déplace une entrée d'une liste (ou d'une liste de feuilles) `ordered-by user`.
+    /// Creates or moves an entry of a list (or leaf-list) `ordered-by user`.
     ///
-    /// L'entrée est créée (sans autre contenu que ses clés, ou avec sa valeur) si elle n'existe pas,
-    /// sinon déplacée sans changer son contenu. `First` / `Last` : en tête / en queue ;
-    /// `Before(p)` / `After(p)` : à côté de l'entrée sœur désignée par `p` (RFC 7950 §7.7.9, §7.8.6).
-    /// Placer une entrée à sa place actuelle est sans effet.
+    /// The entry is created (with no content other than its keys, or with its value) if it does not exist,
+    /// otherwise moved without changing its content. `First` / `Last`: first / last;
+    /// `Before(p)` / `After(p)`: before / after the sibling entry designated by `p` (RFC 7950 §7.7.9, §7.8.6).
+    /// Placing an entry at its current place is a no-op.
     ///
-    /// Erreurs : résolution du chemin ; `IncompatibleKind` si la liste n'est pas `ordered-by user`
-    /// (ou si le nœud n'est ni liste ni liste de feuilles) ; `InvalidAttribute` (`attribute` `"key"` ou
-    /// `"value"`) si `p` n'est pas du bon genre, n'a pas exactement les clés de la liste, a une
-    /// valeur invalide pour leur type, ou désigne l'entrée elle-même ; `InstanceMissing` si
-    /// l'entrée de référence n'existe pas. Atomique.
+    /// Errors: path resolution; `IncompatibleKind` if the list is not `ordered-by user`
+    /// (or if the node is neither a list nor a leaf-list); `InvalidAttribute` (`attribute` `"key"` or
+    /// `"value"`) if `p` is not of the right kind, does not have exactly the keys of the list, has an
+    /// invalid value for its type, or designates the entry itself; `InstanceMissing` if
+    /// the reference entry does not exist. Atomic.
     ///
     /// ```no_run
     /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
@@ -728,8 +728,8 @@ impl DataTree {
         self.arena.place_path(&step, position)
     }
 
-    /// Copie détachée du nœud désigné et de ses descendants, ou `None` s'il n'existe pas.
-    /// Complexité O(taille du sous-arbre).
+    /// Detached copy of the designated node and its descendants, or `None` if it does not exist.
+    /// Complexity O(subtree size).
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::tree::DataTree, c: &nos_data::path::DataPath) {
@@ -766,15 +766,15 @@ impl DataTree {
         })
     }
 
-    /// Remplace par `sub_tree` le nœud désigné par `path` (ou le crée, avec ses parents, s'il
-    /// n'existe pas). Une entrée existante d'une liste `ordered-by user` garde sa place ; une
-    /// nouvelle est ajoutée en dernier. Applique I3 et I4. Les marques « défaut » du sous-arbre sont
-    /// conservées.
+    /// Replaces with `sub_tree` the node designated by `path` (or creates it,
+    /// with its parents, if it does not exist). An existing entry of a
+    /// list `ordered-by user` keeps its place; a new one is added last. Applies I3
+    /// and I4. The "default" marks of the subtree are kept.
     ///
-    /// Erreurs : `SchemaDifferent` si les empreintes diffèrent (contrôlé avant tout le reste) ;
-    /// résolution du chemin ;
-    /// `InvalidPredicate` si le dernier pas de `path` n'est pas celui du sous-arbre (même module,
-    /// même nom, mêmes clés) ; `IncompatibleKind` pour la racine. Atomique.
+    /// Errors: `SchemaDifferent` if the fingerprints differ (checked before anything else);
+    /// path resolution;
+    /// `InvalidPredicate` if the last step of `path` is not that of the subtree (same module,
+    /// same name, same keys); `IncompatibleKind` for the root. Atomic.
     ///
     /// ```no_run
     /// # fn exemple(a: &mut nos_data::tree::DataTree, b: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
@@ -832,11 +832,11 @@ impl DataTree {
         Ok(())
     }
 
-    /// Nouvel arbre qui contient les sous-arbres demandés, avec leurs ancêtres et, pour chaque
-    /// entrée de liste ancêtre, ses clés (et rien d'autre). Les chemins absents ou invalides sont
-    /// ignorés. Si un chemin désigne un ancêtre d'un autre, le plus haut l'emporte (tout son
-    /// sous-arbre). L'ordre des chemins est sans effet. Les marques sont conservées. Pour une liste
-    /// `ordered-by user`, l'ordre relatif des entrées retenues est celui de l'arbre source.
+    /// New tree that contains the requested subtrees, with their ancestors and, for each
+    /// list-entry ancestor, its keys (and nothing else). Absent or invalid paths are
+    /// ignored. If one path designates an ancestor of another, the higher one wins (its
+    /// whole subtree). The order of paths has no effect. Marks are kept. For a list `ordered-by user`,
+    /// the relative order of the retained entries is that of the source tree.
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
@@ -875,20 +875,20 @@ impl DataTree {
         }
     }
 
-    /// Crée une feuille (ou une entrée de liste de feuilles) marquée `is_default() == true`, avec
-    /// ses parents (non marqués).
+    /// Creates a leaf (or a leaf-list entry)
+    /// marked `is_default() == true`, with its parents (unmarked).
     ///
-    /// `value` doit être l'un des défauts effectifs du nœud (`NodeSchema::defaults`, lus par
-    /// `DataValue::from_lexical`). Cette fonction ne vérifie pas que le défaut est « en usage »
-    /// (c'est le rôle de `full_form`). Si le nœud existe déjà marqué : sans effet ; s'il existe
-    /// explicite : `ExistingData`.
+    /// `value` must be one of the effective defaults of the node (`NodeSchema::defaults`,
+    /// read by `DataValue::from_lexical`). This function does not check that the default is
+    /// "in use" (that is the role of `full_form`). If the node already exists
+    /// marked: no effect; if it exists explicit: `ExistingData`.
     ///
-    /// Erreurs : résolution du chemin ; `InvalidValue` si `value` n'est pas un défaut effectif
-    /// (ou pas conforme) ; `IncompatibleKind` pour un nœud qui n'est ni feuille ni liste de
-    /// feuilles ; `ExistingData` ; `MultipleCases` (un autre cas du même choix est présent : rien
-    /// n'est effacé) ; `InvalidPredicate` (le prédicat `[.='v']` d'une liste de feuilles diffère de
-    /// la valeur). Une valeur `instance-identifier` doit être déjà normalisée (`InvalidValue`
-    /// sinon). Atomique.
+    /// Errors: path resolution; `InvalidValue` if `value` is not an effective default
+    /// (or not conforming); `IncompatibleKind` for a node that is neither a leaf nor a leaf-list;
+    /// `ExistingData`; `MultipleCases` (another case of the same choice is present: nothing
+    /// is erased); `InvalidPredicate` (the predicate `[.='v']` of a leaf-list differs from
+    /// the value). A value `instance-identifier` must already be normalized (`InvalidValue`
+    /// otherwise). Atomic.
     ///
     /// ```no_run
     /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
@@ -908,8 +908,8 @@ impl DataTree {
         self.arena.define_default_path(&self.schema, &step, value)
     }
 
-    /// Retire la marque « défaut » du nœud (il devient explicite). Rend `true` si une marque a été
-    /// retirée, `false` sinon (nœud absent, invalide ou non marqué).
+    /// Removes the "default" mark from the node (it becomes explicit). Returns `true` if a mark was
+    /// removed, `false` otherwise (node absent, invalid or unmarked).
     ///
     /// ```no_run
     /// # fn exemple(a: &mut nos_data::tree::DataTree, c: &nos_data::path::DataPath) {
@@ -932,7 +932,7 @@ impl DataTree {
 }
 
 impl PartialEq for DataTree {
-    /// Égalité sémantique (I6). Deux arbres d'empreintes de schéma différentes ne sont pas égaux.
+    /// Semantic equality (I6). Two trees with different schema fingerprints are not equal.
     fn eq(&self, other: &DataTree) -> bool {
         self.fingerprint_schema() == other.fingerprint_schema()
             && self.arena.alive == other.arena.alive
@@ -943,35 +943,35 @@ impl PartialEq for DataTree {
 impl Eq for DataTree {}
 
 // ---------------------------------------------------------------------------------------------
-// Représentation interne
+// Internal representation
 //
-// Les nœuds vivent dans une arène (`Vec<Node>`) adressée par index. Les enfants d'un nœud sont
-// rangés en groupes, un par nœud de schéma, triés par `order` (clés d'abord, dans l'ordre de `key`,
-// puis le rang du nœud de schéma, qui suit `children_data`) : I5. Un groupe est
-// - `One` : un conteneur ou une feuille (au plus une instance) ;
-// - `System` : une liste ou liste de feuilles `ordered-by system`, dans un `BTreeMap` trié par
-//   valeurs d'identification (clé par clé, ordre de `DataValue`) ;
-// - `User` : une liste `ordered-by user`, chaînée (`prev` / `next_one` dans chaque nœud) avec une
-//   table de hachage valeurs d'identification vers nœud.
+// Nodes live in an arena (`Vec<Node>`) addressed by index. The children of a node are stored in groups, one per
+// schema node, sorted by `order` (keys first, in the order of `key`, then the rank of the schema node,
+// which follows `children_data`): I5. A group is
+// - `One`: a container or a leaf (at most one instance);
+// - `System`: a list or leaf-list `ordered-by system`, in a `BTreeMap` sorted by
+//   identification values (key by key, in the order of `DataValue`);
+// - `User`: a `ordered-by user` list, chained (`prev` / `next_one` in each node) with
+//   a hash table from identification values to node.
 //
-// Complexités (la « largeur » est celle des données) : recherche, insertion et suppression d'une
-// entrée en O(log largeur) pour une liste système, en O(1) pour une liste utilisateur (y compris
-// `place` avant, après, en tête ou en queue) ; chaque pas d'un chemin ajoute une recherche binaire
-// dans les groupes du nœud (au plus la largeur du *schéma* de ce nœud, un petit nombre). `size`
-// O(1) (compteur) ; `clone`, `==` et `browse` O(n). Un nœud supprimé libère son emplacement,
-// réutilisé ensuite.
+// Complexities (the "width" is that of the data): search, insertion and
+// removal of an entry in O(log width) for a system list, in O(1) for a user
+// list (including `place` before, after, first or last); each step of a path
+// adds a binary search in the groups of the node (at most the width of the
+// *schema* of this node, a small number). `size` O(1) (counter); `clone`, `==`
+// and `browse` O(n). A removed node frees its slot, reused afterwards.
 // ---------------------------------------------------------------------------------------------
 
-/// Index d'un nœud dans l'arène.
+/// Index of a node in the arena.
 type Id = usize;
 
-/// Parent des nœuds de premier niveau ; « pas de voisin » dans la chaîne d'une liste utilisateur.
+/// Parent of the first-level nodes; "no neighbour" in the chain of a user list.
 const NONE: Id = usize::MAX;
 
-/// Les `order` inférieurs sont les clés d'une liste (leur valeur est le rang dans `key`).
+/// The `order` lower ones are the keys of a list (their value is the rank in `key`).
 const LIMIT_KEYS: u64 = 1 << 32;
 
-/// Façon de ranger les instances d'un nœud de schéma.
+/// Way of storing the instances of a schema node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     One,
@@ -979,10 +979,10 @@ enum Kind {
     User,
 }
 
-/// Où placer une nouvelle instance dans un groupe `User` (sans effet pour les autres).
+/// Where to place a new instance in a `User` group (no effect for the others).
 #[derive(Debug, Clone, Copy)]
 enum Place {
-    /// En queue pour une liste utilisateur ; sans importance sinon.
+    /// At the tail for a user list; irrelevant otherwise.
     Sort,
     First,
     Last,
@@ -990,8 +990,8 @@ enum Place {
     After(Id),
 }
 
-/// Clé(s) d'identification d'une entrée de liste ou de liste de feuilles, évitant une allocation
-/// `Vec<DataValue>` sur le tas lorsqu'il y a zéro ou une seule clé.
+/// Identification key(s) of a list or leaf-list entry, avoiding a `Vec<DataValue>` heap allocation
+/// when there are zero or one key.
 #[derive(Debug, Clone, Default)]
 enum EntryKey {
     #[default]
@@ -1050,7 +1050,7 @@ impl Hash for EntryKey {
     }
 }
 
-/// Chaîne d'une liste `ordered-by user`.
+/// Chain of a `ordered-by user` list.
 #[derive(Debug, Clone)]
 struct UserList {
     head: Id,
@@ -1065,7 +1065,7 @@ enum Group {
     User(Box<UserList>),
 }
 
-/// Enfants d'un nœud (ou nœuds de premier niveau), groupés par `order`.
+/// Children of a node (or first-level nodes), grouped by `order`.
 #[derive(Debug, Clone, Default)]
 struct Siblings {
     groups: Vec<(u64, Group)>,
@@ -1109,7 +1109,7 @@ struct Node {
     order: u64,
     default_value: bool,
     value: Option<DataValue>,
-    /// Voisins dans la chaîne d'une liste `ordered-by user` (`NONE` ailleurs).
+    /// Neighbours in the chain of a `ordered-by user` list (`NONE` elsewhere).
     prev: Id,
     next_one: Id,
     children: Siblings,
@@ -1123,12 +1123,12 @@ struct Arena {
     alive: usize,
 }
 
-/// Sélection des nœuds à copier par `Arena::import`.
+/// Selection of the nodes to copy by `Arena::import`.
 #[derive(Clone, Copy)]
 enum Selection<'a> {
-    /// Tout le sous-arbre.
+    /// The whole subtree.
     All,
-    /// Les nœuds choisis (avec leur sous-arbre), leurs ancêtres et les clés des entrées ancêtres.
+    /// The chosen nodes (with their subtree), their ancestors and the keys of the ancestor entries.
     Filter(&'a Filter<'a>),
 }
 
@@ -1137,7 +1137,7 @@ struct Filter<'a> {
     ancestors: &'a HashSet<Id>,
 }
 
-/// Branche qui ne peut pas être atteinte : un nœud de l'arène dont le schéma est inconnu du contexte.
+/// Branch that cannot be reached: a node in the arena whose schema is unknown to the context.
 fn unreachable_state() -> ! {
     unreachable!("identifiant de schéma inconnu du contexte de l'arbre")
 }
@@ -1149,7 +1149,7 @@ fn root_not_node() -> DataError {
     }
 }
 
-/// Résout un chemin contre le schéma ; la racine (chemin vide) est refusée.
+/// Resolves a path against the schema; the root (empty path) is refused.
 fn resolve_node<'c>(
     schema: &'c YangContext,
     path: &DataPath,
@@ -1166,7 +1166,7 @@ fn path_of(step: &[ResolvedStep<'_>]) -> DataPath {
     DataPath::from_steps(step.iter().map(|p| p.step.clone()).collect())
 }
 
-/// Rang d'une feuille clé dans l'énoncé `key` de sa liste.
+/// Rank of a key leaf in the `key` statement of its list.
 fn rank_of_key(node: NodeSchema<'_>) -> Option<usize> {
     if !node.is_key() {
         return None;
@@ -1178,7 +1178,7 @@ fn rank_of_key(node: NodeSchema<'_>) -> Option<usize> {
         .position(|key| *key == node)
 }
 
-/// Clé de tri des enfants d'un nœud (voir la description de la représentation).
+/// Sort key of the children of a node (see the description of the representation).
 fn ordering(node: NodeSchema<'_>) -> u64 {
     match rank_of_key(node) {
         Some(rank) => rank as u64,
@@ -1200,8 +1200,8 @@ fn kind_of(node: NodeSchema<'_>) -> Kind {
     }
 }
 
-/// Les nœuds de données des cas **autres** que celui qui contient `node`, pour tous les choix qui
-/// l'entourent (I3).
+/// The data nodes of the cases **other** than the one
+/// containing `node`, for all the choices surrounding it (I3).
 fn nodes_of_other_cases<'c>(node: NodeSchema<'c>) -> Vec<NodeSchema<'c>> {
     fn collect<'c>(case: NodeSchema<'c>, output: &mut Vec<NodeSchema<'c>>) {
         for child in case.children() {
@@ -1231,7 +1231,7 @@ fn nodes_of_other_cases<'c>(node: NodeSchema<'c>) -> Vec<NodeSchema<'c>> {
     output
 }
 
-/// Vérifie que le dernier pas désigne une feuille ou une liste de feuilles.
+/// Checks that the last step designates a leaf or a leaf-list.
 fn verify_leaf(step: &[ResolvedStep<'_>]) -> Result<(), DataError> {
     let last = step.last().ok_or_else(root_not_node)?;
     if matches!(
@@ -1247,8 +1247,8 @@ fn verify_leaf(step: &[ResolvedStep<'_>]) -> Result<(), DataError> {
     }
 }
 
-/// Résout un `instance-identifier` contre le schéma complet (celui de l'arbre) : rend sa forme
-/// normalisée (clés dans l'ordre de `key`, valeurs canoniques, toutes les clés présentes).
+/// Resolves a `instance-identifier` against the full schema (that of the tree): returns its normalized form
+/// (keys in the order of `key`, canonical values, all keys present).
 fn normalize_instance(
     schema: &YangContext,
     path: &DataPath,
@@ -1266,7 +1266,7 @@ fn normalize_instance(
         })
 }
 
-/// `define_text` : un `instance-identifier` est normalisé contre le schéma complet.
+/// `define_text`: a `instance-identifier` is normalized against the full schema.
 fn define_text_internal(
     schema: &YangContext,
     arena: &mut Arena,
@@ -1287,7 +1287,7 @@ fn define_text_internal(
     arena.write_leaf(schema, &step, value)
 }
 
-/// `define_leaf` et `define_default` : un `instance-identifier` doit déjà être normalisé.
+/// `define_leaf` and `define_default`: a `instance-identifier` must already be normalized.
 fn verify_instance(
     schema: &YangContext,
     value: &DataValue,
@@ -1307,7 +1307,7 @@ fn verify_instance(
     Ok(())
 }
 
-/// Valeurs d'identification de la référence d'un `Position::Before` ou `Position::After`.
+/// Identification values of the reference of a `Position::Before` or `Position::After`.
 fn reference_keys(
     node: NodeSchema<'_>,
     predicate: &Predicate,
@@ -1344,7 +1344,7 @@ fn reference_keys(
     }
 }
 
-/// Texte (`[k='v']` ou `[.='v']`) d'une entrée désignée par ses valeurs d'identification.
+/// Text (`[k='v']` or `[.='v']`) of an entry designated by its identification values.
 fn reference_text(node: NodeSchema<'_>, values: &[DataValue]) -> String {
     let predicate = if node.kind() == NodeKind::List {
         Predicate::Keys(
@@ -1383,7 +1383,7 @@ fn equal_nodes(a: &Arena, x: Id, b: &Arena, y: Id) -> bool {
     nx.schema == ny.schema && nx.value == ny.value && children_equal(a, x, b, y)
 }
 
-/// Mêmes enfants, dans le même ordre, deux à deux égaux (sans allouer de vecteur intermédiaire).
+/// Same children, in the same order, pairwise equal (without allocating an intermediate vector).
 fn children_equal(a: &Arena, x: Id, b: &Arena, y: Id) -> bool {
     let (fx, fy) = (&a.sibling_group(x).groups, &b.sibling_group(y).groups);
     if fx.len() != fy.len() {
@@ -1429,7 +1429,7 @@ fn children_equal(a: &Arena, x: Id, b: &Arena, y: Id) -> bool {
 }
 
 impl Arena {
-    // Les index viennent de l'arène elle-même (ou de `find_it`) : ils sont toujours valides.
+    // The indexes come from the arena itself (or from `find_it`): they are always valid.
     fn node(&self, id: Id) -> &Node {
         &self.nodes[id]
     }
@@ -1466,7 +1466,7 @@ impl Arena {
             .sum()
     }
 
-    /// Les enfants du parent (`NONE` : les nœuds de premier niveau) dans l'ordre I5.
+    /// The children of the parent (`NONE`: the first-level nodes) in I5 order.
     fn child_ids(&self, parent: Id) -> Vec<Id> {
         let mut ids = Vec::with_capacity(self.children_count(parent));
         for (_, group) in &self.sibling_group(parent).groups {
@@ -1485,7 +1485,7 @@ impl Arena {
         ids
     }
 
-    /// Valeurs des clés d'une entrée de liste (ses premiers groupes), dans l'ordre de `key`.
+    /// Values of the keys of a list entry (its first groups), in the order of `key`.
     fn key_values(&self, entry: Id) -> impl Iterator<Item = &DataValue> {
         self.node(entry)
             .children
@@ -1498,7 +1498,7 @@ impl Arena {
             })
     }
 
-    /// Valeurs d'identification d'une entrée : celles de ses clés, ou sa valeur (liste de feuilles).
+    /// Identification values of an entry: those of its keys, or its value (leaf-list).
     fn keys_of(&self, entry: Id) -> Vec<DataValue> {
         match &self.node(entry).value {
             Some(value) => vec![value.clone()],
@@ -1506,7 +1506,7 @@ impl Arena {
         }
     }
 
-    /// L'enfant du parent qui correspond au nœud de schéma et aux valeurs d'identification.
+    /// The child of the parent that matches the schema node and the identification values.
     fn find_it(&self, parent: Id, node: NodeSchema<'_>, keys: &[DataValue]) -> Option<Id> {
         match self.sibling_group(parent).group(ordering(node))? {
             Group::One(id) => Some(*id),
@@ -1541,7 +1541,7 @@ impl Arena {
         index.insert((order, key), id);
     }
 
-    /// Les nœuds existants le long des pas : le plus long préfixe présent.
+    /// The existing nodes along the steps: the longest prefix present.
     fn existing_path(&self, step: &[ResolvedStep<'_>]) -> Vec<Id> {
         let mut ids = Vec::with_capacity(step.len());
         let mut parent = NONE;
@@ -1568,7 +1568,7 @@ impl Arena {
         }
     }
 
-    /// Range le nœud `id` dans le groupe d'`order` donné de la fratrie du parent.
+    /// Places the node `id` in the group of `order` given, among the parent's siblings.
     fn insert(
         &mut self,
         parent: Id,
@@ -1705,7 +1705,7 @@ impl Arena {
         }
     }
 
-    /// Sort le nœud de la fratrie de son parent (sans le libérer) : il peut être rangé ailleurs.
+    /// Removes the node from its parent's siblings (without freeing it): it can be placed elsewhere.
     fn detach(&mut self, parent: Id, order: u64, _request_keys: &[DataValue], id: Id) {
         let keys = self.keys_of(id);
         let alias_key = keys.iter().map(DataValue::canonical_form).collect::<Vec<_>>();
@@ -1750,7 +1750,7 @@ impl Arena {
         }
     }
 
-    /// Crée le nœud (et, pour une entrée de liste, ses feuilles clés) dans la fratrie du parent.
+    /// Creates the node (and, for a list entry, its key leaves) among the parent's siblings.
     fn create_node(
         &mut self,
         parent: Id,
@@ -1805,7 +1805,7 @@ impl Arena {
         id
     }
 
-    /// Libère le nœud et tout son sous-arbre (sans le détacher de son parent).
+    /// Frees the node and its whole subtree (without detaching it from its parent).
     fn release(&mut self, id: Id) {
         let mut stack = vec![id];
         while let Some(current) = stack.pop() {
@@ -1818,13 +1818,13 @@ impl Arena {
         }
     }
 
-    /// Détache le nœud de son parent puis le libère.
+    /// Detaches the node from its parent, then frees it.
     fn remove(&mut self, parent: Id, order: u64, request_keys: &[DataValue], id: Id) {
         self.detach(parent, order, request_keys, id);
         self.release(id);
     }
 
-    /// Supprime toutes les instances du nœud de schéma sous le parent.
+    /// Removes all the instances of the schema node under the parent.
     fn delete_group(&mut self, parent: Id, node: NodeSchema<'_>) {
         let order = ordering(node);
         let Ok(rank) = self.sibling_group(parent).rank(ordering(node)) else {
@@ -1852,7 +1852,7 @@ impl Arena {
         }
     }
 
-    /// I3 : supprime les nœuds des autres cas des choix qui contiennent `node`.
+    /// I3: removes the nodes of the other cases of the choices that contain `node`.
     fn discard_other_cases(&mut self, parent: Id, node: NodeSchema<'_>) {
         for other in nodes_of_other_cases(node) {
             self.delete_group(parent, other);
@@ -1865,8 +1865,8 @@ impl Arena {
             .any(|other| self.sibling_group(parent).group(ordering(other)).is_some())
     }
 
-    /// Crée, s'ils manquent, tous les nœuds des pas (conteneurs et entrées de liste) et rend le
-    /// dernier (`NONE` pour aucun pas).
+    /// Creates, if missing, all the nodes of the steps (containers
+    /// and list entries) and returns the last one (`NONE` for no step).
     fn ensure(&mut self, step: &[ResolvedStep<'_>]) -> Id {
         let mut parent = NONE;
         for step in step {
@@ -2127,8 +2127,8 @@ impl Arena {
                 Err(DataError::ExistingData { path })
             };
         }
-        // Le premier nœud absent est le seul dont la création peut rencontrer un autre cas (I3) :
-        // on refuse plutôt que d'effacer des données explicites.
+        // The first missing node is the only one whose creation can meet another case (I3):
+        // we refuse rather than erase explicit data.
         let parent_existing = existing_nodes.last().copied().unwrap_or(NONE);
         let first_absent = step.get(existing_nodes.len()).map(|p| p.node);
         if first_absent.is_some_and(|n| self.other_cases_present(parent_existing, n)) {
@@ -2141,8 +2141,8 @@ impl Arena {
         Ok(())
     }
 
-    /// Remplace (ou crée) le nœud désigné par `last` (précédé de `ancestors`) par le sous-arbre
-    /// de `source` dont la racine est `root`. Une entrée existante garde sa place.
+    /// Replaces (or creates) the node designated by `last` (preceded by `ancestors`) with the subtree of
+    /// `source` whose root is `root`. An existing entry keeps its place.
     fn graft_path(
         &mut self,
         ancestors: &[ResolvedStep<'_>],
@@ -2185,8 +2185,8 @@ impl Arena {
         );
     }
 
-    /// Copie dans cette arène le nœud `id` de `source` et ses descendants retenus par `selection`.
-    /// `storage` : ordre du groupe, genre et valeurs d'identification de ce nœud.
+    /// Copies into this arena the node `id` of `source` and its descendants retained by `selection`.
+    /// `storage`: order of the group, kind and identification values of this node.
     fn import(
         &mut self,
         source: &Arena,
@@ -2213,8 +2213,8 @@ impl Arena {
         new
     }
 
-    /// Copie les enfants de `source_parent` (`NONE` : les nœuds de premier niveau) retenus par
-    /// `selection` sous `parent`, dans le même ordre.
+    /// Copies the children of `source_parent` (`NONE`: the first-level nodes) retained by
+    /// `selection` under `parent`, in the same order.
     fn import_children(
         &mut self,
         source: &Arena,
@@ -2263,14 +2263,14 @@ impl Arena {
     }
 }
 
-/// Vérification à la compilation : l'arbre et ses vues sont partageables entre fils.
+/// Compile-time check: the tree and its views are shareable between threads.
 const fn requires_send_sync<T: Send + Sync>() {}
 const _: () = requires_send_sync::<DataTree>();
 const _: () = requires_send_sync::<Subtree>();
 const _: () = requires_send_sync::<NodeView<'static>>();
 
 // ---------------------------------------------------------------------------------------------
-// Construction en bloc (accélération du décodage d'instantanés et de sous-arbres)
+// Bulk construction (speeding up the decoding of snapshots and subtrees)
 // ---------------------------------------------------------------------------------------------
 
 const DATA_PATH_MAX_LENGTH: usize = 4_096;
@@ -2572,13 +2572,13 @@ enum ResolvedAncestors<'p, 'i, 'a> {
     Multiple(Vec<(&'p mut FastStep, &'i InfoSchema<'a>)>),
 }
 
-/// Constructeur d'arbre optimisé pour l'insertion séquentielle de nœuds (parcours préfixe).
+/// Tree builder optimized for sequential insertion of nodes (prefix traversal).
 ///
-/// Réutilise le préfixe de chemin commun avec le nœud précédent ainsi que les métadonnées de
-/// schéma mises en cache par `SchemaNodeId`. Tout chemin ou valeur qui sort du cas nominal
-/// (erreur, échappement de prédicat, `instance-identifier`, feuille clé) passe par le chemin
-/// complet (`DataPath::parse` puis `define_text` / `create`), préservant strictement
-/// tous les invariants et toutes les erreurs de [`DataTree`].
+/// Reuses the common path prefix with the previous node as well as
+/// the schema metadata cached by `SchemaNodeId`. Any path or value that falls
+/// outside the nominal case (error, predicate escape, `instance-identifier`, key leaf)
+/// goes through the full path (`DataPath::parse` then `define_text` / `create`), strictly
+/// preserving all the invariants and all the errors of [`DataTree`].
 #[doc(hidden)]
 pub struct TreeBuilder<'a> {
     schema: &'a YangContext,
@@ -2603,8 +2603,8 @@ impl<'a> TreeBuilder<'a> {
         }
     }
 
-    /// Insère un nœud désigné par `text_path` avec sa valeur lexicale éventuelle `value_text`
-    /// (`Some(v)` pour `define_text`, `None` pour `create`).
+    /// Inserts a node designated by `text_path` with its optional lexical value `value_text`
+    /// (`Some(v)` for `define_text`, `None` for `create`).
     ///
     /// ```no_run
     /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
@@ -3051,8 +3051,8 @@ impl<'a> TreeBuilder<'a> {
             }
         };
 
-        // Toutes les vérifications et lectures pouvant échouer ont réussi :
-        // aucune opération ci-dessous n'est faillible, la mutation de l'arène est atomique.
+        // All checks and reads that could fail have succeeded:
+        // no operation below is fallible, the arena mutation is atomic.
         self.stack.truncate(common_count);
         self.active_path.truncate(pos_departure);
         self.active_path.push_str(active_suffix);
@@ -3291,7 +3291,7 @@ mod tests {
         a.obtain(&cur_path(path)).map(|v| v.is_default())
     }
 
-    /// Valeurs d'identification (texte) des enfants de `parent` nommés `name`, dans l'ordre.
+    /// Identification values (text) of the children of `parent` named `name`, in order.
     fn entries(a: &DataTree, parent: &str, name: &str) -> Vec<String> {
         a.obtain(&cur_path(parent))
             .expect("parent")
@@ -3371,11 +3371,11 @@ mod tests {
         assert_eq!(brand(&a, R), Some(false));
         assert_eq!(brand(&a, &format!("{}/nom", i("a"))), Some(false));
         assert_eq!(a.size(), 4);
-        // Déjà marqué : sans effet.
+        // Already marked: no effect.
         a.define_default(&cur_path(&mtu), DataValue::Uint16(1500))
             .expect("répété");
         assert_eq!(a.size(), 4);
-        // Valeur qui n'est pas le défaut, valeur invalide : refusées, arbre inchangé.
+        // Value that is not the default, invalid value: rejected, tree unchanged.
         let prior = a.clone();
         for v in [DataValue::Uint16(1400), DataValue::Chain("x".to_owned())] {
             assert!(matches!(
@@ -3385,15 +3385,15 @@ mod tests {
             assert_eq!(a, prior);
             assert_eq!(a.size(), 4);
         }
-        // Une écriture publique retire la marque.
+        // A public write removes the mark.
         txt(&mut a, &mtu, "1500");
         assert_eq!(brand(&a, &mtu), Some(false));
-        // Explicite : DonneesExistantes.
+        // Explicit: DonneesExistantes.
         assert!(matches!(
             a.define_default(&cur_path(&mtu), DataValue::Uint16(1500)),
             Err(DataError::ExistingData { path }) if path == cur_path(&mtu)
         ));
-        // Genre incompatible et racine.
+        // Incompatible kind and root.
         assert!(matches!(
             a.define_default(&cur_path(R), DataValue::Uint16(1)),
             Err(DataError::IncompatibleKind { .. })
@@ -3412,7 +3412,7 @@ mod tests {
         a.define_default(&cur_path(&e1), DataValue::Chain("e1".to_owned()))
             .expect("e1");
         assert_eq!(brand(&a, &e1), Some(true));
-        // Valeur et prédicat différents ; valeur qui n'est pas un défaut.
+        // Different value and predicate; value that is not a default.
         assert!(matches!(
             a.define_default(&cur_path(&e1), DataValue::Chain("e2".to_owned())),
             Err(DataError::InvalidPredicate { .. })
@@ -3423,11 +3423,11 @@ mod tests {
             Err(DataError::InvalidValue { .. })
         ));
         assert_eq!(entries(&a, &i("a"), "etiquettes"), vec!["e1".to_owned()]);
-        // `create` sur un nœud marqué rend true et retire la marque ; ensuite false.
+        // `create` on a marked node returns true and removes the mark; then false.
         assert!(created(&mut a, &e1));
         assert_eq!(brand(&a, &e1), Some(false));
         assert!(!created(&mut a, &e1));
-        // Écrire un défaut marqué avec `define_leaf` retire la marque.
+        // Writing a marked default with `define_leaf` removes the mark.
         let e2 = format!("{}/etiquettes[.='e2']", i("a"));
         a.define_default(&cur_path(&e2), DataValue::Chain("e2".to_owned()))
             .expect("e2");
@@ -3448,12 +3448,12 @@ mod tests {
             other => panic!("CasMultiples attendue, obtenu {other:?}"),
         }
         assert_eq!(a, prior);
-        // Sans conflit, un défaut du cas par défaut se crée.
+        // Without conflict, a default of the default case is created.
         let mut b = tree();
         b.define_default(&cur_path(&vlan), DataValue::Uint16(1))
             .expect("vlan");
         assert_eq!(brand(&b, &vlan), Some(true));
-        // Les marques sont conservées par sous_arbre, greffer et extraire.
+        // Marks are preserved by sous_arbre, greffer and extraire.
         let s = b.sub_tree(&cur_path(&i("a"))).expect("sous-arbre");
         assert_eq!(
             s.view()
@@ -3465,7 +3465,7 @@ mod tests {
         c.graft(&cur_path(&i("a")), s).expect("greffe");
         assert_eq!(brand(&c, &vlan), Some(true));
         assert_eq!(brand(&b.extract(&[cur_path(&vlan)]), &vlan), Some(true));
-        // Écrire un nœud de l'autre cas efface le défaut marqué (I3).
+        // Writing a node of the other case erases the marked default (I3).
         created(&mut c, &format!("{}/vlans[.='9']", i("a")));
         assert!(!exists(&c, &vlan));
     }
@@ -3484,7 +3484,7 @@ mod tests {
         assert!(!a.remove_brand(&cur_path(&format!("{}/mtu", i("zz")))));
         assert!(!a.remove_brand(&cur_path(&format!("{R}/absent"))));
         assert!(!a.remove_brand(&DataPath::root()));
-        // Une feuille marquée se supprime comme une autre.
+        // A marked leaf is deleted like any other.
         a.define_default(&cur_path(&format!("{}/mtu", i("b"))), DataValue::Uint16(1500))
             .expect("b");
         assert_eq!(a.delete(&cur_path(&format!("{}/mtu", i("b")))), Ok(true));
@@ -3525,7 +3525,7 @@ mod tests {
                 assert_eq!(a, prior);
             }
         }
-        // Liste de feuilles : attribut « value ».
+        // Leaf-list: "value" attribute.
         let g = cur_path(&format!("{}/groupes[.='x']", i("a")));
         for p in [Predicate::NoneValue, key_seq(1)] {
             assert!(matches!(
@@ -3533,20 +3533,20 @@ mod tests {
                 Err(DataError::InvalidAttribute { attribute, .. }) if attribute == "value"
             ));
         }
-        // Référence absente alors que le parent n'existe pas : InstanceManquante.
+        // Missing reference while the parent does not exist: InstanceManquante.
         let mut b = tree();
         assert!(matches!(
             b.place(&cur_path(&rule(3)), Position::After(key_seq(1))),
             Err(DataError::InstanceMissing { .. })
         ));
         assert!(b.is_empty());
-        // Référence à soi-même pour une liste de feuilles.
+        // Self-reference for a leaf-list.
         created(&mut b, &format!("{}/groupes[.='x']", i("a")));
         assert!(matches!(
             b.place(&g, Position::Before(Predicate::DataValue("x".to_owned()))),
             Err(DataError::InvalidAttribute { attribute, .. }) if attribute == "value"
         ));
-        // Genres incompatibles.
+        // Incompatible kinds.
         assert!(matches!(
             b.place(&cur_path(R), Position::First),
             Err(DataError::IncompatibleKind { .. })
@@ -3576,7 +3576,7 @@ mod tests {
         }
         let read = |a: &DataTree| entries(a, R, "regle");
         assert_eq!(read(&a), ["1", "2", "3", "4"]);
-        // Avant / Après, vers l'avant et vers l'arrière, et à sa place actuelle.
+        // Before / After, forward and backward, and at its current place.
         a.place(&cur_path(&rule(4)), Position::Before(key_seq(2)))
             .expect("4 avant 2");
         assert_eq!(read(&a), ["1", "4", "2", "3"]);
@@ -3595,18 +3595,18 @@ mod tests {
         a.place(&cur_path(&rule(3)), Position::Last)
             .expect("3 dernier");
         assert_eq!(read(&a), ["4", "2", "1", "3"]);
-        // Les entrées déplacées restent trouvables par l'index.
+        // Moved entries remain findable through the index.
         for n in 1..=4 {
             assert!(exists(&a, &rule(n)));
         }
-        // Liste ordered-by user d'un autre conteneur, voisine d'une liste système.
+        // ordered-by user list of another container, adjacent to a system list.
         let mut b = tree();
         b.place(&cur_path("/t-unite:autre/ordonnee[id='7']"), Position::Last)
             .expect("autre");
         b.place(&cur_path("/t-unite:autre/ordonnee[id='3']"), Position::First)
             .expect("autre");
         assert_eq!(entries(&b, "/t-unite:autre", "ordonnee"), ["3", "7"]);
-        // Placer une entrée marquée la rend explicite.
+        // Placing a marked entry makes it explicit.
         let mut c = tree();
         let e = format!("{}/etiquettes[.='e1']", i("a"));
         c.define_default(&cur_path(&e), DataValue::Chain("e1".to_owned()))
@@ -3639,14 +3639,14 @@ mod tests {
             assert_eq!(exists(&a, &rule(n)), n % 2 == 1);
         }
         coherent(&a);
-        // Les places libérées sont réutilisées sans changer l'arbre observable.
+        // Freed slots are reused without changing the observable tree.
         let places = a.arena.nodes.len();
         for n in (0..50).step_by(2) {
             created(&mut a, &rule(n));
         }
         assert_eq!(a.arena.nodes.len(), places);
         assert_eq!(entries(&a, R, "regle").len(), 50);
-        // Liste système : suppression au milieu, au début, à la fin.
+        // System list: deletion in the middle, at the start, at the end.
         let mut b = tree();
         for n in ["d", "b", "a", "c", "e"] {
             created(&mut b, &i(n));
@@ -3656,8 +3656,8 @@ mod tests {
         }
         assert_eq!(entries(&b, R, "interface"), ["b", "d"]);
         assert_eq!(b.delete(&cur_path(&i("c"))), Ok(false));
-        // Liste de feuilles ordered-by user, puis suppression de la dernière entrée : le conteneur
-        // sans presence disparaît seulement quand il est vide.
+        // ordered-by user leaf-list, then deletion of the last entry: the container without presence
+        // disappears only when it is empty.
         let mut c = tree();
         for v in ["x", "y", "z"] {
             created(&mut c, &format!("/t-unite:autre/chaines[.='{v}']"));
@@ -3669,7 +3669,7 @@ mod tests {
         assert!(exists(&c, "/t-unite:autre"));
         assert_eq!(c.delete(&cur_path("/t-unite:autre/chaines[.='z']")), Ok(true));
         assert!(c.is_empty());
-        // Chemin invalide et racine.
+        // Invalid path and root.
         assert!(c.delete(&cur_path(&format!("{R}/absent"))).is_err());
         assert!(matches!(
             c.delete(&DataPath::root()),
@@ -3689,14 +3689,14 @@ mod tests {
         );
         assert!(!exists(&a, &format!("{}/compteurs", i("a"))));
         assert!(exists(&a, &format!("{}/description", i("a"))));
-        // Plusieurs niveaux : le conteneur racine disparaît avec la dernière entrée.
+        // Several levels: the root container disappears with the last entry.
         let mut b = tree();
         txt(&mut b, &format!("{R}/nom-hote"), "h");
         txt(&mut b, "/t-unite:autre/texte", "t");
         assert_eq!(b.delete(&cur_path("/t-unite:autre/texte")), Ok(true));
         assert!(!exists(&b, "/t-unite:autre"));
         assert!(exists(&b, R));
-        // Un conteneur avec presence vide reste.
+        // A container with empty presence remains.
         let mut c = tree();
         created(&mut c, &format!("{}/surveillance", i("a")));
         txt(&mut c, &format!("{}/surveillance/seuil", i("a")), "1");
@@ -3715,7 +3715,7 @@ mod tests {
         txt(&mut a, "/t-unite:h2", "y");
         assert!(!exists(&a, "/t-unite:h1"));
         assert_eq!(a.size(), 1);
-        // Le cas `trunk` a deux nœuds : vlan les efface tous les deux.
+        // The case `trunk` has two nodes: vlan erases both of them.
         txt(&mut a, &format!("{}/ids", i("a")), "3");
         created(&mut a, &format!("{}/vlans[.='4']", i("a")));
         created(&mut a, &format!("{}/vlans[.='5']", i("a")));
@@ -3723,7 +3723,7 @@ mod tests {
         txt(&mut a, &format!("{}/vlan", i("a")), "9");
         assert_eq!(a.size(), 1 + 4);
         coherent(&a);
-        // placer et greffer appliquent aussi I3.
+        // place and greffer also apply I3.
         let mut b = tree();
         txt(&mut b, &format!("{}/vlan", i("a")), "9");
         let mut source = tree();
@@ -3760,14 +3760,14 @@ mod tests {
         let s = source
             .sub_tree(&cur_path("/t-unite:autre/ordonnee[id='2']"))
             .expect("sous-arbre");
-        // `view()` : chemin d'origine, base et nom.
+        // `view()`: original path, base and name.
         assert_eq!(s.view().path(), cur_path("/t-unite:autre/ordonnee[id='2']"));
         assert_eq!(s.path(), cur_path("/t-unite:autre/ordonnee[id='2']"));
         let children = s.view().children();
         assert_eq!(children[1].path(), cur_path("/t-unite:autre/ordonnee[id='2']/v"));
         assert_eq!(s.size(), 3);
         assert_eq!(s.fingerprint_schema(), source.fingerprint_schema());
-        // Remplacement : l'entrée garde sa place dans la liste utilisateur.
+        // Replacement: the entry keeps its place in the user list.
         target
             .graft(&cur_path("/t-unite:autre/ordonnee[id='2']"), s.clone())
             .expect("remplacement");
@@ -3776,7 +3776,7 @@ mod tests {
             ["9", "2", "8"]
         );
         assert!(exists(&target, "/t-unite:autre/ordonnee[id='2']/v"));
-        // Nouvelle entrée : en dernier.
+        // New entry: last.
         let mut empty = tree();
         empty.place(&cur_path("/t-unite:autre/ordonnee[id='5']"), Position::Last)
             .expect("5");
@@ -3785,13 +3785,13 @@ mod tests {
         assert_eq!(entries(&empty, "/t-unite:autre", "ordonnee"), ["5", "2"]);
         assert!(exists(&empty, "/t-unite:autre/ordonnee[id='2']"));
         coherent(&empty);
-        // Égalité des sous-arbres : même contenu, contenu différent, schémas différents.
+        // Equality of subtrees: same content, different content, different schemas.
         let other = source
             .sub_tree(&cur_path("/t-unite:autre/ordonnee[id='1']"))
             .expect("autre");
         assert_ne!(s, other);
         assert_eq!(s, s.clone());
-        // Greffer la racine est refusé ; chemin invalide aussi.
+        // Grafting the root is refused; invalid path too.
         assert!(matches!(
             empty.graft(&DataPath::root(), s.clone()),
             Err(DataError::IncompatibleKind { .. })
@@ -3800,7 +3800,7 @@ mod tests {
             empty.graft(&cur_path("/t-unite:autre/absent"), s.clone())
                 .is_err()
         );
-        // Clé : greffer la feuille clé avec la même valeur est sans effet, sinon CleImmuable.
+        // Key: grafting the key leaf with the same value has no effect, otherwise CleImmuable.
         let key = source
             .sub_tree(&cur_path("/t-unite:autre/ordonnee[id='2']/id"))
             .expect("clé");
@@ -3816,7 +3816,7 @@ mod tests {
             Err(DataError::InvalidPredicate { .. }) | Err(DataError::ImmutableKey { .. })
         ));
         assert_eq!(empty, prior);
-        // Liste de feuilles ordered-by user : la greffe d'une entrée existante garde la place.
+        // ordered-by user leaf-list: grafting an existing entry keeps its place.
         let mut l = tree();
         for v in ["a", "b", "c"] {
             created(&mut l, &format!("/t-unite:autre/chaines[.='{v}']"));
@@ -3850,17 +3850,17 @@ mod tests {
         assert_eq!(entries(&small, R, "regle"), ["5", "1"]);
         assert_eq!(entries(&small, &i("a"), "groupes"), ["z", "a"]);
         assert!(!exists(&small, &format!("{}/description", i("a"))));
-        // Les entrées retenues restent trouvables ; les autres sont absentes.
+        // Retained entries remain findable; the others are absent.
         assert!(exists(&small, &rule(5)) && exists(&small, &rule(1)));
         assert!(!exists(&small, &rule(3)) && !exists(&small, &rule(9)));
         coherent(&small);
-        // Un chemin vers une feuille clé : l'entrée garde sa clé seulement.
+        // A path to a key leaf: the entry keeps only its key.
         let keys = a.extract(&[cur_path(&format!("{}/nom", i("a")))]);
         assert_eq!(keys.size(), 3);
-        // Un ancêtre et un descendant : l'ancêtre l'emporte.
+        // An ancestor and a descendant: the ancestor wins.
         let everything = a.extract(&[cur_path(&format!("{}/description", i("a"))), cur_path(&i("a"))]);
         assert_eq!(everything.sub_tree(&cur_path(&i("a"))), a.sub_tree(&cur_path(&i("a"))));
-        // Chemins invalides et racine : ignorés.
+        // Invalid paths and root: ignored.
         assert!(
             a.extract(&[DataPath::root(), cur_path("/x:y")])
                 .is_empty()
@@ -3874,7 +3874,7 @@ mod tests {
         txt(&mut a, &format!("{}/mtu", i("a")), "1400");
         let b = a.clone();
         assert_eq!(a, b);
-        // Même nombre de nœuds, contenus différents.
+        // Same number of nodes, different contents.
         let mut c = tree();
         txt(&mut c, &format!("{}/mtu", i("a")), "1401");
         assert_ne!(a, c);
@@ -3882,9 +3882,9 @@ mod tests {
         txt(&mut d, &format!("{}/description", i("a")), "1400");
         assert_eq!(a.size(), d.size());
         assert_ne!(a, d);
-        // Un arbre vide n'est égal qu'à un arbre vide.
+        // An empty tree is equal only to an empty tree.
         assert_eq!(tree(), tree());
-        // Le clone est indépendant.
+        // The clone is independent.
         let mut e = a.clone();
         txt(&mut e, &format!("{}/mtu", i("a")), "1500");
         assert_eq!(
@@ -3892,7 +3892,7 @@ mod tests {
                 .and_then(|v| v.value().cloned()),
             Some(DataValue::Uint16(1400))
         );
-        // Vue : enfant avec un pas invalide ; chemin d'une vue profonde ; enfants d'une feuille.
+        // View: child with an invalid step; path of a deep view; children of a leaf.
         let r = a.obtain(&cur_path(R)).expect("racine");
         assert!(r.child(&Step::simple(None, "inconnu")).is_none());
         assert!(r.child(&Step::simple(None, "interface")).is_none());
@@ -3929,7 +3929,7 @@ mod tests {
             a.create(&DataPath::root()),
             Err(DataError::IncompatibleKind { .. })
         ));
-        // creer : conteneur avec presence, anydata, feuille empty, liste de feuilles.
+        // creer: container with presence, anydata, empty leaf, leaf-list.
         assert!(matches!(
             a.create(&cur_path(&format!("{R}/donnees"))),
             Err(DataError::IncompatibleKind { .. })
@@ -3942,7 +3942,7 @@ mod tests {
                 .and_then(|v| v.value().cloned()),
             Some(DataValue::Empty)
         );
-        // Écriture d'une clé inexistante : l'entrée est créée avec sa clé.
+        // Writing a non-existent key: the entry is created with its key.
         let mut b = tree();
         b.define_leaf(
             &cur_path(&format!("{}/nom", i("k"))),
@@ -3950,7 +3950,7 @@ mod tests {
         )
         .expect("clé");
         assert_eq!(b.size(), 3);
-        // Valeur invalide pour une clé d'un autre type.
+        // Invalid value for a key of another type.
         assert!(matches!(
             b.define_text(&cur_path(&format!("{}/nom", i("k"))), "autre"),
             Err(DataError::ImmutableKey { .. })
@@ -3965,18 +3965,18 @@ mod tests {
             created(&mut a, &format!("{R}/voisin[adresse='{ad}'][vrf='{vrf}']"));
         }
         assert_eq!(entries(&a, R, "voisin"), ["9|a", "9|b", "10|a", "100|a"]);
-        // Recherche exacte dans la liste triée, entrée absente entre deux présentes.
+        // Exact search in the sorted list, entry absent between two present ones.
         assert!(exists(&a, &format!("{R}/voisin[adresse='9'][vrf='b']")));
         assert!(!exists(&a, &format!("{R}/voisin[adresse='9'][vrf='c']")));
         assert!(!exists(&a, &format!("{R}/voisin[adresse='11'][vrf='a']")));
-        // Plusieurs listes de feuilles voisines dans un même parent.
+        // Several adjacent leaf-lists in the same parent.
         for v in [3, 1, 2] {
             created(&mut a, &format!("{R}/libres[.='{v}']"));
         }
         assert_eq!(entries(&a, R, "libres"), ["1", "2", "3"]);
         assert!(exists(&a, &format!("{R}/libres[.='2']")));
         assert!(!exists(&a, &format!("{R}/libres[.='4']")));
-        // Ordre I5 entre groupes : nom-hote, interface, voisin, regle, libres.
+        // I5 order between groups: nom-hote, interface, voisin, regle, libres.
         txt(&mut a, &format!("{R}/nom-hote"), "h");
         created(&mut a, &i("a"));
         created(&mut a, &rule(1));
@@ -4010,7 +4010,7 @@ mod tests {
         for n in 0..50_000u32 {
             created(&mut a, &rule(n));
         }
-        // 50 000 entrées : une par ligne de configuration, chacune avec sa clé.
+        // 50,000 entries: one per configuration line, each with its key.
         assert_eq!(a.size(), 1 + 2 * 50_000);
         let after = resident();
         if let (Some(prior), Some(after)) = (prior, after) {
@@ -4032,19 +4032,19 @@ mod tests {
             a.obtain(&cur_path(&target))
                 .and_then(|v| v.value().map(DataValue::canonical_form))
         };
-        // Chemin vers un autre nœud de premier niveau : clés dans le désordre, valeur non canonique.
+        // Path to another top-level node: keys out of order, non-canonical value.
         txt(&mut a, &target, "/t-unite:autre/paire[b='2'][a='+1']");
         assert_eq!(
             canonical_form(&a).as_deref(),
             Some("/t-unite:autre/paire[a='1'][b='2']")
         );
         let prior = a.clone();
-        // Clé manquante : refusée par la résolution.
+        // Missing key: rejected by resolution.
         assert!(matches!(
             a.define_text(&cur_path(&target), "/t-unite:autre/paire[a='1']"),
             Err(DataError::InvalidValue { .. })
         ));
-        // Valeur déjà construite mais non normalisée : refusée par definir_feuille et definir_defaut.
+        // Value already built but not normalized: rejected by definir_feuille and definir_defaut.
         let unnormalized = DataValue::InstanceIdentifier(DataPath::from_steps(vec![
             Step::simple(Some("t-unite"), "autre"),
             Step::new_value(
@@ -4064,14 +4064,14 @@ mod tests {
             a.define_default(&cur_path(&target), unnormalized),
             Err(DataError::InvalidValue { .. })
         ));
-        // Clé manquante dans une valeur construite à la main.
+        // Missing key in a value built by hand.
         let incomplete = DataValue::InstanceIdentifier(cur_path("/t-unite:autre/paire[a='1']"));
         assert!(matches!(
             a.define_leaf(&cur_path(&target), incomplete),
             Err(DataError::InvalidValue { .. })
         ));
         assert_eq!(a, prior);
-        // Une valeur normalisée est acceptée.
+        // A normalized value is accepted.
         let correct = DataValue::InstanceIdentifier(cur_path("/t-unite:autre/paire[a='3'][b='4']"));
         a.define_leaf(&cur_path(&target), correct).expect("normalisée");
         assert_eq!(
@@ -4085,7 +4085,7 @@ mod tests {
     fn big_lists_out_of_order_and_at_head() {
         let start = std::time::Instant::now();
         let mut a = tree();
-        // 50 000 valeurs distinctes de 0 à 50 020, dans un ordre quelconque (7919 est premier avec 50 021).
+        // 50,000 distinct values from 0 to 50,020, in any order (7919 is prime with 50,021).
         for n in 0..50_000u32 {
             created(&mut a, &format!("{R}/libres[.='{}']", (n * 7919) % 50_021));
         }
@@ -4101,7 +4101,7 @@ mod tests {
             .collect();
         assert_eq!(values.len(), 50_000);
         assert!(values.windows(2).all(|w| w[0] < w[1]));
-        // 50 000 entrées placées en tête d'une liste ordered-by user.
+        // 50,000 entries placed at the head of an ordered-by user list.
         let mut b = tree();
         for n in 0..50_000u32 {
             b.place(&cur_path(&rule(n)), Position::First).expect("tête");
@@ -4111,7 +4111,7 @@ mod tests {
         assert_eq!(order.first().map(String::as_str), Some("49999"));
         assert_eq!(order.last().map(String::as_str), Some("0"));
         assert_eq!(b.size(), 1 + 2 * 50_000);
-        // Suppressions au milieu des deux listes.
+        // Deletions in the middle of both lists.
         for n in (0..50_000u32).step_by(3) {
             assert_eq!(b.delete(&cur_path(&rule(n))), Ok(true));
             assert_eq!(
@@ -4151,7 +4151,7 @@ mod tests {
                 .expect("etiquette e2");
             c.insert("/t-unite:autre/paire[a='1'][b='2']", None)
                 .expect("paire multi-clés");
-            // Changement de cas de choix via le constructeur (I3) :
+            // Change of choice case via the constructor (I3):
             c.insert(&format!("{}/vlans[.='9']", i("eth0")), None)
                 .expect("cas vlans");
             c.insert(&format!("{}/vlan", i("eth0")), Some("42"))
@@ -4161,7 +4161,7 @@ mod tests {
         assert_eq!(built, expected);
         assert!(!exists(&built, &format!("{}/vlans[.='9']", i("eth0"))));
 
-        // Vérification de l'atomicité et du rejet des chemins/valeurs invalides :
+        // Verification of atomicity and of the rejection of invalid paths/values:
         let backup = built.clone();
         {
             let mut c = built.builder();
@@ -4251,8 +4251,8 @@ module t-equiv {
     fn define_text_and_builder_refuse_union_canonical_form_unstable() {
         let ctx = equivalence_context();
         let node_u = ctx.node("/t-equiv:bloc/u").expect("feuille union u");
-        // "+5" est accepté par depuis_lexical (membre uint8, canonisé en "5"), mais sa forme
-        // canonique "5" est capturée par le 1er membre (string), donc conforme_a la rejette (I1/I14).
+        // "+5" is accepted by depuis_lexical (uint8 member, canonicalized to "5"), but its canonical form "5" is captured
+        // by the 1st member (string), so conforme_a rejects it (I1/I14).
         let v_lex = DataValue::from_lexical(node_u, "+5").expect("depuis_lexical accepte +5");
         assert_eq!(v_lex, DataValue::Uint8(5));
         assert!(matches!(
@@ -4275,7 +4275,7 @@ module t-equiv {
             assert_eq!(has_report, a_norm);
         }
 
-        // Une valeur stable ("5" retenue par le 1er membre string) est acceptée des deux côtés.
+        // A stable value ("5" retained by the 1st string member) is accepted on both sides.
         let mut a_norm = DataTree::new(Arc::clone(&ctx));
         let mut has_report = DataTree::new(Arc::clone(&ctx));
         apply_normal_path(&mut a_norm, "/t-equiv:bloc/u", Some("5")).expect("normal 5");
@@ -4297,7 +4297,7 @@ module t-equiv {
     fn equivalence_fast_path_and_normal_path() {
         let ctx = equivalence_context();
         let case: Vec<(&str, Option<&str>)> = vec![
-            // 1. Entiers : +5, 007, -0 (signé accepté, non signé refusé), hors plage
+            // 1. Integers: +5, 007, -0 (signed accepted, unsigned refused), out of range
             ("/t-equiv:bloc/entier-u8", Some("+5")),
             ("/t-equiv:bloc/entier-u8", Some("007")),
             ("/t-equiv:bloc/entier-u8", Some("-0")),
@@ -4311,18 +4311,18 @@ module t-equiv {
             ("/t-unite:racine/interface[nom='eth0']/mtu", Some("-0")),
             ("/t-unite:racine/interface[nom='eth0']/mtu", Some("67")),
             ("/t-unite:racine/interface[nom='eth0']/mtu", Some("9217")),
-            // 2. Chaîne avec caractère interdit (\u{1})
+            // 2. String with a forbidden character (\u{1})
             ("/t-equiv:bloc/texte", Some("a\u{1}b")),
             (
                 "/t-unite:racine/interface[nom='eth0']/description",
                 Some("\u{1}"),
             ),
-            // 3. Union du point 1
+            // 3. Union of point 1
             ("/t-equiv:bloc/u", Some("+5")),
             ("/t-equiv:bloc/u", Some("007")),
             ("/t-equiv:bloc/u", Some("42")),
             ("/t-equiv:bloc/u", Some("invalide")),
-            // 4. Clé avec apostrophe (valide entre guillemets et invalide entre apostrophes)
+            // 4. Key with an apostrophe (valid between double quotes, invalid between single quotes)
             ("/t-unite:racine/interface[nom=\"eth'0\"]", None),
             (
                 "/t-unite:racine/interface[nom=\"eth'0\"]/description",
@@ -4332,14 +4332,14 @@ module t-equiv {
                 "/t-unite:racine/interface[nom='eth'0']/description",
                 Some("x"),
             ),
-            // 5. Clés multiples dans le désordre (et valeurs non canoniques)
+            // 5. Multiple keys out of order (and non-canonical values)
             (
                 "/t-unite:racine/voisin[vrf='bleu'][adresse='10']/poids",
                 Some("5"),
             ),
             ("/t-unite:autre/paire[b='2'][a='1']", None),
             ("/t-unite:autre/paire[b='004'][a='+3']", None),
-            // 6. Clé de type non rapide (uint16 avec range "10..100")
+            // 6. Key of a non-fast type (uint16 with range "10..100")
             (
                 "/t-equiv:bloc/element[code='42']/label",
                 Some("quarante-deux"),
@@ -4353,7 +4353,7 @@ module t-equiv {
                 "/t-equiv:bloc/element[code='200']/label",
                 Some("hors-plage-haut"),
             ),
-            // 7. Doublons (réinsertion d'entrées, écrasement de feuille, clé dupliquée dans prédicat)
+            // 7. Duplicates (reinsertion of entries, leaf overwrite, duplicate key in predicate)
             ("/t-unite:racine/interface[nom='eth0']", None),
             ("/t-unite:racine/interface[nom='eth0']", None),
             ("/t-unite:racine/interface[nom='eth0']/mtu", Some("1500")),
@@ -4372,12 +4372,12 @@ module t-equiv {
             ),
             ("/t-unite:racine/interface[nom='eth0'][nom='eth0']", None),
             ("/t-unite:autre/paire[a='1'][a='1'][b='2']", None),
-            // 8. Chemin inconnu
+            // 8. Unknown path
             ("/inconnu:racine", None),
             ("/t-unite:inconnu", None),
             ("/t-unite:racine/inconnu", Some("x")),
             ("/t-unite:racine/interface[nom='eth0']/inconnu", Some("x")),
-            // 9. Liste de feuilles dont la valeur diffère du prédicat (et cas égal)
+            // 9. Leaf-list whose value differs from the predicate (and the equal case)
             (
                 "/t-unite:racine/interface[nom='eth0']/etiquettes[.='e1']",
                 Some("e2"),
@@ -4388,7 +4388,7 @@ module t-equiv {
             ),
             ("/t-unite:racine/libres[.='10']", Some("20")),
             ("/t-unite:racine/libres[.='10']", Some("+10")),
-            // 10. instance-identifier (canonique, à normaliser, et invalides)
+            // 10. instance-identifier (canonical, to be normalized, and invalid)
             (
                 "/t-unite:racine/ref",
                 Some("/t-unite:autre/paire[a='1'][b='2']"),
@@ -4401,7 +4401,7 @@ module t-equiv {
             ("/t-unite:racine/ref", Some("/t-unite:autre/inconnu")),
         ];
 
-        // A. Vérification pas à pas en séquence continue (avec réutilisation du préfixe actif)
+        // A. Step-by-step verification in continuous sequence (with reuse of the active prefix)
         let mut seq_norm = DataTree::new(Arc::clone(&ctx));
         let mut seq_report = DataTree::new(Arc::clone(&ctx));
         {
@@ -4419,8 +4419,8 @@ module t-equiv {
         coherent(&seq_report);
         assert_eq!(seq_report, seq_norm);
 
-        // B. Vérification isolée de chaque opération (état d'arbre et erreur après chaque cas),
-        //    avec préchauffage appliqué dans le même ordre des deux côtés.
+        // B. Isolated verification of each operation (tree state and error after each case),
+        //    with warm-up applied in the same order on both sides.
         for &(chemin_txt, val_opt) in &case {
             let mut iso_norm = seq_norm.clone();
             let mut iso_report = seq_report.clone();
@@ -4463,9 +4463,9 @@ module t-equiv {
             let len_stack_before = c.stack.len();
             let alive_before = c.arena.alive;
 
-            // 1. Échec sur un chemin multi-pas qui basculerait de cas de choix (`ca` -> `cb`)
-            //    ou créerait une nouvelle entrée de liste (`eth99`) : `try_insert_fast`
-            //    doit renvoyer `None` sans modifier ni l'arène, ni `stack`, ni `active_path`.
+            // 1. Failure on a multi-step path that would switch the choice case (`ca` -> `cb`)
+            //    or create a new list entry (`eth99`): `try_insert_fast`
+            //    must return `None` without modifying the arena, `stack`, or `active_path`.
             for (chemin_echec, val_echec) in [
                 ("/t-equiv:bloc/cb/y", Some("999")),
                 ("/t-equiv:bloc/cb/y", Some("+7")),
@@ -4489,8 +4489,8 @@ module t-equiv {
         assert!(!exists(&a, "/t-equiv:bloc/cb"));
         assert!(!exists(&a, "/t-unite:racine/interface[nom='eth99']"));
 
-        // 2. Via `insert`, une erreur sur la feuille finale ne doit ni supprimer l'ancien cas
-        //    de choix `ca`, ni créer le conteneur `cb` ou l'entrée `eth99`.
+        // 2. Via `insert`, an error on the final leaf must neither delete the old choice case `ca`,
+        //    nor create the container `cb` or the entry `eth99`.
         let backup = a.clone();
         {
             let mut c = a.builder();

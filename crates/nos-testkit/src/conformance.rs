@@ -1,20 +1,20 @@
-//! Kit de conformité des profils et niveaux de support (contrat de WP502, réalisation de WP515).
+//! Conformance kit for device profiles and support levels (contract of WP502, implementation of WP515).
 //!
-//! Le kit juge un **profil d'équipement** (dossier `profiles/<name>/`) en **boîte noire** : il
-//! pilote `nos-server` par RESTCONF ([`ServerDriver`]), interroge l'équipement directement
-//! ([`DeviceProbe`]) et compare. Il n'importe **aucune** crate produit (`nos-connect`,
-//! `nos-txn`...) : il relit lui-même le profil ([`SeenProfile`]) et décode lui-même les octets reçus
-//! par l'équipement. C'est ce qui le garde indépendant (CATALOGUE 6.5).
+//! The kit judges a **device profile** (folder `profiles/<name>/`) as a **black box**: it
+//! drives `nos-server` over RESTCONF ([`ServerDriver`]), queries the device directly
+//! ([`DeviceProbe`]) and compares. It imports **no** product crate (`nos-connect`,
+//! `nos-txn`...): it re-reads the profile itself ([`SeenProfile`]) and decodes the bytes received
+//! by the device itself. This is what keeps it independent (CATALOGUE 6.5).
 //!
-//! Il exécute 14 contrôles `KIT-01` à `KIT-14` ([`KitControl`]), produit un
-//! [`ConformanceReport`] (JSON et Markdown, sans secret), calcule un niveau de support
-//! ([`SupportLevel`]) et alimente `profiles/registry.yaml`
-//! ([`update_registry`]). Le kit **ne peut jamais** inscrire `certifie` sans une signature
-//! humaine consignée ([`HumanSignature`]).
+//! It runs 14 `KIT-01` checks `KIT-14` to [`KitControl`], produces a
+//! [`ConformanceReport`] (JSON and Markdown, without secrets), computes a support level
+//! ([`SupportLevel`]) and feeds `profiles/registry.yaml`
+//! ([`update_registry`]). The kit **can never** record `certifie` without a recorded
+//! human signature ([`HumanSignature`]).
 //!
-//! Le contrat complet est dans `agentwork/proposals/contrats/WP502-contrat-j5-testkit.md`
-//! (format des fragments, règles de niveau, format du registre). Corps :
-//! Les accès concrets qui ne disposent pas d'un transport vérifié rendent une erreur typée.
+//! The full contract is in `agentwork/proposals/contrats/WP502-contrat-j5-testkit.md`
+//! (fragment format, level rules, registry format). Body:
+//! Concrete accesses that have no verified transport return a typed error.
 //!
 //! ```no_run
 //! use std::path::Path;
@@ -46,24 +46,24 @@ use crate::sim_gnmi::{ControlPath, SetRequest, CapturedGnmiRequest};
 pub use crate::sim_gnmi::{TestkitError, FutureKit, SecretGnmi, TlsControlVerification};
 use crate::sim_netconf::LogMessage;
 
-/// Version du format du rapport JSON (`version_format`).
+/// Version of the JSON report format (`version_format`).
 pub const VERSION_REPORT_FORMAT: u32 = 1;
 
-/// Version du kit : celle de la crate `nos-testkit`.
+/// Kit version: that of the crate `nos-testkit`.
 pub const VERSION_KIT: &str = env!("CARGO_PKG_VERSION");
 
 // ---------------------------------------------------------------------------
-// Niveaux de support
+// Support levels
 // ---------------------------------------------------------------------------
 
-/// Niveau de support d'un profil. **Les seuls niveaux sont ceux du contrat J1** : `certifie`,
+/// Support level of a profile. **The only levels are those of the J1 contract**: `certifie`,
 /// `simulator`, `community` (`nos_connect::profile::SupportLevel`).
 ///
-/// Ce type est la **copie du testkit** : il ne peut pas importer celui de `nos-connect` (oracle
-/// indépendant). Il n'y a pas d'enum parallèle : ce sont les mêmes trois valeurs, échangées en
-/// **texte** (`text`, `from_text`) ; un test de WP515T lit **comme du texte** le fichier du
-/// dépôt `crates/nos-connect/src/profile.rs` (sans l'importer) et vérifie que les trois textes
-/// y figurent dans la documentation de `SupportLevel` (valeurs YAML de J1). L'ordre dérivé est `Communautaire < Simulateur <
+/// This type is the **copy of the testkit**: it cannot import the one of `nos-connect` (independent
+/// oracle). There is no parallel enum: these are the same three values, exchanged as
+/// **text** (`text`, `from_text`); a test of WP515T reads **as text** the file of the
+/// repository `crates/nos-connect/src/profile.rs` (without importing it) and checks that the three texts
+/// appear there in the documentation of `SupportLevel` (J1 YAML values). The derived order is `Communautaire < Simulateur <
 /// Certifie`.
 ///
 /// ```
@@ -73,16 +73,16 @@ pub const VERSION_KIT: &str = env!("CARGO_PKG_VERSION");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SupportLevel {
-    /// `community` : validé sur le simulateur du testkit, ou contrôle manquant, ou échec.
+    /// `community`: validated on the testkit simulator, or missing check, or failure.
     Community,
-    /// `simulator` : validé sur une image constructeur virtualisée (Junos, EOS, SR OS).
+    /// `simulator`: validated on a virtualized vendor image (Junos, EOS, SR OS).
     Simulator,
-    /// `certifie` : matériel physique avéré **et** signature humaine consignée.
+    /// `certifie`: proven physical hardware **and** a recorded human signature.
     Certified,
 }
 
 impl SupportLevel {
-    /// Texte du registre et du profil : `community`, `simulator` ou `certifie`.
+    /// Text of the registry and of the profile: `community`, `simulator` or `certifie`.
     pub fn text(&self) -> &'static str {
         match self {
             SupportLevel::Community => "communautaire",
@@ -91,7 +91,7 @@ impl SupportLevel {
         }
     }
 
-    /// Lit un texte ; `None` pour toute autre valeur (aucune variante cachée).
+    /// Reads a text; `None` for any other value (no hidden variant).
     pub fn from_text(text: &str) -> Option<SupportLevel> {
         match text {
             "communautaire" => Some(SupportLevel::Community),
@@ -101,34 +101,34 @@ impl SupportLevel {
         }
     }
 
-    /// Niveau que le kit peut inscrire **seul** : au plus `Simulator`.
+    /// Level that the kit can record **alone**: at most `Simulator`.
     pub fn autonomous_cap() -> SupportLevel {
         SupportLevel::Simulator
     }
 }
 
 // ---------------------------------------------------------------------------
-// Les 14 contrôles
+// The 14 checks
 // ---------------------------------------------------------------------------
 
-/// Un contrôle du kit. `KIT-01` à `KIT-13` sont **obligatoires** ; `KIT-14` est informatif.
+/// A kit check. `KIT-01` to `KIT-13` are **mandatory**; `KIT-14` is informative.
 ///
-/// | Contrôle | Objet |
+/// | Check | Purpose |
 /// |---|---|
-/// | `KIT-01` | structure du profil (champs, transports, stratégie, fragments) |
-/// | `KIT-02` | propreté : aucun secret, aucun fichier `.yang` constructeur, aucune licence douteuse |
-/// | `KIT-03` | négociation TLS ou SSH et capacités annoncées = capacités du profil |
-/// | `KIT-04` | schémas : la source de modèles du profil est atteinte et compile |
-/// | `KIT-05` | lecture idempotente : deux lectures donnent le même arbre |
-/// | `KIT-06` | application des fragments : plan affiché = requête reçue (`BRIEF-SIG-1`) |
-/// | `KIT-07` | suppression et retour à vide : aucun résidu |
-/// | `KIT-08` | atomicité : une erreur au milieu ne change rien |
-/// | `KIT-09` | commit confirmé : déclaré par le profil = pris en charge par la cible |
-/// | `KIT-10` | écart hors bande : un changement fait sur l'équipement est détecté |
-/// | `KIT-11` | mode `with-defaults` : déclaré par le profil = comportement de la cible |
-/// | `KIT-12` | résilience : une cible muette ne bloque ni le serveur ni les délais |
-/// | `KIT-13` | OpenConfig : chaque fonction déclarée est réellement prise en charge |
-/// | `KIT-14` | mesure du temps de lecture complète (informatif, jamais bloquant) |
+/// | `KIT-01` | profile structure (fields, transports, strategy, fragments) |
+/// | `KIT-02` | cleanliness: no secret, no `.yang` vendor file, no doubtful license |
+/// | `KIT-03` | TLS or SSH negotiation and announced capabilities = profile capabilities |
+/// | `KIT-04` | schemas: the profile's model source is reached and compiles |
+/// | `KIT-05` | idempotent read: two reads give the same tree |
+/// | `KIT-06` | applying fragments: displayed plan = request received (`BRIEF-SIG-1`) |
+/// | `KIT-07` | deletion and return to empty: no residue |
+/// | `KIT-08` | atomicity: an error in the middle changes nothing |
+/// | `KIT-09` | confirmed commit: declared by the profile = supported by the target |
+/// | `KIT-10` | out-of-band drift: a change made on the device is detected |
+/// | `KIT-11` | `with-defaults` mode: declared by the profile = behavior of the target |
+/// | `KIT-12` | resilience: a silent target blocks neither the server nor the timeouts |
+/// | `KIT-13` | OpenConfig: each declared function is actually supported |
+/// | `KIT-14` | full read time measurement (informative, never blocking) |
 ///
 /// ```
 /// use nos_testkit::conformance::KitControl;
@@ -170,7 +170,7 @@ pub enum KitControl {
 }
 
 impl KitControl {
-    /// Les 14 contrôles, dans l'ordre d'exécution.
+    /// The 14 checks, in execution order.
     pub fn all() -> [KitControl; 14] {
         [
             KitControl::Kit01,
@@ -190,7 +190,7 @@ impl KitControl {
         ]
     }
 
-    /// Numéro de 1 à 14.
+    /// Number from 1 to 14.
     pub fn number_value(&self) -> u8 {
         match self {
             KitControl::Kit01 => 1,
@@ -210,22 +210,22 @@ impl KitControl {
         }
     }
 
-    /// Code écrit dans les rapports : `KIT-01` à `KIT-14`.
+    /// Code written in the reports: `KIT-01` to `KIT-14`.
     pub fn code(&self) -> String {
         format!("KIT-{:02}", self.number_value())
     }
 
-    /// Lit un code `KIT-nn` ; `None` pour tout autre texte.
+    /// Reads a `KIT-nn` code; `None` for any other text.
     pub fn from_code(code: &str) -> Option<KitControl> {
         KitControl::all().into_iter().find(|c| c.code() == code)
     }
 
-    /// Vrai pour `KIT-01` à `KIT-13`. Un échec obligatoire donne un code de sortie non nul.
+    /// True for `KIT-01` to `KIT-13`. A mandatory failure gives a non-zero exit code.
     pub fn mandatory(&self) -> bool {
         self.number_value() <= 13
     }
 
-    /// Titre court, en français, pour le rapport Markdown.
+    /// Short title, in French, for the Markdown report.
     pub fn title(&self) -> &'static str {
         match self {
             KitControl::Kit01 => "structure du profil",
@@ -246,125 +246,125 @@ impl KitControl {
     }
 }
 
-/// Verdict d'un contrôle.
+/// Verdict of a check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Verdict {
-    /// Le contrôle a été exécuté et passe.
+    /// The check was run and passes.
     Succeeded,
-    /// Le contrôle a été exécuté et échoue (ou n'a pas pu s'exécuter alors qu'il le devait).
+    /// The check was run and fails (or could not run when it had to).
     Failed,
-    /// Le contrôle ne s'applique pas ; voir [`NotApplicableReason`].
+    /// The check does not apply; see [`NotApplicableReason`].
     NotApplicable,
 }
 
-/// Pourquoi un contrôle est `NotApplicable`. Seule `UndeclaredFunction` garde le droit au niveau
-/// `simulator` ; les deux autres comptent comme « contrôle manquant » et ramènent à
-/// `community` (voir [`compute_levels`]).
+/// Why a check is `NotApplicable`. Only `UndeclaredFunction` keeps the right to the level
+/// `simulator`; the other two count as « missing check » and bring back to
+/// `community` (see [`compute_levels`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NotApplicableReason {
-    /// Le profil ne déclare pas la fonction (pas de commit confirmé, pas d'OpenConfig, pas de
-    /// `with-defaults` pour un profil gNMI).
+    /// The profile does not declare the function (no confirmed commit, no OpenConfig, no
+    /// `with-defaults` for a gNMI profile).
     UndeclaredFunction,
-    /// Le profil ne donne pas ce qu'il faut pour exécuter (pas de fragment, pas de
-    /// `return_to_empty`, pas d'`invalid`).
+    /// The profile does not provide what is needed to run (no fragment, no
+    /// `return_to_empty`, no `invalid`).
     AbsentProfileData,
-    /// La cible ne permet pas de faire le contrôle (pas de journal des requêtes sur du matériel,
-    /// pas d'accès hors bande).
+    /// The target does not allow the check to be done (no
+    /// request log on the hardware, no out-of-band access).
     UnsuitableTarget,
 }
 
-/// Force d'une preuve de `KIT-06`.
+/// Strength of a `KIT-06` proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProofLevel {
-    /// Les **octets reçus** par la cible ont été comparés au plan affiché (simulateur du testkit,
-    /// qui journalise). Preuve forte.
+    /// The **bytes received** by the target were compared with the
+    /// displayed plan (testkit simulator, which logs). Strong proof.
     ReceivedBytes,
-    /// Seul l'**effet** a été comparé (relecture de la cible après l'écriture) : l'cible externe
-    /// ne donne pas ses requêtes reçues. Preuve plus faible, écrite comme telle dans le rapport.
+    /// Only the **effect** was compared (reading the target back after the write): the external target
+    /// does not report the requests it received. Weaker proof, stated as such in the report.
     RereadEffect,
 }
 
-/// Sens d'un échange de preuve.
+/// Direction of a proof exchange.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProofDirection {
-    /// Envoyé à la cible ou au serveur.
+    /// Sent to the target or the server.
     Sent,
-    /// Reçu de la cible ou du serveur.
+    /// Received from the target or the server.
     Received,
 }
 
-/// Protocole d'un échange de preuve.
+/// Protocol of a proof exchange.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProofProtocol {
-    /// RESTCONF vers `nos-server`.
+    /// RESTCONF to `nos-server`.
     Restconf,
-    /// NETCONF vers l'équipement.
+    /// NETCONF to the device.
     Netconf,
-    /// gNMI vers l'équipement.
+    /// gNMI to the device.
     Gnmi,
-    /// Lecture d'un fichier du profil.
+    /// Read of a profile file.
     File,
 }
 
-/// Preuve textuelle d'un échange réseau : un résumé **masqué** et borné, et l'empreinte du message
-/// complet. Jamais le message entier (il contient de la configuration), jamais un secret.
+/// Textual proof of a network exchange: a **masked** and bounded summary, and the fingerprint of
+/// the complete message. Never the whole message (it contains configuration), never a secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExchangeProof {
-    /// Sens.
+    /// Direction.
     pub direction: ProofDirection,
-    /// Protocole.
+    /// Protocol.
     pub protocole: ProofProtocol,
-    /// Résumé lisible (au plus 2 048 caractères, secrets remplacés par `***`).
+    /// Readable summary (at most 2,048 characters, secrets replaced by `***`).
     pub summary: String,
-    /// SHA-256 du message complet, 64 chiffres hexadécimaux minuscules.
+    /// SHA-256 of the complete message, 64 lowercase hexadecimal digits.
     pub sha256: String,
 }
 
-/// Résultat d'un contrôle.
+/// Result of a check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControlResult {
-    /// Le contrôle.
+    /// The check.
     pub control: KitControl,
-    /// Le verdict.
+    /// The verdict.
     pub verdict: Verdict,
-    /// Raison si `NotApplicable`.
+    /// Reason if `NotApplicable`.
     pub reason_not_applicable: Option<NotApplicableReason>,
-    /// Force de la preuve (`KIT-06` seulement).
+    /// Strength of the proof (`KIT-06` only).
     pub proof_level: Option<ProofLevel>,
-    /// Durée du contrôle, en millisecondes.
+    /// Duration of the check, in milliseconds.
     pub duration_ms: u64,
-    /// Diagnostic en une ou deux phrases (jamais de secret, jamais de configuration entière).
+    /// Diagnostic in one or two sentences (never a secret, never the whole configuration).
     pub diagnostic: String,
-    /// Preuves des échanges réseau.
+    /// Proofs of the network exchanges.
     pub proofs: Vec<ExchangeProof>,
 }
 
 // ---------------------------------------------------------------------------
-// Cible, accès, options
+// Target, access, options
 // ---------------------------------------------------------------------------
 
-/// Nature d'une cible : elle décide du niveau de support atteignable.
+/// Nature of a target: it decides the support level that can be reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TargetNature {
-    /// Simulateur de `nos-testkit` : niveau maximal `community`.
+    /// Simulator of `nos-testkit`: maximum level `community`.
     TestkitSimulator,
-    /// Image constructeur virtualisée (Containerlab : Junos, EOS, SR OS) : `simulator`.
+    /// Virtualized vendor image (Containerlab: Junos, EOS, SR OS): `simulator`.
     ImageBuilder,
-    /// Matériel physique : `certifie` **proposé**, jamais attribué sans signature humaine.
+    /// Physical hardware: `certifie` **proposed**, never attributed without a human signature.
     RealHardware,
 }
 
-/// Transport direct vers l'équipement.
+/// Direct transport to the device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TargetTransport {
-    /// gNMI sur TLS.
+    /// gNMI over TLS.
     Gnmi,
-    /// NETCONF sur SSH.
+    /// NETCONF over SSH.
     Netconf,
 }
 
-/// Comment joindre l'équipement. **Aucun secret** : le mot de passe est donné par le **nom d'une
-/// variable d'environnement**, lu au moment de s'en servir.
+/// How to reach the device. **No secret**: the password is given by the
+/// **name of an environment variable**, read at the moment it is used.
 ///
 /// ```
 /// use nos_testkit::conformance::{DeviceAccess, TargetTransport};
@@ -373,31 +373,31 @@ pub enum TargetTransport {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceAccess {
-    /// Nom de l'équipement dans l'inventaire de `nos-server`.
+    /// Name of the device in the `nos-server` inventory.
     pub name: String,
     /// Transport direct.
     pub transport: TargetTransport,
-    /// Adresse `hôte:port`.
+    /// Address `hôte:port`.
     pub address: String,
-    /// Nom d'utilisateur.
+    /// User name.
     pub user: Option<String>,
-    /// Nom de la variable d'environnement qui porte le mot de passe.
+    /// Name of the environment variable that holds the password.
     pub variable_password: Option<String>,
-    /// gNMI : vérification du certificat. `None` : le kit refuse de se connecter (pas de mode sans
-    /// vérification).
+    /// gNMI: certificate verification. `None`: the kit refuses
+    /// to connect (no mode without verification).
     pub verification_tls: Option<TlsControlVerification>,
-    /// NETCONF : empreinte de la clé d'hôte `SHA256:<base64>`. `None` : refus de se connecter.
+    /// NETCONF: host key fingerprint `SHA256:<base64>`. `None`: refuses to connect.
     pub fingerprint_host_key: Option<String>,
-    /// gNMI : nom TLS attendu (SNI et nom du certificat) quand `address` est celle d'un
-    /// [`TcpRelay`] et non celle de l'équipement. `None` : le nom de l'hôte de `address`. Inutile
-    /// avec `TlsControlVerification::Fingerprint`, qui ne dépend ni du nom ni de l'adresse.
+    /// gNMI: expected TLS name (SNI and certificate name) when `address` is that of
+    /// a [`TcpRelay`] and not that of the device. `None`: the name of the host of `address`. Not
+    /// needed with `TlsControlVerification::Fingerprint`, which depends neither on the name nor on the address.
     pub tls_name: Option<String>,
-    /// Chemins complets de lecture venant du profil gNMI.
+    /// Full read paths coming from the gNMI profile.
     pub read_paths: Vec<String>,
 }
 
 impl DeviceAccess {
-    /// Accès sans identifiants ni vérification (à compléter avant d'auditer).
+    /// Access without credentials or verification (to complete before auditing).
     pub fn new(name: &str, transport: TargetTransport, address: &str) -> DeviceAccess {
         DeviceAccess {
             name: name.to_string(),
@@ -413,29 +413,29 @@ impl DeviceAccess {
     }
 }
 
-/// Cible d'un audit.
+/// Target of an audit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerificationTarget {
-    /// Simulateur de `nos-testkit` (gNMI ou NETCONF) : niveau `community` au mieux.
+    /// Simulator of `nos-testkit` (gNMI or NETCONF): level `community` at best.
     TestkitSimulator(DeviceAccess),
-    /// Image constructeur virtualisée : niveau `simulator` au mieux.
+    /// Virtualized vendor image: level `simulator` at best.
     ImageBuilder {
-        /// Image et version (texte libre : `eos:4.30`).
+        /// Image and version (free text: `eos:4.30`).
         image: String,
-        /// Accès.
+        /// Access.
         access: DeviceAccess,
     },
-    /// Matériel physique : `certifie` proposé, bloqué sans signature humaine.
+    /// Physical hardware: `certifie` proposed, blocked without a human signature.
     RealHardware {
-        /// Référence du matériel (numéro d'inventaire, pas de numéro de série secret).
+        /// Hardware reference (inventory number, not a secret serial number).
         reference: String,
-        /// Accès.
+        /// Access.
         access: DeviceAccess,
     },
 }
 
 impl VerificationTarget {
-    /// Nature de la cible.
+    /// Nature of the target.
     pub fn nature(&self) -> TargetNature {
         match self {
             VerificationTarget::TestkitSimulator(_) => TargetNature::TestkitSimulator,
@@ -444,7 +444,7 @@ impl VerificationTarget {
         }
     }
 
-    /// Accès à l'équipement.
+    /// Access to the device.
     pub fn access(&self) -> &DeviceAccess {
         match self {
             VerificationTarget::TestkitSimulator(access) => access,
@@ -454,7 +454,7 @@ impl VerificationTarget {
     }
 }
 
-/// Chemin d'un dossier de profil (`profiles/<name>/`).
+/// Path of a profile folder (`profiles/<name>/`).
 ///
 /// ```
 /// use std::path::Path;
@@ -467,12 +467,12 @@ impl VerificationTarget {
 pub struct ProfilePath(PathBuf);
 
 impl ProfilePath {
-    /// Enveloppe un chemin (rien n'est lu).
+    /// Wraps a path (nothing is read).
     pub fn new(folder: &Path) -> ProfilePath {
         ProfilePath(folder.to_path_buf())
     }
 
-    /// Le dossier du profil.
+    /// The profile folder.
     pub fn folder(&self) -> &Path {
         &self.0
     }
@@ -482,7 +482,7 @@ impl ProfilePath {
         self.0.join("profil.yaml")
     }
 
-    /// Nom du dossier (dernier élément du chemin), `""` si le chemin n'en a pas.
+    /// Name of the folder (last element of the path), `""` if the path has none.
     pub fn folder_name(&self) -> String {
         self.0
             .file_name()
@@ -491,7 +491,7 @@ impl ProfilePath {
     }
 }
 
-/// Options d'un audit.
+/// Options of an audit.
 ///
 /// ```
 /// use nos_testkit::conformance::OptionsAudit;
@@ -501,24 +501,24 @@ impl ProfilePath {
 /// ```
 #[derive(Debug, Clone)]
 pub struct OptionsAudit {
-    /// Contrôles à exécuter (`None` : les 14). Les autres sont absents du rapport : l'audit est
-    /// **partiel**, il n'écrit rien au registre (un audit partiel ne prouve rien).
+    /// Checks to run (`None`: all 14). The others are absent from the report: the audit is
+    /// **partial**, it writes nothing to the registry (a partial audit proves nothing).
     pub checks: Option<Vec<KitControl>>,
-    /// Délai maximal d'un contrôle. Défaut : 60 s.
+    /// Maximum duration of a check. Default: 60 s.
     pub control_timeout: Duration,
-    /// Délai que `KIT-12` laisse à une cible muette avant de conclure à la panne. Défaut : 3 s.
+    /// Delay that `KIT-12` gives a silent target before concluding it is down. Default: 3 s.
     pub silent_timeout: Duration,
-    /// Horodatage imposé (RFC 3339, UTC), pour un rapport reproductible. `None` : l'horloge.
+    /// Imposed timestamp (RFC 3339, UTC), for a reproducible report. `None`: the clock.
     pub timestamp: Option<String>,
-    /// Valeurs secrètes connues (mots de passe et jetons) : elles sont **recherchées et masquées**
-    /// dans tout ce que le kit écrit (`KIT-02` les cherche dans le profil).
+    /// Known secret values (passwords and tokens): they are **searched for and
+    /// masked** in everything the kit writes (`KIT-02` searches for them in the profile).
     pub secrets_known: Vec<SecretGnmi>,
-    /// S'arrête après le premier contrôle obligatoire qui échoue (les suivants sont absents).
+    /// Stops after the first mandatory check that fails (the following ones are absent).
     pub stop_at_first_failure: bool,
 }
 
 impl OptionsAudit {
-    /// Options par défaut : 14 contrôles, 60 s, muet 3 s, horloge, aucun secret connu.
+    /// Default options: 14 checks, 60 s, silent 3 s, clock, no known secret.
     pub fn by_default() -> OptionsAudit {
         OptionsAudit {
             checks: None,
@@ -530,10 +530,10 @@ impl OptionsAudit {
         }
     }
 
-    /// Contrôle les options : tout secret connu doit faire **au moins 6 octets** ;
-    /// `control_timeout` et `silent_timeout` non nuls ;
-    /// `timestamp` au format RFC 3339 UTC s'il est donné. Erreur :
-    /// [`TestkitError::Configuration`] (sans citer le secret). `audit` l'appelle d'abord.
+    /// Checks the options: every known secret must be **at
+    /// least 6 bytes**; `control_timeout` and `silent_timeout` non-zero; `timestamp` in RFC
+    /// 3339 UTC format if given. Error: [`TestkitError::Configuration`] (without
+    /// quoting the secret). `audit` calls it first.
     pub fn verify(&self) -> Result<(), TestkitError> {
         if self.control_timeout.is_zero() || self.silent_timeout.is_zero() {
             return Err(TestkitError::Configuration {
@@ -565,54 +565,54 @@ impl OptionsAudit {
 }
 
 // ---------------------------------------------------------------------------
-// Le profil, relu par le kit
+// The profile, read by the kit
 // ---------------------------------------------------------------------------
 
-/// Transport déclaré par un profil, tel que le kit le lit (sa propre lecture du YAML).
+/// Transport declared by a profile, as the kit reads it (its own reading of the YAML).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenTransport {
-    /// `netconf`, `gnmi` ou `cli`.
+    /// `netconf`, `gnmi` or `cli`.
     pub type_transport: String,
-    /// Port, si déclaré.
+    /// Port, if declared.
     pub port: Option<u16>,
-    /// gNMI : origine (`openconfig`, `native`...), si déclarée.
+    /// gNMI: origin (`openconfig`, `native`...), if declared.
     pub origin: Option<String>,
-    /// gNMI : modèles requis.
+    /// gNMI: required models.
     pub required_models: Vec<String>,
-    /// Chemins de lecture déclarés pour gNMI.
+    /// Read paths declared for gNMI.
     pub read_paths: Vec<String>,
 }
 
-/// Ce que le kit retient d'un profil. Lecture **indépendante** de celle de `nos-connect` : un
-/// désaccord entre les deux est un défaut à signaler, pas à cacher.
+/// What the kit keeps from a profile. **Independent** reading from that of
+/// `nos-connect`: a disagreement between the two is a defect to report, not to hide.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenProfile {
-    /// Nom du profil.
+    /// Profile name.
     pub name: String,
-    /// Marque.
+    /// Brand.
     pub brand: String,
-    /// Transports par priorité (vide : NETCONF 830 implicite, comme en J1).
+    /// Transports by priority (empty: implicit NETCONF 830, as in J1).
     pub transports: Vec<SeenTransport>,
-    /// Niveau déclaré par le profil (`support_level`), s'il l'est.
+    /// Level declared by the profile (`support_level`), if it is.
     pub level_declared: Option<SupportLevel>,
-    /// Source des modèles : `get-schema`, `repository-git`, `capabilities-gnmi`.
+    /// Source of the models: `get-schema`, `repository-git`, `capabilities-gnmi`.
     pub source_models: Option<String>,
-    /// Stratégie d'écriture (`candidate-commit`, `running-direct`, `set-gnmi`), si déclarée.
+    /// Write strategy (`candidate-commit`, `running-direct`, `set-gnmi`), if declared.
     pub write_strategy: Option<String>,
-    /// Le profil déclare un commit confirmé (`KIT-09`).
+    /// The profile declares a confirmed commit (`KIT-09`).
     pub confirmed_commit: bool,
-    /// Mode `with-defaults` déclaré (`defaults_mode`), s'il l'est (`KIT-11`).
+    /// Declared `with-defaults` mode (`defaults_mode`), if it is (`KIT-11`).
     pub defaults_mode: Option<String>,
-    /// Fonctions OpenConfig déclarées prises en charge (`KIT-13`).
+    /// Declared supported OpenConfig functions (`KIT-13`).
     pub openconfig_functions: Vec<String>,
-    /// Chemins relatifs des fragments (`conformance_kit.fragments`).
+    /// Relative paths of the fragments (`conformance_kit.fragments`).
     pub fragments: Vec<String>,
 }
 
 impl SeenProfile {
-    /// Lit `<folder>/profile.yaml` : champs inconnus refusés (comme le profil de J1), fichier
-    /// ordinaire de 1 Mio au plus, pas de lien symbolique. Rend [`TestkitError::Profile`]. C'est
-    /// l'objet de `KIT-01` : la lecture **est** la validation structurelle.
+    /// Reads `<folder>/profile.yaml`: unknown fields refused (as in the J1 profile), ordinary
+    /// file of 1 MiB at most, no symbolic link. Returns [`TestkitError::Profile`]. This is the
+    /// purpose of `KIT-01`: the reading **is** the structural validation.
     pub fn read(profile: &ProfilePath) -> Result<SeenProfile, TestkitError> {
         let path = profile.profile_file();
         let meta = fs::symlink_metadata(&path).map_err(|e| profile_error(&path, e.to_string()))?;
@@ -825,13 +825,13 @@ impl SeenProfile {
     }
 }
 
-/// Empreinte SHA-256 d'un profil : somme, dans l'ordre alphabétique des chemins relatifs (séparateur
-/// `/`), de `path NUL length NUL bytes` pour chaque fichier **ordinaire** du dossier (liens
-/// symboliques refusés, 256 fichiers et 1 Mio par fichier au plus). Octets lus tels quels (la fin de
-/// ligne est fixée par `.gitattributes`). Le fichier `signature-certification.yaml`, s'il existe,
-/// est **exclu** (il signe l'empreinte, il ne peut pas y entrer).
+/// SHA-256 fingerprint of a profile: sum, in alphabetical order of the relative
+/// paths (separator `/`), of `path NUL length NUL bytes` for each **ordinary** file of the folder
+/// (symbolic links refused, 256 files and 1 MiB per file at most). Bytes read as
+/// they are (the line ending is fixed by `.gitattributes`). The file `signature-certification.yaml`, if it exists, is
+/// **excluded** (it signs the fingerprint, so it cannot be part of it).
 ///
-/// 64 chiffres hexadécimaux minuscules.
+/// 64 lowercase hexadecimal digits.
 pub fn fingerprint_profile(profile: &ProfilePath) -> Result<String, TestkitError> {
     let mut files = Vec::new();
     collect_files(profile.folder(), profile.folder(), &mut files)?;
@@ -859,51 +859,51 @@ pub fn fingerprint_profile(profile: &ProfilePath) -> Result<String, TestkitError
 }
 
 // ---------------------------------------------------------------------------
-// Fragments de test
+// Test fragments
 // ---------------------------------------------------------------------------
 
-/// Une valeur à un chemin.
+/// A value at a path.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValueToPath {
-    /// Chemin absolu `[origin:]/a/b[k=v]` (mêmes règles que `ControlPath`). Pas de joker.
+    /// Absolute path `[origin:]/a/b[k=v]` (same rules as `ControlPath`). No wildcard.
     pub path: String,
-    /// Valeur en JSON de la RFC 7951 (feuille : valeur nue ; conteneur : objet ; liste : tableau).
+    /// Value in RFC 7951 JSON (leaf: bare value; container: object; list: array).
     pub value: Value,
 }
 
-/// Opérations d'un fragment, dans l'ordre canonique `delete`, `replace`, `update`.
+/// Operations of a fragment, in the canonical order `delete`, `replace`, `update`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct OperationsFragment {
-    /// Chemins à supprimer.
+    /// Paths to delete.
     pub deletions: Vec<String>,
-    /// Remplacements.
+    /// Replacements.
     pub replacements: Vec<ValueToPath>,
-    /// Mises à jour.
+    /// Updates.
     pub updates: Vec<ValueToPath>,
 }
 
-/// Ce qu'une lecture doit trouver à un chemin après l'application d'un fragment.
+/// What a read must find at a path after a fragment has been applied.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExpectedValue {
-    /// Le chemin existe avec cette valeur.
+    /// The path exists with this value.
     Present(Value),
-    /// Le chemin n'existe pas.
+    /// The path does not exist.
     Absent,
 }
 
-/// Un attendu : chemin et valeur.
+/// An expectation: path and value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExpectedFragment {
-    /// Chemin absolu.
+    /// Absolute path.
     pub path: String,
-    /// Valeur attendue.
+    /// Expected value.
     pub value: ExpectedValue,
 }
 
-/// Fragment de test de configuration (`conformance_kit.fragments` d'un profil).
+/// Test fragment of configuration (`conformance_kit.fragments` of a profile).
 ///
-/// Format YAML, version 1 (champs inconnus refusés ; 1 Mio et 1 000 opérations au plus ; aucun
-/// champ nommé `password`, `secret`, `private_key` ou `token`) :
+/// YAML format, version 1 (unknown fields refused; 1 MiB and 1,000
+/// operations at most; no field named `password`, `secret`, `private_key` or `token`):
 ///
 /// ```yaml
 /// format: 1
@@ -928,35 +928,35 @@ pub struct ExpectedFragment {
 ///       valeur: "pas-un-entier"
 /// ```
 ///
-/// Les fields d'item opération (`deletions`, `replacements`, `updates`) sont facultatifs.
-/// One expected listener `value:` **or** `absent: true`, never les two.
+/// The fields of an operation (`deletions`, `replacements`, `updates`) are optional.
+/// An expectation carries `value:` **or** `absent: true`, never both.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FragmentKit {
-    /// Nom du fragment.
+    /// Name of the fragment.
     pub name: String,
-    /// Description libre.
+    /// Free description.
     pub description: Option<String>,
-    /// Origine gNMI des chemins.
+    /// gNMI origin of the paths.
     pub origin: Option<String>,
-    /// Espaces de noms (NETCONF) : préfixe vers URI.
+    /// Namespaces (NETCONF): prefix to URI.
     pub namespaces: BTreeMap<String, String>,
-    /// Opérations à appliquer en **une** transaction.
+    /// Operations to apply in **one** transaction.
     pub apply: OperationsFragment,
-    /// Ce que la lecture doit montrer ensuite.
+    /// What the read must show next.
     pub expected: Vec<ExpectedFragment>,
-    /// Opérations qui ramènent l'équipement à l'état d'avant `apply`.
+    /// Operations that bring the device back to the state from before `apply`.
     pub return_to_empty: Option<OperationsFragment>,
-    /// Opérations que la cible doit **refuser** (ajoutées après `apply` dans une même
-    /// transaction par `KIT-08`).
+    /// Operations the target must **refuse** (added
+    /// after `apply` in the same transaction by `KIT-08`).
     pub invalid: Option<OperationsFragment>,
-    /// Chemin relatif du fichier, pour les messages.
+    /// Relative path of the file, for messages.
     pub file: String,
 }
 
 impl FragmentKit {
-    /// Lit un fragment du dossier du profil : le chemin `relative` est **canonicalisé** et refusé
-    /// s'il sort du dossier du profil (lien symbolique, jonction), s'il est absent ou non ordinaire.
-    /// Erreur : [`TestkitError::Fragment`].
+    /// Reads a fragment from the profile folder: the path `relative` is
+    /// **canonicalized** and refused if it leaves the profile folder (symbolic
+    /// link, junction), if it is missing or not an ordinary file. Error: [`TestkitError::Fragment`].
     pub fn do_load(profile: &ProfilePath, relative: &str) -> Result<FragmentKit, TestkitError> {
         let rel = Path::new(relative);
         if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
@@ -983,18 +983,18 @@ impl FragmentKit {
         Self::from_yaml(&text, relative)
     }
 
-    /// Analyse le texte YAML d'un fragment (pour les tests : pas de fichier). `file` ne sert
-    /// qu'aux messages d'erreur.
+    /// Parses the YAML text of a fragment (for tests:
+    /// no file). `file` is only used in error messages.
     pub fn from_yaml(text: &str, file: &str) -> Result<FragmentKit, TestkitError> {
         parse_fragment(text, file)
     }
 }
 
 // ---------------------------------------------------------------------------
-// Plan affiché, requêtes reçues, comparaison (KIT-06)
+// Displayed plan, received requests, comparison (KIT-06)
 // ---------------------------------------------------------------------------
 
-/// Genre d'une opération d'un plan affiché.
+/// Kind of an operation of a displayed plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DisplayedKind {
     /// `delete`.
@@ -1005,48 +1005,48 @@ pub enum DisplayedKind {
     Update,
 }
 
-/// Valeur d'une opération affichée.
+/// Value of a displayed operation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DisplayedValue {
-    /// JSON lisible.
+    /// Readable JSON.
     Json(Value),
-    /// Valeur masquée par le serveur (`***`). Elle **ne passe jamais sans comparaison** : le plan
-    /// ne la montre pas, donc `plan_equal_request` la compare **à la valeur du fragment** et la
-    /// requête reçue doit porter cette même valeur ; sans fragment pour la contrôler, le
-    /// verdict est `Failed`.
+    /// Value masked by the server (`***`). It **never passes without
+    /// comparison**: the plan does not show it, so `plan_equal_request` compares it **to the
+    /// value of the fragment** and the received request must carry this same
+    /// value; without a fragment to check it against, the verdict is `Failed`.
     Masked,
 }
 
-/// Une opération du plan affiché par le serveur.
+/// An operation of the plan displayed by the server.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayedOperation {
-    /// Genre.
+    /// Kind.
     pub kind: DisplayedKind,
-    /// Chemin absolu, **analysé** : la comparaison est **structurelle**
-    /// (`ControlPath::equivalent` : éléments et clés ; origine absente, vide ou `native`
-    /// équivalentes), jamais sur le texte.
+    /// Absolute path, **parsed**: the comparison is
+    /// **structural** (`ControlPath::equivalent`: elements and keys; origin
+    /// absent, empty or `native` equivalent), never on the text.
     pub path: ControlPath,
-    /// Valeur (`None` pour une suppression).
+    /// Value (`None` for a deletion).
     pub value: Option<DisplayedValue>,
 }
 
-/// Plan que le serveur **affiche** avant d'écrire (`dry-run`).
+/// Plan that the server **displays** before writing (`dry-run`).
 ///
-/// Pour gNMI, une ligne par opération : `delete <path>`, `replace <path> <JSON>`,
-/// `update <path> <JSON>`, dans l'ordre d'envoi. Pour NETCONF : la charge XML `edit-config`
-/// (`xml`).
+/// For gNMI, one line per operation: `delete <path>`,
+/// `replace <path> <JSON>`, `update <path> <JSON>`, in sending order. For
+/// NETCONF: the XML payload `edit-config` (`xml`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DisplayedPlan {
-    /// Opérations (gNMI).
+    /// Operations (gNMI).
     pub operations: Vec<DisplayedOperation>,
-    /// Charge XML d'`edit-config` (NETCONF).
+    /// XML payload of `edit-config` (NETCONF).
     pub xml: Option<String>,
 }
 
 impl DisplayedPlan {
-    /// Analyse le texte d'un plan gNMI (une ligne par opération ; chemins analysés par
-    /// `ControlPath::parse`). Ligne inconnue : erreur [`TestkitError::Protocol`] ; ne
-    /// panique jamais.
+    /// Parses the text of a gNMI plan (one line
+    /// per operation; paths parsed by `ControlPath::parse`).
+    /// Unknown line: [`TestkitError::Protocol`] error; never panics.
     pub fn from_gnmi_text(text: &str) -> Result<DisplayedPlan, TestkitError> {
         let mut operations = Vec::new();
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -1081,22 +1081,22 @@ impl DisplayedPlan {
     }
 }
 
-/// Ce que l'équipement a vraiment reçu, quand on peut l'observer.
+/// What the device actually received, when it can be observed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestSource {
-    /// Journal du simulateur gNMI du testkit : octets protobuf exacts.
+    /// Log of the testkit's gNMI simulator: exact protobuf bytes.
     Gnmi(Vec<CapturedGnmiRequest>),
-    /// Journal du simulateur NETCONF du testkit.
+    /// Log of the testkit's NETCONF simulator.
     Netconf(Vec<LogMessage>),
 }
 
-/// Compare un plan gNMI affiché à la requête `Set` reçue **et** aux opérations du fragment
-/// (`BRIEF-SIG-1`) : mêmes opérations, **même ordre** (`delete`, `replace`, `update`), mêmes chemins
-/// (comparaison structurelle), mêmes valeurs **en JSON décodé** (l'ordre des clés d'objet ne
-/// compte pas, celui des éléments d'un tableau compte). Une valeur `Masked` est comparée à celle du
-/// fragment (et la requête doit l'égaler) ; elle ne passe jamais sans comparaison. Rend
-/// `Err(diagnostic)` au premier écart, avec le rang de l'opération, son genre et son chemin,
-/// **sans valeur**.
+/// Compares a displayed gNMI plan with the received request `Set` **and** with the
+/// operations of the fragment (`BRIEF-SIG-1`): same operations, **same order** (`delete`, `replace`,
+/// `update`), same paths (structural comparison), same values **in decoded JSON** (the
+/// order of object keys does not matter, that of array elements does). A `Masked` value
+/// is compared with that of the fragment (and the request must match it); it never
+/// passes without comparison. Returns `Err(diagnostic)` at the first mismatch, with the rank of
+/// the operation, its kind and its path, **without value**.
 ///
 /// ```no_run
 /// # fn f(plan: &nos_testkit::conformance::DisplayedPlan, received: &nos_testkit::sim_gnmi::SetRequest,
@@ -1156,10 +1156,10 @@ pub fn plan_equal_request(
     Ok(())
 }
 
-/// Compare la requête `Set` reçue aux opérations du **fragment** (sans passer par le plan) : un
-/// serveur dont le plan affiché et la requête envoyée sont faux **de la même façon** est ainsi
-/// vu. Mêmes règles de comparaison que `plan_equal_request`. Les chemins du fragment sont absolus :
-/// l'origine du fragment (à défaut `origin_default`) est ajoutée à ceux qui n'en ont pas.
+/// Compares the received request `Set` with the operations of the **fragment** (without going
+/// through the plan): a server whose displayed plan and sent request are wrong **in the same
+/// way** is thus detected. Same comparison rules as `plan_equal_request`. The paths of the fragment are
+/// absolute: the origin of the fragment (otherwise `origin_default`) is added to those that have none.
 pub fn request_equal_fragment(
     received: &SetRequest,
     fragment: &OperationsFragment,
@@ -1172,9 +1172,9 @@ pub fn request_equal_fragment(
     }
 }
 
-/// Forme canonique d'un document XML pour comparer deux `edit-config` : espaces entre balises
-/// retirés, attributs triés, espaces de noms résolus. Rend [`TestkitError::Protocol`] si le XML
-/// est mal formé.
+/// Canonical form of an XML document to compare two `edit-config`:
+/// whitespace between tags removed, attributes sorted,
+/// namespaces resolved. Returns [`TestkitError::Protocol`] if the XML is malformed.
 pub fn canonical_xml(xml: &str) -> Result<String, TestkitError> {
     let mut reader = quick_xml::Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -1304,137 +1304,137 @@ fn extended_xml_name(
 }
 
 // ---------------------------------------------------------------------------
-// Accès au serveur (RESTCONF) et à l'équipement (boîte noire)
+// Access to the server (RESTCONF) and to the device (black box)
 // ---------------------------------------------------------------------------
 
-/// Résultat d'une application demandée au serveur.
+/// Result of a change requested from the server.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApplicationResult {
-    /// Plan que le serveur a affiché pour cette écriture.
+    /// Plan that the server displayed for this write.
     pub plan: DisplayedPlan,
-    /// Vrai si le serveur annonce un succès.
+    /// True if the server reports success.
     pub success: bool,
-    /// Message du serveur (borné, masqué).
+    /// Server message (bounded, masked).
     pub message: String,
 }
 
-/// État de synchronisation d'un équipement vu par le serveur.
+/// Synchronization state of a device as seen by the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncState {
-    /// La copie du serveur est égale à l'équipement.
+    /// The server's copy is equal to the device.
     InSync,
-    /// Écarts détectés (chemins, sans valeur).
+    /// Detected drifts (paths, without value).
     OutOfSync {
-        /// Chemins en écart.
+        /// Drifting paths.
         drifts: Vec<String>,
     },
 }
 
-/// Pilote de `nos-server` **par RESTCONF seulement** (jamais par appel de code). Trait objet-sûr :
-/// les tests de WP515T le remplacent par un faux serveur qui affiche un plan faux, perd une
-/// écriture, envoie deux `Set` ou ne répond plus.
+/// Driver of `nos-server` **over RESTCONF only** (never by code call). Object-safe
+/// trait: the WP515T tests replace it with a fake server that displays a
+/// false plan, loses a write, sends two `Set` or stops responding.
 ///
-/// Le mapping exact des URL RESTCONF (inventaire, plan, application, comparaison) est une question
-/// ouverte du contrat (WP502, question 1) : il est caché derrière ce trait, **dans
-/// `RestconfDriver`**, et fixé par WP515.
+/// The exact mapping of the RESTCONF URLs (inventory, plan, application,
+/// comparison) is an open question of the contract (WP502, question 1): it
+/// is hidden behind this trait, **in `RestconfDriver`**, and fixed by WP515.
 pub trait ServerDriver: Send + Sync {
-    /// Variable d'environnement du jeton RESTCONF, si le pilote l'utilise.
+    /// Environment variable of the RESTCONF token, if the driver uses it.
     fn variable_token(&self) -> Option<&str> {
         None
     }
-    /// Synchronise la copie du serveur depuis l'équipement.
+    /// Synchronizes the server's copy from the device.
     fn sync_from<'a>(&'a self, device: &'a str) -> FutureKit<'a, ()>;
-    /// Demande le plan **sans rien envoyer à l'équipement** : le kit vérifie qu'**aucun** `Set` n'a
-    /// été reçu pendant cet appel (`KIT-06`).
+    /// Requests the plan **without sending anything to the device**: the
+    /// kit checks that **no** `Set` was received during this call (`KIT-06`).
     fn display_plan<'a>(
         &'a self,
         device: &'a str,
         operations: &'a OperationsFragment,
         origin: Option<&'a str>,
     ) -> FutureKit<'a, DisplayedPlan>;
-    /// Applique un jeu d'opérations en une transaction : **exactement un** `Set` doit arriver à
-    /// l'équipement (`KIT-06`).
+    /// Applies a set of operations in one transaction:
+    /// **exactly one** `Set` must reach the device (`KIT-06`).
     fn apply<'a>(
         &'a self,
         device: &'a str,
         operations: &'a OperationsFragment,
         origin: Option<&'a str>,
     ) -> FutureKit<'a, ApplicationResult>;
-    /// Lit la configuration de l'équipement vue par le serveur (JSON RFC 7951).
+    /// Reads the device configuration as seen by the server (RFC 7951 JSON).
     fn read_config<'a>(&'a self, device: &'a str) -> FutureKit<'a, Value>;
-    /// Compare la copie du serveur à l'équipement.
+    /// Compares the server's copy with the device.
     fn verify_sync<'a>(&'a self, device: &'a str) -> FutureKit<'a, SyncState>;
-    /// Vrai si le serveur répond (utilisé par `KIT-12` pendant que la cible est muette).
+    /// True if the server responds (used by `KIT-12` while the target is silent).
     fn available<'a>(&'a self) -> FutureKit<'a, bool>;
 }
 
-/// Capacités observées sur l'équipement, en texte (gNMI : `model:version`, `encoding:JSON_IETF` ;
-/// NETCONF : URN de capacité).
+/// Capabilities observed on the device, as text
+/// (gNMI: `model:version`, `encoding:JSON_IETF`; NETCONF: capability URN).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ObservedCapabilities {
-    /// Capacités, triées.
+    /// Capabilities, sorted.
     pub capabilities: Vec<String>,
-    /// Modes `with-defaults` annoncés par la cible (`report-all`, `trim`, `explicit`,
-    /// `report-all-tagged`) ; vide pour gNMI.
+    /// `with-defaults` modes announced by the target (`report-all`,
+    /// `trim`, `explicit`, `report-all-tagged`); empty for gNMI.
     pub default_modes: Vec<String>,
 }
 
-/// Un module de schéma observé sur l'équipement.
+/// A schema module observed on the device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservedModule {
-    /// Nom du module.
+    /// Module name.
     pub name: String,
-    /// Révision ou version, si l'équipement la donne.
+    /// Revision or version, if the device provides it.
     pub revision: Option<String>,
 }
 
-/// Schéma observé sur l'équipement (`KIT-04`) : NETCONF `get-schema` et YANG library, gNMI
-/// `Capabilities`.
+/// Schema observed on the device (`KIT-04`):
+/// NETCONF `get-schema` and YANG library, gNMI `Capabilities`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ObservedSchema {
-    /// Modules, triés par nom.
+    /// Modules, sorted by name.
     pub modules: Vec<ObservedModule>,
 }
 
-/// Résultat d'un essai de commit confirmé (`KIT-09`).
+/// Result of a confirmed commit trial (`KIT-09`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConfirmedCommitResult {
-    /// La cible annonce `:confirmed-commit`.
+    /// The target announces `:confirmed-commit`.
     pub announcement: bool,
-    /// Le commit confirmé, **non confirmé**, a été défait seul dans le délai (config relue égale à
-    /// celle d'avant). Faux si `announcement` est faux (rien n'a alors été écrit).
+    /// The confirmed commit, **not confirmed**, was rolled back alone within the timeout (re-read
+    /// config equal to the one before). False if `announcement` is false (nothing was then written).
     pub undone_only: bool,
 }
 
-/// Accès direct à l'équipement, en boîte noire. Un faux de WP515T implémente ce trait pour
-/// fabriquer chaque défaut : schéma incomplet (`KIT-04`), commit confirmé annoncé mais pas défait
-/// (`KIT-09`), mode `with-defaults` faux (`KIT-11`), cible muette (`KIT-12`).
+/// Direct access to the device, as a black box. A WP515T fake implements this
+/// trait to produce each defect: incomplete schema (`KIT-04`), confirmed commit
+/// announced but not rolled back (`KIT-09`), false `with-defaults` mode (`KIT-11`), silent target (`KIT-12`).
 pub trait DeviceProbe: Send + Sync {
-    /// Nature de la cible **imposée par la sonde** (pas par l'appelant) : `GnmiProbe::simulator`
-    /// rend `TestkitSimulator`. `audit` refuse (`Configuration`) une `VerificationTarget` dont la
-    /// nature diffère : on ne peut pas faire passer un simulateur pour une image.
+    /// Nature of the target **imposed by the probe** (not by the
+    /// caller): `GnmiProbe::simulator` returns `TestkitSimulator`. `audit` refuses (`Configuration`) a `VerificationTarget` whose
+    /// nature differs: a simulator cannot pass as an image.
     fn nature(&self) -> TargetNature;
-    /// Négocie TLS ou SSH puis lit les capacités (`KIT-03`). Le certificat ou la clé d'hôte sont
-    /// **toujours** vérifiés.
+    /// Negotiates TLS or SSH then reads the capabilities (`KIT-03`).
+    /// The certificate or the host key are **always** verified.
     fn capabilities<'a>(&'a self) -> FutureKit<'a, ObservedCapabilities>;
-    /// Lit la configuration aux chemins donnés (JSON RFC 7951 ; chemins vides : toute la
-    /// configuration).
+    /// Reads the configuration at the given paths (RFC
+    /// 7951 JSON; empty paths: the whole configuration).
     fn read<'a>(&'a self, paths: &'a [String]) -> FutureKit<'a, Value>;
-    /// Lit le schéma que l'équipement sert (`KIT-04`).
+    /// Reads the schema that the device serves (`KIT-04`).
     fn read_schema<'a>(&'a self) -> FutureKit<'a, ObservedSchema>;
-    /// Lit toute la configuration avec un mode `with-defaults` (`KIT-11`) : `report-all`, `trim`,
-    /// `explicit`, `report-all-tagged`. gNMI : refuse (`Configuration`).
+    /// Reads the whole configuration with a `with-defaults` mode
+    /// (`KIT-11`): `report-all`, `trim`, `explicit`, `report-all-tagged`. gNMI: refuses (`Configuration`).
     fn read_with_defaults<'a>(&'a self, mode: &'a str) -> FutureKit<'a, Value>;
-    /// Essaie un commit confirmé d'un changement inoffensif avec ce délai (secondes), ne le confirme
-    /// pas, attend le délai plus une marge et relit (`KIT-09`). Cible sans `:confirmed-commit` :
-    /// n'écrit rien et rend `announcement: false`.
+    /// Tries a confirmed commit of a harmless change with this timeout
+    /// (seconds), does not confirm it, waits for the timeout plus a margin and
+    /// re-reads (`KIT-09`). Target without `:confirmed-commit`: writes nothing and returns `announcement: false`.
     fn confirmed_commit<'a>(&'a self, timeout_s: u32) -> FutureKit<'a, ConfirmedCommitResult>;
-    /// Diagnostic auxiliaire du dernier essai KIT-09, s'il a dû restaurer manuellement la cible.
+    /// Auxiliary diagnostic of the last KIT-09 attempt, if it had to restore the target manually.
     fn diagnostic_commit_confirmed(&self) -> Option<String> {
         None
     }
-    /// Variante qui permet aux sondes NETCONF de prendre le chemin et l'espace de noms depuis le
-    /// profil. Les sondes de test gardent leur implémentation historique par défaut.
+    /// Variant that lets NETCONF probes take the path and the namespace from the
+    /// profile. Test probes keep their historical implementation by default.
     fn commit_confirmed_profile<'a>(
         &'a self,
         timeout_s: u32,
@@ -1442,29 +1442,29 @@ pub trait DeviceProbe: Send + Sync {
     ) -> FutureKit<'a, ConfirmedCommitResult> {
         self.confirmed_commit(timeout_s)
     }
-    /// Requêtes que l'équipement a reçues, si on peut les observer (`None` : image ou matériel qui
-    /// ne les montre pas ; `KIT-06` se rabat sur l'effet, `ProofLevel::RereadEffect`). Le kit
-    /// l'appelle **avant** et **après** chaque appel au serveur et compare les journaux ; un
-    /// journal **vide** là où une requête est attendue est un échec.
+    /// Requests that the device received, if they can be observed (`None`: image or
+    /// hardware that does not show them; `KIT-06` falls back to the effect, `ProofLevel::RereadEffect`). The kit
+    /// calls it **before** and **after** each call to the server and compares the
+    /// logs; an **empty** log where a request is expected is a failure.
     fn requests_received<'a>(&'a self) -> FutureKit<'a, Option<RequestSource>>;
-    /// Change une valeur **hors bande** par un `Set` (gNMI) ou un `edit-config` (NETCONF)
-    /// envoyé **directement par la sonde à l'équipement**, sans passer par `nos-server` : c'est
-    /// ce qui rend `KIT-10` possible sur une vraie image ou un vrai matériel.
+    /// Changes a value **out of band** through a `Set` (gNMI) or a `edit-config` (NETCONF)
+    /// sent **directly by the probe to the device**, without going through `nos-server`:
+    /// this is what makes `KIT-10` possible on a real image or real hardware.
     fn modify_out_of_band<'a>(&'a self, path: &'a str, value: &'a Value) -> FutureKit<'a, ()>;
-    /// Rend la cible **muette** (`true`) ou la rétablit (`false`) pour `KIT-12`. Simulateur du
-    /// testkit : panne `Silent`. Image ou matériel : le [`TcpRelay`] du testkit (la connexion reste
-    /// ouverte, plus aucun octet ne passe). Sans relais ni simulateur : `Configuration`, et
-    /// `KIT-12` est `NotApplicable(UnsuitableTarget)`.
+    /// Makes the target **silent** (`true`) or restores it (`false`) for
+    /// `KIT-12`. Testkit simulator: `Silent` outage. Image or hardware: the
+    /// testkit's [`TcpRelay`] (the connection stays open, no more bytes
+    /// pass). Without relay or simulator: `Configuration`, and `KIT-12` is `NotApplicable(UnsuitableTarget)`.
     fn render_silent<'a>(&'a self, silent: bool) -> FutureKit<'a, ()>;
 }
 
-/// Petit relais TCP du testkit, posé **entre `nos-server` et l'équipement** pour rendre une vraie
-/// cible muette (`KIT-12`) sans toucher à l'équipement. Il copie les octets dans les deux sens sans
-/// les lire : TLS et SSH restent de bout en bout (rien n'est déchiffré). Écoute **sur loopback
-/// seulement** ; l'inventaire du serveur doit pointer sur son adresse pour que le contrôle ait un
-/// sens, **mais garder le nom TLS de l'équipement** ([`DeviceAccess::tls_name`]) pour le SNI et
-/// la vérification du certificat : sinon une vraie image échouerait à tort. Avec la vérification par
-/// empreinte, ni nom ni adresse n'entrent en jeu.
+/// Small TCP relay of the testkit, placed **between `nos-server` and the device** to make a
+/// real target silent (`KIT-12`) without touching the device. It copies the bytes in both
+/// directions without reading them: TLS and SSH stay end to end (nothing is
+/// decrypted). Listens on **loopback only**; the server's inventory must point to its
+/// address for the check to make sense, but **keep the TLS name of the device** ([`DeviceAccess::tls_name`])
+/// for SNI and certificate verification: otherwise a real image would fail wrongly.
+/// With fingerprint verification, neither name nor address come into play.
 pub struct TcpRelay {
     address: std::net::SocketAddr,
     silent: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1472,7 +1472,7 @@ pub struct TcpRelay {
 }
 
 impl TcpRelay {
-    /// Démarre un relais vers `target` sur un port libre de loopback.
+    /// Starts a relay to `target` on a free loopback port.
     pub async fn start(target: std::net::SocketAddr) -> Result<TcpRelay, TestkitError> {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
@@ -1507,23 +1507,23 @@ impl TcpRelay {
         })
     }
 
-    /// Adresse d'écoute du relais.
+    /// Listening address of the relay.
     pub fn address(&self) -> std::net::SocketAddr {
         self.address
     }
 
-    /// `true` : plus aucun octet ne passe, les connexions restent ouvertes (mutisme). `false` : le
-    /// trafic reprend.
+    /// `true`: no more bytes pass, connections stay
+    /// open (silence). `false`: traffic resumes.
     pub fn render_silent(&self, silent: bool) {
         self.silent.store(silent, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Coupe toutes les connexions en cours (sans fermeture propre).
+    /// Cuts all ongoing connections (without a clean close).
     pub fn do_cut(&self) {
         self.task.abort();
     }
 
-    /// Arrête le relais.
+    /// Stops the relay.
     pub async fn stop(self) {
         self.task.abort();
         let _ = self.task.await;
@@ -1566,16 +1566,16 @@ async fn pump_bytes<R, W>(
     let _ = write.shutdown().await;
 }
 
-/// Pilote RESTCONF de `nos-server` (réalisation de [`ServerDriver`]).
+/// RESTCONF driver of `nos-server` (implementation of [`ServerDriver`]).
 pub struct RestconfDriver {
     url_base: String,
     variable_token: String,
 }
 
 impl RestconfDriver {
-    /// Prépare un pilote. `url_base` : `https://hôte:port` ; `http://` est **refusé** à l'usage
-    /// (`BRIEF-SEC-1`). L'autorité de confiance et les identifiants viennent de l'environnement :
-    /// `variable_token` est le **nom** de la variable qui porte le jeton ou le mot de passe.
+    /// Prepares a driver. `url_base`: `https://hôte:port`; `http://` is **refused** at use (`BRIEF-SEC-1`). The
+    /// trust anchor and the credentials come from the environment: `variable_token` is
+    /// the **name** of the variable that holds the token or the password.
     pub fn new(url_base: &str, pem_authority: &str, variable_token: &str) -> RestconfDriver {
         let _ = pem_authority;
         RestconfDriver {
@@ -1584,12 +1584,12 @@ impl RestconfDriver {
         }
     }
 
-    /// L'URL de base donnée.
+    /// The base URL given.
     pub fn url_base(&self) -> &str {
         &self.url_base
     }
 
-    /// Nom de variable d'environnement qui porte le jeton Restconf.
+    /// Name of the environment variable that holds the RESTCONF token.
     pub fn variable_token(&self) -> &str {
         &self.variable_token
     }
@@ -1654,7 +1654,7 @@ impl ServerDriver for RestconfDriver {
     }
 }
 
-/// Refuse `TestkitSimulator` pour une sonde externe : seule une sonde de simulateur le porte.
+/// Refuses `TestkitSimulator` for an external probe: only a simulator probe carries it.
 fn verify_external_nature(nature: TargetNature) -> Result<(), TestkitError> {
     match nature {
         TargetNature::ImageBuilder | TargetNature::RealHardware => Ok(()),
@@ -1664,9 +1664,9 @@ fn verify_external_nature(nature: TargetNature) -> Result<(), TestkitError> {
     }
 }
 
-/// Sonde gNMI (sur `GnmiControlClient`). Pour un simulateur du testkit, la sonde sait lire son
-/// journal, le rendre muet et écrire hors bande ; pour une image ou un matériel, elle écrit hors
-/// bande par un `Set` direct et rend muet par un [`TcpRelay`].
+/// gNMI probe (on `GnmiControlClient`). For a testkit simulator, the probe can read its log,
+/// make it silent and write out of band; for an image or hardware, it writes
+/// out of band through a direct `Set` and makes it silent through a [`TcpRelay`].
 pub struct GnmiProbe {
     access: DeviceAccess,
     nature: TargetNature,
@@ -1675,11 +1675,11 @@ pub struct GnmiProbe {
 }
 
 impl GnmiProbe {
-    /// Sonde vers une image constructeur ou un matériel. `nature` doit être `ImageBuilder` ou
-    /// `RealHardware` ; `TestkitSimulator` est **refusé ici** ([`TestkitError::Configuration`]) :
-    /// un simulateur passe par [`GnmiProbe::simulator`]. Pas de journal des requêtes
-    /// (`requests_received` rend `None`). `relay` : le relais posé devant l'équipement, s'il y en a
-    /// un (`KIT-12`).
+    /// Probe toward a vendor image or hardware. `nature` must
+    /// be `ImageBuilder` or `RealHardware`; `TestkitSimulator` is **refused here** ([`TestkitError::Configuration`]): a
+    /// simulator goes through [`GnmiProbe::simulator`]. No request log (`requests_received`
+    /// returns `None`). `relay`: the relay placed in front of
+    /// the device, if there is one (`KIT-12`).
     pub fn external(
         access: DeviceAccess,
         nature: TargetNature,
@@ -1694,9 +1694,9 @@ impl GnmiProbe {
         })
     }
 
-    /// Sonde vers un simulateur du testkit en processus : nature `TestkitSimulator` (fixée ici, non
-    /// modifiable), journal des requêtes, mutisme et écriture hors bande par l'interface du
-    /// simulateur.
+    /// Probe toward a testkit simulator running in-process: nature
+    /// `TestkitSimulator` (fixed here, not modifiable), request log, silence and
+    /// out-of-band writing through the simulator's interface.
     pub fn simulator(
         access: DeviceAccess,
         simulator: std::sync::Arc<crate::sim_gnmi::GnmiSimulatorHandle>,
@@ -1709,7 +1709,7 @@ impl GnmiProbe {
         }
     }
 
-    /// L'accès utilisé.
+    /// The access used.
     pub fn access(&self) -> &DeviceAccess {
         &self.access
     }
@@ -2013,9 +2013,9 @@ async fn restore_hostname(
     value: &str,
     namespace_names: &str,
 ) -> Result<String, TestkitError> {
-    // RFC 6241 §8.4 : après expiration, le commit confirmé peut déjà être définitif et
-    // `cancel-commit` est alors refusé. Conserver l'issue pour le diagnostic, mais tenter tout de
-    // même la restauration manuelle.
+    // RFC 6241 §8.4: after expiry, the confirmed commit may
+    // already be final and `cancel-commit` is then refused. Keep the outcome
+    // for diagnosis, but still attempt the manual restoration.
     let diagnostic_cancel = match session.rpc("<cancel-commit/>").await {
         Ok(response) if response.ok => "cancel-commit accepté".to_string(),
         Ok(_) => "cancel-commit refusé".to_string(),
@@ -2057,9 +2057,9 @@ async fn restore_hostname(
     Ok(diagnostic_cancel)
 }
 
-/// Sonde NETCONF (sur `client_netconf`). Elle ne vise qu'une image ou un matériel dans ce contrat ;
-/// un simulateur NETCONF du testkit se pilotera par un constructeur `simulator` que WP515 ajoutera
-/// au besoin (même règle : nature `TestkitSimulator` fixée par la sonde).
+/// NETCONF probe (on `client_netconf`). In this contract it only targets a vendor image or
+/// hardware; a testkit NETCONF simulator will be driven by a vendor `simulator` that
+/// WP515 will add if needed (same rule: nature `TestkitSimulator` fixed by the probe).
 pub struct NetconfProbe {
     access: DeviceAccess,
     nature: TargetNature,
@@ -2069,9 +2069,9 @@ pub struct NetconfProbe {
 }
 
 impl NetconfProbe {
-    /// Sonde vers un équipement NETCONF ; `relay` : relais posé devant l'équipement (`KIT-12`).
-    /// `nature` : `ImageBuilder` ou `RealHardware` seulement, sinon
-    /// [`TestkitError::Configuration`].
+    /// Probe toward a NETCONF device; `relay`: relay
+    /// placed in front of the device (`KIT-12`). `nature`:
+    /// `ImageBuilder` or `RealHardware` only, otherwise [`TestkitError::Configuration`].
     pub fn new_value(
         access: DeviceAccess,
         nature: TargetNature,
@@ -2087,7 +2087,7 @@ impl NetconfProbe {
         })
     }
 
-    /// Sonde liée au profil pour utiliser son chemin et son espace de noms hostname dans KIT-09.
+    /// Probe linked to the profile, to use its path and hostname namespace in KIT-09.
     pub fn new_for_profile(
         access: DeviceAccess,
         nature: TargetNature,
@@ -2099,7 +2099,7 @@ impl NetconfProbe {
         Ok(probe)
     }
 
-    /// L'accès utilisé.
+    /// The access used.
     pub fn access(&self) -> &DeviceAccess {
         &self.access
     }
@@ -2411,37 +2411,37 @@ impl DeviceProbe for NetconfProbe {
 }
 
 // ---------------------------------------------------------------------------
-// Rapport
+// Report
 // ---------------------------------------------------------------------------
 
-/// Identité du profil audité.
+/// Identity of the audited profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileIdentity {
-    /// Nom (`name` du profil, à défaut nom du dossier).
+    /// Name (`name` of the profile, otherwise folder name).
     pub name: String,
-    /// Chemin du dossier tel qu'il a été donné.
+    /// Path of the folder as it was given.
     pub path: String,
-    /// Empreinte SHA-256 du profil ([`fingerprint_profile`]).
+    /// SHA-256 fingerprint of the profile ([`fingerprint_profile`]).
     pub fingerprint_sha256: String,
 }
 
-/// Résumé de la cible : jamais de secret, jamais de chemin de clé.
+/// Summary of the target: never a secret, never a key path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetSummary {
     /// Nature.
     pub nature: TargetNature,
     /// Transport direct.
     pub transport: TargetTransport,
-    /// Adresse `hôte:port`.
+    /// Address `hôte:port`.
     pub address: String,
-    /// Image ou référence du matériel, si donnée.
+    /// Image or hardware reference, if given.
     pub reference: Option<String>,
 }
 
-/// Signature humaine d'une certification. Le kit **ne signe jamais** et ne crée jamais ce fichier :
-/// c'est une personne qui le rédige après avoir lu le rapport proposé.
+/// Human signature of a certification. The kit **never signs** and never
+/// creates this file: a person writes it after reading the proposed report.
 ///
-/// Fichier YAML `profiles/<name>/signature-certification.yaml` :
+/// YAML file `profiles/<name>/signature-certification.yaml`:
 ///
 /// ```yaml
 /// signataire: "Prénom Nom"
@@ -2450,24 +2450,24 @@ pub struct TargetSummary {
 /// empreinte_rapport: "<empreinte de la forme proposée du rapport>"
 /// ```
 ///
-/// **En J5, `certifie` remains manuel** : le kit vérifie current cohérence (fingerprints, signer inside
-/// item list fournie by l'appelant) mais **step current cryptographie** (step de signature numérique ;
-/// SSHSIG est prévu en J6, voir contrat, question 3). Le dépôt Git guard current trace.
+/// **In J5, `certifie` stays manual**: the kit checks consistency (fingerprints, signer in a list
+/// supplied by the caller) but **not the cryptography** (no digital signature; SSHSIG is
+/// planned for J6, see contract, question 3). The Git repository keeps the trace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HumanSignature {
-    /// Nom du signataire.
+    /// Name of the signer.
     pub signer: String,
     /// Date RFC 3339.
     pub date: String,
-    /// Empreinte du profil signé.
+    /// Fingerprint of the signed profile.
     pub fingerprint_profile: String,
-    /// Empreinte de la forme proposée du rapport (`ConformanceReport::fingerprint_proposed`).
+    /// Fingerprint of the proposed form of the report (`ConformanceReport::fingerprint_proposed`).
     pub fingerprint_report: String,
 }
 
 impl HumanSignature {
-    /// Lit le YAML ci-dessus (champs inconnus refusés, quatre champs non vides, empreintes de 64
-    /// chiffres hexadécimaux). Erreur : [`TestkitError::Signature`].
+    /// Reads the YAML above (unknown fields refused, four non-empty
+    /// fields, fingerprints of 64 hexadecimal digits). Error: [`TestkitError::Signature`].
     pub fn from_yaml(text: &str) -> Result<HumanSignature, TestkitError> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -2503,56 +2503,56 @@ impl HumanSignature {
     }
 }
 
-/// État de la certification dans un rapport.
+/// State of the certification in a report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertificationState {
-    /// Pas de matériel réel, ou audit partiel, ou un contrôle obligatoire a échoué : rien à
-    /// certifier.
+    /// No real hardware, or partial audit, or a
+    /// mandatory check failed: nothing to certify.
     NoneEntry,
-    /// Matériel réel, tous les contrôles obligatoires passent : `certifie` est **proposé** et
-    /// **bloqué** tant qu'un humain n'a pas signé. Le rapport ne porte **jamais** de signature.
+    /// Real hardware, all mandatory checks pass: `certifie` is **proposed** and **blocked**
+    /// until a human has signed. The report **never** carries a signature.
     Proposed,
 }
 
-/// Mesures informatives (`KIT-14`).
+/// Informative measures (`KIT-14`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InformativeMeasures {
-    /// Temps de lecture complète de la configuration, en millisecondes.
+    /// Time to read the full configuration, in milliseconds.
     pub reading_complete_ms: Option<u64>,
 }
 
-/// Ce qu'un audit fournit pour construire un rapport. Les **niveaux ne sont pas dans l'entrée** :
-/// `ConformanceReport::build` les calcule.
+/// What an audit provides to build a report. The
+/// **levels are not in the input**: `ConformanceReport::build` computes them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportEntry {
-    /// Horodatage RFC 3339, UTC.
+    /// RFC 3339 timestamp, UTC.
     pub timestamp: String,
-    /// Profil audité.
+    /// Audited profile.
     pub profile: ProfileIdentity,
-    /// Cible.
+    /// Target.
     pub target: TargetSummary,
-    /// Résultats, dans l'ordre des contrôles exécutés.
+    /// Results, in the order of the checks executed.
     pub checks: Vec<ControlResult>,
-    /// Niveau que le profil déclare (`support_level`).
+    /// Level that the profile declares (`support_level`).
     pub level_declared: Option<SupportLevel>,
-    /// Mesures informatives.
+    /// Informative measures.
     pub measures: InformativeMeasures,
-    /// Audit partiel (`OptionsAudit::checks` ou arrêt au premier échec) : les 14 contrôles ne
-    /// sont pas tous présents.
+    /// Partial audit (`OptionsAudit::checks` or stop at the first
+    /// failure): the 14 checks are not all present.
     pub partial: bool,
 }
 
-/// Rapport d'un audit. Sérialisé en JSON (`to_json`) et en Markdown (`to_markdown`).
+/// Report of an audit. Serialized in JSON (`to_json`) and in Markdown (`to_markdown`).
 ///
-/// **Les champs ne sont pas publics** : `level_reached`, `level_assigned` et `certification` ne
-/// se choisissent pas, ils se **calculent** à la construction ([`ConformanceReport::build`])
-/// par [`compute_levels`], et `from_json` **recalcule** et refuse un rapport incohérent (un
-/// JSON retouché à la main pour afficher `simulator` ou `certifie` est refusé). Le rapport n'est
-/// pas une preuve cryptographique : il est la sortie du kit, relue et recontrôlée.
+/// **The fields are not public**: `level_reached`, `level_assigned` and `certification` are not chosen,
+/// they are **computed** at construction ([`ConformanceReport::build`]) by [`compute_levels`], and `from_json`
+/// **recomputes** and refuses an inconsistent report (a JSON edited by
+/// hand to show `simulator` or `certifie` is refused). The report is not a
+/// cryptographic proof: it is the kit's output, reread and rechecked.
 ///
-/// **Aucun secret** : mot de passe, clé, jeton, valeur de configuration entière n'y entrent jamais ;
-/// les secrets connus (`OptionsAudit::secrets_known`) et les mots de [`SECRET_WORDS`] sont masqués
-/// en `***` ([`mask_secrets`]).
+/// **No secret**: password, key, token, whole
+/// configuration value never enter it; the known secrets
+/// (`OptionsAudit::secrets_known`) and the words of [`SECRET_WORDS`] are masked in `***` ([`mask_secrets`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConformanceReport {
     version_format: u32,
@@ -2564,9 +2564,9 @@ pub struct ConformanceReport {
 }
 
 impl ConformanceReport {
-    /// Construit le rapport : vérifie l'entrée (contrôles sans doublon, dans l'ordre, au plus un
-    /// par code ; `partial` vrai si les 14 ne sont pas là ; diagnostics sans secret) et **calcule**
-    /// les niveaux avec [`compute_levels`]. Erreur : [`TestkitError::Configuration`].
+    /// Builds the report: checks the input (checks without duplicate, in order,
+    /// at most one per code; `partial` true if the 14 are not all there; diagnostics
+    /// without secret) and **computes** the levels with [`compute_levels`]. Error: [`TestkitError::Configuration`].
     pub fn build(entry: ReportEntry) -> Result<ConformanceReport, TestkitError> {
         if entry
             .checks
@@ -2610,63 +2610,63 @@ impl ConformanceReport {
         })
     }
 
-    /// Version du format (`VERSION_REPORT_FORMAT`).
+    /// Format version (`VERSION_REPORT_FORMAT`).
     pub fn version_format(&self) -> u32 {
         self.version_format
     }
 
-    /// Version du kit (`VERSION_KIT`).
+    /// Kit version (`VERSION_KIT`).
     pub fn version_kit(&self) -> &str {
         &self.version_kit
     }
 
-    /// Horodatage RFC 3339, UTC.
+    /// RFC 3339 timestamp, UTC.
     pub fn timestamp(&self) -> &str {
         &self.entry.timestamp
     }
 
-    /// Profil audité.
+    /// Audited profile.
     pub fn profile(&self) -> &ProfileIdentity {
         &self.entry.profile
     }
 
-    /// Cible.
+    /// Target.
     pub fn target(&self) -> &TargetSummary {
         &self.entry.target
     }
 
-    /// Résultats des contrôles.
+    /// Results of the checks.
     pub fn checks(&self) -> &[ControlResult] {
         &self.entry.checks
     }
 
-    /// Niveau déclaré par le profil, pour signaler un écart avec le résultat.
+    /// Level declared by the profile, to flag a gap with the result.
     pub fn level_declared(&self) -> Option<SupportLevel> {
         self.entry.level_declared
     }
 
-    /// Niveau que les preuves permettent (peut être `Certified` sur matériel réel).
+    /// Level that the proofs allow (can be `Certified` on real hardware).
     pub fn level_reached(&self) -> SupportLevel {
         self.level_reached
     }
 
-    /// Niveau que le kit peut **inscrire** : `None` : ne pas toucher au registre (audit partiel,
-    /// matériel réel sans signature) ; jamais `Certified`.
+    /// Level that the kit can **record**: `None`: do not touch the registry
+    /// (partial audit, real hardware without signature); never `Certified`.
     pub fn level_assigned(&self) -> Option<SupportLevel> {
         self.level_assigned
     }
 
-    /// État de la certification.
+    /// State of the certification.
     pub fn certification(&self) -> CertificationState {
         self.certification
     }
 
-    /// Mesures informatives.
+    /// Informative measures.
     pub fn measures(&self) -> &InformativeMeasures {
         &self.entry.measures
     }
 
-    /// Audit partiel (voir `ReportEntry::partial`).
+    /// Partial audit (see `ReportEntry::partial`).
     pub fn partial(&self) -> bool {
         self.entry.partial
     }
@@ -2682,15 +2682,15 @@ impl ConformanceReport {
         })
     }
 
-    /// Rapport JSON (indenté, clés dans l'ordre des champs, `NaN` impossible). Aucun secret.
+    /// JSON report (indented, keys in field order, `NaN` impossible). No secret.
     pub fn to_json(&self) -> Result<String, TestkitError> {
         serde_json::to_string_pretty(&self.as_json_value())
             .map_err(|_| protocole("sérialisation du rapport impossible"))
     }
 
-    /// Relit un rapport JSON (limite 16 Mio ; version de format inconnue refusée) puis le **fait
-    /// passer par `build`** : niveaux, certification et ordre sont recalculés et doivent
-    /// égaler ceux du texte, sinon [`TestkitError::Protocol`].
+    /// Rereads a JSON report (limit 16 MiB; unknown format version refused)
+    /// then **passes it through `build`**: levels, certification and order are
+    /// recomputed and must match those of the text, otherwise [`TestkitError::Protocol`].
     pub fn from_json(text: &str) -> Result<ConformanceReport, TestkitError> {
         if text.len() > 16 * 1024 * 1024 {
             return Err(protocole("rapport supérieur à 16 Mio"));
@@ -2717,8 +2717,8 @@ impl ConformanceReport {
         Ok(r)
     }
 
-    /// Rapport Markdown : titre, tableau des 14 contrôles (code, titre, verdict, diagnostic), niveau
-    /// atteint et attribué, état de la certification, preuves. Aucun secret.
+    /// Markdown report: title, table of the 14 checks (code, title, verdict, diagnostic),
+    /// level reached and attributed, state of the certification, proofs. No secret.
     pub fn to_markdown(&self) -> String {
         let mut s = format!(
             "# Rapport de conformité — {}\n\n- Horodatage : {}\n- Cible : {}\n- Niveau atteint : {}\n- Niveau attribué : {}\n\n| Contrôle | Verdict | Diagnostic |\n|---|---|---|\n",
@@ -2740,10 +2740,10 @@ impl ConformanceReport {
         s
     }
 
-    /// SHA-256 de la **forme proposée** du rapport (64 chiffres hexadécimaux) : le JSON **sans**
-    /// l'horodatage (mis à `""`), **sans** les durées (mises à 0), sans mesures. C'est elle que la
-    /// signature humaine signe : deux audits identiques à l'horodatage près donnent la même
-    /// empreinte, et la signature ne peut pas s'y mettre elle-même.
+    /// SHA-256 of the **proposed form** of the report (64 hexadecimal digits): the JSON
+    /// **without** the timestamp (set to `""`), **without** the durations (set to 0), without
+    /// measures. It is this that the human signature signs: two audits identical except for the
+    /// timestamp give the same fingerprint, and the signature cannot put itself in it.
     pub fn fingerprint_proposed(&self) -> Result<String, TestkitError> {
         let mut v = self.as_json_value();
         if let Some(o) = v.as_object_mut() {
@@ -2761,9 +2761,9 @@ impl ConformanceReport {
         Ok(hex(&Sha256::digest(b)))
     }
 
-    /// Code de sortie de `nos-conformance` : 0 si **tous les contrôles obligatoires exécutés**
-    /// réussissent ou sont non applicables, 1 sinon. `KIT-14` n'y entre pas. Un audit partiel ne
-    /// fait pas de 0 un « tout va bien » : voir `partial`.
+    /// Exit code of `nos-conformance`: 0 if **all mandatory checks executed** pass or
+    /// are not applicable, 1 otherwise. `KIT-14` is not part of it. A
+    /// partial audit does not make 0 an "all is well": see `partial`.
     pub fn exit_code(&self) -> i32 {
         let failure = self
             .entry
@@ -2773,10 +2773,10 @@ impl ConformanceReport {
         i32::from(failure)
     }
 
-    /// Vérifie que ni le JSON ni le Markdown ne contiennent un des `secrets` (sous toutes ses
-    /// formes : brute, échappée JSON `\"` `\\` `\uXXXX`, encodée en pourcentage) ni un mot de
-    /// [`SECRET_WORDS`] suivi d'une valeur non masquée. Rend [`TestkitError::Internal`] (sans
-    /// citer le secret) au premier trouvé.
+    /// Checks that neither the JSON nor the Markdown contains one of the
+    /// `secrets` (in all its forms: raw, JSON-escaped `\"` `\\` `\uXXXX`,
+    /// percent-encoded) nor a word of [`SECRET_WORDS`] followed by an unmasked value.
+    /// Returns [`TestkitError::Internal`] (without quoting the secret) at the first one found.
     pub fn verify_without_secret(&self, secrets: &[SecretGnmi]) -> Result<(), TestkitError> {
         let text = format!("{}\n{}", self.to_json()?, self.to_markdown());
         if secrets.iter().any(|s| {
@@ -2810,9 +2810,9 @@ impl ConformanceReport {
     }
 }
 
-/// Mots qui déclenchent le masquage **et** que `KIT-02` cherche comme noms de champ dans un profil
-/// (une seule liste pour les deux : ce que le kit masque est ce qu'il refuse de trouver). Casse
-/// ignorée.
+/// Words that trigger masking **and** that `KIT-02` looks up as field names in a profile
+/// (one list for both: what the kit masks is what it refuses to find). Case
+/// ignored.
 pub const SECRET_WORDS: [&str; 8] = [
     "password",
     "passwd",
@@ -2850,10 +2850,10 @@ fn diagnostic_contains_sensitive_field_unmasked(text: &str) -> bool {
     })
 }
 
-/// Remplace dans `text` chaque valeur de `secrets` **sous ses formes brute, échappée JSON et
-/// encodée en pourcentage**, et tout ce qui suit un des mots de [`SECRET_WORDS`] jusqu'à la fin de
-/// la ligne, par `***`. Fonction pure, ne panique jamais. Un secret vide ou de moins de 6 octets
-/// n'est pas cherché (il masquerait trop facilement du texte banal).
+/// Replaces in `text` every value of `secrets` **in its raw, JSON-escaped and
+/// percent-encoded forms**, and everything following one of the words of [`SECRET_WORDS`] up to the end of
+/// the line, with `***`. Pure function, never panics. An empty secret or one shorter than 6 bytes
+/// is not searched for (it would too easily mask ordinary text).
 ///
 /// ```no_run
 /// use nos_testkit::conformance::mask_secrets;
@@ -2913,23 +2913,23 @@ pub fn mask_secrets(text: &str, secrets: &[SecretGnmi]) -> String {
 // Audit
 // ---------------------------------------------------------------------------
 
-/// Exécute l'audit d'un profil.
+/// Runs the audit of a profile.
 ///
-/// Vérifie d'abord `options.verify()` et que `probe.nature() == target.nature()` (sinon
-/// [`TestkitError::Configuration`]). Ordre : `KIT-01` (lecture du profil ; son échec arrête tout,
-/// les autres sont absents), puis `KIT-02` à `KIT-14`. Chaque contrôle est borné par
-/// `OptionsAudit::control_timeout` ; un contrôle qui dépasse est `Failed`. Le rapport est construit
-/// même si des contrôles échouent : `Err` n'est rendu que pour une erreur du kit lui-même (profil
-/// introuvable, `TestkitError::Internal`).
+/// Checks first `options.verify()` and that `probe.nature() == target.nature()` (otherwise
+/// [`TestkitError::Configuration`]). Order: `KIT-01` (reading the profile; its failure stops everything,
+/// the others are absent), then `KIT-02` to `KIT-14`. Each check is bounded by
+/// `OptionsAudit::control_timeout`; a check that exceeds it is `Failed`. The report is built
+/// even if checks fail: `Err` is returned only for an error of the kit itself (profile
+/// not found, `TestkitError::Internal`).
 ///
-/// Règles par contrôle (détail en section 3.3 du contrat) : un contrôle dont la fonction n'est pas
-/// déclarée par le profil est `NotApplicable(UndeclaredFunction)` ; dont la donnée manque dans le
-/// profil, `NotApplicable(AbsentProfileData)` ; que la cible ne permet pas,
+/// Rules per check (details in section 3.3 of the contract): a check whose function is not
+/// declared by the profile is `NotApplicable(UndeclaredFunction)`; whose data is missing from the
+/// profile, `NotApplicable(AbsentProfileData)`; that the target does not support,
 /// `NotApplicable(UnsuitableTarget)`.
 ///
-/// **Aucune écriture de configuration n'est laissée** : chaque fragment appliqué est suivi de son
-/// `return_to_empty` ; si le retour échoue, le rapport le dit (`KIT-07` échoue) et le kit ne retente
-/// pas.
+/// **No configuration write is left behind**: each applied
+/// fragment is followed by its `return_to_empty`; if the rollback fails, the
+/// report says so (`KIT-07` fails) and the kit does not retry.
 pub async fn audit(
     profile: &ProfilePath,
     target: &VerificationTarget,
@@ -3063,8 +3063,8 @@ pub async fn audit(
     Ok(report)
 }
 
-/// Exécute **un** contrôle sur un profil déjà relu (pour les tests unitaires du kit et les
-/// scénarios `type: kit`). Même règles que `audit`.
+/// Runs **one** check on an already-read profile (for the kit's unit tests and the
+/// `type: kit` scenarios). Same rules as `audit`.
 pub async fn execute_control(
     control: KitControl,
     profile: &ProfilePath,
@@ -3441,9 +3441,9 @@ pub async fn execute_control(
                     }
                     if control == KitControl::Kit08 {
                         if let Some(inv) = &f.invalid {
-                            // Le premier `apply` est une preuve indépendante que le
-                            // fragment est valable. On remet la cible dans son état initial
-                            // avant d'envoyer la transaction volontairement invalide.
+                            // The first `apply` is an independent proof that the fragment
+                            // is valid. The target is reset to its initial state before
+                            // sending the deliberately invalid transaction.
                             let Some(ret) = &f.return_to_empty else {
                                 fail_after_application!(
                                     "retour à vide absent pour KIT-08".to_string()
@@ -4110,21 +4110,21 @@ fn present_path(v: &Value, path: &str) -> Option<String> {
     Some(rendered)
 }
 
-/// Calcule `(level_reached, level_assigned, certification)` à partir de la nature de la cible,
-/// des résultats et du caractère partiel de l'audit. Fonction pure, **sans signature en entrée** :
-/// le kit n'attribue jamais `certifie`.
+/// Computes `(level_reached, level_assigned, certification)` from the nature of the target,
+/// the results and whether the audit is partial. Pure function, **with no input signature**:
+/// the kit never assigns `certifie`.
 ///
-/// Règles, dans cet ordre :
+/// Rules, in this order:
 ///
-/// 1. Audit **partiel** : `(Community, None, NoneEntry)` : on ne touche pas au registre.
-/// 2. Un contrôle **obligatoire** (`KIT-01` à `KIT-13`) `Failed` : `(Communautaire,
+/// 1. **Partial** audit: `(Community, None, NoneEntry)`: the registry is not touched.
+/// 2. A **mandatory** check (`KIT-01` to `KIT-13`) `Failed`: `(Communautaire,
 ///    Some(Communautaire), Aucune)` (`n04`).
-/// 3. Un contrôle obligatoire absent ou `NotApplicable` pour une raison autre que
-///    `UndeclaredFunction` (contrôle manquant) : même résultat qu'en 2.
-/// 4. Tout passe. `TestkitSimulator` : `(Community, Some(Community), NoneEntry)` (`n01`).
-/// 5. `ImageBuilder` : `(Simulator, Some(Simulator), NoneEntry)` (`n02`).
-/// 6. `RealHardware` : `(Certified, None, Proposed)` : `certifie` est **proposé**, le registre garde
-///    son niveau (`n03`).
+/// 3. A mandatory check that is missing or `NotApplicable` for a reason other than
+///    `UndeclaredFunction` (missing check): same result as in 2.
+/// 4. Everything passes. `TestkitSimulator`: `(Community, Some(Community), NoneEntry)` (`n01`).
+/// 5. `ImageBuilder`: `(Simulator, Some(Simulator), NoneEntry)` (`n02`).
+/// 6. `RealHardware`: `(Certified, None, Proposed)`: `certifie` is **proposed**, the registry keeps
+///    its level (`n03`).
 pub fn compute_levels(
     nature: TargetNature,
     checks: &[ControlResult],
@@ -4186,59 +4186,59 @@ pub fn compute_levels(
 }
 
 // ---------------------------------------------------------------------------
-// Registre
+// Registry
 // ---------------------------------------------------------------------------
 
-/// État d'un profil dans le registre, comparé à l'empreinte actuelle du dossier.
+/// State of a profile in the registry, compared with the current fingerprint of the folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProfileRegistryState {
-    /// Le profil n'est pas inscrit.
+    /// The profile is not registered.
     Absent,
-    /// Inscrit, empreinte identique : le niveau tient.
+    /// Registered, identical fingerprint: the level holds.
     UpToDate {
-        /// Niveau inscrit.
+        /// Registered level.
         level: SupportLevel,
     },
-    /// Inscrit, mais le dossier a changé depuis l'audit : **à revalider**. Le niveau inscrit n'est
-    /// plus une preuve.
+    /// Registered, but the folder has changed since the audit: **to revalidate**. The registered level is no longer
+    /// proof.
     ToRevalidate {
-        /// Niveau inscrit avant le changement.
+        /// Registered level before the change.
         previous_level: SupportLevel,
     },
-    /// Entrée incohérente : `certifie` sans signature, ou dont la signature ne porte pas l'empreinte
-    /// du profil inscrite, ou dont le signataire manque. **Le niveau n'est pas une preuve.**
+    /// Inconsistent entry: `certifie` without signature, or whose signature does not carry the
+    /// registered profile fingerprint, or whose signer is missing. **The level is not proof.**
     Incoherent {
-        /// Pourquoi (sans secret).
+        /// Reason (without secret).
         reason: String,
     },
 }
 
-/// Inscrit le résultat d'un audit dans `profiles/registry.yaml` (créé s'il n'existe pas).
+/// Records the result of an audit in `profiles/registry.yaml` (created if it does not exist).
 ///
-/// Format (version 1) : une entrée par profil sous `profiles:` ; le détail est en section 3.6 du
-/// contrat. Règles :
+/// Format (version 1): one entry per profile under `profiles:`;
+/// details are in section 3.6 of the contract. Rules:
 ///
-/// - **n'altère que l'entrée du profil** : les autres entrées gardent leur contenu et leur ordre
-///   (les **commentaires** du fichier sont perdus : limite connue) ;
-/// - écriture **atomique** (fichier temporaire dans le même dossier, puis renommage) ; pas de
-///   verrou entre processus (les paquets qui l'écrivent sont en série) ;
-/// - **audit partiel** (`report.partial()`) : **n'écrit rien** (un audit partiel ne dégrade pas un
-///   niveau supérieur et n'en donne pas) ;
-/// - **audit sur `TestkitSimulator`** : ne baisse **jamais** un niveau existant (`simulator` ou
-///   `certifie`), même en cas d'échec : l'entrée existante reste telle quelle (niveau, empreinte,
-///   signature) ; sans entrée, elle est créée avec `community` ;
-/// - **échec obligatoire** (image ou matériel) : le niveau devient `community` ; la signature
-///   humaine éventuelle est **retirée** ;
-/// - sinon le niveau inscrit est `level_assigned`, **jamais plus haut** ; **sauf** un `certifie`
-///   déjà inscrit avec la **même empreinte de profil**, qui reste (avec sa signature) ; toute autre
-///   modification de niveau ou d'empreinte **retire la signature** ;
-/// - `RealHardware` sans signature (`level_assigned` est `None`) : le niveau déjà inscrit **ne
-///   change pas** ; une `proposal` (`level: certifie`, `rapport_sha256` = empreinte proposée,
-///   `en_attente_signature: true`) est écrite ;
-/// - `a_revalider` est mis à `false` ; la date et l'empreinte du profil sont celles du rapport.
+/// - **only alters the profile's entry**: the other entries keep their content and order
+///   (the file's **comments** are lost: known limitation);
+/// - **atomic** write (temporary file in the same folder, then rename);
+///   no lock between processes (the packages that write it run in series);
+/// - **partial audit** (`report.partial()`): **writes nothing** (a partial
+///   audit neither downgrades a higher level nor grants one);
+/// - **audit on `TestkitSimulator`**: **never** lowers an existing level (`simulator` or `certifie`),
+///   even on failure: the existing entry stays as is (level, fingerprint,
+///   signature); without an entry, one is created with `community`;
+/// - **mandatory failure** (image or hardware): the level
+///   becomes `community`; any human signature is **removed**;
+/// - otherwise the recorded level is `level_assigned`, **never higher**; **except** a `certifie`
+///   already recorded with the **same profile fingerprint**, which stays (with its
+///   signature); any other change of level or fingerprint **removes the signature**;
+/// - `RealHardware` without signature (`level_assigned` is `None`): the already
+///   recorded level **does not change**; a `proposal` (`level: certifie`, `rapport_sha256`
+///   = proposed fingerprint, `en_attente_signature: true`) is written;
+/// - `a_revalider` is set to `false`; the date and fingerprint of the profile are those of the report.
 ///
-/// Erreur : [`TestkitError::Registry`] (YAML illisible, `version_format` inconnue, écriture
-/// impossible). Le fichier n'est **pas** modifié en cas d'erreur.
+/// Error: [`TestkitError::Registry`] (unreadable YAML, `version_format` unknown, write
+/// impossible). The file is **not** modified in case of error.
 pub fn update_registry(
     registry_path: &Path,
     report: &ConformanceReport,
@@ -4331,12 +4331,12 @@ pub fn update_registry(
     write_registry_atomic(registry_path, &root)
 }
 
-/// Applique une signature humaine à une **proposition** du registre. Vérifie : la proposition
-/// existe ; `signature.fingerprint_report` égale celle de la proposition ; `signature.fingerprint_profile`
-/// égale l'empreinte inscrite **et l'empreinte courante du dossier** (`profile`) ; le signataire est
-/// dans `authorized_signers` (**liste vide : refus** : en J5 la liste n'existe pas encore, donc
-/// `certifie` reste manuel). Puis inscrit `level: certifie` et le bloc `signature_humaine`, et
-/// retire la proposition. Toute violation : [`TestkitError::Signature`], rien n'est écrit.
+/// Applies a human signature to a **proposal** of the registry. Checks: the
+/// proposal exists; `signature.fingerprint_report` equals that of the proposal; `signature.fingerprint_profile` equals the
+/// registered fingerprint **and the current fingerprint of the folder**
+/// (`profile`); the signer is in `authorized_signers` (**empty list: refusal**: in J5 the list does
+/// not exist yet, so `certifie` remains manual). Then records `level: certifie` and the block `signature_humaine`,
+/// and removes the proposal. Any violation: [`TestkitError::Signature`], nothing is written.
 pub fn apply_human_signature(
     registry_path: &Path,
     profile: &ProfilePath,
@@ -4399,10 +4399,10 @@ pub fn apply_human_signature(
     write_registry_atomic(registry_path, &root)
 }
 
-/// Lit l'état d'un profil dans le registre et le compare à l'empreinte actuelle du dossier. Un
-/// registre absent donne `Absent` ; un registre illisible une erreur. **Contrôle la signature** :
-/// une entrée `certifie` dont le bloc `signature_humaine` manque ou ne porte pas l'empreinte
-/// inscrite est `Incoherent`. N'écrit rien.
+/// Reads the state of a profile in the registry and compares it with the current
+/// fingerprint of the folder. An absent registry gives `Absent`; an unreadable registry
+/// gives an error. **Checks the signature**: an entry `certifie` whose block `signature_humaine` is missing
+/// or does not carry the registered fingerprint is `Incoherent`. Writes nothing.
 pub fn profile_registry_state(
     registry_path: &Path,
     profile_name: &str,
@@ -5481,7 +5481,7 @@ mod tests {
         .with_confirmed_commit(crate::sim_netconf::ConfirmedCommitVersion::V1_0);
         config.ignore_timer = true;
         config.behaviors.outages.push(Failure {
-            // Le chemin réseau envoie huit RPC avant l'edit-config de restauration.
+            // The network path sends eight RPCs before the restore edit-config.
             trigger: Trigger::AfterMessages(8),
             effect: Effect::RpcError {
                 tag: TagError::OperationFailed,

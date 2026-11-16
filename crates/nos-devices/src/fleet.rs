@@ -1,7 +1,7 @@
-//! Exécution bornée de tâches sur une flotte d'équipements (J8).
+//! Bounded execution of tasks on a fleet of devices (J8).
 //!
-//! L'inventaire est chargé sans ouvrir de connexion. Les tâches réservent leur mémoire et leur
-//! connexion avant d'agir ; les rapports sont remis au fil de l'eau.
+//! The inventory is loaded without opening any connection. Tasks reserve their memory and
+//! connection before acting; reports are handed over as they come.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -24,28 +24,28 @@ use crate::drifts::SyncState;
 use crate::errors::{DeviceError, FleetError};
 use crate::inventory::{Device, Inventory, decode_record};
 
-/// Nombre maximal d'équipements indexés par une flotte.
+/// Maximum number of devices indexed by a fleet.
 pub const FLEET_DEVICES_MAX: usize = 100_000;
-/// Longueur maximale d'un préfixe et d'une cause textuelle non sensible.
+/// Maximum length of a prefix and of a non-sensitive text cause.
 pub const FLEET_TEXT_MAX_BYTES: usize = 256;
-/// Taille maximale initiale estimée d'une réponse de configuration.
+/// Initial estimated maximum size of a configuration response.
 pub const INITIAL_READ_BYTES_ESTIMATE: u64 = 1_048_576;
 
-/// Budget partagé de mémoire, de connexions et de tâches concurrentes.
+/// Shared budget of memory, connections and concurrent tasks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceBudget {
-    /// Plafond de mémoire comptée, en octets.
+    /// Ceiling of counted memory, in bytes.
     pub memory_max: u64,
-    /// Nombre maximal de sessions ouvertes.
+    /// Maximum number of open sessions.
     pub max_connections: usize,
-    /// Nombre maximal d'équipements traités en même temps.
+    /// Maximum number of devices processed at the same time.
     pub max_parallelism: usize,
-    /// Délai maximal accordé à une opération de session, à la tâche personnalisée incluse.
+    /// Maximum delay granted to a session operation, custom task included.
     pub operation_timeout: Duration,
 }
 
 impl Default for ResourceBudget {
-    /// Budget initial : 512 Mio, 256 connexions et 64 tâches simultanées.
+    /// Initial budget: 512 MiB, 256 connections and 64 simultaneous tasks.
     fn default() -> Self {
         Self {
             memory_max: 536_870_912,
@@ -56,81 +56,81 @@ impl Default for ResourceBudget {
     }
 }
 
-/// Opération à exécuter sur chaque équipement sélectionné.
+/// Operation to run on each selected device.
 #[derive(Clone)]
 pub enum Task {
-    /// Relit la configuration et calcule les écarts avec la copie.
+    /// Reads the configuration and computes the drift against the copy.
     VerifyDrifts,
-    /// Lit la configuration de l'équipement et met à jour la copie gardée.
+    /// Reads the device configuration and updates the kept copy.
     SyncFrom,
-    /// Exécute une tâche fournie par l'appelant.
+    /// Runs a task provided by the caller.
     CustomValue(Arc<dyn DeviceTask>),
 }
 
-/// Ensemble d'équipements à traiter.
+/// Set of devices to process.
 #[derive(Debug, Clone)]
 pub enum DeviceSelection {
-    /// Tous les équipements de l'inventaire. J1 ne définit aucun état de verrouillage d'inventaire.
+    /// All devices in the inventory. J1 defines no inventory lock state.
     AllItems,
-    /// Identifiants explicitement choisis.
+    /// Explicitly chosen identifiers.
     List(Vec<DeviceId>),
-    /// Tous les identifiants commençant par ce texte.
+    /// All identifiers starting with this text.
     Prefix(String),
-    /// Tous les équipements dans l'état demandé.
+    /// All devices in the requested state.
     State(SyncState),
 }
 
-/// Fournit les réglages effectifs et le schéma d'un équipement.
+/// Provides the effective settings and schema of a device.
 pub trait ContextSource: Send + Sync {
-    /// Rend les réglages calculés pour l'équipement.
+    /// Returns the computed settings for the device.
     fn settings(&self, eq: &Device) -> Result<EffectiveSettings, DeviceError>;
 
-    /// Rend le contexte YANG compilé de l'équipement.
+    /// Returns the compiled YANG context of the device.
     fn schema(&self, eq: &Device) -> Result<Arc<YangContext>, DeviceError>;
 }
 
-/// Vue objet-sûre des opérations autorisées à une tâche personnalisée.
+/// Object-safe view of the operations allowed to a custom task.
 ///
-/// Les méthodes asynchrones de `DeviceSession` utilisent des types de retour opaques et ne sont
-/// pas directement appelables par objet dynamique ; seuls la lecture, l'édition de configuration et
-/// la fermeture sont exposées. Chaque appel reçoit une échéance finie ; l'expiration annule le futur,
-/// ferme la session et libère la connexion. La tâche entière a également le même délai maximal.
+/// The async methods of `DeviceSession` use opaque return types and are not directly callable
+/// through a dynamic object; only read, configuration edit and close are exposed. Each
+/// call receives a finite deadline; expiry cancels the future, closes the session and
+/// releases the connection. The whole task also has the same maximum deadline.
 pub trait SessionTask: Send {
-    /// Lit la configuration demandée depuis l'équipement.
+    /// Reads the requested configuration from the device.
     fn read_config<'a>(
         &'a mut self,
         deadline: std::time::Instant,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, DeviceError>> + Send + 'a>>;
 
-    /// Envoie la charge de configuration exacte au connecteur.
+    /// Sends the exact configuration payload to the connector.
     fn edit<'a>(
         &'a mut self,
         load: &'a [u8],
         deadline: std::time::Instant,
     ) -> Pin<Box<dyn Future<Output = Result<(), DeviceError>> + Send + 'a>>;
 
-    /// Ferme explicitement la session après succès, échec ou annulation.
+    /// Explicitly closes the session after success, failure or cancellation.
     fn close<'a>(
         &'a mut self,
         deadline: std::time::Instant,
     ) -> Pin<Box<dyn Future<Output = Result<(), DeviceError>> + Send + 'a>>;
 }
 
-/// Résultat normalisé de la tâche effectuée sur un équipement.
+/// Normalized result of the task performed on a device.
 #[derive(Clone, PartialEq, Eq)]
 pub enum DeviceResult {
-    /// La configuration gardée et lue sont identiques.
+    /// The kept configuration and the read configuration are identical.
     InPhase,
-    /// La configuration lue diffère de la copie gardée.
+    /// The read configuration differs from the kept copy.
     Drift,
-    /// La copie gardée a été remplacée par la lecture de l'équipement.
+    /// The kept copy was replaced by the device read.
     Synced,
-    /// Résultat propre à une tâche personnalisée, sous forme de message borné.
+    /// Result specific to a custom task, as a bounded message.
     Custom(String),
 }
 
 impl std::fmt::Debug for DeviceResult {
-    /// Expurge le texte fourni par une tâche personnalisée.
+    /// Sanitizes the text provided by a custom task.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InPhase => f.write_str("EnPhase"),
@@ -141,17 +141,17 @@ impl std::fmt::Debug for DeviceResult {
     }
 }
 
-/// Sortie d'une tâche personnalisée, avec sa différence facultative.
+/// Output of a custom task, with its optional diff.
 #[derive(Clone)]
 pub struct TaskOutput {
-    /// Résultat remis dans le rapport de flotte.
+    /// Result put into the fleet report.
     pub outcome: DeviceResult,
-    /// Différence calculée, si l'opération en produit une.
+    /// Computed diff, if the operation produces one.
     pub difference: Option<Difference>,
 }
 
 impl std::fmt::Debug for TaskOutput {
-    /// Ne révèle pas les valeurs éventuelles contenues dans une différence de configuration.
+    /// Does not reveal any values contained in a configuration diff.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SortieTache")
             .field("resultat", &self.outcome)
@@ -163,9 +163,9 @@ impl std::fmt::Debug for TaskOutput {
     }
 }
 
-/// Fonction personnalisée appliquée à un équipement et une session bornée.
+/// Custom function applied to a device and a bounded session.
 pub trait DeviceTask: Send + Sync {
-    /// Exécute une opération et rend son résultat sans conserver la session.
+    /// Runs an operation and returns its result without keeping the session.
     fn execute<'a>(
         &'a self,
         eq: &'a Device,
@@ -173,57 +173,57 @@ pub trait DeviceTask: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<TaskOutput, DeviceError>> + Send + 'a>>;
 }
 
-/// Récepteur synchrone des résultats individuels ; la flotte ne garde pas ces rapports.
+/// Synchronous receiver of individual results; the fleet does not keep these reports.
 pub trait ResultReceiver: Send + Sync {
-    /// Reçoit le résultat d'un équipement avant que sa mémoire de travail soit libérée.
+    /// Receives a device result before its working memory is released.
     fn receive(&self, r: &DeviceReport);
 }
 
-/// Résultat détaillé pour un équipement.
+/// Detailed result for a device.
 pub struct DeviceReport {
-    /// Équipement traité.
+    /// Device processed.
     pub device: DeviceId,
-    /// Résultat ou échec de l'opération.
+    /// Result or failure of the operation.
     pub outcome: Result<DeviceResult, FleetError>,
-    /// Temps total de la tâche pour cet équipement.
+    /// Total task time for this device.
     pub duration: Duration,
-    /// Temps propre à l'outil, hors attente réseau.
+    /// Tool's own time, excluding network wait.
     pub own_tool_duration: Duration,
-    /// Temps cumulé d'attente des réponses réseau pour cet équipement.
+    /// Cumulative time spent waiting for network responses for this device.
     pub device_wait_duration: Duration,
 }
 
-/// Rapport agrégé d'une tâche exécutée sur une flotte.
+/// Aggregated report of a task run on a fleet.
 #[derive(Debug, Clone)]
 pub struct FleetReport {
-    /// Heure de début de la tâche.
+    /// Task start time.
     pub start: Timestamp,
-    /// Durée totale de la tâche.
+    /// Total task duration.
     pub total_duration: Duration,
-    /// Nombre d'équipements sélectionnés.
+    /// Number of selected devices.
     pub total: u64,
-    /// Nombre d'équipements encore en phase de travail à la clôture.
+    /// Number of devices still in the working phase at close.
     pub in_phase: u64,
-    /// Nombre d'équipements hors phase.
+    /// Number of devices out of phase.
     pub out_of_phase: u64,
-    /// Nombre d'équipements synchronisés.
+    /// Number of synchronized devices.
     pub synchronized: u64,
-    /// Nombre d'échecs.
+    /// Number of failures.
     pub failures: u64,
-    /// Premiers échecs, limités à 1 000 entrées.
+    /// First failures, limited to 1 000 entries.
     pub first_failures: Vec<(DeviceId, String)>,
-    /// Durée médiane par équipement.
+    /// Median duration per device.
     pub duration_p50: Duration,
-    /// 99e percentile de durée par équipement.
+    /// 99th percentile of duration per device.
     pub duration_p99: Duration,
-    /// Part du temps total imputable à l'outil (`BRIEF-PERF-2`).
+    /// Share of total time attributable to the tool (`BRIEF-PERF-2`).
     pub tool_overhead_rate: f64,
-    /// Pic de mémoire comptée pendant la tâche.
+    /// Peak of counted memory during the task.
     pub counted_peak_memory: u64,
 }
 
 impl std::fmt::Debug for DeviceReport {
-    /// N'affiche jamais le texte fourni par une tâche ou une erreur distante.
+    /// Never displays the text provided by a task or a remote error.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RapportEquipement")
             .field("equipement", &self.device)
@@ -235,22 +235,22 @@ impl std::fmt::Debug for DeviceReport {
     }
 }
 
-/// Instantané des compteurs de la flotte.
+/// Snapshot of the fleet counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FleetState {
-    /// Nombre d'équipements chargés.
+    /// Number of loaded devices.
     pub count: usize,
-    /// Sessions actuellement ouvertes.
+    /// Sessions currently open.
     pub open_connections: usize,
-    /// Tâches actuellement actives.
+    /// Tasks currently active.
     pub tasks_in_progress: usize,
-    /// Mémoire comptée actuellement réservée.
+    /// Counted memory currently reserved.
     pub memory_counted: u64,
-    /// Pic de mémoire comptée depuis le démarrage.
+    /// Peak counted memory since startup.
     pub counted_peak_memory: u64,
 }
 
-/// Suivi d'une tâche démarrée sur la flotte.
+/// Tracker of a task started on the fleet.
 pub struct TaskTracking {
     outcome: tokio::sync::oneshot::Receiver<Result<FleetReport, FleetError>>,
     progression: Arc<AtomicU64>,
@@ -260,7 +260,7 @@ pub struct TaskTracking {
 }
 
 impl TaskTracking {
-    /// Attend la fin et rend le rapport agrégé.
+    /// Waits for the end and returns the aggregated report.
     pub async fn wait(self) -> Result<FleetReport, FleetError> {
         match self.outcome.await {
             Ok(res) => res,
@@ -268,19 +268,19 @@ impl TaskTracking {
         }
     }
 
-    /// Rend le nombre terminé et le nombre total.
+    /// Returns the completed count and the total count.
     pub fn progression(&self) -> (u64, u64) {
         (self.progression.load(Ordering::Relaxed), self.total)
     }
 
-    /// Demande l'arrêt de la tâche.
+    /// Requests the task to stop.
     pub fn cancel(&self) {
         self.cancellation.store(true, Ordering::SeqCst);
         self.change.send_modify(|v| *v = v.wrapping_add(1));
     }
 }
 
-/// Entrée compacte de l'index de flotte (<= 120 octets, invariant F3).
+/// Compact entry of the fleet index (<= 120 bytes, invariant F3).
 #[derive(Clone)]
 struct IndexEntry {
     id: DeviceId,
@@ -1266,7 +1266,7 @@ impl<S: DeviceSession> SessionTask for SessionAdapter<'_, S> {
     }
 }
 
-/// Gestionnaire de tâches sur un inventaire, avec budget partagé.
+/// Task manager over an inventory, with a shared budget.
 pub struct Fleet<'m, C: Connector> {
     connector: Arc<C>,
     inventory: Arc<Inventory<'m>>,
@@ -1279,7 +1279,7 @@ pub struct Fleet<'m, C: Connector> {
 }
 
 impl<'m, C: Connector> Fleet<'m, C> {
-    /// Construit la flotte sans lire l'inventaire ni ouvrir de connexion.
+    /// Builds the fleet without reading the inventory or opening any connection.
     pub fn new_value(
         connector: Arc<C>,
         inventory: Arc<Inventory<'m>>,
@@ -1299,7 +1299,7 @@ impl<'m, C: Connector> Fleet<'m, C> {
         }
     }
 
-    /// Charge l'inventaire en mémoire avec un coût fixe par équipement, sans connexion.
+    /// Loads the inventory into memory at a fixed cost per device, without connection.
     pub async fn load_inventory(&self) -> Result<usize, FleetError> {
         let records = self.inventory.store().records().map_err(|e| {
             FleetError::Device(Box::new(DeviceError::InventoryStorage { source: e }))
@@ -1327,7 +1327,7 @@ impl<'m, C: Connector> Fleet<'m, C> {
         Ok(count)
     }
 
-    /// Planifie une tâche et remet son résultat via le suivi ou le récepteur.
+    /// Schedules a task and returns its result via the tracker or the receiver.
     pub async fn schedule(
         &self,
         task: Task,
@@ -1510,7 +1510,7 @@ impl<'m, C: Connector> Fleet<'m, C> {
         Ok(tracked)
     }
 
-    /// Rend un instantané des compteurs et des budgets consommés.
+    /// Returns a snapshot of the counters and consumed budgets.
     pub fn state(&self) -> FleetState {
         let memory_counted = self
             .scheduler
@@ -1530,7 +1530,7 @@ impl<'m, C: Connector> Fleet<'m, C> {
         }
     }
 
-    /// Remplace le budget et applique les nouvelles limites immédiatement.
+    /// Replaces the budget and applies the new limits immediately.
     pub fn define_budget(&self, budget: ResourceBudget) {
         if let Ok(mut current) = self.budget.lock() {
             *current = budget;

@@ -1,4 +1,4 @@
-# Référence J2 à chaque fusion. Le banc Criterion reste la source des mesures brutes.
+# J2 reference at every merge. The Criterion bench remains the source of the raw measurements.
 profile: stockage-petit
 graine: 218
 moteurs: [redb, rocksdb]

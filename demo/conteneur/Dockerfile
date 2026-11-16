@@ -1,4 +1,4 @@
-# Image de démo NOS « tout-en-un » : le serveur NOS et trois routeurs simulés dans un seul conteneur.
+# NOS "all-in-one" demo image: the NOS server and three simulated routers in a single container.
 #   docker build -t nos-demo:1.0 -f demo/conteneur/Dockerfile .
 #   docker run --rm -it -p 2024:2024 -p 8888:8888 nos-demo:1.0
 FROM rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS construction

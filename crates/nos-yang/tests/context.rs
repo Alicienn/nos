@@ -1,6 +1,6 @@
-//! Tests d'acceptation verrouillés (WP110T) : construction et compilation du contexte YANG.
+//! Locked acceptance tests (WP110T): construction and compilation of the YANG context.
 //!
-//! Les modules de test sont inventés ; ils vivent dans `tests/fixtures/context/`.
+//! The test modules are invented; they live in `tests/fixtures/context/`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,7 +25,7 @@ fn read(name: &str) -> String {
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-/// Répertoire temporaire unique, supprimé à la fin du test.
+/// Unique temporary directory, deleted at the end of the test.
 struct Temporary {
     path: PathBuf,
 }
@@ -83,8 +83,8 @@ fn browse<'c>(n: NodeSchema<'c>, output: &mut Vec<String>) {
     }
 }
 
-/// Description textuelle de tous les nœuds (racines, rpc et notifications compris quand
-/// ils sont atteints par chemin).
+/// Textual description of all nodes (roots, rpc and notifications included when
+/// they are reached by path).
 fn all_nodes(ctx: &YangContext) -> Vec<String> {
     let mut v = Vec::new();
     for r in ctx.roots() {
@@ -163,12 +163,12 @@ fn c04_without_revision_most_recent() {
     let m = ctx.module("ex-types").expect("module présent");
     assert_eq!(m.revision.as_deref(), Some("2024-01-10"));
     assert!(m.implemented);
-    // La révision récente porte l'identité ethernet-rapide, l'ancienne non.
+    // The recent revision carries the ethernet-rapide identity; the old one does not.
     assert_eq!(
         ctx.identity("ex-types", "ethernet-rapide"),
         Some(Identity::new_value("ex-types", "ethernet-rapide"))
     );
-    // Avec une révision demandée, c'est exactement celle-là.
+    // With a requested revision, it is exactly that one.
     let old = context(compile(
         base().load_module("ex-types", Some("2023-06-01")),
     ));
@@ -193,7 +193,7 @@ fn c05_submodule_included() {
         m.sub_modules,
         [("ex-reseau-sous".to_owned(), Some("2024-02-01".to_owned()))]
     );
-    // Le sous-module n'est pas un module de plus.
+    // The submodule is not one more module.
     assert_eq!(names(&ctx.modules()), ["ex-reseau", "ex-types"]);
 }
 
@@ -225,7 +225,7 @@ fn c07_feature_activated() {
     let m = ctx.module("ex-option").expect("module présent");
     assert_eq!(m.active_features, ["chiffrement"]);
 
-    // `all_features` active la même.
+    // `all_features` enables the same.
     let ctx = context(compile(
         base()
             .load_module("ex-option", None)
@@ -276,7 +276,7 @@ fn c09_deviation_applied() {
     assert_eq!(mtu.defaults(), ["1400"]);
     let m = ctx.module("ex-reseau").expect("module présent");
     assert_eq!(m.deviations, ["ex-deviation"]);
-    // Sans le module de déviation, rien ne change.
+    // Without the deviation module, nothing changes.
     let without = context(compile(base().load_module("ex-reseau", None)));
     assert!(without.node(weight).is_ok());
     assert_eq!(
@@ -299,7 +299,7 @@ fn c10_augment_other_module() {
         n.parent_data().map(|p| p.schema_path()),
         Some("/ex-reseau:reseau/interface".to_owned())
     );
-    // Le module cible est devenu implémenté par l'augment.
+    // The target module has become implemented through the augment.
     assert_eq!(ctx.module("ex-reseau").map(|m| m.implemented), Some(true));
 }
 
@@ -342,7 +342,7 @@ fn c12_yin_and_yang_equivalent() {
         ]
     );
     assert_eq!(yin.fingerprint(), yang.fingerprint());
-    // Fichier `.yin` : le format vient de l'extension.
+    // File `.yin`: the format comes from the extension.
     let file = context(compile(
         ContextBuilder::new().add_file(&fixtures().join("ex-yin@2024-03-01.yin")),
     ));
@@ -422,7 +422,7 @@ fn c16_two_revisions_implemented() {
             revisions: vec!["2023-01-01".to_owned(), "2024-02-01".to_owned()],
         }
     );
-    // Même résultat dans l'autre ordre : les révisions sont triées.
+    // Same result in the other order: the revisions are sorted.
     let r = compile(
         base()
             .add_file(&fixtures().join("ex-reseau@2024-02-01.yang"))
@@ -563,14 +563,14 @@ fn c20_fingerprint_stable_and_sensitive() {
 #[test]
 fn c21_duplicates_at_build() {
     let text = read("ex-types@2024-01-10.yang");
-    // Même texte deux fois : un seul module.
+    // Same text twice: a single module.
     let ctx = context(compile(
         ContextBuilder::new()
             .add_module_text(&text, FormatSource::Yang)
             .and_then(|c| c.add_module_text(&text, FormatSource::Yang)),
     ));
     assert_eq!(names(&ctx.modules()), ["ex-types"]);
-    // Textes différents pour le même nom@révision : erreur de compilation qui cite nom@révision.
+    // Different texts for the same name@revision: compilation error that cites name@revision.
     let variant = format!("{text}\n// variante\n");
     let r = compile(
         ContextBuilder::new()
@@ -589,7 +589,7 @@ fn c21_duplicates_at_build() {
         }
         other => panic!("Compilation attendue, reçu {other:?}"),
     }
-    // Un module ajouté explicitement et aussi importé est implémenté.
+    // A module added explicitly and also imported is implemented.
     let ctx =
         context(compile(base().load_module("ex-reseau", None).and_then(
             |c| c.add_module_text(&text, FormatSource::Yang),
@@ -607,7 +607,7 @@ fn c22_submodule_alone_or_inclusion_wrong() {
     assert!(matches!(error(r), YangError::Compilation { .. }));
     let r = compile(base().load_module("ex-reseau-sous", None));
     assert!(matches!(error(r), YangError::Compilation { .. }));
-    // Un module qui inclut un sous-module d'un autre module.
+    // A module that includes a submodule of another module.
     let r = compile(base().load_module("ex-inclusion-fausse", None));
     match error(r) {
         YangError::Compilation { message, .. } => assert!(!message.is_empty()),
@@ -637,7 +637,7 @@ fn c23_yin_doctype_and_syntax_localized() {
         YangError::Syntax { message, .. } => assert!(!message.is_empty()),
         other => panic!("Syntaxe attendue, reçu {other:?}"),
     }
-    // Un `}` en trop est localisé (ici à la dernière ligne, la 5).
+    // An extra `}` is located (here on the last line, line 5).
     let too_many = "module m {\n  namespace \"urn:m\";\n  prefix m;\n}\n}\n";
     let r =
         compile(ContextBuilder::new().add_module_text(too_many, FormatSource::Yang));
@@ -645,13 +645,13 @@ fn c23_yin_doctype_and_syntax_localized() {
         YangError::Syntax { line, .. } => assert_eq!(line, Some(5)),
         other => panic!("Syntaxe attendue, reçu {other:?}"),
     }
-    // Texte vide : pas de ligne.
+    // Empty text: no line.
     let r = compile(ContextBuilder::new().add_module_text("", FormatSource::Yang));
     match error(r) {
         YangError::Syntax { line, .. } => assert_eq!(line, None),
         other => panic!("Syntaxe attendue, reçu {other:?}"),
     }
-    // Texte trop grand (plus de 16 Mio).
+    // Text too large (more than 16 MiB).
     let huge = " ".repeat(16 * 1024 * 1024 + 1);
     let r =
         compile(ContextBuilder::new().add_module_text(&huge, FormatSource::Yang));
@@ -665,7 +665,7 @@ fn c24_module_of_node_derived_from_grouping() {
     let n = ctx
         .node("/ex-usage:usage/debit")
         .expect("nœud du grouping");
-    // Le module d'un nœud venu d'un grouping est celui qui fait le `uses`.
+    // The module of a node coming from a grouping is the one that makes the `uses`.
     assert_eq!(n.module(), "ex-usage");
     assert_eq!(n.namespace(), "urn:exemple:usage");
     assert_eq!(ctx.module("ex-groupe").map(|m| m.implemented), Some(false));
@@ -693,7 +693,7 @@ fn c25_children_order_independent_of_loading() {
     };
     let list = children(&a);
     assert_eq!(list, children(&b));
-    // Texte principal d'abord, puis l'augment du sous-module (même module).
+    // Main text first, then the augment of the submodule (same module).
     assert_eq!(list.last().map(String::as_str), Some("trace"));
     assert_eq!(list.first().map(String::as_str), Some("interface"));
 }

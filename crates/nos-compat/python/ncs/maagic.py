@@ -1063,7 +1063,7 @@ def as_pyval(mobj, name_type=3, include_operations=False, enum_as_string=True):
     raise TypeError("objet maagic non pris en charge")
 
 
-# Squelettes hors `__all__` : le nom existe pour que l'appel echoue proprement.
+# Stubs outside `__all__`: the name exists so that the call fails cleanly.
 
 
 def get_memory_node(backend_or_node, path):

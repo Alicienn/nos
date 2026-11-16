@@ -1,38 +1,38 @@
-//! Opérations du serveur NETCONF (contrat de WP402, J4) : analyse d'une `<rpc>`, exécution des
-//! opérations de base (RFC 6241), verrous, commit confirmé, monitoring (RFC 6022), `get-schema`,
-//! `rpc-error`, liste des capacités annoncées.
+//! Operations of the NETCONF server (contract of WP402, J4): parsing of a `<rpc>`, execution of
+//! the base operations (RFC 6241), locks, confirmed commit, monitoring (RFC 6022), `get-schema`,
+//! `rpc-error`, listing of the announced capabilities.
 //!
-//! # Capacités annoncées
+//! # Announced capabilities
 //!
-//! [`capabilities_announced`] en est la liste fixe (point n° 5, écart `:candidate` et `:confirmed-commit`
-//! voulu : `agentwork/proposals/decisions/J4-netconf-capabilities.md`). Ni `:url` ni `:startup` ni
-//! `:notification` ne sont annoncés en J4.
+//! [`capabilities_announced`] is its fixed list (point no. 5, intended
+//! deviation `:candidate` and `:confirmed-commit`: `agentwork/proposals/decisions/J4-netconf-capabilities.md`). Neither `:url` nor
+//! `:startup` nor `:notification` are announced in J4.
 //!
-//! # Règles des opérations
+//! # Operation rules
 //!
-//! - `running` est inscriptible : `edit-config` sur `running` passe par `Core::prepare_plan` puis
-//!   `apply_plan` (une transaction M4 immédiate) **sans toucher `candidate`**. `edit-config` sur
-//!   `candidate` ne touche que la copie partagée (protégée par les verrous), `commit` la publie (une
-//!   transaction M4) ; un `commit` est refusé (`operation-failed`, `error-app-tag`
-//!   `candidate-expired`) si `running` a changé depuis la synchronisation de `candidate`.
-//! - `kill-session` passe par `SessionRegistry::request_close` (session d'une autre porte
-//!   comprise ; sa propre session ou un numéro inconnu : `invalid-value`) ; le monitoring
-//!   (`sessions`, compteurs `in-rpcs`, `in-bad-rpcs`) lit `SessionRegistry::list_entries` ;
-//!   `ietf-netconf-monitoring` est servi sous son URI de module **sans paramètres de requête**.
-//! - Le serveur annule toujours tout en cas d'erreur (`rollback-on-error`) : `error-option` `stop-on-error`
-//!   et `continue-on-error` sont refusés (`operation-not-supported`), `rollback-on-error` accepté.
-//! - Verrous : `lock`/`unlock` (`Core::set_lock`) ; un verrou tenu par une autre session refuse
-//!   `edit-config`, `commit` et `lock` avec `lock-denied` et le numéro de session du détenteur dans
+//! - `running` is writable: `edit-config` on `running` goes through `Core::prepare_plan` then
+//!   `apply_plan` (an immediate M4 transaction) **without touching `candidate`**. `edit-config` on
+//!   `candidate` only touches the shared copy (protected by the locks), `commit` publishes it (an M4
+//!   transaction); a `commit` is refused (`operation-failed`, `error-app-tag`
+//!   `candidate-expired`) if `running` has changed since the synchronization of `candidate`.
+//! - `kill-session` goes through `SessionRegistry::request_close` (session of another listener
+//!   included; its own session or an unknown number: `invalid-value`); monitoring
+//!   (`sessions`, counters `in-rpcs`, `in-bad-rpcs`) reads `SessionRegistry::list_entries`;
+//!   `ietf-netconf-monitoring` is served under its module URI **without query parameters**.
+//! - The server always rolls back everything on error (`rollback-on-error`): `error-option` `stop-on-error`
+//!   and `continue-on-error` are refused (`operation-not-supported`), `rollback-on-error` accepted.
+//! - Locks: `lock`/`unlock` (`Core::set_lock`); a lock held by another session refuses
+//!   `edit-config`, `commit` and `lock` with `lock-denied` and the session number of the holder in
 //!   `error-info` (`session-id`).
-//! - Commit confirmé : `commit` avec `confirmed`, `confirm-timeout`, `persist` ; confirmation par un
-//!   `commit` (avec `persist-id` si besoin) ; `cancel-commit` ; retour automatique à l'expiration.
-//! - Chaque `rpc-error` porte `error-type`, `error-tag`, `error-severity`, et selon le cas
-//!   `error-app-tag`, `error-path`, `error-message` et `error-info` (`NorthError::Protocol`) ;
-//!   l'`error-tag` est celui de l'erreur, sans table HTTP (`label_of`). Le `<rpc-reply>` recopie
-//!   **tous** les attributs du `<rpc>` reçu, espaces de noms compris (RFC 6241 §4.2).
-//! - Nom de session de commit : `netconf <opération>` (point n° 8).
+//! - Confirmed commit: `commit` with `confirmed`, `confirm-timeout`, `persist`; confirmation by a
+//!   `commit` (with `persist-id` if needed); `cancel-commit`; automatic rollback at expiry.
+//! - Each `rpc-error` carries `error-type`, `error-tag`, `error-severity`, and depending on the case
+//!   `error-app-tag`, `error-path`, `error-message` and `error-info` (`NorthError::Protocol`);
+//!   the `error-tag` is that of the error, without HTTP table (`label_of`). The `<rpc-reply>` copies
+//!   **all** attributes of the received `<rpc>`, namespaces included (RFC 6241 §4.2).
+//! - Commit session name: `netconf <opération>` (point no. 8).
 //!
-//! Corps : WP416.
+//! Body: WP416.
 //!
 //! ```
 //! use nos_north::netconf_server::operations::capabilities_announced;
@@ -58,7 +58,7 @@ use super::session::{FutureRpc, InfoSession, RpcProcessing};
 use crate::errors::{NorthError, ErrorLabel, ErrorType};
 use crate::tls::{ListenersContext, Datastore, NorthboundModification, NorthCommitOptions};
 
-/// Filtre d'un `get` / `get-config`.
+/// Filter of a `get` / `get-config`.
 ///
 /// ```
 /// use nos_north::netconf_server::operations::Filter;
@@ -67,13 +67,13 @@ use crate::tls::{ListenersContext, Datastore, NorthboundModification, NorthCommi
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Filter {
-    /// `type="subtree"` : le XML du filtre (RFC 6241 §6).
+    /// `type="subtree"`: the XML of the filter (RFC 6241 §6).
     Subject(String),
-    /// `type="xpath"` : l'expression (capacité `:xpath`).
+    /// `type="xpath"`: the expression (capability `:xpath`).
     XPath(String),
 }
 
-/// Valeur de `with-defaults` (RFC 6243).
+/// Value of `with-defaults` (RFC 6243).
 ///
 /// ```
 /// use nos_north::netconf_server::operations::NetconfDefaultMode;
@@ -82,7 +82,7 @@ pub enum Filter {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NetconfDefaultMode {
-    /// `explicit` (mode de base).
+    /// `explicit` (base mode).
     #[default]
     Explicit,
     /// `report-all`.
@@ -93,8 +93,8 @@ pub enum NetconfDefaultMode {
     ReportAllTagged,
 }
 
-/// Un texte XML fourni par le client (configuration, RPC) : son `Debug` n'écrit que la taille, jamais
-/// le contenu.
+/// An XML text supplied by the client (configuration, RPC): its `Debug` only records the size, never
+/// the content.
 ///
 /// ```
 /// use nos_north::netconf_server::operations::XmlText;
@@ -106,7 +106,7 @@ pub enum NetconfDefaultMode {
 pub struct XmlText(pub String);
 
 impl std::fmt::Debug for XmlText {
-    /// Taille seulement.
+    /// Size only.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "TexteXml({} octets)", self.0.len())
     }
@@ -239,9 +239,9 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                         })
                         .unwrap_or_else(|| std::sync::Arc::from(""))
                 };
-                // Ne conserve que les déclarations de préfixe utilisées sur cet élément.
-                // Les déclarations héritées sont résolues de l'ancêtre le plus proche et ajoutées
-                // seulement si un attribut préfixé doit être sérialisé avec cet élément.
+                // Keeps only the prefix declarations used on this element.
+                // Inherited declarations are resolved from the nearest ancestor and added
+                // only if a prefixed attribute must be serialized with this element.
                 let prefixes_used: std::collections::BTreeSet<String> = n
                     .attrs
                     .iter()
@@ -396,9 +396,9 @@ fn attributes_rpc_raw(bytes: &[u8]) -> Vec<(String, String)> {
     }
 }
 
-/// Source ou cible d'une opération (`<config>` en ligne est analysé pour `edit-config` et pour les
-/// formes RFC de `copy-config`, mais l'exécution de cette dernière forme reste non prise en charge ;
-/// `url` est refusé).
+/// Source or target of an operation (`<config>` inline is parsed
+/// for `edit-config` and for the RFC forms of `copy-config`, but execution of
+/// the latter form remains unsupported; `url` is refused).
 ///
 /// ```
 /// use nos_north::netconf_server::operations::Store;
@@ -408,14 +408,14 @@ fn attributes_rpc_raw(bytes: &[u8]) -> Vec<(String, String)> {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Store {
-    /// `<running/>` ou `<candidate/>`.
+    /// `<running/>` or `<candidate/>`.
     Datastore(Datastore),
-    /// Contenu `<config>` donné dans le message.
+    /// Content `<config>` given in the message.
     Config(XmlText),
 }
 
-/// Une opération NETCONF décodée. Les opérations propres aux modèles YANG (RPC et actions) sont
-/// regroupées dans `Yang` : le XML de l'opération telle que reçue.
+/// A decoded NETCONF operation. The operations specific to YANG models (RPCs and actions) are
+/// grouped in `Yang`: the XML of the operation as received.
 ///
 /// ```
 /// use nos_north::netconf_server::operations::OperationNetconf;
@@ -426,42 +426,42 @@ pub enum Store {
 pub enum OperationNetconf {
     /// `get`.
     Get {
-        /// Filtre.
+        /// Filter.
         filter: Option<Filter>,
         /// `with-defaults`.
         with_defaults: Option<NetconfDefaultMode>,
     },
     /// `get-config`.
     GetConfig {
-        /// Source (`running` ou `candidate`).
+        /// Source (`running` or `candidate`).
         source: Datastore,
-        /// Filtre.
+        /// Filter.
         filter: Option<Filter>,
         /// `with-defaults`.
         with_defaults: Option<NetconfDefaultMode>,
     },
     /// `edit-config`.
     EditConfig {
-        /// Cible.
+        /// Target.
         target: Datastore,
-        /// `<config>` : le XML de l'édition.
+        /// `<config>`: the XML of the edit.
         config: XmlText,
-        /// Opération par défaut : `merge` (défaut), `replace` ou `none`.
+        /// Default operation: `merge` (default), `replace` or `none`.
         default_operation: String,
-        /// `test-option` : `test-then-set` (défaut), `set` ou `test-only`.
+        /// `test-option`: `test-then-set` (default), `set` or `test-only`.
         option_test: String,
-        /// `error-option` ; seule `rollback-on-error` est prise en charge.
+        /// `error-option`; only `rollback-on-error` is supported.
         option_error: String,
     },
     /// `copy-config`.
     CopyConfig {
-        /// Cible.
+        /// Target.
         target: Store,
         /// Source.
         source: Store,
     },
-    /// `delete-config` : toujours refusée (`operation-not-supported`) : ni `running` ni `candidate` ne
-    /// s'effacent.
+    /// `delete-config`: always refused (`operation-not-supported`): neither `running` nor `candidate`
+    /// are erased.
     DeleteConfig,
     /// `lock`.
     Lock(Datastore),
@@ -471,7 +471,7 @@ pub enum OperationNetconf {
     Commit {
         /// `confirmed`.
         confirmed: bool,
-        /// `confirm-timeout` en secondes (600 par défaut).
+        /// `confirm-timeout` in seconds (600 by default).
         timeout_seconds: u32,
         /// `persist`.
         persist: Option<String>,
@@ -493,21 +493,21 @@ pub enum OperationNetconf {
     KillSession(u32),
     /// `get-schema` (RFC 6022 §3.1).
     GetSchema {
-        /// `identifier` : nom du module.
+        /// `identifier`: module name.
         identifier: String,
-        /// `version` : révision.
+        /// `version`: revision.
         version: Option<String>,
-        /// `format` : seulement `yang`.
+        /// `format`: only `yang`.
         format: Option<String>,
     },
-    /// RPC ou action définie par un module YANG.
+    /// RPC or action defined by a YANG module.
     Yang {
-        /// XML complet du contenu de `<rpc>`.
+        /// Full XML content of `<rpc>`.
         xml: XmlText,
     },
 }
 
-/// Une `<rpc>` lue.
+/// A `<rpc>` read.
 ///
 /// ```
 /// use nos_north::netconf_server::operations::{OperationNetconf, RpcRequest};
@@ -521,21 +521,21 @@ pub enum OperationNetconf {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcRequest {
-    /// Attribut `message-id` (recopié dans la réponse).
+    /// `message-id` attribute (copied into the response).
     pub id_message: String,
-    /// **Tous** les attributs de `<rpc>` (`message-id` compris, espaces de noms compris), recopiés
-    /// dans la réponse (RFC 6241 §4.2).
+    /// **All** attributes of `<rpc>` (`message-id` included, namespaces included), copied
+    /// into the response (RFC 6241 §4.2).
     pub attributes: Vec<(String, String)>,
-    /// Opération.
+    /// Operation.
     pub operation: OperationNetconf,
 }
 
-/// Lit une `<rpc>` (fonction **pure**, cible de fuzzing). Erreurs : XML mal formé, racine autre que
-/// `rpc` (`malformed-message`), `message-id` absent (`missing-attribute`), élément inconnu
-/// (`unknown-element`), espace de noms inconnu (`unknown-namespace`), paramètre invalide
-/// (`bad-element`). Aucune entrée ne fait paniquer. Corps : WP416.
+/// Reads a `<rpc>` (**pure** function, fuzzing target). Errors: malformed XML, root other than
+/// `rpc` (`malformed-message`), `message-id` missing (`missing-attribute`), unknown element
+/// (`unknown-element`), unknown namespace (`unknown-namespace`), invalid parameter
+/// (`bad-element`). No input panics. Body: WP416.
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// [`NorthError::Protocol`].
 ///
@@ -736,10 +736,10 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
     })
 }
 
-/// Écrit un `rpc-error` dans un `<rpc-reply>` : `error-type`, `error-tag`, `error-severity` `error`,
-/// `error-app-tag`, `error-path`, `error-message` et `error-info` quand ils sont connus.
-/// `attributes` : les attributs du `<rpc>` reçu, tous recopiés sur `<rpc-reply>` (RFC 6241 §4.2) ;
-/// vide si le message n'a pas pu être lu. Corps : WP416.
+/// Writes a `rpc-error` into a `<rpc-reply>`: `error-type`, `error-tag`, `error-severity` `error`,
+/// `error-app-tag`, `error-path`, `error-message` and `error-info` when known.
+/// `attributes`: the attributes of the received `<rpc>`, all copied onto `<rpc-reply>` (RFC 6241 §4.2);
+/// empty if the message could not be read. Body: WP416.
 ///
 /// ```no_run
 /// use nos_north::errors::NorthError;
@@ -1481,7 +1481,7 @@ fn normalize_config_defaults(
     let wrapped = format!("<netconf-config>{config}</netconf-config>");
     let (_, _, children, _) = read_xml(wrapped.as_bytes())?;
     let mut rendered = String::new();
-    // Règle A : la somme des racines est bornée elle aussi (chaque racine l'était, pas leur cumul).
+    // Rule A: the sum of the roots is bounded too (each root was bounded, not their total).
     let limit = serialization_limit(config.len());
     for child in &children {
         let mut node = child.clone();
@@ -1807,11 +1807,11 @@ fn parse_datastore(n: &NodeXml, name: &str, message_size: usize) -> Result<Store
     }
 }
 
-/// Les URI des capacités du `hello` du serveur (point n° 5), dans cet ordre : `base:1.0`, `base:1.1`,
+/// The capability URIs of the server's `hello` (point no. 5), in this order: `base:1.0`, `base:1.1`,
 /// `writable-running:1.0`, `candidate:1.0`, `confirmed-commit:1.1`, `rollback-on-error:1.0`,
-/// `validate:1.0`, `validate:1.1`, `xpath:1.0`, `with-defaults:1.0` (mode de base `explicit`, aussi
-/// `report-all`, `trim`, `report-all-tagged`), `ietf-netconf-monitoring` et la YANG library
-/// (`yang-library:1.1` avec la révision et le `content-id` donné). Fonction écrite.
+/// `validate:1.0`, `validate:1.1`, `xpath:1.0`, `with-defaults:1.0` (base mode `explicit`, also
+/// `report-all`, `trim`, `report-all-tagged`), `ietf-netconf-monitoring` and the YANG library
+/// (`yang-library:1.1` with the revision and the given `content-id`). Written function.
 ///
 /// ```
 /// use nos_north::netconf_server::operations::capabilities_announced;
@@ -1843,7 +1843,7 @@ pub fn capabilities_announced(content_id: &str) -> Vec<String> {
     capabilities
 }
 
-/// La couche des opérations : implémente [`RpcProcessing`] au-dessus du [`ListenersContext`].
+/// The operations layer: implements [`RpcProcessing`] on top of the [`ListenersContext`].
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -1859,7 +1859,7 @@ pub struct OperationsNetconf {
 }
 
 impl OperationsNetconf {
-    /// Crée la couche. Fonction écrite.
+    /// Creates the layer. Written function.
     ///
     /// ```no_run
     /// # fn exemple(c: std::sync::Arc<nos_north::tls::ListenersContext>) {
@@ -1872,15 +1872,15 @@ impl OperationsNetconf {
 }
 
 impl std::fmt::Debug for OperationsNetconf {
-    /// Sans le contexte.
+    /// Without the context.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OperationsNetconf").finish_non_exhaustive()
     }
 }
 
 impl RpcProcessing for OperationsNetconf {
-    /// Analyse la `<rpc>` ([`parse_rpc`]), appelle le [`Core`](crate::tls::Coeur) avec l'identité
-    /// de la session, écrit le `<rpc-reply>`. Corps : WP416.
+    /// Parses the `<rpc>` ([`parse_rpc`]), calls the [`Core`](crate::tls::Coeur) with the identity
+    /// of the session, writes the `<rpc-reply>`. Body: WP416.
     fn process_rpc<'a>(&'a self, rpc: &'a [u8], session: &'a InfoSession) -> FutureRpc<'a> {
         Box::pin(async move {
             let request = match parse_rpc(rpc) {
@@ -1917,7 +1917,7 @@ impl RpcProcessing for OperationsNetconf {
         })
     }
 
-    /// Libère verrous et commit confirmé lié à la session. Corps : WP416.
+    /// Releases locks and the confirmed commit tied to the session. Body: WP416.
     fn session_closed<'a>(
         &'a self,
         session: &'a InfoSession,
@@ -2914,9 +2914,9 @@ mod tests {
 
     #[test]
     fn normalize_config_defaults_bounds_roots_sum() {
-        // Retouche de l'orchestrateur après la contre-relecture de la 10e passe : chaque racine était
-        // bornée, pas leur cumul. Douze racines dont l'URI de 1 Kio est recopiée sur 3 000 feuilles
-        // donnent ~36 Mio pour ~150 Ko d'entrée : refus `too-big` au lieu d'une sortie de plusieurs Go.
+        // Rework by the orchestrator after the counter-review of the 10th pass: each root was bounded,
+        // not their total. Twelve roots whose 1 KiB URI is copied onto 3,000 leaves give ~36 MiB for
+        // ~150 KB of input: refusal `too-big` instead of a multi-GB output.
         let uri = format!("urn:test:{}", "x".repeat(1024));
         let schema = ContextBuilder::new()
             .add_module_text(
@@ -2933,7 +2933,7 @@ mod tests {
             "{:?}",
             outcome.as_ref().map(String::len)
         );
-        // Une seule racine reste acceptée.
+        // Only one root remains accepted.
         assert!(normalize_config_defaults(&root, &schema, "merge").is_ok());
     }
 

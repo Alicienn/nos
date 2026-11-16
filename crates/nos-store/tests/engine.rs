@@ -1,14 +1,14 @@
-//! Tests d'acceptation (WP116T) : moteur de stockage `Store` de `nos_store::engine`.
+//! WP116T acceptance tests: storage engine `Store` of `nos_store::engine`.
 //!
-//! Les tests suivent le contrat accepté (`contrats/nos-store/store.md`) : une écriture est un
-//! commit (`validate_commit` ou `TransactionWrite`), pas une écriture directe de config. Le module
-//! YANG est inventé pour ces tests. Les tests de durabilité utilisent des dossiers temporaires
-//! nettoyés à la fin (`Folder`).
+//! The tests follow the accepted contract (`contrats/nos-store/store.md`): a write is a
+//! commit (`validate_commit` or `TransactionWrite`), not a direct config write. The YANG module
+//! is invented for these tests. Durability tests use temporary directories
+//! cleaned up at the end (`Folder`).
 //!
-//! Là où la spec WP116T et le contrat divergent, le test suit le contrat :
-//! - double ouverture : le contrat (§6.8) rend `Engine`, pas une variante « base déjà ouverte » ;
-//! - dernier index du journal : `last_commit()` rend `None` pour un journal vide (pas 0) ;
-//! - fichier de taille 0 : c'est une base neuve (§5, `open`).
+//! Where the WP116T spec and the contract diverge, the test follows the contract:
+//! - double open: the contract (§6.8) returns `Engine`, not a "base already open" variant;
+//! - last log index: `last_commit()` returns `None` for an empty log (not 0);
+//! - zero-size file: it is a fresh base (§5, `open`).
 
 use std::fmt::Debug;
 use std::path::PathBuf;
@@ -78,7 +78,7 @@ fn ctx() -> Arc<YangContext> {
     }))
 }
 
-/// Contexte d'empreinte différente de `ctx()`.
+/// Context with a fingerprint different from `ctx()`.
 fn ctx_other() -> Arc<YangContext> {
     static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| {
@@ -112,7 +112,7 @@ fn tree(nodes: &[(&str, Option<&str>)]) -> DataTree {
     a
 }
 
-/// Config de `r1`, première version : trois feuilles.
+/// Config of `r1`, first version: three leaves.
 fn r1_v1() -> DataTree {
     tree(&[
         ("/t-store:systeme/nom-hote", Some("r1")),
@@ -121,7 +121,7 @@ fn r1_v1() -> DataTree {
     ])
 }
 
-/// Config de `r1`, seconde version (différente de la première).
+/// Config of `r1`, second version (different from the first).
 fn r1_v2() -> DataTree {
     tree(&[
         ("/t-store:systeme/nom-hote", Some("r1-bis")),
@@ -156,7 +156,7 @@ fn commit(changes: Vec<DeviceChange>) -> NewCommit {
     }
 }
 
-/// Premier commit d'un équipement : sa fiche et sa config, dans un seul commit.
+/// First commit of a device: its record and its config, in a single commit.
 fn initial_changes(device: &str, config: &DataTree) -> Vec<DeviceChange> {
     let empty = DataTree::new(ctx());
     vec![
@@ -207,7 +207,7 @@ fn write_sequence(
     )
 }
 
-/// Vérifie que la config lue de `device` est `expected`, à la version `version`.
+/// Checks that the config read from `device` is `expected`, at version `version`.
 fn verify_config(m: &Store, device: &str, expected: &DataTree, version: u64) {
     let read_data = succeeded(
         m.read_config(&id(device), &ctx()),
@@ -240,7 +240,7 @@ fn config_absent(m: &Store, device: &str) -> bool {
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Dossier temporaire unique, supprimé à la destruction.
+/// Unique temporary directory, deleted on destruction.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -270,14 +270,14 @@ impl Drop for Folder {
     }
 }
 
-/// Ferme (détruit) une valeur.
+/// Closes (destroys) a value.
 fn close<T>(_value: T) {}
 
 fn open(path: &std::path::Path) -> Result<Store, StorageError> {
     Store::open(path, StoreOptions::default())
 }
 
-/// Octets pseudo-aléatoires reproductibles (xorshift64, graine fixe).
+/// Reproducible pseudo-random bytes (xorshift64, fixed seed).
 fn pseudo_random_bytes(seed: u64, n: usize) -> Vec<u8> {
     let mut x = seed;
     let mut output = Vec::with_capacity(n);
@@ -314,14 +314,14 @@ fn engine_new_empty_base() {
     assert_eq!(succeeded(m.last_commit(), "dernier_commit"), None);
     let snapshot = succeeded(m.reading(), "lecture");
     assert_eq!(succeeded(snapshot.last_commit(), "dernier_commit"), None);
-    // Le journal vide est cohérent avec l'état vide (S1).
+    // The empty log is consistent with the empty state (S1).
     succeeded(
         m.rebuild_from_log(&ctx()),
         "reconstruction du journal vide",
     );
     close(snapshot);
     close(m);
-    // Une base neuve se rouvre telle quelle : la création est complète, pas à moitié faite.
+    // A fresh base reopens as is: creation is complete, not half done.
     let m = succeeded(open(&path), "réouverture d'une base neuve");
     assert_eq!(succeeded(m.last_commit(), "dernier_commit"), None);
     assert!(succeeded(m.devices(), "equipements").is_empty());
@@ -345,7 +345,7 @@ fn engine_write_then_read() {
         succeeded(m.last_commit(), "dernier_commit"),
         Some(CommitNumber(1))
     );
-    // Une seconde écriture remplace la config et fait avancer la version.
+    // A second write replaces the config and advances the version.
     let new_value = r1_v2();
     let number_value = write_sequence(&m, "r1", 1, &written, &new_value);
     assert_eq!(number_value, CommitNumber(2));
@@ -387,7 +387,7 @@ fn engine_persistence_after_reopening() {
         m.rebuild_from_log(&ctx()),
         "S1 après réouverture",
     );
-    // La numérotation continue sans trou après la réouverture.
+    // Numbering continues without gap after reopening.
     assert_eq!(write_sequence(&m, "r1", 1, &r1, &r1_v2()), CommitNumber(3));
 }
 
@@ -396,14 +396,14 @@ fn engine_persistence_after_reopening() {
 fn engine_abort_without_effect() {
     let d = Folder::new();
     let m = succeeded(open(&d.file("base.nos")), "ouverture");
-    // Transaction détruite sans validation.
+    // Transaction destroyed without commit.
     {
         let mut t = succeeded(m.writing(), "ouverture d'une transaction d'écriture");
         assert_eq!(t.number_value(), CommitNumber(1));
         for c in initial_changes("r1", &r1_v1()) {
             succeeded(t.add(c), "ajout d'un changement");
         }
-        // Rien n'est visible avant la validation.
+        // Nothing is visible before commit.
         assert!(config_absent(&m, "r1"));
         assert_eq!(succeeded(m.read_record(&id("r1")), "fiche"), None);
         assert_eq!(succeeded(m.last_commit(), "dernier_commit"), None);
@@ -412,7 +412,7 @@ fn engine_abort_without_effect() {
     assert_eq!(succeeded(m.read_record(&id("r1")), "fiche"), None);
     assert!(succeeded(m.devices(), "equipements").is_empty());
     assert_eq!(succeeded(m.last_commit(), "dernier_commit"), None);
-    // Transaction abandonnée explicitement.
+    // Transaction explicitly aborted.
     {
         let mut t = succeeded(m.writing(), "ouverture d'une transaction d'écriture");
         for c in initial_changes("r1", &r1_v1()) {
@@ -422,10 +422,10 @@ fn engine_abort_without_effect() {
     }
     assert!(config_absent(&m, "r1"));
     assert_eq!(succeeded(m.last_commit(), "dernier_commit"), None);
-    // Les abandons n'ont consommé aucun numéro (M3).
+    // Aborts consumed no number (M3).
     assert_eq!(write_initial(&m, "r1", &r1_v1()), CommitNumber(1));
     verify_config(&m, "r1", &r1_v1(), 1);
-    // Une transaction validée devient visible, avec le numéro annoncé.
+    // A committed transaction becomes visible, with the announced number.
     let mut t = succeeded(m.writing(), "ouverture d'une transaction d'écriture");
     assert_eq!(t.number_value(), CommitNumber(2));
     for c in initial_changes("r2", &r2_v1()) {
@@ -460,7 +460,7 @@ fn engine_reader_sees_snapshot() {
         }
     });
     assert_eq!(number_value, CommitNumber(2));
-    // Le lecteur ouvert avant l'écriture voit l'état d'avant, tout entier.
+    // The reader opened before the write sees the entire previous state.
     let old = succeeded(
         reader.read_config(&id("r1"), &ctx()),
         "lecture dans l'instantané",
@@ -476,7 +476,7 @@ fn engine_reader_sees_snapshot() {
         succeeded(reader.read_record(&id("r1")), "fiche"),
         Some(record_of("r1"))
     );
-    // Un nouveau lecteur voit la nouvelle config.
+    // A new reader sees the new config.
     verify_config(&m, "r1", &r1_v2(), 2);
     let new = succeeded(m.reading(), "nouveau lecteur");
     assert_eq!(
@@ -486,7 +486,7 @@ fn engine_reader_sees_snapshot() {
     let new = succeeded(new.read_config(&id("r1"), &ctx()), "lecture");
     let new = new.unwrap_or_else(|| panic!("config absente"));
     assert!(new.tree == r1_v2());
-    // Le lecteur ancien est toujours figé après toutes ces lectures.
+    // The old reader is still frozen after all these reads.
     assert_eq!(
         succeeded(reader.last_commit(), "dernier_commit"),
         Some(CommitNumber(1))
@@ -497,10 +497,10 @@ fn engine_reader_sees_snapshot() {
 #[test]
 fn engine_device_absent() {
     let m = succeeded(Store::in_memory(), "magasin en mémoire");
-    // Base vide : « absent », pas une erreur.
+    // Empty base: "absent", not an error.
     assert!(config_absent(&m, "jamais-ecrit"));
     assert_eq!(succeeded(m.read_record(&id("jamais-ecrit")), "fiche"), None);
-    // Base non vide : un autre équipement reste absent.
+    // Non-empty base: another device remains absent.
     write_initial(&m, "r1", &r1_v1());
     assert!(config_absent(&m, "jamais-ecrit"));
     assert_eq!(succeeded(m.read_record(&id("jamais-ecrit")), "fiche"), None);
@@ -521,7 +521,7 @@ fn engine_two_independent_devices() {
     assert_eq!(write_initial(&m, "r2", &r2), CommitNumber(2));
     verify_config(&m, "r1", &r1, 1);
     verify_config(&m, "r2", &r2, 2);
-    // Modifier r2 ne change pas r1.
+    // Modifying r2 does not change r1.
     let r2b = r2_v2();
     assert_eq!(write_sequence(&m, "r2", 2, &r2, &r2b), CommitNumber(3));
     verify_config(&m, "r1", &r1, 1);
@@ -534,7 +534,7 @@ fn engine_two_independent_devices() {
         succeeded(m.read_record(&id("r2")), "fiche"),
         Some(record_of("r2"))
     );
-    // Modifier r1 ne change pas r2.
+    // Modifying r1 does not change r2.
     let r1b = r1_v2();
     assert_eq!(write_sequence(&m, "r1", 1, &r1, &r1b), CommitNumber(4));
     verify_config(&m, "r1", &r1b, 4);
@@ -548,7 +548,7 @@ fn engine_sorted_lists() {
     for name in ["r2", "r10", "r1"] {
         write_initial(&m, name, &r2_v1());
     }
-    // Ordre des octets du texte de l'identifiant.
+    // Byte order of the identifier text.
     assert_eq!(
         succeeded(m.devices(), "equipements"),
         vec![id("r1"), id("r10"), id("r2")]
@@ -572,10 +572,10 @@ fn engine_double_opening_denied() {
     let first = succeeded(open(&path), "première ouverture");
     let e = error(open(&path), "seconde ouverture du même fichier");
     assert!(matches!(e, StorageError::Engine { .. }), "obtenu : {e:?}");
-    // Le premier magasin reste utilisable.
+    // The first store remains usable.
     assert_eq!(write_initial(&first, "r1", &r1_v1()), CommitNumber(1));
     verify_config(&first, "r1", &r1_v1(), 1);
-    // Une fois le premier fermé, le fichier s'ouvre de nouveau, avec ses données.
+    // Once the first is closed, the file opens again, with its data.
     close(first);
     let second = succeeded(open(&path), "ouverture après fermeture");
     verify_config(&second, "r1", &r1_v1(), 1);
@@ -585,7 +585,7 @@ fn engine_double_opening_denied() {
 #[test]
 fn engine_invalid_path() {
     let d = Folder::new();
-    // Parent qui est un fichier ordinaire.
+    // Parent that is an ordinary file.
     let file = d.file("simple");
     succeeded(
         std::fs::write(&file, b"pas un dossier"),
@@ -603,7 +603,7 @@ fn engine_invalid_path() {
         other => panic!("erreur d'entrée-sortie attendue, obtenu : {other:?}"),
     }
     assert!(e.to_string().contains("simple"), "message : {e}");
-    // Parent qui n'existe pas : le magasin ne crée pas le dossier.
+    // Parent that does not exist: the store does not create the directory.
     let absent = d.file("absent");
     let e = error(
         open(&absent.join("base.nos")),
@@ -611,7 +611,7 @@ fn engine_invalid_path() {
     );
     assert!(matches!(e, StorageError::Io { .. }), "obtenu : {e:?}");
     assert!(!absent.exists(), "le dossier parent ne doit pas être créé");
-    // Le fichier ordinaire n'a pas été modifié.
+    // The ordinary file was not modified.
     assert_eq!(
         succeeded(std::fs::read(&file), "relecture"),
         b"pas un dossier".to_vec()
@@ -639,7 +639,7 @@ fn engine_file_corrupted() {
 #[test]
 fn engine_no_panic_on_bytes() {
     let d = Folder::new();
-    // Fichier de taille 0 : le contrat en fait une base neuve.
+    // Zero-size file: the contract makes it a fresh base.
     let empty = d.file("vide.nos");
     succeeded(std::fs::write(&empty, b""), "création du fichier vide");
     {
@@ -651,7 +651,7 @@ fn engine_no_panic_on_bytes() {
     let m = succeeded(open(&empty), "réouverture de l'ancien fichier vide");
     verify_config(&m, "r1", &r1_v1(), 1);
     close(m);
-    // Fichier d'un seul octet : erreur typée, fichier intact.
+    // One-byte file: typed error, file intact.
     let one = d.file("un.nos");
     succeeded(
         std::fs::write(&one, [0x42u8]),
@@ -670,7 +670,7 @@ fn engine_foreign_file_refused_without_modification() {
     let d = Folder::new();
     let path = d.file("etranger.redb");
     {
-        // Une base redb qui n'est pas la nôtre : une table inconnue, pas notre `meta`.
+        // A redb base that is not ours: an unknown table, not our `meta`.
         let base = succeeded(
             redb::Database::create(&path),
             "création d'une base redb étrangère",
@@ -730,7 +730,7 @@ fn engine_second_write_same_thread_refused() {
     for c in initial_changes("r1", &r1_v1()) {
         succeeded(first_one.add(c), "ajout d'un changement");
     }
-    // Le contrat : rendre `Engine` tout de suite, au lieu de se bloquer.
+    // The contract: return `Engine` immediately, instead of blocking.
     let e = error(m.writing(), "seconde transaction dans le même fil");
     assert!(matches!(e, StorageError::Engine { .. }), "obtenu : {e:?}");
     let e = error(
@@ -738,7 +738,7 @@ fn engine_second_write_same_thread_refused() {
         "valider_commit pendant une transaction ouverte",
     );
     assert!(matches!(e, StorageError::Engine { .. }), "obtenu : {e:?}");
-    // Ce refus n'a rien écrit et n'a pas cassé la première transaction.
+    // This refusal wrote nothing and did not break the first transaction.
     assert!(config_absent(&m, "r2"));
     let number_value = succeeded(
         first_one.validate("alice".to_owned(), "première".to_owned(), Timestamp(1)),
@@ -746,9 +746,9 @@ fn engine_second_write_same_thread_refused() {
     );
     assert_eq!(number_value, CommitNumber(1));
     verify_config(&m, "r1", &r1_v1(), 1);
-    // Une fois la première terminée, l'écriture est de nouveau possible.
+    // Once the first is finished, writing is possible again.
     assert_eq!(write_initial(&m, "r2", &r2_v1()), CommitNumber(2));
-    // Même chose après un abandon.
+    // Same after an abort.
     let t = succeeded(m.writing(), "transaction à abandonner");
     t.abandon();
     assert_eq!(
@@ -762,7 +762,7 @@ fn engine_second_write_same_thread_refused() {
 fn engine_numbers_without_gap_after_failures() {
     let m = succeeded(Store::in_memory(), "magasin en mémoire");
     assert_eq!(write_initial(&m, "r1", &r1_v1()), CommitNumber(1));
-    // Auteur vide : refusé, aucun numéro consommé.
+    // Empty author: refused, no number consumed.
     let mut bad = commit(initial_changes("r2", &r2_v1()));
     bad.author = String::new();
     let e = error(m.validate_commit(bad), "auteur vide");
@@ -770,7 +770,7 @@ fn engine_numbers_without_gap_after_failures() {
         matches!(e, StorageError::InvalidIdentifier { .. }),
         "obtenu : {e:?}"
     );
-    // Config sans fiche préalable : refusée.
+    // Config without prior record: refused.
     let without_record = commit(vec![DeviceChange::Config {
         device: id("inconnu"),
         base: None,
@@ -790,7 +790,7 @@ fn engine_numbers_without_gap_after_failures() {
             .iter()
             .all(|(i, _)| *i == id("r1"))
     );
-    // Le magasin reste utilisable (aucune erreur d'entrée-sortie) et la numérotation n'a pas de trou.
+    // The store remains usable (no I/O error) and numbering has no gap.
     assert_eq!(write_initial(&m, "r2", &r2_v1()), CommitNumber(2));
     succeeded(
         m.rebuild_from_log(&ctx()),
@@ -805,7 +805,7 @@ fn engine_obsolete_base_without_effect() {
     let v1 = r1_v1();
     assert_eq!(write_initial(&m, "r1", &v1), CommitNumber(1));
     let v2 = r1_v2();
-    // Deux commits sur la même base : le second échoue sans rien écrire (M8).
+    // Two commits on the same base: the second fails without writing anything (M8).
     let first = change_sequence("r1", 1, &v1, &v2);
     let other = tree(&[("/t-store:systeme/nom-hote", Some("autre"))]);
     let second = change_sequence("r1", 1, &v1, &other);
@@ -834,7 +834,7 @@ fn engine_obsolete_base_without_effect() {
         Some(CommitNumber(2))
     );
     verify_config(&m, "r1", &v2, 2);
-    // Une erreur de validation n'est pas une erreur d'entrée-sortie : le magasin reste utilisable.
+    // A validation error is not an I/O error: the store remains usable.
     assert_eq!(write_sequence(&m, "r1", 2, &v2, &v1), CommitNumber(3));
 }
 
@@ -878,7 +878,7 @@ fn engine_schema_incompatible_on_read() {
         }
         other => panic!("SchemaIncompatible attendu, obtenu : {other:?}"),
     }
-    // La config n'a pas été abîmée par ce refus.
+    // The config was not damaged by this refusal.
     verify_config(&m, "r1", &r1_v1(), 1);
 }
 
@@ -900,7 +900,7 @@ fn engine_record_removal_removes_config() {
     assert_eq!(succeeded(m.read_record(&id("r1")), "fiche"), None);
     assert_eq!(succeeded(m.devices(), "equipements"), vec![id("r2")]);
     verify_config(&m, "r2", &r2_v1(), 2);
-    // Retirer la fiche d'un équipement qui n'en a pas est permis, sans effet sur l'état.
+    // Removing the record of a device that has none is allowed, with no effect on state.
     let still = commit(vec![DeviceChange::Record {
         device: id("fantome"),
         record: None,

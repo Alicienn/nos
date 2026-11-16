@@ -1,70 +1,70 @@
-//! Plan annoncé d'une transaction (contrat de WP106, réalisation WP123).
+//! Announced plan of a transaction (contract of WP106, implementation WP123).
 //!
-//! Le plan joue le rôle du `commit dry-run outformat native` de NSO (`NSO-TXN-DRYRUN-01` à
-//! `NSO-TXN-DRYRUN-04`) : il dit ce qui sera envoyé à **un** équipement, sans rien envoyer. C'est
-//! aussi la preuve du premier apport « signature » : les octets de [`Plan::load`] sont **produits
-//! une seule fois**, au calcul, et [`crate::application::apply_plan`] les place
-//! tels quels dans `<config>` (`BRIEF-SIG-1`).
+//! The plan plays the role of NSO's `commit dry-run outformat native` (`NSO-TXN-DRYRUN-01` to
+//! `NSO-TXN-DRYRUN-04`): it states what will be sent to **one** device, without sending anything. It is
+//! also the proof of the first "signature" contribution: the bytes of [`Plan::load`] are **produced
+//! once**, at computation, and [`crate::application::apply_plan`] places them
+//! as they are in `<config>` (`BRIEF-SIG-1`).
 //!
-//! # Calcul ([`compute_plan`], fonction pure)
+//! # Computation ([`compute_plan`], pure function)
 //!
-//! 1. `validate(desired, Scope::Config)` : refus → [`TxnError::ValidationDenied`], aucun plan ;
-//! 2. normalisation des deux arbres **comme `nos_devices::drifts::compare`** selon
-//!    `settings.defaults_mode` : `reduced_form` pour `Reduce`, `ReportAll` et
-//!    `ReportAllBrands` ; `explicit_form` pour `Explicit` (sinon une feuille posée
-//!    explicitement à sa valeur par défaut ne serait jamais envoyée) ;
-//! 3. `difference = diff(norm(A), norm(B))` (erreur de schémas : [`TxnError::Data`]) ;
-//! 4. `revision_sent = difference.in_revision(settings.deletion)` ;
-//! 5. `load = encoder_edition_xml(&revision_sent, &EncodingOptions::default())` en octets (compact,
-//!    sans enveloppe : exactement le contenu de `<config>`) ; l'erreur d'encodage est propagée
-//!    ([`TxnError::Data`]) ;
-//! 6. `steps` selon les réglages (tableau ci-dessous) ;
+//! 1. `validate(desired, Scope::Config)`: refusal → [`TxnError::ValidationDenied`], no plan;
+//! 2. normalization of both trees **as `nos_devices::drifts::compare`**
+//!    according to `settings.defaults_mode`: `reduced_form` for `Reduce`, `ReportAll` and `ReportAllBrands`;
+//!    `explicit_form` for `Explicit` (otherwise a leaf explicitly set to
+//!    its default value would never be sent);
+//! 3. `difference = diff(norm(A), norm(B))` (schema error: [`TxnError::Data`]);
+//! 4. `revision_sent = difference.in_revision(settings.deletion)`;
+//! 5. `load = encoder_edition_xml(&revision_sent, &EncodingOptions::default())` in bytes (compact,
+//!    without envelope: exactly the content of `<config>`); the encoding error is propagated
+//!    ([`TxnError::Data`]);
+//! 6. `steps` according to the settings (table below);
 //! 7. `fingerprint` ([`PlanFingerprint`]).
 //!
-//! **Plan vide** : `difference.is_empty()`, c'est-à-dire `norm(A) == norm(B)`. Alors `steps` et
-//! `load` sont vides, `revision_sent` est une édition vide, `fingerprint` est quand même calculée
-//! (sur des étapes et une charge vides). La validation de B (étape 1) a lieu aussi pour un plan vide.
-//! Raccourci permis, de sortie identique : si `base.tree == desired` (comparaison `O(n)`, qui ignore
-//! les marques), le plan est vide sans normaliser (la validation reste faite).
+//! **Empty plan**: `difference.is_empty()`, that is to say `norm(A) == norm(B)`. Then `steps` and
+//! `load` are empty, `revision_sent` is an empty edit, `fingerprint` is still computed
+//! (over empty steps and an empty payload). The validation of B (step 1) also takes place for an empty plan.
+//! Permitted shortcut, with identical output: if `base.tree == desired` (comparison `O(n)`, which ignores
+//! the marks), the plan is empty without normalizing (the validation is still performed).
 //!
-//! # Étapes selon les réglages effectifs
+//! # Steps according to the effective settings
 //!
-//! `CheckSync` est le `get-config` de `running` (racines du profil) fait **avant** l'envoi,
-//! juste après le `lock` quand il y en a un ; `apply_plan` le compare à la copie A comme
-//! `compare` (WP105) et refuse en cas d'écart (`OutOfSync`, `NSO-TXN-HORSBANDE-01`). « Hors
-//! synchro » ne vaut **que dans le périmètre des racines du profil** (`read_filters`) : une
-//! modification faite hors de ces racines n'est pas vue.
+//! `CheckSync` is the `get-config` of `running` (profile roots) done **before** the send,
+//! just after the `lock` when there is one; `apply_plan` compares it to copy A as
+//! `compare` (WP105) and refuses on drift (`OutOfSync`, `NSO-TXN-HORSBANDE-01`). "Out of
+//! sync" holds **only within the scope of the profile roots** (`read_filters`): a
+//! change made outside these roots is not seen.
 //!
-//! | `settings.target` | `acquire_lock` | `validate` | Étapes, dans l'ordre |
+//! | `settings.target` | `acquire_lock` | `validate` | Steps, in order |
 //! |---|---|---|---|
-//! | `Candidate` | oui | oui | `LockAction(C)`, `CheckSync`, `Edit(C)`, `Validate(C)`, `ValidateCandidate`, `Unlock(C)` |
-//! | `Candidate` | oui | non | `LockAction(C)`, `CheckSync`, `Edit(C)`, `ValidateCandidate`, `Unlock(C)` |
-//! | `Candidate` | non | (tout) | **refusée en J1** (voir ci-dessous) |
-//! | `Running` | oui | (ignoré) | `LockAction(R)`, `CheckSync`, `Edit(R)`, `Unlock(R)` |
-//! | `Running` | non | (ignoré) | `CheckSync`, `Edit(R)` |
+//! | `Candidate` | yes | yes | `LockAction(C)`, `CheckSync`, `Edit(C)`, `Validate(C)`, `ValidateCandidate`, `Unlock(C)` |
+//! | `Candidate` | yes | no | `LockAction(C)`, `CheckSync`, `Edit(C)`, `ValidateCandidate`, `Unlock(C)` |
+//! | `Candidate` | no | (all) | **refused in J1** (see below) |
+//! | `Running` | yes | (ignored) | `LockAction(R)`, `CheckSync`, `Edit(R)`, `Unlock(R)` |
+//! | `Running` | no | (ignored) | `CheckSync`, `Edit(R)` |
 //!
-//! `validate` vaut « le profil le veut **et** `:validate` est annoncée » (calculé par
-//! `EffectiveSettings`). Aucune étape `Validate` en cible `Running` en J1. Une seule étape `Edit` par
-//! plan. Cible `Candidate` **sans verrou** : refusée (sans le verrou, une session coupée laisse
-//! `candidate` modifié, car seule la libération d'un verrou abandonne les changements, RFC 6241
-//! §8.3.5.2) : [`TxnError::Device`] (`IncompatibleProfile`). Une cible autre que `Running` ou
-//! `Candidate` est refusée de la même façon. Un profil incompatible avec les capacités est refusé plus
-//! tôt, par `effective_settings` (WP104).
+//! `validate` is "the profile wants it **and** `:validate` is announced" (computed by
+//! `EffectiveSettings`). No `Validate` step on target `Running` in J1. Only one `Edit` step per
+//! plan. Target `Candidate` **without lock**: refused (without the lock, a dropped session leaves
+//! `candidate` modified, because only the release of a lock discards the changes, RFC 6241
+//! §8.3.5.2): [`TxnError::Device`] (`IncompatibleProfile`). A target other than `Running` or
+//! `Candidate` is refused in the same way. A profile incompatible with the capabilities is refused earlier,
+//! by `effective_settings` (WP104).
 //!
-//! La **relecture** finale n'est pas une étape du plan : `apply_plan` la fait juste après le point
-//! d'effet (`ValidateCandidate`, ou `Edit` sur `running`), **avant** tout `Unlock`.
+//! The final **re-read** is not a step of the plan: `apply_plan` performs it right after the effect
+//! point (`ValidateCandidate`, or `Edit` on `running`), **before** any `Unlock`.
 //!
-//! # Empreinte ([`PlanFingerprint`])
+//! # Fingerprint ([`PlanFingerprint`])
 //!
-//! SHA-256 (FIPS 180-4, crate `sha2` du workspace) de la suite d'octets :
-//! `"nos-txn-plan-v2"` (15 octets ASCII), puis `lp(équipement)`, `version_base` (`u64`
-//! petit-boutiste), `lp(target.name())`, `lp(default_operation.xml_name())`, `lp(empreinte du schéma, 32
-//! octets)`, `lp(mode_defauts.parametre())`, count d'étapes (`u32` petit-boutiste), pour chaque étape un
-//! octet de genre (1 `LockAction`, 2 `Edit`, 3 `Validate`, 4 `ValidateCandidate`, 5 `Unlock`,
-//! 6 `CheckSync`) suivi de `lp(datastore.name())` sauf pour les genres 4 et 6, puis `lp(load)`,
-//! où `lp(x)` est la longueur de `x` en `u32` petit-boutiste suivie de ses octets. L'identifiant de
-//! transaction n'en fait pas partie. Mêmes entrées, même empreinte, sur toutes les machines et d'un
-//! processus à l'autre (aucun hachage aléatoire de `std`).
+//! SHA-256 (FIPS 180-4, crate `sha2` of the workspace) of the byte sequence:
+//! `"nos-txn-plan-v2"` (15 ASCII bytes), then `lp(équipement)`, `version_base` (`u64`
+//! little-endian), `lp(target.name())`, `lp(default_operation.xml_name())`, `lp(schema fingerprint, 32
+//! bytes)`, `lp(mode_defauts.parametre())`, count d'étapes (`u32` little-endian), for each step one
+//! kind byte (1 `LockAction`, 2 `Edit`, 3 `Validate`, 4 `ValidateCandidate`, 5 `Unlock`,
+//! 6 `CheckSync`) followed by `lp(datastore.name())` except for kinds 4 and 6, then `lp(load)`,
+//! where `lp(x)` is the length of `x` in `u32` little-endian followed by its bytes. The transaction
+//! identifier is not part of it. Same inputs, same fingerprint, on all machines and from one
+//! process to another (no random hashing of `std`).
 
 use std::fmt;
 use std::str::FromStr;
@@ -90,7 +90,7 @@ use crate::tracked::{
     VALIDATION_SCOPE, LOCK_SCOPE, IdTransaction,
 };
 
-/// Ce qu'on veut obtenir sur l'équipement.
+/// What we want to obtain on the device.
 ///
 /// ```no_run
 /// use nos_data::tree::DataTree;
@@ -104,17 +104,17 @@ use crate::tracked::{
 /// ```
 #[derive(Clone)]
 pub enum ModificationTarget {
-    /// La config voulue B, complète (portée `Config`).
+    /// The wanted configuration B, complete (scope `Config`).
     Wanted(DataTree),
-    /// Une édition à appliquer sur la copie gardée : B = copie A puis
-    /// `apply_edition(.., DefaultOperation::Merge)`. Une édition inapplicable donne
-    /// [`TxnError::Data`] et aucun plan.
+    /// An edit to apply to the kept copy: B = copy A then
+    /// `apply_edition(.., DefaultOperation::Merge)`. An inapplicable edit gives
+    /// [`TxnError::Data`] and no plan.
     Edition(Edition),
 }
 
 impl fmt::Debug for ModificationTarget {
-    /// Une **taille** seulement (nombre de nœuds de B, nombre de racines de l'édition) : jamais les
-    /// valeurs de configuration.
+    /// A **size** only (number of nodes of B, number of roots of the edit): never the
+    /// configuration values.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ModificationTarget::Wanted(b) => f
@@ -129,11 +129,11 @@ impl fmt::Debug for ModificationTarget {
     }
 }
 
-/// Une étape du plan, dans l'ordre d'exécution. Une seule étape `Edit` par plan en J1.
+/// A step of the plan, in execution order. Only one `Edit` step per plan in J1.
 ///
-/// `Display` : l'opération NETCONF puis le datastore (`lock candidate`, `get-config running`,
-/// `edit-config candidate`, `validate candidate`, `commit`, `unlock candidate`) ; c'est le texte de la
-/// ligne `étapes` de [`Plan::display`].
+/// `Display`: the NETCONF operation then the datastore (`lock candidate`, `get-config running`,
+/// `edit-config candidate`, `validate candidate`, `commit`, `unlock candidate`); this is the text of the
+/// `étapes` line of [`Plan::display`].
 ///
 /// ```
 /// use nos_data::tree::IdDatastore;
@@ -147,24 +147,24 @@ impl fmt::Debug for ModificationTarget {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PlanStep {
-    /// `lock` du datastore.
+    /// `lock` of the datastore.
     LockAction(IdDatastore),
-    /// `get-config` de `running` (racines du profil) comparé à la copie A : écart → `OutOfSync`.
+    /// `get-config` of `running` (profile roots) compared to copy A: drift → `OutOfSync`.
     CheckSync,
-    /// `edit-config` du datastore avec [`Plan::load`] ; `default-operation` vient de
-    /// [`Plan::default_operation`] ; `test-option` et `error-option` sont absents en J1.
+    /// `edit-config` of the datastore with [`Plan::load`]; `default-operation` comes from
+    /// [`Plan::default_operation`]; `test-option` and `error-option` are absent in J1.
     Edit(IdDatastore),
-    /// `validate` du datastore (source).
+    /// `validate` of the datastore (source).
     Validate(IdDatastore),
-    /// `commit` de `candidate` vers `running`.
+    /// `commit` of `candidate` to `running`.
     ValidateCandidate,
-    /// `unlock` du datastore.
+    /// `unlock` of the datastore.
     Unlock(IdDatastore),
 }
 
 impl PlanStep {
-    /// Nom de l'opération NETCONF : `lock`, `get-config`, `edit-config`, `validate`, `commit`, `unlock`. Sert à
-    /// comparer les étapes du plan aux messages réellement envoyés (invariant P2).
+    /// Name of the NETCONF operation: `lock`, `get-config`, `edit-config`, `validate`, `commit`, `unlock`. Used to
+    /// compare the steps of the plan with the messages actually sent (invariant P2).
     ///
     /// ```
     /// use nos_txn::plan::PlanStep;
@@ -182,7 +182,7 @@ impl PlanStep {
         }
     }
 
-    /// Nom de l'étendue de suivi de l'étape (`lock`, `sync_control`, `send`, `validation`,
+    /// Name of the tracking scope of the step (`lock`, `sync_control`, `send`, `validation`,
     /// `commit`, `deverrouillage`).
     ///
     /// ```
@@ -204,7 +204,7 @@ impl PlanStep {
 }
 
 impl fmt::Display for PlanStep {
-    /// `<opération> <datastore>`, ou `commit` seul.
+    /// `<opération> <datastore>`, or `commit` alone.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PlanStep::LockAction(d)
@@ -217,9 +217,9 @@ impl fmt::Display for PlanStep {
     }
 }
 
-/// Indice du **point d'effet** dans `steps` : la première étape `ValidateCandidate`, sinon la première
-/// `Edit(Running)` ; `None` s'il n'y en a pas (plan vide). C'est l'envoi de cette étape qui peut
-/// changer `running` : avant, un échec laisse `running` intact.
+/// Index of the **effect point** in `steps`: the first `ValidateCandidate` step, otherwise the first
+/// `Edit(Running)`; `None` if there is none (empty plan). It is the sending of this step that can
+/// change `running`: before it, a failure leaves `running` intact.
 ///
 /// ```
 /// use nos_data::tree::IdDatastore::{Candidate, Running};
@@ -240,10 +240,10 @@ pub fn effect_point_index(steps: &[PlanStep]) -> Option<usize> {
         })
 }
 
-/// Empreinte d'un plan : 32 octets (SHA-256, voir la documentation du module).
+/// Fingerprint of a plan: 32 bytes (SHA-256, see the module documentation).
 ///
-/// `Display` : 64 chiffres hexadécimaux minuscules. `FromStr` : exactement 64 chiffres
-/// hexadécimaux (minuscules ou majuscules), aller-retour avec `Display`.
+/// `Display`: 64 lowercase hexadecimal digits. `FromStr`: exactly 64 hexadecimal digits
+/// (lowercase or uppercase), round trip with `Display`.
 ///
 /// ```
 /// use nos_txn::plan::PlanFingerprint;
@@ -256,7 +256,7 @@ pub fn effect_point_index(steps: &[PlanStep]) -> Option<usize> {
 pub struct PlanFingerprint([u8; 32]);
 
 impl PlanFingerprint {
-    /// Construit une empreinte à partir de ses octets (tests, relecture).
+    /// Builds a fingerprint from its bytes (tests, review).
     ///
     /// ```
     /// use nos_txn::plan::PlanFingerprint;
@@ -267,7 +267,7 @@ impl PlanFingerprint {
         PlanFingerprint(bytes)
     }
 
-    /// Les 32 octets.
+    /// The 32 bytes.
     ///
     /// ```
     /// use nos_txn::plan::PlanFingerprint;
@@ -280,7 +280,7 @@ impl PlanFingerprint {
 }
 
 impl fmt::Display for PlanFingerprint {
-    /// 64 chiffres hexadécimaux minuscules.
+    /// 64 lowercase hexadecimal digits.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for o in &self.0 {
             write!(f, "{o:02x}")?;
@@ -292,9 +292,9 @@ impl fmt::Display for PlanFingerprint {
 impl FromStr for PlanFingerprint {
     type Err = TxnError;
 
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`TxnError::InvalidFingerprint`] : longueur différente de 64 ou caractère non hexadécimal.
+    /// [`TxnError::InvalidFingerprint`]: length other than 64 or non-hexadecimal character.
     fn from_str(text: &str) -> Result<PlanFingerprint, TxnError> {
         let invalid = |reason: &str| TxnError::InvalidFingerprint {
             text: text.to_owned(),
@@ -317,11 +317,11 @@ impl FromStr for PlanFingerprint {
     }
 }
 
-/// Le plan d'une transaction sur **un** équipement : tout ce qui sera envoyé, rien d'autre.
+/// The plan of a transaction on **one** device: everything that will be sent, nothing else.
 ///
-/// Le plan ne contient que des données (pas de fermeture, pas de connexion) : il peut être affiché,
-/// comparé et présenté plus tard à [`crate::application::apply_plan`]. Les octets
-/// de `load` ne sont jamais régénérés.
+/// The plan contains only data (no closing, no connection): it can be displayed,
+/// compared and presented later to [`crate::application::apply_plan`]. The bytes
+/// of `load` are never regenerated.
 ///
 /// ```no_run
 /// # fn exemple(plan: nos_txn::plan::Plan) {
@@ -334,43 +334,43 @@ impl FromStr for PlanFingerprint {
 /// ```
 #[derive(Clone)]
 pub struct Plan {
-    /// Identifiant de la transaction (nouveau à chaque calcul, voir `IdTransaction::new`).
+    /// Identifier of the transaction (new at each computation, see `IdTransaction::new`).
     pub id: IdTransaction,
-    /// Équipement visé.
+    /// Targeted device.
     pub device: DeviceId,
-    /// Version de la copie gardée A sur laquelle le plan est calculé.
+    /// Version of the kept copy A on which the plan is computed.
     pub version_base: CommitNumber,
-    /// Datastore écrit (`settings.target`).
+    /// Datastore written (`settings.target`).
     pub target: IdDatastore,
-    /// Différence `norm(A)` → `norm(B)` (sert au résumé et à l'édition ; **pas** au commit du
-    /// magasin, voir `apply_plan` étape 9).
+    /// Difference `norm(A)` → `norm(B)` (used for the summary and the edit; **not** for the commit of the
+    /// store, see `apply_plan` step 9).
     pub difference: Difference,
-    /// Config voulue B telle que donnée ou construite (non normalisée, validée).
+    /// Wanted configuration B as given or built (not normalized, validated).
     pub desired: DataTree,
-    /// Édition dont `load` est l'encodage.
+    /// Edit of which `load` is the encoding.
     pub revision_sent: Edition,
-    /// Octets exacts du contenu de `<config>` (compact, sans enveloppe). Vide si le plan est vide.
+    /// Exact bytes of the content of `<config>` (compact, without envelope). Empty if the plan is empty.
     pub load: Vec<u8>,
-    /// Étapes dans l'ordre d'exécution. Vide si le plan est vide.
+    /// Steps in execution order. Empty if the plan is empty.
     pub steps: Vec<PlanStep>,
-    /// Empreinte du plan.
+    /// Fingerprint of the plan.
     pub fingerprint: PlanFingerprint,
-    /// `default-operation` écrit dans l'`edit-config` : `settings.default_operation` au calcul
-    /// (ajout du contrat WP106 : le plan est autonome, ce que l'on envoie ne dépend pas des
-    /// réglages présents plus tard). Fait partie de l'empreinte.
+    /// `default-operation` written into the `edit-config`: `settings.default_operation` at computation (addition of the WP106
+    /// contract: the plan is self-contained, what is sent does not depend
+    /// on the settings present later). Part of the fingerprint.
     pub default_operation: DefaultOperation,
-    /// Empreinte du schéma de la copie et de la config voulue (ajout du contrat WP106). Fait partie
-    /// de l'empreinte ; `apply_plan` refuse un schéma d'options différent.
+    /// Fingerprint of the schema of the copy and of the wanted configuration (addition of the WP106 contract). Part
+    /// of the fingerprint; `apply_plan` refuses a schema with different options.
     pub fingerprint_schema: SchemaFingerprint,
-    /// Mode `with-defaults` utilisé pour normaliser au calcul (ajout du contrat WP106) ; la
-    /// vérification (`CheckSync`, relecture) utilise **celui-ci**, pas celui des options. Fait
-    /// partie de l'empreinte.
+    /// Mode `with-defaults` used to normalize at computation (addition of the WP106
+    /// contract); the verification (`CheckSync`, re-read) uses **this one**,
+    /// not the one from the options. Part of the fingerprint.
     pub defaults_mode: DefaultMode,
 }
 
 impl fmt::Debug for Plan {
-    /// Identifiants, version, étapes, empreinte et **tailles** seulement (nombre de changements,
-    /// nombre d'octets de la charge) : jamais le contenu de la configuration.
+    /// Identifiers, version, steps, fingerprint and **sizes** only (number of changes,
+    /// number of bytes of the payload): never the content of the configuration.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Plan")
             .field("id", &self.id)
@@ -386,7 +386,7 @@ impl fmt::Debug for Plan {
 }
 
 impl Plan {
-    /// `true` si rien ne sera envoyé (`steps` vide).
+    /// `true` if nothing will be sent (`steps` empty).
     ///
     /// ```no_run
     /// # fn exemple(plan: &nos_txn::plan::Plan) {
@@ -397,7 +397,7 @@ impl Plan {
         self.steps.is_empty()
     }
 
-    /// Le « natif » : exactement [`Plan::load`], sans aucun reformatage (`NSO-TXN-DRYRUN-03`).
+    /// The "native": exactly [`Plan::load`], without any reformatting (`NSO-TXN-DRYRUN-03`).
     ///
     /// ```no_run
     /// # fn exemple(plan: &nos_txn::plan::Plan) {
@@ -408,21 +408,21 @@ impl Plan {
         &self.load
     }
 
-    /// Résumé lisible, une ligne par changement, mêmes règles et même texte que
-    /// `nos_devices::drifts::DriftReport::text` (WP105 §4.2) appliquées à `difference` (la
-    /// différence va ici de la copie vers la config voulue : `+` = sera créé sur l'équipement,
-    /// `-` = sera supprimé) :
+    /// Readable summary, one line per change, same rules and same text as
+    /// `nos_devices::drifts::DriftReport::text` (WP105 §4.2) applied to `difference` (the
+    /// difference goes here from the copy to the wanted configuration: `+` = will be created on the device,
+    /// `-` = will be deleted):
     ///
-    /// - valeur modifiée : `- <path> = <former>` puis `+ <path> = <new_value>` ;
-    /// - créé : une ligne `+ <path> = <value>` par feuille et par entrée de liste de feuilles du
-    ///   sous-arbre, dans l'ordre de l'arbre ; un nœud sans feuille (conteneur à `presence`) :
-    ///   `+ <path>` ;
-    /// - supprimé : même règle avec `-` ;
-    /// - déplacé : `> <path> : <prior> -> <after>` (`first`, `last`, `prior <entrée>`,
+    /// - modified value: `- <path> = <former>` then `+ <path> = <new_value>`;
+    /// - created: one line `+ <path> = <value>` per leaf and per
+    ///   leaf-list entry of the subtree, in tree order; a
+    ///   node without leaf (container with `presence`): `+ <path>`;
+    /// - deleted: same rule with `-`;
+    /// - moved: `> <path> : <prior> -> <after>` (`first`, `last`, `prior <entrée>`,
     ///   `after <entrée>`).
     ///
-    /// Les changements sont triés par `DataPath::cmp` (ordre stable). Chaque ligne se termine par
-    /// `\n`. Plan vide : `none change\n`. Aucune couleur, aucun en-tête. Déterministe.
+    /// The changes are sorted by `DataPath::cmp` (stable order). Each line ends with
+    /// `\n`. Empty plan: `none change\n`. No colour, no header. Deterministic.
     ///
     /// ```no_run
     /// # fn exemple(plan: &nos_txn::plan::Plan) {
@@ -468,8 +468,8 @@ impl Plan {
         text
     }
 
-    /// Texte complet du plan (style `commit dry-run outformat native`, `NSO-TXN-DRYRUN-02`,
-    /// `NSO-TXN-DRYRUN-04`), déterministe (ni identifiant de transaction ni date) :
+    /// Full text of the plan (style `commit dry-run outformat native`, `NSO-TXN-DRYRUN-02`,
+    /// `NSO-TXN-DRYRUN-04`), deterministic (neither transaction identifier nor date):
     ///
     /// ```text
     /// équipement : r1
@@ -484,10 +484,10 @@ impl Plan {
     /// <charge>
     /// ```
     ///
-    /// Détails : item line empty sépare l'en-tête, `changes :` and `native :` ; les étapes sont
-    /// séparées by `, ` (`étapes : none_one` purpose one plan empty) ; le native est current load décodée en
-    /// UTF-8 (elle est valid by construction) suivie d'**one** `\n` ; purpose one plan empty current section
-    /// `native :` est omise. Le text native est donc égal, byte purpose byte, à [`Plan::load`].
+    /// Details: a blank line separates the header, `changes :` and `native :`; the steps are
+    /// separated by `, ` (`étapes : none_one` for an empty plan); the native is the payload decoded in
+    /// UTF-8 (it is valid by construction) followed by **one** `\n`; for an empty plan the section
+    /// `native :` is omitted. The native text is therefore equal, byte for byte, to [`Plan::load`].
     ///
     /// ```no_run
     /// # fn exemple(plan: &nos_txn::plan::Plan) {
@@ -516,7 +516,7 @@ impl Plan {
         if !self.load.is_empty() {
             text.push('\n');
             text.push_str("natif :\n");
-            // Le codec produit toujours du UTF-8 valide.
+            // The codec always produces valid UTF-8.
             text.push_str(&String::from_utf8_lossy(&self.load));
             text.push('\n');
         }
@@ -524,24 +524,24 @@ impl Plan {
     }
 }
 
-/// Calcule le plan qui transforme la copie `base` (A, avec sa version) en `desired` (B), **sans
-/// aucune entrée-sortie ni connexion** (pure, sauf le compteur de `IdTransaction::new`).
+/// Computes the plan that transforms the copy `base` (A, with its version) into `desired` (B), **without
+/// any I/O or connection** (pure, except the counter of `IdTransaction::new`).
 ///
-/// Les sept étapes du calcul, la normalisation, le plan vide, les étapes selon les réglages et
-/// l'empreinte sont décrits dans la documentation du module. `base.tree` et `desired` doivent avoir
-/// la même empreinte de schéma.
+/// The seven computation steps, the normalization, the empty plan, the steps according to the settings and
+/// the fingerprint are described in the module documentation. `base.tree` and `desired` must have
+/// the same schema fingerprint.
 ///
-/// # Déterminisme (invariant P5)
+/// # Determinism (invariant P5)
 ///
-/// Mêmes `(device, base, desired, settings)` : mêmes `load`, `steps`, `fingerprint`,
-/// `difference` et `revision_sent`. Seul `id` change d'un appel à l'autre. L'ordre dans lequel B a
-/// été construit n'a aucune influence (l'ordre des enfants d'un arbre est canonique, I5 de `nos-data`).
+/// Same `(device, base, desired, settings)`: same `load`, `steps`, `fingerprint`,
+/// `difference` and `revision_sent`. Only `id` changes from one call to another. The order in which B was built
+/// has no influence (the order of the children of a tree is canonical, I5 of `nos-data`).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`TxnError::ValidationDenied`] (avec tous les chemins fautifs) ; [`TxnError::Data`]
-/// (`SchemaDifferent`, encodage) ; [`TxnError::Device`] (`IncompatibleProfile` : cible `Candidate`
-/// sans verrou, ou cible autre que `Candidate` et `Running`).
+/// [`TxnError::ValidationDenied`] (with all the faulty paths); [`TxnError::Data`]
+/// (`SchemaDifferent`, encoding); [`TxnError::Device`] (`IncompatibleProfile`: target `Candidate`
+/// without lock, or target other than `Candidate` and `Running`).
 ///
 /// ```no_run
 /// use nos_connect::profile::EffectiveSettings;
@@ -646,23 +646,23 @@ pub fn compute_plan(
     })
 }
 
-/// Prépare un plan pour l'équipement `device` : ne se connecte pas.
+/// Prepares a plan for device `device`: does not connect.
 ///
-/// 1. `inventory.obtain(device)` : absent → [`TxnError::UnknownDevice`] ; fiche illisible →
-///    [`TxnError::Device`] ;
-/// 2. `store.read_config(device, schema)` : `None` → [`TxnError::DeviceNotSynchronized`] ;
-///    autre erreur (dont `SchemaIncompatible`) → [`TxnError::Storage`] ;
-/// 3. B : `Wanted(b)` → `b` ; `Edition(e)` → copie de A puis
-///    `apply_edition(.., DefaultOperation::Merge)` (erreur → [`TxnError::Data`]) ;
-/// 4. [`compute_plan`] avec la version de la copie comme `version_base`.
+/// 1. `inventory.obtain(device)`: absent → [`TxnError::UnknownDevice`]; unreadable record →
+///    [`TxnError::Device`];
+/// 2. `store.read_config(device, schema)`: `None` → [`TxnError::DeviceNotSynchronized`];
+///    other error (including `SchemaIncompatible`) → [`TxnError::Storage`];
+/// 3. B: `Wanted(b)` → `b`; `Edition(e)` → copy of A then
+///    `apply_edition(.., DefaultOperation::Merge)` (error → [`TxnError::Data`]);
+/// 4. [`compute_plan`] with the version of the copy as `version_base`.
 ///
-/// Les erreurs de `nos-devices` et du magasin sont rangées **explicitement** dans `Device` et
-/// `Storage` (aucun `From`).
+/// Errors of `nos-devices` and of the store are placed **explicitly** in `Device` and
+/// `Storage` (no `From`).
 ///
-/// Les `settings` viennent de l'appelant, qui les calcule sans connexion par
-/// `Device::offline_settings(&profile)` (WP105 ; `UnknownCapabilities` tant qu'aucun `<hello>`
-/// n'a été mémorisé : l'appelant range cette erreur dans [`TxnError::Device`]) ou, avec une
-/// session ouverte, par `session.settings()`.
+/// The `settings` come from the caller, who computes them
+/// without connection by `Device::offline_settings(&profile)` (WP105; `UnknownCapabilities` as long as no
+/// `<hello>` has been stored: the caller places this error in
+/// [`TxnError::Device`]) or, with an open session, by `session.settings()`.
 ///
 /// ```no_run
 /// use std::sync::Arc;

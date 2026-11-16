@@ -1,8 +1,8 @@
-//! Propriétés (`proptest`) de la couche OpenConfig (WP514T, contrat WP501 section 2.3).
+//! Properties (`proptest`) of the OpenConfig layer (WP514T, WP501 contract section 2.3).
 //!
-//! Les schémas YANG sont inventés et minimaux (même texte que `tests/openconfig.rs`) : aucun modèle
-//! OpenConfig n'est copié. Aucun fichier `proptest-regressions/` : un cas de régression trouvé
-//! devient un test ordinaire.
+//! The YANG schemas are invented and minimal (same text
+//! as `tests/openconfig.rs`): no OpenConfig model is copied. No `proptest-regressions/` file:
+//! a regression case found becomes an ordinary test.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, OnceLock};
@@ -292,7 +292,7 @@ fn profile_native() -> DeviceProfile {
     }
 }
 
-// ------------------------------------------------------------------ stratégies
+// ------------------------------------------------------------------ strategies
 
 fn port_name() -> impl Strategy<Value = String> {
     "[A-Za-z][A-Za-z0-9/.-]{0,30}".prop_map(|s| s)
@@ -454,7 +454,7 @@ fn intent_invalid() -> impl Strategy<Value = Intention> {
     ]
 }
 
-/// Intention valide ou non, avec les valeurs limites.
+/// Intent valid or not, with boundary values.
 fn intent_arbitrary() -> impl Strategy<Value = Intention> {
     prop_oneof![intent_valid(), intent_invalid()]
 }
@@ -477,7 +477,7 @@ proptest! {
         if let Ok(tree) = fragment {
             prop_assert!(tree.size() > 0);
             prop_assert!(validate(&tree, &OptionsValidation::default()).is_ok());
-            // Pure et déterministe.
+            // Pure and deterministic.
             let still = build_fragment(&ctx, &p, &intention);
             prop_assert_eq!(still, Ok(tree));
         }
@@ -489,7 +489,7 @@ proptest! {
         let ctx = context();
         let p = if native { profile_native() } else { profile_complete() };
         let function = intention.function().name().to_owned();
-        // Jamais de panique ; une erreur typée qui nomme la fonction, avant même la prise en charge.
+        // Never a panic; a typed error that names the function, before even handling it.
         let outcome = build_fragment(&ctx, &p, &intention);
         match outcome {
             Err(ConnectionError::IntentInvalid { function: f, field, reason }) => {

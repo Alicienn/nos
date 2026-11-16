@@ -1,37 +1,37 @@
-//! Identifiants stockés **chiffrés** (contrat J2 de WP203, corps de WP215).
+//! Credentials stored **encrypted** (WP203 J2 contract, WP215 body).
 //!
-//! L'utilisateur et le mot de passe SSH d'un équipement peuvent être gardés dans la fiche de
-//! l'inventaire, chiffrés avec **AES-256-GCM** (`BRIEF-SEC-2`, `NSO-DEVICE-AUTHGROUP-13`). Le magasin
-//! garde tout l'historique : un secret en clair y resterait pour toujours ; seul le chiffré y entre.
+//! The device user and SSH password may be kept in the inventory record, encrypted
+//! with **AES-256-GCM** (`BRIEF-SEC-2`, `NSO-DEVICE-AUTHGROUP-13`). The store keeps the entire history: a cleartext
+//! secret would remain there forever; only the encrypted form enters it.
 //!
-//! # Clé maîtresse
+//! # Master key
 //!
-//! 32 octets, **jamais dans le magasin, le dépôt, les traces ni les erreurs**. Sources, dans cet
-//! ordre ([`MasterKey::from_environment`]) :
+//! 32 bytes, **never in the store, the repository,
+//! traces or errors**. Sources, in this order ([`MasterKey::from_environment`]):
 //!
-//! 1. la variable d'environnement [`MASTER_KEY_VARIABLE`] (`NOS_CLE_MAITRESSE`) : 32 octets en
-//!    base 64 (alphabet standard, avec ou sans `=` final) ;
-//! 2. sinon le fichier désigné par [`MASTER_KEY_FILE_VARIABLE`] (`NOS_CLE_MAITRESSE_FICHIER`) :
-//!    le même texte (espaces et sauts de ligne de fin ignorés). Sous Unix, un fichier lisible par le
-//!    groupe ou les autres (`mode & 0o077 != 0`) est **refusé** (`InvalidMasterKey`).
+//! 1. the environment variable [`MASTER_KEY_VARIABLE`] (`NOS_CLE_MAITRESSE`): 32 bytes in base
+//!    64 (standard alphabet, with or without the trailing `=`);
+//! 2. otherwise the file designated by [`MASTER_KEY_FILE_VARIABLE`] (`NOS_CLE_MAITRESSE_FICHIER`): the same text
+//!    (trailing spaces and line breaks ignored). On Unix, a file
+//!    readable by the group or by others (`mode & 0o077 != 0`) is **refused** (`InvalidMasterKey`).
 //!
-//! Les deux variables données ensemble : `InvalidMasterKey` (ambiguïté). Aucune des deux :
-//! `AbsentMasterKey`, **dès** le premier usage des identifiants chiffrés (jamais plus tard).
+//! Both variables given together: `InvalidMasterKey` (ambiguity). Neither one: `AbsentMasterKey`,
+//! **as soon as** the first use of encrypted credentials (never later).
 //!
-//! # Chiffrement
+//! # Encryption
 //!
-//! `encrypt` produit `nonce (12 bytes aléatoires, neufs à chaque call) ‖ chiffré ‖ étiquette (16 bytes)`.
-//! Le texte clair est `length(u32 LE) ‖ user ‖ length(u32 LE) ‖ word de password` (UTF-8). La
-//! **donnée authentifiée** est `"nos-identifiers-v1" ‖ 0x00 ‖ identifier de l'équipement` : un chiffré
-//! copié dans la fiche d'un autre équipement est refusé (`DecryptionImpossible`), de même qu'un
-//! chiffré modifié, tronqué ou déchiffré avec une autre clé. Utilisateur et mot de passe doivent être
-//! **non vides** (`InvalidModification`).
+//! `encrypt` produces `nonce (12 bytes aléatoires, neufs à chaque call) ‖ chiffré ‖ étiquette (16 bytes)`. The plaintext is `length(u32 LE) ‖ user ‖ length(u32 LE) ‖ word de password` (UTF-8).
+//! The **authenticated data** is `"nos-identifiers-v1" ‖ 0x00 ‖ identifier de l'équipement`: a ciphertext
+//! copied into another device's record is refused
+//! (`DecryptionImpossible`), as is a ciphertext that is modified,
+//! truncated, or decrypted with another key. User and
+//! password must be **non-empty** (`InvalidModification`).
 //!
-//! # Aucun secret visible
+//! # No visible secret
 //!
-//! `Debug` et `Display` de [`MasterKey`], [`EncryptedCredentials`] et [`PlainCredentials`]
-//! n'écrivent jamais un octet de secret (`***` ou une taille). Les erreurs ne recopient ni le secret,
-//! ni la clé, ni un octet du chiffré.
+//! `Debug` and `Display` of [`MasterKey`], [`EncryptedCredentials`] and [`PlainCredentials`] never write a single
+//! byte of secret (`***` or a size). Errors copy neither the
+//! secret, nor the key, nor a byte of the ciphertext.
 //!
 //! ```no_run
 //! use nos_devices::identifiers::{encrypt, decrypt, MasterKey};
@@ -56,20 +56,20 @@ use nos_store::engine::DeviceId;
 
 use crate::errors::DeviceError;
 
-/// Variable d'environnement qui porte la clé maîtresse (32 octets en base 64).
+/// Environment variable that carries the master key (32 bytes in base 64).
 pub const MASTER_KEY_VARIABLE: &str = "NOS_CLE_MAITRESSE";
 
-/// Variable d'environnement qui désigne un fichier (hors dépôt) contenant la clé maîtresse.
+/// Environment variable that designates a file (outside the repository) containing the master key.
 pub const MASTER_KEY_FILE_VARIABLE: &str = "NOS_CLE_MAITRESSE_FICHIER";
 
-/// Taille de la clé maîtresse, en octets.
+/// Size of the master key, in bytes.
 pub const KEY_SIZE: usize = 32;
 
-/// Taille du nonce d'AES-GCM, en octets.
+/// Size of the AES-GCM nonce, in bytes.
 pub const NONCE_SIZE: usize = 12;
 
-/// Clé maîtresse AES-256. Pas de `Clone` ni de `PartialEq` (une copie de plus est une fuite de plus) ;
-/// `Debug` écrit `MasterKey(***)`.
+/// AES-256 master key. No `Clone` or `PartialEq` (one more
+/// copy is one more leak); `Debug` writes `MasterKey(***)`.
 ///
 /// ```
 /// use nos_devices::identifiers::MasterKey;
@@ -88,8 +88,8 @@ impl fmt::Debug for MasterKey {
 }
 
 impl MasterKey {
-    /// Construit la clé à partir de ses 32 octets (tests, coffre-fort futur) : **sans** lire
-    /// l'environnement.
+    /// Builds the key from its 32 bytes (tests, future
+    /// keystore): **without** reading the environment.
     ///
     /// ```
     /// use nos_devices::identifiers::MasterKey;
@@ -100,14 +100,14 @@ impl MasterKey {
         MasterKey { _bytes: bytes }
     }
 
-    /// Lit la clé dans l'environnement (règles du module). Appelée **une fois** par le serveur au
-    /// premier usage d'identifiants chiffrés.
+    /// Reads the key from the environment (module rules). Called **once**
+    /// by the server at the first use of encrypted credentials.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`DeviceError::AbsentMasterKey`] (aucune source), [`DeviceError::InvalidMasterKey`]
-    /// (base 64 invalide, longueur ≠ 32 octets, deux sources, fichier illisible ou lisible par tous ;
-    /// le message ne recopie jamais la valeur).
+    /// [`DeviceError::AbsentMasterKey`] (no source), [`DeviceError::InvalidMasterKey`] (invalid base 64, length ≠ 32
+    /// bytes, two sources, file unreadable or readable by
+    /// everyone; the message never copies the value).
     ///
     /// ```no_run
     /// use nos_devices::identifiers::MasterKey;
@@ -151,9 +151,9 @@ impl MasterKey {
         }
     }
 
-    /// Lit la clé dans un texte base 64 (celui de la variable ou du fichier).
+    /// Reads the key from a base 64 text (that of the variable or of the file).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`DeviceError::InvalidMasterKey`].
     ///
@@ -204,8 +204,8 @@ impl MasterKey {
     }
 }
 
-/// Identifiants chiffrés, tels que stockés dans la fiche (`nonce ‖ chiffré ‖ étiquette`). `Debug` :
-/// la taille seulement.
+/// Encrypted credentials, as stored in
+/// the record (`nonce ‖ chiffré ‖ étiquette`). `Debug`: the size only.
 ///
 /// ```
 /// use nos_devices::identifiers::EncryptedCredentials;
@@ -226,8 +226,8 @@ impl fmt::Debug for EncryptedCredentials {
 }
 
 impl EncryptedCredentials {
-    /// Enveloppe des octets lus dans une fiche. **Aucun contrôle** (un chiffré trop court est refusé
-    /// au déchiffrement : `DecryptionImpossible`).
+    /// Wrapper for bytes read from a record. **No check** (a
+    /// ciphertext that is too short is refused at decryption: `DecryptionImpossible`).
     ///
     /// ```
     /// let _c = nos_devices::identifiers::EncryptedCredentials::from_bytes(Vec::new());
@@ -236,7 +236,7 @@ impl EncryptedCredentials {
         EncryptedCredentials { bytes }
     }
 
-    /// Les octets à écrire dans la fiche.
+    /// The bytes to write to the record.
     ///
     /// ```
     /// # fn exemple(c: &nos_devices::identifiers::EncryptedCredentials) {
@@ -248,8 +248,8 @@ impl EncryptedCredentials {
     }
 }
 
-/// Identifiants déchiffrés, à n'utiliser que pour construire une cible SSH. `Debug` :
-/// `PlainCredentials { user: "***", password: "***" }`. Pas de `Display`.
+/// Decrypted credentials, to be used only to
+/// build an SSH target. `Debug`: `PlainCredentials { user: "***", password: "***" }`. No `Display`.
 ///
 /// ```no_run
 /// # fn exemple(c: &nos_devices::identifiers::PlainCredentials) {
@@ -271,7 +271,7 @@ impl fmt::Debug for PlainCredentials {
 }
 
 impl PlainCredentials {
-    /// Nom d'utilisateur.
+    /// User name.
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_devices::identifiers::PlainCredentials) {
@@ -282,7 +282,7 @@ impl PlainCredentials {
         &self.user
     }
 
-    /// Mot de passe.
+    /// Password.
     ///
     /// ```no_run
     /// # fn exemple(c: &nos_devices::identifiers::PlainCredentials) {
@@ -294,13 +294,13 @@ impl PlainCredentials {
     }
 }
 
-/// Chiffre `user` et `password` pour l'équipement `device` (règles du module). Deux
-/// appels avec les mêmes entrées donnent deux chiffrés **différents** (nonce frais).
+/// Encrypts `user` and `password` for device `device` (module rules). Two calls with
+/// the same inputs give two **different** ciphertexts (fresh nonce).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`DeviceError::InvalidModification`] (utilisateur ou mot de passe vide, ou de plus de 1 024
-/// octets).
+/// [`DeviceError::InvalidModification`] (empty user or password,
+/// or more than 1 024 bytes).
 ///
 /// ```no_run
 /// use nos_devices::identifiers::{encrypt, MasterKey};
@@ -369,13 +369,13 @@ pub fn encrypt(
     Ok(EncryptedCredentials::from_bytes(outcome))
 }
 
-/// Déchiffre. Échoue sans jamais rendre un secret faux ni vide.
+/// Decrypts. Fails without ever returning a wrong or empty secret.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`DeviceError::DecryptionImpossible`] : mauvaise clé, chiffré d'un autre équipement,
-/// modifié, tronqué (moins de 28 octets), texte clair mal formé. Le message ne contient ni le secret,
-/// ni la clé, ni un octet du chiffré.
+/// [`DeviceError::DecryptionImpossible`]: wrong key, ciphertext of another device, modified, truncated
+/// (fewer than 28 bytes), malformed plaintext. The message contains
+/// neither the secret, nor the key, nor a byte of the ciphertext.
 ///
 /// ```no_run
 /// use nos_devices::identifiers::{decrypt, MasterKey, EncryptedCredentials};
@@ -463,8 +463,8 @@ mod tests {
     // exigence: BRIEF-SEC-2
     #[test]
     fn base64_refuses_non_null_padding_bits() {
-        // 32 octets nuls encodés en base 64 sans remplissage ; le dernier symbole
-        // change seulement les bits inutilisés et ne doit pas être accepté.
+        // 32 zero bytes encoded in base 64 without padding; the last
+        // symbol only changes the unused bits and must not be accepted.
         let non_canonical_key = format!("{}B", "A".repeat(42));
         assert!(MasterKey::from_base64(&non_canonical_key).is_err());
     }

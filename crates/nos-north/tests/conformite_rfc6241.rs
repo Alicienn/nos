@@ -1,26 +1,26 @@
-//! Tests de conformité verrouillés (WP422T) : RFC 6241 (NETCONF), par la porte NETCONF :
-//! `OperationsNetconf` (opérations, filtres, verrous, `candidate`, commit confirmé) et le serveur SSH réel
-//! (`start_ssh_server` : `hello`, versions, session, identité).
+//! Locked conformance tests (WP422T): RFC 6241 (NETCONF), through the NETCONF listener:
+//! `OperationsNetconf` (operations, filters, locks, `candidate`, confirmed commit) and the real SSH server
+//! (`start_ssh_server`: `hello`, versions, session, identity).
 //!
-//! Banc en mémoire : `Core` de test (`running`, `candidate`, deux équipements, verrous, commit confirmé
-//! avec horloge simulée, historique) et client SSH brut ou client de `nos-testkit`. Les scénarios
-//! d'opérations (`verif_*`) sont partagés par les tests de plusieurs identifiants d'une même phrase.
-//! Les MUST de NACM (J7) et ceux du client sont classés `exigence-na` ; `:startup` et `:url` ne sont pas
-//! annoncés en J4.
+//! In-memory bench: `Core` test (`running`, `candidate`, two devices, locks, confirmed commit
+//! with simulated clock, history) and raw SSH client or `nos-testkit` client. The scenarios
+//! of operations (`verif_*`) are shared by the tests of several identifiers of the same sentence.
+//! The NACM (J7) MUSTs and the client's MUSTs are classified `exigence-na`; `:startup` and `:url` are not
+//! announced in J4.
 //!
-//! Test de panne (BRIEF-TEST-6) : `rfc6241_7_5_must_2` est répété avec une coupure brutale
-//! (`lock_abrupt_outage_never_mixed_state`) et avec deux écritures simultanées
+//! Failure test (BRIEF-TEST-6): `rfc6241_7_5_must_2` is repeated with an abrupt disconnect
+//! (`lock_abrupt_outage_never_mixed_state`) and with two simultaneous writes
 //! (`lock_concurrent_writes_never_mixed_state`).
 
-// exigence-na: RFC6241-4.1-MUST-1 L'émetteur normalise message-id (règle de l'émetteur de rpc (client))
-// exigence-na: RFC6241-4.3-MUST-2 reporté à WP710T (J7) : Pas d'information d'erreur sans droits
-// exigence-na: RFC6241-8.1-MUST-7 Règles du client sur session-id (règle client)
-// exigence-na: RFC6241-8.1-MUST-9 Règles du client sur session-id (règle client)
-// exigence-na: RFC6241-8.3.1-MUST-1 Le client suppose candidate partagé (règle client ; vérifié : candidate est bien partagé)
-// exigence-na: RFC6241-8.7.5.1-MUST-1 Valeurs startup en plus (:startup non annoncé)
-// exigence-na: RFC6241-8.8.3-MUST-1 Argument scheme de :url (:url non annoncé)
-// exigence-na: RFC6241-9-MUST-2 reporté à WP710T (J7) : Opérations globales limitées aux droits
-// exigence-na: RFC6241-9-MUST-3 reporté à WP710T (J7) : Opérations globales limitées aux droits
+// exigence-na: RFC6241-4.1-MUST-1 The sender normalizes message-id (rule of the rpc sender (client))
+// exigence-na: RFC6241-4.3-MUST-2 deferred to WP710T (J7): No error information without permissions
+// exigence-na: RFC6241-8.1-MUST-7 Client rules on session-id (client rule)
+// exigence-na: RFC6241-8.1-MUST-9 Client rules on session-id (client rule)
+// exigence-na: RFC6241-8.3.1-MUST-1 The client assumes a shared candidate (client rule; verified: candidate is indeed shared)
+// exigence-na: RFC6241-8.7.5.1-MUST-1 Extra startup values (:startup not announced)
+// exigence-na: RFC6241-8.8.3-MUST-1 Scheme argument of :url (:url not announced)
+// exigence-na: RFC6241-9-MUST-2 deferred to WP710T (J7): Global operations limited by permissions
+// exigence-na: RFC6241-9-MUST-3 deferred to WP710T (J7): Global operations limited by permissions
 
 #[cfg(test)]
 mod tests {
@@ -85,11 +85,11 @@ mod tests {
 
     const JSON: &str = "application/yang-data+json";
 
-    // ------------------------------------------------------------------ modèles YANG d'exemple (écrits par le projet)
+    // ------------------------------------------------------------------ sample YANG models (written by the project)
 
-    /// Module du « serveur » : container, leaf à `default` et à plage, leaf-list et list `ordered-by user`,
-    /// clé composée, `identityref`, `union`, `anyxml`, `must` avec `error-app-tag`, nœuds `config false`,
-    /// RPC avec et sans entrée ou sortie.
+    /// Server module: container, leaf with `default` and range, leaf-list and list `ordered-by user`,
+    /// composite key, `identityref`, `union`, `anyxml`, `must` with `error-app-tag`, nodes `config false`,
+    /// RPC with and without input or output.
     const EXAMPLE_YANG: &str = r#"module ex {
   yang-version 1.1;
   namespace "urn:nos:ex422";
@@ -182,7 +182,7 @@ mod tests {
 }
 "#;
 
-    /// Deuxième module : `augment` (préfixe de module au changement de module) et identité d'un autre
+    /// Second module: `augment` (module prefix at module change) and identity from another
     /// module (RFC 7951 §6.8).
     const EXAMPLE_AUG_YANG: &str = r#"module ex-aug {
   yang-version 1.1;
@@ -197,7 +197,7 @@ mod tests {
 }
 "#;
 
-    /// Module de déviation (RFC 8525 §4, RFC 7895 §2.2) : il ne désigne pas le module dévié lui-même.
+    /// Deviation module (RFC 8525 §4, RFC 7895 §2.2): it does not designate the deviated module itself.
     const EXAMPLE_DEV_YANG: &str = r#"module ex-dev {
   yang-version 1.1;
   namespace "urn:nos:ex422-dev";
@@ -210,7 +210,7 @@ mod tests {
 }
 "#;
 
-    /// Mini-modèle `ncs` : les équipements sont montés sous `devices/device/config`.
+    /// Mini model `ncs`: devices are mounted under `devices/device/config`.
     const NCS_YANG: &str = r#"module ncs {
   yang-version 1.1;
   namespace "urn:nos:ncs422";
@@ -226,7 +226,7 @@ mod tests {
 }
 "#;
 
-    /// Schéma d'un équipement.
+    /// Schema of a device.
     const DEVICE_YANG: &str = r#"module eq {
   yang-version 1.1;
   namespace "urn:nos:eq422";
@@ -285,7 +285,7 @@ mod tests {
         })
     }
 
-    // ------------------------------------------------------------------ aides : arbres de données
+    // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
         DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
@@ -309,7 +309,7 @@ mod tests {
             .and_then(|v| v.value().map(|x| x.canonical_form()))
     }
 
-    /// Contenu initial de `running` du serveur.
+    /// Initial content of `running` on the server.
     fn populate_server(a: &mut DataTree) {
         set(a, "/ex:top/nom", "coeur");
         create_node(a, "/ex:top/tags[.='rouge']");
@@ -349,7 +349,7 @@ mod tests {
         set(a, "/eq:interfaces/interface[name='eth0']/mtu", "1500");
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
     type Res<T> = Result<T, NorthError>;
 
@@ -396,14 +396,14 @@ mod tests {
         vec![("session-id".to_owned(), session.to_string())]
     }
 
-    /// La configuration d'un datastore : arbre du serveur et copie de chaque équipement.
+    /// Datastore configuration: server tree and copy of each device.
     #[derive(Clone)]
     struct Set {
         server: DataTree,
         devices: BTreeMap<DeviceId, DataTree>,
     }
 
-    /// Un commit confirmé en attente.
+    /// A pending confirmed commit.
     struct Confirmation {
         persist: Option<String>,
         deadline: u64,
@@ -412,14 +412,14 @@ mod tests {
         prior: Set,
     }
 
-    /// Un plan préparé par la porte (ce que `apply_plan` doit retrouver).
+    /// A plan prepared by the listener (what `apply_plan` must find again).
     struct Prepare {
         fingerprint: PlanFingerprint,
         desired: Set,
         from_candidate: bool,
     }
 
-    /// Un commit appliqué (ce que `apply_plan` a reçu).
+    /// An applied commit (what `apply_plan` received).
     #[derive(Clone)]
     struct Applied {
         message: String,
@@ -448,7 +448,7 @@ mod tests {
         candidate: Set,
         version_running: u64,
         base_candidate: u64,
-        /// Session qui a modifié `candidate` depuis la dernière synchronisation.
+        /// Session that modified `candidate` since the last sync.
         candidate_modified_by: Option<u32>,
         state: DataTree,
         locks: BTreeMap<&'static str, NorthboundLock>,
@@ -463,7 +463,7 @@ mod tests {
         history_log: Vec<CommitSummary>,
     }
 
-    /// Un commit de plus dans l'historique (numéro = version de `running`).
+    /// One more commit in the history (number = version of `running`).
     fn note_commit(state: &mut CoreState, author: &str, message: &str) {
         let number_value = state.version_running;
         state.history_log.push(CommitSummary {
@@ -480,7 +480,7 @@ mod tests {
         state: Mutex<CoreState>,
     }
 
-    /// Extrait du `path` de `tree` (ancêtres compris). `None` : le nœud n'existe pas.
+    /// Extract of the `path` of `tree` (ancestors included). `None`: the node does not exist.
     fn extract_path(tree: &DataTree, path: &DataPath) -> Option<DataTree> {
         if path.is_root() {
             return Some(tree.clone());
@@ -509,8 +509,8 @@ mod tests {
         has_entries.then_some(extracted)
     }
 
-    /// Validation complète (`must`, plages) ; `All` parce que `full_form` ajoute les défauts
-    /// `config false` de l'arbre.
+    /// Full validation (`must`, ranges); `All` because `full_form` adds the defaults
+    /// `config false` of the tree.
     fn options_validation() -> OptionsValidationComplete {
         OptionsValidationComplete {
             scope: Scope::All,
@@ -531,7 +531,7 @@ mod tests {
         Ok(())
     }
 
-    /// Applique des modifications à un jeu (sans valider).
+    /// Applies changes to a set (without validating).
     fn apply_modifications(set: &mut Set, modifications: Vec<NorthboundModification>) -> Res<()> {
         for m in modifications {
             let tree = match &m.device {
@@ -573,8 +573,8 @@ mod tests {
             .map_err(|e| NorthError::Transaction(Box::new(e)))
     }
 
-    /// Les écritures sont refusées si une **autre** session tient le verrou de `running` (et de
-    /// `candidate` si `candidate_also`).
+    /// Writes are refused if **another** session holds the lock on `running` (and of
+    /// `candidate` if `candidate_also`).
     fn verify_write(state: &CoreState, identity: &Identity, candidate_also: bool) -> Res<()> {
         let mut names = vec!["running"];
         if candidate_also {
@@ -659,7 +659,7 @@ mod tests {
             self.state.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        // ---- ce que les tests inspectent ou provoquent, hors du trait
+        // ---- what the tests inspect or trigger, outside the trait
 
         fn value_running(&self, path: &str) -> Option<String> {
             text_of(&self.acquire_lock().running.server, path)
@@ -697,7 +697,7 @@ mod tests {
             self.acquire_lock().confirmation.is_some()
         }
 
-        /// Un client a écrit `value` dans `running` (hors NETCONF) : un commit de plus.
+        /// A client wrote `value` in `running` (outside NETCONF): one more commit.
         fn set_running(&self, path: &str, value: &str) {
             let mut state = self.acquire_lock();
             set(&mut state.running.server, path, value);
@@ -709,7 +709,7 @@ mod tests {
             }
         }
 
-        /// Le temps passe de `seconds` : un commit confirmé échu est annulé.
+        /// Time passes by `seconds`: an expired confirmed commit is rolled back.
         fn advance(&self, seconds: u64) {
             let mut state = self.acquire_lock();
             state.now += seconds;
@@ -723,8 +723,8 @@ mod tests {
             }
         }
 
-        /// Redémarrage du serveur (le cœur reprend son stockage) : un commit confirmé non confirmé est
-        /// annulé au démarrage (RFC 6241 §8.4.1).
+        /// Server restart (the core resumes its storage): an unconfirmed confirmed commit is
+        /// rolled back at startup (RFC 6241 §8.4.1).
         fn restart_server(&self) {
             let mut state = self.acquire_lock();
             state.locks.clear();
@@ -735,7 +735,7 @@ mod tests {
             self.acquire_lock().refused_items.insert(device_id(name));
         }
 
-        // ---- écriture
+        // ---- write
 
         fn prepare_set(
             state: &mut CoreState,
@@ -955,7 +955,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ le trait Coeur
+    // ------------------------------------------------------------------ the Coeur trait
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
@@ -1314,7 +1314,7 @@ mod tests {
         }
     }
 
-    /// Authentificateur de test : un seul mot de passe pour tous les noms.
+    /// Test authenticator: a single password for all names.
     struct TestAuthenticator;
 
     impl Authenticator for TestAuthenticator {
@@ -1358,10 +1358,10 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ lecture du XML des réponses
+    // ------------------------------------------------------------------ reading XML of the responses
 
-    /// Un élément XML lu : nom local, espace de noms résolu, attributs (espace, nom local, valeur), texte
-    /// direct et enfants.
+    /// An XML element read: local name, resolved namespace, attributes (space, local name, value), direct text
+    /// and children.
     #[derive(Clone, Default)]
     struct Node {
         name: String,
@@ -1396,12 +1396,12 @@ mod tests {
             self.text.trim().to_owned()
         }
 
-        /// Texte de l'enfant `name`.
+        /// Text of child `name`.
         fn text_of(&self, name: &str) -> Option<String> {
             self.child(name).map(Node::net_text)
         }
 
-        /// Tous les descendants (profondeur d'abord) de nom local `name`.
+        /// All descendants (depth first) with local name `name`.
         fn descendants(&self, name: &str) -> Vec<&Node> {
             let mut found_all = Vec::new();
             for e in &self.children {
@@ -1420,7 +1420,7 @@ mod tests {
                 .map(|(_, _, v)| v.as_str())
         }
 
-        /// Noms locaux des enfants, dans l'ordre.
+        /// Local names of the children, in order.
         fn children_names(&self) -> Vec<String> {
             self.children.iter().map(|e| e.name.clone()).collect()
         }
@@ -1479,7 +1479,7 @@ mod tests {
         String::new()
     }
 
-    /// Fin (`>`) de la balise qui commence à `remains[0]`, hors guillemets.
+    /// End (`>`) of the tag starting at `remains[0]`, outside quotes.
     fn end_of_tag(remains: &str) -> Option<usize> {
         let mut quote: Option<char> = None;
         for (i, c) in remains.char_indices() {
@@ -1494,7 +1494,7 @@ mod tests {
         None
     }
 
-    /// Lit les attributs d'une balise : `(name qualifié, value)`.
+    /// Reads the attributes of a tag: `(name qualifié, value)`.
     fn read_attributes(mut s: &str) -> Result<Vec<(String, String)>, String> {
         let mut attrs = Vec::new();
         loop {
@@ -1521,7 +1521,7 @@ mod tests {
         }
     }
 
-    /// Un lecteur XML minimal (les réponses du serveur sont du XML bien formé).
+    /// A minimal XML reader (server responses are well-formed XML).
     fn parse_xml(text: &str) -> Result<Node, String> {
         let mut stack: Vec<Node> = Vec::new();
         let mut scopes: Vec<Vec<(String, String)>> = Vec::new();
@@ -1620,7 +1620,7 @@ mod tests {
         root.ok_or_else(|| "aucun élément".to_owned())
     }
 
-    /// Une réponse du serveur lue.
+    /// A server response read.
     struct Rep {
         raw: String,
         root: Node,
@@ -1684,19 +1684,19 @@ mod tests {
         assert!(!r.is_ok(), "pas de <ok/> avec une erreur : {}", r.raw);
     }
 
-    /// Le `<data>` de la réponse, ou échec du test.
+    /// The `<data>` of the response, or test failure.
     fn data_of(r: &Rep) -> &Node {
         r.data()
             .unwrap_or_else(|| panic!("<data> attendu : {}", r.raw))
     }
 
-    /// L'élément `top` du serveur dans `<data>`.
+    /// The `top` element of the server in `<data>`.
     fn top_of(r: &Rep) -> &Node {
         data_of(r)
             .child("top")
             .unwrap_or_else(|| panic!("<top> attendu : {}", r.raw))
     }
-    // ------------------------------------------------------------------ le banc
+    // ------------------------------------------------------------------ the bench
 
     struct Bench {
         core: Arc<TestCore>,
@@ -1739,7 +1739,7 @@ mod tests {
             }
         }
 
-        /// Une session fabriquée (hors registre) : numéro `id`.
+        /// A fabricated session (outside the registry): number `id`.
         fn session(&self, id: u32, name: &str) -> InfoSession {
             InfoSession {
                 id,
@@ -1756,7 +1756,7 @@ mod tests {
             }
         }
 
-        /// Envoie `<rpc>` avec `content` et lit la réponse.
+        /// Sends `<rpc>` with `content` and reads the response.
         async fn rpc(&self, session: &InfoSession, content: &str) -> Rep {
             let id = MESSAGES.fetch_add(1, Ordering::SeqCst);
             let message = format!("<rpc xmlns=\"{NS_BASE}\" message-id=\"{id}\">{content}</rpc>");
@@ -1772,7 +1772,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ constructeurs de requêtes
+    // ------------------------------------------------------------------ request builders
 
     fn get_config(source: &str, filter: &str) -> String {
         format!("<get-config><source><{source}/></source>{filter}</get-config>")
@@ -1821,7 +1821,7 @@ mod tests {
         )
     }
 
-    // ------------------------------------------------------------------ le banc SSH
+    // ------------------------------------------------------------------ the SSH bench
 
     struct SshBench {
         bench: Bench,
@@ -1927,7 +1927,7 @@ mod tests {
         Rep::from_text(&r.raw)
     }
 
-    /// Attend (au plus `max`) que `condition` soit vraie.
+    /// Waits (at most `max`) until `condition` is true.
     async fn wait(max: Duration, condition: impl Fn() -> bool) -> bool {
         let start = std::time::Instant::now();
         while start.elapsed() < max {
@@ -1939,7 +1939,7 @@ mod tests {
         condition()
     }
 
-    // ------------------------------------------------------------------ client SSH brut
+    // ------------------------------------------------------------------ raw SSH client
 
     struct Handle;
 
@@ -1956,7 +1956,7 @@ mod tests {
 
     const END_10: &[u8] = b"]]>]]>";
 
-    /// Connexion SSH authentifiée par mot de passe ; `Err` si elle échoue.
+    /// SSH connection authenticated by password; `Err` if it fails.
     async fn open_ssh(
         port: u16,
         name: &str,
@@ -1965,7 +1965,7 @@ mod tests {
         open_ssh_with(port, name, password, russh::Preferred::default()).await
     }
 
-    /// Comme `open_ssh`, avec les algorithmes que le client propose.
+    /// Same as `open_ssh`, with the algorithms the client proposes.
     async fn open_ssh_with(
         port: u16,
         name: &str,
@@ -1996,7 +1996,7 @@ mod tests {
         }
     }
 
-    /// Un canal SSH sur le sous-système `netconf` et tout ce qui y est reçu.
+    /// An SSH channel on subsystem `netconf` and everything received on it.
     struct Raw {
         _handle: russh::client::Handle<Handle>,
         channel: russh::Channel<russh::client::Msg>,
@@ -2023,7 +2023,7 @@ mod tests {
             })
         }
 
-        /// Attend un message du canal (au plus `timeout`) ; `false` après un délai sans rien.
+        /// Waits for a channel message (at most `timeout`); `false` after a timeout with nothing.
         async fn pump(&mut self, timeout: Duration) -> bool {
             match tokio::time::timeout(timeout, self.channel.wait()).await {
                 Err(_) => false,
@@ -2049,7 +2049,7 @@ mod tests {
             self.channel.data(bytes).await.is_ok()
         }
 
-        /// Attend que le flux reçu contienne `brand` ou que le canal finisse.
+        /// Waits until the received stream contains `brand` or the channel ends.
         async fn wait_marker(&mut self, brand: &[u8], timeout: Duration) -> bool {
             let limit = std::time::Instant::now() + timeout;
             while !self.everything.windows(brand.len()).any(|f| f == brand) && !self.end {
@@ -2062,7 +2062,7 @@ mod tests {
             self.everything.windows(brand.len()).any(|f| f == brand)
         }
 
-        /// Attend la fin du canal ; vrai si elle arrive avant `timeout`.
+        /// Waits for the channel to end; true if it happens before `timeout`.
         async fn wait_end(&mut self, timeout: Duration) -> bool {
             let limit = std::time::Instant::now() + timeout;
             while !self.end {
@@ -2093,7 +2093,7 @@ mod tests {
         format!("<rpc xmlns=\"{NS_BASE}\" message-id=\"{id}\">{content}</rpc>")
     }
 
-    /// Message encadré par morceaux (RFC 6242 §4.2).
+    /// Message framed in chunks (RFC 6242 §4.2).
     fn apply_frame_11(message: &str) -> Vec<u8> {
         let mut output = format!("\n#{}\n", message.len()).into_bytes();
         output.extend_from_slice(message.as_bytes());
@@ -2115,7 +2115,7 @@ mod tests {
         }
     }
 
-    /// Envoie un `<rpc>` en mode 1.0 et rend le texte de la réponse correspondante.
+    /// Sends a `<rpc>` in 1.0 mode and returns the text of the matching response.
     async fn exchange_10(raw: &mut Raw, id: &str, content: &str) -> String {
         let prior = raw.received().matches("]]>]]>").count();
         let mut message = rpc_raw(id, content).into_bytes();
@@ -2137,7 +2137,7 @@ mod tests {
     const BASE_11: &str = "urn:ietf:params:netconf:base:1.1";
 
     impl SshBench {
-        /// Canal brut sur le sous-système, hello du serveur lu, `hello` du client envoyé.
+        /// Raw channel on the subsystem, server hello read, client `hello` sent.
         async fn dialog(&self, name: &str, capabilities: &[&str]) -> Raw {
             let mut raw = Raw::netconf(self.port(), name, PASSWORD)
                 .await
@@ -2154,7 +2154,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ RESTCONF : requêtes et réponses
+    // ------------------------------------------------------------------ RESTCONF: requests and responses
 
     fn identity() -> Identity {
         Identity::new_value(
@@ -2202,8 +2202,8 @@ mod tests {
         }
     }
 
-    /// Répartit la requête comme le routeur de WP427 : opérations, découverte (YANG library et
-    /// monitoring), sinon données.
+    /// Dispatches the request like the WP427 router: operations, discovery (YANG library and
+    /// monitoring), otherwise data.
     async fn send_via(context: &ListenersContext, request: RestconfRequest) -> RestconfResponse {
         let path = request.uri.split('?').next().unwrap_or_default().to_owned();
         if path.starts_with("/restconf/operations") {
@@ -2234,7 +2234,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
     }
 
-    /// Le membre de `v` nommé `name`, avec ou sans préfixe de module.
+    /// The member of `v` named `name`, with or without module prefix.
     fn member<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
         v.as_object()?
             .iter()
@@ -2260,9 +2260,9 @@ mod tests {
             .to_owned()
     }
 
-    // ------------------------------------------------------------------ inventaire des exigences
+    // ------------------------------------------------------------------ requirements inventory
 
-    /// Identifiants `MUST` du fichier d'exigences de la RFC.
+    /// Identifiers `MUST` of the RFC requirements file.
     fn must_rfc(number_value: &str) -> Vec<String> {
         let path = format!(
             "{}/../../connaissances/exigences/rfc/RFC{number_value}.md",
@@ -2283,7 +2283,7 @@ mod tests {
         ids
     }
 
-    /// Identifiants cités dans le fichier de test par les commentaires de citation.
+    /// Identifiers cited in the test file by the citation comments.
     fn file_quotes(name: &str) -> BTreeSet<String> {
         let path = format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"));
         let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path} : {e}"));
@@ -2308,7 +2308,7 @@ mod tests {
         cites
     }
 
-    /// Chaque `MUST` de la RFC est cité par un test ou classé `exigence-na`.
+    /// Each `MUST` of the RFC is cited by a test or classified `exigence-na`.
     fn require_inventory(number_value: &str) {
         let cites = file_quotes(&format!("conformite_rfc{number_value}.rs"));
         let missing_list: Vec<String> = must_rfc(number_value)
@@ -2318,7 +2318,7 @@ mod tests {
         assert!(missing_list.is_empty(), "MUST non cités : {missing_list:?}");
     }
 
-    // ================================================================== RFC 6241 : scénarios communs
+    // ================================================================== RFC 6241: common scenarios
 
     async fn verify_cancel_commit_persist_id_false() -> Rep {
         let bench = Bench::new();
@@ -2349,7 +2349,7 @@ mod tests {
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("essai")
         );
-        // Le bon persist-id, depuis une autre session : annulé.
+        // The right persist-id, from another session: rolled back.
         wait_ok(
             &bench
                 .rpc(
@@ -2377,14 +2377,14 @@ mod tests {
             )
             .await,
         );
-        // Une autre session ne peut pas annuler.
+        // Another session cannot roll back.
         let r = rpc_ssh(&mut b, "<cancel-commit/>").await;
         wait_one_error(&r);
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
             Some("essai")
         );
-        // La même session annule : restauration.
+        // The same session rolls back: restore.
         wait_ok(&rpc_ssh(&mut a, "<cancel-commit/>").await);
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
@@ -2407,15 +2407,15 @@ mod tests {
             )
             .await,
         );
-        // Un mauvais persist-id est refusé et le commit reste en attente.
+        // A wrong persist-id is refused and the commit stays pending.
         let r = rpc_ssh(&mut b, "<commit><persist-id>zzz</persist-id></commit>").await;
         wait_error(&r, &["invalid-value"]);
         assert!(ssh.bench.core.confirmation_pending());
-        // Sans persist-id : refusé aussi (le commit a un persist).
+        // Without persist-id: refused too (the commit has a persist).
         let r = rpc_ssh(&mut b, "<commit/>").await;
         wait_one_error(&r);
         assert!(ssh.bench.core.confirmation_pending());
-        // Le bon persist-id, depuis une autre session : confirmé.
+        // The right persist-id, from another session: confirmed.
         wait_ok(&rpc_ssh(&mut b, "<commit><persist-id>abc</persist-id></commit>").await);
         assert!(!ssh.bench.core.confirmation_pending());
         ssh.bench.core.advance(1000);
@@ -2428,7 +2428,7 @@ mod tests {
     }
 
     async fn verify_confirmed_commit_restart() -> bool {
-        // Sans persist : l'arrêt du serveur ferme les sessions, le commit non confirmé est annulé.
+        // Without persist: server shutdown closes the sessions, the unconfirmed commit is rolled back.
         let ssh = SshBench::start().await;
         let mut a = ssh.connect("alice").await;
         wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>essai</nom>")).await);
@@ -2455,8 +2455,8 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&folder);
 
-        // Avec persist : le commit survit à l'arrêt du serveur et le redémarrage (reprise du stockage
-        // par le cœur) le restaure.
+        // With persist: the commit survives server shutdown and restart (storage resumed
+        // by the core) and restores it.
         let ssh = SshBench::start().await;
         let mut c = ssh.connect("carole").await;
         wait_ok(&rpc_ssh(&mut c, &edit_top("candidate", "", "<nom>durable</nom>")).await);
@@ -2517,14 +2517,14 @@ mod tests {
             applied_list[0].confirmed.as_ref().map(|c| c.timeout),
             Some(Duration::from_secs(2))
         );
-        // Une seconde après : pas trop tôt (échéance à 2 s).
+        // One second later: not too early (deadline at 2 s).
         bench.core.advance(1);
         assert_eq!(
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("essai")
         );
         assert!(bench.core.confirmation_pending());
-        // Trois secondes en tout : l'échéance est passée, tout revient à l'état d'avant.
+        // Three seconds in all: the deadline has passed, everything returns to the previous state.
         bench.core.advance(2);
         assert_eq!(
             bench.core.value_running("/ex:top/nom").as_deref(),
@@ -2548,14 +2548,14 @@ mod tests {
             )
             .await,
         );
-        // Une autre session ne confirme pas.
+        // Another session does not confirm.
         let r = rpc_ssh(&mut b, "<commit/>").await;
         wait_one_error(&r);
         assert!(ssh.bench.core.confirmation_pending());
-        // La même session confirme.
+        // The same session confirms.
         wait_ok(&rpc_ssh(&mut a, "<commit/>").await);
         assert!(!ssh.bench.core.confirmation_pending());
-        // Le délai passe : rien n'est annulé.
+        // The timeout passes: nothing is rolled back.
         ssh.bench.core.advance(1000);
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
@@ -2568,7 +2568,7 @@ mod tests {
 
     async fn verify_confirmed_commit_closed_session() -> bool {
         let ssh = SshBench::start().await;
-        // Sans persist : la fermeture de la session restaure la config.
+        // Without persist: closing the session restores the config.
         let mut a = ssh.connect("alice").await;
         wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>essai</nom>")).await);
         wait_ok(
@@ -2592,7 +2592,7 @@ mod tests {
             .await,
             "config restaurée à la fermeture de la session"
         );
-        // Avec persist : rien n'est restauré tant que le délai court.
+        // With persist: nothing is restored while the timeout runs.
         let mut c = ssh.connect("carole").await;
         wait_ok(&rpc_ssh(&mut c, &edit_top("candidate", "", "<nom>durable</nom>")).await);
         wait_ok(
@@ -2617,7 +2617,7 @@ mod tests {
             Some("durable")
         );
         assert!(ssh.bench.core.confirmation_pending());
-        // Le délai échu, le retour arrière a lieu.
+        // The timeout expired, the rollback takes place.
         ssh.bench.core.advance(601);
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
@@ -2647,7 +2647,7 @@ mod tests {
         );
         let r = bench.rpc(&a, "<commit/>").await;
         wait_one_error(&r);
-        // running et les équipements sont inchangés.
+        // running and the devices are unchanged.
         assert_eq!(
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("coeur")
@@ -2710,13 +2710,13 @@ mod tests {
                     .rpc(&a, &edit_top("candidate", "", "<nom>cand</nom>"))
                     .await,
             );
-            // B ne peut pas verrouiller un candidate modifié : on verrouille running ou on fait
-            // verrouiller candidate par B avant la modification d'A.
+            // B cannot lock a modified candidate: we lock running, or have B
+            // lock candidate before A's modification.
             if ds == "candidate" {
                 wait_ok(&bench.rpc(&a, "<discard-changes/>").await);
                 wait_ok(&bench.rpc(&b, &lock("candidate")).await);
-                // A écrit dans le cœur de test : candidate verrouillé par B, la modification est refusée,
-                // donc on prépare l'état par la modification du cœur avant le verrou.
+                // A writes to the test core: candidate locked by B, the modification is refused,
+                // so the state is prepared by modifying the core before the lock.
                 bench.core.set_running("/ex:top/niveau", "6");
             } else {
                 wait_ok(&bench.rpc(&b, &lock("running")).await);
@@ -2787,7 +2787,7 @@ mod tests {
     }
 
     async fn verify_model_app_tag_error_priority() -> Rep {
-        // Partie 1 : un rapport de validation dont le `must` porte un error-app-tag du modèle.
+        // Part 1: a validation report whose `must` carries a model error-app-tag.
         let report = ValidationReport {
             errors: vec![ValidationError {
                 path: cur_path("/ex:top/b"),
@@ -2810,7 +2810,7 @@ mod tests {
             "le tag du modèle prime : {xml}"
         );
 
-        // Partie 2 : de bout en bout, un edit-config qui viole ce `must`.
+        // Part 2: end to end, an edit-config that violates this `must`.
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let r = bench.rpc(&a, &edit_top("running", "", "<b>0</b>")).await;
@@ -2820,7 +2820,7 @@ mod tests {
     }
 
     async fn verify_complete_rpc_error() -> bool {
-        // Partie 1 : la fonction pure écrit tous les champs et recopie tous les attributs du <rpc>.
+        // Part 1: the pure function writes all fields and copies all attributes of the <rpc>.
         let attributes = vec![
             ("message-id".to_owned(), "7".to_owned()),
             ("xmlns".to_owned(), NS_BASE.to_owned()),
@@ -2861,7 +2861,7 @@ mod tests {
         );
         assert!(rep.root.child("ok").is_none(), "{xml}");
 
-        // Partie 2 : un message illisible donne un rpc-error, pas un silence ni une panique.
+        // Part 2: an unreadable message gives an rpc-error, not silence nor a panic.
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let r = bench
@@ -2895,7 +2895,7 @@ mod tests {
             rep.raw
         );
 
-        // Un <rpc> sans message-id : missing-attribute (contrat de `parse_rpc`).
+        // An <rpc> without message-id: missing-attribute (contract of `parse_rpc`).
         let r = bench
             .ops
             .process_rpc(
@@ -2910,7 +2910,7 @@ mod tests {
             "{}",
             rep.raw
         );
-        // La fonction pure rend la même erreur.
+        // The pure function returns the same error.
         let direct = parse_rpc(format!("<rpc xmlns=\"{NS_BASE}\"><get/></rpc>").as_bytes());
         assert!(
             matches!(
@@ -2934,8 +2934,8 @@ mod tests {
     async fn verify_filter_content_with_children() -> Rep {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // `item` porte du texte ET un élément enfant : ce n'est pas un nœud de correspondance mais un
-        // nœud conteneur : les trois entrées sont rendues avec leur mtu.
+        // `item` carries text AND a child element: this is not a match node but a
+        // container node: the three entries are returned with their mtu.
         let r = bench
             .rpc(
                 &a,
@@ -2955,7 +2955,7 @@ mod tests {
     async fn verify_filter_content_only_spaces() -> Rep {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // « nom » ne contient que des espaces : nœud de sélection, pas une correspondance de contenu.
+        // "name" contains only spaces: selection node, not a content match.
         let r = bench
             .rpc(&a, &get_config("running", &filter_top("<nom>   </nom>")))
             .await;
@@ -2972,7 +2972,7 @@ mod tests {
     async fn verify_filter_attribute_matching() -> Rep {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // Une donnée YANG n'a aucun attribut XML : un filtre qui en exige un ne retient aucune entrée.
+        // A YANG data item has no XML attribute: a filter that requires one selects no entry.
         let r = bench
             .rpc(
                 &a,
@@ -2984,7 +2984,7 @@ mod tests {
             "aucune entrée ne porte l'attribut : {}",
             r.raw
         );
-        // Sans l'attribut, les trois entrées sont rendues (le témoin que le filtre est bien lu).
+        // Without the attribute, the three entries are returned (the witness that the filter is read).
         let r = bench
             .rpc(&a, &get_config("running", &filter_top("<item/>")))
             .await;
@@ -3061,7 +3061,7 @@ mod tests {
         let a = bench.session(101, "alice");
         let b = bench.session(102, "bob");
         wait_ok(&bench.rpc(&a, &lock("running")).await);
-        // Une autre session NETCONF ne peut pas écrire.
+        // Another NETCONF session cannot write.
         let r = bench
             .rpc(&b, &edit_top("running", "", "<nom>pirate</nom>"))
             .await;
@@ -3070,8 +3070,8 @@ mod tests {
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("coeur")
         );
-        // Le verrou est celui du cœur, partagé avec les autres portes : une écriture par la CLI ou
-        // RESTCONF (identité sans la session de A) est refusée aussi.
+        // The lock is the core's, shared with the other listeners: a write by the CLI or
+        // RESTCONF (identity without A's session) is refused too.
         let lock = bench.core.lock(Datastore::Running);
         assert_eq!(lock.map(|v| v.session), Some(101));
         let restconf = Identity::new_value(
@@ -3091,7 +3091,7 @@ mod tests {
             ),
             "{denial:?}"
         );
-        // La session A qui tient le verrou écrit normalement.
+        // The session A holding the lock writes normally.
         wait_ok(
             &bench
                 .rpc(&a, &edit_top("running", "", "<nom>alice</nom>"))
@@ -3108,10 +3108,10 @@ mod tests {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let b = bench.session(102, "bob");
-        // candidate est propre : le verrou passe (le témoin), puis est rendu.
+        // candidate is clean: the lock passes (the witness), then is released.
         wait_ok(&bench.rpc(&b, &lock("candidate")).await);
         wait_ok(&bench.rpc(&b, &unlock("candidate")).await);
-        // A modifie candidate : le verrou de B est refusé.
+        // A modifies candidate: B's lock is refused.
         wait_ok(
             &bench
                 .rpc(&a, &edit_top("candidate", "", "<nom>cand</nom>"))
@@ -3125,7 +3125,7 @@ mod tests {
 
     async fn verify_lock_released_at_session_end() -> bool {
         let ssh = SshBench::start().await;
-        // Fermeture propre : close-session.
+        // Clean close: close-session.
         let mut a = ssh.connect("alice").await;
         let id_a = a.id_session();
         wait_ok(&rpc_ssh(&mut a, &lock("running")).await);
@@ -3143,7 +3143,7 @@ mod tests {
             .await,
             "le verrou est libéré à la fermeture de la session"
         );
-        // Coupure : la connexion tombe sans close-session.
+        // Disconnect: the connection drops without close-session.
         let mut b = ssh.connect("bob").await;
         wait_ok(&rpc_ssh(&mut b, &lock("candidate")).await);
         assert!(ssh.bench.core.lock(Datastore::Candidate).is_some());
@@ -3197,7 +3197,7 @@ mod tests {
         let a = bench.session(101, "alice");
         let b = bench.session(102, "bob");
         wait_ok(&bench.rpc(&a, &lock("running")).await);
-        // Un autre ne peut pas rendre le verrou de A.
+        // Another cannot release A's lock.
         let r = bench.rpc(&b, &unlock("running")).await;
         wait_one_error(&r);
         assert_eq!(
@@ -3206,7 +3206,7 @@ mod tests {
         );
         wait_ok(&bench.rpc(&a, &unlock("running")).await);
         assert!(bench.core.lock(Datastore::Running).is_none());
-        // Verrou non tenu : operation-failed.
+        // Lock not held: operation-failed.
         let r = bench.rpc(&a, &unlock("running")).await;
         wait_error(&r, &["operation-failed"]);
         r
@@ -3220,7 +3220,7 @@ mod tests {
         );
         let r = bench.rpc(&a, &get_config("running", &filter)).await;
         assert!(r.errors().is_empty(), "{}", r.raw);
-        // Les ancêtres sont encodés d'abord : <data><top><item>...
+        // Ancestors are encoded first: <data><top><item>...
         let top = top_of(&r);
         assert_eq!(
             top.children_names(),
@@ -3230,7 +3230,7 @@ mod tests {
         );
         let items = top.named_children("item");
         assert_eq!(items.len(), 1, "{}", r.raw);
-        // La clé qui identifie l'entrée est encodée aussi, bien que non sélectionnée.
+        // The key that identifies the entry is encoded too, although not selected.
         assert_eq!(
             items[0].text_of("name").as_deref(),
             Some("eth1"),
@@ -3267,7 +3267,7 @@ mod tests {
             let r = bench.rpc(&a, &get_config("running", &filter)).await;
             wait_error(&r, &["invalid-value"]);
         }
-        // Un ensemble de nœuds est accepté (le témoin).
+        // A set of nodes is accepted (the witness).
         let filter =
             format!("<filter type=\"xpath\" select=\"/ex:top/ex:nom\" xmlns:ex=\"{NS_EXAMPLE}\"/>");
         let r = bench.rpc(&a, &get_config("running", &filter)).await;
@@ -3508,7 +3508,7 @@ mod tests {
 
     const UNKNOWN_VALUE: &str = "urn:example:params:netconf:capability:inconnue:1.0";
 
-    /// Les capacités du `hello` du serveur vues par un client SSH ordinaire.
+    /// Capabilities of the server's `hello` seen by an ordinary SSH client.
     async fn capabilities_of_hello() -> Vec<String> {
         let ssh = SshBench::start().await;
         let a = ssh.connect("alice").await;
@@ -3541,15 +3541,15 @@ mod tests {
     async fn rfc6241_1_3_must_1() {
         let capabilities = capabilities_of_hello().await;
         let base = "urn:ietf:params:netconf:capability:";
-        // `:confirmed-commit` dépend de `:candidate`, `:validate` de rien : tout ce dont dépend une
-        // capacité annoncée est annoncé.
+        // `:confirmed-commit` depends on `:candidate`, `:validate` on nothing: everything an announced
+        // capability depends on is announced.
         assert!(has_capability(&capabilities, &format!("{base}confirmed-commit")));
         assert!(
             has_capability(&capabilities, &format!("{base}candidate")),
             "{capabilities:?}"
         );
         assert!(has_capability(&capabilities, &format!("{base}validate")));
-        // `:startup` et `:url` ne sont pas annoncées (donc leurs dépendances non plus).
+        // `:startup` and `:url` are not announced (so neither are their dependencies).
         assert!(!has_capability(&capabilities, &format!("{base}startup")));
         assert!(!has_capability(&capabilities, &format!("{base}url")));
     }
@@ -3559,8 +3559,8 @@ mod tests {
     async fn rfc6241_1_3_must_2() {
         let capabilities = capabilities_of_hello().await;
         assert!(!capabilities.is_empty());
-        // Aucun nom de capacité en double, aucune capacité propre au projet hors de son espace de noms :
-        // en J4 toutes sont celles de l'IETF.
+        // No duplicate capability name, no project-specific capability outside its namespace:
+        // in J4 all are the IETF's.
         let uniques: BTreeSet<&String> = capabilities.iter().collect();
         assert_eq!(uniques.len(), capabilities.len(), "{capabilities:?}");
         for c in &capabilities {
@@ -3576,8 +3576,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_2_must_1() {
         let ssh = SshBench::start().await;
-        // Le transport sait que le serveur est le serveur : il envoie un `hello` de serveur (avec
-        // `session-id`) avant tout message du client.
+        // The transport knows the server is the server: it sends a server `hello` (with
+        // `session-id`) before any client message.
         let mut raw = Raw::netconf(ssh.port(), "alice", PASSWORD)
             .await
             .unwrap_or_else(|e| panic!("{e}"));
@@ -3588,7 +3588,7 @@ mod tests {
         ssh.stop().await;
     }
 
-    /// Trois `<rpc>` dans la même écriture : effets et réponses dans l'ordre.
+    /// Three `<rpc>` in the same write: effects and responses in order.
     async fn verify_three_rpcs_in_order() -> bool {
         let ssh = SshBench::start().await;
         let mut raw = ssh.dialog("alice", &[BASE_10]).await;
@@ -3614,7 +3614,7 @@ mod tests {
             "{received}"
         );
         assert_eq!(received.matches("<ok/>").count(), 3, "{received}");
-        // Traitées en série : la dernière écriture l'emporte.
+        // Processed serially: the last write wins.
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
             Some("c")
@@ -3672,9 +3672,9 @@ mod tests {
             let outcome = open_ssh_with(bench.port(), "alice", PASSWORD, prefs).await;
             assert!(outcome.is_err(), "{name} doit être refusé");
         }
-        // Témoin : les algorithmes par défaut (chiffrés, authentifiés) passent.
+        // Witness: the default algorithms (ciphers, authenticated) pass.
         assert!(open_ssh(bench.port(), "alice", PASSWORD).await.is_ok());
-        // La liste du serveur ne contient que des chiffrements authentifiés (AEAD).
+        // The server list contains only authenticated ciphers (AEAD).
         for c in SshAlgorithms::by_default().encryption() {
             assert!(
                 c.contains("gcm") || c.contains("poly1305"),
@@ -3703,7 +3703,7 @@ mod tests {
         let ssh = SshBench::start().await;
         let mut a = ssh.connect("alice").await;
         let mut b = ssh.connect("bob").await;
-        // L'identité de chaque session est celle de la connexion SSH.
+        // The identity of each session is that of the SSH connection.
         let r = rpc_ssh(&mut a, &get_monitoring("<sessions/>")).await;
         let names: BTreeSet<String> = data_of(&r)
             .descendants("session")
@@ -3720,7 +3720,7 @@ mod tests {
         ssh.stop().await;
     }
 
-    /// Une écriture faite dans une session SSH est signée du nom SSH de la session.
+    /// A write made in an SSH session is signed with the SSH name of the session.
     async fn authors_commits(ssh: &SshBench) -> Vec<String> {
         let identity = Identity::new_value(
             "controle",
@@ -3746,8 +3746,8 @@ mod tests {
         let mut a = ssh.connect("alice").await;
         let r = rpc_ssh(&mut a, &edit_top("running", "", "<nom>par-alice</nom>")).await;
         assert!(r.is_ok(), "{}", r.raw);
-        // Le nom d'utilisateur SSH est celui que reçoivent les couches NETCONF et le cœur.
-        // Le premier commit est celui de la configuration initiale du banc (`system`).
+        // The SSH username is the one received by the NETCONF layers and the core.
+        // The first commit is that of the bench's initial configuration (`system`).
         assert_eq!(
             authors_commits(&ssh).await,
             vec!["systeme".to_owned(), "alice".to_owned()]
@@ -3761,7 +3761,7 @@ mod tests {
         let ssh = SshBench::start().await;
         let mut a = ssh.connect("alice").await;
         let mut b = ssh.connect("bob").await;
-        // Dans chaque session l'identité reste celle de l'ouverture, entre des écritures qui se mêlent.
+        // In each session the identity remains that of the opening, across interleaved writes.
         for (n, (session, name)) in [(0, "a1"), (1, "b1"), (0, "a2"), (1, "b2")]
             .into_iter()
             .enumerate()
@@ -3776,7 +3776,7 @@ mod tests {
         }
         assert_eq!(
             authors_commits(&ssh).await,
-            // Le premier commit est celui de la configuration initiale du banc (`system`).
+            // The first commit is that of the bench's initial configuration (`system`).
             vec!["systeme", "alice", "bob", "alice", "bob"]
         );
         ssh.stop().await;
@@ -3792,7 +3792,7 @@ mod tests {
         ssh.stop().await;
     }
 
-    /// Décode le premier message en morceaux (RFC 6242 §4.2) du flux reçu après `since`.
+    /// Decodes the first chunk-framed message (RFC 6242 §4.2) of the stream received after `since`.
     fn read_message_11(bytes: &[u8]) -> Option<String> {
         let text = String::from_utf8_lossy(bytes).into_owned();
         let mut remains = text.as_str();
@@ -3813,7 +3813,7 @@ mod tests {
         }
     }
 
-    /// Envoie un `<rpc>` en morceaux (les deux côtés annoncent 1.1) et rend le texte de la réponse.
+    /// Sends a `<rpc>` in chunks (both sides announce 1.1) and returns the response text.
     async fn exchange_11_after_hello(raw: &mut Raw, id: &str, content: &str) -> String {
         let brand = raw.everything.len();
         assert!(raw.send(&apply_frame_11(&rpc_raw(id, content))).await);
@@ -3832,7 +3832,7 @@ mod tests {
         }
     }
 
-    /// Message traité directement par `process_rpc` (hors du transport).
+    /// Message handled directly by `process_rpc` (outside the transport).
     async fn process_raw(bench: &Bench, bytes: &[u8]) -> (String, bool) {
         let session = bench.session(101, "alice");
         let r = bench.ops.process_rpc(bytes, &session).await;
@@ -3853,8 +3853,8 @@ mod tests {
         ];
         for bytes in malformed_forms {
             let (xml, closed) = process_raw(&bench, bytes).await;
-            // Un message mal formé ou non UTF-8 : `malformed-message`, ou rien si aucune réponse n'est
-            // possible, et alors la session est fermée.
+            // A malformed or non-UTF-8 message: `malformed-message`, or nothing if no response
+            // is possible, and then the session is closed.
             assert!(
                 xml.contains("malformed-message") || (xml.is_empty() && closed),
                 "{} : {xml}",
@@ -3862,7 +3862,7 @@ mod tests {
             );
             assert!(!xml.contains("<ok/>"), "{xml}");
         }
-        // Un message bien formé, lui, est traité.
+        // A well-formed message, on the other hand, is processed.
         let a = bench.session(101, "alice");
         let r = bench.rpc(&a, "<get/>").await;
         assert!(r.errors().is_empty(), "{}", r.raw);
@@ -3873,7 +3873,7 @@ mod tests {
     async fn rfc6241_3_must_2() {
         let ssh = SshBench::start().await;
         let mut raw = ssh.dialog("alice", &[BASE_10]).await;
-        // Aucun `message-id` ne peut être lu : aucune réponse n'est possible, la session se ferme.
+        // No `message-id` can be read: no response is possible, the session is closed.
         let mut message = b"<<< pas du xml".to_vec();
         message.extend_from_slice(END_10);
         assert!(raw.send(&message).await);
@@ -3933,7 +3933,7 @@ mod tests {
         assert_eq!(rep.root.name, "rpc-reply", "{xml}");
         assert_eq!(rep.root.attribute("", "message-id"), Some("7"), "{xml}");
         assert_eq!(rep.root.attribute("urn:autre", "attr"), Some("v"), "{xml}");
-        // Même chose pour une réponse d'erreur.
+        // Same for an error response.
         let message = format!(
             "<rpc xmlns=\"{NS_BASE}\" message-id=\"8\" xmlns:x=\"urn:autre\" x:attr=\"w\"><operation-inconnue/></rpc>"
         );
@@ -3968,7 +3968,7 @@ mod tests {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         wait_ok(&bench.rpc(&a, &lock("running")).await);
-        // RESTCONF (autre porte, sans la session de A) : écriture refusée, `409`.
+        // RESTCONF (another listener, without A's session): write refused, `409`.
         let r = bench
             .send(put("/restconf/data/ex:top/nom", r#"{"ex:nom":"pirate"}"#))
             .await;
@@ -3982,7 +3982,7 @@ mod tests {
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("coeur")
         );
-        // Une écriture par une autre session du cœur (CLI) est refusée de même.
+        // A write by another session of the core (CLI) is refused likewise.
         let cli = Identity::new_value("carole", Method::Password, test_address(), Listener::Cli)
             .with_session(77);
         let denial = bench.core.prepare_plan(&cli, Vec::new()).await;
@@ -3996,7 +3996,7 @@ mod tests {
             ),
             "{denial:?}"
         );
-        // Le détenteur écrit normalement.
+        // The holder writes normally.
         wait_ok(
             &bench
                 .rpc(&a, &edit_top("running", "", "<nom>alice</nom>"))
@@ -4004,7 +4004,7 @@ mod tests {
         );
     }
 
-    // Test de panne (BRIEF-TEST-6) : une session qui coupe brutalement ne laisse ni verrou ni état mélangé.
+    // Failure test (BRIEF-TEST-6): a session that disconnects abruptly leaves neither lock nor mixed state.
     // exigence: RFC6241-7.5-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn lock_abrupt_outage_never_mixed_state() {
@@ -4014,7 +4014,7 @@ mod tests {
         let mut b = ssh.connect("bob").await;
         let r = rpc_ssh(&mut b, &edit_top("running", "", "<nom>bob</nom>")).await;
         wait_error(&r, &["in-use", "lock-denied"]);
-        // A coupe sans `close-session`.
+        // A disconnects without `close-session`.
         drop(a);
         assert!(
             wait(Duration::from_secs(10), || ssh
@@ -4025,7 +4025,7 @@ mod tests {
             .await,
             "verrou libéré à la coupure"
         );
-        // Rien n'a été écrit entre-temps ; B peut écrire maintenant, et son écriture est entière.
+        // Nothing was written in the meantime; B can write now, and its write is whole.
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
             Some("coeur")
@@ -4038,7 +4038,7 @@ mod tests {
         ssh.stop().await;
     }
 
-    // Test de panne (BRIEF-TEST-6) : deux sessions écrivent en même temps pendant un verrou.
+    // Failure test (BRIEF-TEST-6): two sessions write at the same time during a lock.
     // exigence: RFC6241-7.5-MUST-2
     #[tokio::test]
     async fn lock_concurrent_writes_never_mixed_state() {
@@ -4058,7 +4058,7 @@ mod tests {
         );
         assert_eq!(bench.core.value_running("/ex:top/niveau"), None);
         assert!(bench.core.applied_list().is_empty());
-        // A, qui tient le verrou, écrit : état entier, jamais un mélange.
+        // A, holding the lock, writes: state is whole, never a mixture.
         wait_ok(
             &bench
                 .rpc(
@@ -4081,7 +4081,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_8_must_1() {
         let ssh = SshBench::start().await;
-        // Une capacité inconnue dans le `hello` du client est ignorée : la session est normale.
+        // An unknown capability in the client's `hello` is ignored: the session is normal.
         let mut raw = ssh.dialog("alice", &[BASE_10, UNKNOWN_VALUE]).await;
         let response = exchange_10(&mut raw, "1", "<get/>").await;
         assert!(response.contains("<data"), "{response}");
@@ -4093,7 +4093,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_8_must_2() {
         let capabilities = capabilities_of_hello().await;
-        // Aucune forme courte (`candidate`, `:candidate`) : des URI complets seulement.
+        // No short form (`candidate`, `:candidate`): full URIs only.
         for c in &capabilities {
             assert!(c.starts_with("urn:ietf:params:"), "forme courte : {c}");
         }
@@ -4108,7 +4108,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_8_1_must_1() {
         let ssh = SshBench::start().await;
-        // Le serveur envoie son hello ; un `rpc` avant le hello du client n'est pas traité.
+        // The server sends its hello; a `rpc` before the client's hello is not processed.
         let mut raw = Raw::netconf(ssh.port(), "alice", PASSWORD)
             .await
             .unwrap_or_else(|e| panic!("{e}"));
@@ -4137,7 +4137,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_8_1_must_3() {
         let ssh = SshBench::start().await;
-        // Aucune version de base commune : la session est terminée, aucune requête n'est traitée.
+        // No common base version: the session ends, no request is processed.
         for capabilities in [
             vec!["urn:ietf:params:netconf:base:1.2"],
             vec!["urn:ietf:params:netconf:capability:candidate:1.0"],
@@ -4152,7 +4152,7 @@ mod tests {
             );
             assert!(!raw.received().contains("<data"), "{}", raw.received());
         }
-        // Témoin : une version commune suffit.
+        // Witness: one common version is enough.
         let mut raw = ssh.dialog("alice", &[BASE_10]).await;
         let response = exchange_10(&mut raw, "1", "<get/>").await;
         assert!(response.contains("<data"), "{response}");
@@ -4163,7 +4163,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_8_1_must_5() {
         let ssh = SshBench::start().await;
-        // Les deux côtés annoncent 1.0 et 1.1 : la version la plus haute (morceaux) est utilisée.
+        // Both sides announce 1.0 and 1.1: the highest version (chunked) is used.
         let mut raw = ssh.dialog("alice", &[BASE_10, BASE_11]).await;
         let brand = raw.everything.len();
         assert!(raw.send(&apply_frame_11(&rpc_raw("1", "<get/>"))).await);
@@ -4178,7 +4178,7 @@ mod tests {
             String::from_utf8_lossy(response)
         );
         assert!(!response.ends_with(END_10));
-        // Avec 1.0 seulement : mode 1.0.
+        // With 1.0 only: 1.0 mode.
         let mut old = ssh.dialog("bob", &[BASE_10]).await;
         let response = exchange_10(&mut old, "1", "<get/>").await;
         assert!(response.contains("<data"), "{response}");
@@ -4214,7 +4214,7 @@ mod tests {
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(raw.wait_marker(END_10, Duration::from_secs(10)).await);
-        // Un `hello` de client qui porte un `session-id` : la session est terminée.
+        // A client `hello` carrying a `session-id`: the session ends.
         let mut hello = format!(
             "<hello xmlns=\"{NS_BASE}\"><capabilities><capability>{BASE_10}</capability></capabilities><session-id>4</session-id></hello>"
         )
@@ -4232,7 +4232,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_8_1_must_10() {
         let ssh = SshBench::start().await;
-        // Le serveur n'attend pas le `hello` du client pour envoyer le sien.
+        // The server does not wait for the client's `hello` before sending its own.
         let start = std::time::Instant::now();
         let mut raw = Raw::netconf(ssh.port(), "alice", PASSWORD)
             .await
@@ -4247,9 +4247,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_9_must_1() {
         let ssh = SshBench::start().await;
-        // Authentification disponible : pas de session sans elle...
+        // Authentication available: no session without it...
         assert!(open_ssh(ssh.port(), "alice", "faux").await.is_err());
-        // ... et confidentialité : SSH, avec des chiffrements authentifiés seulement.
+        // ... and confidentiality: SSH, with authenticated ciphers only.
         for c in SshAlgorithms::by_default().encryption() {
             assert!(c.contains("gcm") || c.contains("poly1305"), "{c}");
         }
@@ -4262,7 +4262,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_a_must_1() {
         let ssh = SshBench::start().await;
-        // Un client `base:1.0` qui envoie un XML faux ne reçoit jamais `malformed-message`.
+        // A client `base:1.0` that sends malformed XML never receives `malformed-message`.
         let mut raw = ssh.dialog("alice", &[BASE_10]).await;
         let mut message =
             format!("<rpc xmlns=\"{NS_BASE}\" message-id=\"9\"><get></rpc>").into_bytes();
@@ -4272,7 +4272,7 @@ mod tests {
         let received = raw.received();
         assert!(!received.contains("malformed-message"), "{received}");
         assert!(!received.contains("<ok/>"), "{received}");
-        // Le serveur a répondu autrement ou fermé la session : pas de silence sur une session ouverte.
+        // The server answered otherwise or closed the session: no silence on an open session.
         assert!(raw.end || received.contains("rpc-error"), "{received}");
         ssh.stop().await;
     }

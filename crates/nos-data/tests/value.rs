@@ -1,6 +1,6 @@
-//! Tests d'acceptation (WP112T) : valeurs typées et formes canoniques de `nos_data::value`.
+//! Acceptance tests (WP112T): typed values and canonical forms of `nos_data::value`.
 //!
-//! Les propriétés (V15, V16) sont dans `prop_arbre.rs`. Le module YANG est inventé pour ces tests.
+//! The properties (V15, V16) are in `prop_arbre.rs`. The YANG module is invented for these tests.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -133,7 +133,7 @@ fn chains(names: &[&str]) -> Vec<String> {
 // exigence: RFC7950-8.1-MUST-6
 #[test]
 fn v01_integers_bounds() {
-    // (chemin, min, max, sous le min, au-dessus du max, valeur min, valeur max)
+    // (path, min, max, below the min, above the max, min value, max value)
     let case: Vec<(&str, &str, &str, &str, &str, DataValue, DataValue)> = vec![
         (
             "/t-donnees:racine/voisin/poids",
@@ -346,14 +346,14 @@ fn v10_identityref() {
     assert_eq!(v.canonical_form(), "t-aug:rapide");
     refused(kind, "t-donnees:type-if");
     refused(kind, "t-inconnu:x");
-    // Sans préfixe : accepté si l'identité est celle du module du nœud.
+    // Without prefix: accepted if the identity is that of the node's module.
     let v = accepted(kind, "ethernet");
     assert_eq!(
         v,
         DataValue::Identityref(Identity::new_value("t-donnees", "ethernet"))
     );
     assert_eq!(v.canonical_form(), "t-donnees:ethernet");
-    // `fast` est une identité de t-aug : refusée sans module.
+    // `fast` is an identity of t-aug: refused without module.
     refused(kind, "rapide");
 }
 
@@ -370,7 +370,7 @@ fn v11_union_first_member() {
     refused(speed, "-1");
     refused(speed, "4294967296");
 
-    // I14 : conforme_a refuse une variante que M1 ne retiendrait pas pour ce membre.
+    // I14: conforme_a refuses a variant that M1 would not retain for this member.
     let c = ctx();
     let n = node(&c, speed);
     assert_eq!(DataValue::Uint32(100).conforms_to(n), Ok(()));
@@ -407,7 +407,7 @@ fn v13_instance_identifier() {
         DataValue::InstanceIdentifier(c) => assert_eq!(c.to_string(), text),
         other => panic!("variante inattendue : {other:?}"),
     }
-    // Clé de liste manquante : refus (par M1 ou par la résolution du chemin).
+    // Missing list key: refusal (by M1 or by the path resolution).
     match read(target, "/t-donnees:racine/interface") {
         Err(DataError::InvalidValue { .. } | DataError::MissingKeys { .. }) => {}
         other => panic!("une clé manquante devait être refusée, obtenu {other:?}"),
@@ -471,7 +471,7 @@ fn v14_equality_and_order() {
         DataValue::Bits(chains(&["a", "c"])).conforms_to(flags),
         Ok(())
     );
-    // Les bits doivent être dans l'ordre des positions (forme canonique).
+    // The bits must be in position order (canonical form).
     assert!(matches!(
         DataValue::Bits(chains(&["c", "a"])).conforms_to(flags),
         Err(DataError::InvalidValue { .. })

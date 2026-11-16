@@ -1,16 +1,16 @@
-//! Tests d'acceptation verrouillés (WP315T) : la mémoire de service de `nos-services` (équivalent de
-//! FASTMAP), selon le contrat WP302 §4 (version finale : mémoire **par instance**, annexes `NOSI`,
-//! export `NOSM`, `ModificationInstance::position`, dernier effet gagnant, `record` strict).
+//! Locked acceptance tests (WP315T): the service memory of `nos-services` (equivalent of FASTMAP), according
+//! to the WP302 §4 contract (final version: memory **per instance**, annexes `NOSI`, export `NOSM`,
+//! `ModificationInstance::position`, last effect wins, `record` strict).
 //!
-//! Le modèle d'équipement `t-device_ref` est inventé et écrit ci-dessous. Les tests n'utilisent que l'API
-//! publique : `ServiceMemory`, `ModificationInstance`, `NetModifications`, `IdInstance`,
-//! `DevicesState`, `Effects::new`, `DeviceEffect`, `OperationTemplate`, `ServiceError`, et
-//! les types de `nos-data`.
+//! The device model `t-device_ref` is invented and written below. The tests only use the public API: `ServiceMemory`,
+//! `ModificationInstance`, `NetModifications`, `IdInstance`,
+//! `DevicesState`, `Effects::new`, `DeviceEffect`, `OperationTemplate`, `ServiceError`, and
+//! the types of `nos-data`.
 //!
-//! Points laissés libres (le contrat ne les fixe pas, les tests ne les regardent donc pas) : le
-//! traitement des feuilles clés (`name`, `seq`) dans `modifications` et `counter` ; la forme exacte de
-//! la position d'origine d'une entrée déplacée ; le compteur d'un nœud préexistant dont la dernière
-//! instance vient de partir (`None` ou `Some(1)`) ; les octets au-delà de leur en-tête.
+//! Points left free (the contract does not fix them, so the tests do not look at them): the
+//! handling of key leaves (`name`, `seq`) in `modifications` and `counter`; the exact form of
+//! the original position of a moved entry; the counter of a pre-existing node whose last
+//! instance has just left (`None` or `Some(1)`); the bytes beyond their header.
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -55,7 +55,7 @@ module t-equip {
 }
 "#;
 
-// --- Aides (aucune assertion ici : elles sont toutes dans les tests) ---
+// --- Helpers (no assertion here: they are all in the tests) ---
 
 trait Expected<T> {
     fn expected(self) -> T;
@@ -91,7 +91,7 @@ fn empty() -> DataTree {
     DataTree::new(ctx())
 }
 
-/// Construit une config d'équipement pas à pas.
+/// Builds a device config step by step.
 struct Cfg(DataTree);
 
 impl Cfg {
@@ -218,7 +218,7 @@ fn ptrs(m: &ServiceMemory, eq: &str, path: &str) -> BTreeSet<IdInstance> {
     m.back_pointers(eq, &p(path))
 }
 
-/// Les numéros `seq` des entrées de `rule`, dans l'ordre de la liste.
+/// The `seq` numbers of the entries of `rule`, in list order.
 fn order_rules(c: &DevicesState, eq: &str) -> Vec<String> {
     let mut output = Vec::new();
     if let Some(a) = c.get(eq) {
@@ -235,7 +235,7 @@ fn order_rules(c: &DevicesState, eq: &str) -> Vec<String> {
     output
 }
 
-/// Retire les feuilles clés (`name`, `seq`) : le contrat ne dit pas si la mémoire les compte.
+/// Removes the key leaves (`name`, `seq`): the contract does not say whether memory counts them.
 fn without_keys(modifications: Vec<ModificationInstance>) -> Vec<ModificationInstance> {
     modifications
         .into_iter()
@@ -259,7 +259,7 @@ fn find(
         .cloned()
 }
 
-/// Le résumé comparable d'une modification : équipement, chemin, opération, valeur, valeur d'origine.
+/// The comparable summary of a modification: device, path, operation, value, original value.
 type Summary = (
     String,
     DataPath,
@@ -293,8 +293,8 @@ fn expected(
     (eq.to_owned(), p(path), op, v, origin)
 }
 
-/// Rejoue une liste de modifications sur les configs (vue inverse de `get-modifications`). Les
-/// feuilles clés sont sautées (elles naissent avec leur entrée).
+/// Replays a list of modifications on the configs (inverse view of `get-modifications`). The key leaves are
+/// skipped (they are born with their entry).
 fn replay(c: &mut DevicesState, modifications: &[ModificationInstance]) {
     for m in modifications {
         if m.path
@@ -328,8 +328,8 @@ fn bytes_with_version(bytes: &[u8], version: u16) -> Vec<u8> {
     o
 }
 
-/// Une mémoire de deux instances (`v1`, `v2`) qui partagent une VRF et une valeur d'origine, et les
-/// configs correspondantes.
+/// A memory of two instances (`v1`, `v2`) that share a VRF and an original value, and the
+/// corresponding configs.
 fn memory_example() -> (ServiceMemory, DevicesState, IdInstance, IdInstance) {
     let mut c = configs(vec![
         ("r1", Cfg::new().leaf(&mtu("e0"), "1500").end()),
@@ -360,7 +360,7 @@ fn memory_example() -> (ServiceMemory, DevicesState, IdInstance, IdInstance) {
     (m, c, i1, i2)
 }
 
-// --- Création, inverse, partage ---
+// --- Creation, inverse, sharing ---
 
 // exigence: NSO-SERVICE-REFCOUNT-01, NSO-SERVICE-REFCOUNT-04
 #[test]
@@ -418,7 +418,7 @@ fn memory_inverse_cleanup() {
     let after = c.clone();
     assert_ne!(after, prior);
     let net = m.inverse(&i1, &mut c).expected();
-    // La config est exactement celle d'avant : ni reste, ni nœud étranger touché.
+    // The config is exactly the earlier one: no remainder, no foreign node touched.
     assert_eq!(c, prior);
     assert!(!m.contains(&i1));
     assert!(m.instances().is_empty());
@@ -427,7 +427,7 @@ fn memory_inverse_cleanup() {
     assert_eq!(counter(&m, "r1", &desc("e0")), None);
     assert!(ptrs(&m, "r1", &ifc("e0")).is_empty());
     assert_eq!(m, ServiceMemory::new_value());
-    // La différence nette de l'inverse est celle de `diff(après, prior)`.
+    // The net difference of the inverse is that of `diff(après, prior)`.
     let expected_diff = diff(&after["r1"], &prior["r1"]).expected();
     assert_eq!(net.differences().get("r1"), Some(&expected_diff));
 }
@@ -449,14 +449,14 @@ fn memory_shared_two_instances() {
     rec(&mut m, &i1, &mut c, effects());
     let after_i1 = c.clone();
     rec(&mut m, &i2, &mut c, effects());
-    // Mêmes valeurs : la config ne change pas ; compteur 2 sur la liste et les feuilles.
+    // Same values: the config does not change; counter 2 on the list and the leaves.
     assert_eq!(c, after_i1);
     assert_eq!(counter(&m, "r1", &vrf("A")), Some(2));
     assert_eq!(counter(&m, "r1", &rd("A")), Some(2));
     assert_eq!(counter(&m, "r1", &target("A", "65000:1")), Some(2));
     assert_eq!(ptrs(&m, "r1", &vrf("A")), set_of(&[&i1, &i2]));
 
-    // La première instance partie laisse la VRF en place.
+    // The first instance leaving keeps the VRF in place.
     let net = m.inverse(&i1, &mut c).expected();
     assert_eq!(c, after_i1);
     assert!(net.differences().is_empty());
@@ -465,7 +465,7 @@ fn memory_shared_two_instances() {
     assert_eq!(ptrs(&m, "r1", &vrf("A")), set_of(&[&i2]));
     assert!(!m.contains(&i1));
 
-    // La dernière la supprime.
+    // The last one removes it.
     m.inverse(&i2, &mut c).expected();
     assert_eq!(c, initial);
     assert_eq!(counter(&m, "r1", &vrf("A")), None);
@@ -535,16 +535,16 @@ fn memory_preexisting_node_never_deleted() {
             effective("r1", &mtu("e0"), Merge, u16v(1500)),
         ],
     );
-    // Mêmes valeurs : rien ne change, rien n'est modifié par l'instance.
+    // Same values: nothing changes, nothing is modified by the instance.
     assert_eq!(c, prior);
     assert!(net.differences().is_empty());
     assert!(without_keys(m.modifications(&i1).expected()).is_empty());
-    // Une référence hors service (le nœud existait) plus l'instance.
+    // A reference out of service (the node existed) plus the instance.
     assert_eq!(counter(&m, "r1", &ifc("e0")), Some(2));
     assert_eq!(counter(&m, "r1", &mtu("e0")), Some(2));
     assert_eq!(ptrs(&m, "r1", &mtu("e0")), set_of(&[&i1]));
 
-    // Une seconde instance : 3.
+    // A second instance: 3.
     let i2 = id("v2");
     rec(
         &mut m,
@@ -556,7 +556,7 @@ fn memory_preexisting_node_never_deleted() {
     m.inverse(&i2, &mut c).expected();
     assert_eq!(counter(&m, "r1", &mtu("e0")), Some(2));
 
-    // L'inverse ne supprime rien de ce qui existait.
+    // The inverse removes nothing of what existed.
     m.inverse(&i1, &mut c).expected();
     assert_eq!(c, prior);
     assert!(exists(&c, "r1", &ifc("e0")));
@@ -589,7 +589,7 @@ fn memory_overwrite_origin_value() {
     assert_eq!(counter(&m, "r1", &mtu("e0")), Some(2));
     assert_eq!(counter(&m, "r1", &desc("e0")), Some(1));
     let modifications = m.modifications(&i1).expected();
-    // La valeur d'origine est consignée ; une feuille qui n'existait pas n'en a pas.
+    // The original value is recorded; a leaf that did not exist has none.
     assert_eq!(
         find(&modifications, "r1", &mtu("e0")).map(|x| (x.operation, x.value, x.value_origin)),
         Some((Merge, u16v(9000), u16v(1500)))
@@ -638,7 +638,7 @@ fn memory_deletion_existing_subtree() {
     assert!(!exists(&c, "r1", &mtu("e1")));
     assert_eq!(ptrs(&m, "r1", &ifc("e0")), set_of(&[&i1]));
 
-    // Vue directe : une seule entrée pour le sous-arbre supprimé.
+    // Direct view: a single entry for the deleted subtree.
     let modifications = m.modifications(&i1).expected();
     assert_eq!(
         find(&modifications, "r1", &ifc("e0")).map(|x| x.operation),
@@ -650,7 +650,7 @@ fn memory_deletion_existing_subtree() {
     );
     assert!(find(&modifications, "r1", &mtu("e0")).is_none());
 
-    // Vue inverse : le sous-arbre est recréé nœud par nœud, parents avant enfants, valeurs comprises.
+    // Inverse view: the subtree is recreated node by node, parents before children, values included.
     let inverse = m.inverse_modifications(&i1).expected();
     assert_eq!(
         find(&inverse, "r1", &ifc("e0")).map(|x| x.operation),
@@ -681,12 +681,12 @@ fn memory_deletion_existing_subtree() {
         inverse.iter().position(|x| x.path == wanted)
     };
     assert!(pos(&ifc("e0")) < pos(&mtu("e0")));
-    // Rejouée, la vue inverse redonne les configs d'avant.
+    // Replayed, the inverse view gives back the earlier configs.
     let mut replayed = c.clone();
     replay(&mut replayed, &inverse);
     assert_eq!(replayed, prior);
 
-    // L'inverse restaure tout : feuilles, entrées de liste, ordre de la liste de feuilles.
+    // The inverse restores everything: leaves, list entries, order of the leaf list.
     m.inverse(&i1, &mut c).expected();
     assert_eq!(c, prior);
     assert_eq!(value(&c, "r1", &threshold("e0")), Some(DataValue::Uint8(3)));
@@ -696,7 +696,7 @@ fn memory_deletion_existing_subtree() {
 // exigence: NSO-SERVICE-REFCOUNT-08, NSO-SERVICE-MODIFY-04
 #[test]
 fn memory_different_values_last_applied() {
-    // A. La feuille préexiste (1500) : I1 pose 1400, puis I2 pose 9000.
+    // A. The leaf pre-exists (1500): I1 sets 1400, then I2 sets 9000.
     let mut c = configs(vec![(
         "r1",
         Cfg::new().leaf(&mtu("e0"), "1500").end(),
@@ -721,18 +721,18 @@ fn memory_different_values_last_applied() {
     assert_eq!(counter(&m, "r1", &mtu("e0")), Some(3));
     assert_eq!(ptrs(&m, "r1", &mtu("e0")), set_of(&[&i1, &i2]));
 
-    // I1 référence encore la feuille : retirer I2 ne la ramène pas à 1400 (ni à 1500).
+    // I1 still references the leaf: removing I2 does not bring it back to 1400 (nor 1500).
     m.inverse(&i2, &mut c).expected();
     assert_eq!(value(&c, "r1", &mtu("e0")), u16v(9000));
     assert_eq!(counter(&m, "r1", &mtu("e0")), Some(2));
     assert_eq!(ptrs(&m, "r1", &mtu("e0")), set_of(&[&i1]));
 
-    // La valeur d'origine revient quand la dernière instance part.
+    // The original value returns when the last instance leaves.
     m.inverse(&i1, &mut c).expected();
     assert_eq!(value(&c, "r1", &mtu("e0")), u16v(1500));
     assert_eq!(c, prior);
 
-    // B. La feuille n'existait pas : retirer l'écrivain le plus récent laisse la valeur, puis tout part.
+    // B. The leaf did not exist: removing the most recent writer leaves the value, then everything goes.
     let initial_b = configs(vec![("r1", empty())]);
     let mut cb = initial_b.clone();
     let mut mb = ServiceMemory::new_value();
@@ -755,7 +755,7 @@ fn memory_different_values_last_applied() {
     mb.inverse(&i3, &mut cb).expected();
     assert_eq!(cb, initial_b);
 
-    // C. Même chose en retirant d'abord le premier écrivain : la valeur reste 9000 jusqu'au bout.
+    // C. Same thing by first removing the first writer: the value stays 9000 until the end.
     let mut cc = initial_b.clone();
     let mut mc = ServiceMemory::new_value();
     rec(
@@ -796,8 +796,8 @@ fn memory_same_node_two_effects_last_wins() {
             effective("r1", &mtu("e0"), Merge, u16v(9000)),
         ],
     );
-    // Le dernier effet gagne ; la valeur d'origine est celle d'avant l'instance ; une seule entrée ;
-    // un seul pointeur, donc compteur 2 (et non 3).
+    // The last effect wins; the original value is that of before the instance; a single entry; a
+    // single pointer, hence counter 2 (and not 3).
     assert_eq!(value(&c, "r1", &mtu("e0")), u16v(9000));
     assert_eq!(counter(&m, "r1", &mtu("e0")), Some(2));
     let modifications = m.modifications(&i1).expected();
@@ -828,9 +828,9 @@ fn memory_without_creation() {
         &i1,
         &mut c,
         vec![
-            // Le nœud existe : l'effet s'applique et l'instance le référence.
+            // The node exists: the effect applies and the instance references it.
             effective("r1", &mtu("e0"), WithoutCreation, u16v(9000)),
-            // Le nœud n'existe pas : l'effet est ignoré, rien n'est créé ni référencé.
+            // The node does not exist: the effect is ignored, nothing is created or referenced.
             effective("r1", &desc("e0"), WithoutCreation, txt("x")),
             effective("r1", &ifc("e5"), WithoutCreation, None),
         ],
@@ -858,7 +858,7 @@ fn memory_get_modifications() {
     ]);
     let mut m = ServiceMemory::new_value();
     let (i1, i2) = (id("v1"), id("v2"));
-    // I2 crée la VRF A en premier : I1 la partage ensuite.
+    // I2 creates VRF A first: I1 then shares it.
     rec(
         &mut m,
         &i2,
@@ -882,13 +882,13 @@ fn memory_get_modifications() {
         ],
     );
     let modifications = m.modifications(&i1).expected();
-    // Triée par (équipement, chemin).
+    // Sorted by (device, path).
     assert!(
         modifications
             .windows(2)
             .all(|w| (&w[0].device, &w[0].path) <= (&w[1].device, &w[1].path))
     );
-    // Comme si I1 était seule : la VRF partagée y est, en création, avec I2 déjà passée.
+    // As if I1 were alone: the shared VRF is there, in creation, with I2 already passed.
     assert_eq!(
         summary(&without_keys(modifications)),
         vec![
@@ -900,7 +900,7 @@ fn memory_get_modifications() {
             expected("r3", &mtu("e1"), Merge, u16v(9000), u16v(1500)),
         ]
     );
-    // Et rien de ce que fait I2 seule.
+    // And nothing of what I2 does alone.
     let modifications_i2 = without_keys(m.modifications(&i2).expected());
     assert_eq!(
         summary(&modifications_i2),
@@ -920,7 +920,7 @@ fn memory_get_modifications_inverse() {
     ]);
     let mut m = ServiceMemory::new_value();
     let (i1, i2) = (id("v1"), id("v2"));
-    // I2 touche d'autres nœuds : son travail n'est pas dans la vue inverse de I1.
+    // I2 touches other nodes: its work is not in I1's inverse view.
     rec(
         &mut m,
         &i2,
@@ -944,10 +944,10 @@ fn memory_get_modifications_inverse() {
     let after_i1 = c.clone();
     let memory_before = m.clone();
     let inverse = m.inverse_modifications(&i1).expected();
-    // Ne change rien.
+    // Changes nothing.
     assert_eq!(m, memory_before);
     assert_eq!(c, after_i1);
-    // Chaque nœud créé devient une suppression ; chaque valeur changée revient à son origine.
+    // Each node created becomes a deletion; each changed value returns to its origin.
     let ops: Vec<(String, DataPath, OperationTemplate)> = without_keys(inverse.clone())
         .into_iter()
         .map(|x| (x.device, x.path, x.operation))
@@ -965,7 +965,7 @@ fn memory_get_modifications_inverse() {
         find(&inverse, "r2", &rd("B")).map(|x| x.value),
         Some(txt("1"))
     );
-    // Appliquée aux configs, la vue inverse ramène à l'état d'avant I1 (I2 y est toujours).
+    // Applied to the configs, the inverse view brings back to the state before I1 (I2 is still there).
     replay(&mut c, &inverse);
     assert_eq!(c, before_i1);
 }
@@ -996,20 +996,20 @@ fn memory_back_pointers_and_counter() {
             effective("r1", &rd("A"), Creation, txt("1")),
         ],
     );
-    // Nœud partagé : les deux instances ; nœud d'une seule instance : celle-là.
+    // Shared node: both instances; node of a single instance: that one.
     assert_eq!(ptrs(&m, "r1", &vrf("A")), set_of(&[&i1, &i2]));
     assert_eq!(counter(&m, "r1", &vrf("A")), Some(2));
     assert_eq!(ptrs(&m, "r1", &rd("A")), set_of(&[&i1, &i2]));
     assert_eq!(ptrs(&m, "r1", &vrf("B")), set_of(&[&i1]));
     assert_eq!(counter(&m, "r1", &vrf("B")), Some(1));
-    // Nœud inconnu, équipement inconnu, équipement qui n'a pas ce nœud : ensemble vide et aucun compteur.
+    // Unknown node, unknown device, device that does not have this node: empty set and no counter.
     assert!(ptrs(&m, "r1", &vrf("Z")).is_empty());
     assert_eq!(counter(&m, "r1", &vrf("Z")), None);
     assert!(ptrs(&m, "r9", &vrf("A")).is_empty());
     assert_eq!(counter(&m, "r9", &vrf("A")), None);
     assert!(ptrs(&m, "r2", &vrf("A")).is_empty());
     assert_eq!(counter(&m, "r2", &vrf("A")), None);
-    // Un conteneur sans présence n'est jamais compté.
+    // A container without presence is never counted.
     assert_eq!(counter(&m, "r1", "/t-equip:systeme"), None);
     assert_eq!(counter(&m, "r1", "/t-equip:systeme/nom-hote"), Some(1));
 }
@@ -1037,7 +1037,7 @@ fn memory_ordered_list_position_returned() {
     let initial = base();
     assert_eq!(order_rules(&initial, "r1"), ["1", "2", "3"]);
 
-    // A. Une entrée neuve insérée en tête ; la position demandée figure dans `modifications`.
+    // A. A new entry inserted at the head; the requested position appears in `modifications`.
     let mut c = base();
     let mut m = ServiceMemory::new_value();
     let i1 = id("v1");
@@ -1053,7 +1053,7 @@ fn memory_ordered_list_position_returned() {
             .map(|x| (x.operation, x.position)),
         Some((Creation, Some(PositionInsertion::First)))
     );
-    // Un second service en tête passe devant le premier (comportement de NSO).
+    // A second service at the head goes ahead of the first (NSO behavior).
     let i2 = id("v2");
     rec(
         &mut m,
@@ -1068,7 +1068,7 @@ fn memory_ordered_list_position_returned() {
     assert_eq!(order_rules(&c, "r1"), ["1", "2", "3"]);
     assert_eq!(c, initial);
 
-    // B. Une entrée préexistante déplacée en tête retrouve sa place.
+    // B. A pre-existing entry moved to the head regains its place.
     let mut c = base();
     let mut m = ServiceMemory::new_value();
     let i3 = id("v3");
@@ -1089,7 +1089,7 @@ fn memory_ordered_list_position_returned() {
     assert_eq!(order_rules(&c, "r1"), ["1", "2", "3"]);
     assert_eq!(c, initial);
 
-    // C. `After` et `Before` une entrée désignée ; `Last`.
+    // C. `After` and `Before` a designated entry; `Last`.
     let mut c = base();
     let mut m = ServiceMemory::new_value();
     let i4 = id("v4");
@@ -1120,7 +1120,7 @@ fn memory_ordered_list_position_returned() {
     assert_eq!(c, initial);
 }
 
-// --- Erreurs ---
+// --- Errors ---
 
 // exigence: BRIEF-TEST-1
 #[test]
@@ -1191,7 +1191,7 @@ fn memory_record_strict_and_error_order() {
     let i1 = id("v1");
     let (c0, m0) = (c.clone(), m.clone());
 
-    // Équipement absent de `configs` : `AbsentDeviceSchema`, jamais une config créée.
+    // Device absent from `configs`: `AbsentDeviceSchema`, never a config created.
     let r = m.record(
         &i1,
         &mut c,
@@ -1204,7 +1204,7 @@ fn memory_record_strict_and_error_order() {
     assert_eq!(m, m0);
     assert!(!c.contains_key("r9"));
 
-    // Même quand un effet valide le précède : rien n'est appliqué (atomique).
+    // Even when a valid effect precedes it: nothing is applied (atomic).
     let r = m.record(
         &i1,
         &mut c,
@@ -1220,7 +1220,7 @@ fn memory_record_strict_and_error_order() {
     assert_eq!(c, c0);
     assert_eq!(m, m0);
 
-    // Chemin hors schéma, valeur refusée : `Data`, rien n'est appliqué.
+    // Path outside the schema, value refused: `Data`, nothing is applied.
     let r = m.record(
         &i1,
         &mut c,
@@ -1244,7 +1244,7 @@ fn memory_record_strict_and_error_order() {
     assert_eq!(c, c0);
     assert_eq!(m, m0);
 
-    // L'équipement absent est signalé avant la donnée refusée qui le suit.
+    // The absent device is reported before the refused data that follows it.
     let r = m.record(
         &i1,
         &mut c,
@@ -1258,7 +1258,7 @@ fn memory_record_strict_and_error_order() {
         Err(ServiceError::AbsentDeviceSchema { .. })
     ));
 
-    // `InstanceAlreadyExisting` passe avant les deux autres.
+    // `InstanceAlreadyExisting` comes before the other two.
     rec(
         &mut m,
         &i1,
@@ -1297,7 +1297,7 @@ fn memory_debug_without_values() {
         format!("{effects:?}"),
         format!("{:?}", m.inverse_modifications(&i1).expected()),
     ];
-    // Ni valeur de config, ni valeur d'origine dans les sorties de débogage.
+    // Neither config value nor original value in debug outputs.
     for s in &outputs {
         assert!(!s.contains("motsecretxyz"), "{s}");
         assert!(!s.contains("6789"), "{s}");
@@ -1306,7 +1306,7 @@ fn memory_debug_without_values() {
     assert!(outputs[1].contains("mtu"));
 }
 
-// --- Modifications nettes ---
+// --- Net modifications ---
 
 // exigence: NSO-SERVICE-FASTMAP-04
 #[test]
@@ -1327,7 +1327,7 @@ fn memory_net_changes_per_device() {
             effective("r1", &ifc("e0"), Creation, None),
             effective("r1", &mtu("e0"), Creation, u16v(1500)),
             effective("r2", &rd("A"), Merge, txt("2")),
-            // Même valeur que l'existante : aucun changement net sur r3.
+            // Same value as the existing one: no net change on r3.
             effective("r3", &mtu("e0"), Merge, u16v(1500)),
         ],
     );
@@ -1343,7 +1343,7 @@ fn memory_net_changes_per_device() {
     );
     assert!(net.differences().get("r3").is_none());
 
-    // L'inverse : mêmes équipements, différence inverse.
+    // The inverse: same devices, inverse difference.
     let after = c.clone();
     let net_inv = m.inverse(&i1, &mut c).expected();
     let touches_inv: Vec<&String> = net_inv.differences().keys().collect();
@@ -1358,17 +1358,17 @@ fn memory_net_changes_per_device() {
     );
 }
 
-// --- Octets ---
+// --- Bytes ---
 
 // exigence: BRIEF-TEST-1
 #[test]
 fn memory_round_trip_bytes() {
     let (m, c, i1, i2) = memory_example();
     let bytes = m.to_bytes();
-    // En-tête : `NOSM` puis la version 1 en gros-boutiste.
+    // Header: `NOSM` then version 1 in big-endian.
     assert_eq!(&bytes[..4], b"NOSM");
     assert_eq!(&bytes[4..6], &[0u8, 1u8]);
-    // Déterministe.
+    // Deterministic.
     assert_eq!(m.to_bytes(), bytes);
     assert_eq!(m.clone().to_bytes(), bytes);
 
@@ -1392,7 +1392,7 @@ fn memory_round_trip_bytes() {
         m.inverse_modifications(&i2).expected()
     );
 
-    // La mémoire relue défait l'instance comme l'originale.
+    // The memory read back undoes the instance like the original.
     let (mut c_a, mut c_b) = (c.clone(), c.clone());
     let (mut m_a, mut m_b) = (m.clone(), reread_entry);
     m_a.inverse(&i1, &mut c_a).expected();
@@ -1400,7 +1400,7 @@ fn memory_round_trip_bytes() {
     assert_eq!(c_a, c_b);
     assert_eq!(m_a, m_b);
 
-    // Mémoire vide.
+    // Empty memory.
     let empty_bytes = ServiceMemory::new_value().to_bytes();
     assert_eq!(&empty_bytes[..4], b"NOSM");
     assert_eq!(
@@ -1439,8 +1439,8 @@ fn memory_bytes_independent_of_insertion_order() {
     let (mut c_b, mut m_b) = (base(), ServiceMemory::new_value());
     rec(&mut m_b, &i2, &mut c_b, e2());
     rec(&mut m_b, &i1, &mut c_b, e1());
-    // Les valeurs écrites sur un même nœud diffèrent ici (mtu de r2 : seule I2 y touche, VRF A :
-    // mêmes effets) : les configs et les mémoires sont les mêmes quel que soit l'ordre.
+    // The values written on the same node differ here (mtu of r2: only I2 touches it; VRF A: same
+    // effects): the configs and the memories are the same whatever the order.
     assert_eq!(c_a, c_b);
     assert_eq!(m_a, m_b);
     assert_eq!(m_a.to_bytes(), m_b.to_bytes());
@@ -1455,19 +1455,19 @@ fn memory_bytes_independent_of_insertion_order() {
 fn memory_corrupted_bytes() {
     let (m, _, i1, _) = memory_example();
     let bytes = m.to_bytes();
-    // Vides et tronqués : toute troncature d'octets valides est détectée.
+    // Empty and truncated: any truncation of valid bytes is detected.
     assert!(corrupted_entry(&ServiceMemory::from_bytes(&[])));
     assert!(
         (0..bytes.len()).all(|n| corrupted_entry(&ServiceMemory::from_bytes(&bytes[..n]))),
         "une troncature a été acceptée"
     );
-    // Sans l'en-tête `NOSM`.
+    // Without the header `NOSM`.
     let mut bad = bytes.clone();
     bad[0] = b'X';
     assert!(corrupted_entry(&ServiceMemory::from_bytes(&bad)));
     assert!(corrupted_entry(&ServiceMemory::from_bytes(b"NOSM")));
     assert!(corrupted_entry(&ServiceMemory::from_bytes(b"pas un format")));
-    // Les octets d'une annexe d'instance ne sont pas ceux d'une mémoire entière.
+    // The bytes of an instance annex are not those of a whole memory.
     let annex = m.instance_bytes(&i1).expected();
     assert!(corrupted_entry(&ServiceMemory::from_bytes(&annex)));
     // Version 0.
@@ -1481,7 +1481,7 @@ fn memory_corrupted_bytes() {
 fn memory_bytes_unknown_version() {
     let (m, _, _, _) = memory_example();
     let bytes = m.to_bytes();
-    // La version est aux octets 4 et 5, gros-boutiste, et la raison la cite.
+    // The version is at bytes 4 and 5, big-endian, and the reason cites it.
     for version in [2u16, 4242, u16::MAX] {
         let r = ServiceMemory::from_bytes(&bytes_with_version(&bytes, version));
         assert!(
@@ -1489,27 +1489,27 @@ fn memory_bytes_unknown_version() {
             "version {version} : {r:?}"
         );
     }
-    // Et la version courante, elle, est lue.
+    // And the current version, for its part, is read.
     assert_eq!(
         ServiceMemory::from_bytes(&bytes_with_version(&bytes, 1)).expected(),
         m
     );
 }
 
-// --- Annexes par instance (contrat WP302 §4.5, décision B1) ---
+// --- Per-instance annexes (WP302 contract §4.5, decision B1) ---
 
 // exigence: BRIEF-TEST-1, NSO-SERVICE-REFCOUNT-07
 #[test]
 fn memory_annexes_per_instance() {
     let (mut m, mut c, i1, i2) = memory_example();
     let annex_i1 = m.instance_bytes(&i1).expected();
-    // En-tête `NOSI` + version 1 ; déterministe.
+    // Header `NOSI` + version 1; deterministic.
     assert_eq!(&annex_i1[..4], b"NOSI");
     assert_eq!(&annex_i1[4..6], &[0u8, 1u8]);
     assert_eq!(m.instance_bytes(&i1).expected(), annex_i1);
     assert_ne!(m.instance_bytes(&i2).expected(), annex_i1);
 
-    // Toute la mémoire se reconstruit à partir des annexes de toutes les instances.
+    // All the memory is rebuilt from the annexes of all instances.
     let annexes: Vec<(IdInstance, Vec<u8>)> = m
         .instances()
         .into_iter()
@@ -1525,7 +1525,7 @@ fn memory_annexes_per_instance() {
         ServiceMemory::new_value()
     );
 
-    // Chaque annexe est autonome : une autre instance qui arrive ou qui part ne la réécrit pas.
+    // Each annex is autonomous: another instance arriving or leaving does not rewrite it.
     let i3 = id("v3");
     rec(
         &mut m,
@@ -1551,7 +1551,7 @@ fn memory_from_annexes_after_inverse() {
         ("r1", Cfg::new().leaf(&mtu("e0"), "1500").end()),
         ("r2", empty()),
     ]);
-    // Le nœud partagé est retiré de la première instance ; l'annexe de l'autre porte déjà l'origine.
+    // The shared node is removed from the first instance; the other's annex already carries the origin.
     m.inverse(&i1, &mut c).expected();
     let annexes = vec![(i2.clone(), m.instance_bytes(&i2).expected())];
     let mut reread_entry = ServiceMemory::since_annexes(&annexes).expected();
@@ -1562,7 +1562,7 @@ fn memory_from_annexes_after_inverse() {
         reread_entry.modifications(&i2).expected(),
         m.modifications(&i2).expected()
     );
-    // La mémoire reconstruite défait l'instance comme l'originale : les configs redeviennent celles d'avant.
+    // The rebuilt memory undoes the instance like the original: the configs go back to those of before.
     let mut c_reread = c.clone();
     reread_entry.inverse(&i2, &mut c_reread).expected();
     m.inverse(&i2, &mut c).expected();
@@ -1578,13 +1578,13 @@ fn memory_from_annexes_refused_inconsistencies() {
     let a1 = m.instance_bytes(&i1).expected();
     let a2 = m.instance_bytes(&i2).expected();
 
-    // Une clé qui n'est pas l'instance de l'annexe.
+    // A key that is not the instance of the annex.
     let r = ServiceMemory::since_annexes(&[(i2.clone(), a1.clone())]);
     assert!(corrupted_entry(&r), "{r:?}");
     let r = ServiceMemory::since_annexes(&[(i1.clone(), a1.clone()), (i2.clone(), a1.clone())]);
     assert!(corrupted_entry(&r), "{r:?}");
 
-    // Annexes contradictoires : le même nœud est dit préexistant par l'une, créé par l'autre.
+    // Contradictory annexes: the same node is said to be pre-existing by one, created by the other.
     let mut c_pre = configs(vec![(
         "r1",
         Cfg::new().leaf(&mtu("e0"), "1500").end(),
@@ -1611,7 +1611,7 @@ fn memory_from_annexes_refused_inconsistencies() {
     let r = ServiceMemory::since_annexes(&contradictories);
     assert!(corrupted_entry(&r), "{r:?}");
 
-    // En-tête absent ou inconnu : `NOSM` n'est pas `NOSI`.
+    // Header absent or unknown: `NOSM` is not `NOSI`.
     let mut bad = a1.clone();
     bad[0] = b'X';
     assert!(corrupted_entry(&ServiceMemory::since_annexes(&[(
@@ -1621,7 +1621,7 @@ fn memory_from_annexes_refused_inconsistencies() {
     let r = ServiceMemory::since_annexes(&[(i1.clone(), m.to_bytes())]);
     assert!(corrupted_entry(&r), "{r:?}");
 
-    // Version 0 et version plus grande que celle connue (citée dans la raison).
+    // Version 0 and version greater than the known one (cited in the reason).
     assert!(corrupted_entry(&ServiceMemory::since_annexes(&[(
         i1.clone(),
         bytes_with_version(&a1, 0)
@@ -1632,7 +1632,7 @@ fn memory_from_annexes_refused_inconsistencies() {
         "{r:?}"
     );
 
-    // Troncature : toute annexe coupée est refusée, y compris l'annexe vide.
+    // Truncation: any cut annex is refused, including the empty annex.
     assert!(
         (0..a2.len()).all(|n| corrupted_entry(&ServiceMemory::since_annexes(&[(
             i2.clone(),

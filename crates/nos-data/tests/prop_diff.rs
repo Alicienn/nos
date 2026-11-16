@@ -1,9 +1,9 @@
-//! Propriétés (`proptest`) de la différence et de la fusion (WP114T, contrat WP102).
+//! Properties (`proptest`) of the diff and the merge (WP114T, contract WP102).
 //!
-//! Chaque propriété est vérifiée sur deux formes de paires d'arbres : `near` (B = A modifié par
-//! 1 à 8 opérations) et `free` (A et B tirés indépendamment). Le module de test `t-data` /
-//! `t-aug` est inventé (même texte que WP112T). Aucun fichier `proptest-regressions/` : un cas de
-//! régression trouvé devient un test ordinaire.
+//! Each property is checked on two forms of tree pairs: `near` (B = A modified
+//! by 1 to 8 operations) and `free` (A and B drawn independently). The test
+//! module `t-data` / `t-aug` is invented (same text as WP112T). No `proptest-regressions/` file: a
+//! regression case found becomes an ordinary test.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Debug;
@@ -74,8 +74,8 @@ module t-aug {
 
 const ROOT: &str = "/t-donnees:racine";
 
-/// Extraction qui fait échouer le test avec un message clair (les aides hors `#[test]` n'ont pas
-/// droit à `unwrap`).
+/// Extraction that makes the test fail with a clear
+/// message (helpers outside `#[test]` may not use `unwrap`).
 trait Expected<T> {
     fn expected(self) -> T;
 }
@@ -149,7 +149,7 @@ fn failure<E: Debug>(e: E) -> TestCaseError {
     TestCaseError::fail(format!("{e:?}"))
 }
 
-/// Valeurs de clé (ou de feuille) des enfants `name` de `parent`, dans l'ordre de l'arbre.
+/// Key (or leaf) values of the children `name` of `parent`, in tree order.
 fn order(a: &DataTree, parent: &str, name: &str) -> Vec<String> {
     let Some(v) = a.obtain(&p(parent)) else {
         return Vec::new();
@@ -173,7 +173,7 @@ fn distinct_items<T: Clone + Ord>(xs: &[T]) -> Vec<T> {
         .collect()
 }
 
-// --- Générateur d'arbres ---
+// --- Tree generator ---
 
 #[derive(Debug, Clone)]
 enum ChoiceCase {
@@ -294,8 +294,8 @@ fn fill(a: &mut DataTree, f: &SpecIf, inverse: bool) {
     }
 }
 
-/// Construit l'arbre de la spécification ; `inverse` change l'ordre d'insertion des listes
-/// `ordered-by system` (l'arbre obtenu est égal).
+/// Builds the tree of the specification; `inverse` changes the insertion
+/// order of the lists `ordered-by system` (the resulting tree is equal).
 fn build(s: &TreeSpec, inverse: bool) -> DataTree {
     let mut a = empty();
     if let Some(h) = &s.host_name {
@@ -333,7 +333,7 @@ fn build(s: &TreeSpec, inverse: bool) -> DataTree {
     a
 }
 
-// --- Opérations qui font passer de A à un B proche ---
+// --- Operations that move from A to a close B ---
 
 #[derive(Debug, Clone)]
 enum Op {
@@ -374,7 +374,7 @@ fn choose(xs: &[String], s: usize) -> Option<&String> {
     }
 }
 
-/// Applique une opération, au mieux : une opération sans objet (liste vide) ne fait rien.
+/// Applies one operation, best effort: an operation with no target (empty list) does nothing.
 fn operation(a: &mut DataTree, o: &Op) {
     let ifs = order(a, ROOT, "interface");
     let rs = order(a, ROOT, "regle");
@@ -460,7 +460,7 @@ fn operation(a: &mut DataTree, o: &Op) {
     }
 }
 
-/// Un tirage : trois spécifications d'arbres et deux suites d'opérations.
+/// One draw: three tree specifications and two operation sequences.
 #[derive(Debug, Clone)]
 struct Case {
     s1: TreeSpec,
@@ -496,14 +496,14 @@ fn modified(a: &DataTree, ops: &[Op]) -> DataTree {
 }
 
 impl Case {
-    /// B = A modifié par 1 à 8 opérations.
+    /// B = A modified by 1 to 8 operations.
     fn near(&self) -> (DataTree, DataTree) {
         let a = build(&self.s1, false);
         let b = modified(&a, &self.ops1);
         (a, b)
     }
 
-    /// A et B tirés indépendamment.
+    /// A and B drawn independently.
     fn free(&self) -> (DataTree, DataTree) {
         (build(&self.s1, false), build(&self.s2, false))
     }
@@ -524,7 +524,7 @@ impl Case {
     }
 }
 
-// --- Éditions tirées (Q09, Q10) ---
+// --- Drawn edits (Q09, Q10) ---
 
 #[derive(Debug, Clone)]
 enum Item {
@@ -545,7 +545,7 @@ fn item() -> impl Strategy<Value = Item> {
     ]
 }
 
-/// 0 : pas d'opération ; 1 : `merge` ; 2 : `replace`. Jamais `create`, `delete` ni `insert`.
+/// 0: no operation; 1: `merge`; 2: `replace`. Never `create`, `delete` nor `insert`.
 fn code_operation(c: u8) -> Option<OperationKind> {
     match c {
         0 => None,
@@ -554,7 +554,7 @@ fn code_operation(c: u8) -> Option<OperationKind> {
     }
 }
 
-/// Ajoute l'élément à l'édition ; un doublon de chemin est ignoré.
+/// Adds the element to the edit; a duplicate path is ignored.
 fn add_item(e: &mut Edition, it: &Item) {
     match it {
         Item::Mtu(n, v, o) => {
@@ -610,7 +610,7 @@ fn add_item(e: &mut Edition, it: &Item) {
     }
 }
 
-// --- Propriétés ---
+// --- Properties ---
 
 fn q01(a: &DataTree, b: &DataTree) -> Result<(), TestCaseError> {
     let d = diff(a, b).map_err(failure)?;
@@ -682,7 +682,7 @@ fn lcs(x: &[String], y: &[String]) -> usize {
     t[x.len()][y.len()]
 }
 
-/// Entrées communes moins longueur de la plus longue sous-suite commune des deux ordres.
+/// Common entries minus the length of the longest common subsequence of the two orders.
 fn moves_expected(order_a: &[String], order_b: &[String]) -> usize {
     let sa: Vec<String> = order_a
         .iter()
@@ -841,7 +841,7 @@ fn q08(a: &DataTree, b: &DataTree) -> Result<(), TestCaseError> {
         .changes()
         .iter()
         .filter(|c| {
-            // Une entrée déplacée d'une liste de feuilles porte sa valeur (E3).
+            // An entry moved within a leaf-list carries its value (E3).
             matches!(
                 c.kind,
                 ChangeKind::ModifiedValue { .. } | ChangeKind::Moved { .. }

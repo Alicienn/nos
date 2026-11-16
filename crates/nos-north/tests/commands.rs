@@ -1,23 +1,23 @@
-//! Tests d'acceptation verrouillés (WP125T) : interface en ligne de commande simple de J1.
+//! Locked acceptance tests (WP125T): simple command-line interface of J1.
 //!
-//! Écrits contre le contrat WP107 (`commands.rs`, `errors.rs`) et le simulateur `nos-testkit`,
-//! joint par SSH. Les commandes passent par `execute` (arguments, sortie standard et sortie d'erreur
-//! en paramètres), sans lancer de processus, sur un magasin en mémoire. Le `Engine` des tests est
-//! assemblé ici avec les modules `nos-store`, `nos-devices`, `nos-txn` et `nos-connect` (le vrai
-//! assemblage est celui de `nos-server`, WP127). Le module YANG de test est écrit dans ce fichier et
-//! servi par `get-schema`.
+//! Written against the WP107 contract (`commands.rs`, `errors.rs`) and the `nos-testkit` simulator,
+//! reached over SSH. The commands go through `execute` (arguments, standard output and error output as parameters),
+//! without launching any process, on an in-memory store. The `Engine` used by the tests is
+//! assembled here with the modules `nos-store`, `nos-devices`, `nos-txn` and `nos-connect` (the real
+//! assembly is that of `nos-server`, WP127). The test YANG module is written in this file and
+//! served by `get-schema`.
 //!
-//! Identifiants : l'édition 2024 interdit `set_var` (`unsafe_code = "forbid"`). Le simulateur accepte
-//! donc, comme utilisateur et mot de passe, les **valeurs** de deux variables d'environnement déjà
-//! présentes ; la fiche de l'équipement ne porte que leurs noms. Aucun secret n'est écrit dans ce
-//! fichier.
+//! Credentials: the 2024 edition forbids `set_var` (`unsafe_code = "forbid"`). The simulator therefore accepts,
+//! as user and password, the **values** of two environment variables already
+//! present; the device sheet only carries their names. No secret is written in this
+//! file.
 //!
-//! Les tests de la table des codes de sortie (`TxnError` -> code, `DeviceError` -> code) sont
-//! verts dès le squelette (`errors.rs` est complet) : `rouge.sh` les rejetterait, ils ne sont donc
-//! pas dans ce fichier.
+//! The tests of the exit code table (`TxnError` -> code, `DeviceError` -> code) are
+//! green from the skeleton (`errors.rs` is complete): `rouge.sh` would reject them, so they are not
+//! in this file.
 //!
-//! Choix de lecture (rien de non promis n'est figé) : les textes libres sont comparés par sous-chaînes
-//! (sauf le natif du plan, identique aux octets) ; aucun test ne suppose une version `n + 1`.
+//! Reading choices (nothing non-promised is frozen): free texts are compared by substrings
+//! (except the native output of the plan, identical to the bytes); no test assumes a `n + 1` version.
 
 #[cfg(test)]
 mod tests {
@@ -94,7 +94,7 @@ mod tests {
 }
 "#;
 
-    // ------------------------------------------------------------------ aides : données
+    // ------------------------------------------------------------------ helpers: data
 
     fn random() -> String {
         let mut h = RandomState::new().build_hasher();
@@ -120,7 +120,7 @@ mod tests {
         n
     }
 
-    /// `<data>` : la description de `eth0` est le paramètre ; le reste est fixe.
+    /// `<data>`: the description of `eth0` is the parameter; the rest is fixed.
     fn config_sim(description_eth0: &str) -> NodeXml {
         NodeXml::element(Some(NS_NETCONF_BASE), "data").with_child(
             NodeXml::element(Some(NS), "conf")
@@ -138,7 +138,7 @@ mod tests {
         format!("{path}={value}")
     }
 
-    /// Premier nombre qui suit un mot donné (le dernier mot qui est suivi de chiffres).
+    /// First number that follows a given word (the last word followed by digits).
     fn count_after(text: &str, word: &str) -> Option<u64> {
         let mut found = None;
         for (i, _) in text.match_indices(word) {
@@ -151,14 +151,14 @@ mod tests {
         found
     }
 
-    /// Valeur d'un champ `préfixed value` sur une ligne de la sortie (`fingerprint : ...`).
+    /// Value of field `préfixed value` on an output line (`fingerprint : ...`).
     fn field(text: &str, path_prefix: &str) -> Option<String> {
         text
             .lines()
             .find_map(|l| l.strip_prefix(path_prefix).map(|s| s.trim().to_owned()))
     }
 
-    /// Numéros de commit des lignes de `history_log`, dans l'ordre d'affichage.
+    /// Commit numbers of the lines of `history_log`, in display order.
     fn number_list(output: &str) -> Vec<u64> {
         output
             .lines()
@@ -166,7 +166,7 @@ mod tests {
             .collect()
     }
 
-    // ------------------------------------------------------------------ aides : banc
+    // ------------------------------------------------------------------ helpers: testbed
 
     struct Folder(PathBuf);
 
@@ -176,7 +176,7 @@ mod tests {
         }
     }
 
-    /// (variable utilisateur, valeur) et (variable mot de passe, valeur) : des variables présentes.
+    /// (user variable, value) and (password variable, value): variables that are present.
     fn two_variables() -> ((String, String), (String, String)) {
         let choose = |candidates: &[&str]| -> (String, String) {
             for name in candidates {
@@ -217,7 +217,7 @@ defaults_mode: explicit
         )
     }
 
-    /// Connecteur qui compte les ouvertures de session.
+    /// Connector that counts session openings.
     struct AccountConnector {
         internal: NetconfConnector,
         counter: Arc<AtomicUsize>,
@@ -248,7 +248,7 @@ defaults_mode: explicit
         NorthError::Storage(Box::new(e))
     }
 
-    /// Le `Engine` des tests : les vrais modules, un simulateur en face.
+    /// The `Engine` of the tests: the real modules, with a simulator facing them.
     struct BenchEngine {
         store: Store,
         connector: AccountConnector,
@@ -298,7 +298,7 @@ defaults_mode: explicit
                 .map(|c| c.version)
         }
 
-        /// Écrit un commit-marqueur de transaction (sans changement de config), comme `nos-txn`.
+        /// Writes a transaction marker commit (without config change), like `nos-txn`.
         fn write_marker(&self, id: &DeviceId, message: String) {
             let schema = self.schema_load().expect("modèles chargés");
             self.store
@@ -524,7 +524,7 @@ defaults_mode: explicit
         }
     }
 
-    /// Résultat d'une commande.
+    /// Result of a command.
     struct Output {
         code: ExitCode,
         out: String,
@@ -536,17 +536,17 @@ defaults_mode: explicit
         engine: BenchEngine,
         counter: Arc<AtomicUsize>,
         id: DeviceId,
-        /// Valeur du mot de passe du simulateur (lue dans l'environnement).
+        /// Simulator password value (read from the environment).
         secret: String,
         variable_user: String,
         variable_password: String,
-        /// Version du commit de la première synchronisation (après `ready`).
+        /// Commit version of the first sync (after `ready`).
         sync_version: u64,
         _cache: Folder,
     }
 
     impl Bench {
-        /// Simulateur + moteur ; aucun équipement déclaré.
+        /// Simulator + engine; no device declared.
         async fn start(outages: Vec<Failure>, response_s: u32) -> Bench {
             let ((nom_u, val_u), (nom_p, val_p)) = two_variables();
             let mut config = ConfigSimulator::new_value(
@@ -600,7 +600,7 @@ defaults_mode: explicit
             Bench::start(Vec::new(), 10).await
         }
 
-        /// Simulateur, équipement `r1` déclaré par la commande, première synchronisation faite.
+        /// Simulator, device `r1` declared by the command, first sync done.
         async fn ready_with(outages: Vec<Failure>, response_s: u32) -> Bench {
             let mut bench = Bench::start(outages, response_s).await;
             let s = bench.add_r1().await;
@@ -649,7 +649,7 @@ defaults_mode: explicit
             }
         }
 
-        /// Change la config de l'équipement « hors de l'outil » (running et candidate).
+        /// Changes the device config "out-of-band" (running and candidate).
         fn change_device(&self, description_eth0: &str) {
             self.sim
                 .replace_config(Datastore::Running, config_sim(description_eth0));
@@ -661,7 +661,7 @@ defaults_mode: explicit
             self.counter.load(Ordering::SeqCst)
         }
 
-        /// Messages d'écriture reçus par le simulateur (`lock`, `edit-config`, `commit`).
+        /// Write messages received by the simulator (`lock`, `edit-config`, `commit`).
         fn writes_received(&self) -> Vec<LogMessage> {
             self.sim
                 .log()
@@ -689,7 +689,7 @@ defaults_mode: explicit
                 .expect("dernier commit")
         }
 
-        /// Plan calculé par l'API de `nos-txn` pour la description de `eth0` donnée.
+        /// Plan computed by the API of `nos-txn` for the given description of `eth0`.
         async fn plan_reference(&self, description: &str) -> Plan {
             let mut desired = self
                 .engine
@@ -821,7 +821,7 @@ defaults_mode: explicit
                 panic!("l'option --mot-de-passe ne doit pas exister");
             }
         }
-        // La commande valide ne porte que des noms de variables, masqués dans `Debug`.
+        // The valid command carries only variable names, masked in `Debug`.
         let ok = parse_arguments(&a(&[
             "equipement",
             "r1",
@@ -842,7 +842,7 @@ defaults_mode: explicit
         assert!(!format!("{ok:?}").contains("NOS_R1_P"));
     }
 
-    // ------------------------------------------------------------------ tests : équipements
+    // ------------------------------------------------------------------ tests: devices
 
     // exigence: NSO-CLI-AFFICHAGE-01
     #[tokio::test]
@@ -857,7 +857,7 @@ defaults_mode: explicit
         assert!(l.out.contains("127.0.0.1"));
         assert!(l.out.contains(&bench.sim.address().port().to_string()));
         assert!(l.out.contains(PROFILE_NAME));
-        // Le synonyme donne la même liste ; l'ajout en double est une erreur (code 9).
+        // The alias gives the same list; adding a duplicate is an error (code 9).
         let l2 = bench.launch(&["equipement", "lister"]).await;
         assert_eq!(l2.out, l.out);
         let d = bench.add_r1().await;
@@ -932,7 +932,7 @@ defaults_mode: explicit
         assert!(!unknown.err.is_empty());
     }
 
-    // ------------------------------------------------------------------ tests : plan
+    // ------------------------------------------------------------------ tests: plan
 
     // exigence: NSO-TXN-DRYRUN-02
     // exigence: NSO-TXN-DRYRUN-03
@@ -969,7 +969,7 @@ defaults_mode: explicit
             assert!(s.out.contains(line), "ligne du résumé absente : {line}");
         }
         assert!(s.out.contains("interface[nom='eth0']/description"));
-        // Format xml : seulement les octets du natif.
+        // xml format: only the native bytes.
         let x = bench
             .launch(&[
                 "equipement",
@@ -989,7 +989,7 @@ defaults_mode: explicit
     #[tokio::test]
     async fn cmd_plan_empty() {
         let bench = Bench::ready().await;
-        // La valeur demandée est celle qui existe déjà : aucun effet.
+        // The requested value is the one that already exists: no effect.
         let s = bench
             .launch(&[
                 "equipement",
@@ -1001,7 +1001,7 @@ defaults_mode: explicit
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert!(s.out.contains("aucun changement"), "sortie : {}", s.out);
-        // `apply` d'un plan vide n'envoie rien et n'écrit rien.
+        // `apply` of an empty plan sends nothing and writes nothing.
         let prior = (bench.last_commit(), bench.connections());
         let ap = bench
             .launch(&[
@@ -1044,7 +1044,7 @@ defaults_mode: explicit
         assert!(s.out.contains("nouvelle"));
     }
 
-    // ------------------------------------------------------------------ tests : appliquer
+    // ------------------------------------------------------------------ tests: apply
 
     // exigence: NSO-CLI-MODE-04
     // exigence: BRIEF-SIG-1
@@ -1109,7 +1109,7 @@ defaults_mode: explicit
             ])
             .await;
         let view = field(&p.out, "empreinte : ").expect("empreinte affichée par plan");
-        // La copie change entre `plan` et `apply` : changement sur l'équipement, puis sync-from.
+        // The copy changes between `plan` and `apply`: change on the device, then sync-from.
         bench.change_device("modifie hors outil");
         assert_eq!(
             bench.launch(&["equipement", "r1", "sync-from"]).await.code,
@@ -1295,12 +1295,12 @@ defaults_mode: explicit
         let id_tx = to_resolve[0].id.to_string();
         let connections = bench.connections();
 
-        // Sans --confirmer : aperçu, code 2, rien n'est clos.
+        // Without --confirmer: preview, code 2, nothing is closed.
         let preview = bench.launch(&["equipement", "r1", "acquitter"]).await;
         assert_eq!(preview.code, ExitCode::Usage, "{}", preview.err);
         assert!(preview.out.contains(&id_tx), "sortie : {}", preview.out);
         assert_eq!(bench.to_resolve().await.len(), 1);
-        // --raison seule, sans --confirmer : toujours un aperçu.
+        // --raison alone, without --confirmer: always a preview.
         let reason_only = bench
             .launch(&[
                 "equipement",
@@ -1312,14 +1312,14 @@ defaults_mode: explicit
             .await;
         assert_eq!(reason_only.code, ExitCode::Usage);
         assert_eq!(bench.to_resolve().await.len(), 1);
-        // --confirmer sans --raison : erreur d'utilisation, rien n'est clos.
+        // --confirmer without --raison: usage error, nothing is closed.
         let without_reason = bench
             .launch(&["equipement", "r1", "acquitter", "--confirmer"])
             .await;
         assert_eq!(without_reason.code, ExitCode::Usage);
         assert_eq!(bench.to_resolve().await.len(), 1);
 
-        // Avec --confirmer, --raison et --auteur : la transaction est close.
+        // With --confirmer, --raison and --auteur: the transaction is closed.
         let closed = bench
             .launch(&[
                 "equipement",
@@ -1344,7 +1344,7 @@ defaults_mode: explicit
         assert!(line.contains("alice"), "ligne : {line}");
         assert!(line.contains("verifie a la main"), "ligne : {line}");
 
-        // Deuxième appel : rien à clore.
+        // Second call: nothing to close.
         let last = bench.last_commit();
         let still = bench
             .launch(&[
@@ -1362,7 +1362,7 @@ defaults_mode: explicit
         assert_eq!(bench.last_commit(), last, "aucun commit de plus");
         assert_eq!(bench.connections(), connections, "aucune connexion");
 
-        // `apply` n'est plus refusé à cause de la transaction.
+        // `apply` is no longer refused because of the transaction.
         let sequence = bench
             .launch(&[
                 "equipement",
@@ -1380,7 +1380,7 @@ defaults_mode: explicit
     #[tokio::test]
     async fn cmd_sync_from_closure_transactions() {
         let bench = Bench::ready().await;
-        // Cas 1 : transaction à résoudre, puis sync-from avec écart.
+        // Case 1: transaction to resolve, then sync-from with drift.
         bench.engine
             .mark_failure(&bench.id, 0x11, EffectOnDevice::Uncertain);
         assert_eq!(bench.to_resolve().await.len(), 1);
@@ -1394,7 +1394,7 @@ defaults_mode: explicit
             ExitCode::Success
         );
 
-        // Cas 2 : nouvelle transaction à résoudre, sync-from « inchangé ».
+        // Case 2: new transaction to resolve, sync-from "unchanged".
         bench.engine.mark_start(&bench.id, 0x22);
         assert_eq!(bench.to_resolve().await.len(), 1);
         let s2 = bench.launch(&["equipement", "r1", "sync-from"]).await;
@@ -1402,7 +1402,7 @@ defaults_mode: explicit
         assert!(s2.out.contains("inchangé"), "sortie : {}", s2.out);
         assert!(bench.to_resolve().await.is_empty());
 
-        // La raison de la clôture est « sync-from r1 ».
+        // The closing reason is "sync-from r1".
         let history_view = bench.launch(&["historique", "--equipement", "r1"]).await;
         let closures: Vec<&str> = history_view
             .out
@@ -1426,7 +1426,7 @@ defaults_mode: explicit
         assert_eq!(ap.code, ExitCode::Success, "{}", ap.err);
     }
 
-    // ------------------------------------------------------------------ tests : écarts
+    // ------------------------------------------------------------------ tests: drift
 
     // exigence: NSO-DEVICE-CHECKSYNC-03
     #[tokio::test]
@@ -1471,7 +1471,7 @@ defaults_mode: explicit
         );
     }
 
-    // ------------------------------------------------------------------ tests : historique
+    // ------------------------------------------------------------------ tests: history
 
     // exigence: BRIEF-SIG-3
     #[tokio::test]
@@ -1504,7 +1504,7 @@ defaults_mode: explicit
             numbers_list.windows(2).all(|w| w[0] > w[1]),
             "du plus récent au plus ancien : {numbers_list:?}"
         );
-        // Les commits-marqueurs sont masqués.
+        // Marker commits are hidden.
         for l in &lines {
             assert!(
                 !l.contains(" : début (")
@@ -1568,7 +1568,7 @@ defaults_mode: explicit
             .await;
         assert_eq!(recent_alarm.code, ExitCode::Success, "{}", recent_alarm.err);
         assert!(recent_alarm.out.contains("nouvelle"));
-        // Numéro inconnu : erreur d'utilisation.
+        // Unknown number: usage error.
         let unknown = bench.launch(&["historique", "99999"]).await;
         assert_eq!(unknown.code, ExitCode::Usage);
     }
@@ -1628,14 +1628,14 @@ defaults_mode: explicit
         );
     }
 
-    // ------------------------------------------------------------------ tests : transactions à résoudre
+    // ------------------------------------------------------------------ tests: transactions to resolve
 
     // exigence: NSO-DEVICE-CHECKSYNC-03
     // exigence: NSO-TXN-HORSBANDE-01
     #[tokio::test]
     async fn cmd_check_sync_signaled_transaction_to_resolve() {
         let bench = Bench::ready().await;
-        // Plus ancienne d'abord : Ouverte, puis EchecIncertain, puis EchecModifie.
+        // Oldest first: Ouverte, then EchecIncertain, then EchecModifie.
         bench.engine.mark_start(&bench.id, 0xA1);
         bench.engine
             .mark_failure(&bench.id, 0xB2, EffectOnDevice::Uncertain);
@@ -1665,7 +1665,7 @@ defaults_mode: explicit
             s.out
         );
 
-        // Après la clôture : plus rien, code 0.
+        // After closing: nothing left, code 0.
         let sf = bench.launch(&["equipement", "r1", "sync-from"]).await;
         assert_eq!(sf.code, ExitCode::Success, "{}", sf.err);
         let after = bench.launch(&["equipement", "r1", "check-sync"]).await;
@@ -1674,7 +1674,7 @@ defaults_mode: explicit
         assert!(after.err.is_empty(), "sortie d'erreur : {}", after.err);
     }
 
-    // ------------------------------------------------------------------ tests : parcours et secrets
+    // ------------------------------------------------------------------ tests: flows and secrets
 
     // exigence: BRIEF-SIG-1
     // exigence: NSO-CLI-MODE-04
@@ -1682,11 +1682,11 @@ defaults_mode: explicit
     #[tokio::test]
     async fn cmd_traversal_complete() {
         let bench = Bench::simple().await;
-        // ajouter
+        // add
         let s = bench.add_r1().await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert!(bench.launch(&["equipements"]).await.out.contains("r1"));
-        // synchroniser
+        // sync
         let s = bench.launch(&["equipement", "r1", "sync-from"]).await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert!(s.out.contains("synchronisé"));
@@ -1702,7 +1702,7 @@ defaults_mode: explicit
             .await;
         assert_eq!(p.code, ExitCode::Success, "{}", p.err);
         let fingerprint = field(&p.out, "empreinte : ").expect("empreinte");
-        // appliquer
+        // apply
         let ap = bench
             .launch(&[
                 "equipement",
@@ -1718,18 +1718,18 @@ defaults_mode: explicit
             .await;
         assert_eq!(ap.code, ExitCode::Success, "{}", ap.err);
         assert!(ap.out.contains("appliqué"));
-        // écarts : en phase
+        // drift: in sync
         let ph = bench.launch(&["equipement", "r1", "check-sync"]).await;
         assert_eq!(ph.code, ExitCode::Success, "{}", ph.err);
         assert!(ph.out.contains("en phase"));
-        // changement hors outil, puis écart
+        // out-of-band change, then drift
         bench.change_device("modifie hors outil");
         let ec = bench.launch(&["equipement", "r1", "check-sync"]).await;
         assert_eq!(ec.code, ExitCode::Drift, "{}", ec.err);
         let cmp = bench.launch(&["equipement", "r1", "compare-config"]).await;
         assert_eq!(cmp.code, ExitCode::Drift);
         assert!(cmp.out.contains("modifie hors outil"));
-        // historique
+        // history
         let h = bench.launch(&["historique"]).await;
         assert_eq!(h.code, ExitCode::Success);
         assert!(h.out.contains("parcours"));

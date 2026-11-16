@@ -1,36 +1,36 @@
-//! Réception des notifications des équipements (RFC 5277) et répartition locale bornée.
+//! Reception of device notifications (RFC 5277) and bounded local dispatch.
 //!
-//! Contrat J7 (WP702, section 3). Corps réalisés par WP712 ; simulateur de test : WP724.
+//! J7 contract (WP702, section 3). Bodies implemented by WP712; test simulator: WP724.
 //!
-//! L'orchestrateur est ici **client abonné** : il s'abonne aux flux d'événements que l'équipement
-//! annonce, les reçoit sur une session NETCONF **dédiée**, et les répartit à des consommateurs
-//! locaux (détecteur d'écarts de `nos-devices`, table d'alarmes, portes nord) par des files
-//! **bornées** (`BRIEF-PERF-8`).
+//! The orchestrator here is a **subscribing client**: it subscribes to the event streams that the device
+//! announces, receives them on a **dedicated** NETCONF session, and dispatches them to local consumers
+//! (drift detector of `nos-devices`, alarm table, northbound listeners) through
+//! **bounded** queues (`BRIEF-PERF-8`).
 //!
-//! Trois briques :
+//! Three building blocks:
 //!
-//! | Brique | Rôle |
+//! | Block | Role |
 //! |---|---|
-//! | [`SessionNotifications`] puis [`SubscriberSession`] | une session NETCONF dédiée : `<hello>`, découverte des flux, `<create-subscription>`, lecture des `<notification>`, RPC entrelacées si `:interleave` |
-//! | [`DurableReceiver`] | la même chose avec **reconnexion** (attente exponentielle) et reprise par rejeu **au moins une fois** ; les consommateurs sont idempotents |
-//! | [`NotificationsFlow`] | répartiteur local : plusieurs consommateurs par flux, une file bornée par consommateur, historique de rejeu borné |
+//! | [`SessionNotifications`] then [`SubscriberSession`] | a dedicated NETCONF session: `<hello>`, stream discovery, `<create-subscription>`, reading of `<notification>`, interleaved RPCs if `:interleave` |
+//! | [`DurableReceiver`] | the same with **reconnection** (exponential backoff) and resume by replay **at least once**; consumers are idempotent |
+//! | [`NotificationsFlow`] | local dispatcher: several consumers per stream, one bounded queue per consumer, bounded replay history |
 //!
-//! Règles fixes (détail dans le contrat) :
+//! Fixed rules (details in the contract):
 //!
-//! - **Session dédiée** : on ne mélange jamais les notifications avec la session de configuration
-//!   de `ClientNetconf`. Sans `:interleave`, la session dédiée ne sert qu'aux notifications ; toute
-//!   autre RPC y est quand même envoyée (le refus `resource-denied` de l'équipement est rendu tel
-//!   quel), sauf `<close-session>` qui est toujours permis.
-//! - **Lecture bornée au transport** : le lecteur configure le plafond de trame avant chaque
-//!   accumulation et arrête la lecture dès son dépassement. La limite métier est aussi vérifiée
-//!   après réception et avant analyse XML.
-//! - **Débordement** : une file pleine ne bloque jamais la lecture du réseau. La notification est
-//!   comptée perdue pour ce consommateur ; il reçoit ensuite **un** événement
-//!   [`NotificationEvent::NotificationLoss`] avant la notification suivante, et son état passe
-//!   à [`SubscriptionState::Lost`] jusqu'à ce qu'il ait lu cet événement. Le consommateur doit alors
-//!   programmer une comparaison complète de l'état.
-//! - **Aucun secret** : `Debug` d'une notification montre l'équipement, le nom, l'heure et la
-//!   taille, jamais le contenu.
+//! - **Dedicated session**: notifications are never mixed with the configuration session
+//!   of `ClientNetconf`. Without `:interleave`, the dedicated session serves only notifications; any
+//!   other RPC is still sent there (the device's `resource-denied` refusal is returned as is),
+//!   except `<close-session>` which is always allowed.
+//! - **Transport-bounded reading**: the reader sets the frame cap before each
+//!   accumulation and stops reading as soon as it is exceeded. The business limit is also checked
+//!   after reception and before XML parsing.
+//! - **Overflow**: a full queue never blocks network reading. The notification is
+//!   counted as lost for this consumer; it then receives **one** event
+//!   [`NotificationEvent::NotificationLoss`] before the next notification, and its state changes
+//!   to [`SubscriptionState::Lost`] until it has read that event. The consumer must then
+//!   schedule a full state comparison.
+//! - **No secret**: `Debug` of a notification shows the device, the name, the time and the
+//!   size, never the content.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -97,59 +97,59 @@ impl<O: SessionOpener> NotificationOpener for O {
     }
 }
 
-/// Capacité NETCONF des notifications (RFC 5277 §3.1).
+/// NETCONF notifications capability (RFC 5277 §3.1).
 ///
 /// ```
 /// assert!(nos_connect::notifications::CAP_NOTIFICATION.ends_with("notification:1.0"));
 /// ```
 pub const CAP_NOTIFICATION: &str = "urn:ietf:params:netconf:capability:notification:1.0";
 
-/// Plafond effectif J5 des messages gNMI reçus, partagé par toutes les API gNMI de J7.
+/// Effective J5 cap on received gNMI messages, shared by all J7 gNMI APIs.
 pub const GNMI_RECEIVED_SIZE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
-/// Capacité NETCONF d'entrelacement des RPC et des notifications (RFC 5277 §6).
+/// NETCONF capability for interleaving RPCs and notifications (RFC 5277 §6).
 ///
 /// ```
 /// assert!(nos_connect::notifications::CAP_INTERLEAVE.ends_with("interleave:1.0"));
 /// ```
 pub const CAP_INTERLEAVE: &str = "urn:ietf:params:netconf:capability:interleave:1.0";
 
-/// Espace de noms de `<notification>` et `<create-subscription>` (RFC 5277 §4).
+/// Namespace of `<notification>` and `<create-subscription>` (RFC 5277 §4).
 ///
 /// ```
 /// assert!(nos_connect::notifications::NOTIFICATION_SPACE.starts_with("urn:ietf"));
 /// ```
 pub const NOTIFICATION_SPACE: &str = "urn:ietf:params:xml:ns:netconf:notification:1.0";
 
-/// Espace de noms de `<replayComplete/>`, `<notificationComplete/>` et `/netconf/streams`
-/// (RFC 5277 §3.4 et §4).
+/// Namespace of `<replayComplete/>`, `<notificationComplete/>` and `/netconf/streams`
+/// (RFC 5277 §3.4 and §4).
 ///
 /// ```
 /// assert!(nos_connect::notifications::NETMOD_NOTIFICATION_SPACE.ends_with("netmod:notification"));
 /// ```
 pub const NETMOD_NOTIFICATION_SPACE: &str = "urn:ietf:params:xml:ns:netmod:notification";
 
-/// Flux par défaut, toujours présent chez un équipement qui annonce les notifications
-/// (RFC 5277 §3.2.3) ; c'est celui qu'on obtient sans `<stream>`.
+/// Default stream, always present on a device that announces notifications
+/// (RFC 5277 §3.2.3); it is the one obtained without `<stream>`.
 ///
 /// ```
 /// assert_eq!(nos_connect::notifications::NETCONF_FLOW, "NETCONF");
 /// ```
 pub const NETCONF_FLOW: &str = "NETCONF";
 
-/// Longueur maximale d'un nom de flux, en octets.
+/// Maximum length of a stream name, in bytes.
 ///
 /// ```
 /// assert_eq!(nos_connect::notifications::FLOW_NAME_LENGTH_MAX, 256);
 /// ```
 pub const FLOW_NAME_LENGTH_MAX: usize = 256;
 
-/// Instant absolu en UTC, à la nanoseconde (type `date-and-time` de YANG, RFC 3339).
+/// Absolute instant in UTC, to the nanosecond (`date-and-time` type of YANG, RFC 3339).
 ///
-/// Représentation : nanosecondes depuis 1970-01-01T00:00:00Z (`i64`, de 1677 à 2262). Le décalage
-/// horaire du texte reçu est appliqué puis oublié ; `Display` écrit toujours en UTC avec `Z` et
-/// 9 chiffres de fraction quand elle n'est pas nulle. Les fractions de plus de 9 chiffres sont
-/// **tronquées**. Une seconde intercalaire (`:60`) est lue comme `:59.999999999` (ordre conservé).
+/// Representation: nanoseconds since 1970-01-01T00:00:00Z (`i64`, from 1677 to 2262). The offset
+/// of the received text is applied then discarded; `Display` always writes in UTC with `Z` and
+/// 9 fractional digits when it is not zero. Fractions of more than 9 digits are
+/// **truncated**. A leap second (`:60`) is read as `:59.999999999` (order preserved).
 ///
 /// ```
 /// use nos_connect::notifications::DateTime;
@@ -163,7 +163,7 @@ pub struct DateTime {
 }
 
 impl DateTime {
-    /// Construit depuis des nanosecondes UTC depuis l'époque Unix.
+    /// Builds from UTC nanoseconds since the Unix epoch.
     ///
     /// ```
     /// use nos_connect::notifications::DateTime;
@@ -173,7 +173,7 @@ impl DateTime {
         DateTime { nanos_utc }
     }
 
-    /// Nanosecondes UTC depuis l'époque Unix.
+    /// UTC nanoseconds since the Unix epoch.
     ///
     /// ```
     /// use nos_connect::notifications::DateTime;
@@ -183,13 +183,13 @@ impl DateTime {
         self.nanos_utc
     }
 
-    /// Lit un texte RFC 3339 complet (`2026-11-14T10:00:00Z`, `...T10:00:00.5+02:00`). Refuse :
-    /// date sans heure, sans décalage, champs hors plage, plus de 64 octets, hors de la plage
-    /// `i64`. Ne panique jamais.
+    /// Reads a complete RFC 3339 text (`2026-11-14T10:00:00Z`, `...T10:00:00.5+02:00`). Rejects:
+    /// date without time, without offset, out-of-range fields, more than 64 bytes, outside the range
+    /// `i64`. Never panics.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`NotificationError::InvalidDate`] avec le texte nettoyé et borné.
+    /// [`NotificationError::InvalidDate`] with the text cleaned and bounded.
     ///
     /// ```no_run
     /// use nos_connect::notifications::DateTime;
@@ -202,7 +202,7 @@ impl DateTime {
         parse_date(text)
     }
 
-    /// Heure courante de l'horloge système (UTC).
+    /// Current system clock time (UTC).
     ///
     /// ```no_run
     /// let _now = nos_connect::notifications::DateTime::now();
@@ -217,7 +217,7 @@ impl DateTime {
 }
 
 impl fmt::Display for DateTime {
-    /// Texte RFC 3339 en UTC (`Z`), réciproque de [`DateTime::parse`] à la nanoseconde près.
+    /// RFC 3339 text in UTC (`Z`), the inverse of [`DateTime::parse`] to the nanosecond.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let seconds = self.nanos_utc.div_euclid(1_000_000_000);
         let nanos = self.nanos_utc.rem_euclid(1_000_000_000);
@@ -248,7 +248,7 @@ impl fmt::Display for DateTime {
     }
 }
 
-/// Ce que l'équipement annonce pour les notifications, lu dans son `<hello>`.
+/// What the device announces for notifications, read from its `<hello>`.
 ///
 /// ```
 /// use nos_connect::notifications::NotificationCapabilities;
@@ -257,15 +257,15 @@ impl fmt::Display for DateTime {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct NotificationCapabilities {
-    /// [`CAP_NOTIFICATION`] annoncée.
+    /// [`CAP_NOTIFICATION`] announced.
     pub notification: bool,
-    /// [`CAP_INTERLEAVE`] annoncée.
+    /// [`CAP_INTERLEAVE`] announced.
     pub interleave: bool,
 }
 
 impl NotificationCapabilities {
-    /// Lit les deux capacités dans les capacités négociées (comparaison exacte de l'URI, sans
-    /// paramètre).
+    /// Reads both capabilities from the negotiated
+    /// capabilities (exact URI comparison, no parameter).
     ///
     /// ```no_run
     /// use nos_connect::netconf_client::Capabilities;
@@ -283,7 +283,7 @@ impl NotificationCapabilities {
     }
 }
 
-/// Un flux annoncé par l'équipement dans `/netconf/streams` (RFC 5277 §3.4).
+/// A stream announced by the device in `/netconf/streams` (RFC 5277 §3.4).
 ///
 /// ```
 /// use nos_connect::notifications::FlowDescription;
@@ -292,22 +292,22 @@ impl NotificationCapabilities {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowDescription {
-    /// Nom du flux (`<name>`), au plus [`FLOW_NAME_LENGTH_MAX`] octets.
+    /// Stream name (`<name>`), at most [`FLOW_NAME_LENGTH_MAX`] bytes.
     pub name: String,
-    /// `<description>`, bornée à 512 caractères.
+    /// `<description>`, bounded to 512 characters.
     pub description: Option<String>,
-    /// `<replaySupport>` vaut `true`.
+    /// `<replaySupport>` is `true`.
     pub replay_possible: bool,
-    /// `<replayLogCreationTime>` : plus ancien instant rejouable, s'il est annoncé.
+    /// `<replayLogCreationTime>`: earliest replayable instant, if announced.
     pub log_start: Option<DateTime>,
 }
 
-/// Demande `<create-subscription>` (RFC 5277 §2.1.1).
+/// `<create-subscription>` request (RFC 5277 §2.1.1).
 ///
-/// Invariants vérifiés par [`SubscriptionRequest5277::verify`] **avant tout envoi** :
-/// `end` exige `start` ; `end` est strictement après `start` ; le nom de flux, s'il est donné,
-/// n'est pas vide et fait au plus [`FLOW_NAME_LENGTH_MAX`] octets. Sans `flow`, aucun élément
-/// `<stream>` n'est écrit et l'équipement utilise `NETCONF`.
+/// Invariants checked by [`SubscriptionRequest5277::verify`] **before any send**: `end` requires
+/// `start`; `end` is strictly after `start`; the stream name, if given,
+/// is not empty and is at most [`FLOW_NAME_LENGTH_MAX`] bytes. Without `flow`, no `<stream>`
+/// element is written and the device uses `NETCONF`.
 ///
 /// ```
 /// use nos_connect::notifications::SubscriptionRequest5277;
@@ -316,18 +316,18 @@ pub struct FlowDescription {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SubscriptionRequest5277 {
-    /// Flux (`<stream>`) ; `None` : flux par défaut [`NETCONF_FLOW`].
+    /// Stream (`<stream>`); `None`: default stream [`NETCONF_FLOW`].
     pub flow: Option<String>,
-    /// Filtre (`<filter>` sous-arbre, ou XPath si `:xpath` est annoncée).
+    /// Filter (`<filter>` subtree, or XPath if `:xpath` is announced).
     pub filter: Option<Filter>,
-    /// `<startTime>` : demande un rejeu depuis cet instant.
+    /// `<startTime>`: requests a replay from this instant.
     pub start: Option<DateTime>,
-    /// `<stopTime>` : fin de l'abonnement (exige `start`).
+    /// `<stopTime>`: end of the subscription (requires `start`).
     pub end: Option<DateTime>,
 }
 
 impl SubscriptionRequest5277 {
-    /// Demande sur le flux par défaut, sans filtre ni rejeu.
+    /// Request on the default stream, without filter or replay.
     ///
     /// ```
     /// let d = nos_connect::notifications::SubscriptionRequest5277::default_value();
@@ -337,11 +337,11 @@ impl SubscriptionRequest5277 {
         SubscriptionRequest5277::default()
     }
 
-    /// Vérifie les invariants sans réseau.
+    /// Checks the invariants without network.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`NotificationError::InvalidRequest`] (par exemple `stopTime` sans `startTime`).
+    /// [`NotificationError::InvalidRequest`] (for example `stopTime` without `startTime`).
     ///
     /// ```no_run
     /// use nos_connect::notifications::{DateTime, SubscriptionRequest5277};
@@ -367,8 +367,8 @@ impl SubscriptionRequest5277 {
         Ok(())
     }
 
-    /// Corps XML de l'élément `<create-subscription>` (sans l'enveloppe `<rpc>`), après
-    /// [`SubscriptionRequest5277::verify`].
+    /// Body XML of element `<create-subscription>` (without
+    /// the `<rpc>` envelope), after [`SubscriptionRequest5277::verify`].
     ///
     /// ```no_run
     /// # fn exemple() -> Result<(), nos_connect::errors::NotificationError> {
@@ -415,8 +415,8 @@ impl SubscriptionRequest5277 {
     }
 }
 
-/// Bornes de la réception et de la répartition (`BRIEF-PERF-8`). Toutes sont appliquées
-/// **avant** allocation de la donnée concernée.
+/// Bounds of reception and dispatch (`BRIEF-PERF-8`). All are
+/// applied **before** allocating the data concerned.
 ///
 /// ```
 /// use nos_connect::notifications::NotificationLimits;
@@ -425,32 +425,32 @@ impl SubscriptionRequest5277 {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotificationLimits {
-    /// Taille maximale d'une `<notification>` reçue, en octets (défaut 1 Mio).
+    /// Maximum size of a received `<notification>`, in bytes (default 1 MiB).
     pub max_notification_size: usize,
-    /// Profondeur XML maximale d'une notification (défaut 64).
+    /// Maximum XML depth of a notification (default 64).
     pub xml_max_depth: usize,
-    /// Capacité de chaque file de consommateur, en événements (défaut 4 096).
+    /// Capacity of each consumer queue, in events (default 4,096).
     pub capability_queue: usize,
-    /// Octets XML cumulés au plus dans la file d'un consommateur (défaut 8 Mio).
+    /// Total XML bytes at most in a consumer's queue (default 8 MiB).
     pub queue_max_bytes: usize,
-    /// Notifications gardées pour le rejeu local, par flux (défaut 1 024 ; 0 : pas de rejeu).
+    /// Notifications kept for local replay, per stream (default 1,024; 0: no replay).
     pub history_max: usize,
-    /// Octets XML cumulés au plus dans l'historique d'un flux (défaut 16 Mio).
+    /// Total XML bytes at most in a stream's history (default 16 MiB).
     pub history_max_bytes: usize,
-    /// Consommateurs simultanés par répartiteur (défaut 64).
+    /// Concurrent consumers per dispatcher (default 64).
     pub max_subscribers: usize,
-    /// Flux déclarés par répartiteur (défaut 32).
+    /// Streams declared per dispatcher (default 32).
     pub flow_max: usize,
-    /// Budget total d'octets partagés par le répartiteur, files et historiques inclus (défaut
-    /// 256 Mio). Les notifications immuables comptent une fois par stockage physique. En plus de
-    /// cette limite locale, toute réservation passe par l'arbitre mémoire global J7 du serveur :
-    /// 570 425 344 octets au total, partagé entre toutes les connexions et tous les modules J7.
+    /// Total byte budget shared by the dispatcher, queues and histories included (default 256
+    /// MiB). Immutable notifications count once per physical storage. In addition to this
+    /// local limit, every reservation goes through the server's global J7 memory arbiter:
+    /// 570,425,344 bytes in total, shared across all connections and all J7 modules.
     pub balancer_max_bytes: usize,
 }
 
 impl NotificationLimits {
-    /// Valeurs par défaut : 1 Mio, profondeur 64, file 4 096 / 8 Mio, historique 1 024 / 16 Mio,
-    /// budget répartiteur 256 Mio, 64 abonnés et 32 flux.
+    /// Default values: 1 MiB, depth 64, queue 4,096 / 8 MiB, history 1,024
+    /// / 16 MiB, dispatcher budget 256 MiB, 64 subscribers and 32 streams.
     ///
     /// ```
     /// let l = nos_connect::notifications::NotificationLimits::by_default();
@@ -470,9 +470,9 @@ impl NotificationLimits {
         }
     }
 
-    /// Vérifie que toutes les capacités sont non nulles, que la file et l'historique tiennent
-    /// dans le budget partagé et que chaque dimension est plafonnée avant usage.
-    /// `NotificationError::InvalidLimits` si une règle échoue.
+    /// Checks that all capacities are non-zero, that the queue
+    /// and history fit in the shared budget, and that each
+    /// dimension is capped before use. `NotificationError::InvalidLimits` if a rule fails.
     pub fn verify(&self) -> Result<(), NotificationError> {
         if self.max_notification_size == 0
             || self.max_notification_size > 1024 * 1024
@@ -503,11 +503,11 @@ impl Default for NotificationLimits {
     }
 }
 
-/// Une notification reçue (RFC 5277 §4) : `<eventTime>` et **un** élément de contenu.
+/// A received notification (RFC 5277 §4): `<eventTime>` and **one** content element.
 ///
-/// `content` est l'élément de contenu complet, octets XML tels que reçus (espaces de noms
-/// déclarés recopiés sur l'élément), au plus `max_notification_size` octets. `Debug` ne montre
-/// **jamais** `content` (il peut porter de la configuration) : seulement sa taille.
+/// `content` is the complete content element, XML bytes as received (declared
+/// namespaces copied onto the element), at most `max_notification_size` bytes. `Debug`
+/// **never** shows `content` (it may carry configuration): only its size.
 ///
 /// ```
 /// use nos_connect::notifications::{DateTime, NotificationNetconf};
@@ -523,22 +523,22 @@ impl Default for NotificationLimits {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct NotificationNetconf {
-    /// Nom de l'équipement émetteur.
+    /// Name of the sending device.
     pub device: String,
-    /// Flux sur lequel elle est arrivée.
+    /// Stream on which it arrived.
     pub flow: String,
     /// `<eventTime>`.
     pub event_time: DateTime,
-    /// Espace de noms de l'élément de contenu.
+    /// Namespace of the content element.
     pub namespace_names: Option<String>,
-    /// Nom local de l'élément de contenu.
+    /// Local name of the content element.
     pub name: String,
-    /// Élément de contenu, octets XML.
+    /// Content element, XML bytes.
     pub content: Vec<u8>,
 }
 
 impl fmt::Debug for NotificationNetconf {
-    /// Équipement, flux, heure, nom et taille ; jamais le contenu.
+    /// Device, stream, time, name and size; never the content.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NotificationNetconf")
             .field("equipement", &self.device)
@@ -552,13 +552,13 @@ impl fmt::Debug for NotificationNetconf {
 }
 
 impl NotificationNetconf {
-    /// Lit une `<notification>` complète (un message NETCONF). Ordre des contrôles : taille
-    /// (avant toute analyse), XML bien formé et profondeur, racine `<notification>` dans
-    /// [`NOTIFICATION_SPACE`], `<eventTime>` présent et valide, exactement un élément de contenu.
-    /// Ne panique jamais (entrée hostile : `BRIEF-TEST-7`). `RFC5277-7-MUST-1` impose une
-    /// autorisation au serveur éditeur ; ce lecteur client ne prétend pas vérifier ce droit.
+    /// Reads one complete `<notification>` (one NETCONF message). Order of checks: size
+    /// (before any parsing), well-formed XML and depth, root `<notification>` in [`NOTIFICATION_SPACE`], `<eventTime>`
+    /// present and valid, exactly one content element. Never panics (hostile
+    /// input: `BRIEF-TEST-7`). `RFC5277-7-MUST-1` requires an authorization from the publishing server;
+    /// this client reader does not claim to verify that right.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`NotificationError::NotificationTooBig`], [`NotificationError::InvalidNotification`].
     ///
@@ -679,8 +679,8 @@ impl NotificationNetconf {
         })
     }
 
-    /// Réécrit la `<notification>` complète (XML, RFC 5277 §4) : sert au rejeu nord et aux tests
-    /// d'aller-retour. `parse(to_xml(n)) == n`.
+    /// Rewrites the complete `<notification>` (XML, RFC 5277 §4): used
+    /// for northbound replay and round-trip tests. `parse(to_xml(n)) == n`.
     ///
     /// ```no_run
     /// # fn exemple(n: &nos_connect::notifications::NotificationNetconf) {
@@ -700,8 +700,8 @@ impl NotificationNetconf {
     }
 }
 
-/// Ce qu'un consommateur reçoit, dans l'ordre d'arrivée sur la session (aucun réordonnancement :
-/// `RFC8641-3.11.1-MUST-1` appliqué côté client).
+/// What a consumer receives, in arrival order on the session
+/// (no reordering: `RFC8641-3.11.1-MUST-1` is applied on the client side).
 ///
 /// ```
 /// use nos_connect::notifications::NotificationEvent;
@@ -710,46 +710,46 @@ impl NotificationNetconf {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotificationEvent {
-    /// Une notification valide.
+    /// A valid notification.
     Notification(NotificationNetconf),
-    /// `<replayComplete/>` : fin du rejeu demandé par `startTime` (RFC 5277 §3.4) ; les suivantes
-    /// sont en direct.
+    /// `<replayComplete/>`: end of the replay requested by `startTime` (RFC
+    /// 5277 §3.4); the following ones are live.
     ReplayTerminated,
-    /// `<notificationComplete/>` : `stopTime` atteint, l'abonnement est fini (RFC 5277 §2.2.1) ;
-    /// plus rien n'arrive ensuite.
+    /// `<notificationComplete/>`: `stopTime` reached, the subscription is finished
+    /// (RFC 5277 §2.2.1); nothing arrives afterwards.
     NotificationsEnd,
-    /// Des notifications ont été perdues pour **ce** consommateur (file pleine). Il doit programmer
-    /// une vérification complète de l'équipement.
+    /// Notifications were lost for **this** consumer (queue
+    /// full). It must schedule a complete check of the device.
     NotificationLoss {
-        /// Nombre perdu depuis le dernier événement de ce type.
+        /// Number lost since the last event of this type.
         lost_items: u64,
     },
-    /// Une notification reçue a été rejetée (malformée, trop grande) ; la session continue.
-    /// La table d'alarmes en tire `notification corrupted_entry`.
+    /// A received notification was rejected (malformed, too large);
+    /// the session continues. The alarm table raises `notification corrupted_entry` from it.
     RejectedNotification {
-        /// Erreur de lecture (bornée, sans contenu).
+        /// Read error (bounded, without content).
         error: NotificationError,
     },
-    /// La session est coupée (`RFC5277-1.3-MUST-1` côté client : signalé immédiatement).
+    /// The session is cut (`RFC5277-1.3-MUST-1` on the client side: signalled immediately).
     InterruptedFlow {
-        /// Raison courte, bornée, sans secret.
+        /// Short, bounded reason, without secrets.
         reason: String,
     },
-    /// [`DurableReceiver`] seulement : la session est rouverte.
+    /// [`DurableReceiver`] only: the session is reopened.
     ResumedFlow {
-        /// `true` uniquement si le pair apporte une preuve fiable de continuité ; sans curseur de
-        /// séquence fourni par le protocole, la valeur reste `false` et une comparaison complète
-        /// est demandée. Le rejeu peut livrer des doublons, traités de façon idempotente.
+        /// `true` only if the peer provides reliable proof of continuity; without a sequence
+        /// cursor provided by the protocol, the value remains `false` and a full comparison
+        /// is requested. Replay may deliver duplicates, handled idempotently.
         without_gap: bool,
     },
-    /// [`DurableReceiver`] seulement : nombre maximal d'essais atteint, plus rien n'arrive.
+    /// [`DurableReceiver`] only: maximum number of attempts reached, nothing arrives anymore.
     Abandoned {
-        /// Dernière erreur, bornée.
+        /// Last error, bounded.
         reason: String,
     },
 }
 
-/// État d'un abonnement, vu par l'orchestrateur (répartiteur local, abonnements dynamiques).
+/// State of a subscription, as seen by the orchestrator (local dispatcher, dynamic subscriptions).
 ///
 /// ```
 /// use nos_connect::notifications::SubscriptionState;
@@ -757,23 +757,23 @@ pub enum NotificationEvent {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubscriptionState {
-    /// Les données arrivent.
+    /// Data arrives.
     Active,
-    /// Suspendu par l'équipement (`subscription-suspended`) ; rien n'arrive.
+    /// Suspended by the device (`subscription-suspended`); nothing arrives.
     Suspended,
-    /// Désynchronisé : perte de file, trou de séquence, mise à jour incomplète, coupure. Une
-    /// vérification complète est due.
+    /// Out of sync: queue loss, sequence gap,
+    /// incomplete update, cut. A complete check is due.
     Lost,
-    /// Fini (fin demandée, `stopTime`, `subscription-terminated`) ; définitif.
+    /// Finished (end requested, `stopTime`, `subscription-terminated`); final.
     Finished,
 }
 
-/// Session NETCONF **dédiée** aux notifications, ouverte mais pas encore abonnée.
+/// NETCONF session **dedicated** to notifications, open but not yet subscribed.
 ///
-/// Elle est construite directement sur un [`TransportNetconf`] (même SSH, mêmes identifiants et
-/// même vérification de clé d'hôte que la session de configuration, `NSO-DEVICE-AUTHGROUP-06`) :
-/// elle fait son propre `<hello>`. Un équipement `config-locked` peut quand même être écouté
-/// (`NSO-DEVICE-ADMINSTATE-09` : lecture et état en direct permis).
+/// It is built directly on a [`TransportNetconf`] (same SSH, same credentials
+/// and same host key verification as the configuration
+/// session, `NSO-DEVICE-AUTHGROUP-06`): it does its own `<hello>`. A `config-locked` device may still
+/// be listened to (`NSO-DEVICE-ADMINSTATE-09`: reading and live state allowed).
 ///
 /// ```no_run
 /// use nos_connect::notifications::{SubscriptionRequest5277, NotificationLimits, SessionNotifications};
@@ -796,7 +796,7 @@ pub struct SessionNotifications {
 }
 
 impl fmt::Debug for SessionNotifications {
-    /// Nom et capacités seulement.
+    /// Name and capabilities only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionNotifications")
             .field("nom", &self.name)
@@ -806,17 +806,17 @@ impl fmt::Debug for SessionNotifications {
 }
 
 impl SessionNotifications {
-    /// Fait le `<hello>` (capacités client : `base:1.0`, `base:1.1`) et lit les capacités. Le
-    /// plafond de transport est posé avant toute lecture réseau. Les lectures ultérieures utilisent
-    /// [`SubscriberSession::receive_bounded_message`] avec le plafond applicable au message ; le
-    /// transport accumule par morceaux, refuse dès le premier octet au-delà et ne réserve jamais
-    /// selon une taille déclarée par le pair.
+    /// Performs the `<hello>` (client capabilities: `base:1.0`, `base:1.1`) and reads the
+    /// capabilities. The transport ceiling is set before any network read.
+    /// Later reads use [`SubscriberSession::receive_bounded_message`] with the ceiling applicable to the message; the
+    /// transport accumulates in chunks, refuses at the first byte beyond,
+    /// and never reserves based on a size declared by the peer.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`NotificationError::Connection`] (hello invalide, délai), puis
-    /// [`NotificationError::AbsentCapability`] `notification` si l'équipement ne l'annonce pas
-    /// (la session est alors fermée proprement par `<close-session>`).
+    /// [`NotificationError::Connection`] (invalid hello, timeout), then [`NotificationError::AbsentCapability`] `notification` if
+    /// the device does not announce it (the session
+    /// is then closed cleanly by `<close-session>`).
     pub async fn open<F>(
         transport: TransportNetconf<F>,
         limits: NotificationLimits,
@@ -864,18 +864,18 @@ impl SessionNotifications {
         })
     }
 
-    /// Nom de l'équipement (celui du transport).
+    /// Name of the device (that of the transport).
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Capacités de notification annoncées.
+    /// Announced notification capabilities.
     pub fn capabilities(&self) -> NotificationCapabilities {
         self.capabilities
     }
 
-    /// Lit `/netconf/streams` par `<get>` (RFC 5277 §3.2.4). Au plus `flow_max` flux gardés ;
-    /// au-delà : [`NotificationError::LimitReached`].
+    /// Reads `/netconf/streams` by `<get>` (RFC 5277 §3.2.4). At
+    /// most `flow_max` streams kept; beyond: [`NotificationError::LimitReached`].
     pub async fn flows_available(&mut self) -> Result<Vec<FlowDescription>, NotificationError> {
         let mut transport = self
             .transport
@@ -932,12 +932,12 @@ impl SessionNotifications {
         Ok(out)
     }
 
-    /// Envoie `<create-subscription>` puis, sur `<ok/>`, démarre la lecture en tâche de fond.
+    /// Sends `<create-subscription>` then, on `<ok/>`, starts reading in a background task.
     ///
-    /// Avant tout envoi : [`SubscriptionRequest5277::verify`]. Si `start` est donné et que le
-    /// flux n'annonce pas le rejeu (lu par [`SessionNotifications::flows_available`] quand il ne
-    /// l'a pas déjà été) : [`NotificationError::ReplayUnavailable`], rien n'est envoyé. Un refus
-    /// de l'équipement est rendu en [`NotificationError::Connection`] (`Rpc`).
+    /// Before any send: [`SubscriptionRequest5277::verify`]. If `start` is given and the
+    /// stream does not announce replay (read by [`SessionNotifications::flows_available`] when
+    /// it has not already been): [`NotificationError::ReplayUnavailable`], nothing is sent. A
+    /// refusal from the device is returned as [`NotificationError::Connection`] (`Rpc`).
     pub async fn subscribe(
         mut self,
         request: SubscriptionRequest5277,
@@ -984,9 +984,9 @@ impl SessionNotifications {
         })
     }
 
-    /// Démarre la lecture **sans** `<create-subscription>` : sert aux abonnements dynamiques
-    /// RFC 8639 (`subscriptions`), qui s'établissent par RPC sur la session. Exige `:interleave`
-    /// sinon [`NotificationError::AbsentCapability`].
+    /// Starts reading **without** `<create-subscription>`: used for RFC 8639
+    /// dynamic subscriptions (`subscriptions`), which are established
+    /// by RPC on the session. Requires `:interleave`, otherwise [`NotificationError::AbsentCapability`].
     pub fn start_read(mut self) -> Result<SubscriberSession, NotificationError> {
         if !self.capabilities.interleave {
             return Err(NotificationError::AbsentCapability {
@@ -1005,7 +1005,7 @@ impl SessionNotifications {
         })
     }
 
-    /// `<close-session>` puis fermeture du transport.
+    /// `<close-session>` then closing of the transport.
     pub async fn close(self) -> Result<(), NotificationError> {
         let mut t = self.transport.ok_or(NotificationError::ClosedSession)?;
         let id = self.id_rpc;
@@ -1024,12 +1024,12 @@ impl SessionNotifications {
     }
 }
 
-/// Session dédiée en cours de lecture : une tâche de fond lit le transport sans jamais attendre
-/// le consommateur et range les événements dans une file bornée
-/// (`NotificationLimits::capability_queue`).
+/// Dedicated session being read: a background task reads
+/// the transport without ever waiting for the consumer
+/// and stores events in a bounded queue (`NotificationLimits::capability_queue`).
 ///
-/// `Send`, pas `Sync` : un seul consommateur par session (le répartiteur [`NotificationsFlow`]
-/// sert à en avoir plusieurs). Abandonner la valeur ferme la session (sans `<close-session>`).
+/// `Send`, not `Sync`: a single consumer per session (the dispatcher [`NotificationsFlow`] is used
+/// to have several). Dropping the value closes the session (without `<close-session>`).
 pub struct SubscriberSession {
     name: String,
     capabilities: NotificationCapabilities,
@@ -1042,7 +1042,7 @@ pub struct SubscriberSession {
 }
 
 impl fmt::Debug for SubscriberSession {
-    /// Nom et capacités seulement.
+    /// Name and capabilities only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionAbonnee")
             .field("nom", &self.name)
@@ -1052,23 +1052,23 @@ impl fmt::Debug for SubscriberSession {
 }
 
 impl SubscriberSession {
-    /// Nom de l'équipement.
+    /// Name of the device.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Capacités de notification annoncées.
+    /// Announced notification capabilities.
     pub fn capabilities(&self) -> NotificationCapabilities {
         self.capabilities
     }
 
-    /// Primitive de lecture imposée à WP712 : fixe `limit_bytes` dans le décodeur de transport
-    /// avant de commencer la trame. Une trame excédentaire rend `NotificationTooBig` dès le
-    /// dépassement, sans accumuler le reste. Le plafond est au plus 1 Mio pour les notifications
-    /// RFC 5277 et 16 Mio pour les messages YANG-Push. Le gNMI passe par Tonic et a son propre
-    /// plafond effectif de [`GNMI_RECEIVED_SIZE_MAX_BYTES`] (4 Mio, identique à J5). L'implémentation
-    /// doit déléguer au lecteur par morceaux du transport, jamais lire une trame complète puis la
-    /// contrôler.
+    /// Read primitive imposed on WP712: sets `limit_bytes` in the transport decoder before
+    /// starting the frame. An excess frame returns `NotificationTooBig` as soon as the limit is
+    /// exceeded, without accumulating the rest. The ceiling is at most 1 MiB for
+    /// RFC 5277 notifications and 16 MiB for YANG-Push messages. gNMI goes
+    /// through Tonic and has its own effective ceiling of [`GNMI_RECEIVED_SIZE_MAX_BYTES`] (4 MiB, identical
+    /// to J5). The implementation must delegate to the transport's chunked
+    /// reader, never read a complete frame and then check it.
     pub async fn receive_bounded_message(
         &mut self,
         limit_bytes: usize,
@@ -1088,8 +1088,8 @@ impl SubscriberSession {
         Ok(msg)
     }
 
-    /// Prochain événement, dans l'ordre d'arrivée. `None` quand la session est finie et que tous
-    /// les événements ont été lus (le dernier est alors `NotificationsEnd` ou `InterruptedFlow`).
+    /// Next event, in arrival order. `None` when the session is finished
+    /// and all events have been read (the last one is then `NotificationsEnd` or `InterruptedFlow`).
     pub async fn receive(&mut self) -> Option<NotificationEvent> {
         if let Some(e) = self.buffer.pop_front() {
             return Some(e);
@@ -1136,11 +1136,11 @@ impl SubscriberSession {
         }
     }
 
-    /// Envoie une RPC sur la session abonnée (`content` : l'intérieur de `<rpc>`) et rend
-    /// l'intérieur de `<rpc-reply>`. Les notifications qui arrivent pendant l'attente vont dans
-    /// la file, dans l'ordre (`RFC5277-6.1-MUST-1` avec `:interleave`). Sans `:interleave`, la RPC
-    /// part quand même et le refus `resource-denied` de l'équipement est rendu
-    /// (`RFC5277-1.3-MUST-2`) ; la session reste abonnée.
+    /// Sends an RPC on the subscribed session (`content`: the inside of `<rpc>`)
+    /// and returns the inside of `<rpc-reply>`. Notifications that arrive while
+    /// waiting go into the queue, in order (`RFC5277-6.1-MUST-1` with `:interleave`). Without
+    /// `:interleave`, the RPC is sent anyway and the device's refusal `resource-denied` is
+    /// returned (`RFC5277-1.3-MUST-2`); the session remains subscribed.
     pub async fn rpc(&mut self, content: &[u8]) -> Result<Vec<u8>, NotificationError> {
         let t = self
             .transport
@@ -1174,13 +1174,13 @@ impl SubscriberSession {
         }
     }
 
-    /// Nombre total de notifications perdues par débordement de la file depuis l'ouverture.
+    /// Total number of notifications lost through queue overflow since opening.
     pub fn lost_items(&self) -> u64 {
         self.lost_items
     }
 
-    /// `<close-session>` (toujours permis, même abonné : `RFC5277-1.3-MUST-1`), attente de
-    /// `<ok/>` au plus `TransportTimeouts::response`, puis fermeture du transport.
+    /// `<close-session>` (always allowed, even when subscribed: `RFC5277-1.3-MUST-1`), wait
+    /// for `<ok/>` at most `TransportTimeouts::response`, then closing of the transport.
     pub async fn close(mut self) -> Result<(), NotificationError> {
         let mut t = self
             .transport
@@ -1202,25 +1202,25 @@ impl SubscriberSession {
     }
 }
 
-/// Ouvre un transport NETCONF neuf vers un équipement : sert à la reconnexion de
-/// [`DurableReceiver`]. Implémenté par `nos-devices` (inventaire, identifiants) et par les tests
-/// (simulateur).
+/// Opens a new NETCONF transport to a device: used for
+/// reconnection of [`DurableReceiver`]. Implemented by `nos-devices` (inventory,
+/// credentials) and by the tests (simulator).
 ///
 /// ```
 /// use nos_connect::notifications::SessionOpener;
 /// fn requires<O: SessionOpener>() {}
 /// ```
 pub trait SessionOpener: Send + Sync + 'static {
-    /// Flux du transport rendu.
+    /// Stream of the returned transport.
     type Flow: AsyncRead + AsyncWrite + Unpin + Send + 'static;
 
-    /// Ouvre la connexion (TCP, SSH, vérification de clé d'hôte, authentification) sans `<hello>`.
+    /// Opens the connection (TCP, SSH, host key verification, authentication) without `<hello>`.
     fn open(
         &self,
     ) -> impl Future<Output = Result<TransportNetconf<Self::Flow>, ConnectionError>> + Send;
 }
 
-/// Réglages de reconnexion de [`DurableReceiver`] (attente exponentielle avec gigue).
+/// Reconnection settings of [`DurableReceiver`] (exponential backoff with jitter).
 ///
 /// ```
 /// use nos_connect::notifications::ReconnectionSettings;
@@ -1229,18 +1229,18 @@ pub trait SessionOpener: Send + Sync + 'static {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReconnectionSettings {
-    /// Première attente après une coupure (défaut 100 ms).
+    /// First wait after a cut (default 100 ms).
     pub waiting_initial: Duration,
-    /// Attente maximale entre deux essais (défaut 10 s).
+    /// Maximum wait between two attempts (default 10 s).
     pub waiting_max: Duration,
-    /// Facteur multiplicatif entre deux essais (défaut 2).
+    /// Multiplicative factor between two attempts (default 2).
     pub factor: u32,
-    /// Essais consécutifs avant abandon ; `None` : jamais d'abandon (défaut `None`).
+    /// Consecutive attempts before giving up; `None`: never give up (default `None`).
     pub max_attempts: Option<u32>,
 }
 
 impl ReconnectionSettings {
-    /// 100 ms, 10 s, facteur 2, sans abandon.
+    /// 100 ms, 10 s, factor 2, no give-up.
     ///
     /// ```
     /// let r = nos_connect::notifications::ReconnectionSettings::by_default();
@@ -1255,8 +1255,8 @@ impl ReconnectionSettings {
         }
     }
 
-    /// Valide des délais non nuls, `waiting_initial <= waiting_max <= 10 s`, un facteur de 2 à
-    /// 10 et un calcul exponentiel par `checked_mul` plafonné à `waiting_max`.
+    /// Validates non-zero delays, `waiting_initial <= waiting_max <= 10 s`, a factor from 2 to 10
+    /// and an exponential calculation per `checked_mul` capped at `waiting_max`.
     pub fn verify(&self) -> Result<(), NotificationError> {
         if self.waiting_initial.is_zero()
             || self.waiting_max.is_zero()
@@ -1271,14 +1271,14 @@ impl ReconnectionSettings {
     }
 }
 
-/// Abonnement RFC 5277 qui survit aux coupures.
+/// RFC 5277 subscription that survives cuts.
 ///
-/// Après une coupure : [`NotificationEvent::InterruptedFlow`], attente, nouvelle session
-/// par [`SessionOpener`], nouvelle demande avec `start` = dernier `eventTime` reçu (si le flux
-/// permet le rejeu), puis [`NotificationEvent::ResumedFlow`]. Livraison au moins une fois :
-/// aucun doublon n'est supprimé sur `(eventTime, content)`, car des notifications distinctes
-/// peuvent partager ces champs. Les traitements consommateurs sont idempotents. Un `stopTime`
-/// déjà passé termine sans reconnexion.
+/// After a cut: [`NotificationEvent::InterruptedFlow`], wait, new session through [`SessionOpener`], new request
+/// with `start` = last `eventTime` received (if the stream allows replay),
+/// then [`NotificationEvent::ResumedFlow`]. At-least-once delivery: no duplicate is removed on
+/// `(eventTime, content)`, because distinct notifications may share these fields.
+/// Consumer handling is idempotent. A `stopTime` already passed ends
+/// without reconnection.
 pub struct DurableReceiver {
     name: String,
     opener: Box<dyn NotificationOpener>,
@@ -1292,7 +1292,7 @@ pub struct DurableReceiver {
 }
 
 impl fmt::Debug for DurableReceiver {
-    /// Nom seulement.
+    /// Name only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RecepteurDurable")
             .field("nom", &self.name)
@@ -1301,8 +1301,8 @@ impl fmt::Debug for DurableReceiver {
 }
 
 impl DurableReceiver {
-    /// Ouvre la première session, s'abonne, et démarre la tâche de fond. Une erreur de la
-    /// **première** ouverture est rendue (pas de reconnexion silencieuse au départ).
+    /// Opens the first session, subscribes, and starts the background task. An error
+    /// from the **first** open is returned (no silent reconnection at startup).
     pub async fn start<O: SessionOpener>(
         opener: O,
         request: SubscriptionRequest5277,
@@ -1328,7 +1328,7 @@ impl DurableReceiver {
         })
     }
 
-    /// Prochain événement (même règle que [`SubscriberSession::receive`]).
+    /// Next event (same rule as [`SubscriberSession::receive`]).
     pub async fn receive(&mut self) -> Option<NotificationEvent> {
         loop {
             let result = match self.session.as_mut() {
@@ -1423,12 +1423,12 @@ impl DurableReceiver {
         }
     }
 
-    /// Instant de la dernière notification remise, point de reprise du rejeu.
+    /// Instant of the last notification delivered, the resume point for replay.
     pub fn last_event(&self) -> Option<DateTime> {
         self.last
     }
 
-    /// Arrête la tâche de fond et ferme la session (`<close-session>`).
+    /// Stops the background task and closes the session (`<close-session>`).
     pub async fn stop(mut self) -> Result<(), NotificationError> {
         if let Some(s) = self.session.take()
             && !s.is_closed
@@ -1439,8 +1439,8 @@ impl DurableReceiver {
     }
 }
 
-/// Identité d'un consommateur **local** (tâche, session nord) : sert à refuser qu'un consommateur
-/// ferme ou modifie l'abonnement d'un autre.
+/// Identity of a **local** consumer (task, northbound session): used to
+/// refuse that one consumer closes or modifies another's subscription.
 ///
 /// ```
 /// use nos_connect::notifications::SessionId;
@@ -1449,8 +1449,8 @@ impl DurableReceiver {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SessionId(pub u64);
 
-/// Identifiant d'un abonnement **local** (répartiteur, gestionnaire d'abonnements). Unique par
-/// répartiteur ou gestionnaire, jamais réutilisé pendant sa vie.
+/// Identifier of a **local** subscription (dispatcher, subscription manager).
+/// Unique per dispatcher or manager, never reused during its lifetime.
 ///
 /// ```
 /// use nos_connect::notifications::SubscriptionIdentifier;
@@ -1459,8 +1459,8 @@ pub struct SessionId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SubscriptionIdentifier(pub u64);
 
-/// Décide si un consommateur peut s'abonner à un flux du répartiteur. Sans contrôle installé,
-/// tout est permis (`RFC8639-2.1-MUST-1` : sans règle d'accès, le récepteur voit tout).
+/// Decides whether a consumer may subscribe to a dispatcher stream. Without an installed
+/// control, everything is allowed (`RFC8639-2.1-MUST-1`: without an access rule, the receiver sees everything).
 ///
 /// ```
 /// use nos_connect::notifications::{FlowAccessControl, SessionId};
@@ -1470,18 +1470,18 @@ pub struct SubscriptionIdentifier(pub u64);
 /// }
 /// ```
 pub trait FlowAccessControl: Send + Sync {
-    /// `true` si `session` peut lire le flux `flow`.
+    /// `true` if `session` may read stream `flow`.
     fn can_read(&self, session: SessionId, flow: &str) -> bool;
 }
 
-/// Répartiteur local des notifications d'**un** équipement (ou d'un ensemble choisi par
-/// l'appelant) : plusieurs consommateurs par flux, une file bornée par consommateur, historique
-/// de rejeu borné par flux. `Send + Sync`, méthodes en `&self`.
+/// Local dispatcher of notifications of **one** device (or of a set chosen
+/// by the caller): several consumers per stream, a bounded queue per
+/// consumer, bounded replay history per stream. `Send + Sync`, methods in `&self`.
 ///
-/// Politique de débordement (fixe) : `publish` ne bloque jamais ; une file pleine fait compter
-/// la notification perdue **pour ce consommateur**, qui reçoit ensuite un
-/// [`NotificationEvent::NotificationLoss`] et passe à [`SubscriptionState::Lost`] jusqu'à
-/// sa lecture. Historique plein : la plus ancienne notification sort.
+/// Overflow policy (fixed): `publish` never blocks; a full queue
+/// makes the lost notification count **for this consumer**,
+/// who then receives a [`NotificationEvent::NotificationLoss`] and goes to [`SubscriptionState::Lost`] until it is read.
+/// Full history: the oldest notification leaves.
 ///
 /// ```no_run
 /// use nos_connect::notifications::{SubscriptionRequest5277, NotificationsFlow, NotificationLimits, SessionId};
@@ -1517,7 +1517,7 @@ struct LocalSubscriber {
 }
 
 impl fmt::Debug for NotificationsFlow {
-    /// Bornes seulement.
+    /// Bounds only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FluxNotifications")
             .field("limites", &self._limits)
@@ -1526,7 +1526,7 @@ impl fmt::Debug for NotificationsFlow {
 }
 
 impl NotificationsFlow {
-    /// Répartiteur vide, sans flux déclaré, sans contrôle d'accès.
+    /// Empty dispatcher, no declared stream, no access control.
     pub fn new(limits: NotificationLimits) -> NotificationsFlow {
         NotificationsFlow {
             _limits: limits,
@@ -1539,7 +1539,7 @@ impl NotificationsFlow {
         }
     }
 
-    /// Installe un contrôle d'accès (appelé avant toute publication).
+    /// Installs an access control (called before any publication).
     pub fn with_control(
         self,
         control: std::sync::Arc<dyn FlowAccessControl>,
@@ -1551,13 +1551,13 @@ impl NotificationsFlow {
         }
     }
 
-    /// Déclare un flux ; `replay` : garder un historique (`history_max`). Redéclarer un flux
-    /// existant est sans effet.
+    /// Declares a stream; `replay`: keep a history (`history_max`).
+    /// Redeclaring an existing stream has no effect.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`NotificationError::InvalidRequest`] (nom vide ou trop long),
-    /// [`NotificationError::LimitReached`] (`flow_max`).
+    /// [`NotificationError::InvalidRequest`] (empty or too-long
+    /// name), [`NotificationError::LimitReached`] (`flow_max`).
     pub fn declare_flow(&self, name: &str, replay: bool) -> Result<(), NotificationError> {
         self._limits.verify()?;
         if name.is_empty() || name.len() > FLOW_NAME_LENGTH_MAX {
@@ -1583,13 +1583,13 @@ impl NotificationsFlow {
         Ok(())
     }
 
-    /// Abonne un consommateur. Le flux est `request.flow` (défaut `NETCONF`). Avec `start`, les
-    /// notifications de l'historique depuis `start` sont mises dans la file d'abord, suivies de
-    /// [`NotificationEvent::ReplayTerminated`]. Le filtre de la demande est appliqué à chaque
-    /// notification (sous-arbre : correspondance d'élément ; XPath : refusé en
-    /// `InvalidRequest` dans ce répartiteur).
+    /// Subscribes a consumer. The stream is `request.flow` (default `NETCONF`).
+    /// With `start`, notifications from the history since `start` are put
+    /// in the queue first, followed by [`NotificationEvent::ReplayTerminated`]. The request's filter
+    /// is applied to each notification (subtree: element match;
+    /// XPath: refused with `InvalidRequest` in this dispatcher).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `UnknownFlow`, `AccessDenied`, `LimitReached` (`max_subscribers`), `ReplayUnavailable`,
     /// `InvalidRequest`.
@@ -1668,14 +1668,14 @@ impl NotificationsFlow {
         Ok(SubscriptionIdentifier(id))
     }
 
-    /// Publie une notification sur `notification.flow` : historique (si rejeu), puis file de
-    /// chaque abonné dont le filtre correspond. Rend le nombre d'abonnés qui l'ont reçue.
+    /// Publishes a notification on `notification.flow`: history (if replay), then queue of each subscriber
+    /// whose filter matches. Returns the number of subscribers who received it.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `UnknownFlow` ; `FullBuffer` si au moins un abonné correspond et que **toutes** leurs
-    /// files sont pleines (la notification reste dans l'historique) ; `Encoding` si `content` est
-    /// vide ou dépasse `max_notification_size`.
+    /// `UnknownFlow`; `FullBuffer` if at least one subscriber matches and **all**
+    /// their queues are full (the notification remains in the
+    /// history); `Encoding` if `content` is empty or exceeds `max_notification_size`.
     pub fn publish(&self, notification: NotificationNetconf) -> Result<usize, NotificationError> {
         if notification.content.is_empty()
             || notification.content.len() > self._limits.max_notification_size
@@ -1757,14 +1757,14 @@ impl NotificationsFlow {
         Ok(delivered)
     }
 
-    /// Notifications de l'historique du flux de l'abonnement, d'`eventTime` supérieur ou égal à
-    /// `since`, dans l'ordre de publication.
+    /// Notifications from the subscription's stream history, of
+    /// `eventTime` greater than or equal to `since`, in publication order.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `UnknownSubscription` ; `ReplayUnavailable` si le flux n'a pas de rejeu ou si `since` est
-    /// antérieur à la plus ancienne notification gardée **et** que des notifications sont déjà
-    /// sorties de l'historique (trou possible).
+    /// `UnknownSubscription`; `ReplayUnavailable` if the stream has no replay or if `since` is earlier
+    /// than the oldest kept notification **and** notifications
+    /// have already left the history (possible gap).
     pub fn replay(
         &self,
         id: SubscriptionIdentifier,
@@ -1796,11 +1796,11 @@ impl NotificationsFlow {
             .collect())
     }
 
-    /// Prochain événement de l'abonnement (attend s'il n'y en a pas).
+    /// Next event of the subscription (waits if there is none).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `UnknownSubscription` ; `ClosedSession` si l'abonnement a été fermé pendant l'attente.
+    /// `UnknownSubscription`; `ClosedSession` if the subscription was closed while waiting.
     pub async fn receive(
         &self,
         id: SubscriptionIdentifier,
@@ -1836,7 +1836,7 @@ impl NotificationsFlow {
         }
     }
 
-    /// État de l'abonnement.
+    /// State of the subscription.
     pub fn state(&self, id: SubscriptionIdentifier) -> Result<SubscriptionState, NotificationError> {
         let s = self
             .state
@@ -1853,9 +1853,9 @@ impl NotificationsFlow {
         })
     }
 
-    /// Ferme l'abonnement et libère sa file.
+    /// Closes the subscription and frees its queue.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `UnknownSubscription`.
     pub fn close(&self, id: SubscriptionIdentifier) -> Result<(), NotificationError> {

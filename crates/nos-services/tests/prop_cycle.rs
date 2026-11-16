@@ -1,12 +1,12 @@
-//! Propriétés (WP316T) du calcul du cycle de vie d'un service : `CycleServices::compute`, sans réseau,
-//! sans magasin, sans simulateur. Une instance `vpn` pose une interface par équipement ; la config
-//! réseau de départ est tirée au hasard (1 à 4 équipements).
+//! Properties (WP316T) of the service lifecycle computation: `CycleServices::compute`, with no network,
+//! no store, no simulator. An instance `vpn` sets one interface per device; the starting network
+//! config is drawn at random (1 to 4 devices).
 //!
-//! Le module `tailf-ncs` ci-dessous est une écriture minimale inventée (il ne définit que l'extension
-//! `servicepoint`) ; aucun modèle de Cisco n'est lu ni versionné.
+//! The module `tailf-ncs` below is an invented minimal write-up (it only defines the extension
+//! `servicepoint`); no Cisco model is read or versioned.
 //!
-//! Ces propriétés dépendent de WP316 (corps du cycle), de WP315 (mémoire), de WP313 / WP314 (templates),
-//! de WP319 (registre) et de WP310 (`service_point`) : elles échouent tant qu'un de ces corps est en
+//! These properties depend on WP316 (lifecycle body), WP315 (memory), WP313 / WP314 (templates),
+//! WP319 (registry) and WP310 (`service_point`): they fail as long as one of these bodies is in
 //! `unimplemented!`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,7 +46,7 @@ const MODULE_YANG: &str = r#"module nos-wp316t {
 }
 "#;
 
-/// Écriture minimale inventée du module qui définit `servicepoint` (aucun modèle de Cisco).
+/// Invented minimal write-up of the module that defines `servicepoint` (no Cisco model).
 const MODULE_NCS: &str = r#"module tailf-ncs {
   yang-version 1.1;
   namespace "http://tail-f.com/ns/ncs";
@@ -95,14 +95,14 @@ const TEMPLATE_VPN: &str = r#"<config-template xmlns="http://tail-f.com/ns/confi
 </config-template>
 "#;
 
-/// Interfaces possibles d'une instance : les deux premières préexistent dans la config de départ.
+/// Possible interfaces of an instance: the first two already exist in the starting config.
 const INTERFACES: [&str; 4] = ["eth0", "eth1", "svc1", "svc2"];
 const DESCRIPTIONS: [&str; 3] = ["ancienne", "fibre", "x"];
 const MTUS: [u32; 2] = [1500, 9000];
 const DESC_SERVICE: [&str; 3] = ["ancienne", "vpn-a", "d2"];
 
 // ---------------------------------------------------------------------------------------
-// Aides (sans unwrap ni expect)
+// Helpers (no unwrap or expect)
 // ---------------------------------------------------------------------------------------
 
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
@@ -155,7 +155,7 @@ impl SchemasProvider for SchemasTest {
     }
 }
 
-/// Config d'un équipement : une entrée par (interface, description, mtu).
+/// Device config: one entry per (interface, description, mtu).
 fn tree_conf(schema: &Arc<YangContext>, interfaces: &[(String, String, u32)]) -> DataTree {
     let mut xml = format!("<conf xmlns=\"{NS}\">");
     for (n, d, m) in interfaces {
@@ -167,10 +167,10 @@ fn tree_conf(schema: &Arc<YangContext>, interfaces: &[(String, String, u32)]) ->
     decoder(schema, &xml)
 }
 
-/// La config réseau tirée au hasard : pour chaque équipement, (description, mtu) de `eth0` et `eth1`.
+/// The randomly drawn network config: for each device, (description, mtu) of `eth0` and `eth1`.
 type Network = Vec<[(usize, usize); 2]>;
 
-/// Une instance : description et, par équipement (indice), (interface, mtu).
+/// An instance: description and, per device (index), (interface, mtu).
 #[derive(Debug, Clone)]
 struct Parameters {
     desc: usize,
@@ -212,7 +212,7 @@ fn world(network: &Network) -> World {
 }
 
 impl World {
-    /// Configs de départ : eth0 et eth1 de chaque équipement.
+    /// Starting configs: eth0 and eth1 of each device.
     fn configs(&self) -> DevicesState {
         (0..self.n)
             .map(|i| {
@@ -226,9 +226,9 @@ impl World {
             .collect()
     }
 
-    /// Terminaisons effectives d'une instance : l'indice tiré est ramené à un équipement du
-    /// monde (`% n`) ; `device` est la clé de la liste `ep`, donc la première terminaison
-    /// gagne quand deux indices tombent sur le même équipement.
+    /// Effective endpoints of an instance: the drawn index is mapped back to a device of the
+    /// world (`% n`); `device` is the key of the list `ep`, so the first endpoint
+    /// wins when two indices fall on the same device.
     fn eps(&self, p: &Parameters) -> BTreeMap<usize, (usize, u32)> {
         let mut eps = BTreeMap::new();
         for (device, ep) in &p.eps {
@@ -237,7 +237,7 @@ impl World {
         eps
     }
 
-    /// Vue de données avec ces instances `(name, paramètres)`.
+    /// Data view with these instances `(name, paramètres)`.
     fn data(&self, instances: &[(&str, &Parameters)]) -> DataTree {
         let mut xml = String::new();
         for (name, p) in instances {
@@ -298,7 +298,7 @@ fn delete(name: &str) -> OperationService {
     OperationService::Delete { instance: id(name) }
 }
 
-/// Les cibles remplacent les copies, comme le fait l'application sur les équipements.
+/// The targets replace the copies, as the application does on the devices.
 fn with_targets(configs: &DevicesState, plan: &PlanService) -> DevicesState {
     let mut sequence = configs.clone();
     for (device, target) in plan.targets() {
@@ -308,7 +308,7 @@ fn with_targets(configs: &DevicesState, plan: &PlanService) -> DevicesState {
 }
 
 // ---------------------------------------------------------------------------------------
-// Stratégies
+// Strategies
 // ---------------------------------------------------------------------------------------
 
 fn network() -> impl Strategy<Value = Network> {
@@ -346,7 +346,7 @@ proptest! {
             "création",
         );
         let after_creation = with_targets(&departure, &creation);
-        // la suppression défait tout : configs et mémoire
+        // deletion undoes everything: configs and memory
         let deletion = ok(
             m.compute(
                 &m.data(&[]),
@@ -376,13 +376,13 @@ proptest! {
             "création avec P1",
         );
         let apres_p1 = with_targets(&departure, &first_one);
-        // modifier de P1 à P2
+        // modify from P1 to P2
         let donnees_p2 = m.data(&[("v", &p2)]);
         let modification = ok(
             m.compute(&donnees_p2, &apres_p1, first_one.memory_after(), &[modify("v")]),
             "modification",
         );
-        // créer directement avec P2
+        // create directly with P2
         let directe = ok(
             m.compute(&donnees_p2, &departure, &empty, &[create("v")]),
             "création avec P2",
@@ -432,7 +432,7 @@ proptest! {
             ),
             "création",
         );
-        // oracle : un équipement est touché si une de ses terminaisons diffère de sa config de départ
+        // oracle: a device is touched if one of its endpoints differs from its starting config
         let mut expected_all = BTreeSet::new();
         for (device, (iface, mtu)) in &m.eps(&p) {
             let i = device % m.n;
@@ -449,7 +449,7 @@ proptest! {
         }
         prop_assert_eq!(plan.touched_devices(), expected_all.clone());
         prop_assert_eq!(plan.is_empty(), expected_all.is_empty());
-        // exactement les équipements dont la différence nette n'est pas vide
+        // exactly the devices whose net diff is not empty
         let avec_difference: BTreeSet<String> = plan
             .differences()
             .iter()

@@ -11,9 +11,9 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-# Asynchrone
+# Asynchronous
 tokio = { version = "1", features = ["full"] }
-# YANG (libyang 3 compilée par cmake)
+# YANG (libyang 3, built by cmake)
 yang3 = { version = "0.19", features = ["bundled"] }
 # SSH, NETCONF, XML
 russh = "0.65"
@@ -28,15 +28,15 @@ tokio-stream = { version = "0.1", features = ["net"] }
 rustls-pki-types = "1"
 # Client HTTP de nos-testkit
 hyper = { version = "1", features = ["client", "http1"] }
-# gRPC (tonic 0.13 : tonic-build compile encore les fichiers .proto)
+# gRPC (tonic 0.13: tonic-build still compiles the .proto files)
 tonic = "0.13"
 prost = "0.13"
 tonic-build = "0.13"
-# Stockage et réplication
+# Storage and replication
 redb = "4"
 rocksdb = "0.25"
 openraft = "0.9"
-# Suivi
+# Tracking
 tracing = "0.1"
 tracing-subscriber = "0.3"
 opentelemetry = "0.33"
@@ -44,24 +44,24 @@ opentelemetry-otlp = "0.33"
 opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
 tracing-opentelemetry = "0.34"
 prometheus = "0.14"
-# Erreurs
+# Errors
 thiserror = "2"
 anyhow = "1"
-# Formats et hachage
+# Formats and hashing
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 yaml_serde = "0.10"
 sha2 = "0.11"
-# Chiffrement et sécurité
+# Encryption and security
 aes-gcm = "0.11"
 argon2 = "0.6"
 x509-parser = "0.18"
 rcgen = "0.14"
-# Paquets et Git
+# Packages and Git
 tar = "0.4"
 flate2 = "1"
 gix = "0.90"
-# Tests et mesures
+# Tests and measurements
 proptest = "1"
 criterion = "0.8"
 
@@ -73,8 +73,8 @@ missing_docs = "warn"
 unwrap_used = "deny"
 expect_used = "deny"
 
-# Profil de cargo-mutants (2026-11-11) : optimisé pour que chaque mutant se teste vite ; assertions de débogage et
-# contrôles de débordement gardés, pour que les tests se comportent exactement comme en profile test.
+# cargo-mutants profile (2026-11-11): optimized so that each mutant is tested quickly; debug
+# assertions and overflow checks kept, so that the tests behave exactly as under the test profile.
 [profile.mutants]
 inherits = "test"
 opt-level = 2

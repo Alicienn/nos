@@ -1,4 +1,4 @@
-//! Tests verrouillés du moteur de notifications et de YANG-Push du simulateur.
+//! Locked tests of the simulator's notification engine and YANG-Push.
 
 use std::error::Error;
 use std::time::Duration;

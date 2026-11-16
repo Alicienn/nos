@@ -1,30 +1,30 @@
-//! Session de la CLI interactive (contrat de WP402, J4) : modes, édition de ligne, `commit`, `show`.
+//! Interactive CLI session (contract of WP402, J4): modes, line editing, `commit`, `show`.
 //!
-//! [`SessionCli`] est une **machine à états sans réseau** : elle reçoit les octets tapés au terminal et
-//! rend les octets à écrire. Le serveur SSH (`netconf_server::session`, port 2024) la crée par
-//! `CliSessionFactory` après l'authentification, sans la connaître autrement que par
-//! [`SessionBytes`].
+//! [`SessionCli`] is a **network-free state machine**: it receives the
+//! bytes typed at the terminal and returns the bytes to
+//! write. The SSH server (`netconf_server::session`, port 2024) creates it by `CliSessionFactory`
+//! after authentication, knowing it only through [`SessionBytes`].
 //!
-//! # Cycle de vie
+//! # Lifecycle
 //!
-//! 1. **Ouverture** : l'utilisateur est déjà authentifié (SSH) et enregistré dans le
-//!    `SessionRegistry` (`InfoSession`, numéro de session unique partagé avec NETCONF et JSON-RPC).
-//!    La session reçoit le type et la taille du terminal (`pty-req`, `window-change` par
-//!    `resize`), écrit la bannière et l'invite `nos# ` (mode opérationnel).
-//! 2. **Saisie** : édition de ligne (retour arrière, flèches gauche et droite, historique des lignes
-//!    avec haut et bas, `Ctrl-C` efface la ligne, `Ctrl-D` à ligne vide quitte, tabulation et `?`
-//!    complètent par [`super::analysis::complete_now`]) ; la ligne validée par Entrée est
-//!    analysée par [`super::analysis::parse_line`].
-//! 3. **Commandes** : chaque commande appelle le [`Core`](crate::tls::Coeur) avec l'identité de
-//!    l'utilisateur. `configure` entre en mode configuration sur `candidate` ; `commit` publie
-//!    (une transaction M4, message `cli commit`, commentaire et étiquette repris) ; `abort` rend
-//!    `candidate` identique à `running`.
-//! 4. **Fermeture** (`exit` au mode opérationnel, `Ctrl-D`, coupure, inactivité si réglée) : les
-//!    `Core::session_terminated` libère les verrous pris et annule un commit confirmé sans `persist`,
-//!    puis la session sort du registre ; des changements non commités de `candidate` restent à l'état de
-//!    `candidate` (partagé) et la sortie de session les signale par un message.
+//! 1. **Opening**: the user is already authenticated (SSH) and registered
+//!    in the `SessionRegistry` (`InfoSession`, unique session number shared with NETCONF and
+//!    JSON-RPC). The session receives the terminal type and size (`pty-req`, `window-change` by
+//!    `resize`), writes the banner and the `nos# ` prompt (operational mode).
+//! 2. **Input**: line editing (backspace, left and right
+//!    arrows, line history with up and down, `Ctrl-C` clears the
+//!    line, `Ctrl-D` on an empty line exits, tab and `?` complete by
+//!    [`super::analysis::complete_now`]); the line validated by Enter is parsed by [`super::analysis::parse_line`].
+//! 3. **Commands**: each command calls the [`Core`](crate::tls::Coeur)
+//!    with the user's identity. `configure` enters configuration mode on `candidate`;
+//!    `commit` publishes (an M4 transaction, message `cli commit`, comment and label
+//!    carried over); `abort` makes `candidate` identical to `running`.
+//! 4. **Closing** (`exit` in operational mode, `Ctrl-D`, disconnect, inactivity if set):
+//!    the `Core::session_terminated` releases the locks taken and cancels a confirmed commit not confirmed by
+//!    `persist`, then the session leaves the registry; uncommitted changes of `candidate` remain in
+//!    the `candidate` (shared) state and session exit reports them with a message.
 //!
-//! Corps : WP419.
+//! Body: WP419.
 //!
 //! ```no_run
 //! use std::sync::Arc;
@@ -166,7 +166,7 @@ fn rendered_cli(tree: &nos_data::tree::DataTree) -> String {
     lines.join("\n")
 }
 
-/// La session d'un utilisateur de la CLI.
+/// The session of a CLI user.
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -248,8 +248,8 @@ impl SessionCli {
         )
     }
 
-    /// Session neuve en mode opérationnel, pour une session déjà enregistrée dans le
-    /// `SessionRegistry` (`info`). Fonction écrite.
+    /// New session in operational mode, for a session already
+    /// registered in the `SessionRegistry` (`info`). Function written.
     ///
     /// ```no_run
     /// # fn exemple(c: std::sync::Arc<nos_north::tls::ListenersContext>, i: nos_north::tls::InfoSession) {
@@ -287,8 +287,8 @@ impl SessionCli {
         }
     }
 
-    /// L'invite courante : `nos# ` en mode opérationnel, `nos(config)# ` en mode configuration.
-    /// Fonction écrite.
+    /// The current prompt: `nos# ` in operational mode,
+    /// `nos(config)# ` in configuration mode. Function written.
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_north::cli_interactive::session::SessionCli) {
@@ -310,7 +310,7 @@ impl SessionCli {
         }
     }
 
-    /// Octets à écrire à l'ouverture : bannière et invite. Corps : WP419.
+    /// Bytes to write at opening: banner and prompt. Body: WP419.
     ///
     /// ```no_run
     /// # fn exemple(s: &mut nos_north::cli_interactive::session::SessionCli) {
@@ -326,9 +326,9 @@ impl SessionCli {
         format!("NOS CLI\r\n{}", self.prompt()).into_bytes()
     }
 
-    /// Traite des octets reçus : édition de ligne, puis commandes complètes. Rend les octets à écrire
-    /// et l'indication de fermeture. Une ligne de plus de `message_max_size` octets est refusée avec
-    /// un message, sans fermer la session. Corps : WP419.
+    /// Processes received bytes: line editing, then complete commands. Returns the
+    /// bytes to write and the closing indication. A line longer than `message_max_size` bytes is
+    /// refused with a message, without closing the session. Body: WP419.
     ///
     /// ```no_run
     /// # async fn exemple(s: &mut nos_north::cli_interactive::session::SessionCli) {
@@ -373,7 +373,7 @@ impl SessionCli {
                         continue;
                     }
                     self.sequence_terminal.clear();
-                    // ESC seul ne consomme pas l'octet suivant : il est traité normalement.
+                    // A lone ESC does not consume the next byte: it is handled normally.
                 }
                 if !self.sequence_terminal.is_empty() {
                     if b < 0x20 {
@@ -573,7 +573,7 @@ impl SessionCli {
                     self.context.mode = ModeCli::Operational;
                     self.context.position = None;
                     self.previous_positions.clear();
-                    // L'historique change avec le mode : la position dans l'ancien n'a plus de sens.
+                    // History changes with the mode: the position in the old one no longer makes sense.
                     self.index_history = None;
                     out.extend_from_slice(b"\r\n");
                 }
@@ -731,7 +731,7 @@ impl SessionCli {
         if history_log.is_empty() {
             return;
         }
-        // Une position qui dépasse l'historique courant (changement de mode) est oubliée, jamais lue.
+        // A position beyond the current history (mode change) is forgotten, never read.
         let current = self.index_history.filter(|n| *n <= history_log.len());
         let index = match (current, previous) {
             (None, true) => history_log.len() - 1,
@@ -1309,8 +1309,8 @@ impl SessionCli {
         target: &crate::tls::NorthboundTarget,
     ) -> (String, bool) {
         let edition = match nos_data::diff::diff(prior, &tree) {
-            // Rien ne change (`revert` d'un nœud déjà égal, `move` sans effet) : rien n'est envoyé et
-            // `candidate` n'est pas marqué modifié.
+            // Nothing changes (`revert` of a node already equal, `move` without
+            // effect): nothing is sent and `candidate` is not marked modified.
             Ok(difference) if difference.is_empty() => return (String::new(), false),
             Ok(difference) => difference.in_revision(nos_data::merge::Deletion::Delete),
             Err(e) => return (format!("Erreur : {e}\r\n"), false),
@@ -1537,8 +1537,8 @@ impl SessionCli {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Ligne de gestion d'équipement (module `devices`) : champ ou retrait mis en attente jusqu'au
-    /// `commit`, ou action immédiate adressée au cœur.
+    /// Device-management line (module `devices`): field or removal pending
+    /// until the `commit`, or immediate action addressed to the core.
     async fn line_device(&mut self, analysis: Result<DeviceLine, String>) -> String {
         match analysis {
             Err(message) => format!("Erreur : {message}\r\n"),
@@ -1559,7 +1559,7 @@ impl SessionCli {
         }
     }
 
-    /// Droit puis appel du cœur. `Ok` : texte à écrire ; `Err` : texte d'erreur déjà mis en forme.
+    /// Permission check, then core call. `Ok`: text to write; `Err`: already formatted error text.
     async fn request_device(
         &self,
         request: crate::tls::DeviceRequest,
@@ -1584,8 +1584,8 @@ impl SessionCli {
         }
     }
 
-    /// Applique les équipements en attente, un par un, dans l'ordre de saisie. Au premier refus :
-    /// arrêt, les restants (et celui qui a échoué) restent en attente.
+    /// Applies the pending devices, one by one, in input order. On the first
+    /// refusal: stop; the remaining ones (and the one that failed) stay pending.
     async fn apply_inventory(&self) -> Result<String, String> {
         let requests = self.waiting().requests();
         let mut output = String::new();
@@ -1842,7 +1842,7 @@ impl SessionCli {
 }
 
 impl std::fmt::Debug for SessionCli {
-    /// Utilisateur et mode seulement.
+    /// User and mode only.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionCli")
             .field("identite", &self.info.identity)
@@ -1852,17 +1852,17 @@ impl std::fmt::Debug for SessionCli {
 }
 
 impl SessionBytes for SessionCli {
-    /// Voir [`SessionCli::opening_bytes`].
+    /// See [`SessionCli::opening_bytes`].
     fn opening(&mut self) -> Vec<u8> {
         self.opening_bytes()
     }
 
-    /// Mémorise la nouvelle taille du terminal. Fonction écrite.
+    /// Stores the new terminal size. Function written.
     fn resize(&mut self, terminal: &TerminalParameters) {
         self.terminal = terminal.clone();
     }
 
-    /// Voir [`SessionCli::receive_bytes`].
+    /// See [`SessionCli::receive_bytes`].
     fn receive<'a>(
         &'a mut self,
         bytes: &'a [u8],
@@ -1871,14 +1871,14 @@ impl SessionBytes for SessionCli {
     }
 }
 
-/// Fabrique de sessions interactives. La fermeture déléguée par le serveur libère les verrous
-/// détenus par la session et annule un commit confirmé qui n'a pas été persisté.
+/// Factory of interactive sessions. The closing delegated by the server releases the
+/// locks held by the session and cancels a confirmed commit that was not persisted.
 pub struct CliFactory {
     listeners_context: Arc<ListenersContext>,
 }
 
 impl CliFactory {
-    /// Construit une fabrique liée au cœur et au registre du serveur.
+    /// Builds a factory bound to the core and the server registry.
     pub fn new_value(listeners_context: Arc<ListenersContext>) -> CliFactory {
         CliFactory { listeners_context }
     }
@@ -1909,9 +1909,9 @@ impl CliSessionFactory for CliFactory {
 
 impl Drop for SessionCli {
     fn drop(&mut self) {
-        // Le serveur appelle `session_closed` pour les fermetures propres. Sur une coupure SSH
-        // brutale, russh peut abandonner le canal sans livrer `channel_close` à son handler ; la
-        // destruction de la session CLI assure alors le nettoyage des verrous du cœur.
+        // The server calls `session_closed` for clean closings. On an abrupt SSH disconnect,
+        // russh may drop the channel without delivering `channel_close` to its handler;
+        // destroying the CLI session then ensures cleanup of the core's locks.
         if self.is_closed {
             return;
         }
@@ -2567,8 +2567,8 @@ module ex-cli {
 
         #[tokio::test]
         async fn history_after_ctrl_z_does_not_panic() {
-            // Retouche de l'orchestrateur : position d'historique de configuration lue dans l'historique
-            // opérationnel après Ctrl-Z (index hors limites, panique).
+            // Orchestrator patch: configuration history position read in the
+            // operational history after Ctrl-Z (index out of bounds, panic).
             let (mut s, _) = session();
             send(&mut s, b"configure\r").await;
             send(&mut s, b"foo1\rfoo2\rfoo3\rfoo4\rfoo5\r").await;
@@ -2758,7 +2758,7 @@ module ex-cli {
                 assert_eq!(modification.device.as_ref(), Some(&id));
                 assert!(matches!(modification.target, ModificationTarget::Edition(_)));
             }
-            // `revert` d'un nœud déjà égal à `running` : rien n'est envoyé (retouche de l'orchestrateur).
+            // `revert` of a node already equal to `running`: nothing is sent (orchestrator patch).
             let prior = c.g().modifications.len();
             let out = send(&mut s, b"revert devices device sim-r1 config ex top name\r").await;
             assert!(!out.contains("Erreur :"), "{out}");
@@ -2786,7 +2786,7 @@ module ex-cli {
                 assert_eq!(modification.device.as_ref(), Some(&id));
                 assert!(matches!(modification.target, ModificationTarget::Edition(_)));
             }
-            // `revert` d'un nœud déjà égal à `running` : rien n'est envoyé (retouche de l'orchestrateur).
+            // `revert` of a node already equal to `running`: nothing is sent (orchestrator patch).
             let prior = c.g().modifications.len();
             let out = send(&mut s, b"revert devices device sim-r1 config ex top name\r").await;
             assert!(!out.contains("Erreur :"), "{out}");

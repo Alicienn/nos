@@ -1,4 +1,4 @@
-//! Journal durable des entrées Raft et machine d'états du magasin.
+//! Durable journal of Raft entries and state machine of the store.
 
 use std::{
     collections::BTreeMap,
@@ -23,7 +23,7 @@ use crate::{
 };
 
 openraft::declare_raft_types!(
-    /// Configuration des types utilisés par le journal `openraft`.
+    /// Type configuration used by the journal `openraft`.
     pub TypeConfigNos:
         D = Vec<u8>,
         R = Vec<u8>,
@@ -32,27 +32,27 @@ openraft::declare_raft_types!(
         SnapshotData = std::io::Cursor<Vec<u8>>,
 );
 
-/// Entrée déterministe appliquée par tous les membres dans le même ordre.
+/// Deterministic entry applied by all members in the same order.
 #[derive(Debug, Clone)]
 pub enum ReplicatedEntry {
-    /// Entrée sans changement métier, mais qui avance le journal appliqué.
+    /// Entry with no business change, but which advances the applied journal.
     Empty,
-    /// Configuration de la liste des membres de la grappe.
+    /// Configuration of the cluster member list.
     Join {
-        /// Ensemble ordonné des membres configurés.
+        /// Ordered set of configured members.
         members: Vec<PairConfigure>,
     },
-    /// Commit du magasin et opérations auxiliaires atomiques.
+    /// Store commit and atomic auxiliary operations.
     Write(ReplicatedWrite),
-    /// Activation d'une version de protocole.
+    /// Activation of a protocol version.
     ProtocolActivation(u16),
-    /// Activation ou désactivation de la lecture seule.
+    /// Activation or deactivation of read-only mode.
     ReadOnly(bool),
-    /// Extension réservée aux versions ultérieures.
+    /// Extension reserved for later versions.
     Scope {
-        /// Version minimale nécessaire pour décoder la charge utile.
+        /// Minimum version needed to decode the payload.
         version_min: u16,
-        /// Données opaques bornées de l'extension.
+        /// Bounded opaque data of the extension.
         data: Vec<u8>,
     },
 }
@@ -80,7 +80,7 @@ fn convert_changes(
         .collect()
 }
 
-/// Encode une entrée avec version, longueur et CRC-32 déterministes.
+/// Encodes an entry with version, length and CRC-32 that are deterministic.
 pub fn encode_replicated_entry(entry: &ReplicatedEntry) -> Result<Vec<u8>, StorageError> {
     let mut body = Vec::new();
     match entry {
@@ -183,7 +183,7 @@ pub fn encode_replicated_entry(entry: &ReplicatedEntry) -> Result<Vec<u8>, Stora
     Ok(outcome)
 }
 
-/// Décode une entrée après contrôle des longueurs, du format et du schéma requis.
+/// Decodes an entry after checking the lengths, the format and the required schema.
 pub fn decode_replicated_entry(
     bytes: &[u8],
     schemas: &dyn SchemasProvider,
@@ -320,14 +320,14 @@ pub fn decode_replicated_entry(
     Ok(value)
 }
 
-/// Réglages du journal Raft séparé du journal historique du magasin.
+/// Raft journal settings, separate from the store's historical journal.
 #[derive(Debug, Clone, Default)]
 pub struct LogOptions {
-    /// Limite totale d'octets; dépassement refusé avant écriture.
+    /// Total byte limit; overflow refused before writing.
     pub bytes_cap: Option<u64>,
 }
 
-/// Journal Raft persistant, distinct de la base historique du magasin.
+/// Persistent Raft journal, distinct from the store's historical database.
 #[derive(Debug)]
 pub struct RaftLog {
     data: Mutex<LogState>,
@@ -347,28 +347,28 @@ const RAFT_LOG_TABLE: redb::TableDefinition<u64, &[u8]> =
 const TABLE_RAFT_VOTE: redb::TableDefinition<&str, &[u8]> = redb::TableDefinition::new("raft_vote");
 const TABLE_RAFT_META: redb::TableDefinition<&str, &[u8]> = redb::TableDefinition::new("raft_meta");
 
-/// Entrée stockée avec son index et son terme Raft.
+/// Entry stored with its Raft index and term.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RaftLogEntry {
-    /// Index Raft, à partir de 1 dans le journal persistant.
+    /// Raft index, starting at 1 in the persistent journal.
     pub index: u64,
-    /// Terme de l'entrée.
+    /// Term of the entry.
     pub term: u64,
-    /// Charge utile encodée et vérifiée avant décodage.
+    /// Payload encoded and verified before decoding.
     pub load: Vec<u8>,
 }
 
-/// Vote et terme durablement enregistrés pour un membre.
+/// Vote and term durably recorded for a member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PersistentVote {
-    /// Terme du vote.
+    /// Term of the vote.
     pub term: u64,
-    /// Identifiant du candidat, s'il y en a un.
+    /// Candidate identifier, if any.
     pub candidate: Option<u64>,
 }
 
 impl RaftLog {
-    /// Ouvre ou initialise le fichier de journal Raft.
+    /// Opens or initializes the Raft log file.
     pub fn open(path: &Path, options: LogOptions) -> Result<Self, StorageError> {
         let db = redb::Database::create(path).map_err(|e| StorageError::Io {
             path: path.to_path_buf(),
@@ -463,7 +463,7 @@ impl RaftLog {
             cap: options.bytes_cap,
         })
     }
-    /// Crée un journal Raft sans durabilité, principalement pour les tests.
+    /// Creates a Raft log without durability, mainly for tests.
     pub fn in_memory(_options: LogOptions) -> Self {
         Self {
             data: Mutex::new(LogState::default()),
@@ -472,7 +472,7 @@ impl RaftLog {
         }
     }
 
-    /// Ajoute atomiquement une entrée contiguë; l'index attendu est dernier + 1 (premier = 1).
+    /// Atomically appends a contiguous entry; the expected index is last + 1 (first = 1).
     pub fn add(&self, entries: &[RaftLogEntry]) -> Result<(), StorageError> {
         if entries.len() > 10_000 {
             return Err(StorageError::InsufficientSpace {
@@ -532,7 +532,7 @@ impl RaftLog {
         }
         Ok(())
     }
-    /// Lit l'intervalle semi-ouvert `[start, end)` dans l'ordre croissant.
+    /// Reads the half-open range `[start, end)` in ascending order.
     pub fn read(&self, start: u64, end: u64) -> Result<Vec<RaftLogEntry>, StorageError> {
         let s = self.data.lock().unwrap_or_else(|p| p.into_inner());
         Ok(s.entries
@@ -540,7 +540,7 @@ impl RaftLog {
             .map(|(_, e)| e.clone())
             .collect())
     }
-    /// Supprime atomiquement les entrées strictement après `index`.
+    /// Atomically removes the entries strictly after `index`.
     pub fn truncate_after(&self, index: u64) -> Result<(), StorageError> {
         let mut s = self.data.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(db) = &self.disk {
@@ -566,7 +566,7 @@ impl RaftLog {
         s.entries.retain(|i, _| *i <= index);
         Ok(())
     }
-    /// Purge les entrées jusqu'à `index` inclus et conserve durablement le dernier index purgé.
+    /// Purges the entries up to and including `index`, and durably keeps the last purged index.
     pub fn purge_until(&self, index: u64) -> Result<(), StorageError> {
         let mut s = self.data.lock().unwrap_or_else(|p| p.into_inner());
         let purge = s.purge.unwrap_or(0).max(index);
@@ -601,7 +601,7 @@ impl RaftLog {
         s.purge = Some(purge);
         Ok(())
     }
-    /// Enregistre atomiquement le vote et son terme avant de répondre au candidat.
+    /// Atomically records the vote and its term before replying to the candidate.
     pub fn record_vote(&self, vote: PersistentVote) -> Result<(), StorageError> {
         let mut s = self.data.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(old) = s.vote
@@ -631,16 +631,16 @@ impl RaftLog {
         s.vote = Some(vote);
         Ok(())
     }
-    /// Relit le vote et le terme persistants, ou `None` si aucun vote n'a été fait.
+    /// Reads back the persistent vote and term, or `None` if no vote has been cast.
     pub fn read_vote(&self) -> Result<Option<PersistentVote>, StorageError> {
         Ok(self.data.lock().unwrap_or_else(|p| p.into_inner()).vote)
     }
-    /// Rend le dernier index présent, y compris l'index purgé s'il est supérieur.
+    /// Returns the last present index, including the purged index if it is greater.
     pub fn last_index(&self) -> Result<Option<u64>, StorageError> {
         let s = self.data.lock().unwrap_or_else(|p| p.into_inner());
         Ok(s.entries.last_key_value().map(|(i, _)| *i).or(s.purge))
     }
-    /// Rend l'index inclus purgé le plus récent.
+    /// Returns the most recent purged inclusive index.
     pub fn last_index_purge(&self) -> Result<Option<u64>, StorageError> {
         Ok(self.data.lock().unwrap_or_else(|p| p.into_inner()).purge)
     }
@@ -746,7 +746,7 @@ impl Reader<'_> {
     }
 }
 
-/// Machine qui traduit chaque index Raft en exactement un commit du magasin.
+/// State machine that maps each Raft index to exactly one store commit.
 pub struct StateMachine {
     store: Arc<Store>,
     schemas: Arc<dyn SchemasProvider>,
@@ -755,7 +755,7 @@ pub struct StateMachine {
 }
 
 impl StateMachine {
-    /// Construit une machine d'états pour le magasin et son fournisseur de schémas.
+    /// Builds a state machine for the store and its schema provider.
     pub fn new_value(store: Arc<Store>, schemas: Arc<dyn SchemasProvider>) -> Self {
         Self {
             store,
@@ -764,7 +764,7 @@ impl StateMachine {
             protocole: Mutex::new(1),
         }
     }
-    /// Reprend avec le décalage relu dans les métadonnées persistantes du journal Raft.
+    /// Resumes with the offset reread from the persistent Raft log metadata.
     pub fn new_with_offset(
         store: Arc<Store>,
         schemas: Arc<dyn SchemasProvider>,
@@ -777,7 +777,7 @@ impl StateMachine {
             protocole: Mutex::new(1),
         }
     }
-    /// Applique l'entrée une fois; un index déjà appliqué est idempotent.
+    /// Applies the entry once; an already applied index is idempotent.
     pub fn apply(
         &self,
         index_raft: u64,
@@ -845,7 +845,7 @@ impl StateMachine {
         }
         Ok(ApplicationResult::WasApplied)
     }
-    /// Installe un flux complet seulement s'il prolonge le préfixe local, en une transaction atomique.
+    /// Installs a full stream only if it extends the local prefix, in one atomic transaction.
     pub fn install_snapshot(&self, flow: SnapshotFlow) -> Result<(), StorageError> {
         if flow.version_format != crate::format::VERSION_FORMAT {
             return Err(StorageError::SnapshotInvalid {
@@ -966,20 +966,20 @@ impl StateMachine {
     }
 }
 
-/// Flux borné d'entrées historiques utilisé comme instantané Raft.
+/// Bounded stream of historical entries used as a Raft snapshot.
 #[derive(Debug, Clone)]
 pub struct SnapshotFlow {
-    /// Version d'encodage du flux.
+    /// Stream encoding version.
     pub version_format: u16,
-    /// Décalage entre index Raft et numéro de commit.
+    /// Offset between Raft index and commit number.
     pub offset: u64,
-    /// Dernier numéro de commit présent dans le flux.
+    /// Last commit number present in the stream.
     pub last_applied: CommitNumber,
-    /// Morceaux déterministes, chacun limité à 8 Mio.
+    /// Deterministic chunks, each limited to 8 MiB.
     pub chunks: Vec<Vec<u8>>,
 }
 
-/// Fabrique un instantané à partir du journal appliqué du magasin.
+/// Builds a snapshot from the applied log of the store.
 #[derive(Debug)]
 pub struct SnapshotBuilder {
     store: Arc<Store>,
@@ -987,11 +987,11 @@ pub struct SnapshotBuilder {
 }
 
 impl SnapshotBuilder {
-    /// Associe le journal métier et le décalage persistant à sérialiser dans le flux.
+    /// Pairs the business log and the persistent offset to serialize into the stream.
     pub fn new(store: Arc<Store>, offset: u64) -> Self {
         Self { store, offset }
     }
-    /// Construit le flux jusqu'au dernier commit appliqué sans trou.
+    /// Builds the stream up to the last applied commit, without gaps.
     pub fn build(&self) -> Result<SnapshotFlow, StorageError> {
         let mut chunks = Vec::new();
         let mut current = Vec::new();
@@ -1024,10 +1024,10 @@ impl SnapshotBuilder {
     }
 }
 
-/// Empreintes présentes dans une entrée pour la validation de décodage.
+/// Fingerprints present in an entry, for decode validation.
 #[derive(Debug, Clone)]
 pub struct EntryFingerprints {
-    /// Schéma utilisé par la configuration écrite.
+    /// Schema used by the written configuration.
     pub schema: SchemaFingerprint,
 }
 
@@ -1250,8 +1250,8 @@ mod tests {
 
         let corrupted_bytes = &bytes;
         let crc_pos = corrupted_bytes.len() - 4;
-        // Corrompt l'octet `listener` ou une longueur dans la section audit (juste avant l'octet final des empreintes),
-        // et ajoute des octets en trop après recalcul du CRC pour vérifier le rejet structurel.
+        // Corrupts byte `listener` or a length in the audit section (just before the final byte of the fingerprints),
+        // and appends extra bytes after recomputing the CRC to verify structural rejection.
         let pos_body_end = crc_pos;
         let mut invalid_body = Vec::with_capacity(corrupted_bytes.len() + 2);
         invalid_body.extend_from_slice(&corrupted_bytes[..pos_body_end]);
@@ -1264,7 +1264,7 @@ mod tests {
             decode_replicated_entry(&invalid_body, &schema),
             Err(StorageError::Corrupted { .. })
         ));
-        // Remplace le nombre d'audits sur une écriture minimale sans allocation.
+        // Replaces the audit count on a minimal write, without allocation.
         let empty = encode_replicated_entry(&ReplicatedEntry::Write(ReplicatedWrite {
             commit: NewCommit {
                 author: "a".to_owned(),

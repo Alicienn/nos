@@ -1,4 +1,4 @@
-//! Propriétés NACM testées à travers l'API publique du moteur WP703.
+//! NACM properties tested through the public API of the WP703 engine.
 
 #[cfg(test)]
 mod tests {

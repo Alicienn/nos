@@ -1,26 +1,26 @@
-//! Tests d'acceptation (WP124T) de l'application d'un plan à un équipement par `apply_plan` :
-//! les octets envoyés sont ceux du plan, la vérification se fait par relecture, la copie n'est
-//! écrite qu'après la confirmation de l'équipement, et chaque échec laisse une trace et nettoie.
+//! Acceptance tests (WP124T) for applying a plan to a device by `apply_plan`: the bytes sent
+//! are those of the plan, verification is done by re-read, the copy is written only
+//! after the device confirms, and each failure leaves a trace and cleans up.
 //!
-//! Écrits contre les signatures et la documentation du contrat `nos-txn` (WP106, §3 et §4), sans lire
-//! d'implémentation. Équipement d'en face : le simulateur de `nos-testkit` (SSH réel, local).
+//! Written against the signatures and documentation of the contract `nos-txn` (WP106, §3 and §4),
+//! without reading any implementation. Opposite device: the simulator of `nos-testkit` (real SSH, local).
 //!
-//! Notes de conception des tests :
+//! Test design notes:
 //!
-//! - `apply_plan` lit les identifiants dans l'environnement ; l'édition 2024 interdit `set_var`
-//!   sans `unsafe` (`unsafe_code = "forbid"`). Chaque test relance donc le binaire de test sur lui
-//!   seul (`--exact`) avec des variables posées par `Command::env` : le parent vérifie que l'enfant a
-//!   réussi, l'enfant porte les vraies assertions.
-//! - Le simulateur ne sait pas répondre à `validate` (le contrat `nos-testkit` ne l'offre pas) : la
-//!   session est enveloppée par un « espion » qui joue `validate` lui-même, note chaque opération
-//!   (`ops()`) et porte des rappels (modification de l'équipement après `commit`, écriture
-//!   concurrente dans le magasin). Les contrôles d'octets et de connexion se font sur le journal du
-//!   simulateur.
-//! - Les pannes du simulateur (compteurs de messages) ne sont réglées que sur le simulateur de test ;
-//!   la synchronisation initiale se fait sur un premier simulateur sans panne, de même config.
-//! - Pour faire échouer le magasin, un test garde ouverte une `TransactionWrite` dans le fil
-//!   courant (contrat M3 : toute écriture faite dans ce fil échoue alors tout de suite) ; les tests
-//!   utilisent le moteur `tokio` à un seul fil.
+//! - `apply_plan` reads the credentials from the environment; edition 2024 forbids `set_var`
+//!   without `unsafe` (`unsafe_code = "forbid"`). Each test therefore relaunches the test binary on itself
+//!   alone (`--exact`) with variables set by `Command::env`: the parent checks that the child
+//!   succeeded, the child carries the real assertions.
+//! - The simulator cannot answer `validate` (the contract `nos-testkit` does not
+//!   offer it): the session is wrapped by a "spy" that plays `validate`
+//!   itself, notes each operation (`ops()`) and carries callbacks (device
+//!   modification after `commit`, concurrent write to the store). The byte
+//!   and connection checks are done on the simulator journal.
+//! - The simulator failures (message counters) are set only on the test simulator;
+//!   the initial sync is done on a first simulator without failure, with the same config.
+//! - To make the store fail, a test keeps a `TransactionWrite` open in the current thread
+//!   (contract M3: any write made in this thread then fails immediately); the tests
+//!   use the `tokio` engine with a single thread.
 
 use std::cell::RefCell;
 use std::time::Duration;
@@ -98,7 +98,7 @@ const MODULE_YANG: &str = r#"module nos-wp124t {
 "#;
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (without unwrap or expect)
 // ---------------------------------------------------------------------------------------
 
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
@@ -109,7 +109,7 @@ fn present<T>(value: Option<T>, context: &str) -> T {
     value.unwrap_or_else(|| panic!("{context} : absent"))
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `path_prefix`.
+/// Random string (hexadecimal) prefixed by `path_prefix`.
 fn random(path_prefix: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -126,23 +126,23 @@ fn random(path_prefix: &str) -> String {
     output
 }
 
-/// Garde la valeur pour toute la durée du processus (test seulement : les poignées sont partagées
-/// avec les rappels de l'espion).
+/// Keeps the value for the whole life of the process (test only: the handles are shared
+/// with the spy's callbacks).
 fn leak<T>(value: T) -> &'static T {
     Box::leak(Box::new(value))
 }
 
-/// Identifiants posés par le parent dans l'environnement de l'enfant.
+/// Credentials set by the parent in the child's environment.
 #[derive(Clone)]
 struct Credentials {
     user: String,
     password: String,
 }
 
-/// L'équipement lit ses identifiants dans l'environnement et l'édition 2024 interdit `set_var` sans
-/// `unsafe` : le test relance son propre binaire (`--exact`) avec des variables posées par
-/// `Command::env`. Dans l'enfant : rend les identifiants. Dans le parent : lance l'enfant, vérifie
-/// qu'il a réussi, rend `None`.
+/// The device reads its credentials from the environment, and edition 2024 forbids `set_var` without
+/// `unsafe`: the test re-runs its own binary (`--exact`) with variables set by
+/// `Command::env`. In the child: returns the credentials. In the parent: runs the child, checks
+/// that it succeeded, returns `None`.
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
@@ -173,7 +173,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Données de test
+// Test data
 // ---------------------------------------------------------------------------------------
 
 fn element(name: &str) -> NodeXml {
@@ -187,7 +187,7 @@ fn interface(name: &str, description: &str, mtu: u32) -> NodeXml {
         .with_child(element("mtu").with_text(&mtu.to_string()))
 }
 
-/// `<conf>` avec un nom et les interfaces `(name, description, mtu)`.
+/// `<conf>` with a name and the interfaces `(name, description, mtu)`.
 fn conf(name: &str, interfaces: &[(&str, &str, u32)]) -> NodeXml {
     let mut c = element("conf").with_child(element("nom").with_text(name));
     for (n, d, m) in interfaces {
@@ -204,7 +204,7 @@ fn data(children: Vec<NodeXml>) -> NodeXml {
     d
 }
 
-/// Config de départ de l'équipement.
+/// Device starting configuration.
 fn config_departure() -> NodeXml {
     data(vec![conf(
         "routeur",
@@ -212,7 +212,7 @@ fn config_departure() -> NodeXml {
     )])
 }
 
-/// Config voulue : `eth0` change de description, `eth2` est créée.
+/// Desired configuration: `eth0` changes its description, `eth2` is created.
 fn wanted_config() -> NodeXml {
     data(vec![conf(
         "routeur",
@@ -224,7 +224,7 @@ fn wanted_config() -> NodeXml {
     )])
 }
 
-/// Autre config voulue (deuxième modification, à partir de `wanted_config`).
+/// Other desired configuration (second change, starting from `wanted_config`).
 fn wanted_config_second() -> NodeXml {
     data(vec![conf(
         "routeur",
@@ -244,7 +244,7 @@ fn schema() -> Arc<YangContext> {
     Arc::new(ok(builder.compile(), "compilation du module"))
 }
 
-/// Arbre de données des racines `conf` d'un `<data>` (ce que la copie contient après `sync-from`).
+/// Data tree of the roots `conf` of a `<data>` (what the copy contains after `sync-from`).
 fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     let xml: String = root
         .children
@@ -297,12 +297,12 @@ fn rpc_error_invalid_value() -> RpcError {
 }
 
 // ---------------------------------------------------------------------------------------
-// Espion : session et connecteur qui notent les opérations et portent des rappels de test
+// Spy: session and connector that record operations and carry test callbacks
 // ---------------------------------------------------------------------------------------
 
 type Callback = Arc<dyn Fn() + Send + Sync>;
 
-/// État partagé entre le banc et les sessions ouvertes par `apply_plan`.
+/// State shared between the testbed and the sessions opened by `apply_plan`.
 #[derive(Default)]
 struct Ctx {
     ops: Mutex<Vec<String>>,
@@ -322,7 +322,7 @@ impl Ctx {
         }
     }
 
-    /// Note une opération sans datastore (`commit`, `discard-changes`) dans les deux journaux.
+    /// Records an operation without datastore (`commit`, `discard-changes`) in both logs.
     fn note_without_ds(&self, op: &str) {
         self.note(op);
         if let Ok(mut ops) = self.ops_ds.lock() {
@@ -330,7 +330,7 @@ impl Ctx {
         }
     }
 
-    /// Note l'opération (sans datastore) et sa forme `operation:datastore`.
+    /// Records the operation (without datastore) and its form `operation:datastore`.
     fn note_ds(&self, op: &str, ds: IdDatastore) {
         self.note(op);
         if let Ok(mut ops) = self.ops_ds.lock() {
@@ -343,8 +343,8 @@ impl Ctx {
     }
 }
 
-/// Session réelle (simulateur) enveloppée : le simulateur ne sait pas répondre à `validate`, donc
-/// l'espion le joue lui-même (sans rien envoyer) et peut le refuser.
+/// Real session (simulator) wrapped: the simulator cannot answer `validate`, so
+/// the spy plays it itself (without sending anything) and can deny it.
 struct Spy {
     inner: ClientNetconf,
     ctx: Arc<Ctx>,
@@ -472,10 +472,10 @@ impl Connector for SpyWatcher {
 }
 
 // ---------------------------------------------------------------------------------------
-// Banc : simulateur, magasin, inventaire à un équipement `r1`, profil
+// Testbed: simulator, store, inventory with one device `r1`, profile
 // ---------------------------------------------------------------------------------------
 
-/// Réglages d'un banc.
+/// Testbed settings.
 struct Params {
     departure: NodeXml,
     target: &'static str,
@@ -486,7 +486,7 @@ struct Params {
 }
 
 impl Params {
-    /// Profil `candidate` avec verrou et `validate`.
+    /// Profile `candidate` with lock and `validate`.
     fn candidate(departure: NodeXml) -> Params {
         Params {
             departure,
@@ -498,7 +498,7 @@ impl Params {
         }
     }
 
-    /// Profil `running` sans verrou, sans `validate`.
+    /// Profile `running` without lock, without `validate`.
     fn running(departure: NodeXml) -> Params {
         Params {
             departure,
@@ -565,7 +565,7 @@ async fn start_sim(
     ok(Simulator::start(cfg).await, "démarrage du simulateur")
 }
 
-/// État observable du magasin pour `r1`.
+/// Observable state of the store for `r1`.
 #[derive(Debug, PartialEq)]
 struct State {
     version: Option<CommitNumber>,
@@ -583,9 +583,9 @@ struct Bench {
 }
 
 impl Bench {
-    /// Banc avec une copie synchronisée : un premier simulateur (sans panne) sert à la
-    /// synchronisation, puis le simulateur de test (avec les pannes demandées, compteurs à zéro)
-    /// prend sa place pour l'application.
+    /// Testbed with a synchronized copy: a first simulator (no failure) is used for the
+    /// synchronization, then the test simulator (with the requested failures, counters at zero)
+    /// takes its place for the application.
     async fn create(ids: Credentials, params: Params) -> Bench {
         let sim_sync = start_sim(&ids, &params, Vec::new()).await;
         let sim = leak(start_sim(&ids, &params, params.outages.clone()).await);
@@ -664,7 +664,7 @@ impl Bench {
         NetconfConnector::per_profile(self.profile.clone())
     }
 
-    /// Session ordinaire (non espionnée) sur le simulateur de test.
+    /// Ordinary session (not spied) on the test simulator.
     async fn session(&self) -> ClientNetconf {
         ok(
             self.connector()
@@ -682,7 +682,7 @@ impl Bench {
         ok(self.profile.effective_settings(&capabilities), "réglages")
     }
 
-    /// `sync-from` de `r1` depuis `sim` (la copie devient la config de ce simulateur).
+    /// `sync-from` of `r1` from `sim` (the copy becomes the configuration of this simulator).
     async fn sync_on(&self, sim: &SimulatorHandle) {
         let mut session = ok(
             self.connector().open(&self.target_of(sim), None).await,
@@ -704,7 +704,7 @@ impl Bench {
         let _ = session.close().await;
     }
 
-    /// `sync-from` depuis le simulateur de test ; rend `true` si la copie n'a pas changé.
+    /// `sync-from` from the test simulator; returns `true` if the copy has not changed.
     async fn resynchronize(&self) -> bool {
         let mut session = self.session().await;
         let report = ok(
@@ -745,7 +745,7 @@ impl Bench {
         }
     }
 
-    /// Marques de transaction du journal, de la plus récente à la plus ancienne.
+    /// Transaction marks in the log, from the most recent to the oldest.
     fn marks(&self) -> Vec<TransactionMark> {
         ok(self.store.log(&LogFilter::default()), "journal")
             .iter()
@@ -753,12 +753,12 @@ impl Bench {
             .collect()
     }
 
-    /// Config voulue (un `<data>`) décodée.
+    /// Desired configuration (a `<data>`) decoded.
     fn tree(&self, root: &NodeXml) -> DataTree {
         tree_of(&self.schema, root)
     }
 
-    /// Config courante du simulateur de test (racines `conf`).
+    /// Current configuration of the test simulator (roots `conf`).
     fn tree_sim(&self) -> DataTree {
         tree_of(&self.schema, &self.sim.config(Datastore::Running))
     }
@@ -805,8 +805,8 @@ impl Bench {
         apply_plan(plan, &connector, &self.device(), self.store, options).await
     }
 
-    /// Opérations de la dernière application avec leur datastore (`lock:candidate`,
-    /// `validate:candidate`, `get-config:running`...), `commit` sans datastore.
+    /// Operations of the last application with their datastore (`lock:candidate`,
+    /// `validate:candidate`, `get-config:running`...), `commit` without datastore.
     fn ops_ds(&self) -> Vec<String> {
         self.ctx
             .ops_ds
@@ -815,7 +815,7 @@ impl Bench {
             .unwrap_or_default()
     }
 
-    /// Opérations envoyées par la dernière application, sans le `close-session` final.
+    /// Operations sent by the last application, without the final `close-session`.
     fn ops(&self) -> Vec<String> {
         let mut ops = self.ctx.ops.lock().map(|o| o.clone()).unwrap_or_default();
         if ops.last().map(String::as_str) == Some("close-session") {
@@ -824,8 +824,8 @@ impl Bench {
         ops
     }
 
-    /// Opérations reçues par le simulateur (le `<hello>` en premier), `validate` absent : le
-    /// simulateur ne l'a jamais reçu.
+    /// Operations received by the simulator (the `<hello>` first), `validate` absent: the
+    /// simulator never received it.
     fn ops_sim(&self) -> Vec<String> {
         self.sim
             .log()
@@ -835,7 +835,7 @@ impl Bench {
             .collect()
     }
 
-    /// Écrit un commit sans changement (marqueur fabriqué à la main).
+    /// Writes a commit without change (hand-made marker).
     fn marker(&self, message: &str) -> CommitNumber {
         ok(
             self.store.validate_commit(NewCommit {
@@ -849,8 +849,8 @@ impl Bench {
     }
 }
 
-/// Opérations attendues d'un plan : celles des étapes, avec la relecture (`get-config`) insérée
-/// juste après le point d'effet, avant les `unlock`.
+/// Expected operations of a plan: those of the steps, with the read-back (`get-config`) inserted
+/// right after the effect point, before the `unlock`.
 fn plan_ops(plan: &Plan) -> Vec<String> {
     let mut ops: Vec<String> = plan
         .steps
@@ -871,10 +871,10 @@ fn plan_ops(plan: &Plan) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Capture des événements `tracing` (couche écrite ici)
+// Event capture `tracing` (layer written here)
 // ---------------------------------------------------------------------------------------
 
-/// Un événement vu par la capture.
+/// One event seen by the capture.
 #[derive(Clone, Debug)]
 struct SeenEvent {
     level: tracing::Level,
@@ -930,8 +930,8 @@ where
     }
 }
 
-/// Installe la capture pour le fil courant (les tests utilisent le moteur à un seul fil) ; la
-/// capture s'arrête quand la garde est détruite.
+/// Installs the capture for the current thread (the tests use the single-threaded engine); the
+/// capture stops when the guard is dropped.
 fn install_capture() -> (Arc<CaptureState>, tracing::subscriber::DefaultGuard) {
     use tracing_subscriber::layer::SubscriberExt;
     let state = Arc::new(CaptureState::default());
@@ -940,12 +940,12 @@ fn install_capture() -> (Arc<CaptureState>, tracing::subscriber::DefaultGuard) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Aides propres à ces tests
+// Helpers specific to these tests
 // ---------------------------------------------------------------------------------------
 
 thread_local! {
-    /// Transaction d'écriture gardée ouverte par un rappel : tant qu'elle l'est, toute écriture du
-    /// magasin faite dans ce fil échoue tout de suite (contrat M3, `Store::writing`).
+    /// Write transaction kept open by a callback: as long as it is open, any store write made in this thread
+    /// fails immediately (contract M3, `Store::writing`).
     static BLOQUEUR: RefCell<Option<TransactionWrite<'static>>> = const { RefCell::new(None) };
 }
 
@@ -982,11 +982,11 @@ impl Bench {
         )
     }
 
-    /// Config du simulateur modifiée à la main (hors de l'outil), dans le périmètre du profil.
+    /// Simulator configuration changed by hand (outside the tool), within the profile's scope.
     ///
-    /// Une écriture réaliste est le commit d'une autre session : elle change `running` ET
-    /// `candidate`. Changer `running` seul laisserait `candidate` différent, et le simulateur
-    /// refuserait `lock` sur `candidate` (RFC 6241 §7.5) avant le contrôle de synchronisation.
+    /// A realistic write is the commit of another session: it changes `running` AND
+    /// `candidate`. Changing `running` alone would leave `candidate` different, and the simulator
+    /// would refuse `lock` on `candidate` (RFC 6241 §7.5) before the synchronization check.
     fn modify_out_of_band(&self) {
         for ds in [Datastore::Running, Datastore::Candidate] {
             self.sim.replace_config(
@@ -1003,7 +1003,7 @@ impl Bench {
     }
 }
 
-/// L'application doit échouer : rend l'erreur.
+/// The application must fail: returns the error.
 fn failure(outcome: Result<ApplicationReport, TxnError>) -> TxnError {
     match outcome {
         Err(e) => e,
@@ -1011,7 +1011,7 @@ fn failure(outcome: Result<ApplicationReport, TxnError>) -> TxnError {
     }
 }
 
-/// L'application doit réussir : rend le numéro du commit final.
+/// The application must succeed: returns the number of the final commit.
 fn applied(outcome: Result<ApplicationReport, TxnError>) -> (ApplicationReport, CommitNumber) {
     let report = ok(outcome, "application");
     match report.outcome {
@@ -1020,7 +1020,7 @@ fn applied(outcome: Result<ApplicationReport, TxnError>) -> (ApplicationReport, 
     }
 }
 
-/// Étape et effet d'une `DeviceFailure`.
+/// Step and effect of a `DeviceFailure`.
 fn step_and_effect(e: &TxnError) -> Option<(&str, EffectOnDevice)> {
     match e {
         TxnError::DeviceFailure { step, effect, .. } => Some((step.as_str(), *effect)),
@@ -1028,8 +1028,8 @@ fn step_and_effect(e: &TxnError) -> Option<(&str, EffectOnDevice)> {
     }
 }
 
-/// Messages attendus dans `ApplicationReport::sent` : le `<hello>`, les étapes avec la relecture
-/// après le point d'effet, `close-session`.
+/// Expected messages in `ApplicationReport::sent`: the `<hello>`, the steps with the read-back
+/// after the effect point, `close-session`.
 fn expected_messages(plan: &Plan) -> Vec<Option<PlanStep>> {
     let mut messages: Vec<Option<PlanStep>> = vec![None];
     let point = effect_point_index(&plan.steps);
@@ -1048,7 +1048,7 @@ fn idea_text(message: &str) -> Option<TransactionMark> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests : séquence et octets
+// Tests: sequence and bytes
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6241-8.3.4.1-MUST-2, NSO-TXN-ATOMIQUE-02
@@ -1087,7 +1087,7 @@ async fn application_candidate_steps_in_order() {
         "chaque opération vise le bon datastore"
     );
     assert!(matches!(report.outcome, ApplicationResult::Applied(_)));
-    // `running` du simulateur a pris la config voulue
+    // `running` of the simulator has taken the desired configuration
     assert!(
         ok(
             compare(&bench.tree_sim(), &plan.desired, plan.defaults_mode),
@@ -1116,7 +1116,7 @@ async fn application_bytes_identical_to_plan() {
     let Some(ids) = parent_or_child("application_bytes_identical_to_plan") else {
         return;
     };
-    // profil sans `validate` : le simulateur ne le connait pas, `sent` ne le contiendrait pas
+    // profile without `validate`: the simulator does not know it, `sent` would not contain it
     let bench = Bench::create(ids, Params::candidate(config_departure()).without_validate()).await;
     let plan = bench.plan_to(&wanted_config());
     assert!(!plan.load.is_empty());
@@ -1182,7 +1182,7 @@ async fn application_plan_expired() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests : échecs d'étape
+// Tests: step failures
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6241-8.3.4.1-MUST-1, RFC6241-7.6-MUST-1
@@ -1325,7 +1325,7 @@ async fn application_verification_failed() {
         return;
     };
     let bench = Bench::create(ids, Params::candidate(config_departure())).await;
-    // l'équipement accepte puis laisse une feuille de côté : la relecture ne lui ressemble pas
+    // the device accepts then leaves a leaf aside: the read-back does not resemble it
     let sim = bench.sim;
     let lost = data(vec![conf(
         "routeur",
@@ -1403,7 +1403,7 @@ async fn application_timeout_exceeded() {
     assert!(matches!(&marks[0].kind, BrandKind::Failure { effect } if effect == "incertain"));
 }
 
-/// Banc dont le simulateur ne répond jamais au `commit` (une fois), délai de réponse de 2 s.
+/// Testbed whose simulator never answers the `commit` (once), response delay of 2 s.
 fn timeout_on_commit() -> Params {
     Params::candidate(config_departure())
         .with_failures(vec![Failure {
@@ -1415,7 +1415,7 @@ fn timeout_on_commit() -> Params {
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests : succès, historique, détection d'écart
+// Tests: success, history, drift detection
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-SIG-3
@@ -1457,7 +1457,7 @@ async fn application_history_complete() {
     assert_eq!(brand.id, report.id);
     assert_eq!(brand.kind, BrandKind::Success);
 
-    // la config à cette version = la relecture = la config voulue
+    // the configuration at this version = the read-back = the desired configuration
     let version = present(
         ok(
             bench.store.read_version(&bench.id(), n, &bench.schema),
@@ -1551,7 +1551,7 @@ async fn application_out_of_sync() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests : transactions à résoudre
+// Tests: transactions to resolve
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-HORSBANDE-01
@@ -1576,11 +1576,11 @@ async fn application_transaction_unfinished() {
     assert_eq!(in_progress.len(), 1);
     assert_eq!(in_progress[0].state, TransactionState::Opened);
 
-    // clôture explicite : l'application redevient possible
+    // explicit close: the application becomes possible again
     assert_eq!(bench.close("acquittement").len(), 1);
     applied(bench.apply(&plan).await);
 
-    // sync-from (inchangé) puis clôture : même résultat
+    // sync-from (unchanged) then close: same result
     let plan2 = bench.plan_to(&wanted_config_second());
     bench.marker(&start_message(
         IdTransaction::new(),
@@ -1600,7 +1600,7 @@ async fn application_marker_write_refused() {
     };
     let bench = Bench::create(ids, Params::candidate(config_departure())).await;
     let plan = bench.plan_to(&wanted_config());
-    // une écriture ouverte dans ce fil : toute écriture du magasin échoue tout de suite
+    // an open write in this thread: any store write fails immediately
     let block = ok(bench.store.writing(), "transaction d'écriture");
     let e = failure(bench.apply(&plan).await);
     drop(block);
@@ -1617,8 +1617,8 @@ async fn application_application_unverified() {
     let Some(ids) = parent_or_child("application_application_unverified") else {
         return;
     };
-    // le simulateur reçoit lock, get-config, edit-config, commit (validate est joué par l'espion) :
-    // la relecture est le cinquième RPC, celui qui déclenche la coupure
+    // the simulator receives lock, get-config, edit-config, commit (validate is played by the spy):
+    // the read-back is the fifth RPC, the one that triggers the cut
     let params = Params::candidate(config_departure()).with_failures(vec![Failure {
         trigger: Trigger::AfterMessages(4),
         effect: Effect::CutConnection,
@@ -1647,7 +1647,7 @@ async fn application_copy_not_recorded() {
     let Some(ids) = parent_or_child("application_copy_not_recorded") else {
         return;
     };
-    // (a) une autre écriture passe entre la lecture de la copie et le commit final : BaseObsolete
+    // (a) another write happens between the reading of the copy and the final commit: BaseObsolete
     let bench = Bench::create(ids.clone(), Params::candidate(config_departure())).await;
     let plan = bench.plan_to(&wanted_config());
     let a = bench.copy();
@@ -1688,7 +1688,7 @@ async fn application_copy_not_recorded() {
         "la copie n'a pas de version intermédiaire"
     );
 
-    // (b) le magasin échoue au commit final (écriture bloquée dans ce fil) : erreur d'entrée-sortie
+    // (b) the store fails at the final commit (write blocked in this thread): I/O error
     let bench = Bench::create(ids, Params::candidate(config_departure())).await;
     let plan = bench.plan_to(&wanted_config());
     let a = bench.copy();
@@ -1739,7 +1739,7 @@ async fn application_unlock_failed_after_reread() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests : fonctions pures
+// Tests: pure functions
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-ATOMIQUE-03
@@ -1783,7 +1783,7 @@ fn application_for_failure_table() {
     };
     let is_closed = ConnectionError::ClosedSession;
 
-    // indice hors plan, pas de point d'effet
+    // hint outside the plan, no effect point
     assert_eq!(
         EffectOnDevice::on_failure(&candidate, 99, &rpc),
         EffectOnDevice::Unchanged
@@ -1792,7 +1792,7 @@ fn application_for_failure_table() {
         EffectOnDevice::on_failure(&without_effect, 0, &outage),
         EffectOnDevice::Unchanged
     );
-    // avant le point d'effet
+    // before the effect point
     for i in 0..4 {
         assert_eq!(
             EffectOnDevice::on_failure(&candidate, i, &rpc),
@@ -1805,26 +1805,26 @@ fn application_for_failure_table() {
             "indice {i}, coupure"
         );
     }
-    // au point d'effet, rien n'est parti
+    // at the effect point, nothing has left
     for cause in [&capability, &denied, &is_closed] {
         assert_eq!(
             EffectOnDevice::on_failure(&candidate, 4, cause),
             EffectOnDevice::Unchanged
         );
     }
-    // commit refusé par une <rpc-error>
+    // commit refused by an <rpc-error>
     assert_eq!(
         EffectOnDevice::on_failure(&candidate, 4, &rpc),
         EffectOnDevice::Unchanged
     );
-    // commit sans réponse exploitable
+    // commit without a usable response
     for cause in [&timeout, &outage, &frame, &unreadable] {
         assert_eq!(
             EffectOnDevice::on_failure(&candidate, 4, cause),
             EffectOnDevice::Uncertain
         );
     }
-    // edit-config sur running
+    // edit-config on running
     assert_eq!(
         EffectOnDevice::on_failure(&on_running, 2, &rpc),
         EffectOnDevice::Uncertain
@@ -1837,7 +1837,7 @@ fn application_for_failure_table() {
         EffectOnDevice::on_failure(&on_running, 1, &rpc),
         EffectOnDevice::Unchanged
     );
-    // après le point d'effet
+    // after the effect point
     assert_eq!(
         EffectOnDevice::on_failure(&candidate, 5, &rpc),
         EffectOnDevice::Modified
@@ -1854,7 +1854,7 @@ fn application_cleanup_after_failure_table() {
     use PlanStep::*;
     use IdDatastore::{Candidate, Running};
     use Cleanup::{Abandon, Unlock as Rendre};
-    // candidate, verrou, validate
+    // candidate, lock, validate
     let a = [
         LockAction(Candidate),
         CheckSync,
@@ -1873,7 +1873,7 @@ fn application_cleanup_after_failure_table() {
         );
     }
     assert_eq!(cleanup_after_failure(&a, 6), vec![], "indice hors plan");
-    // candidate, verrou, sans validate
+    // candidate, lock, without validate
     let b = [
         LockAction(Candidate),
         CheckSync,
@@ -1890,7 +1890,7 @@ fn application_cleanup_after_failure_table() {
         cleanup_after_failure(&b, 3),
         vec![Abandon, Rendre(Candidate)]
     );
-    // running, verrou : rien à abandonner
+    // running, lock: nothing to abort
     let c = [
         LockAction(Running),
         CheckSync,
@@ -1901,7 +1901,7 @@ fn application_cleanup_after_failure_table() {
     assert_eq!(cleanup_after_failure(&c, 1), vec![Rendre(Running)]);
     assert_eq!(cleanup_after_failure(&c, 2), vec![Rendre(Running)]);
     assert_eq!(cleanup_after_failure(&c, 4), vec![]);
-    // running, sans verrou : rien à rendre
+    // running, without lock: nothing to release
     let d = [CheckSync, Edit(Running)];
     for i in 0..3 {
         assert_eq!(cleanup_after_failure(&d, i), vec![], "indice {i}");
@@ -1950,7 +1950,7 @@ fn application_debug_verification_without_value() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests : transactions à résoudre (suite)
+// Tests: transactions to resolve (continued)
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-ATOMIQUE-03
@@ -1973,7 +1973,7 @@ async fn application_abandon_future_after_commit() {
         outcome = bench.apply(&plan) => panic!("l'application ne devait pas finir : {:?}", outcome.is_ok()),
         () = commit_sent => {}
     }
-    // le futur d'appliquer_plan est abandonné ici (fin du `select!`)
+    // the future of apply_plan is abandoned here (end of the `select!`)
     let events = capture.events();
     assert!(
         events.iter().any(|e| e.level == tracing::Level::ERROR
@@ -2057,10 +2057,10 @@ async fn application_remedy_sync_from_identical() {
         e.to_string().contains("sync-from"),
         "le remède dit par l'erreur : {e}"
     );
-    // sync-from seul : l'équipement n'a pas changé, mais rien n'est clos
+    // sync-from alone: the device has not changed, but nothing is closed
     assert!(bench.resynchronize().await, "synchronisation inchangée");
     assert_eq!(bench.transactions().len(), 1, "aucun texte ne clôt");
-    // sync-from puis clôture explicite
+    // sync-from then explicit close
     assert_eq!(bench.close("sync-from r1").len(), 1);
     assert!(bench.transactions().is_empty());
 }
@@ -2083,7 +2083,7 @@ async fn application_uncertain_failure_remains_to_resolve() {
         .into_iter()
         .find(|m| matches!(m.kind, BrandKind::Begin { .. }));
     assert_eq!(start.map(|m| m.id), Some(in_progress[0].id));
-    // un second échec, plus récent, passe en tête de la liste
+    // a second failure, more recent, moves to the top of the list
     let more_recent = IdTransaction::new();
     bench.marker(&start_message(more_recent, &bench.id(), &plan.fingerprint));
     bench.marker(&failure_message(more_recent, EffectOnDevice::Modified));
@@ -2093,7 +2093,7 @@ async fn application_uncertain_failure_remains_to_resolve() {
     assert_eq!(in_progress[0].state, TransactionState::ModifiedFailure);
     assert_eq!(in_progress[1].state, TransactionState::UncertainFailure);
 
-    // un échec d'effet « inchangé » puis un succès ne laissent rien à résoudre
+    // an effect failure "unchanged" then a success leave nothing to resolve
     let params = Params::candidate(config_departure())
         .with_failures(vec![failure_error_rpc("edit-config", Repetition::Once)]);
     let bench = Bench::create(ids, params).await;
@@ -2111,7 +2111,7 @@ async fn application_cleanup_failed() {
     let Some(ids) = parent_or_child("application_cleanup_failed") else {
         return;
     };
-    // `edit-config` refusé, puis le nettoyage (`unlock`) refusé aussi
+    // `edit-config` refused, then the cleanup (`unlock`) refused too
     let params = Params::candidate(config_departure()).with_failures(vec![
         failure_error_rpc("edit-config", Repetition::Always),
         failure_error_rpc("unlock", Repetition::Always),
@@ -2157,7 +2157,7 @@ async fn application_control_sync_unreadable() {
     let Some(ids) = parent_or_child("application_control_sync_unreadable") else {
         return;
     };
-    // le simulateur reçoit lock (normal), puis la lecture de contrôle : coupure
+    // the simulator receives lock (normal), then the control read-back: cut
     let params = Params::candidate(config_departure()).with_failures(vec![Failure {
         trigger: Trigger::AfterMessages(1),
         effect: Effect::CutConnection,
@@ -2204,7 +2204,7 @@ async fn application_refused_after_uncertain_failure() {
     assert!(bench.sim.log().is_empty(), "aucune connexion");
     assert_eq!(bench.state(), prior);
     assert_eq!(bench.transactions()[0].state, TransactionState::UncertainFailure);
-    // la clôture explicite lève le refus (la panne du simulateur était unique)
+    // the explicit close lifts the refusal (the simulator failure was unique)
     assert_eq!(bench.close("acquittement").len(), 1);
     applied(bench.apply(&plan).await);
 }

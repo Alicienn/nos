@@ -1,76 +1,76 @@
-//! Suivi de bout en bout d'une transaction (contrat de WP106, `BRIEF-SIG-4`).
+//! End-to-end tracing of a transaction (contract of WP106, `BRIEF-SIG-4`).
 //!
-//! Chaque transaction porte un [`IdTransaction`] et laisse deux traces :
+//! Each transaction carries a [`IdTransaction`] and leaves two traces:
 //!
-//! - des **étendues** `tracing` : une étendue racine [`TRANSACTION_SCOPE`] (champs
-//!   [`FIELD_TRANSACTION_ID`], [`FIELD_DEVICE`], [`FIELD_PLAN_FINGERPRINT`]) et, dedans, **une étendue
-//!   enfant par étape réellement exécutée**, nommée par l'une des constantes `ETENDUE_*` ci-dessous,
-//!   ouverte et fermée dans l'ordre d'exécution ;
-//! - une [`Chronology`] rendue dans le [`crate::application::ApplicationReport`] :
-//!   la même suite d'étapes, avec début, durée et résultat.
+//! - **spans** `tracing`: a root span [`TRANSACTION_SCOPE`] (fields
+//!   [`FIELD_TRANSACTION_ID`], [`FIELD_DEVICE`], [`FIELD_PLAN_FINGERPRINT`]) and, inside it, **one child span
+//!   per step actually executed**, named by one of the constants `ETENDUE_*` below,
+//!   opened and closed in execution order;
+//! - a [`Chronology`] returned in the [`crate::application::ApplicationReport`]:
+//!   the same sequence of steps, with start, duration and result.
 //!
-//! # Étendues
+//! # Spans
 //!
-//! | Constante | Nom | Quand |
+//! | Constant | Name | When |
 //! |---|---|---|
-//! | [`TRANSACTION_SCOPE`] | `transaction` | racine, de la première vérification à la fin |
-//! | [`PLAN_CONTROL_SCOPE`] | `controle_plan` | empreinte attendue, plan et équipement concordants, copie à la version de base, plan vide ou non |
-//! | [`CONNECTION_SCOPE`] | `connection` | ouverture de la session (SSH, `<hello>`) |
-//! | [`LOCK_SCOPE`] | `lock` | étape `LockAction` |
-//! | [`SYNC_CONTROL_SCOPE`] | `sync_control` | étape `CheckSync` (`get-config` de contrôle, comparé à la copie) |
-//! | [`SEND_SCOPE`] | `send` | étape `Edit` (`edit-config`) |
-//! | [`VALIDATION_SCOPE`] | `validation` | étape `Validate` (`validate`) |
-//! | [`COMMIT_SCOPE`] | `commit` | étape `ValidateCandidate` (`commit`) |
-//! | [`UNLOCK_SCOPE`] | `deverrouillage` | étape `Unlock`, ou `unlock` de nettoyage après un échec |
-//! | [`SCOPE_ABANDON`] | `abandon` | `discard-changes` de nettoyage après un échec (ajout du contrat WP106) |
-//! | [`REREAD_SCOPE`] | `rereading` | `get-config` de vérification |
-//! | [`RECORDING_SCOPE`] | `recording` | commit du magasin (M3), et marqueurs de début et de clôture |
+//! | [`TRANSACTION_SCOPE`] | `transaction` | root, from the first check to the end |
+//! | [`PLAN_CONTROL_SCOPE`] | `controle_plan` | expected fingerprint, plan and device matching, copy at base version, empty plan or not |
+//! | [`CONNECTION_SCOPE`] | `connection` | session opening (SSH, `<hello>`) |
+//! | [`LOCK_SCOPE`] | `lock` | step `LockAction` |
+//! | [`SYNC_CONTROL_SCOPE`] | `sync_control` | step `CheckSync` (`get-config` control, compared to the copy) |
+//! | [`SEND_SCOPE`] | `send` | step `Edit` (`edit-config`) |
+//! | [`VALIDATION_SCOPE`] | `validation` | step `Validate` (`validate`) |
+//! | [`COMMIT_SCOPE`] | `commit` | step `ValidateCandidate` (`commit`) |
+//! | [`UNLOCK_SCOPE`] | `deverrouillage` | step `Unlock`, or `unlock` cleanup after a failure |
+//! | [`SCOPE_ABANDON`] | `abandon` | `discard-changes` cleanup after a failure (addition of the WP106 contract) |
+//! | [`REREAD_SCOPE`] | `rereading` | `get-config` verification |
+//! | [`RECORDING_SCOPE`] | `recording` | store commit (M3), and start and closing markers |
 //!
-//! Le calcul du plan ([`crate::plan::compute_plan`]) est pur : il n'ouvre aucune étendue.
-//! La fermeture de la session (`close-session`) se fait dans l'étendue racine, sans étendue propre ;
-//! elle apparaît dans [`ApplicationReport::sent`](crate::application::RapportApplication::envoye).
+//! Plan computation ([`crate::plan::compute_plan`]) is pure: it opens no span.
+//! Session closing (`close-session`) is done in the root span, with no span of its own;
+//! it appears in [`ApplicationReport::sent`](crate::application::RapportApplication::envoye).
 //!
-//! # Échec
+//! # Failure
 //!
-//! Une étape qui échoue émet un événement de niveau `ERROR`, **dans l'étendue de l'étape**, avec les
-//! champs [`FIELD_DEVICE`], [`FIELD_STEP`] (le nom de l'étendue), [`FIELD_EFFECT`] (voir
-//! [`EffectOnDevice::label`](crate::erreurs::EffetSurEquipement::etiquette)) et
-//! [`FIELD_ERROR_TAG`] quand une `<rpc-error>` existe (`error-tag` de la première `<rpc-error>`
-//! de sévérité `error`). Un nettoyage qui échoue (`discard-changes`, `unlock`) émet un événement
-//! `WARN` de mêmes champs ; il ne remplace jamais l'erreur d'origine. À la fin, l'étendue racine
-//! reçoit le champ [`FIELD_RESULT`] : [`RESULT_APPLIED`], [`RESULT_NOTHING_TO_DO`] ou
+//! A step that fails emits an event at level `ERROR`, **within the step's span**, with the
+//! fields [`FIELD_DEVICE`], [`FIELD_STEP`] (the span name), [`FIELD_EFFECT`] (see
+//! [`EffectOnDevice::label`](crate::erreurs::EffetSurEquipement::etiquette)) and
+//! [`FIELD_ERROR_TAG`] when a `<rpc-error>` exists (`error-tag` of the first `<rpc-error>`
+//! of severity `error`). A cleanup that fails (`discard-changes`, `unlock`) emits
+//! a `WARN` event with the same fields; it never replaces the original error. At the end, the
+//! root span receives the field [`FIELD_RESULT`]: [`RESULT_APPLIED`], [`RESULT_NOTHING_TO_DO`] or
 //! [`RESULT_FAILURE`].
 //!
-//! # Aucun secret
+//! # No secret
 //!
-//! Aucun champ ni message `tracing` ne contient de mot de passe, de nom d'utilisateur, d'octets de
-//! configuration ni d'octets d'un message NETCONF : seulement des identifiants, des noms d'étape, des
-//! tailles (en octets), des empreintes et des étiquettes d'erreur. `BRIEF-SEC-1`.
+//! No field or message `tracing` contains a password, user name,
+//! configuration bytes or NETCONF message bytes: only identifiers,
+//! step names, sizes (in bytes), fingerprints and error labels. `BRIEF-SEC-1`.
 //!
-//! # Identifiant dans l'historique
+//! # Identifier in history
 //!
-//! Le magasin (M3) n'a pas de champ « identifiant de transaction » : [`commit_message`] l'écrit
-//! en dernière ligne du message du commit (`transaction <16 digits hexadécimaux>`), et
-//! [`IdTransaction::from_message`] le relit. C'est ce qui relie une version de l'historique à ses
-//! étendues `tracing` (`BRIEF-SIG-3`, `BRIEF-SIG-4`).
+//! The store (M3) has no "transaction identifier" field: [`commit_message`] writes it
+//! on the last line of the commit message (`transaction <16 digits hexadécimaux>`), and
+//! [`IdTransaction::from_message`] reads it back. This is what links a version of the history to its
+//! `tracing` spans (`BRIEF-SIG-3`, `BRIEF-SIG-4`).
 //!
-//! # Marqueur d'intention
+//! # Intent marker
 //!
-//! Avant d'ouvrir la connexion, `apply_plan` écrit un commit **sans changement** dont le message
-//! est [`start_message`] ; sur chaque échec il écrit au mieux un commit de fin ([`failure_message`]) ;
-//! le commit final de succès ([`commit_message`]) clôt aussi. Une transaction est **à résoudre**
-//! (voir [`unfinished_transactions`]) dans trois cas : son début n'a aucune fin (arrêt brutal, futur
-//! abandonné) ; elle a échoué avec un effet `uncertain` ; elle a échoué avec un effet `modified`.
-//! Une transaction à résoudre bloque `apply_plan` (`UnfinishedTransaction`) et est signalée par
-//! `check-sync`. Les marqueurs ne portent aucun changement de config.
+//! Before opening the connection, `apply_plan` writes a **change-free** commit whose message is
+//! [`start_message`]; on each failure it writes at best a closing commit ([`failure_message`]);
+//! the final success commit ([`commit_message`]) also closes. A transaction is **to be resolved**
+//! (see [`unfinished_transactions`]) in three cases: its start has no end (abrupt stop, abandoned future);
+//! it failed with an `uncertain` effect; it failed with an `modified` effect.
+//! A transaction to be resolved blocks `apply_plan` (`UnfinishedTransaction`) and is flagged by
+//! `check-sync`. The markers carry no config change.
 //!
-//! La résolution est **explicite**, jamais devinée d'après un texte : [`close_transactions_unfinished`]
-//! écrit un commit [`closure_message`] par transaction à résoudre. Elle est appelée par la commande
-//! `sync-from` de WP125 après un `sync_from` réussi, **y compris « inchangé »**, et par la
-//! commande d'acquittement manuel `device <id> acknowledge`. `check-sync` combiné à
-//! `unfinished_transactions` se fait dans `nos-north` (WP125), pas dans `nos-devices`. Dans
-//! `history_log`, les commits-marqueurs (début, échec, clôture) sont masqués sans `--device`, sauf
-//! option ; aucun test ne suppose que la version suivante est `n + 1`.
+//! Resolution is **explicit**, never guessed from a text: [`close_transactions_unfinished`]
+//! writes a [`closure_message`] commit per transaction to resolve. It is called by the
+//! `sync-from` command of WP125 after a successful `sync_from`, **including "unchanged"**, and by the
+//! manual acknowledgement command `device <id> acknowledge`. `check-sync` combined with
+//! `unfinished_transactions` is done in `nos-north` (WP125), not in `nos-devices`. In
+//! `history_log`, the marker commits (start, failure, closing) are hidden without `--device`, unless an
+//! option is given; no test assumes that the next version is `n + 1`.
 //!
 //! ```
 //! use nos_txn::tracked::{commit_message, IdTransaction};
@@ -93,62 +93,62 @@ use nos_store::engine::{Timestamp, DeviceId, Store, CommitNumber};
 use crate::errors::{EffectOnDevice, TxnError};
 use crate::plan::PlanFingerprint;
 
-/// Nom de l'étendue racine d'une transaction.
+/// Name of the root span of a transaction.
 pub const TRANSACTION_SCOPE: &str = "transaction";
-/// Étendue du contrôle du plan avant toute connexion.
+/// Span of the plan check before any connection.
 pub const PLAN_CONTROL_SCOPE: &str = "controle_plan";
-/// Étendue de l'ouverture de la session.
+/// Span of session opening.
 pub const CONNECTION_SCOPE: &str = "connexion";
-/// Étendue de l'étape `LockAction` (`lock`).
+/// Span of step `LockAction` (`lock`).
 pub const LOCK_SCOPE: &str = "verrou";
-/// Étendue de l'étape `CheckSync` : `get-config` de contrôle avant l'envoi.
+/// Span of step `CheckSync`: `get-config` control before sending.
 pub const SYNC_CONTROL_SCOPE: &str = "controle_synchro";
-/// Étendue de l'étape `Edit` (`edit-config`).
+/// Span of step `Edit` (`edit-config`).
 pub const SEND_SCOPE: &str = "envoi";
-/// Étendue de l'étape `Validate` (`validate`).
+/// Span of step `Validate` (`validate`).
 pub const VALIDATION_SCOPE: &str = "validation";
-/// Étendue de l'étape `ValidateCandidate` (`commit`).
+/// Span of step `ValidateCandidate` (`commit`).
 pub const COMMIT_SCOPE: &str = "commit";
-/// Étendue de l'étape `Unlock` (`unlock`), y compris le nettoyage après un échec.
+/// Span of step `Unlock` (`unlock`), including cleanup after a failure.
 pub const UNLOCK_SCOPE: &str = "deverrouillage";
-/// Étendue du `discard-changes` de nettoyage après un échec. Ajout du contrat WP106 : sans elle, un
-/// nettoyage serait invisible dans le suivi.
+/// Span of the `discard-changes` cleanup after a failure. Addition of the WP106 contract: without it, a
+/// cleanup would be invisible in tracing.
 pub const SCOPE_ABANDON: &str = "abandon";
-/// Étendue de la relecture de vérification (`get-config`).
+/// Span of the verification re-read (`get-config`).
 pub const REREAD_SCOPE: &str = "relecture";
-/// Étendue de l'enregistrement de la nouvelle config dans le magasin.
+/// Span of recording the new config in the store.
 pub const RECORDING_SCOPE: &str = "enregistrement";
 
-/// Champ de l'étendue racine : identifiant de la transaction (16 chiffres hexadécimaux).
+/// Root span field: transaction identifier (16 hexadecimal digits).
 pub const FIELD_TRANSACTION_ID: &str = "transaction_id";
-/// Champ de l'étendue racine et des événements : nom de l'équipement.
+/// Root span and events field: device name.
 pub const FIELD_DEVICE: &str = "equipement";
-/// Champ de l'étendue racine : empreinte du plan (64 chiffres hexadécimaux).
+/// Root span field: plan fingerprint (64 hexadecimal digits).
 pub const FIELD_PLAN_FINGERPRINT: &str = "empreinte_plan";
-/// Champ des événements d'échec : nom de l'étape (celui de son étendue).
+/// Failure events field: step name (that of its span).
 pub const FIELD_STEP: &str = "etape";
-/// Champ des événements d'échec : `error-tag` de la première `<rpc-error>` de sévérité `error`.
+/// Failure events field: `error-tag` of the first `<rpc-error>` of severity `error`.
 pub const FIELD_ERROR_TAG: &str = "error_tag";
-/// Champ des événements d'échec : effet sur l'équipement (`unchanged`, `uncertain`, `modified`).
+/// Failure events field: effect on the device (`unchanged`, `uncertain`, `modified`).
 pub const FIELD_EFFECT: &str = "effet";
-/// Champ de l'étendue racine, rempli à la fin : issue de la transaction.
+/// Root span field, filled at the end: transaction outcome.
 pub const FIELD_RESULT: &str = "resultat";
-/// Valeur de [`FIELD_RESULT`] : le plan a été appliqué et la copie enregistrée.
+/// Value of [`FIELD_RESULT`]: the plan was applied and the copy recorded.
 pub const RESULT_APPLIED: &str = "applique";
-/// Valeur de [`FIELD_RESULT`] : plan vide, rien n'a été envoyé ni enregistré.
+/// Value of [`FIELD_RESULT`]: empty plan, nothing was sent or recorded.
 pub const RESULT_NOTHING_TO_DO: &str = "rien à faire";
-/// Valeur de [`FIELD_RESULT`] : la transaction a échoué (voir l'événement `ERROR`).
+/// Value of [`FIELD_RESULT`]: the transaction failed (see the `ERROR` event).
 pub const RESULT_FAILURE: &str = "echec";
 
-/// Identifiant d'une transaction : un `u64` unique dans le processus.
+/// Identifier of a transaction: a unique `u64` within the process.
 ///
-/// `Display` : 16 chiffres hexadécimaux minuscules, complétés par des zéros à gauche.
-/// [`IdTransaction::new`] rend des identifiants **strictement croissants** dans un processus ;
-/// la valeur est `(32 bits mélangeant les nanosecondes Unix de la première demande et le numéro du
-/// processus) × 2^32 + compteur`. L'unicité **garantie** est celle du processus (compteur) ; entre
-/// deux commandes lancées dans la même seconde, les nanosecondes et le pid les distinguent (collision
-/// possible seulement si les 32 bits mélangés coïncident, environ une chance sur 4 milliards).
-/// L'identifiant se retrouve dans l'historique du magasin, voir [`commit_message`].
+/// `Display`: 16 lowercase hexadecimal digits, padded with leading zeros.
+/// [`IdTransaction::new`] returns **strictly increasing** identifiers within a process; the value is
+/// `(32 bits mixing the Unix nanoseconds of the first request and the process number) × 2^32 + counter`.
+/// The **guaranteed** uniqueness is that of the process (counter); between two commands
+/// launched within the same second, the nanoseconds and the pid tell them apart (collision
+/// possible only if the mixed 32 bits coincide, about one chance in 4 billion).
+/// The identifier is found in the store history, see [`commit_message`].
 ///
 /// ```
 /// use nos_txn::tracked::IdTransaction;
@@ -163,9 +163,9 @@ pub const RESULT_FAILURE: &str = "echec";
 pub struct IdTransaction(u64);
 
 impl IdTransaction {
-    /// Nouvel identifiant, strictement supérieur à tous ceux déjà rendus dans ce processus (sûr
-    /// entre fils). Seule fonction non pure de la création d'un plan (un compteur atomique) :
-    /// `compute_plan` reste déterministe sur `load`, `steps` et `fingerprint`, pas sur `id`.
+    /// New identifier, strictly greater than all those already returned in this
+    /// process (thread-safe). The only non-pure function in creating a plan (an atomic
+    /// counter): `compute_plan` remains deterministic over `load`, `steps` and `fingerprint`, not over `id`.
     ///
     /// ```
     /// use nos_txn::tracked::IdTransaction;
@@ -187,7 +187,7 @@ impl IdTransaction {
         IdTransaction(base.wrapping_add(COUNTER.fetch_add(1, Ordering::Relaxed)))
     }
 
-    /// Construit un identifiant à partir de sa valeur (tests, relecture de l'historique).
+    /// Builds an identifier from its value (tests, history replay).
     ///
     /// ```
     /// use nos_txn::tracked::IdTransaction;
@@ -198,7 +198,7 @@ impl IdTransaction {
         IdTransaction(value)
     }
 
-    /// La valeur numérique.
+    /// The numeric value.
     ///
     /// ```
     /// use nos_txn::tracked::IdTransaction;
@@ -209,10 +209,10 @@ impl IdTransaction {
         self.0
     }
 
-    /// Relit l'identifiant écrit par [`commit_message`] (commit de succès) : la **dernière** ligne
-    /// du message, sans les sauts de ligne finaux, doit être exactement `transaction ` suivi de 16
-    /// chiffres hexadécimaux (minuscules ou majuscules) ; sinon `None`. Aucune autre ligne n'est
-    /// regardée. Ne reconnaît pas les marqueurs de début et d'échec : voir [`parse_message`].
+    /// Reads back the identifier written by [`commit_message`] (success commit): the **last** line of
+    /// the message, without trailing line breaks, must be exactly `transaction ` followed by 16
+    /// hexadecimal digits (lower or upper case); otherwise `None`. No other line is
+    /// examined. Does not recognize the start and failure markers: see [`parse_message`].
     ///
     /// ```
     /// use nos_txn::tracked::IdTransaction;
@@ -235,7 +235,7 @@ impl IdTransaction {
 }
 
 impl fmt::Display for IdTransaction {
-    /// 16 chiffres hexadécimaux minuscules (`{:016x}`).
+    /// 16 lowercase hexadecimal digits (`{:016x}`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:016x}", self.0)
     }
@@ -244,12 +244,12 @@ impl fmt::Display for IdTransaction {
 impl FromStr for IdTransaction {
     type Err = TxnError;
 
-    /// Lit exactement 16 chiffres hexadécimaux (minuscules ou majuscules), sans préfixe ni blanc ;
-    /// aller-retour avec `Display`.
+    /// Reads exactly 16 hexadecimal digits (lower or upper case),
+    /// without prefix or whitespace; round trip with `Display`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`TxnError::InvalidIdentifier`] avec le texte reçu.
+    /// [`TxnError::InvalidIdentifier`] with the received text.
     fn from_str(text: &str) -> Result<IdTransaction, TxnError> {
         if text.len() != 16 || !text.bytes().all(|o| o.is_ascii_hexdigit()) {
             return Err(TxnError::InvalidIdentifier {
@@ -266,10 +266,10 @@ impl FromStr for IdTransaction {
     }
 }
 
-/// Message du commit du magasin pour une transaction : `message` (celui de l'utilisateur), une ligne
-/// vide, puis `transaction <id>`. Si `message` est vide : `transaction <id>` seul. Le message de
-/// l'utilisateur est recopié tel quel (aucune troncature). C'est la seule façon de retrouver
-/// l'identifiant de transaction d'une version de l'historique (`BRIEF-SIG-3`).
+/// Store commit message for a transaction: `message` (the user's one), an
+/// empty line, then `transaction <id>`. If `message` is empty: `transaction <id>` alone. The user's
+/// message is copied as is (no truncation). This is the only way to
+/// find the transaction identifier of a history version (`BRIEF-SIG-3`).
 ///
 /// ```
 /// use nos_txn::tracked::{commit_message, IdTransaction};
@@ -286,9 +286,9 @@ pub fn commit_message(message: &str, id: IdTransaction) -> String {
     }
 }
 
-/// Message du commit de **début** (marqueur d'intention) :
-/// `transaction <id> : début (équipement <équipement>, fingerprint <64 digits hexadécimaux>)`, une
-/// seule ligne. Écrit avant l'ouverture de la connexion, dans un commit sans changement.
+/// Message of the **start** commit (intent marker):
+/// `transaction <id> : début (équipement <équipement>, fingerprint <64 digits hexadécimaux>)`, a single line. Written before the connection
+/// is opened, in a commit without change.
 ///
 /// ```
 /// use nos_store::engine::DeviceId;
@@ -312,9 +312,9 @@ pub fn start_message(
     format!("transaction {id} : début (équipement {device}, empreinte {fingerprint})")
 }
 
-/// Message du commit de **clôture sur échec** : `transaction <id> : échec (effect <étiquette>)`, où
-/// l'étiquette est celle de [`EffectOnDevice::label`]. Écrit au mieux (une erreur d'écriture
-/// est un `WARN`, jamais un remplacement de l'erreur d'origine).
+/// Message of the **failure close** commit: `transaction <id> : échec (effect <étiquette>)`, where the label
+/// is that of [`EffectOnDevice::label`]. Written on a best-effort basis (a write error
+/// is a `WARN`, never a replacement of the original error).
 ///
 /// ```
 /// use nos_txn::errors::EffectOnDevice;
@@ -329,9 +329,9 @@ pub fn failure_message(id: IdTransaction, effect: EffectOnDevice) -> String {
     format!("transaction {id} : échec (effet {})", effect.label())
 }
 
-/// Message du commit de **clôture explicite** : `transaction <id> : clusterôture (<reason>)`. `reason`
-/// tient sur une ligne (les sauts de ligne sont remplacés par une espace). Voir
-/// [`close_transactions_unfinished`].
+/// Message of the **explicit close** commit:
+/// `transaction <id> : clusterôture (<reason>)`. `reason` fits on one line (line breaks are
+/// replaced by a space). See [`close_transactions_unfinished`].
 ///
 /// ```
 /// use nos_txn::tracked::{closure_message, IdTransaction};
@@ -348,7 +348,7 @@ pub fn closure_message(id: IdTransaction, reason: &str) -> String {
     )
 }
 
-/// Nature d'un message de commit relié à une transaction.
+/// Nature of a commit message linked to a transaction.
 ///
 /// ```
 /// use nos_txn::tracked::BrandKind;
@@ -357,28 +357,28 @@ pub fn closure_message(id: IdTransaction, reason: &str) -> String {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrandKind {
-    /// Marqueur de début ([`start_message`]).
+    /// Start marker ([`start_message`]).
     Begin {
-        /// Équipement visé (texte, tel qu'écrit).
+        /// Targeted device (text, as written).
         device: String,
-        /// Empreinte du plan (64 chiffres hexadécimaux, telle qu'écrite).
+        /// Plan fingerprint (64 hexadecimal digits, as written).
         fingerprint: String,
     },
-    /// Clôture sur échec ([`failure_message`]).
+    /// Failure close ([`failure_message`]).
     Failure {
-        /// Étiquette de l'effet (`unchanged`, `uncertain`, `modified`).
+        /// Effect label (`unchanged`, `uncertain`, `modified`).
         effect: String,
     },
-    /// Commit de succès ([`commit_message`]).
+    /// Success commit ([`commit_message`]).
     Success,
-    /// Clôture explicite ([`closure_message`]).
+    /// Explicit close ([`closure_message`]).
     Closure {
-        /// Raison écrite par l'appelant.
+        /// Reason written by the caller.
         reason: String,
     },
 }
 
-/// Une transaction reconnue dans le message d'un commit.
+/// A transaction recognized in a commit message.
 ///
 /// ```
 /// use nos_txn::tracked::{parse_message, BrandKind, IdTransaction};
@@ -391,16 +391,16 @@ pub enum BrandKind {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionMark {
-    /// Identifiant de transaction.
+    /// Transaction identifier.
     pub id: IdTransaction,
-    /// Début, échec ou succès.
+    /// Start, failure or success.
     pub kind: BrandKind,
 }
 
-/// Reconnaît, dans la **dernière ligne** d'un message de commit (sauts de ligne finaux ignorés), un
-/// des quatre formats : `transaction <id>` (succès), `transaction <id> : début (équipement <eq>,
-/// empreinte <hex>)`, `transaction <id> : échec (effet <effet>)`, `transaction <id> : clôture
-/// (<raison>)`. All other text : `None`.
+/// Recognizes, in the **last line** of a commit message (trailing line
+/// breaks ignored), one of the four formats: `transaction <id>` (success), `transaction
+/// <id> : début (équipement <eq>, empreinte <hex>)`, `transaction <id> :
+/// échec (effet <effet>)`, `transaction <id> : clôture (<raison>)`. All other text : `None`.
 ///
 /// ```
 /// use nos_txn::tracked::{parse_message, BrandKind};
@@ -446,7 +446,7 @@ pub fn parse_message(message: &str) -> Option<TransactionMark> {
     Some(TransactionMark { id, kind })
 }
 
-/// Où en est une transaction à résoudre.
+/// Where a transaction to resolve stands.
 ///
 /// ```
 /// use nos_txn::tracked::TransactionState;
@@ -455,15 +455,15 @@ pub fn parse_message(message: &str) -> Option<TransactionMark> {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransactionState {
-    /// Début sans fin : arrêt brutal ou futur abandonné.
+    /// Start without end: abrupt stop or abandoned future.
     Opened,
-    /// Échec avec un effet `uncertain` sur l'équipement.
+    /// Failure with a `uncertain` effect on the device.
     UncertainFailure,
-    /// Échec avec un effet `modified` sur l'équipement.
+    /// Failure with a `modified` effect on the device.
     ModifiedFailure,
 }
 
-/// Une transaction à résoudre (début sans fin, ou échec `uncertain` / `modified`, sans clôture).
+/// A transaction to resolve (start without end, or failure `uncertain` / `modified`, without close).
 ///
 /// ```no_run
 /// # fn exemple(t: nos_txn::tracked::UnfinishedTransaction) {
@@ -472,38 +472,38 @@ pub enum TransactionState {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnfinishedTransaction {
-    /// Identifiant de la transaction.
+    /// Identifier of the transaction.
     pub id: IdTransaction,
-    /// Équipement visé.
+    /// Targeted device.
     pub device: DeviceId,
-    /// Empreinte du plan annoncée au début.
+    /// Plan fingerprint announced at start.
     pub fingerprint: PlanFingerprint,
-    /// Commit du marqueur de début.
+    /// Start marker commit.
     pub commit: CommitNumber,
-    /// Auteur du marqueur de début.
+    /// Author of the start marker.
     pub author: String,
-    /// Heure du marqueur de début.
+    /// Time of the start marker.
     pub timestamp: Timestamp,
-    /// Pourquoi elle est à résoudre.
+    /// Why it must be resolved.
     pub state: TransactionState,
 }
 
-/// Les transactions à résoudre, du plus récent au plus ancien, éventuellement limitées à un
-/// équipement. Lit le journal (`Store::log`, du plus récent au plus ancien) ; ne modifie rien.
+/// The transactions to resolve, from newest to oldest, optionally limited to
+/// one device. Reads the log (`Store::log`, from newest to oldest); changes nothing.
 ///
-/// Parcours du plus récent au plus ancien, sur les messages reconnus par [`parse_message`] : un
-/// succès, une clôture, ou un échec d'effet `unchanged` d'une transaction la **termine** ; un échec
-/// d'effet `uncertain` ou `modified` la marque `UncertainFailure` / `ModifiedFailure` (sauf si une
-/// clôture, plus récente, l'a déjà terminée) ; son marqueur de début (qui donne l'équipement et
-/// l'empreinte) est rendu si elle n'est pas terminée. Un début sans aucune fin est `Opened`. Aucune
-/// autre cause ne clôt (pas de lecture du texte `sync-from`). Un message illisible est ignoré.
-/// `check-sync` signale la **première** entrée d'état `UncertainFailure` ou `ModifiedFailure` (la dernière
-/// transaction à effet) et toutes les `Opened`. Complexité `O(count de commits)` en J1 (point
-/// ouvert : index).
+/// Walks from newest to oldest, over the messages recognized by [`parse_message`]: a
+/// success, a close, or a `unchanged` effect failure **ends** a transaction; a `uncertain`
+/// or `modified` effect failure marks it `UncertainFailure` / `ModifiedFailure` (unless a more recent close
+/// has already ended it); its start marker (which gives the device and the
+/// fingerprint) is returned if it is not ended. A start without any end is
+/// `Opened`. No other cause closes a transaction (no reading of the text `sync-from`).
+/// An unreadable message is ignored. `check-sync` signals the **first** state
+/// entry `UncertainFailure` or `ModifiedFailure` (the last transaction with effect) and all the `Opened`.
+/// Complexity `O(count de commits)` in J1 (open point: index).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`TxnError::Storage`] (lecture du journal).
+/// [`TxnError::Storage`] (log read).
 ///
 /// ```no_run
 /// use nos_store::engine::Store;
@@ -526,19 +526,19 @@ pub fn unfinished_transactions(
     Ok(transactions)
 }
 
-/// Clôture **explicitement** toutes les transactions à résoudre de `device` : un commit sans
-/// changement `transaction <id> : clusterôture (<reason>)` ([`closure_message`]) par transaction rendue
-/// par [`unfinished_transactions`] pour cet équipement. Rend les numéros des commits écrits (liste
-/// vide s'il n'y avait rien : aucun commit). Les commits ont pour auteur `author` (non vide) et pour
-/// heure `timestamp`.
+/// **Explicitly** closes all transactions to resolve of `device`: a
+/// commit without change `transaction <id> : clusterôture (<reason>)` ([`closure_message`]) per transaction returned by
+/// [`unfinished_transactions`] for this device. Returns the numbers of the commits
+/// written (an empty list if there was nothing: no commit). The
+/// commits have author `author` (non-empty) and time `timestamp`.
 ///
-/// Appelée par la commande `sync-from` de WP125 après un `sync_from` réussi (y compris
-/// « inchangé »), et par la commande `device <id> acknowledge`. Idempotente : un second appel ne
-/// trouve plus rien. N'écrit aucun changement de config.
+/// Called by command `sync-from` of WP125 after a successful `sync_from`
+/// (including « unchanged »), and by command `device <id> acknowledge`. Idempotent: a
+/// second call finds nothing more. Writes no config change.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`TxnError::Storage`] (lecture ou écriture ; les commits déjà écrits restent écrits).
+/// [`TxnError::Storage`] (read or write; commits already written stay written).
 ///
 /// ```no_run
 /// use nos_store::engine::{Timestamp, DeviceId, Store};
@@ -590,11 +590,11 @@ pub fn close_transactions_unfinished(
     Ok(number_list)
 }
 
-/// Une étape de la chronologie.
+/// One step of the timeline.
 ///
-/// `step` est le nom de l'étendue (`connection`, `send`…). `start` se compte depuis le début de la
-/// transaction (de la première vérification de `apply_plan`). `outcome` vaut `Ok(())` ou le
-/// texte de l'erreur (sans contenu de configuration).
+/// `step` is the name of the scope (`connection`, `send`…). `start` is counted from
+/// the start of the transaction (from the first check of `apply_plan`).
+/// `outcome` is `Ok(())` or the error text (without configuration content).
 ///
 /// ```
 /// use std::time::Duration;
@@ -610,21 +610,21 @@ pub fn close_transactions_unfinished(
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackedEvent {
-    /// Nom de l'étape (l'une des constantes `ETENDUE_*`, sauf la racine).
+    /// Step name (one of the constants `ETENDUE_*`, except the root).
     pub step: &'static str,
-    /// Instant de début, depuis le début de la transaction.
+    /// Start instant, from the start of the transaction.
     pub start: Duration,
-    /// Durée de l'étape.
+    /// Duration of the step.
     pub duration: Duration,
-    /// Issue de l'étape : `Ok(())` ou le texte de l'erreur.
+    /// Outcome of the step: `Ok(())` or the error text.
     pub outcome: Result<(), String>,
 }
 
-/// Les étapes d'une transaction, dans l'ordre où elles ont **commencé**.
+/// The steps of a transaction, in the order they **started**.
 ///
-/// Ne contient que les étapes réellement exécutées. Les nettoyages (`abandon`, `deverrouillage`
-/// après un échec) y figurent aussi ; sur un échec la chronologie n'est pas rendue (l'erreur est
-/// rendue seule) : elle se lit alors dans les étendues `tracing`.
+/// Contains only the steps actually executed. Cleanups (`abandon`, `deverrouillage` after
+/// a failure) are listed too; on failure the timeline is not returned
+/// (the error is returned alone): it is then read in the scopes `tracing`.
 ///
 /// ```
 /// use nos_txn::tracked::Chronology;
@@ -637,7 +637,7 @@ pub struct TrackedEvent {
 pub struct Chronology(pub Vec<TrackedEvent>);
 
 impl Chronology {
-    /// Les noms des étapes, dans l'ordre.
+    /// The names of the steps, in order.
     ///
     /// ```
     /// use std::time::Duration;
@@ -680,7 +680,7 @@ mod tests {
         let r1 = DeviceId::new("r1").unwrap();
         let fp = PlanFingerprint::from_bytes([0u8; 32]);
 
-        // 1. Transaction 1: Debut + Echec(Incertain)
+        // 1. Transaction 1: Start + Failure(Uncertain)
         let id1 = IdTransaction::new();
         store
             .validate_commit(NewCommit {
@@ -699,7 +699,7 @@ mod tests {
             })
             .unwrap();
 
-        // 2. Transaction 2: Debut seul (Ouverte)
+        // 2. Transaction 2: Start only (Open)
         let id2 = IdTransaction::new();
         store
             .validate_commit(NewCommit {
@@ -710,7 +710,7 @@ mod tests {
             })
             .unwrap();
 
-        // 3. Transaction 3: Debut + Echec(Modifie)
+        // 3. Transaction 3: Start + Failure(Modified)
         let id3 = IdTransaction::new();
         store
             .validate_commit(NewCommit {
@@ -729,7 +729,7 @@ mod tests {
             })
             .unwrap();
 
-        // 4. Transaction 4: Debut + Echec(Inchange) -> Terminée
+        // 4. Transaction 4: Start + Failure(Unchanged) -> Ended
         let id4 = IdTransaction::new();
         store
             .validate_commit(NewCommit {
@@ -748,7 +748,7 @@ mod tests {
             })
             .unwrap();
 
-        // 5. Transaction 5: Debut + Succes -> Terminée
+        // 5. Transaction 5: Start + Success -> Ended
         let id5 = IdTransaction::new();
         store
             .validate_commit(NewCommit {
@@ -768,7 +768,7 @@ mod tests {
             .unwrap();
 
         let unfinished = unfinished_transactions(&store, Some(&r1)).unwrap();
-        // Doit contenir id3 (EchecModifie), id2 (Ouverte), id1 (EchecIncertain) dans cet ordre
+        // Must contain id3 (EchecModifie), id2 (Ouverte), id1 (EchecIncertain) in this order
         assert_eq!(unfinished.len(), 3);
         assert_eq!(unfinished[0].id, id3);
         assert_eq!(unfinished[0].state, TransactionState::ModifiedFailure);
@@ -777,7 +777,7 @@ mod tests {
         assert_eq!(unfinished[2].id, id1);
         assert_eq!(unfinished[2].state, TransactionState::UncertainFailure);
 
-        // Clôture des transactions
+        // Closing the transactions
         let closed = close_transactions_unfinished(
             &store,
             &r1,
@@ -788,7 +788,7 @@ mod tests {
         .unwrap();
         assert_eq!(closed.len(), 3);
 
-        // Deuxième appel idempotent
+        // Second idempotent call
         let clos2 = close_transactions_unfinished(
             &store,
             &r1,

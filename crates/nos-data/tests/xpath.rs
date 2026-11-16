@@ -1,23 +1,23 @@
-//! Tests d'acceptation (WP210T) : évaluation XPath 1.0 sur l'arbre de données (`nos_data::xpath`).
+//! Acceptance tests (WP210T): XPath 1.0 evaluation on the data tree (`nos_data::xpath`).
 //!
-//! Les propriétés sont dans `prop_xpath.rs`. Les modules YANG sont inventés et écrits ici : `example-xp`
-//! (préfixe `xp`, le module des interfaces) et `example-yp` (préfixe `yp`, qui a lui aussi un conteneur
-//! `interfaces` : il sert aux cas de préfixes et de noms sans préfixe).
+//! The properties are in `prop_xpath.rs`. The YANG modules are invented and written here: `example-xp`
+//! (prefix `xp`, the interfaces module) and `example-yp` (prefix `yp`, which also has a container
+//! `interfaces`: it serves the prefix and unprefixed-name cases).
 //!
-//! Écarts à la spec WP210T, tranchés en faveur du contrat WP201 (`WP201-contrat-j2-data.md`) :
-//! - un nom sans préfixe appartient au module du **nœud courant** (`current()`), pas au module de la
-//!   table `Prefixes` ;
-//! - `deref()`, `enum-value()`, `bit-is-set()` sur un autre type : ensemble vide, `NaN`, `false` ;
-//! - `name()` est `module:name`, `local-name()` le nom, `namespace-uri()` l'espace de noms ;
-//! - les axes `following` et `preceding` ont un sens dans l'arbre de données ; seuls `attribute` et
-//!   `namespace` rendent l'ensemble vide ;
-//! - l'arbre de `xpath_set_limit` a 3 000 entrées (9 000 nœuds) et non 20 000 : la limite de
-//!   100 est dépassée de la même façon et le test reste rapide en profil `dev`.
+//! Deviations from the WP210T spec, resolved in favor of the WP201 contract (`WP201-contrat-j2-data.md`):
+//! - an unprefixed name belongs to the module of the **current node** (`current()`), not to the module of the
+//!   table `Prefixes`;
+//! - `deref()`, `enum-value()`, `bit-is-set()` on another type: empty set, `NaN`, `false`;
+//! - `name()` is `module:name`, `local-name()` the name, `namespace-uri()` the namespace;
+//! - the axes `following` and `preceding` are meaningful in the data tree; only `attribute` and
+//!   `namespace` return the empty set;
+//! - the `xpath_set_limit` tree has 3,000 entries (9,000 nodes), not 20,000: the limit of
+//!   100 is exceeded in the same way and the test stays fast under the `dev` profile.
 //!
-//! Données de l'arbre standard (`tree_standard`), entrées insérées dans le désordre :
-//! `eth0` (mtu 1500, enabled true, kind ethernet, tags a et b, mode up, flags `a`, ref `eth1`,
-//! cible `eth1`), `eth1` (mtu 9000, enabled false, kind gigabit, tag c, mode down, flags `a b`, ref
-//! `zz`, cible `nope`) et `lo` (mtu 500). Ordre du document : `eth0`, `eth1`, `lo` (clés).
+//! Standard tree data (`tree_standard`), entries inserted out of order:
+//! `eth0` (mtu 1500, enabled true, kind ethernet, tags a and b, mode up, flags `a`, ref `eth1`,
+//! target `eth1`), `eth1` (mtu 9000, enabled false, kind gigabit, tag c, mode down, flags `a b`, ref
+//! `zz`, target `nope`) and `lo` (mtu 500). Document order: `eth0`, `eth1`, `lo` (keys).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
@@ -92,7 +92,7 @@ fn schema() -> Arc<YangContext> {
     }))
 }
 
-/// Chemin normalisé d'un chemin texte (`""` et `"/"` : la racine).
+/// Normalized path from a text path (`""` and `"/"`: the root).
 fn norm(a: &DataTree, text: &str) -> DataPath {
     if text.is_empty() || text == "/" {
         return DataPath::root();
@@ -109,7 +109,7 @@ fn created(a: &mut DataTree, path: &str) {
     succeeded(a.create(&norm(a, path)), path);
 }
 
-/// Chemin texte normalisé de l'entrée `name` de `interface`.
+/// Normalized text path of entry `name` of `interface`.
 fn e(name: &str) -> String {
     format!("/ex-xp:interfaces/interface[name='{name}']")
 }
@@ -151,7 +151,7 @@ fn fill_entry(a: &mut DataTree, name: &str) {
     }
 }
 
-/// Arbre standard ; `order` est l'ordre d'insertion des trois entrées.
+/// Standard tree; `order` is the insertion order of the three entries.
 fn tree_order(order: &[&str]) -> DataTree {
     let mut a = DataTree::new(schema());
     for name in order {
@@ -177,7 +177,7 @@ fn parse(text: &str) -> Result<Expression, XPathError> {
     Expression::parse(text, &prefixes())
 }
 
-/// Contexte dont le nœud courant est `at` (chemin texte ; `""` : la racine).
+/// Context whose current node is `at` (text path; `""`: the root).
 fn ctx<'a>(a: &'a DataTree, at: &str) -> XPathContext<'a> {
     XPathContext::new(a, &norm(a, at))
 }
@@ -190,7 +190,7 @@ fn value(c: &XPathContext<'_>, text: &str) -> XPathValue {
     succeeded(evaluate(c, text), text)
 }
 
-/// Chemins (forme texte) de l'ensemble de nœuds rendu par `text`.
+/// Paths (text form) of the node set returned by `text`.
 fn nodes(c: &XPathContext<'_>, text: &str) -> Vec<String> {
     match value(c, text) {
         XPathValue::Nodes(n) => n.iter().map(ToString::to_string).collect(),
@@ -219,7 +219,7 @@ fn boolean(c: &XPathContext<'_>, text: &str) -> bool {
     }
 }
 
-/// L'erreur de l'analyse ou, à défaut, de l'évaluation de `text`.
+/// The error from parsing or, failing that, from evaluating `text`.
 fn error(c: &XPathContext<'_>, text: &str) -> XPathError {
     match parse(text) {
         Err(e) => e,
@@ -246,7 +246,7 @@ fn xpath_absolute_path_leaf() {
     );
     assert_eq!(chain(&c, &format!("string({t})")), "1500");
     assert_eq!(count(&c, &format!("number({t})")), 1500.0);
-    // La racine est le chemin vide.
+    // The root is the empty path.
     assert_eq!(nodes(&c, "/"), names(&["/"]));
 }
 
@@ -320,7 +320,7 @@ fn xpath_predicate_without_match() {
         value(&c, "interface[mtu>99999]"),
         XPathValue::Nodes(Vec::new())
     );
-    // Un nom absent du schéma ne trouve rien : ce n'est pas une erreur.
+    // A name absent from the schema finds nothing: this is not an error.
     assert_eq!(value(&c, "inexistant"), XPathValue::Nodes(Vec::new()));
 }
 
@@ -354,7 +354,7 @@ fn xpath_document_order_deterministic() {
 fn xpath_prefix_resolved_by_origin_module() {
     let a = tree_standard();
     let c = ctx(&a, "");
-    // Deux modules déclarent chacun le préfixe `p` pour des modules différents.
+    // Two modules each declare the prefix `p` for different modules.
     let p1 = Prefixes::new()
         .with("p", "ex-xp")
         .with_current_module("ex-xp");
@@ -377,7 +377,7 @@ fn xpath_prefix_resolved_by_origin_module() {
         succeeded(z2.evaluate(&c), z),
         XPathValue::Chain("zed".to_owned())
     );
-    // L'expression garde sa table.
+    // The expression keeps its table.
     assert_eq!(e2.prefixes().module("p"), Some("ex-yp"));
     assert_eq!(e2.text(), count);
 }
@@ -387,7 +387,7 @@ fn xpath_prefix_resolved_by_origin_module() {
 fn xpath_unknown_prefix_error() {
     let a = tree_standard();
     let c = ctx(&a, "");
-    // Préfixe absent de la table : erreur à l'analyse, qui nomme le préfixe.
+    // Prefix absent from the table: parse error, naming the prefix.
     assert_eq!(
         parse("/zz:interfaces").err(),
         Some(XPathError::UnknownPrefix {
@@ -400,7 +400,7 @@ fn xpath_unknown_prefix_error() {
             path_prefix: "zz".to_owned()
         })
     );
-    // Préfixe de la table dont le module n'est pas dans le schéma : erreur à l'évaluation.
+    // Table prefix whose module is not in the schema: evaluation error.
     let p = Prefixes::new().with("zz", "ex-absent");
     let x = succeeded(
         Expression::parse("/zz:interfaces", &p),
@@ -441,7 +441,7 @@ fn xpath_conversions_xpath_1_0() {
     assert_eq!(chain(&c, "string(0 div 0)"), "NaN");
     assert_eq!(chain(&c, "string(1 div 0)"), "Infinity");
     assert_eq!(chain(&c, "string(-1 div 0)"), "-Infinity");
-    // Les conversions de `XPathValue` sont celles des fonctions.
+    // The conversions of `XPathValue` are those of functions.
     assert_eq!(
         succeeded(XPathValue::Count(2.0).as_chain(&c), "en_chaine"),
         "2"
@@ -482,14 +482,14 @@ fn xpath_conversions_xpath_1_0() {
 fn xpath_set_comparisons() {
     let a = tree_standard();
     let c = ctx(&a, "");
-    // Sémantique existentielle : vrai si UN nœud convient.
+    // Existential semantics: true if ONE node matches.
     assert!(boolean(&c, "xp:interfaces/xp:interface/xp:mtu = 1500"));
     assert!(boolean(&c, "xp:interfaces/xp:interface/xp:mtu != 1500"));
     assert!(!boolean(&c, "xp:interfaces/xp:interface/xp:mtu = 123"));
     assert!(boolean(&c, "//xp:mtu > 8000"));
     assert!(boolean(&c, "//xp:mtu < 600"));
     assert!(!boolean(&c, "//xp:mtu > 9000"));
-    // Deux ensembles : une paire suffit (`name` eth1 égale `ref` eth1).
+    // Two sets: one pair is enough (`name` eth1 equals `ref` eth1).
     assert!(boolean(
         &c,
         "//xp:interface/xp:name = //xp:interface/xp:ref"
@@ -500,14 +500,14 @@ fn xpath_set_comparisons() {
         &c,
         "//xp:interface/xp:kind = //xp:interface/xp:name"
     ));
-    // Ensemble vide : toute comparaison avec une chaîne ou un nombre est fausse, `!=` aussi.
+    // Empty set: any comparison with a string or a number is false, `!=` too.
     assert!(!boolean(&c, "//xp:absente = ''"));
     assert!(!boolean(&c, "//xp:absente != ''"));
     assert!(!boolean(&c, "//xp:absente = 0"));
-    // Ensemble contre booléen : `boolean(set)` est comparé.
+    // Set against boolean: `boolean(set)` is compared.
     assert!(boolean(&c, "//xp:absente = false()"));
     assert!(boolean(&c, "//xp:mtu = true()"));
-    // Chaîne et nombre : la valeur de la feuille est convertie.
+    // String and number: the leaf's value is converted.
     assert!(boolean(
         &c,
         "//xp:interface[xp:mtu = '1500']/xp:name = 'eth0'"
@@ -516,13 +516,13 @@ fn xpath_set_comparisons() {
     assert!(!boolean(&c, "'a' = 'b'"));
 }
 
-// Fonction XPath de YANG (RFC 7950 section 10) : aucun MUST extrait, test unitaire de la fonction.
+// YANG XPath function (RFC 7950 section 10): no MUST extracted, unit test of the function.
 // exigence: BRIEF-TEST-1
 #[test]
 fn xpath_current_in_predicate() {
     let a = tree_standard();
-    // `current()` est le nœud de contexte de départ (la feuille `ref` d'eth0, valeur eth1), pas le
-    // nœud du prédicat (sinon toutes les entrées conviendraient).
+    // `current()` is the starting context node (the `ref` leaf of eth0, value eth1), not the
+    // predicate node (otherwise all entries would match).
     let c = ctx(&a, &format!("{}/ref", e("eth0")));
     assert_eq!(
         nodes(&c, "/xp:interfaces/xp:interface[xp:name=current()]"),
@@ -534,7 +534,7 @@ fn xpath_current_in_predicate() {
         names(&["/ex-xp:interfaces/interface[name='eth0']/ref"])
     );
     assert_eq!(chain(&c, "string(current()/../xp:mtu)"), "1500");
-    // Même dans un prédicat imbriqué.
+    // Even in a nested predicate.
     assert_eq!(
         nodes(
             &c,
@@ -545,7 +545,7 @@ fn xpath_current_in_predicate() {
 }
 
 // exigence: NSO-TEMPLATE-FONCTION-03
-// Fonction XPath de YANG (RFC 7950 section 10) : aucun MUST extrait, test unitaire de la fonction.
+// YANG XPath function (RFC 7950 section 10): no MUST extracted, unit test of the function.
 // exigence: BRIEF-TEST-1
 #[test]
 fn xpath_deref_leafref() {
@@ -560,12 +560,12 @@ fn xpath_deref_leafref() {
         names(&["/ex-xp:interfaces/interface[name='eth1']/mtu"])
     );
     assert_eq!(chain(&c, "string(deref(../xp:ref)/../xp:mtu)"), "9000");
-    // `instance-identifier` : le nœud désigné.
+    // `instance-identifier`: the designated node.
     assert_eq!(
         nodes(&c, "deref(../xp:cible)"),
         names(&["/ex-xp:interfaces/interface[name='eth1']"])
     );
-    // Tout autre type : ensemble vide, pas une erreur (RFC 7950 §10.3.1).
+    // Any other type: empty set, not an error (RFC 7950 §10.3.1).
     assert_eq!(
         value(&c, "deref(../xp:mtu)"),
         XPathValue::Nodes(Vec::new())
@@ -585,7 +585,7 @@ fn xpath_deref_leafref() {
 fn xpath_deref_without_target() {
     let a = tree_standard();
     let c = ctx(&a, &format!("{}/mtu", e("eth1")));
-    // `ref` vaut `zz` : aucune entrée de ce nom.
+    // `ref` equals `zz`: no entry with this name.
     assert_eq!(
         value(&c, "deref(../xp:ref)"),
         XPathValue::Nodes(Vec::new())
@@ -594,7 +594,7 @@ fn xpath_deref_without_target() {
         value(&c, "deref(../xp:ref)/../xp:mtu"),
         XPathValue::Nodes(Vec::new())
     );
-    // `target` désigne `nope`, absente.
+    // `target` designates `nope`, which is absent.
     assert_eq!(
         value(&c, "deref(../xp:cible)"),
         XPathValue::Nodes(Vec::new())
@@ -609,20 +609,20 @@ fn xpath_re_match() {
     let c = ctx(&a, &e("eth0"));
     assert!(boolean(&c, "re-match('eth0', 'eth[0-9]')"));
     assert!(!boolean(&c, "re-match('xeth0', 'eth[0-9]')"));
-    // Ancrée aussi à la fin.
+    // Anchored at the end too.
     assert!(!boolean(&c, "re-match('eth0x', 'eth[0-9]')"));
     assert!(boolean(&c, "re-match('abc', '.*')"));
     assert!(boolean(&c, "re-match('', '.*')"));
     assert!(boolean(&c, "re-match(xp:address, '[0-9.]+/[0-9]+')"));
     assert!(!boolean(&c, "re-match(xp:address, '[0-9]+')"));
-    // Motif invalide.
+    // Invalid pattern.
     assert!(matches!(
         error(&c, "re-match('eth0', '[')"),
         XPathError::Type { .. }
     ));
 }
 
-// Fonction XPath de YANG (RFC 7950 section 10) : aucun MUST extrait, test unitaire de la fonction.
+// YANG XPath function (RFC 7950 section 10): no MUST extracted, unit test of the function.
 // exigence: BRIEF-TEST-1
 #[test]
 fn xpath_derived_from() {
@@ -630,14 +630,14 @@ fn xpath_derived_from() {
     let eth0 = ctx(&a, &e("eth0")); // kind = ethernet
     let eth1 = ctx(&a, &e("eth1")); // kind = gigabit
     assert!(boolean(&eth0, "derived-from(xp:kind, 'xp:lien')"));
-    // L'identité elle-même n'est pas « dérivée » d'elle-même.
+    // The identity itself is not "derived" from itself.
     assert!(!boolean(&eth0, "derived-from(xp:kind, 'xp:ethernet')"));
     assert!(boolean(
         &eth0,
         "derived-from-or-self(xp:kind, 'xp:ethernet')"
     ));
     assert!(!boolean(&eth0, "derived-from(xp:kind, 'xp:gigabit')"));
-    // Dérivation sur deux niveaux.
+    // Derivation over two levels.
     assert!(boolean(&eth1, "derived-from(xp:kind, 'xp:lien')"));
     assert!(boolean(&eth1, "derived-from(xp:kind, 'xp:ethernet')"));
     assert!(!boolean(&eth1, "derived-from(xp:kind, 'xp:gigabit')"));
@@ -645,22 +645,22 @@ fn xpath_derived_from() {
         &eth1,
         "derived-from-or-self(xp:kind, 'xp:gigabit')"
     ));
-    // `derived-from(ethernet, gigabit)` : faux (l'inverse n'est pas vrai).
+    // `derived-from(ethernet, gigabit)`: false (the converse is not true).
     assert!(!boolean(
         &eth0,
         "derived-from-or-self(xp:kind, 'xp:gigabit')"
     ));
-    // N'importe quel nœud de l'ensemble convient (RFC 7950 §10.4.1) : eth1 est le second.
+    // Any node in the set matches (RFC 7950 §10.4.1): eth1 is the second.
     assert!(boolean(
         &eth0,
         "derived-from(../xp:interface/xp:kind, 'xp:ethernet')"
     ));
-    // Ensemble vide, nœud d'un autre type.
+    // Empty set, node of another type.
     assert!(!boolean(&eth0, "derived-from(xp:absente, 'xp:lien')"));
     assert!(!boolean(&eth0, "derived-from(xp:mtu, 'xp:lien')"));
-    // Identité sans préfixe : le module courant de la table.
+    // Unprefixed identity: the table's current module.
     assert!(boolean(&eth1, "derived-from(xp:kind, 'lien')"));
-    // Identité inconnue du schéma.
+    // Identity unknown to the schema.
     assert!(matches!(
         error(&eth0, "derived-from(xp:kind, 'xp:inconnue')"),
         XPathError::Type { .. }
@@ -680,13 +680,13 @@ fn xpath_enum_value_bit_is_set() {
     assert!(!boolean(&eth0, "bit-is-set(xp:flags, 'b')"));
     assert!(boolean(&eth1, "bit-is-set(xp:flags, 'a')"));
     assert!(boolean(&eth1, "bit-is-set(xp:flags, 'b')"));
-    // Autre type, ensemble vide : `NaN`, `false` (RFC 7950 §10.5.1, §10.6.1).
+    // Other type, empty set: `NaN`, `false` (RFC 7950 §10.5.1, §10.6.1).
     assert!(count(&eth0, "enum-value(xp:mtu)").is_nan());
     assert!(count(&lo, "enum-value(xp:mode)").is_nan());
     assert!(count(&eth0, "enum-value(xp:absente)").is_nan());
     assert!(!boolean(&eth0, "bit-is-set(xp:mtu, 'a')"));
     assert!(!boolean(&lo, "bit-is-set(xp:flags, 'a')"));
-    // Un bit inexistant n'est pas positionné.
+    // A nonexistent bit is not set.
     assert!(!boolean(&eth1, "bit-is-set(xp:flags, 'zz')"));
 }
 
@@ -702,7 +702,7 @@ fn xpath_provided_variable() {
     let c = c.with_variable("SEUIL", XPathValue::Count(1000.0));
     assert_eq!(count(&c, "count(//xp:interface[xp:mtu > $SEUIL])"), 2.0);
     assert_eq!(count(&c, "$SEUIL + 1"), 1001.0);
-    // Une variable déjà définie est remplacée.
+    // An already defined variable is replaced.
     let c = c.with_variable("NOM", XPathValue::Chain("lo".to_owned()));
     assert_eq!(
         nodes(&c, "/xp:interfaces/xp:interface[xp:name=$NOM]"),
@@ -738,7 +738,7 @@ fn xpath_absent_variable() {
 fn xpath_unknown_function_names_function() {
     let a = tree_standard();
     let c = ctx(&a, "");
-    // L'analyse ne contrôle pas les noms de fonctions (contrat WP201 § 2.2, règle 6).
+    // Parsing does not check function names (WP201 contract § 2.2, rule 6).
     assert!(parse("sort-by(//xp:name, 'x')").is_ok());
     assert_eq!(
         error(&c, "sort-by(//xp:name, 'x')"),
@@ -779,7 +779,7 @@ fn xpath_string_functions() {
     assert_eq!(chain(&c, "translate('bar', 'abc', 'ABC')"), "BAr");
     assert_eq!(chain(&c, "translate('--aaa--', 'abc-', 'ABC')"), "AAA");
     assert_eq!(count(&c, "string-length('abc')"), 3.0);
-    // Unicode : les positions sont comptées en caractères, pas en octets.
+    // Unicode: positions are counted in characters, not bytes.
     assert_eq!(count(&c, "string-length('é€')"), 2.0);
     assert_eq!(count(&c, "string-length(xp:desc)"), 9.0);
     assert_eq!(chain(&c, "substring('é€xyz', 2, 2)"), "€x");
@@ -788,12 +788,12 @@ fn xpath_string_functions() {
     assert_eq!(chain(&c, "substring-after('é€/z', '€')"), "/z");
     assert_eq!(chain(&c, "translate('é€', 'é€', 'eE')"), "eE");
     assert_eq!(chain(&c, "normalize-space(xp:desc)"), "café €uro");
-    // Sans argument : le nœud de contexte.
+    // No argument: the context node.
     assert_eq!(
         count(&ctx(&a, &format!("{}/name", e("eth0"))), "string-length()"),
         4.0
     );
-    // Mauvais nombre d'arguments.
+    // Wrong number of arguments.
     assert!(matches!(
         error(&c, "concat('a')"),
         XPathError::Type { .. }
@@ -805,7 +805,7 @@ fn xpath_string_functions() {
 }
 
 // exigence: NSO-TEMPLATE-FONCTION-03
-// Fonction XPath de YANG (RFC 7950 section 10) : aucun MUST extrait, test unitaire de la fonction.
+// YANG XPath function (RFC 7950 section 10): no MUST extracted, unit test of the function.
 // exigence: BRIEF-TEST-1
 #[test]
 fn xpath_set_functions() {
@@ -828,7 +828,7 @@ fn xpath_set_functions() {
     assert!(boolean(&root, "not(//xp:absente)"));
     assert!(!boolean(&root, "not(//xp:mtu)"));
     assert!(!boolean(&root, "not(true())"));
-    // Noms.
+    // Names.
     assert_eq!(chain(&c, "name()"), "ex-xp:mtu");
     assert_eq!(chain(&c, "local-name()"), "mtu");
     assert_eq!(chain(&c, "namespace-uri()"), "urn:example:xp");
@@ -840,7 +840,7 @@ fn xpath_set_functions() {
         chain(&c, "namespace-uri(/yp:interfaces)"),
         "urn:example:yp"
     );
-    // Premier nœud en ordre du document ; ensemble vide et racine : chaîne vide.
+    // First node in document order; empty set and root: empty string.
     assert_eq!(chain(&c, "name(//xp:interface)"), "ex-xp:interface");
     assert_eq!(chain(&c, "name(//xp:absente)"), "");
     assert_eq!(chain(&c, "local-name(//xp:absente)"), "");
@@ -848,7 +848,7 @@ fn xpath_set_functions() {
     assert_eq!(chain(&root, "name()"), "");
     assert_eq!(chain(&root, "local-name()"), "");
     assert_eq!(chain(&root, "namespace-uri()"), "");
-    // Nombres.
+    // Numbers.
     assert_eq!(count(&root, "floor(1.5)"), 1.0);
     assert_eq!(count(&root, "ceiling(1.2)"), 2.0);
     assert_eq!(count(&root, "round(2.5)"), 3.0);
@@ -856,10 +856,10 @@ fn xpath_set_functions() {
     assert_eq!(count(&root, "-7 mod 3"), -1.0);
     assert_eq!(count(&root, "7 div 2"), 3.5);
     assert_eq!(count(&root, "2 * 3 + 4 - 1"), 9.0);
-    // `id()` rend toujours l'ensemble vide, `lang()` toujours faux (contrat WP201 § 2.2, règle 4).
+    // `id()` always returns the empty set, `lang()` always false (WP201 contract § 2.2, rule 4).
     assert_eq!(value(&root, "id('x')"), XPathValue::Nodes(Vec::new()));
     assert!(!boolean(&root, "lang('en')"));
-    // Mauvais type d'argument.
+    // Wrong argument type.
     assert!(matches!(
         error(&root, "count(1)"),
         XPathError::Type { .. }
@@ -922,7 +922,7 @@ fn xpath_axes() {
             "/ex-xp:interfaces/interface[name='eth1']/enabled"
         ])
     );
-    // Axe inverse : la proximité compte, le résultat reste en ordre du document.
+    // Reverse axis: proximity counts, the result stays in document order.
     assert_eq!(
         nodes(&kind1, "preceding-sibling::*[1]"),
         names(&["/ex-xp:interfaces/interface[name='eth1']/enabled"])
@@ -944,7 +944,7 @@ fn xpath_axes() {
         names(&["/ex-xp:interfaces/interface[name='eth1']"])
     );
     assert_eq!(nodes(&mtu1, "child::xp:absente"), Vec::<String>::new());
-    // `following` et `preceding` : hors des descendants et des ancêtres.
+    // `following` and `preceding`: outside descendants and ancestors.
     assert_eq!(
         nodes(&entree1, "following::xp:mtu"),
         names(&["/ex-xp:interfaces/interface[name='lo']/mtu"])
@@ -953,7 +953,7 @@ fn xpath_axes() {
         nodes(&entree1, "preceding::xp:mtu"),
         names(&["/ex-xp:interfaces/interface[name='eth0']/mtu"])
     );
-    // `attribute` et `namespace` : toujours vides dans un arbre de données.
+    // `attribute` and `namespace`: always empty in a data tree.
     assert_eq!(count(&entree1, "count(attribute::*)"), 0.0);
     assert_eq!(count(&entree1, "count(@*)"), 0.0);
     assert_eq!(count(&entree1, "count(namespace::*)"), 0.0);
@@ -976,12 +976,12 @@ fn xpath_union() {
         "/ex-xp:interfaces/interface[name='lo']/mtu",
     ]);
     assert_eq!(nodes(&c, "//xp:mtu | //xp:enabled"), expected);
-    // L'ordre des opérandes est sans effet.
+    // The order of operands has no effect.
     assert_eq!(nodes(&c, "//xp:enabled | //xp:mtu"), expected);
-    // Pas de doublon.
+    // No duplicate.
     assert_eq!(nodes(&c, "//xp:mtu | //xp:mtu").len(), 3);
     assert_eq!(nodes(&c, "//xp:mtu | //xp:interface/xp:mtu").len(), 3);
-    // Une union de valeurs qui ne sont pas des ensembles de nœuds.
+    // A union of values that are not node sets.
     assert!(matches!(error(&c, "1 | 2"), XPathError::Type { .. }));
 }
 
@@ -1009,7 +1009,7 @@ fn xpath_leaf_list_value_point() {
 fn xpath_string_container() {
     let a = tree_standard();
     let c = ctx(&a, "");
-    // Concaténation, en ordre du document, des formes canoniques des feuilles descendantes.
+    // Concatenation, in document order, of the canonical forms of the descendant leaves.
     assert_eq!(
         chain(&c, "string(/xp:interfaces/xp:interface[3])"),
         "lo500boucle"
@@ -1018,16 +1018,16 @@ fn xpath_string_container() {
         chain(&c, "string(/xp:interfaces/xp:interface[xp:name='lo'])"),
         "lo500boucle"
     );
-    // Plusieurs nœuds : la valeur du premier.
+    // Several nodes: the value of the first.
     assert_eq!(chain(&c, "string(//xp:mtu)"), "1500");
-    // Conteneur sans feuille descendante.
+    // Container with no descendant leaf.
     assert_eq!(chain(&c, "string(/yp:interfaces/yp:interface)"), "y1");
 }
 
 // exigence: RFC7950-6.4-MUST-1, NSO-TEMPLATE-FONCTION-01
 #[test]
 fn xpath_string_value_types() {
-    // Valeurs-chaînes des types (contrat WP201 § 2.2, règle 7).
+    // String values of types (WP201 contract § 2.2, rule 7).
     let a = tree_standard();
     let eth0 = ctx(&a, &e("eth0"));
     let eth1 = ctx(&a, &e("eth1"));
@@ -1046,8 +1046,8 @@ fn xpath_string_value_types() {
     assert_eq!(chain(&eth1, "string(xp:vitesse)"), "100");
     assert_eq!(chain(&eth0, "string(xp:bouclee)"), "");
     assert_eq!(count(&eth0, "count(xp:bouclee)"), 1.0);
-    // Identityref : le préfixe est celui du module qui DÉFINIT l'identité (`example-yp`), pas celui du
-    // module de la feuille (`example-xp`).
+    // Identityref: the prefix is that of the module that DEFINES the identity (`example-yp`), not that of the
+    // leaf's module (`example-xp`).
     let mut b = DataTree::new(schema());
     txt(&mut b, &format!("{}/kind", e("eth9")), "ex-yp:rapide");
     let eth9 = ctx(&b, &e("eth9"));
@@ -1058,14 +1058,14 @@ fn xpath_string_value_types() {
 // exigence: RFC7950-6.4-MUST-1
 #[test]
 fn xpath_container_without_empty_presence() {
-    // Un conteneur sans `presence` dont le parent existe existe, même vide (RFC 7950 §6.4.1).
+    // A container without `presence` whose parent exists exists, even if empty (RFC 7950 §6.4.1).
     let a = DataTree::new(schema());
     let c = ctx(&a, "");
     assert_eq!(count(&c, "count(/xp:vide)"), 1.0);
     assert_eq!(chain(&c, "string(/xp:vide)"), "");
     assert_eq!(count(&c, "count(/xp:vide/xp:v)"), 0.0);
     assert_eq!(count(&c, "count(/xp:interfaces/xp:interface)"), 0.0);
-    // La racine existe toujours, même pour un arbre vide.
+    // The root always exists, even for an empty tree.
     assert_eq!(nodes(&c, "/"), names(&["/"]));
     assert_eq!(nodes(&c, "."), names(&["/"]));
 }
@@ -1074,18 +1074,18 @@ fn xpath_container_without_empty_presence() {
 #[test]
 fn xpath_names_without_prefix_current_node_module() {
     let a = tree_standard();
-    // Nœud courant dans `example-xp` : `interface` est `xp:interface`.
+    // Current node in `example-xp`: `interface` is `xp:interface`.
     let xp = ctx(&a, "/ex-xp:interfaces");
     assert_eq!(count(&xp, "count(interface)"), 3.0);
     assert_eq!(count(&xp, "count(/interfaces/interface)"), 3.0);
-    // Nœud courant dans `example-yp` : le même nom désigne le nœud de `example-yp`.
+    // Current node in `example-yp`: the same name designates the node of `example-yp`.
     let yp = ctx(&a, "/ex-yp:interfaces");
     assert_eq!(count(&yp, "count(interface)"), 1.0);
     assert_eq!(count(&yp, "count(/interfaces/interface)"), 1.0);
     assert_eq!(count(&yp, "count(/xp:interfaces/interface)"), 0.0);
     assert_eq!(count(&yp, "count(/yp:interfaces/interface)"), 1.0);
     assert_eq!(count(&yp, "count(/xp:interfaces/xp:interface)"), 3.0);
-    // Nœud courant : la racine : un nom sans préfixe est cherché dans tous les modules.
+    // Current node: the root: an unprefixed name is searched in all modules.
     let root = ctx(&a, "");
     assert_eq!(count(&root, "count(/interfaces)"), 2.0);
 }
@@ -1099,7 +1099,7 @@ fn xpath_masked_and_dummy_nodes() {
     let eth0_mtu = norm(&a, &format!("{}/mtu", e("eth0")));
     let absent = norm(&a, &e("nope"));
 
-    // Masque : le nœud et ses descendants disparaissent de tout ensemble et des axes.
+    // Mask: the node and its descendants disappear from every set and from the axes.
     let m = ctx(&a, "").with_masked_nodes(vec![eth1.clone()]);
     assert_eq!(count(&m, "count(//xp:interface)"), 2.0);
     assert_eq!(count(&m, "count(//xp:mtu)"), 2.0);
@@ -1114,13 +1114,13 @@ fn xpath_masked_and_dummy_nodes() {
         names(&["/ex-xp:interfaces/interface[name='lo']"])
     );
     assert_eq!(m.masked_nodes().len(), 1);
-    // Les masques s'additionnent ; un chemin absent est ignoré.
+    // Masks add up; an absent path is ignored.
     let m2 = m.with_masked_nodes(vec![eth0.clone(), absent.clone()]);
     assert_eq!(count(&m2, "count(//xp:interface)"), 1.0);
     let ignore = ctx(&a, "").with_masked_nodes(vec![absent.clone()]);
     assert_eq!(count(&ignore, "count(//xp:interface)"), 3.0);
 
-    // Nœud factice : présent, sans valeur ni enfant.
+    // Dummy node: present, with no value or child.
     let f = ctx(&a, "").with_dummy_nodes(vec![eth0.clone()]);
     assert_eq!(count(&f, "count(/xp:interfaces/xp:interface)"), 3.0);
     assert_eq!(chain(&f, "string(/xp:interfaces/xp:interface[1])"), "");
@@ -1131,7 +1131,7 @@ fn xpath_masked_and_dummy_nodes() {
     assert_eq!(count(&fm, "count(//xp:mtu)"), 3.0);
     assert_eq!(chain(&fm, "string(//xp:interface[1]/xp:mtu)"), "");
 
-    // Un masque l'emporte sur un nœud factice.
+    // A mask takes precedence over a dummy node.
     let mf = ctx(&a, "")
         .with_dummy_nodes(vec![eth1.clone()])
         .with_masked_nodes(vec![eth1]);
@@ -1158,7 +1158,7 @@ fn xpath_absent_context() {
         x.evaluate_boolean(&c),
         Err(XPathError::NodeUnknown { .. })
     ));
-    // Une feuille absente aussi.
+    // An absent leaf too.
     let leaf = norm(&a, &format!("{}/mtu", e("zz")));
     let c2 = XPathContext::new(&a, &leaf);
     assert!(matches!(error(&c2, "."), XPathError::NodeUnknown { .. }));
@@ -1171,7 +1171,7 @@ fn xpath_accessible_tree_limited() {
     let eth0_mtu = norm(&complete, &format!("{}/mtu", e("eth0")));
     let small = complete.extract(&[eth0_mtu]);
     let t = "/xp:interfaces/xp:interface[xp:name='eth1']";
-    // Hors de l'arbre fourni : rien, même si l'entrée existe dans l'arbre complet.
+    // Outside the provided tree: nothing, even if the entry exists in the full tree.
     assert_eq!(value(&ctx(&small, ""), t), XPathValue::Nodes(Vec::new()));
     assert_eq!(
         nodes(&ctx(&complete, ""), t),
@@ -1184,7 +1184,7 @@ fn xpath_accessible_tree_limited() {
         count(&ctx(&small, ""), "count(/yp:interfaces/yp:interface)"),
         0.0
     );
-    // Un nœud de contexte qui n'est pas dans l'arbre fourni.
+    // A context node that is not in the provided tree.
     let eth1 = norm(&complete, &e("eth1"));
     let out = XPathContext::new(&small, &eth1);
     assert!(matches!(
@@ -1210,7 +1210,7 @@ fn xpath_depth_limit() {
         })
     );
     assert!(start.elapsed().as_secs_f64() < 1.0, "analyse trop lente");
-    // Défaut : 64.
+    // Default: 64.
     assert_eq!(
         parse(&parentheses(100)).err(),
         Some(XPathError::LimitExceeded {
@@ -1218,7 +1218,7 @@ fn xpath_depth_limit() {
         })
     );
     assert!(parse(&parentheses(10)).is_ok());
-    // Limite choisie : 8.
+    // Chosen limit: 8.
     let l = XPathLimits {
         depth: 8,
         ..XPathLimits::default()
@@ -1230,7 +1230,7 @@ fn xpath_depth_limit() {
             limit: XPathLimit::Depth
         })
     );
-    // Prédicats et appels de fonction imbriqués comptent aussi.
+    // Nested predicates and function calls count too.
     let predicates = format!("{}1{}", "a[".repeat(30), "]".repeat(30));
     assert_eq!(
         Expression::parse_with_limits(&predicates, &prefixes(), &l).err(),
@@ -1245,8 +1245,8 @@ fn xpath_depth_limit() {
             limit: XPathLimit::Depth
         })
     );
-    // La profondeur est aussi contrôlée à l'évaluation (imbrication d'appels, que l'analyse ne
-    // peut pas supprimer comme des parenthèses).
+    // Depth is also checked at evaluation (nested calls,
+    // which parsing cannot drop like parentheses).
     let appels6 = "not(".repeat(6) + "true()" + &")".repeat(6);
     let low = ctx(&a, "").with_limits(XPathLimits {
         depth: 2,
@@ -1273,10 +1273,10 @@ fn big_tree(n: usize) -> DataTree {
 #[test]
 fn xpath_set_limit() {
     let a = big_tree(3000);
-    // Avec la limite par défaut : le résultat complet (les `name` et `mtu` de chaque entrée).
+    // With the default limit: the full result (the `name` and `mtu` of each entry).
     let c = ctx(&a, "");
     assert_eq!(count(&c, "count(//*/*/*)"), 6000.0);
-    // Avec `set_size = 100` : `LimitExceeded`.
+    // With `set_size = 100`: `LimitExceeded`.
     let low = ctx(&a, "").with_limits(XPathLimits {
         set_size: 100,
         ..XPathLimits::default()
@@ -1287,7 +1287,7 @@ fn xpath_set_limit() {
             limit: XPathLimit::SetSize
         }
     );
-    // Résultat intermédiaire compris, et union de deux grands ensembles.
+    // Intermediate result included, and union of two large sets.
     assert_eq!(
         error(&low, "count(//xp:mtu)"),
         XPathError::LimitExceeded {
@@ -1300,7 +1300,7 @@ fn xpath_set_limit() {
             limit: XPathLimit::SetSize
         }
     );
-    // Sous la limite : accepté (3 nœuds pour 100).
+    // Under the limit: accepted (3 nodes for 100).
     let small = tree_standard();
     let ok = ctx(&small, "").with_limits(XPathLimits {
         set_size: 100,
@@ -1323,7 +1323,7 @@ fn xpath_step_limit() {
             limit: XPathLimit::Steps
         }
     );
-    // Les limites s'appliquent par expression : le compteur repart de zéro à chaque appel.
+    // Limits apply per expression: the counter restarts from zero on each call.
     let tight = ctx(&a, "").with_limits(XPathLimits {
         steps: 1000,
         ..XPathLimits::default()
@@ -1354,7 +1354,7 @@ fn xpath_length_limit() {
             limit: XPathLimit::TextLength
         })
     );
-    // Une longueur égale à la limite est acceptée ; un octet de plus ne l'est plus.
+    // A length equal to the limit is accepted; one more byte is not.
     let text = "1+1+1+1";
     assert_eq!(text.len(), 7);
     let l7 = XPathLimits {
@@ -1372,13 +1372,13 @@ fn xpath_length_limit() {
             limit: XPathLimit::TextLength
         })
     );
-    // La limite compte des octets, pas des caractères : `é` en prend deux.
+    // The limit counts bytes, not characters: `é` takes two.
     let l3 = XPathLimits {
         text_length: 3,
         ..XPathLimits::default()
     };
     assert!(Expression::parse_with_limits("'é'", &prefixes(), &l3).is_err());
-    // Une chaîne calculée est bornée aussi.
+    // A computed string is bounded too.
     let a = tree_standard();
     let c = ctx(&a, "").with_limits(XPathLimits {
         text_length: 20,
@@ -1399,7 +1399,7 @@ fn xpath_length_limit() {
 // exigence: RFC7950-6.4-MUST-3
 #[test]
 fn xpath_syntax_invalid_position() {
-    // (texte, position attendue en octets du premier caractère fautif).
+    // (text, expected position in bytes of the first offending character).
     let case: [(&str, usize); 11] = [
         ("a[", 2),
         ("//", 2),
@@ -1411,7 +1411,7 @@ fn xpath_syntax_invalid_position() {
         ("a]", 1),
         ("(1", 2),
         ("a[1", 3),
-        // `é` prend deux octets : la position est en octets, pas en caractères.
+        // `é` takes two bytes: the position is in bytes, not characters.
         ("é)", 2),
     ];
     for (text, position) in case {
@@ -1426,24 +1426,24 @@ fn xpath_syntax_invalid_position() {
             other => panic!("{text:?} : Syntaxe attendue, reçu {other:?}"),
         }
     }
-    // Chaîne non fermée : une erreur de syntaxe dont la position est dans le texte.
+    // Unclosed string: a syntax error whose position is within the text.
     match parse("'non fermée") {
         Err(XPathError::Syntax { position, .. }) => {
             assert!(position <= "'non fermée".len(), "position hors du texte");
         }
         other => panic!("Syntaxe attendue, reçu {other:?}"),
     }
-    // L'erreur de syntaxe passe avant toute lecture d'arbre : elle ne dépend pas de l'arbre.
+    // The syntax error comes before any tree read: it does not depend on the tree.
     let a = tree_standard();
     assert!(matches!(
         error(&ctx(&a, ""), "1 +"),
         XPathError::Syntax { position: 3, .. }
     ));
-    // Un texte valide reste valide.
+    // A valid text stays valid.
     assert!(parse("a[1]").is_ok());
 }
 
-/// Fonction de test : rend son premier argument.
+/// Test function: returns its first argument.
 #[derive(Debug)]
 struct First;
 
@@ -1462,7 +1462,7 @@ impl XPathFunction for First {
     }
 }
 
-/// Fonction de test : décrit le type de ses arguments et le nœud de contexte.
+/// Test function: describes the type of its arguments and the context node.
 #[derive(Debug)]
 struct Described;
 
@@ -1489,7 +1489,7 @@ impl XPathFunction for Described {
     }
 }
 
-/// Fonction de test : échoue toujours.
+/// Test function: always fails.
 #[derive(Debug)]
 struct Failed;
 
@@ -1511,7 +1511,7 @@ fn xpath_external_function_recorded() {
     let a = tree_standard();
     let c = ctx(&a, &e("eth0")).with_function("sort-by", Arc::new(First));
     assert!(c.function("sort-by").is_some());
-    // La fonction reçoit ses arguments évalués et rend sa valeur.
+    // The function receives its evaluated arguments and returns its value.
     assert_eq!(
         nodes(&c, "sort-by(//xp:name, 'x')"),
         names(&[
@@ -1521,7 +1521,7 @@ fn xpath_external_function_recorded() {
         ])
     );
     assert_eq!(chain(&c, "sort-by('premier', 2)"), "premier");
-    // Arguments de types différents, évalués avant l'appel ; le contexte est celui de l'appel.
+    // Arguments of different types, evaluated before the call; the context is that of the call.
     let d = ctx(&a, &e("eth0")).with_function("decrit", Arc::new(Described));
     assert_eq!(
         chain(&d, "decrit(1 + 1, 'a', //xp:mtu, 1 = 1)"),
@@ -1531,7 +1531,7 @@ fn xpath_external_function_recorded() {
         chain(&d, "decrit()"),
         " | /ex-xp:interfaces/interface[name='eth0']"
     );
-    // Une erreur de la fonction remonte telle quelle.
+    // A function error propagates unchanged.
     let f = ctx(&a, "").with_function("echoue", Arc::new(Failed));
     assert_eq!(
         error(&f, "echoue()"),
@@ -1545,7 +1545,7 @@ fn xpath_external_function_recorded() {
             reason: "échec voulu".to_owned()
         }
     );
-    // Sans la fonction : `UnknownFunction`.
+    // Without the function: `UnknownFunction`.
     let without = ctx(&a, "");
     assert!(without.function("echoue").is_none());
     assert_eq!(
@@ -1560,7 +1560,7 @@ fn xpath_external_function_recorded() {
 #[test]
 fn xpath_base_function_wins() {
     let a = tree_standard();
-    // Une fonction ajoutée ne remplace jamais une fonction de base ni de RFC 7950 §10.
+    // An added function never replaces a base function or one from RFC 7950 §10.
     let c = ctx(&a, "")
         .with_function("count", Arc::new(Failed))
         .with_function("re-match", Arc::new(Failed))
@@ -1575,7 +1575,7 @@ fn xpath_base_function_wins() {
 fn xpath_evaluate_boolean_and_nodes() {
     let a = tree_standard();
     let c = ctx(&a, "");
-    // `evaluate_boolean(e, c)` vaut `evaluate(e, c)?.as_boolean()` (X6).
+    // `evaluate_boolean(e, c)` equals `evaluate(e, c)?.as_boolean()` (X6).
     for text in [
         "//xp:interface",
         "//xp:absente",
@@ -1596,7 +1596,7 @@ fn xpath_evaluate_boolean_and_nodes() {
             .evaluate_boolean(&c)
             .unwrap_or(false)
     );
-    // `evaluate_nodes` : un ensemble de nœuds, sinon `Type`.
+    // `evaluate_nodes`: a node set, otherwise `Type`.
     let x = succeeded(parse("//xp:interface"), "analyse");
     assert_eq!(succeeded(x.evaluate_nodes(&c), "évaluer_noeuds").len(), 3);
     let n = succeeded(parse("1 + 1"), "analyse");
@@ -1614,7 +1614,7 @@ fn xpath_evaluate_boolean_and_nodes() {
 // exigence: RFC7950-6.4-MUST-3
 #[test]
 fn xpath_analysis_pure_and_deterministic() {
-    // `parse` ne lit aucun arbre (X5) et rend deux fois la même expression (X1).
+    // `parse` reads no tree (X5) and yields the same expression twice (X1).
     let p = prefixes();
     let t = "count(/xp:interfaces/xp:interface[xp:mtu > $seuil]) > 0";
     let x1 = succeeded(Expression::parse(t, &p), t);
@@ -1622,7 +1622,7 @@ fn xpath_analysis_pure_and_deterministic() {
     assert_eq!(x1, x2);
     assert_eq!(x1.text(), t);
     assert_eq!(x1.prefixes(), &p);
-    // Les erreurs ne dépendent que du texte, de la table et des limites.
+    // Errors depend only on the text, the table and the limits.
     assert_eq!(parse("1 +"), parse("1 +"));
     assert_eq!(parse("/zz:a").err(), parse("/zz:a").err());
 }
@@ -1686,7 +1686,7 @@ fn xpath_no_panic_hostile_entries() {
         }));
         assert!(output.is_ok(), "panique pour {abbreviated:?}");
     }
-    // `a/a/a…` sur 5 000 niveaux : un nom absent du schéma ne trouve rien.
+    // `a/a/a…` over 5,000 levels: a name absent from the schema finds nothing.
     let c = ctx(&a, "");
     let long = evaluate(&c, &("a/".repeat(5000) + "a"));
     assert!(
@@ -1699,21 +1699,21 @@ fn xpath_no_panic_hostile_entries() {
             ),
         "a/a/… : {long:?}"
     );
-    // Octets NUL : erreur de syntaxe, pas de panique.
+    // NUL bytes: syntax error, no panic.
     assert!(matches!(
         parse("\0").err(),
         Some(XPathError::Syntax { position: 0, .. })
     ));
-    // Division par zéro : l'infini et `NaN`, jamais une erreur.
+    // Division by zero: infinity and `NaN`, never an error.
     assert_eq!(count(&c, "1 div 0"), f64::INFINITY);
     assert_eq!(count(&c, "-1 div 0"), f64::NEG_INFINITY);
     assert!(count(&c, "0 div 0").is_nan());
     assert!(count(&c, "1 mod 0").is_nan());
 }
 
-// Cas de non-régression : formes XPath 1.0 courantes dans les `must` et les `when`. Chaque résultat
-// est celui de XPath 1.0 (priorités §3.4, positions §2.4, `number()` §4.4, comparaisons §3.4),
-// de RFC 7950 §6.4 et du contrat WP201 ; arbre standard.
+// Non-regression cases: common XPath 1.0 forms in the `must` and the `when`. Each result
+// is that of XPath 1.0 (precedence §3.4, positions §2.4, `number()` §4.4, comparisons §3.4),
+// of RFC 7950 §6.4 and of the WP201 contract; standard tree.
 
 fn name_of(name: &str) -> String {
     format!("/ex-xp:interfaces/interface[name='{name}']/name")
@@ -1766,7 +1766,7 @@ fn xpath_regression_nested_predicates() {
         ),
         2.0
     );
-    // Un `]` dans un littéral ne ferme pas le prédicat.
+    // A `]` inside a literal does not close the predicate.
     assert_eq!(
         value(&c, "/xp:interfaces/interface[name='e]th0']/name"),
         XPathValue::Nodes(Vec::new())
@@ -1827,7 +1827,7 @@ fn xpath_regression_star_positions() {
         nodes(&c, &format!("{eth0}/*[2]")),
         vec![format!("{}/mtu", e("eth0"))]
     );
-    // Dernier enfant d'`eth0` : la feuille vide `bouclee`.
+    // Last child of `eth0`: the empty leaf `bouclee`.
     assert_eq!(
         nodes(&c, &format!("{eth0}/*[last()]")),
         vec![format!("{}/bouclee", e("eth0"))]
@@ -1872,7 +1872,7 @@ fn xpath_regression_operators_without_spaces() {
 fn xpath_regression_blanks() {
     let a = tree_standard();
     let eth0 = ctx(&a, &e("eth0"));
-    // Les blancs de XPath 1.0 sont l'espace, la tabulation, le retour chariot et le saut de ligne.
+    // XPath 1.0 whitespace is space, tab, carriage return and line feed.
     assert!(boolean(&eth0, "mtu = 1500\nand enabled"));
     assert!(boolean(&eth0, "mtu = 1500\tand enabled"));
     assert!(boolean(&eth0, "mtu = 1500\r\nand\n\tenabled"));
@@ -1882,7 +1882,7 @@ fn xpath_regression_blanks() {
 // exigence: RFC7950-6.4-MUST-3
 #[test]
 fn xpath_regression_operator_names() {
-    // Un nom de nœud peut finir par `or`, `and`, `div` ou `mod`, ou s'écrire comme un opérateur.
+    // A node name may end with `or`, `and`, `div` or `mod`, or be written like an operator.
     for text in [
         "../vendor",
         "color",
@@ -1898,7 +1898,7 @@ fn xpath_regression_operator_names() {
     let a = tree_standard();
     let c = ctx(&a, "");
     assert_eq!(count(&c, "count(//vendor)"), 0.0);
-    // `inf` et `nan` sont des noms de nœuds, pas des nombres.
+    // `inf` and `nan` are node names, not numbers.
     assert_eq!(count(&c, "count(inf)"), 0.0);
     assert_eq!(count(&c, "count(nan)"), 0.0);
     assert!(matches!(error(&c, "count(1)"), XPathError::Type { .. }));
@@ -1926,7 +1926,7 @@ fn xpath_regression_number_string() {
 fn xpath_regression_union_priority() {
     let a = tree_standard();
     let c = ctx(&a, "");
-    // `|` lie plus fort que `=` : on compare à l'union.
+    // `|` binds tighter than `=`: compared to the union.
     assert!(boolean(
         &c,
         "/xp:interfaces/interface/name | /xp:interfaces/interface/mtu = 500"
@@ -1949,7 +1949,7 @@ fn xpath_regression_axes_in_middle() {
         count(&c, "count(/xp:interfaces/child::interface/name)"),
         3.0
     );
-    // `interfaces` (1), trois entrées, 14 enfants d'eth0, 11 d'eth1 et 3 de lo.
+    // `interfaces` (1), three entries, 14 children of eth0, 11 of eth1 and 3 of lo.
     assert_eq!(
         count(&c, "count(/xp:interfaces/descendant-or-self::node())"),
         32.0
@@ -1974,7 +1974,7 @@ fn xpath_regression_axes_in_middle() {
         ),
         vec![e("eth1")]
     );
-    // Aucun nœud de texte dans un arbre de données.
+    // No text node in a data tree.
     assert_eq!(count(&c, "count(//text())"), 0.0);
 }
 
@@ -2005,11 +2005,11 @@ fn xpath_regression_deref_and_filters() {
 fn xpath_regression_relational_strings() {
     let a = tree_standard();
     let c = ctx(&a, "");
-    // `(1 < 2)` vaut `true`, converti en 1 : 1 < 3.
+    // `(1 < 2)` equals `true`, converted to 1: 1 < 3.
     assert!(boolean(&c, "1 < 2 < 3"));
-    // `(3 > 2)` vaut 1 ; 1 > 1 est faux.
+    // `(3 > 2)` equals 1; 1 > 1 is false.
     assert!(!boolean(&c, "3 > 2 > 1"));
-    // `>` lie plus fort que `=`.
+    // `>` binds tighter than `=`.
     assert!(boolean(&c, "2 > 1 = true()"));
 }
 
@@ -2045,8 +2045,8 @@ fn xpath_regression_arity() {
 fn xpath_regression_flat_depth() {
     let a = tree_standard();
     let c = ctx(&a, "");
-    // Une chaîne d'opérateurs à plat n'ouvre aucun niveau : seuls parenthèses, prédicats et
-    // listes d'arguments en ouvrent.
+    // A flat chain of operators opens no level: only parentheses, predicates and
+    // argument lists open one.
     let checksum = vec!["1"; 70].join("+");
     assert_eq!(count(&c, &checksum), 70.0);
     let or = vec!["true()"; 70].join(" or ");
@@ -2055,8 +2055,8 @@ fn xpath_regression_flat_depth() {
     assert!(boolean(&c, &and));
     let path = vec!["interface"; 70].join("/");
     assert_eq!(value(&c, &path), XPathValue::Nodes(Vec::new()));
-    // 70 prédicats imbriqués : analysés avec une grande profondeur, refusés à l'évaluation par la
-    // limite par défaut (64), sans dépassement de pile.
+    // 70 nested predicates: parsed to a great depth, rejected at evaluation by the default limit
+    // (64), without stack overflow.
     let nested_items = format!("{}1{}", "a[".repeat(70), "]".repeat(70));
     let large = XPathLimits {
         depth: 100_000,
@@ -2072,7 +2072,7 @@ fn xpath_regression_flat_depth() {
             limit: XPathLimit::Depth
         })
     );
-    // Appel, appel, parenthèse, prédicat : quatre niveaux pour une limite de 3.
+    // Call, call, parenthesis, predicate: four levels for a limit of 3.
     let three = XPathLimits {
         depth: 3,
         ..XPathLimits::default()
@@ -2088,8 +2088,8 @@ fn xpath_regression_flat_depth() {
 // exigence: RFC7950-6.4-MUST-1
 #[test]
 fn xpath_ancestor_axis_order() {
-    // Axes inverses : la position compte depuis le nœud de contexte (XPath 1.0 §2.4), le résultat
-    // reste en ordre du document.
+    // Reverse axes: position counts from the context node (XPath 1.0 §2.4), the result
+    // stays in document order.
     let a = tree_standard();
     let mtu = ctx(&a, &format!("{}/mtu", e("eth1")));
     assert_eq!(nodes(&mtu, "ancestor::*[1]"), vec![e("eth1")]);
@@ -2112,7 +2112,7 @@ fn xpath_ancestor_axis_order() {
         vec!["/ex-xp:interfaces".to_owned()]
     );
     assert_eq!(count(&mtu, "count(ancestor-or-self::*)"), 3.0);
-    // Frères précédents depuis la feuille kind : enabled (1), mtu (2), name (3).
+    // Preceding siblings from the kind leaf: enabled (1), mtu (2), name (3).
     let kind = ctx(&a, &format!("{}/kind", e("eth1")));
     assert_eq!(
         nodes(&kind, "preceding-sibling::*[1]"),
@@ -2126,7 +2126,7 @@ fn xpath_ancestor_axis_order() {
         nodes(&kind, "preceding-sibling::*[last()]"),
         vec![format!("{}/name", e("eth1"))]
     );
-    // Depuis une entrée de liste : l'entrée précédente.
+    // From a list entry: the previous entry.
     let lo = ctx(&a, &e("lo"));
     assert_eq!(
         nodes(&lo, "preceding-sibling::interface[1]"),
@@ -2138,10 +2138,10 @@ fn xpath_ancestor_axis_order() {
     );
 }
 
-// Cas de la 2e relecture de WP210 (D1 à D13). Chaque résultat est vérifié contre XPath 1.0, RFC 7950
-// §6.4 et le contrat WP201 ; arbre standard sauf mention.
+// Cases from the 2nd review of WP210 (D1 to D13). Each result is checked against XPath 1.0, RFC 7950
+// §6.4 and the WP201 contract; standard tree unless stated.
 
-/// Arbre de `n` entrées `n00000`… ayant `mtu` = 1 et `enabled` = true.
+/// Tree of `n` entries `n00000`… having `mtu` = 1 and `enabled` = true.
 fn big_tree_enabled(n: usize) -> DataTree {
     let mut a = DataTree::new(schema());
     for i in 0..n {
@@ -2152,9 +2152,9 @@ fn big_tree_enabled(n: usize) -> DataTree {
     a
 }
 
-/// Exécute `f` dans un thread de 2 Mo (un dépassement de pile ferait avorter le processus).
+/// Runs `f` in a 2 MB thread (a stack overflow would abort the process).
 fn small_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    // Le schéma est compilé ici, hors du petit thread.
+    // The schema is compiled here, outside the small thread.
     let _ = schema();
     let h = succeeded(
         std::thread::Builder::new()
@@ -2168,7 +2168,7 @@ fn small_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T 
     }
 }
 
-/// Analyse et évalue `text` sur l'arbre standard, à la racine, dans un thread de 2 Mo.
+/// Parses and evaluates `text` on the standard tree, at the root, in a 2 MB thread.
 fn evaluate_in_small_thread(text: String) -> Result<XPathValue, XPathError> {
     small_thread(move || {
         let a = tree_standard();
@@ -2184,7 +2184,7 @@ fn sequence(start: &str, pattern: &str, times: usize) -> String {
 // exigence: BRIEF-TEST-7
 #[test]
 fn xpath_review2_flat_sequences_without_stack_overflow() {
-    // Une suite à plat est au niveau 0 : ni `LimitExceeded(Depth)`, ni dépassement de pile.
+    // A flat sequence is at level 0: no `LimitExceeded(Depth)`, no stack overflow.
     assert_eq!(
         evaluate_in_small_thread(sequence("1", "+1", 30_000)),
         Ok(XPathValue::Count(30_001.0))
@@ -2205,7 +2205,7 @@ fn xpath_review2_flat_sequences_without_stack_overflow() {
         evaluate_in_small_thread(sequence("1", " * 1", 15_000)),
         Ok(XPathValue::Count(1.0))
     );
-    // `(1 = 1) = 1` : le booléen est comparé au booléen du nombre ; toute la suite reste vraie.
+    // `(1 = 1) = 1`: the boolean is compared to the number's boolean; the whole sequence stays true.
     assert_eq!(
         evaluate_in_small_thread(sequence("1", " = 1", 15_000)),
         Ok(XPathValue::Boolean(true))
@@ -2221,7 +2221,7 @@ fn xpath_review2_flat_sequences_without_stack_overflow() {
 // exigence: BRIEF-TEST-7
 #[test]
 fn xpath_review2_exact_maximum_length() {
-    // 65 535 octets, puis exactement 65 536 (limite par défaut) : acceptés ; 65 537 : refusé.
+    // 65,535 bytes, then exactly 65,536 (default limit): accepted; 65,537: refused.
     let base = sequence("1", "+1", 32_767);
     assert_eq!(base.len(), 65_535);
     let one_more = format!("{base} ");
@@ -2254,7 +2254,7 @@ fn xpath_review2_steps_count_work() {
     let steps = XPathError::LimitExceeded {
         limit: XPathLimit::Steps,
     };
-    // Parcourir les 11 000 descendants d'`interfaces` est examiner 11 000 nœuds.
+    // Traversing the 11,000 descendants of `interfaces` is examining 11,000 nodes.
     assert_eq!(error(&low, "string(/xp:interfaces)"), steps);
     assert_eq!(error(&low, "string-length(/xp:interfaces)"), steps);
     assert_eq!(
@@ -2265,7 +2265,7 @@ fn xpath_review2_steps_count_work() {
         steps
     );
     assert_eq!(error(&low, "sum(/xp:interfaces/interface/mtu)"), steps);
-    // Avec la limite par défaut : `1` n'égale jamais `true`.
+    // With the default limit: `1` never equals `true`.
     let c = ctx(&a, "");
     assert!(!boolean(
         &c,
@@ -2293,7 +2293,7 @@ fn xpath_review2_list_entry_string_value() {
         "valeur-chaîne d'une entrée trop lente : {:?}",
         start.elapsed()
     );
-    // Arbre standard : `lo` + `500` + `iteration`.
+    // Standard tree: `lo` + `500` + `iteration`.
     let s = tree_standard();
     let cs = ctx(&s, "");
     assert_eq!(
@@ -2389,11 +2389,11 @@ fn xpath_review2_union_priority() {
     let m1 = "/xp:interfaces/interface[1]/mtu";
     let m2 = "/xp:interfaces/interface[2]/mtu";
     let m3 = "/xp:interfaces/interface[3]/mtu";
-    // `|` lie plus fort que `+`, `*` et le `-` unaire (XPath 1.0 §3.3 et §3.4).
+    // `|` binds more tightly than `+`, `*` and the unary `-` (XPath 1.0 §3.3 and §3.4).
     assert_eq!(count(&c, &format!("{m1} | {m2} + 1")), 1501.0);
     assert_eq!(count(&c, &format!("{m1} | {m2} * 2")), 3000.0);
     assert_eq!(count(&c, &format!("-{m1} | {m3}")), -1500.0);
-    // La première valeur de l'union en ordre du document est `eth0/mtu`.
+    // A low step limit also bounds `eth0/mtu`.
     assert_eq!(count(&c, &format!("1 + {m2} | {m1}")), 1501.0);
     assert!(boolean(
         &c,
@@ -2411,7 +2411,7 @@ fn xpath_review2_deref_respects_masks() {
     let masked = ctx(&a, &e("eth0")).with_masked_nodes(vec![norm(&a, &e("eth1"))]);
     assert_eq!(count(&masked, "count(deref(ref))"), 0.0);
     assert_eq!(count(&masked, "count(../interface[name='eth1'])"), 0.0);
-    // Une limite d'étapes basse borne aussi `deref`.
+    // A low step limit also bounds `deref`.
     let low = ctx(&a, &e("eth0")).with_limits(XPathLimits {
         steps: 3,
         ..XPathLimits::default()
@@ -2439,7 +2439,7 @@ fn xpath_review2_filters_on_primary() {
     );
     assert_eq!(count(&with_variable, "count($x[2])"), 1.0);
     assert_eq!(chain(&with_variable, "string($x[2]/name)"), "eth1");
-    // Un filtre exige un ensemble de nœuds : erreur de type, pas de syntaxe.
+    // 14 + 11 + 3 children of the three entries.
     assert!(matches!(
         error(&ctx(&a, ""), "'a'[1]"),
         XPathError::Type { .. }
@@ -2453,7 +2453,7 @@ fn xpath_review2_star_prefix() {
     let c = ctx(&a, "");
     assert_eq!(count(&c, "count(/xp:interfaces/xp:*)"), 3.0);
     assert_eq!(count(&c, "count(/yp:*)"), 1.0);
-    // 14 + 11 + 3 enfants des trois entrées.
+    // 14 + 11 + 3 children of the three inputs.
     assert_eq!(count(&c, "count(/xp:interfaces/interface/xp:*)"), 28.0);
     assert_eq!(count(&ctx(&a, &e("eth0")), "count(xp:*)"), 14.0);
     assert_eq!(
@@ -2462,7 +2462,7 @@ fn xpath_review2_star_prefix() {
             path_prefix: "zz".to_owned()
         }
     );
-    // `xp:` sans nom local est mal formé.
+    // `xp:` without a local name is malformed.
     assert!(matches!(
         parse("xp:").err(),
         Some(XPathError::Syntax { .. })
@@ -2482,7 +2482,7 @@ fn xpath_review2_slash_followed_by_operator() {
     );
     assert!(boolean(&c, "count(/) = 1"));
     assert!(boolean(&c, "/ and true()"));
-    // La valeur-chaîne de la racine n'est pas un nombre.
+    // Three nested calls exceed a limit of 2, at evaluation too.
     assert!(!boolean(&c, "/ < 1"));
 }
 
@@ -2496,7 +2496,7 @@ fn xpath_review2_evaluation_call_depth() {
         ..XPathLimits::default()
     });
     assert!(!boolean(&large, nested_items));
-    // Trois appels imbriqués dépassent une limite de 2, à l'évaluation aussi.
+    // Under the limit: the error is that of the unknown function, never a limit error.
     let tight = ctx(&a, "").with_limits(XPathLimits {
         depth: 2,
         ..XPathLimits::default()
@@ -2507,7 +2507,7 @@ fn xpath_review2_evaluation_call_depth() {
             limit: XPathLimit::Depth
         }
     );
-    // Sous la limite : l'erreur est celle de la fonction inconnue, jamais une limite.
+    // Under the limit: the error is that of the unknown function, never a limit.
     match error(&large, "f(g((a[b])))") {
         XPathError::UnknownFunction { name } => assert!(name == "f" || name == "g", "{name}"),
         other => panic!("FonctionInconnue attendue, reçu {other:?}"),
@@ -2518,7 +2518,7 @@ fn xpath_review2_evaluation_call_depth() {
 #[test]
 fn xpath_review2_module_of_names_without_prefix() {
     let a = tree_standard();
-    // Nœud courant dans `example-xp` : `name` est `example-xp:name`, absent d'une entrée de `example-yp`.
+    // Current node in `example-xp`: `name` is `example-xp:name`, absent from one entry of `example-yp`.
     let eth0 = ctx(&a, &e("eth0"));
     assert_eq!(
         count(&eth0, "count(/yp:interfaces/yp:interface[name='y1'])"),
@@ -2534,7 +2534,7 @@ fn xpath_review2_module_of_names_without_prefix() {
         count(&eth0, "count(/xp:interfaces/interface[name='eth0'])"),
         1.0
     );
-    // Nœud courant : la racine : n'importe quel module.
+    // Current node: the root: any module.
     let root = ctx(&a, "");
     assert_eq!(
         count(&root, "count(/yp:interfaces/interface[name='y1'])"),

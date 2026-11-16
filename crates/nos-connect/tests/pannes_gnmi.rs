@@ -1,16 +1,16 @@
-//! Scénarios de panne du client gNMI (WP510T) : équipement muet, coupure pendant un `Set`, délai,
-//! résultat incertain, réponse de `Set` incohérente, absence de repli et de nouvel essai après une
-//! écriture.
+//! Failure scenarios of the gNMI client (WP510T): silent device,
+//! cut during a `Set`, timeout, uncertain result, incoherent `Set`
+//! response, no fallback and no retry after a write.
 //!
-//! Deux cibles : le simulateur gNMI du testkit (WP511, pannes programmées) et, pour les réponses que le
-//! simulateur ne sait pas fabriquer (nombre de résultats faux, ordre faux, protobuf illisible, JSON
-//! corrompu), un **faux serveur gNMI** écrit dans ce fichier avec `tonic` (codec brut, TLS de la
-//! fixture du testkit) : il répond les octets que le test lui donne et note ce qu'il reçoit. Le
-//! protobuf des réponses est écrit à la main (numéros de champ de `gnmi.proto`).
+//! Two targets: the gNMI simulator of the testkit (WP511, scheduled failures) and, for the
+//! replies that the simulator cannot produce (wrong number of results, wrong order, unreadable protobuf,
+//! corrupted JSON), a **fake gNMI server** written in this file with `tonic` (raw codec, TLS from the
+//! testkit fixture): it answers the bytes the test gives it and records what it receives. The
+//! protobuf of the replies is written by hand (field numbers of `gnmi.proto`).
 //!
-//! Ces tests sont rouges tant que le client (WP510) et le simulateur (WP511) sont des squelettes.
-//! Les marges de temps sont larges (machine chargée) ; les durées servent seulement à prouver qu'un
-//! délai est respecté et que l'exécuteur n'est pas gelé.
+//! These tests are red as long as the client (WP510) and the simulator (WP511) are skeletons.
+//! The time margins are wide (loaded machine); the durations only serve to prove that a
+//! timeout is respected and that the executor is not frozen.
 
 #[cfg(test)]
 mod tests {
@@ -115,7 +115,7 @@ module t-reseau {
         ])
     }
 
-    /// Plan simple : une mise à jour.
+    /// Simple plan: one update.
     fn plan_simple() -> PlanSet {
         PlanSet {
             updates: vec![update(oc(vec![el("systeme"), el("nom-hote")]), "\"pe2\"")],
@@ -123,7 +123,7 @@ module t-reseau {
         }
     }
 
-    /// Plan à deux opérations : une suppression puis une mise à jour.
+    /// Two-operation plan: one delete then one update.
     fn plan_two() -> PlanSet {
         PlanSet {
             deletions: vec![vlan_path("v21")],
@@ -185,7 +185,7 @@ module t-reseau {
         }
     }
 
-    // ------------------------------------------------------------------ faux serveur gNMI
+    // ------------------------------------------------------------------ fake gNMI server
 
     fn varint(mut v: u64) -> Vec<u8> {
         let mut output = Vec::new();
@@ -213,12 +213,12 @@ module t-reseau {
         output
     }
 
-    /// `Path` avec un seul élément `name` (`elem` = champ 3, `PathElem.name` = champ 1).
+    /// `Path` with a single `name` element (`elem` = field 3, `PathElem.name` = field 1).
     fn path(name: &str) -> Vec<u8> {
         field_len(3, &field_len(1, name.as_bytes()))
     }
 
-    /// `SetResponse` avec un `UpdateResult` par opération (`op` : 1 delete, 2 replace, 3 update).
+    /// `SetResponse` with one `UpdateResult` per operation (`op`: 1 delete, 2 replace, 3 update).
     fn set_response(operations: &[u64]) -> Vec<u8> {
         let mut output = Vec::new();
         for (i, op) in operations.iter().enumerate() {
@@ -230,14 +230,14 @@ module t-reseau {
         output
     }
 
-    /// `CapabilityResponse` : version 0.10.0, encodage `JSON_IETF` (4).
+    /// `CapabilityResponse`: version 0.10.0, encoding `JSON_IETF` (4).
     fn capabilities_response() -> Vec<u8> {
         let mut output = field_len(3, b"0.10.0");
         output.extend(field_len(2, &[4]));
         output
     }
 
-    /// `GetResponse` d'une notification : `/system` en `json_ietf_val`.
+    /// `GetResponse` of a notification: `/system` in `json_ietf_val`.
     fn get_response(json: &[u8]) -> Vec<u8> {
         let mut path_prefix = field_len(2, b"openconfig");
         path_prefix.extend(path("x")[..0].iter());
@@ -420,7 +420,7 @@ module t-reseau {
             .expect("connexion au faux serveur")
     }
 
-    // ================================================================== simulateur
+    // ================================================================== simulator
 
     // exigence: BRIEF-TEST-6, gNMI-spec-3.3-MUST-1
     #[tokio::test]
@@ -435,7 +435,7 @@ module t-reseau {
             GnmiEffect::Silent,
             Repetition::Always,
         )]);
-        // Un battement tourne pendant l'attente : l'exécuteur n'est pas gelé.
+        // A heartbeat runs during the wait: the executor is not frozen.
         let heartbeats = Arc::new(AtomicU64::new(0));
         let b2 = heartbeats.clone();
         let tick = tokio::spawn(async move {
@@ -456,11 +456,11 @@ module t-reseau {
             ConnectionError::TimeoutExceeded { operation, .. } => assert_eq!(operation, "get"),
             other => panic!("DelaiDepasse attendue, obtenu {other:?}"),
         }
-        // Le délai configuré (1 s) est respecté : ni tout de suite, ni jamais.
+        // The configured timeout (1 s) is respected: neither immediately nor never.
         assert!(elapsed >= Duration::from_millis(800), "{elapsed:?}");
         assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
         assert!(heartbeats.load(Ordering::SeqCst) >= 10, "exécuteur gelé");
-        // Une lecture n'écrit rien.
+        // A read writes nothing.
         assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
     }
 
@@ -493,7 +493,7 @@ module t-reseau {
         let mut client = ClientGnmi::connect(params(&b, timeouts(10, 20)))
             .await
             .expect("connexion");
-        // Le simulateur applique la transaction, puis coupe avant la réponse.
+        // The simulator applies the transaction, then cuts the connection before the reply.
         b.sim.define_failures(vec![failure(
             RpcGnmi::Set,
             GnmiEffect::CutAfterApply,
@@ -509,10 +509,10 @@ module t-reseau {
         }
         assert_eq!(e.effect_writing(), WriteEffect::Uncertain);
         assert!(!client.is_usable());
-        // Le changement a bel et bien eu lieu : le résultat était à relire, pas à rejouer.
+        // The change did take place: the result had to be re-read, not replayed.
         let data = b.sim.data("openconfig").expect("données");
         assert_eq!(data["systeme"]["nom-hote"], "pe2");
-        // Aucun nouvel essai : un seul `Set`, et tout appel ultérieur est refusé sans rien envoyer.
+        // No retry: one `Set`, and any later call is refused without sending anything.
         let next = error(client.apply(&plan_simple()).await);
         assert!(
             matches!(next.cause(), ConnectionError::ClosedSession),
@@ -529,7 +529,7 @@ module t-reseau {
         );
         assert_eq!(b.sim.counter_requests(RpcGnmi::Set), 1);
         assert_eq!(b.sim.counter_requests(RpcGnmi::Get), 0);
-        // Une session inutilisable se ferme sans erreur.
+        // An unusable session closes without error.
         assert!(client.close().await.is_ok());
     }
 
@@ -555,7 +555,7 @@ module t-reseau {
         }
         assert!(elapsed >= Duration::from_millis(800), "{elapsed:?}");
         assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
-        // La requête est partie sans réponse : incertain, session inutilisable, aucun nouvel essai.
+        // The request left without a reply: uncertain, session unusable, no retry.
         assert_eq!(e.effect_writing(), WriteEffect::Uncertain);
         assert!(!client.is_usable());
         let next = error(client.apply(&plan_simple()).await);
@@ -573,7 +573,7 @@ module t-reseau {
         let mut client = ClientGnmi::connect(params(&b, timeouts(10, 20)))
             .await
             .expect("connexion");
-        // Mensonge volontaire du simulateur : « INVALID_ARGUMENT » alors que tout est appliqué.
+        // Deliberate lie of the simulator: "INVALID_ARGUMENT" although everything is applied.
         b.sim.define_failures(vec![failure(
             RpcGnmi::Set,
             GnmiEffect::StatusAfterApplication {
@@ -583,13 +583,13 @@ module t-reseau {
             Repetition::Once,
         )]);
         let e = error(client.apply(&plan_simple()).await);
-        // Le client rend le code reçu, tel quel ; la table du contrat dit « inchangé » pour le code 3.
+        // The client returns the received code as is; the contract's table says "unchanged" for code 3.
         assert!(
             matches!(e.cause(), ConnectionError::GnmiStatus { code: 3, .. }),
             "{e:?}"
         );
         assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
-        // C'est pourquoi M4 relit l'équipement : ici la configuration a changé malgré le refus.
+        // This is why M4 re-reads the device: here the configuration changed despite the refusal.
         let data = b.sim.data("openconfig").expect("données");
         assert_eq!(data["systeme"]["nom-hote"], "pe2");
         assert_eq!(b.sim.counter_requests(RpcGnmi::Set), 1);
@@ -617,7 +617,7 @@ module t-reseau {
         );
         assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
         assert!(client.is_usable());
-        // La panne est épuisée : l'écriture suivante réussit sur la même session.
+        // The failure is used up: the next write succeeds on the same session.
         assert!(client.apply(&plan_simple()).await.is_ok());
         assert_eq!(b.sim.counter_requests(RpcGnmi::Set), 2);
     }
@@ -625,7 +625,7 @@ module t-reseau {
     // exigence: BRIEF-TEST-6, BRIEF-SEC-1
     #[tokio::test]
     async fn f06_device_unreachable_and_connection_refused() {
-        // Port fermé : le simulateur arrêté ne répond plus.
+        // Closed port: the stopped simulator no longer answers.
         let b = bench().await;
         let tls = b.tls.clone();
         let port = b.sim.address().port();
@@ -634,8 +634,8 @@ module t-reseau {
         assert_eq!(operation(&e), "connexion", "{e:?}");
         assert!(matches!(e.cause(), ConnectionError::Network { .. }), "{e:?}");
         assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
-        // Connexion TCP fermée avant la poignée de main TLS : erreur réseau, jamais un certificat refusé
-        // ni une connexion en clair.
+        // TCP connection closed before the TLS handshake: network error, never a rejected certificate
+        // nor a plaintext connection.
         let b = bench().await;
         b.sim.define_failures(vec![GnmiFailure {
             trigger: GnmiTrigger::Always,
@@ -671,7 +671,7 @@ module t-reseau {
                 .await,
         );
         assert_eq!(operation(&e), "get", "{e:?}");
-        // Pas de repli en clair, pas de panique : une erreur typée, une lecture n'écrit rien.
+        // No fallback to plaintext, no panic: a typed error; a read writes nothing.
         assert!(
             !matches!(e.cause(), ConnectionError::InvalidCertificate { .. }),
             "{e:?}"
@@ -682,7 +682,7 @@ module t-reseau {
     // exigence: BRIEF-TEST-6, gNMI-spec-3.4.3-MUST-1
     #[tokio::test]
     async fn f08_set_response_timeout_short_but_just() {
-        // Latence du simulateur (1,5 s) plus courte que le délai (20 s) : le `Set` réussit.
+        // Simulator latency (1.5 s) shorter than the timeout (20 s): the `Set` succeeds.
         let b = bench().await;
         b.sim.define_failures(vec![failure(
             RpcGnmi::Set,
@@ -697,7 +697,7 @@ module t-reseau {
         assert!(start.elapsed() >= Duration::from_millis(1400));
         assert_eq!(r.operations.len(), 1);
         assert!(client.is_usable());
-        // Délai (1 s) plus court que la latence (3 s) : incertain.
+        // Timeout (1 s) shorter than the latency (3 s): uncertain.
         b.sim.define_failures(vec![failure(
             RpcGnmi::Set,
             GnmiEffect::Timeout(Duration::from_secs(3)),
@@ -714,7 +714,7 @@ module t-reseau {
         assert_eq!(e.effect_writing(), WriteEffect::Uncertain);
     }
 
-    // ================================================================== faux serveur
+    // ================================================================== fake server
 
     // exigence: gNMI-spec-3.4-MUST-5, BRIEF-SIG-1
     #[tokio::test]
@@ -727,7 +727,7 @@ module t-reseau {
             .await
             .expect("réponse cohérente");
         assert_eq!(r.operations.len(), 2);
-        // Le faux serveur a reçu exactement un `SetRequest`.
+        // The fake server received exactly one `SetRequest`.
         assert_eq!(f.state.sets_received.lock().expect("verrou").len(), 1);
         assert!(client.is_usable());
     }
@@ -735,7 +735,7 @@ module t-reseau {
     // exigence: gNMI-spec-3.4-MUST-5, gNMI-spec-3.4.3-MUST-1, BRIEF-SIG-1
     #[tokio::test]
     async fn f11_set_response_incoherent_result_count() {
-        // Plan de deux opérations : un seul résultat, ou trois, ou aucun.
+        // Two-operation plan: one result, or three, or none.
         for operations in [vec![1u64], vec![1, 3, 3], vec![]] {
             let f = fake_server().await;
             *f.state.set_response.lock().expect("verrou") = set_response(&operations);
@@ -747,7 +747,7 @@ module t-reseau {
                 "{} résultat(s) : {e:?}",
                 operations.len()
             );
-            // La requête est partie : l'effet est incertain, la session est inutilisable, pas de rejeu.
+            // The request left: the effect is uncertain, the session is unusable, no replay.
             assert_eq!(e.effect_writing(), WriteEffect::Uncertain);
             assert!(!client.is_usable());
             assert_eq!(f.state.sets_received.lock().expect("verrou").len(), 1);
@@ -763,7 +763,7 @@ module t-reseau {
     // exigence: gNMI-spec-3.4-MUST-5, gNMI-spec-3.4-MUST-1
     #[tokio::test]
     async fn f12_set_response_incoherent_result_order() {
-        // Le plan est `delete` puis `update` ; la réponse dit `update` puis `delete`.
+        // The plan is `delete` then `update`; the reply says `update` then `delete`.
         let f = fake_server().await;
         *f.state.set_response.lock().expect("verrou") = set_response(&[3, 1]);
         let mut client = client_false(&f).await;
@@ -788,7 +788,7 @@ module t-reseau {
             *f.state.set_response.lock().expect("verrou") = bytes.clone();
             let mut client = client_false(&f).await;
             let e = error(client.apply(&plan_two()).await);
-            // Après l'envoi, une réponse illisible est `InvalidSetResponse` (jamais `InvalidGnmiResponse`).
+            // After sending, an unreadable reply is `InvalidSetResponse` (never `InvalidGnmiResponse`).
             assert!(
                 matches!(e.cause(), ConnectionError::InvalidSetResponse { .. }),
                 "{bytes:?} : {e:?}"
@@ -802,7 +802,7 @@ module t-reseau {
     #[tokio::test]
     async fn f14_get_json_corrupted_or_protobuf_unreadable() {
         let paths = [oc(vec![el("systeme")])];
-        // JSON corrompu dans une notification bien formée : `InvalidGnmiResponse`.
+        // Corrupted JSON in a well-formed notification: `InvalidGnmiResponse`.
         for json in [
             &b"{\"nom-hote\": "[..],
             &b"\xff\xfe"[..],
@@ -818,7 +818,7 @@ module t-reseau {
                 "{json:?} : {e:?}"
             );
         }
-        // Protobuf illisible.
+        // Unreadable protobuf.
         let f = fake_server().await;
         *f.state.get_response.lock().expect("verrou") = vec![0x0a, 0xff, 0xff, 0xff, 0xff, 0x0f];
         let mut client = client_false(&f).await.with_schema(ctx());
@@ -827,7 +827,7 @@ module t-reseau {
             matches!(e.cause(), ConnectionError::InvalidGnmiResponse { .. }),
             "{e:?}"
         );
-        // Réponse valide : la lecture passe, et l'encodage demandé est bien `JSON_IETF`.
+        // Valid reply: the read passes, and the requested encoding is indeed `JSON_IETF`.
         let f = fake_server().await;
         *f.state.get_response.lock().expect("verrou") = get_response(b"{\"nom-hote\":\"pe1\"}");
         let mut client = client_false(&f).await.with_schema(ctx());

@@ -1,27 +1,27 @@
-//! Tests d'acceptation verrouillés (WP418T) : analyse des lignes de la CLI interactive de style C et
-//! complétion depuis YANG (`parse_line`, `complete_now`, `targeted_device`).
+//! Locked acceptance tests (WP418T): parsing of the lines of the C-style interactive CLI and
+//! completion from YANG (`parse_line`, `complete_now`, `targeted_device`).
 //!
-//! Écrits contre le CONTRAT WP402 (types et grammaire de `cli_interactive/analysis.rs`) et la spec
-//! WP418T. Tout est pur : aucun réseau, aucun cœur. Les schémas d'exemple sont écrits ici (aucun
-//! contenu Cisco ni NSO) et chargés par le constructeur de contexte de `nos-yang`.
+//! Written against the WP402 CONTRACT (types and grammar of `cli_interactive/analysis.rs`) and the WP418T
+//! spec. Everything is pure: no network, no core. The example schemas are written here (no Cisco
+//! or NSO content) and loaded by the context constructor of `nos-yang`.
 //!
-//! Schéma d'exemple :
-//! - module `example` : conteneur racine `example` (le mot `example` des lignes d'exemple) > `top` (feuilles `name`,
+//! Example schema:
+//! - module `example`: root container `example` (the word `example` of the example lines) > `top` (leaves `name`,
 //!   `note`, `description`, `active` (`empty`), `verbose` (`boolean`), `priorite` (`uint8`), `mode`
-//!   (enum), leaf-list `tags`, choix `ip` / `host`, listes `item` (clé `name`, action `restart_server`),
-//!   `link` (clés `de` et `to`), `port` (clé entière `id`), conteneur `state` en `config false`) ;
-//!   conteneur racine `common` ;
-//! - module `aut` : racines `common` (même nom que celle de `example`) et `zone` (nom unique) ;
-//! - module `ncs` : `devices/device[name]` (les équipements) ;
-//! - schéma d'équipement (module `eq`) : `interfaces/interface[name]`.
+//!   (enum), leaf-list `tags`, choice `ip` / `host`, lists `item` (key `name`, action `restart_server`),
+//!   `link` (keys `de` and `to`), `port` (integer key `id`), container `state` in `config false`);
+//!   root container `common`;
+//! - module `aut`: roots `common` (same name as that of `example`) and `zone` (unique name);
+//! - module `ncs`: `devices/device[name]` (the devices);
+//! - device schema (module `eq`): `interfaces/interface[name]`.
 //!
-//! Écarts avec la spec WP418T, tous motivés dans le rapport `agentwork/reports/wp418t.md` :
-//! - le mot `example` des lignes d'exemple est un conteneur racine du module `example` (chemin
-//!   `/example:example/top/...`) : `example` est aussi un préfixe de `exit`, la correspondance exacte doit gagner ;
-//! - la liste `item` a une clé texte (`a`) ; les intervalles d'entiers portent sur la liste `port` ;
-//! - le contrat n'a pas de type pour une action, une cible multiple, `display`, `tab`, `select`,
-//!   `include -c`, une feuille à plusieurs valeurs, et `parse_line` ne reçoit pas la
-//!   configuration (`*`, clés existantes) : ces cas sont testés par `is_ok` / `is_err` seulement.
+//! Deviations from the WP418T spec, all justified in the report `agentwork/reports/wp418t.md`:
+//! - the word `example` of the example lines is a root container of module `example` (path
+//!   `/example:example/top/...`): `example` is also a prefix of `exit`, so the exact match must win;
+//! - the list `item` has a text key (`a`); the integer ranges apply to the list `port`;
+//! - the contract has no type for an action, a multiple target, `display`, `tab`, `select`,
+//!   `include -c`, a multi-valued leaf, and `parse_line` does not receive the
+//!   configuration (`*`, existing keys): these cases are tested by `is_ok` / `is_err` only.
 
 #[cfg(test)]
 mod tests {
@@ -156,7 +156,7 @@ module eq {
 }
 "#;
 
-    /// Schéma du serveur (modules `example`, `aut`, `ncs`).
+    /// Schema of the server (modules `example`, `aut`, `ncs`).
     fn server() -> &'static YangContext {
         static S: OnceLock<YangContext> = OnceLock::new();
         S.get_or_init(|| {
@@ -169,7 +169,7 @@ module eq {
         })
     }
 
-    /// Schéma d'un équipement (module `eq`).
+    /// Schema of a device (module `eq`).
     fn device() -> &'static YangContext {
         static S: OnceLock<YangContext> = OnceLock::new();
         S.get_or_init(|| {
@@ -191,7 +191,7 @@ module eq {
         CliContext::new()
     }
 
-    /// Chemin normalisé du serveur (par la résolution M2 du schéma).
+    /// Normalized path of the server (via the M2 resolution of the schema).
     fn server_path(text: &str) -> DataPath {
         DataPath::parse(text)
             .and_then(|c| c.resolve(server()).map(|(n, _)| n))
@@ -231,7 +231,7 @@ module eq {
         }
     }
 
-    /// `(source, target, filters)` d'un `show`.
+    /// `(source, target, filters)` of a `show`.
     fn show(c: &CliCommand) -> (SourceShow, Option<NorthboundTarget>, Vec<OutputFilter>) {
         match c {
             CliCommand::Show {
@@ -248,8 +248,8 @@ module eq {
         show(&ok(line, &op())).2
     }
 
-    /// Chemin et valeur écrits par un `Define`, sur un seul texte (le contrat ne fixe pas si la
-    /// valeur d'une `leaf-list` est dans le chemin ou dans la valeur).
+    /// Path and value written by a `Define`, on a single text (the contract does not fix whether the
+    /// value of a `leaf-list` is in the path or in the value).
     fn written(c: &CliCommand) -> String {
         match c {
             CliCommand::Define { target, value } => {
@@ -271,7 +271,7 @@ module eq {
         complete_now(line, ctx, server(), None)
     }
 
-    /// Texte des propositions et de leur aide, en minuscules (pour y chercher le type attendu).
+    /// Text of the proposals and their help, in lowercase (to search for the expected type in it).
     fn complete_text(proposals: &[Proposal]) -> String {
         proposals
             .iter()
@@ -287,7 +287,7 @@ module eq {
 
     const BOUND: Duration = Duration::from_secs(5);
 
-    // ------------------------------------------------------------------ analyse, configuration
+    // ------------------------------------------------------------------ analysis, configuration
 
     #[test]
     fn parse_leaf_assignment() {
@@ -296,12 +296,12 @@ module eq {
             ok("ex top name R1", &cfg()),
             define("/ex:ex/top/name", Some("R1"))
         );
-        // Les espaces multiples entre les mots n'ont aucun effet.
+        // Multiple spaces between words have no effect.
         assert_eq!(
             ok("  ex   top  name   R1  ", &cfg()),
             define("/ex:ex/top/name", Some("R1"))
         );
-        // Un mot de plus que la feuille n'en prend est une erreur au mot en trop.
+        // One word more than the leaf takes is an error at the extra word.
         let e = err("ex top name R1 R2", &cfg());
         assert_eq!(e.position, "ex top name R1 ".len());
     }
@@ -313,7 +313,7 @@ module eq {
             ok("ex top item a mtu 1500", &cfg()),
             define("/ex:ex/top/item[nom='a']/mtu", Some("1500"))
         );
-        // La clé est lue après le nom de la liste, pas après la feuille.
+        // The key is read after the list name, not after the leaf.
         assert_eq!(
             ok("ex top item b mtu 1400", &cfg()),
             define("/ex:ex/top/item[nom='b']/mtu", Some("1400"))
@@ -327,12 +327,12 @@ module eq {
             ok("ex top lien a b cout 5", &cfg()),
             define("/ex:ex/top/lien[de='a'][vers='b']/cout", Some("5"))
         );
-        // L'ordre des clés est celui de `key` : (a, b) et (b, a) sont deux entrées distinctes.
+        // The order of the keys is that of `key`: (a, b) and (b, a) are two distinct entries.
         assert_eq!(
             ok("ex top lien b a cout 5", &cfg()),
             define("/ex:ex/top/lien[de='b'][vers='a']/cout", Some("5"))
         );
-        // Une seule clé sur deux : erreur (il manque la seconde clé en fin de ligne).
+        // Only one of two keys: error (the second key is missing at the end of the line).
         let e = err("ex top lien a", &cfg());
         assert!(e.position <= "ex top lien a".len());
     }
@@ -348,7 +348,7 @@ module eq {
             ok("ex top lien a b", &cfg()),
             define("/ex:ex/top/lien[de='a'][vers='b']", None)
         );
-        // Un conteneur seul : entrée dans le conteneur, sans valeur.
+        // A container alone: entry into the container, without value.
         assert_eq!(ok("ex top", &cfg()), define("/ex:ex/top", None));
     }
 
@@ -367,18 +367,18 @@ module eq {
                 target: target("/ex:ex/top/name")
             }
         );
-        // `no` seul : erreur.
+        // `no` alone: error.
         assert!(analysis("no", &cfg()).is_err());
     }
 
     #[test]
     fn parse_leaf_list() {
         // exigence: NSO-CLI-CONFIG-01
-        // Une valeur : elle apparaît dans le chemin (`tags[.='rouge']`) ou dans la valeur.
+        // One value: it appears in the path (`tags[.='rouge']`) or in the value.
         let sole = ok("ex top tags rouge", &cfg());
         assert!(written(&sole).contains("rouge"), "{}", written(&sole));
-        // Deux valeurs entre crochets : acceptées. Le contrat n'a pas de forme pour plusieurs
-        // valeurs : seul `Ok` est vérifié (voir le rapport).
+        // Two values in brackets: accepted. The contract has no form for several values: only `Ok` is
+        // checked (see the report).
         assert!(analysis("ex top tags [ rouge vert ]", &cfg()).is_ok());
         assert!(analysis("ex top tags [rouge vert]", &cfg()).is_ok());
     }
@@ -390,10 +390,10 @@ module eq {
             ok("ex top actif", &cfg()),
             define("/ex:ex/top/actif", None)
         );
-        // Une valeur après une feuille `empty` : refusée, au mot en trop.
+        // A value after a leaf `empty`: rejected, at the extra word.
         let e = err("ex top actif oui", &cfg());
         assert_eq!(e.position, "ex top actif ".len());
-        // Dans une entrée de liste aussi.
+        // In a list entry as well.
         assert_eq!(
             ok("ex top item a actif", &cfg()),
             define("/ex:ex/top/item[nom='a']/actif", None)
@@ -414,7 +414,7 @@ module eq {
                 e.expected_all
             );
         }
-        // Une valeur valide passe.
+        // A valid value passes.
         assert_eq!(
             ok("ex top mode maintenance", &cfg()),
             define("/ex:ex/top/mode", Some("maintenance"))
@@ -449,10 +449,10 @@ module eq {
         assert_eq!(e.position, line.find("inconnu").expect("mot"));
         assert!(is_sorted(&e.expected_all), "{:?}", e.expected_all);
         assert!(e.expected_all.iter().any(|a| a == "name"), "{:?}", e.expected_all);
-        // Mot inconnu dès le premier mot.
+        // Unknown word at the first word.
         let e = err("zzz top", &cfg());
         assert_eq!(e.position, 0);
-        // Mot inconnu après une clé de liste.
+        // Unknown word after a list key.
         let line = "ex top item a bidule 1";
         let e = err(line, &cfg());
         assert_eq!(e.position, line.find("bidule").expect("mot"));
@@ -461,20 +461,20 @@ module eq {
     #[test]
     fn parse_unique_and_ambiguous_abbreviation() {
         // exigence: NSO-CLI-COMPLETION-01
-        // Abréviations uniques : comme la forme complète.
+        // Unique abbreviations: same as the full form.
         assert_eq!(ok("ex to na R1", &cfg()), ok("ex top name R1", &cfg()));
         assert_eq!(
             ok("ex top it a mt 1500", &cfg()),
             ok("ex top item a mtu 1500", &cfg())
         );
-        // `n` : `name` et `note` commencent par `n`.
+        // `n`: `name` and `note` start with `n`.
         let e = err("ex top n R1", &cfg());
         assert_eq!(e.position, "ex top ".len());
         assert!(is_sorted(&e.expected_all), "{:?}", e.expected_all);
         assert!(e.expected_all.iter().any(|a| a == "name"), "{:?}", e.expected_all);
         assert!(e.expected_all.iter().any(|a| a == "note"), "{:?}", e.expected_all);
         assert!(!e.expected_all.iter().any(|a| a == "item"), "{:?}", e.expected_all);
-        // `p` : `port` et `priorite`.
+        // `p`: `port` and `priorite`.
         let e = err("ex top p 5", &cfg());
         assert!(e.expected_all.iter().any(|a| a == "port"), "{:?}", e.expected_all);
         assert!(
@@ -482,7 +482,7 @@ module eq {
             "{:?}",
             e.expected_all
         );
-        // Un mot exact gagne sur un préfixe plus long : `example` est aussi un préfixe de `exit`.
+        // An exact word wins over a longer prefix: `example` is also a prefix of `exit`.
         assert_eq!(
             ok("ex top name R1", &cfg()),
             define("/ex:ex/top/name", Some("R1"))
@@ -493,10 +493,10 @@ module eq {
     #[test]
     fn parse_node_other_module() {
         // exigence: NSO-CLI-MODE-01
-        // `zone` n'existe que dans `aut` : nom simple.
+        // `zone` exists only in `aut`: simple name.
         assert_eq!(ok("zone x 5", &cfg()), define("/aut:zone/x", Some("5")));
-        // `common` existe dans `example` et dans `aut` : ambigu sans préfixe, avec les deux formes
-        // préfixées parmi les mots permis.
+        // `common` exists in `example` and in `aut`: ambiguous without a prefix, with both prefixed forms
+        // among the permitted words.
         let e = err("commun v1 a", &cfg());
         assert_eq!(e.position, 0);
         assert!(
@@ -509,7 +509,7 @@ module eq {
             "{:?}",
             e.expected_all
         );
-        // Avec le préfixe : accepté.
+        // With the prefix: accepted.
         assert_eq!(
             ok("ex:commun v1 a", &cfg()),
             define("/ex:commun/v1", Some("a"))
@@ -518,7 +518,7 @@ module eq {
             ok("aut:commun v2 b", &cfg()),
             define("/aut:commun/v2", Some("b"))
         );
-        // Un préfixe de module inconnu : erreur au premier mot.
+        // An unknown module prefix: error at the first word.
         let e = err("zzz:commun v1 a", &cfg());
         assert_eq!(e.position, 0);
     }
@@ -529,7 +529,7 @@ module eq {
         let line = "ex top etat compteur 3";
         let e = err(line, &cfg());
         assert_eq!(e.position, line.find("etat").expect("mot"));
-        // Le conteneur seul est refusé aussi, et la suppression de donnée d'état également.
+        // The container alone is rejected too, and so is the deletion of state data.
         assert!(analysis("ex top etat", &cfg()).is_err());
         assert!(analysis("no ex top etat", &cfg()).is_err());
     }
@@ -551,12 +551,12 @@ module eq {
                 target: target("/ex:ex/top/item[nom='a']/mtu")
             }
         );
-        // Un nœud d'un autre parent n'existe pas à cette position.
+        // A node of another parent does not exist at this position.
         let e = err("name R1", &in_item);
         assert_eq!(e.position, 0);
-        // Depuis la racine, le même mot n'existe pas non plus : il faut le chemin complet.
+        // From the root, the same word does not exist either: the full path is needed.
         assert!(analysis("mtu 1400", &cfg()).is_err());
-        // Dans le conteneur `top`.
+        // In container `top`.
         let in_top = CliContext {
             mode: ModeCli::Configuration,
             position: Some(target("/ex:ex/top")),
@@ -565,7 +565,7 @@ module eq {
             ok("item a mtu 1400", &in_top),
             define("/ex:ex/top/item[nom='a']/mtu", Some("1400"))
         );
-        // `top` et `up` gardent leur sens de commande intégrée.
+        // `top` and `up` keep their meaning as built-in commands.
         assert_eq!(ok("top", &in_item), CliCommand::Root);
         assert_eq!(ok("up", &in_item), CliCommand::Mount);
     }
@@ -617,10 +617,10 @@ module eq {
                 without_effect: false
             }
         );
-        // `commit check` et `validate` : validation sans publication.
+        // `commit check` and `validate`: validation without publication.
         assert_eq!(ok("commit check", &c), CliCommand::Validate);
         assert_eq!(ok("validate", &c), CliCommand::Validate);
-        // `abort` et `revert` : abandon des changements non commités.
+        // `abort` and `revert`: abandon of uncommitted changes.
         assert_eq!(ok("abort", &c), CliCommand::Abandon);
         assert_eq!(ok("revert", &c), CliCommand::Abandon);
         // Navigation.
@@ -632,7 +632,7 @@ module eq {
             ok("rollback configuration 3", &c),
             CliCommand::Back(CommitNumber(3))
         );
-        // `show` en mode configuration affiche `candidate`.
+        // `show` in configuration mode displays `candidate`.
         let (source, path, f) = show(&ok("show configuration", &c));
         assert_eq!((source, path, f), (SourceShow::Candidate, None, vec![]));
         let (source, path, _) = show(&ok("show full-configuration", &c));
@@ -642,19 +642,19 @@ module eq {
             (source, path),
             (SourceShow::Candidate, Some(target("/ex:ex/top")))
         );
-        // `do` : la commande opérationnelle, analysée comme en mode opérationnel.
+        // `do`: the operational command, parsed as in operational mode.
         assert_eq!(
             ok("do show running-config", &c),
             ok("show running-config", &op())
         );
-        // Une commande qui n'existe pas dans ce mode.
+        // A command that does not exist in this mode.
         assert!(analysis("configure", &c).is_err());
-        // Une commande mal formée.
+        // A malformed command.
         assert!(analysis("commit confirmed abc", &c).is_err());
         assert!(analysis("rollback configuration x", &c).is_err());
     }
 
-    // ------------------------------------------------------------------ analyse, opérationnel
+    // ------------------------------------------------------------------ analysis, operational
 
     #[test]
     fn parse_operational_mode() {
@@ -685,7 +685,7 @@ module eq {
         assert_eq!(ok("quit", &o), CliCommand::Exit);
         assert_eq!(ok("?", &o), CliCommand::Help);
         assert_eq!(ok("help", &o), CliCommand::Help);
-        // Les commandes de configuration n'existent pas en mode opérationnel.
+        // Configuration commands do not exist in operational mode.
         let e = err("commit", &o);
         assert_eq!(e.position, 0);
         assert!(analysis("abort", &o).is_err());
@@ -700,10 +700,10 @@ module eq {
         assert_eq!(path, Some(target("/ex:ex/top/etat")));
         let (_, path, _) = show(&ok("show ex top etat compteur", &op()));
         assert_eq!(path, Some(target("/ex:ex/top/etat/compteur")));
-        // Un nœud de configuration se montre aussi.
+        // A configuration node is also shown.
         let (_, path, _) = show(&ok("show ex top item a", &op()));
         assert_eq!(path, Some(target("/ex:ex/top/item[nom='a']")));
-        // Un nœud qui n'existe pas : erreur à ce mot.
+        // A node that does not exist: error at this word.
         let line = "show ex top bidule";
         assert_eq!(
             err(line, &op()).position,
@@ -714,18 +714,18 @@ module eq {
     #[test]
     fn parse_yang_action() {
         // exigence: NSO-CLI-COMMANDE-10
-        // Le contrat n'a pas de variante pour l'appel d'une action : seul `Ok` est vérifié.
+        // The contract has no variant for calling an action: only `Ok` is checked.
         assert!(analysis("ex top item a redemarrer delai 5", &op()).is_ok());
         assert!(analysis("ex top item a redemarrer", &op()).is_ok());
-        // L'entrée de l'action est validée par son type (`uint8`), à la position de la valeur.
+        // The action input is validated by its type (`uint8`), at the value position.
         let line = "ex top item a redemarrer delai 300";
         let e = err(line, &op());
         assert_eq!(e.position, line.find("300").expect("mot"));
-        // Une entrée inconnue.
+        // An unknown input.
         let line = "ex top item a redemarrer bidule 1";
         let e = err(line, &op());
         assert_eq!(e.position, line.find("bidule").expect("mot"));
-        // Une action sur une entrée sans clé : erreur.
+        // An action on an entry without a key: error.
         assert!(analysis("ex top item redemarrer", &op()).is_err());
     }
 
@@ -736,11 +736,11 @@ module eq {
         let e = err(line, &op());
         assert!(e.position <= line.len());
         assert!(analysis("no ex top name", &op()).is_err());
-        // La même ligne passe en mode configuration.
+        // The same line passes in configuration mode.
         assert!(analysis(line, &cfg()).is_ok());
     }
 
-    // ------------------------------------------------------------------ guillemets, commentaires
+    // ------------------------------------------------------------------ quotes, comments
 
     #[test]
     fn parse_quotes() {
@@ -749,22 +749,22 @@ module eq {
             ok("ex top description \"deux mots\"", &cfg()),
             define("/ex:ex/top/description", Some("deux mots"))
         );
-        // Les espaces multiples dans les guillemets sont conservés.
+        // Multiple spaces within quotes are kept.
         assert_eq!(
             ok("ex top description \"a   b\"", &cfg()),
             define("/ex:ex/top/description", Some("a   b"))
         );
-        // Guillemets simples.
+        // Single quotes.
         assert_eq!(
             ok("ex top description 'deux mots'", &cfg()),
             define("/ex:ex/top/description", Some("deux mots"))
         );
-        // Chaîne vide.
+        // Empty string.
         assert_eq!(
             ok("ex top description \"\"", &cfg()),
             define("/ex:ex/top/description", Some(""))
         );
-        // `|` dans une chaîne n'est pas un tube.
+        // `|` inside a string is not a pipe.
         assert_eq!(
             ok("ex top description \"a | count\"", &cfg()),
             define("/ex:ex/top/description", Some("a | count"))
@@ -804,12 +804,12 @@ module eq {
         assert_eq!(ok("!", &cfg()), CliCommand::Empty);
         assert_eq!(ok("! ex top name R1", &cfg()), CliCommand::Empty);
         assert_eq!(ok("! une remarque", &op()), CliCommand::Empty);
-        // Le texte après `!` hors guillemets est ignoré.
+        // Text after `!` outside quotes is ignored.
         assert_eq!(
             ok("ex top name R1 ! ceci est ignoré {[|", &cfg()),
             define("/ex:ex/top/name", Some("R1"))
         );
-        // Dans des guillemets, `!` est un caractère comme un autre.
+        // Within quotes, `!` is an ordinary character.
         assert_eq!(
             ok("ex top description \"a ! b\"", &cfg()),
             define("/ex:ex/top/description", Some("a ! b"))
@@ -823,7 +823,7 @@ module eq {
             ok("ex top description \"dit \\\"oui\\\"\"", &cfg()),
             define("/ex:ex/top/description", Some("dit \"oui\""))
         );
-        // Une barre oblique inverse échappée.
+        // An escaped backslash.
         assert_eq!(
             ok("ex top description \"a\\\\b\"", &cfg()),
             define("/ex:ex/top/description", Some("a\\b"))
@@ -841,13 +841,13 @@ module eq {
             ok("ex /* a */ top /* b */ name R1", &cfg()),
             define("/ex:ex/top/name", Some("R1"))
         );
-        // Non fermé : erreur, sans blocage.
+        // Unclosed: error, without blocking.
         let t = Instant::now();
         let line = "ex top /* jamais fermé name R1";
         let e = err(line, &cfg());
         assert!(e.position <= line.len());
         assert!(t.elapsed() < BOUND);
-        // Dans des guillemets, `/*` est du texte.
+        // Within quotes, `/*` is text.
         assert_eq!(
             ok("ex top description \"a /* b\"", &cfg()),
             define("/ex:ex/top/description", Some("a /* b"))
@@ -865,7 +865,7 @@ module eq {
             ok("ex top description \"a\\101b\"", &cfg()),
             define("/ex:ex/top/description", Some("aAb"))
         );
-        // Moins de trois chiffres : refusé, sans panique.
+        // Fewer than three digits: rejected, without panic.
         assert!(analysis("ex top description \\12", &cfg()).is_err());
     }
 
@@ -882,7 +882,7 @@ module eq {
         );
     }
 
-    // ------------------------------------------------------------------ filtres de sortie
+    // ------------------------------------------------------------------ output filters
 
     #[test]
     fn filters_count_include_exclude_display() {
@@ -903,20 +903,20 @@ module eq {
             filters("show running-config | nomore"),
             vec![OutputFilter::WithoutPagination]
         );
-        // `show` garde sa cible et sa source avec un filtre.
+        // `show` keeps its target and its source with a filter.
         let (source, path, _) = show(&ok("show running-config ex top | count", &op()));
         assert_eq!(
             (source, path),
             (SourceShow::Running, Some(target("/ex:ex/top")))
         );
-        // `display` : cinq formats. Le contrat n'a pas de variante pour ce filtre : `Ok` seulement.
+        // `display`: five formats. The contract has no variant for this filter: `Ok` only.
         for format in ["json", "xml", "keypath", "xpath", "curly-braces"] {
             let line = format!("show running-config | display {format}");
             assert!(analysis(&line, &op()).is_ok(), "{line}");
         }
         assert!(analysis("show running-config | display bidule", &op()).is_err());
         assert!(analysis("show running-config | display", &op()).is_err());
-        // `include` sans texte : erreur.
+        // `include` without text: error.
         assert!(analysis("show running-config | include", &op()).is_err());
         assert!(analysis("show running-config | exclude", &op()).is_err());
     }
@@ -936,7 +936,7 @@ module eq {
                 OutputFilter::WithoutPagination
             ]
         );
-        // Un tube vide au milieu : erreur.
+        // An empty pipe in the middle: error.
         assert!(analysis("show running-config | include a | | count", &op()).is_err());
     }
 
@@ -953,10 +953,10 @@ module eq {
             "{:?}",
             e.expected_all
         );
-        // Rien après le tube : erreur.
+        // Nothing after the pipe: error.
         assert!(analysis("show running-config |", &op()).is_err());
         assert!(analysis("show running-config | ", &op()).is_err());
-        // Un filtre se tape en entier ou en abréviation unique : `cou` vaut `count`.
+        // A filter is typed in full or as a unique abbreviation: `cou` means `count`.
         assert_eq!(
             filters("show running-config | cou"),
             vec![OutputFilter::Tally]
@@ -966,7 +966,7 @@ module eq {
     #[test]
     fn filter_include_context() {
         // exigence: NSO-CLI-PIPE-05
-        // Le contrat n'a pas de forme pour le contexte : seul `Ok` / `Err` est vérifié.
+        // The contract has no form for the context: only `Ok` / `Err` is checked.
         assert!(analysis("show running-config | include -c 1 mtu", &op()).is_ok());
         assert!(analysis("show running-config | include -c 0 mtu", &op()).is_ok());
         assert!(analysis("show running-config | include -c x mtu", &op()).is_err());
@@ -976,10 +976,10 @@ module eq {
     #[test]
     fn filter_tab() {
         // exigence: NSO-CLI-PIPE-06, NSO-CLI-AFFICHAGE-03
-        // Sur une liste : accepté.
+        // On a list: accepted.
         assert!(analysis("show running-config ex top item | tab", &op()).is_ok());
         assert!(analysis("show running-config ex top port | tab", &op()).is_ok());
-        // Sur un élément imbriqué (conteneur) : refusé, le tableau ne convient qu'aux listes.
+        // On a nested element (container): rejected, the table only suits lists.
         let e = err("show running-config ex top | tab", &op());
         assert!(e.position <= "show running-config ex top | tab".len());
         assert!(analysis("show running-config ex top name | tab", &op()).is_err());
@@ -996,9 +996,9 @@ module eq {
             .is_ok()
         );
         assert!(analysis("show running-config ex top item | de-select mtu", &op()).is_ok());
-        // `select` sans champ : erreur.
+        // `select` without a field: error.
         assert!(analysis("show running-config ex top item | select", &op()).is_err());
-        // `select` après autre chose qu'un `show` : erreur.
+        // `select` after anything other than a `show`: error.
         let line = "commit dry-run | select mtu";
         let e = err(line, &cfg());
         assert!(e.position <= line.len());
@@ -1008,7 +1008,7 @@ module eq {
     #[test]
     fn filter_regular_expressions() {
         // exigence: NSO-CLI-PIPE-08
-        // Les motifs sont gardés tels quels dans le filtre (le texte du motif ne change pas).
+        // Patterns are kept as they are in the filter (the pattern text does not change).
         for pattern in ["a+", "a*b", "ab?c", "(ab)+c", "(a|b)c"] {
             let line = format!("show running-config | include \"{pattern}\"");
             assert_eq!(
@@ -1023,16 +1023,16 @@ module eq {
                 "{line}"
             );
         }
-        // `|` entre guillemets est l'alternance, pas un tube : un seul filtre.
+        // `|` in quotes is the alternation, not a pipe: a single filter.
         assert_eq!(filters("show running-config | include \"a|b\"").len(), 1);
-        // Motif mal formé ou à retour arrière exponentiel : erreur ou accepté, mais en temps borné.
+        // Malformed pattern or one with exponential backtracking: error or accepted, but in bounded time.
         for pattern in ["(a+)+b", "(a*)*b", "(a|a)*b", "(a", "a)", "[a", "*a", "a**"] {
             let t = Instant::now();
             let line = format!("show running-config | include \"{pattern}\"");
             let _ = analysis(&line, &op());
             assert!(t.elapsed() < BOUND, "{line} : trop long");
         }
-        // Un motif long à analyser ne bloque pas non plus.
+        // A long pattern to parse does not block either.
         let t = Instant::now();
         let long = format!("show running-config | include \"{}b\"", "(a+)+".repeat(200));
         let _ = analysis(&long, &op());
@@ -1042,7 +1042,7 @@ module eq {
     #[test]
     fn filter_help_lists_targets() {
         // exigence: NSO-CLI-PIPE-01, NSO-CLI-PIPE-02
-        // Après `show` : tous les tubes de J4.
+        // After `show`: all the pipes of J4.
         let after_show = texts(&propose("show running-config | ", &op()));
         assert_eq!(
             after_show,
@@ -1058,7 +1058,7 @@ module eq {
                 "tab"
             ])
         );
-        // Dans une ligne de configuration autre que `show` : sans `select` ni `de-select`.
+        // In a configuration line other than `show`: without `select` or `de-select`.
         let after_other = texts(&propose("commit dry-run | ", &cfg()));
         assert_eq!(
             after_other,
@@ -1066,7 +1066,7 @@ module eq {
                 "count", "display", "exclude", "include", "more", "nomore", "tab"
             ])
         );
-        // Un préfixe ne garde que les tubes qui le portent.
+        // A prefix keeps only the pipes that carry it.
         assert_eq!(
             texts(&propose("show running-config | de", &op())),
             words(&["de-select"])
@@ -1082,8 +1082,8 @@ module eq {
     #[test]
     fn interval_integers() {
         // exigence: NSO-CLI-INTERVALLE-01, NSO-CLI-INTERVALLE-02
-        // Le contrat n'a pas de type pour plusieurs cibles : seul `Ok` est vérifié (voir le
-        // rapport). La même ligne avec une clé simple rend bien une seule cible.
+        // The contract has no type for multiple targets: only `Ok` is checked (see the
+        // report). The same line with a simple key does yield a single target.
         assert_eq!(
             ok("ex top port 5 mtu 1400", &cfg()),
             define("/ex:ex/top/port[id='5']/mtu", Some("1400"))
@@ -1094,10 +1094,10 @@ module eq {
         assert!(analysis("ex top port 5..5 mtu 1400", &cfg()).is_ok());
         assert!(analysis("no ex top port 1..3,7", &cfg()).is_ok());
         assert!(analysis("show running-config ex top port 1..3", &op()).is_ok());
-        // Une valeur hors du type de la clé (`uint32`) dans un intervalle : refusée.
+        // A value outside the type of the key (`uint32`) in a range: rejected.
         assert!(analysis("ex top port 1..3,-2 mtu 1400", &cfg()).is_err());
         assert!(analysis("ex top port 1..a mtu 1400", &cfg()).is_err());
-        // La valeur d'une feuille est validée après l'intervalle.
+        // The value of a leaf is validated after the range.
         assert!(analysis("ex top port 1..3 mtu 70000", &cfg()).is_err());
     }
 
@@ -1107,19 +1107,19 @@ module eq {
         assert!(analysis("show running-config devices device ce0..1,3", &op()).is_ok());
         assert!(analysis("show running-config devices device ce7", &op()).is_ok());
         assert!(analysis("show running-config devices device ce0..3", &op()).is_ok());
-        // Intervalle inversé sur les noms.
+        // Inverted range on names.
         assert!(analysis("show running-config devices device ce3..1", &op()).is_err());
-        // Une clé qui n'a pas le motif `lettres + count` : erreur.
+        // A key without the pattern `lettres + count`: error.
         assert!(analysis("show running-config ex top item a..c", &op()).is_err());
         assert!(analysis("show running-config devices device r..x", &op()).is_err());
-        // Des préfixes de lettres différents ne forment pas un intervalle.
+        // Ranges with different letter prefixes do not form a range.
         assert!(analysis("show running-config devices device ce0..pe3", &op()).is_err());
     }
 
     #[test]
     fn interval_invalid_and_bounded() {
         // exigence: NSO-CLI-INTERVALLE-01
-        // Inversé, vide, ou mal formé.
+        // Inverted, empty, or malformed.
         for line in [
             "ex top port 3..1 mtu 1",
             "ex top port 1.. mtu 1",
@@ -1132,37 +1132,37 @@ module eq {
             let e = err(line, &cfg());
             assert!(e.position <= line.len(), "{line}");
         }
-        // Borne de 100 000 éléments : 100 000 passe, 100 001 est refusé, sans énumération coûteuse.
+        // Limit of 100,000 items: 100,000 passes, 100,001 is rejected, without costly enumeration.
         let t = Instant::now();
         assert!(analysis("ex top port 1..100000 mtu 1", &cfg()).is_ok());
         let e = err("ex top port 1..100001 mtu 1", &cfg());
         assert!(e.position <= "ex top port 1..100001 mtu 1".len());
-        // Une borne géante ne fait ni dépasser la mémoire ni durer.
+        // A huge limit neither exceeds memory nor takes long.
         assert!(analysis("ex top port 0..4294967295 mtu 1", &cfg()).is_err());
         assert!(analysis("ex top port 0..99999999999999999999999 mtu 1", &cfg()).is_err());
-        // Deux intervalles dont la somme dépasse la borne.
+        // Two ranges whose sum exceeds the limit.
         assert!(analysis("ex top port 1..60000,70000..130000 mtu 1", &cfg()).is_err());
         assert!(t.elapsed() < BOUND);
     }
 
     #[test]
     fn interval_command_with_multiple_targets() {
-        // exigence: NSO-CLI-INTERVALLE-05
-        // Une écriture sur un intervalle est une commande analysée (`Ok`) ; le contrat n'a pas de
-        // type pour la liste des cibles (voir le rapport). La même écriture sur une seule instance
-        // est bien un `Define`.
+        // exigence: NSO-CLI-INTERVALLE-05 A write on a range is
+        // a parsed command (`Ok`); the contract has no type for
+        // the list of targets (see the report). The same write
+        // on a single instance is indeed a `Define`.
         assert!(matches!(
             ok("ex top port 5 mtu 1400", &cfg()),
             CliCommand::Define { .. }
         ));
         assert!(analysis("ex top port 1..3 mtu 1400", &cfg()).is_ok());
-        // L'intervalle sur un sous-mode (entrée dans les instances) : accepté aussi.
+        // The range on a submode (entry into the instances): accepted too.
         assert!(analysis("ex top port 1..3", &cfg()).is_ok());
-        // En mode opérationnel, une écriture avec un intervalle reste refusée.
+        // In operational mode, a write with a range remains rejected.
         assert!(analysis("ex top port 1..3 mtu 1400", &op()).is_err());
     }
 
-    // ------------------------------------------------------------------ complétion et aide
+    // ------------------------------------------------------------------ completion and help
 
     #[test]
     fn completion_prefix_unique() {
@@ -1170,13 +1170,13 @@ module eq {
         let p = propose("ex to", &cfg());
         assert_eq!(texts(&p), words(&["top"]));
         assert_eq!(p[0].kind, ProposalKind::Node);
-        // `na` : `name` seul (`note` commence par `no`).
+        // `na`: `name` alone (`note` starts with `no`).
         assert_eq!(texts(&propose("ex top na", &cfg())), words(&["name"]));
-        // Un préfixe qui ne porte aucun mot : aucune proposition.
+        // A prefix that carries no word: no proposals.
         assert!(propose("ex top zzz", &cfg()).is_empty());
-        // Un mot complet unique : lui-même.
+        // A unique complete word: itself.
         assert_eq!(texts(&propose("ex top", &cfg())), words(&["top"]));
-        // Un préfixe ambigu : toutes les propositions qui le portent, triées, sans doublon.
+        // An ambiguous prefix: all the proposals that carry it, sorted, without duplicates.
         assert_eq!(
             texts(&propose("ex top n", &cfg())),
             words(&["name", "note"])
@@ -1213,7 +1213,7 @@ module eq {
             assert_eq!(prop.kind, ProposalKind::Node, "{}", prop.text);
             assert!(prop.help.is_some(), "{} sans aide", prop.text);
         }
-        // La description est la première phrase de celle du modèle.
+        // The description is the first sentence of that of the model.
         let name = p.iter().find(|x| x.text == "name").expect("name");
         let help = name.help.clone().expect("aide");
         assert!(help.starts_with("Nom du top"), "{help}");
@@ -1225,18 +1225,18 @@ module eq {
                 .expect("aide")
                 .starts_with("Éléments nommés")
         );
-        // `state` (config false) n'est pas proposé en configuration, il l'est en `show`.
+        // `state` (config false) is not proposed in configuration, it is in `show`.
         assert!(!texts(&p).iter().any(|t| t == "etat"));
         let p = propose("show ex top ", &op());
         assert!(texts(&p).iter().any(|t| t == "etat"), "{:?}", texts(&p));
         assert!(texts(&p).iter().any(|t| t == "name"), "{:?}", texts(&p));
-        // Les enfants d'un autre parent ne sont pas proposés.
+        // Children of another parent are not proposed.
         let p = texts(&propose("ex top item a ", &cfg()));
         assert!(p.iter().any(|t| t == "mtu"), "{p:?}");
         assert!(p.iter().any(|t| t == "description"), "{p:?}");
         assert!(!p.iter().any(|t| t == "name"), "{p:?}");
         assert!(!p.iter().any(|t| t == "cout"), "{p:?}");
-        // Deux modules : un nom unique est simple, un nom partagé est préfixé.
+        // Two modules: a unique name is simple, a shared name is prefixed.
         let root = texts(&propose("", &cfg()));
         assert!(root.iter().any(|t| t == "zone"), "{root:?}");
         assert!(root.iter().any(|t| t == "ex:commun"), "{root:?}");
@@ -1247,19 +1247,19 @@ module eq {
     #[test]
     fn completion_existing_keys() {
         // exigence: NSO-CLI-COMPLETION-01
-        // `complete_now` ne reçoit pas la configuration : les clés existantes ne sont pas testables
-        // avec le contrat actuel (voir le rapport). Ce qui l'est : après le nom d'une liste, on
-        // attend une clé, donc aucun nœud enfant n'est proposé, et l'indication d'une clé à saisir
-        // est présente.
+        // `complete_now` does not receive the configuration: the existing keys are not testable
+        // with the current contract (see the report). What is testable: after the name of a list, a
+        // key is expected, so no child node is proposed, and the indication of a key to enter
+        // is present.
         let p = propose("ex top item ", &cfg());
         assert!(!p.is_empty(), "aucune indication de clé");
         let t = texts(&p);
         assert!(!t.iter().any(|x| x == "mtu" || x == "description"), "{t:?}");
-        // Même chose pour une liste à deux clés, avant la seconde clé.
+        // Same thing for a list with two keys, before the second key.
         let p = propose("ex top lien a ", &cfg());
         assert!(!p.is_empty());
         assert!(!texts(&p).iter().any(|x| x == "cout"));
-        // Une fois toutes les clés données, les enfants de l'entrée.
+        // Once all the keys are given, the children of the entry.
         let t = texts(&propose("ex top lien a b ", &cfg()));
         assert!(t.iter().any(|x| x == "cout"), "{t:?}");
     }
@@ -1281,7 +1281,7 @@ module eq {
             texts(&propose("ex top verbeux t", &cfg())),
             words(&["true"])
         );
-        // Une feuille `empty` n'attend rien après elle.
+        // A leaf `empty` expects nothing after it.
         assert!(propose("ex top actif ", &cfg()).is_empty());
     }
 
@@ -1291,7 +1291,7 @@ module eq {
         assert!(propose("ex top description \"ex to", &cfg()).is_empty());
         assert!(propose("ex top name \"", &cfg()).is_empty());
         assert!(propose("ex top description 'ex to", &cfg()).is_empty());
-        // Même quand le texte entre guillemets ressemble à un mot de commande.
+        // Even when the quoted text looks like a command word.
         assert!(propose("ex top description \"co", &op()).is_empty());
         assert!(propose("show \"run", &op()).is_empty());
     }
@@ -1299,13 +1299,13 @@ module eq {
     #[test]
     fn help_question_mark() {
         // exigence: NSO-CLI-COMPLETION-06
-        // `?` après `example top ` : la même liste que la complétion de `example top `.
+        // `?` after `example top `: the same list as the completion of `example top `.
         let list = propose("ex top ", &cfg());
         assert_eq!(propose("ex top ?", &cfg()), list);
         for prop in &list {
             assert!(prop.help.is_some(), "{} sans aide", prop.text);
         }
-        // Quand une valeur est attendue, le type attendu est donné dans l'aide.
+        // When a value is expected, the expected type is given in the help.
         let p = propose("ex top priorite ", &cfg());
         assert!(!p.is_empty(), "aucune aide pour une valeur attendue");
         let everything = complete_text(&p);
@@ -1323,7 +1323,7 @@ module eq {
         for command in ["configure", "show", "exit", "help"] {
             assert!(t.iter().any(|x| x == command), "{command} absent : {t:?}");
         }
-        // Les commandes de configuration ne sont pas proposées en mode opérationnel.
+        // Configuration commands are not proposed in operational mode.
         for command in ["commit", "abort", "validate"] {
             assert!(
                 !t.iter().any(|x| x == command),
@@ -1337,14 +1337,14 @@ module eq {
         };
         assert_eq!(command_kind("configure"), Some(true));
         assert_eq!(command_kind("show"), Some(true));
-        // Préfixe unique.
+        // Unique prefix.
         assert_eq!(texts(&propose("conf", &op())), words(&["configure"]));
-        // La liste est triée et sans doublon.
+        // The list is sorted and without duplicates.
         assert!(is_sorted(&t));
         let mut uniques = t.clone();
         uniques.dedup();
         assert_eq!(uniques, t);
-        // En mode configuration : les commandes de configuration.
+        // In configuration mode: the configuration commands.
         let t = texts(&propose("", &cfg()));
         for command in [
             "commit", "abort", "validate", "top", "exit", "end", "no", "show",
@@ -1353,15 +1353,15 @@ module eq {
         }
     }
 
-    // ------------------------------------------------------------------ première passe
+    // ------------------------------------------------------------------ first pass
 
     #[test]
     fn targeted_device_first_pass() {
         // exigence: NSO-CLI-MODE-01
-        // Hors équipement : aucun.
+        // Outside a device: none.
         assert_eq!(targeted_device("ex top name R1", &cfg()), Ok(None));
         assert_eq!(targeted_device("", &cfg()), Ok(None));
-        // Dans `devices device <id> config` : l'équipement.
+        // In `devices device <id> config`: the device.
         assert_eq!(
             targeted_device("devices device r1 config", &cfg()),
             Ok(Some(id("r1")))
@@ -1373,7 +1373,7 @@ module eq {
             ),
             Ok(Some(id("r1")))
         );
-        // Depuis la position courante.
+        // From the current position.
         let in_r1 = CliContext {
             mode: ModeCli::Configuration,
             position: Some(NorthboundTarget::Device {
@@ -1382,7 +1382,7 @@ module eq {
             }),
         };
         assert_eq!(targeted_device("interfaces", &in_r1), Ok(Some(id("r1"))));
-        // Identifiant mal écrit : erreur.
+        // Badly written identifier: error.
         let line = "devices device \"a b\" config";
         let e = targeted_device(line, &cfg()).expect_err("identifiant invalide");
         assert!(e.position <= line.len());
@@ -1405,7 +1405,7 @@ module eq {
                 value: Some("1500".to_owned())
             })
         );
-        // Depuis la position courante dans l'équipement.
+        // From the current position in the device.
         let in_r1 = CliContext {
             mode: ModeCli::Configuration,
             position: Some(NorthboundTarget::Device {
@@ -1428,16 +1428,16 @@ module eq {
                 value: Some("1500".to_owned())
             })
         );
-        // Un nœud de l'arbre du serveur n'existe pas dans le schéma de l'équipement.
+        // A node of the server tree does not exist in the device schema.
         assert!(parse_line("ex top name R1", &in_r1, server(), Some(device())).is_err());
-        // Une valeur hors plage du schéma de l'équipement : refusée à la position de la valeur.
+        // An out-of-range value in the device schema: rejected at the value position.
         let line = "interfaces interface eth0 mtu 70000";
         let e =
             parse_line(line, &in_r1, server(), Some(device())).expect_err("hors plage");
         assert_eq!(e.position, line.find("70000").expect("mot"));
     }
 
-    // ------------------------------------------------------------------ robustesse
+    // ------------------------------------------------------------------ robustness
 
     fn token() -> impl Strategy<Value = String> {
         prop::sample::select(vec![
@@ -1531,11 +1531,11 @@ module eq {
         assert!(analysis(&many_words, &cfg()).is_err());
         let only_spaces = " ".repeat(1 << 20);
         assert!(analysis(&only_spaces, &op()).is_err());
-        // La complétion sur une ligne géante : rend sans panique et sans durer.
+        // Completion on a huge line: returns without panic and without taking long.
         let _ = complete_now(&long_word, &cfg(), server(), None);
         let _ = targeted_device(&long_word, &cfg());
         assert!(t.elapsed() < BOUND, "trop long : {:?}", t.elapsed());
-        // Une ligne de taille raisonnable reste acceptée.
+        // A line of reasonable size remains accepted.
         assert!(analysis(&format!("ex top name {}", "x".repeat(1000)), &cfg()).is_ok());
     }
 }

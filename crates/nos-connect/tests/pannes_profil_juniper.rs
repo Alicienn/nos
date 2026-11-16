@@ -1,8 +1,8 @@
-//! Scénarios de panne verrouillés (WP512T) : un équipement Juniper simulé qui se tait.
+//! Locked failure scenarios (WP512T): a simulated Juniper device that goes silent.
 //!
-//! Le profil est inventé dans ce fichier (forme du contrat WP501, aucun contenu constructeur) ; ses
-//! délais (`timeouts.response_s: 1`) sont ceux que la session doit respecter. Le simulateur de
-//! `nos-testkit` reste connecté mais ne répond pas (`Effect::Silent`).
+//! The profile is invented in this file (shape of the WP501 contract, no vendor content); its
+//! timeouts (`timeouts.response_s: 1`) are those the session must respect. The simulator of
+//! `nos-testkit` stays connected but does not answer (`Effect::Silent`).
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -73,7 +73,7 @@ struct Bench {
 }
 
 impl Bench {
-    /// Simulateur muet dès l'opération donnée.
+    /// Simulator silent from the given operation on.
     async fn silent_on(operation: &str) -> Bench {
         let user = format!("u{}", random());
         let password = format!("p{}{}", random(), random());
@@ -118,7 +118,7 @@ impl Bench {
         )
     }
 
-    /// Noms des opérations reçues, dans l'ordre.
+    /// Names of the operations received, in order.
     fn operations(&self) -> Vec<String> {
         self.sim
             .log()
@@ -162,7 +162,7 @@ async fn p10_failure_simulator_silent() {
             .await,
     );
     let duration = start.elapsed();
-    // Erreur typée, avec le délai du profil, rendue dans un temps borné.
+    // Typed error, with the profile's timeout, returned within a bounded time.
     assert!(
         matches!(
             e.cause(),
@@ -173,7 +173,7 @@ async fn p10_failure_simulator_silent() {
     );
     assert!(duration >= Duration::from_millis(900), "trop tôt : {duration:?}");
     assert!(duration < Duration::from_secs(6), "trop tard : {duration:?}");
-    // Écriture à l'effet incertain ; la session est abandonnée, rien d'autre n'est envoyé.
+    // Write with uncertain effect; the session is abandoned, nothing else is sent.
     assert_eq!(e.effect_writing(), WriteEffect::Uncertain);
     assert!(!session.is_usable());
     let sequence = error_of(session.unlock(IdDatastore::Candidate).await);
@@ -209,7 +209,7 @@ async fn p10b_failure_simulator_silent_at_commit() {
         ),
         "{e}"
     );
-    // Le commit a pu partir : l'effet est incertain, jamais « inchangé ».
+    // The commit may have left: the effect is uncertain, never "unchanged".
     assert_eq!(e.effect_writing(), WriteEffect::Uncertain);
     assert!(!session.is_usable());
     assert_eq!(bench.operations(), ["lock", "edit-config", "commit"]);

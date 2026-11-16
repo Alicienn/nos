@@ -1,4 +1,4 @@
-# Profil de test d'une marque fictive. Aucun cible externe, aucun secret.
+# Test profile of a fictitious brand. Synthetic project fixture with placeholder-only credentials.
 name: exemple-bis
 brand: exemple
 model: routeur-x2000

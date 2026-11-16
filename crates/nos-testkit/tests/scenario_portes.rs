@@ -1,22 +1,22 @@
-//! Tests d'acceptation (WP426T) des étapes de `nos-scenario` pour les portes d'entrée :
-//! `restconf`, `jsonrpc`, `cli_ssh` et `parallel`, plus `--verify` et les secrets.
+//! Acceptance tests (WP426T) for the steps of `nos-scenario` for the listeners:
+//! `restconf`, `jsonrpc`, `cli_ssh` and `parallel`, plus `--verify` and the secrets.
 //!
-//! Les faux serveurs sont écrits ici (oracle indépendant, aucun crate produit) :
-//! - un serveur HTTPS (écouteur TCP, TLS `rustls` avec un certificat `rcgen` signé par une
-//!   autorité de test, réponses HTTP/1.1 fixes, compteur de requêtes simultanées) ;
-//! - un faux serveur JSON-RPC (cookie `sessionid`, erreurs à `type`) bâti sur le précédent ;
-//! - un serveur SSH `russh` qui répond comme une CLI (invite, `configure`, écho des lignes).
+//! The fake servers are written here (independent oracle, no product crate):
+//! - an HTTPS server (TCP listener, TLS `rustls` with a certificate `rcgen` signed by a test
+//!   authority, fixed HTTP/1.1 responses, concurrent request counter);
+//! - a fake JSON-RPC server (session cookie `sessionid`, errors at `type`) built on the previous one;
+//! - an SSH server `russh` that answers like a CLI (prompt, `configure`, echo of the lines).
 //!
-//! Certificats, clés et mots de passe sont tirés au hasard à chaque test. Le moteur est
-//! appelé par `Scenario::parse` puis `Scenario::execute` ; les variables passent par
+//! Certificates, keys and passwords are drawn at random for each test. The engine is
+//! called by `Scenario::parse` then `Scenario::execute`; the variables go through
 //! `OptionsExecution.environment`.
 //!
-//! **Interprétations** (le contrat ne les fixe pas, voir le rapport) : un échec d'attente
-//! peut être rendu soit par un rapport (`StepStatus::Unsuccessful`), soit par
-//! `ScenarioError::Execution` : les tests acceptent les deux (`failure_of`). Les empreintes
-//! (certificat et clé d'hôte) sont `SHA256:` suivi du SHA-256 en base64 sans remplissage.
-//! Les répétitions d'une étape `parallel` se suivent ; les branches d'une répétition
-//! partent ensemble.
+//! **Interpretations** (the contract does not fix them, see the report): a wait failure
+//! can be reported either by a report (`StepStatus::Unsuccessful`), or by
+//! `ScenarioError::Execution`: the tests accept both (`failure_of`). The fingerprints
+//! (certificate and host key) are `SHA256:` followed by the SHA-256 in base64 without padding.
+//! The repetitions of a step `parallel` follow one another; the branches of a repetition
+//! start together.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -44,10 +44,10 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::TlsAcceptor;
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (without unwrap or expect)
 // ---------------------------------------------------------------------------------------
 
-/// Nom de la variable qui porte le mot de passe (nom reconnu comme secret par le moteur).
+/// Name of the variable that holds the password (name recognized as a secret by the engine).
 const VAR_PASSWD: &str = "NOS_MOT_DE_PASSE";
 
 fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
@@ -62,14 +62,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Borne la durée d'un test : un blocage devient un échec.
+/// Bounds the duration of a test: a blockage becomes a failure.
 async fn bound<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(120), future)
         .await
         .unwrap_or_else(|_| panic!("délai du test dépassé"))
 }
 
-/// Attend qu'une condition devienne vraie (au plus 8 s).
+/// Waits until a condition becomes true (at most 8 s).
 async fn wait_until(context: &str, condition: impl Fn() -> bool) {
     let limit = Instant::now() + Duration::from_secs(8);
     while !condition() {
@@ -81,7 +81,7 @@ async fn wait_until(context: &str, condition: impl Fn() -> bool) {
     }
 }
 
-/// Chaîne aléatoire (hexadécimale, 32 chiffres) précédée de `path_prefix`, générée à l'exécution.
+/// Random string (hexadecimal, 32 digits) preceded by `path_prefix`, generated at run time.
 fn random(path_prefix: &str) -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
@@ -100,7 +100,7 @@ fn random(path_prefix: &str) -> String {
     output
 }
 
-/// Dossier temporaire supprimé à la fin du test.
+/// Temporary directory deleted at the end of the test.
 struct Temp(PathBuf);
 
 impl Temp {
@@ -138,7 +138,7 @@ fn fixtures() -> PathBuf {
         .join("scenario_portes")
 }
 
-/// Base64 standard (RFC 4648), avec ou sans remplissage.
+/// Standard base64 (RFC 4648), with or without padding.
 fn b64(bytes: &[u8], filling: bool) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut output = String::new();
@@ -204,7 +204,7 @@ fn parameters_of(request: &str) -> Vec<(String, String)> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Exécution d'un scénario et lecture du résultat
+// Running a scenario and reading the result
 // ---------------------------------------------------------------------------------------
 
 type Outcome = Result<ScenarioReport, ScenarioError>;
@@ -225,7 +225,7 @@ async fn play(text: &str, folder: &Path, captures: &Path, password: &str) -> Out
     scenario.execute(&options(captures, password)).await
 }
 
-/// Premier échec d'un résultat : (nom de l'étape si connu, texte). `None` : tout a réussi.
+/// First failure of a result: (name of the step if known, text). `None`: everything succeeded.
 fn failure_of(outcome: &Outcome) -> Option<(Option<String>, String)> {
     match outcome {
         Ok(report) => report.steps.iter().find_map(|e| match &e.status {
@@ -245,7 +245,7 @@ fn require_success(outcome: &Outcome, context: &str) {
     }
 }
 
-/// Exige un échec à l'étape `step` ; rend le texte du message.
+/// Requires a failure at step `step`; returns the text of the message.
 fn require_failure(outcome: &Outcome, step: &str, context: &str) -> String {
     match failure_of(outcome) {
         None => panic!("{context} : l'étape « {step} » aurait dû échouer"),
@@ -260,7 +260,7 @@ fn require_failure(outcome: &Outcome, step: &str, context: &str) -> String {
     }
 }
 
-/// Tout ce que le résultat peut montrer : rapport YAML, `Debug`, messages d'erreur.
+/// Everything the result can show: YAML report, `Debug`, error messages.
 fn all_text(outcome: &Outcome) -> String {
     match outcome {
         Ok(report) => format!("{}\n{report:?}", report.to_yaml()),
@@ -287,7 +287,7 @@ fn without_secret(text: &str, secrets: &[&str], context: &str) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Texte des scénarios
+// Scenario text
 // ---------------------------------------------------------------------------------------
 
 fn http_yaml_target(port: u16, auth: &str) -> String {
@@ -308,7 +308,7 @@ fn scenario_text(targets: &str, steps: &str) -> String {
     )
 }
 
-/// Une étape `restconf` sur la cible `nos`. `expected` vide : pas d'attendu.
+/// A step `restconf` on the target `nos`. `expected` empty: no expectation.
 fn step_rc(name: &str, action: &str, expected: &str, extra: &str) -> String {
     let mut text = format!("  - name: {name}\n    target: nos\n    restconf: {action}\n");
     if !expected.is_empty() {
@@ -322,7 +322,7 @@ fn get(path: &str) -> String {
     format!("{{\"methode\": \"GET\", \"path\": \"{path}\"}}")
 }
 
-/// Une étape `jsonrpc` sur la cible `nos`.
+/// A step `jsonrpc` on the target `nos`.
 fn step_rpc(
     name: &str,
     session: &str,
@@ -345,7 +345,7 @@ fn login_params() -> String {
     format!("{{\"user\": \"admin\", \"passwd\": \"${{{VAR_PASSWD}}}\"}}")
 }
 
-/// Une étape `cli_ssh` sur la cible `cli`.
+/// A step `cli_ssh` on the target `cli`.
 fn step_cli(name: &str, session: &str, action: &str, expected: &str, extra: &str) -> String {
     let mut text =
         format!("  - name: {name}\n    target: cli\n    session: {session}\n    cli_ssh: {action}\n");
@@ -356,7 +356,7 @@ fn step_cli(name: &str, session: &str, action: &str, expected: &str, extra: &str
     text
 }
 
-/// Problèmes d'un texte de scénario : structurels (`parse`) puis sémantiques (`verify`).
+/// Problems of a scenario text: structural (`parse`) then semantic (`verify`).
 fn text_problems(text: &str, folder: &Path) -> Vec<Problem> {
     match Scenario::parse(text, folder) {
         Ok(scenario) => scenario.verify(),
@@ -373,10 +373,10 @@ fn cite(problems: &[Problem], fragment: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------
-// Faux serveur HTTPS
+// Fake HTTPS server
 // ---------------------------------------------------------------------------------------
 
-/// Requête reçue par un faux serveur HTTP.
+/// Request received by a fake HTTP server.
 #[derive(Clone, Debug)]
 struct Req {
     method: String,
@@ -406,7 +406,7 @@ impl Req {
     }
 }
 
-/// Réponse d'un faux serveur HTTP.
+/// Response of a fake HTTP server.
 struct Rep {
     status: u16,
     in_headers: Vec<(String, String)>,
@@ -442,12 +442,12 @@ impl Rep {
 
 type Manager = Arc<dyn Fn(&Req) -> Rep + Send + Sync>;
 
-/// Réglages d'un faux serveur HTTPS.
+/// Settings of a fake HTTPS server.
 #[derive(Clone, Copy)]
 struct Settings {
-    /// Attente avant de répondre.
+    /// Wait before responding.
     waiting: Duration,
-    /// Ne jamais répondre (la connexion reste ouverte).
+    /// Never respond (the connection stays open).
     silent: bool,
 }
 
@@ -492,7 +492,7 @@ impl FakeHttps {
         self.state.terminated_items.load(Ordering::SeqCst)
     }
 
-    /// Nombre de requêtes reçues pour ce chemin.
+    /// Number of requests received for this path.
     fn count(&self, path: &str) -> usize {
         self.log()
             .iter()
@@ -501,7 +501,7 @@ impl FakeHttps {
     }
 }
 
-/// Autorité de test et certificat de serveur pour `127.0.0.1`, tirés au hasard.
+/// Test authority and server certificate for `127.0.0.1`, drawn at random.
 struct Pki {
     ca_pem: String,
     cert: CertificateDer<'static>,
@@ -547,7 +547,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|f| f == needle)
 }
 
-/// Décode un corps `chunked` complet ; `None` s'il manque des octets.
+/// Decodes a complete `chunked` body; `None` if bytes are missing.
 fn decoder_chunked(raw: &[u8]) -> Option<Vec<u8>> {
     let mut output = Vec::new();
     let mut position = 0;
@@ -716,7 +716,7 @@ async fn start_https(pki: &Pki, settings: Settings, manager: Manager) -> FakeHtt
     FakeHttps { port, state, task }
 }
 
-/// Un faux serveur HTTPS, son autorité, un mot de passe aléatoire et un dossier de travail.
+/// A fake HTTPS server, its authority, a random password and a working directory.
 struct Bench {
     tmp: Temp,
     pki: Pki,
@@ -726,8 +726,8 @@ struct Bench {
 }
 
 impl Bench {
-    /// `build` reçoit le mot de passe. Avec `basic`, toute requête sans l'en-tête
-    /// `Authorization: Basic` attendu reçoit `401` avant d'atteindre le gestionnaire.
+    /// `build` receives the password. With `basic`, any request without the expected `Authorization: Basic` header
+    /// receives `401` before reaching the handler.
     async fn new(
         settings: Settings,
         basic_requires: bool,
@@ -771,14 +771,14 @@ impl Bench {
         .await
     }
 
-    /// Joue les étapes avec l'autorité de test comme racine de confiance.
+    /// Plays the steps with the test authority as the root of trust.
     async fn play(&self, steps: &str) -> Outcome {
         self.play_with("authority: ca.pem", steps).await
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Faux serveur JSON-RPC (cookie de session, erreurs à type)
+// Fake JSON-RPC server (session cookie, typed errors)
 // ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -791,7 +791,7 @@ enum DefaultValue {
 
 struct RpcState {
     password: String,
-    /// Attributs ajoutés au cookie (`; Secure; HttpOnly`, ou rien).
+    /// Attributes added to the cookie (`; Secure; HttpOnly`, or nothing).
     attributes: String,
     default_value: DefaultValue,
     counter: AtomicUsize,
@@ -892,23 +892,23 @@ async fn bench_jsonrpc(attributes: &str, default_value: DefaultValue) -> Bench {
 }
 
 // ---------------------------------------------------------------------------------------
-// Faux serveur SSH qui répond comme une CLI
+// Fake SSH server that answers like a CLI
 // ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
 struct CliSettings {
-    /// Invites et sortie avec des séquences d'échappement ANSI.
+    /// Prompts and output with ANSI escape sequences.
     colored: bool,
-    /// Défaut de la CLI : renvoie en écho le mot de passe saisi.
+    /// Faulty CLI default: echoes back the password that was typed.
     echo_password: bool,
 }
 
 struct CliState {
     password: String,
     settings: CliSettings,
-    /// Lignes reçues, toutes sessions confondues, dans l'ordre.
+    /// Lines received, across all sessions, in order.
     lines: Mutex<Vec<String>>,
-    /// Mots de passe présentés à l'authentification SSH.
+    /// Passwords presented to SSH authentication.
     received_passwords: Mutex<Vec<String>>,
     connections: AtomicUsize,
     closed_ones: AtomicUsize,
@@ -944,7 +944,7 @@ impl FakeCli {
     }
 }
 
-/// Clé privée Ed25519 tirée au hasard (générée par `rcgen`).
+/// Ed25519 private key drawn at random (generated by `rcgen`).
 fn ed25519_key() -> PrivateKey {
     let pair = ok(
         KeyPair::generate_for(&rcgen::PKCS_ED25519),
@@ -985,7 +985,7 @@ impl CliManager {
         }
     }
 
-    /// Réagit à une ligne ; `None` : ne rien répondre (CLI qui se bloque).
+    /// Reacts to a line; `None`: answer nothing (a CLI that hangs).
     fn process(&mut self, line: &str) -> Option<String> {
         lock(&self.state.lines).push(line.to_string());
         if self.wait_password {
@@ -1218,7 +1218,7 @@ impl SshBench {
 }
 
 // ---------------------------------------------------------------------------------------
-// Étape `restconf`
+// Step `restconf`
 // ---------------------------------------------------------------------------------------
 
 const TOP_JSON: &str = r#"{"ex:top": {"name": "R1", "value": 7}}"#;
@@ -1245,7 +1245,7 @@ async fn step_restconf_get_status_and_body() {
         bench.tmp
             .write("autre.json", r#"{"ex:top": {"name": "R2"}}"#);
 
-        // statut 200 et corps égal au fichier de référence : réussi, avec l'en-tête Basic envoyé
+        // status 200 and body equal to the reference file: succeeds, with the Basic header sent
         let ok_ = bench
             .play(&step_rc(
                 "lire",
@@ -1265,7 +1265,7 @@ async fn step_restconf_get_status_and_body() {
             "l'en-tête Basic doit être envoyé"
         );
 
-        // écart de statut : l'échec nomme l'étape, l'attendu (200) et l'obtenu (404)
+        // status mismatch: the failure names the step, the expected (200) and the obtained (404)
         let status = bench
             .play(&step_rc(
                 "lire_absent",
@@ -1289,7 +1289,7 @@ async fn step_restconf_get_status_and_body() {
             "échec de statut",
         );
 
-        // écart de corps
+        // body mismatch
         let body = bench
             .play(&step_rc(
                 "lire_autre",
@@ -1557,10 +1557,10 @@ async fn step_restconf_tls_always_verified() {
             "",
         );
 
-        // contrôle : l'autorité qui a signé le certificat est acceptée
+        // check: the authority that signed the certificate is accepted
         require_success(&bench.play(&steps).await, "autorité du certificat");
 
-        // un certificat non signé par l'autorité donnée est refusé : erreur de connexion
+        // a certificate not signed by the given authority is refused: connection error
         let other = Pki::new_value();
         bench.tmp.write("autre_ca.pem", &other.ca_pem);
         let prior = bench.server.log().len();
@@ -1572,7 +1572,7 @@ async fn step_restconf_tls_always_verified() {
             "aucune requête HTTP ne doit partir si la vérification TLS échoue"
         );
 
-        // `verifier_tls: false` n'existe pas : refus par la vérification statique
+        // `verifier_tls: false` does not exist: refused by static verification
         let without = bench.text("authority: ca.pem", &steps);
         assert!(
             text_problems(&without, bench.tmp.path()).is_empty(),
@@ -1657,7 +1657,7 @@ async fn step_restconf_basic_without_secret_in_report() {
             "rapport de réussite",
         );
 
-        // mot de passe faux : 401 et aucun secret dans le message d'échec
+        // wrong password: 401 and no secret in the failure message
         let bogus = random("faux-");
         let text = bench.text("authority: ca.pem", &steps);
         let scenario = ok(Scenario::parse(&text, bench.tmp.path()), "analyse");
@@ -1671,7 +1671,7 @@ async fn step_restconf_basic_without_secret_in_report() {
             "rapport d'échec",
         );
 
-        // un mot de passe littéral est refusé par la vérification statique
+        // a literal password is refused by static verification
         let literal = text.replace(
             &format!("\"${{{VAR_PASSWD}}}\""),
             "\"motdepasse-litteral-de-test\"",
@@ -1743,12 +1743,12 @@ async fn step_max_duration_ms() {
             )
         };
 
-        // borne trop courte : échec
+        // timeout too short: failure
         let too_short = bench.play(&step(50)).await;
         let text = require_failure(&too_short, "lire", "borne de 50 ms");
         assert!(text.contains("50"), "la borne doit figurer : {text}");
 
-        // borne large : réussi, et la durée mesurée est dans le rapport
+        // generous timeout: succeeds, and the measured duration is in the report
         let large = bench.play(&step(20_000)).await;
         require_success(&large, "borne de 20 s");
         let duration = duration_of(&large, "lire");
@@ -1759,7 +1759,7 @@ async fn step_max_duration_ms() {
         let yaml = ok(large.as_ref(), "rapport").to_yaml();
         assert!(yaml.contains("duree_ms"), "durée écrite dans le rapport : {yaml}");
 
-        // groupe parallele : la borne vaut pour le groupe entier
+        // parallel group: the timeout applies to the whole group
         let branch = format!(
             "        - {{\"target\": \"nos\", \"restconf\": {}, \"expected\": {{\"status\": 200}}}}\n",
             get("/restconf/data/ex:top")
@@ -1811,7 +1811,7 @@ async fn step_restconf_silent_server() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Étape `jsonrpc`
+// Step `jsonrpc`
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-NB-JSONRPC-03
@@ -1892,11 +1892,11 @@ async fn step_jsonrpc_error_type() {
         let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
         let expected = r#"{"erreur_type": "session.invalid_sessionid"}"#;
 
-        // sans connexion : l'erreur de session est celle qui est attendue
+        // without connection: the session error is the one that is expected
         let without_session = step_rpc("echec", "principale", "commit", r#"{"th": 1}"#, expected, "");
         require_success(&bench.play(&without_session).await, "erreur du type attendu");
 
-        // avec connexion : la réponse porte un résultat, l'attente d'une erreur échoue
+        // with connection: the response carries a result, the expectation of an error fails
         let with_session = [
             step_rpc("connexion", "principale", "login", &login_params(), "", ""),
             step_rpc("echec", "principale", "get", r#"{"th": 1}"#, expected, ""),
@@ -1908,7 +1908,7 @@ async fn step_jsonrpc_error_type() {
             "résultat au lieu d'une erreur",
         );
 
-        // une erreur d'un autre type n'est pas celle qui est attendue
+        // an error of another type is not the one that is expected
         let other_type = [
             step_rpc("connexion", "principale", "login", &login_params(), "", ""),
             step_rpc("echec", "principale", "inconnue", "{}", expected, ""),
@@ -1961,7 +1961,7 @@ async fn step_jsonrpc_result_and_cookie_set() {
             require_failure(&bench.play(&login(expected)).await, "connexion", case);
         }
 
-        // un appel qui ne pose pas de cookie ne satisfait pas `cookie_set`
+        // a call that sets no cookie does not satisfy `cookie_set`
         let without_cookie = [
             step_rpc("connexion", "principale", "login", &login_params(), "", ""),
             step_rpc(
@@ -2085,7 +2085,7 @@ async fn step_jsonrpc_cookie_secured() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Étape `cli_ssh`
+// Step `cli_ssh`
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-4
@@ -2252,7 +2252,7 @@ async fn step_cli_ssh_host_key_fingerprint() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn step_cli_ssh_password_never_written() {
     bound(async {
-        // une CLI défectueuse renvoie en écho le mot de passe saisi : le moteur le masque
+        // a faulty CLI echoes the typed password back: the engine masks it
         let bench = SshBench::new(CliSettings {
             colored: false,
             echo_password: true,
@@ -2294,7 +2294,7 @@ async fn step_cli_ssh_password_never_written() {
         );
         without_secret(&capture, &[&bench.password], "sortie capturée");
 
-        // un échec ne montre pas non plus le mot de passe
+        // a failure does not show the password either
         let failure = step_cli(
             "privilege",
             "principale",
@@ -2329,7 +2329,7 @@ async fn step_cli_ssh_session_kept_between_steps() {
             "",
         );
 
-        // deux étapes, une session : le mode `configure` survit entre les deux
+        // two steps, one session: the `configure` mode survives between the two
         require_success(
             &bench
                 .play(&[configure.clone(), validate.clone()].concat())
@@ -2346,7 +2346,7 @@ async fn step_cli_ssh_session_kept_between_steps() {
         })
         .await;
 
-        // échec de la première étape : la session est fermée quand même
+        // failure of the first step: the session is closed anyway
         let failure = step_cli(
             "configurer",
             "principale",
@@ -2361,7 +2361,7 @@ async fn step_cli_ssh_session_kept_between_steps() {
         })
         .await;
 
-        // deux sessions nommées : deux connexions, chacune garde son état
+        // two named sessions: two connections, each keeps its own state
         let has_side = step_cli(
             "a_cote",
             "autre",
@@ -2382,10 +2382,10 @@ async fn step_cli_ssh_session_kept_between_steps() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Étape `parallel`
+// Step `parallel`
 // ---------------------------------------------------------------------------------------
 
-/// Une branche de l'étape `parallel` sur la cible `nos`.
+/// A branch of step `parallel` on the target `nos`.
 fn branch(action: &str, expected: &str) -> String {
     format!("        - {{\"target\": \"nos\", \"restconf\": {action}, \"expected\": {expected}}}\n")
 }
@@ -2491,7 +2491,7 @@ async fn parallel_step_expected_by_branch() {
     .await;
 }
 
-/// Un chiffre de `candidates` figure-t-il juste après un mot qui contient `word` ?
+/// Is a digit of `candidates` placed right after a word that contains `word`?
 fn digit_after(text: &str, word: &str, candidates: &[char]) -> bool {
     let low = text.to_lowercase();
     low.match_indices(word).any(|(start, found)| {
@@ -2510,7 +2510,7 @@ async fn parallel_step_failure_named_branch() {
         let target_server = Arc::clone(&counter);
         let bench = Bench::new(Settings::NORMAL, true, move |_| {
             Arc::new(move |r: &Req| {
-                // la branche 4 (chemin ex:d) échoue à sa 7e répétition
+                // branch 4 (path ex:d) fails at its 7th repetition
                 if r.path() == "/restconf/data/ex:d"
                     && target_server.fetch_add(1, Ordering::SeqCst) + 1 == 7
                 {
@@ -2597,7 +2597,7 @@ fn parallel_step_limits_refused_by_verify() {
         "17 branches : refus attendu avec l'étape et le champ : {branches:?}"
     );
 
-    // le binaire refuse aussi, avec le code 2
+    // the binary also refuses, with code 2
     let output = ok(
         Command::new(env!("CARGO_BIN_EXE_nos-scenario"))
             .arg("--verify")
@@ -2616,7 +2616,7 @@ fn parallel_step_limits_refused_by_verify() {
 // `--verify`
 // ---------------------------------------------------------------------------------------
 
-/// Lance `nos-scenario --verify <path>` ; rend le code et les sorties.
+/// Runs `nos-scenario --verify <path>`; returns the code and the outputs.
 fn verify_binary(path: &Path) -> (i32, String) {
     let output = ok(
         Command::new(env!("CARGO_BIN_EXE_nos-scenario"))
@@ -2673,7 +2673,7 @@ fn verify_valid_scenario_accepted() {
     assert_eq!(code, 0, "dossier des scénarios valides : {text}");
 }
 
-/// (fichier, étape fautive si le défaut est dans une étape, fragments dont l'un doit figurer).
+/// (file, faulty step if the defect is in a step, fragments of which one must appear).
 const INVALID_ONES: &[(&str, Option<&str>, &[&str])] = &[
     ("etape_type_inconnu.yaml", Some("appeler"), &["ftp"]),
     ("restconf_sans_methode.yaml", Some("lire"), &["methode"]),
@@ -2713,7 +2713,7 @@ fn verify_invalid_scenarios_denied() {
             messages(&problems)
         );
 
-        // le binaire refuse (code 2) et imprime une ligne qui cite le fichier et la faute
+        // the binary refuses (code 2) and prints a line that cites the file and the fault
         let (code, text) = verify_binary(&invalid_items.join(file));
         assert_eq!(code, 2, "{file} : code 2 attendu : {text}");
         let marker = step.unwrap_or(fragments[0]).to_lowercase();
@@ -2730,7 +2730,7 @@ fn verify_invalid_scenarios_denied() {
 // exigence: BRIEF-TEST-4
 #[test]
 fn verify_step_denied_on_bad_target() {
-    // le même scénario avec les étapes sur les bonnes cibles est valide
+    // the same scenario with the steps on the right targets is valid
     assert!(problems_file("valides", "portes_valides.yaml").is_empty());
     let invalid_items = fixtures().join("invalides");
     for (file, step, target) in [
@@ -2759,7 +2759,7 @@ fn verify_step_denied_on_bad_target() {
 // exigence: BRIEF-TRACE-1
 #[test]
 fn verify_requirements_denied_as_group() {
-    // témoin : avec des identifiants précis, le même contenu est valide
+    // control: with precise identifiers, the same content is valid
     assert!(problems_file("valides", "portes_valides.yaml").is_empty());
     let invalid_items = fixtures().join("invalides");
     for (file, fragment) in [
@@ -2778,7 +2778,7 @@ fn verify_requirements_denied_as_group() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Secrets et solidité
+// Secrets and robustness
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-SEC-5
@@ -2823,7 +2823,7 @@ fn debug_targets_masked() {
         );
     }
 
-    // comparaison sans Debug : `assert!(a == b)`
+    // comparison without Debug: `assert!(a == b)`
     let still = ok(
         Scenario::parse(&text(&reference), folder),
         "analyse (référence, bis)",
@@ -2857,11 +2857,11 @@ proptest! {
         };
         let folder = Path::new(".");
 
-        // texte quelconque
+        // any text
         let outcome = Scenario::parse(&raw, folder);
         prop_assert!(typee(&outcome), "erreur non typée : {outcome:?}");
 
-        // clés inconnues, types croisés, noms très longs
+        // unknown keys, mixed types, very long names
         let long = "a".repeat(length);
         let croise = format!(
             "version: 1\nname: z\ndescription: d\nexigences: [BRIEF-TEST-4]\ncibles:\n  nos: {{type: http, hote: 127.0.0.1, port: [1], user: admin, mot_de_passe: \"${{V}}\", fingerprint: 5}}\n  {long}: {{type: ssh, hote: {value:?}, port: \"x\"}}\nsteps:\n  - name: {long}b\n    target: nos\n    restconf: {{methode: [GET], path: {{a: 1}}, {key}: {value:?}}}\n    expected: {{status: \"x\", {key}: {value:?}}}\n  - name: c\n    target: nos\n    parallele: {{repetitions: -1, branches: {value:?}}}\n"
@@ -2869,7 +2869,7 @@ proptest! {
         let outcome = Scenario::parse(&croise, folder);
         prop_assert!(typee(&outcome), "erreur non typée : {outcome:?}");
 
-        // un scénario bien formé avec les nouveaux types d'étapes est accepté
+        // a well-formed scenario with the new step types is accepted
         let valid = format!(
             "version: 1\nname: z\ndescription: d\nexigences: [BRIEF-TEST-4]\ncibles:\n  nos: {{type: http, hote: 127.0.0.1, port: 8888, user: admin, mot_de_passe: \"${{V}}\", fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}\n  cli: {{type: ssh, hote: 127.0.0.1, port: 2024, user: admin, mot_de_passe: \"${{V}}\", fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}\nsteps:\n  - name: a\n    target: nos\n    restconf: {{methode: {method}, path: /restconf/data/{word}}}\n    expected: {{statut_parmi: [200, 204]}}\n  - name: b\n    parallele: {{repetitions: {repetitions}, branches: [{{target: nos, restconf: {{methode: GET, path: /restconf/data/{word}}}}}]}}\n  - name: c\n    target: cli\n    cli_ssh: {{lignes: [{word}], timeout_s: 5}}\n"
         );

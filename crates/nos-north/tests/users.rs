@@ -1,20 +1,20 @@
-//! Tests d'acceptation verrouillés (WP425T) : base d'utilisateurs du serveur (`UserBase`) et
-//! `LocalAuthenticator` de `nos-north` (contrat WP402, §2 et §7 ; `users.rs`).
+//! Locked acceptance tests (WP425T): server user base (`UserBase`) and `LocalAuthenticator` of `nos-north`
+//! (WP402 contract, §2 and §7; `users.rs`).
 //!
-//! Écrits contre le CONTRAT FINAL (`src/users.rs`) : mots de passe `argon2id` (19 456 Kio,
-//! 2 passes, parallélisme 1, sel de 16 octets, format PHC), nom inconnu = même calcul qu'un mot de
-//! passe faux (`verification_count_argon2`), clés publiques SSH par empreinte `SHA256:...`, fichier
-//! `0600` à rechargement par date et taille, cache d'identité à clé hachée.
+//! Written against the FINAL CONTRACT (`src/users.rs`): passwords `argon2id` (19,456 KiB,
+//! 2 passes, parallelism 1, 16-byte salt, PHC format), unknown name = same computation as a
+//! wrong password (`verification_count_argon2`), SSH public keys by fingerprint `SHA256:...`, file
+//! `0600` reloaded by date and size, identity cache with hashed key.
 //!
-//! Règles de ces tests :
-//! - aucun mot de passe écrit en dur : tous sont **générés dans le test** (`random_hex`) ;
-//! - les clés publiques `ssh-ed25519` sont **fabriquées par le test** (format `authorized_keys`) à
-//!   partir de deux points de courbe publics (vecteurs de test de la RFC 8032, aucun secret) ;
-//! - le compteur `verification_count_argon2` est global au processus : **chaque test** prend le
-//!   verrou `ARGON2` pour qu'aucun autre calcul ne fausse un compte ;
-//! - aucun test de durée : seul le test du cache attend (1,6 s) l'échéance d'une durée de 1 s ;
-//! - les paramètres `argon2id` du contrat sont fixes (aucun constructeur à paramètres réduits dans
-//!   l'API de WP402) : les tests restent peu nombreux en calculs (la propriété fait 32 cas).
+//! Rules of these tests:
+//! - no password hard-coded: all are **generated in the test** (`random_hex`);
+//! - the public keys `ssh-ed25519` are **built by the test** (`authorized_keys` format) from
+//!   two public curve points (RFC 8032 test vectors, no secret);
+//! - the counter `verification_count_argon2` is global to the process: **each test** takes the
+//!   lock `ARGON2` so that no other computation skews a count;
+//! - no duration test: only the cache test waits (1.6 s) for the deadline of a 1 s duration;
+//! - the `argon2id` parameters of the contract are fixed (no constructor with reduced parameters
+//!   in the WP402 API): the tests stay few in computations (the property runs 32 cases).
 
 #[cfg(test)]
 mod tests {
@@ -40,15 +40,15 @@ mod tests {
 
     // ------------------------------------------------------------------ aides
 
-    /// Verrou commun des tests : `verification_count_argon2` est un compteur global du processus ;
-    /// un autre test qui calcule en même temps fausserait un compte exact.
+    /// Shared test lock: `verification_count_argon2` is a process-wide counter;
+    /// another test computing at the same time would skew an exact count.
     static ARGON2: Mutex<()> = Mutex::new(());
 
     fn lock_argon2() -> MutexGuard<'static, ()> {
         ARGON2.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Texte hexadécimal aléatoire de `n` caractères (horloge, processus, compteur, hasard du système).
+    /// Random hexadecimal text of `n` characters (clock, process, counter, system randomness).
     fn random_hex(n: usize) -> String {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let mut output = String::new();
@@ -71,12 +71,12 @@ mod tests {
         output
     }
 
-    /// Un mot de passe de test, différent à chaque appel.
+    /// A test password, different on each call.
     fn password(label: &str) -> String {
         format!("{label}-{}", random_hex(12))
     }
 
-    /// Dossier temporaire unique, supprimé à la sortie.
+    /// Unique temporary directory, removed on exit.
     struct Folder {
         path: PathBuf,
     }
@@ -98,7 +98,7 @@ mod tests {
             self.path.join("utilisateurs")
         }
 
-        /// Contenu de tous les fichiers du dossier (base, verrou, temporaires), concaténé.
+        /// Contents of all files in the directory (database, lock, temporaries), concatenated.
         fn all_content(&self) -> Vec<u8> {
             let mut everything = Vec::new();
             for entry in std::fs::read_dir(&self.path).unwrap() {
@@ -126,7 +126,7 @@ mod tests {
         base.fingerprint(name)
     }
 
-    /// Vérifie un mot de passe contre l'empreinte actuelle de `name` (inconnu : coût égal, faux).
+    /// Checks a password against the current hash of `name` (unknown user: same cost, false).
     fn verified(base: &UserBase, name: &str, password: &str) -> bool {
         UserBase::verify_fingerprint(fingerprint_of(base, name).as_deref(), password)
     }
@@ -151,9 +151,9 @@ mod tests {
         LocalAuthenticator::new(Arc::new(RwLock::new(base)), Vec::new(), Duration::ZERO, 4)
     }
 
-    // ---- clés publiques SSH fabriquées par le test (format `authorized_keys`, `ssh-ed25519`)
+    // ---- SSH public keys fabricated by the test (format `authorized_keys`, `ssh-ed25519`)
 
-    /// Deux points de courbe publics (vecteurs de test 1 et 2 de la RFC 8032, aucun secret).
+    /// Two public curve points (test vectors 1 and 2 of RFC 8032, no secret).
     const POINT_A: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
     const POINT_B: &str = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
 
@@ -190,7 +190,7 @@ mod tests {
         s
     }
 
-    /// Le blob SSH d'une clé `ssh-ed25519` : chaîne « ssh-ed25519 » puis chaîne de 32 octets.
+    /// The SSH blob of a `ssh-ed25519` key: string "ssh-ed25519" then a 32-byte string.
     fn blob_ed25519(point_hex: &str) -> Vec<u8> {
         let mut blob = Vec::new();
         blob.extend_from_slice(&11u32.to_be_bytes());
@@ -200,12 +200,12 @@ mod tests {
         blob
     }
 
-    /// Ligne `authorized_keys` sans commentaire.
+    /// Line `authorized_keys` without comment.
     fn line_key(point_hex: &str) -> String {
         format!("ssh-ed25519 {}", base64(&blob_ed25519(point_hex), true))
     }
 
-    /// Empreinte `SHA256:...` comme `ssh-keygen -l` (base64 sans remplissage).
+    /// Fingerprint `SHA256:...` as `ssh-keygen -l` (base64 without padding).
     fn fingerprint_key(point_hex: &str) -> String {
         let hash = Sha256::digest(blob_ed25519(point_hex));
         format!("SHA256:{}", base64(&hash, false))
@@ -226,7 +226,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ U-01 à U-04
+    // ------------------------------------------------------------------ U-01 to U-04
 
     #[test]
     fn user_create_then_verify() {
@@ -247,11 +247,11 @@ mod tests {
             !verified(&base, "alice", &good[..good.len() - 1]),
             "mot de passe tronqué accepté"
         );
-        // Utilisateur inconnu : jamais accepté, même avec un mot de passe qui existe ailleurs.
+        // Unknown user: never accepted, even with a password that exists elsewhere.
         assert!(!verified(&base, "zoe", &good));
         assert!(!UserBase::verify_fingerprint(None, &good));
-        // Une empreinte est propre à son mot de passe : celle d'alice ne valide pas le mot de passe
-        // d'un autre utilisateur.
+        // A hash is specific to its password: alice's hash does not validate the password
+        // of another user.
         let mut two = base_with("alice", &good);
         let other = password("autre");
         two.create("bob", &other).unwrap();
@@ -268,7 +268,7 @@ mod tests {
         let base = base_with("alice", &good);
         let fingerprint = base.fingerprint("alice").unwrap();
 
-        // Fonction associée : empreinte factice (nom inconnu) ou vraie empreinte, même compte.
+        // Associated function: dummy hash (unknown name) or real hash, same cost.
         let n0 = verification_count_argon2();
         assert!(!UserBase::verify_fingerprint(None, "x"));
         let n1 = verification_count_argon2();
@@ -282,7 +282,7 @@ mod tests {
         assert!(UserBase::verify_fingerprint(Some(&fingerprint), &good));
         assert_eq!(verification_count_argon2(), n2 + 1);
 
-        // Par l'authentificateur : mêmes comptes, même refus (aucun indice sur le compte).
+        // Through the authenticator: same accounts, same refusal (no hint about the account).
         let auth = local_without_cache(base);
         let prior = verification_count_argon2();
         let unknown = auth
@@ -319,7 +319,7 @@ mod tests {
         let eb = b.fingerprint("alice").unwrap();
         assert!(ea.starts_with("$argon2id$v=19$"), "format PHC : {ea}");
         assert_ne!(ea, eb, "deux créations du même mot de passe : même sel");
-        // `$argon2id$v=19$m=…,t=…,p=…$<salt>$<hash>` avec les paramètres fixés du contrat.
+        // `$argon2id$v=19$m=…,t=…,p=…$<salt>$<hash>` with the fixed contract parameters.
         let fields: Vec<&str> = ea.split('$').collect();
         assert_eq!(fields.len(), 6, "champs PHC : {fields:?}");
         assert_eq!(
@@ -330,19 +330,19 @@ mod tests {
             (ARGON2_MEMORY_KIO, ARGON2_ITERATIONS, ARGON2_PARALLELISM),
             (19_456, 2, 1)
         );
-        // Sel de 16 octets (22 caractères base64 sans remplissage), sortie de 32 octets (43).
+        // Salt of 16 bytes (22 base64 characters without padding), output of 32 bytes (43).
         assert_eq!(fields[4].len(), 22, "sel : {}", fields[4]);
         assert_eq!(fields[5].len(), 43, "hachage : {}", fields[5]);
-        // Le sel diffère aussi d'un utilisateur à l'autre dans la même base.
+        // The salt also differs from one user to another in the same database.
         let mut two = base_with("alice", &good);
         two.create("bob", &good).unwrap();
         assert_ne!(two.fingerprint("alice"), two.fingerprint("bob"));
-        // Rien d'autre que l'empreinte : ni le mot de passe, ni un nom inconnu.
+        // Nothing but the hash: neither the password nor an unknown name.
         assert!(!ea.contains(&good));
         assert!(two.fingerprint("zoe").is_none());
     }
 
-    /// Tampon partagé où écrit le journal `tracing` d'un test.
+    /// Shared buffer where the `tracing` log of a test is written.
     #[derive(Clone)]
     struct Buffer(Arc<Mutex<Vec<u8>>>);
 
@@ -383,7 +383,7 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             let mut base = UserBase::open(&folder.base()).unwrap();
             base.create("alice", &m1).unwrap();
-            // Après un échec (doublon, mot de passe refusé, mot de passe faux), toujours rien en clair.
+            // After a failure (duplicate, password refused, wrong password), never anything in clear text.
             for r in [
                 base.create("alice", &m1),
                 base.create("bob", &too_long),
@@ -418,7 +418,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ U-05 à U-09
+    // ------------------------------------------------------------------ U-05 to U-09
 
     #[test]
     fn user_name_duplicate() {
@@ -428,11 +428,11 @@ mod tests {
         let mut base = base_with("alice", &m1);
         let r = base.create("alice", &m2);
         assert!(is_existing(&r, "alice"), "doublon : {r:?}");
-        // Le doublon ne change rien : l'ancien mot de passe vaut toujours, le nouveau non.
+        // The duplicate changes nothing: the old password still works, the new one does not.
         assert!(verified(&base, "alice", &m1));
         assert!(!verified(&base, "alice", &m2));
         assert_eq!(base.list_entries(), vec!["alice".to_owned()]);
-        // Majuscules : un autre nom (les noms sont sensibles à la casse).
+        // Uppercase: a different name (names are case-sensitive).
         base.create("Alice", &m2).unwrap();
         assert_eq!(base.list_entries(), vec!["Alice".to_owned(), "alice".to_owned()]);
     }
@@ -469,7 +469,7 @@ mod tests {
             );
         }
         assert!(base.list_entries().is_empty(), "aucun nom invalide n'est créé");
-        // Les limites valides : 64 caractères, tout l'alphabet permis, `-` ailleurs qu'au début.
+        // Valid limits: 64 characters, the full allowed alphabet, `-` anywhere but at the start.
         for name in ["a".repeat(64), "Az09._-x".to_owned(), "_a".to_owned()] {
             base.create(&name, &m).unwrap();
         }
@@ -492,7 +492,7 @@ mod tests {
         assert!(!verified(&base, "alice", &m), "supprimé mais se connecte");
         let r = base.delete("alice");
         assert!(is_unknown(&r, "alice"), "deuxième suppression : {r:?}");
-        // Une clé de l'utilisateur supprimé ne sert plus ; recréé, il repart sans clé.
+        // A key of the deleted user no longer works; recreated, the user starts with no key.
         assert!(!base.known_public_key("alice", &line_key(point)));
         assert!(matches!(
             base.public_keys("alice"),
@@ -501,7 +501,7 @@ mod tests {
         base.create("alice", &m).unwrap();
         assert_eq!(base.public_keys("alice").unwrap(), Vec::<String>::new());
         assert!(!base.known_public_key("alice", &line_key(point)));
-        // Recréé, l utilisateur se connecte avec son nouveau mot de passe.
+        // Recreated, the user logs in with the new password.
         let auth = local_without_cache(base);
         assert!(
             auth.verify_password("alice", &m, LOCAL, Listener::Cli)
@@ -520,12 +520,12 @@ mod tests {
         assert!(!verified(&base, "alice", &old), "l'ancien marche encore");
         assert!(verified(&base, "alice", &new), "le nouveau est refusé");
         assert_ne!(base.fingerprint("alice").unwrap(), prior);
-        // Même mot de passe redonné : nouveau sel, donc nouvelle empreinte, et il vaut toujours.
+        // Same password set again: new salt, hence new hash, and it still works.
         let middle = base.fingerprint("alice").unwrap();
         base.change_password("alice", &new).unwrap();
         assert_ne!(base.fingerprint("alice").unwrap(), middle, "sel réutilisé");
         assert!(verified(&base, "alice", &new));
-        // Utilisateur absent, ou mot de passe refusé : rien ne change.
+        // User absent, or password refused: nothing changes.
         let r = base.change_password("zoe", &new);
         assert!(is_unknown(&r, "zoe"), "absent : {r:?}");
         let r = base.change_password("alice", "");
@@ -549,7 +549,7 @@ mod tests {
             "mot de passe recopié dans l'erreur"
         );
         assert!(base.list_entries().is_empty(), "rien n'est créé");
-        // Au plus 1 024 octets : accepté (limite comptée en octets, pas en caractères).
+        // At most 1,024 bytes: accepted (limit counted in bytes, not characters).
         let limit = "z".repeat(PASSWORD_MAX);
         base.create("alice", &limit).unwrap();
         assert!(verified(&base, "alice", &limit));
@@ -557,7 +557,7 @@ mod tests {
         assert!(accents.len() > PASSWORD_MAX && accents.chars().count() <= PASSWORD_MAX);
         let r = base.create("bob", &accents);
         assert!(invalid_reason(&r).is_some(), "octets, pas caractères");
-        // Un mot de passe trop long est refusé AVANT tout hachage (pas de ralentissement possible).
+        // A password that is too long is refused BEFORE any hashing (no possible slowdown).
         let prior = verification_count_argon2();
         let fingerprint = base.fingerprint("alice").unwrap();
         assert!(!UserBase::verify_fingerprint(
@@ -572,7 +572,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(e, NorthError::Authentication { .. }), "{e:?}");
         assert_eq!(verification_count_argon2(), prior, "calcul avant refus");
-        // Changement vers un mot de passe vide ou trop long : refusé aussi.
+        // Change to an empty or too-long password: refused too.
         let mut other = base_with("alice", &limit);
         let r = other.change_password("alice", &too_long);
         assert!(invalid_reason(&r).is_some(), "{r:?}");
@@ -612,12 +612,12 @@ mod tests {
                 "nom {name:?} : {r:?}"
             );
         }
-        // Mot de passe vide : refusé (jamais d'identité).
+        // Empty password: refused (never an identity).
         assert!(
             auth.verify_password("alice", "", address, Listener::Cli)
                 .is_err()
         );
-        // Un nom connu mais non représentable en XML ne passe pas non plus.
+        // A known name that cannot be represented in XML is not accepted either.
         assert!(
             auth.verify_password("a<b", &good, address, Listener::Netconf)
                 .is_err()
@@ -689,13 +689,13 @@ mod tests {
             );
         }
         assert_eq!(base.public_keys("alice").unwrap().len(), 0);
-        // Deux clés : la liste est triée par empreinte.
+        // Two keys: the list is sorted by fingerprint.
         base.add_public_key("alice", &cle_b).unwrap();
         base.add_public_key("alice", &cle_a).unwrap();
         let mut expected = vec![fingerprint_key(POINT_A), fingerprint_key(POINT_B)];
         expected.sort();
         assert_eq!(base.public_keys("alice").unwrap(), expected);
-        // Retrait par empreinte : seule cette clé disparaît.
+        // Removal by fingerprint: only that key disappears.
         base.delete_public_key("alice", &fingerprint_key(POINT_A))
             .unwrap();
         assert!(!base.known_public_key("alice", &cle_a));
@@ -710,7 +710,7 @@ mod tests {
         assert!(is_unknown(&r, "zoe"), "{r:?}");
     }
 
-    // ------------------------------------------------------------------ U-12, fichier
+    // ------------------------------------------------------------------ U-12, file
 
     #[test]
     fn user_persistence_after_reopening() {
@@ -743,7 +743,7 @@ mod tests {
         assert_eq!(base.public_keys("alice").unwrap(), expected);
         assert!(base.known_public_key("alice", &line_key(POINT_A)));
         assert!(base.public_keys("bob").unwrap().is_empty());
-        // Un changement et une suppression sont eux aussi durables.
+        // A change and a deletion are also durable.
         let mut base = base;
         base.delete("bob").unwrap();
         base.change_password("alice", &m2).unwrap();
@@ -751,7 +751,7 @@ mod tests {
         assert_eq!(after.list_entries(), vec!["alice".to_owned()]);
         assert!(verified(&after, "alice", &m2));
         assert!(!verified(&after, "alice", &m1));
-        // Droits du fichier : lui seul peut le lire (`0600`).
+        // File permissions: only the owner can read it (`0600`).
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -773,18 +773,18 @@ mod tests {
         let mut writer = UserBase::open(&folder.base()).unwrap();
         assert!(!reader.reload_if_modified().unwrap(), "rien n'a changé");
         writer.create("alice", &m).unwrap();
-        // Un autre processus a écrit : le lecteur le voit au rechargement, une seule fois.
+        // Another process wrote: the reader sees it on reload, only once.
         assert!(reader.reload_if_modified().unwrap());
         assert_eq!(reader.list_entries(), vec!["alice".to_owned()]);
         assert!(verified(&reader, "alice", &m));
         assert!(!reader.reload_if_modified().unwrap(), "déjà à jour");
-        // Mot de passe changé ailleurs : l'ancien cesse de valoir après rechargement.
+        // Password changed elsewhere: the old one stops working after reload.
         let new = password("nouveau");
         writer.change_password("alice", &new).unwrap();
         assert!(reader.reload_if_modified().unwrap());
         assert!(!verified(&reader, "alice", &m));
         assert!(verified(&reader, "alice", &new));
-        // Base en mémoire (sans fichier) : jamais de rechargement.
+        // In-memory database (no file): never reloaded.
         assert!(!UserBase::empty().reload_if_modified().unwrap());
     }
 
@@ -794,8 +794,8 @@ mod tests {
         let _lock = lock_argon2();
         let folder = Folder::new();
         let (m1, m2) = (password("un"), password("deux"));
-        // Deux « processus » ouvrent la base, puis chacun écrit sans avoir rechargé : l'écriture
-        // relit le fichier sous le verrou, donc aucun changement n'est perdu.
+        // Two "processes" open the database, then each writes without having reloaded: the write
+        // re-reads the file under the lock, so no change is lost.
         let mut first = UserBase::open(&folder.base()).unwrap();
         let mut second = UserBase::open(&folder.base()).unwrap();
         first.create("alice", &m1).unwrap();
@@ -804,7 +804,7 @@ mod tests {
         assert_eq!(reread.list_entries(), vec!["alice".to_owned(), "bob".to_owned()]);
         assert!(verified(&reread, "alice", &m1));
         assert!(verified(&reread, "bob", &m2));
-        // Un doublon créé par l'autre « processus » est vu sous le verrou.
+        // A duplicate created by the other "process" is seen under the lock.
         let r = first.create("bob", &m1);
         assert!(is_existing(&r, "bob"), "doublon entre processus : {r:?}");
     }
@@ -826,7 +826,7 @@ mod tests {
         };
         assert!(matches!(e, NorthError::Io { .. }), "{e:?}");
         assert!(!format!("{e} {e:?}").contains(&marker), "contenu recopié");
-        // Un dossier à la place du fichier : Io aussi.
+        // A directory in place of the file: Io too.
         let path: &Path = &folder.path;
         assert!(UserBase::open(path).is_err());
     }
@@ -895,7 +895,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ U-T22, U-T23 (cache d'identité)
+    // ------------------------------------------------------------------ U-T22, U-T23 (identity cache)
 
     // exigence: RFC8040-2.5-MUST-1
     #[test]
@@ -907,7 +907,7 @@ mod tests {
             a.verify_password("alice", password, LOCAL, Listener::Cli)
         };
 
-        // Un mot de passe vérifié est mémorisé : la seconde vérification ne refait pas `argon2`.
+        // A verified password is memorized: the second check does not recompute `argon2`.
         let (base, auth) = local_with_cache(&pw1, Duration::from_secs(60));
         let n0 = verification_count_argon2();
         let identity = verify(&auth, &pw1).unwrap();
@@ -920,11 +920,11 @@ mod tests {
             n1,
             "cache : pas de nouveau calcul"
         );
-        // Un mauvais mot de passe n'est jamais servi par le cache.
+        // A wrong password is never served by the cache.
         assert!(verify(&auth, &format!("{pw1}x")).is_err());
         assert!(verification_count_argon2() > n1);
 
-        // Changement de mot de passe : l'ancien est refusé tout de suite, le nouveau accepté.
+        // Password change: the old one is refused immediately, the new one accepted.
         base.write()
             .unwrap()
             .change_password("alice", &pw2)
@@ -936,14 +936,14 @@ mod tests {
         assert!(verify(&auth, &pw2).is_ok());
         assert!(verify(&auth, &pw2).is_ok());
 
-        // Suppression de l'utilisateur : refus immédiat, même avec une entrée de cache.
+        // User deletion: immediate refusal, even with a cache entry.
         base.write().unwrap().delete("alice").unwrap();
         assert!(
             verify(&auth, &pw2).is_err(),
             "utilisateur supprimé encore accepté"
         );
 
-        // Après l'échéance, `argon2` est refait.
+        // After the deadline, `argon2` is redone.
         let (_base, short) = local_with_cache(&pw1, Duration::from_secs(1));
         assert!(verify(&short, &pw1).is_ok());
         std::thread::sleep(Duration::from_millis(1_600));
@@ -954,7 +954,7 @@ mod tests {
             "après l'échéance, argon2 doit être refait"
         );
 
-        // `cache_duration` = 0 : jamais de cache.
+        // `cache_duration` = 0: never cache.
         let (_base, sans_cache) = local_with_cache(&pw1, Duration::ZERO);
         assert!(verify(&sans_cache, &pw1).is_ok());
         let prior = verification_count_argon2();
@@ -974,7 +974,7 @@ mod tests {
                 .is_ok()
         );
 
-        // Le `Debug` de l'authentificateur (cache plein) ne montre ni le mot de passe ni l'empreinte.
+        // The `Debug` of the authenticator (full cache) shows neither the password nor the hash.
         let fingerprint = base.read().unwrap().fingerprint("alice").unwrap();
         let display = format!("{auth:?}");
         assert!(!display.contains(&pw), "mot de passe dans le Debug");
@@ -986,9 +986,9 @@ mod tests {
         let displayed_base = format!("{:?}", base.read().unwrap());
         assert!(!displayed_base.contains(&fingerprint) && !displayed_base.contains(&pw));
 
-        // La clé du cache dépend du nom ET du mot de passe : l'entrée de `alice` ne sert ni à un
-        // autre mot de passe, ni à un autre utilisateur, ni à un mot de passe qui n'en diffère que
-        // par la fin (collision de concaténation).
+        // The cache key depends on the name AND the password: the entry of `alice` serves neither
+        // another password, nor another user, nor a password that differs only
+        // by its end (concatenation collision).
         let prior = verification_count_argon2();
         assert!(
             auth.verify_password("alice", &format!("{pw}\0"), LOCAL, Listener::Cli)
@@ -1006,7 +1006,7 @@ mod tests {
             verification_count_argon2() >= prior + 3,
             "chaque tentative qui n'est pas dans le cache calcule argon2"
         );
-        // Le mot de passe juste reste servi par le cache (aucun nouveau calcul).
+        // The correct password is still served by the cache (no new computation).
         let after = verification_count_argon2();
         assert!(
             auth.verify_password("alice", &pw, LOCAL, Listener::Cli)

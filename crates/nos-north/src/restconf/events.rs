@@ -1,4 +1,4 @@
-//! Découverte et encodage des flux RESTCONF Server-Sent Events (WP703).
+//! Discovery and encoding of RESTCONF Server-Sent Events streams (WP703).
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -6,10 +6,10 @@ use axum::response::{IntoResponse, Response};
 pub use crate::errors::RestconfEventError;
 use crate::notifications::{NorthEvent, NorthEventsFlow};
 
-/// Taille maximale d'un événement SSE encodé, en octets.
+/// Maximum size of an encoded SSE event, in bytes.
 pub const SSE_SIZE_MAX: usize = 1024 * 1024;
 
-/// Vérifie le patron `/restconf/streams/{name}` sans interpréter ou allouer le nom.
+/// Checks the `/restconf/streams/{name}` pattern without interpreting or allocating the name.
 pub fn is_flow_path(path: &str) -> bool {
     let Some(name) = path.strip_prefix("/restconf/streams/") else {
         return false;
@@ -17,10 +17,10 @@ pub fn is_flow_path(path: &str) -> bool {
     !name.is_empty() && !name.contains('/') && name.len() <= 256
 }
 
-/// Réponse temporaire tant que WP716 n'a pas raccordé le gestionnaire de souscriptions.
+/// Temporary response until WP716 has connected the subscription manager.
 ///
-/// Le point d'entrée RESTCONF est déjà derrière l'authentification TLS et NACM. Un `503` ne
-/// confirme donc jamais un abonnement qu'aucun producteur ne peut encore servir.
+/// The RESTCONF entry point is already behind TLS and NACM authentication. A `503` never
+/// therefore confirms a subscription that no producer can yet serve.
 pub fn stream_response_unavailable() -> Response {
     Response::builder()
         .status(StatusCode::SERVICE_UNAVAILABLE)
@@ -31,16 +31,16 @@ pub fn stream_response_unavailable() -> Response {
         .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
 }
 
-/// État minimal du serveur nécessaire à la découverte RFC 8040.
+/// Minimal server state needed for RFC 8040 discovery.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerState {
-    /// Indique que le service d'événements est prêt à accepter des abonnements.
+    /// Indicates that the event service is ready to accept subscriptions.
     pub available_events: bool,
-    /// La session de consultation doit avoir été authentifiée et autorisée en amont.
+    /// The read session must have been authenticated and authorized upstream.
     pub session_authorized: bool,
 }
 
-/// Décrit les flux disponibles après autorisation de la session.
+/// Describes the streams available after session authorization.
 pub fn discover_flow(
     state: &ServerState,
 ) -> Result<Vec<NorthEventsFlow>, RestconfEventError> {
@@ -57,11 +57,11 @@ pub fn discover_flow(
     ])
 }
 
-/// Encode le contenu d'une notification RESTCONF complète comme bloc SSE, sans champs `id`/`event`.
+/// Encodes the content of a complete RESTCONF notification as an SSE block, without `id`/`event` fields.
 ///
-/// La sortie doit conserver l'enveloppe `ietf-restconf:notification`, `eventTime` au premier niveau
-/// et le payload XML ou JSON validé par le sérialiseur YANG. La taille complète est validée avant
-/// allocation; `start-time` est le seul curseur de reprise.
+/// The output must keep the `ietf-restconf:notification`, `eventTime` envelope at the first level
+/// and the XML or JSON payload validated by the YANG serializer. The full size is validated before
+/// allocation; `start-time` is the only resume cursor.
 pub fn encoder_sse(event: &NorthEvent) -> Result<String, RestconfEventError> {
     let content = std::str::from_utf8(&event.notification.content)
         .map_err(|_| RestconfEventError::Encoding)?;

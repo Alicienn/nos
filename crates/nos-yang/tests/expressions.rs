@@ -1,10 +1,10 @@
-//! Tests d'acceptation verrouillés (WP224T) : texte des `must`, `when`, `unique`, tables de
-//! préfixes et motifs exposés par le schéma.
+//! Locked acceptance tests (WP224T): text of the `must`, `when`, `unique`, prefix tables and
+//! patterns exposed by the schema.
 //!
-//! Les modèles YANG sont écrits dans ce fichier (chaînes) : `example-lib` et `example-other` (deux
-//! modules qui définissent chacun une feuille `value`), `example-example` (les contraintes), `example-ey`
-//! (autre préfixe ; importe `example-example` et `example-other`, utilise ses `grouping`, l'augmente) et
-//! `example-dev` (déviations de `example-example`).
+//! The YANG models are written in this file (strings): `example-lib` and `example-other` (two
+//! modules that each define a `value` leaf), `example-example` (the constraints), `example-ey`
+//! (another prefix; imports `example-example` and `example-other`, uses their `grouping`, augments it) and
+//! `example-dev` (deviations of `example-example`).
 
 use std::sync::OnceLock;
 
@@ -321,12 +321,12 @@ fn expr_when_child_of_case() {
         assert!(w.parent_context);
         assert_eq!(w.added_nodes, added_items);
     }
-    // L'autre cas n'a pas de `when`.
+    // The other case has no `when`.
     let cc = n("/ex-ex:cfg/ch/cc");
     assert!(cc.conditions_when().is_empty());
     assert!(!cc.a_condition_when());
 
-    // Le `when` d'un `choice` est porté par les nœuds de ses cas.
+    // The `when` of a `choice` is carried by the nodes of its cases.
     let dx = n("/ex-ex:cfg/ch/da");
     let db1 = n("/ex-ex:cfg/ch/db1");
     let choice = vec![dx.schema_path(), db1.schema_path()];
@@ -369,13 +369,13 @@ fn expr_unique_multiple_clauses() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Tables de préfixes et module de définition
+// Prefix tables and defining module
 // ---------------------------------------------------------------------------------------------
 
 #[test]
 fn expr_origin_module_prefixes() {
     // exigence: RFC7950-6.4-MUST-2
-    // `p` vient d'un `grouping` de ex-ex, utilisé par ex-ey qui déclare `x` pour ex-autre.
+    // `p` comes from a `grouping` of ex-ex, used by ex-ey which declares `x` for ex-autre.
     let c = single(n("/ex-ey:util/p").must_constraints(), "must de p");
     assert_eq!(c.text, "/x:valeur > 0");
     assert_eq!(c.module_definition, "ex-ex");
@@ -422,7 +422,7 @@ fn expr_deviation_adds_must() {
         ["base > 0"]
     );
 
-    // `delete must` retire la contrainte.
+    // `delete must` removes the constraint.
     assert_eq!(
         texts(&n_in(with, "/ex-ex:cfg/dv2").must_constraints()),
         ["extra > 0"]
@@ -448,13 +448,13 @@ fn expr_declaration_order() {
 #[test]
 fn expr_definition_module() {
     // exigence: RFC7950-6.4-MUST-2
-    // Le nœud est dans ex-ey (c'est lui qui fait le `uses`) ; l'expression est écrite dans ex-ex.
+    // The node is in ex-ey (it is the one that makes the `uses`); the expression is written in ex-ex.
     let p = n("/ex-ey:util/p");
     assert_eq!(p.module(), "ex-ey");
     let c = single(p.must_constraints(), "must de p");
     assert_eq!(c.module_definition, "ex-ex");
 
-    // Contrainte venue d'un `augment` d'ex-ey sur un nœud d'ex-ex : écrite dans ex-ey.
+    // Constraint coming from a `augment` of ex-ey on a node of ex-ex: written in ex-ey.
     let e1 = n("/ex-ex:cfg/wa/ex-ey:e1");
     let m = single(e1.must_constraints(), "must de e1");
     assert_eq!(m.text, "../ex:mtu > 2");
@@ -472,7 +472,7 @@ fn expr_leafref_no_regression() {
     };
     assert_eq!(t.leafref_path().as_deref(), Some("../mtu"));
     assert_eq!(t.leafref_target(), Some(n("/ex-ex:cfg/w/mtu")));
-    // Le nouvel accesseur ne change pas les deux précédents.
+    // The new accessor does not change the two previous ones.
     assert_eq!(t.leafref_context().map(|c| c.0), Some("ex-ex".to_owned()));
 }
 
@@ -484,7 +484,7 @@ fn expr_context_leafref() {
         None => panic!("{path} n'a pas de type"),
     };
 
-    // Écrit dans un `grouping` de ex-ex, utilisé par ex-ey : préfixes du module d'origine.
+    // Written in a `grouping` of ex-ex, used by ex-ey: prefixes of the original module.
     let t = type_of("/ex-ey:util/r");
     assert_eq!(t.leafref_path().as_deref(), Some("/x:valeur"));
     let (module, table) = match t.leafref_context() {
@@ -496,7 +496,7 @@ fn expr_context_leafref() {
     assert!(a(&table, "xx", "ex-ex"));
     assert!(!a(&table, "x", "ex-autre"));
 
-    // Écrit dans ex-ey lui-même.
+    // Written in ex-ey itself.
     let (module, table) = match type_of("/ex-ey:util/propre").leafref_context() {
         Some(x) => x,
         None => panic!("contexte du leafref absent"),
@@ -505,7 +505,7 @@ fn expr_context_leafref() {
     assert!(a(&table, "x", "ex-autre"));
     assert!(a(&table, "ey", "ex-ey"));
 
-    // Pas un `leafref`.
+    // Not a `leafref`.
     assert_eq!(type_of("/ex-ex:cfg/m1/mtu").leafref_context(), None);
 }
 
@@ -541,7 +541,7 @@ fn expr_text_unicode_and_quotes() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Motifs
+// Patterns
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -567,7 +567,7 @@ fn expr_pattern_invalid() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Concurrence
+// Concurrency
 // ---------------------------------------------------------------------------------------------
 
 #[test]

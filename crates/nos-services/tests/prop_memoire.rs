@@ -1,13 +1,13 @@
-//! Propriétés (`proptest`) de la mémoire de service (WP315T, contrat WP302 §4 et invariants M1 à M5).
+//! Properties (`proptest`) of the service memory (WP315T, contract WP302 §4 and invariants M1 to M5).
 //!
-//! Modèle d'équipement `t-device_ref` inventé (écrit ci-dessous). 1 à 4 équipements, 1 à 5 instances, 0 à
-//! 20 effets par instance. Vocabulaire des effets : `Merge`, `Creation`, `WithoutCreation` sur des
-//! entrées, feuilles et conteneur de présence ; `Deletion` d'une entrée ou d'une feuille (seulement
-//! quand la propriété le permet) ; insertion `First` / `Last` dans la liste ordonnée `rule`.
-//! Chaque instance ne touche une « région » (une entrée de liste d'un équipement) que par un seul
-//! élément : le contrat ne fixe pas l'inverse de plusieurs opérations de suppression ou de
-//! remplacement qui se recouvrent, ni `Replacement` d'un conteneur ou d'une entrée : ils sont exclus
-//! ici. Aucun fichier `proptest-regressions/` : un cas de régression trouvé devient un test ordinaire.
+//! Invented device model `t-device_ref` (written below). 1 to 4 devices, 1 to 5 instances, 0 to
+//! 20 effects per instance. Effect vocabulary: `Merge`, `Creation`, `WithoutCreation` on
+//! entries, leaves and presence container; `Deletion` of an entry or a leaf (only
+//! when the property allows it); insertion `First` / `Last` into the ordered list `rule`.
+//! Each instance touches a "region" (a list entry of a device) through only one
+//! element: the contract does not fix the reverse of several overlapping delete or
+//! replace operations, nor `Replacement` of a container or an entry: they are excluded
+//! here. No `proptest-regressions/` file: a regression case found becomes an ordinary test.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -48,7 +48,7 @@ const DESCS: [&str; 3] = ["x", "y", "z"];
 const GROUPS: [&str; 4] = ["a", "b", "c", "d"];
 const ACTIONS: [&str; 2] = ["a", "b"];
 
-// --- Aides (aucune assertion : elles sont dans les propriétés) ---
+// --- Helpers (no assertion: they are in the properties) ---
 
 trait Expected<T> {
     fn expected(self) -> T;
@@ -100,7 +100,7 @@ fn dev_name(i: usize) -> String {
     format!("r{}", i + 1)
 }
 
-// --- Générateurs ---
+// --- Generators ---
 
 #[derive(Debug, Clone)]
 struct SpecIf {
@@ -170,7 +170,7 @@ impl ItemSpec {
         )
     }
 
-    /// La région touchée : (équipement, famille, clé).
+    /// The touched region: (device, family, key).
     fn region(&self, neq: usize) -> (usize, u8, u8) {
         match self {
             ItemSpec::Writes { eq, key, .. }
@@ -280,14 +280,14 @@ fn keys_order() -> impl Strategy<Value = Vec<u32>> {
     prop::collection::vec(any::<u32>(), 5)
 }
 
-/// Permutation de `0..n` déduite des clés.
+/// Permutation of `0..n` derived from the keys.
 fn permutation(keys: &[u32], n: usize) -> Vec<usize> {
     let mut v: Vec<usize> = (0..n).collect();
     v.sort_by_key(|i| (keys.get(*i).copied().unwrap_or(0), *i));
     v
 }
 
-// --- Construction des configs et des effets ---
+// --- Building the configs and the effects ---
 
 fn config_of(spec: &SpecBase) -> DataTree {
     let mut a = DataTree::new(ctx());
@@ -444,7 +444,7 @@ fn effects_item(it: &ItemSpec, neq: usize) -> Vec<DeviceEffect> {
     output
 }
 
-/// Effets d'une instance : une seule écriture par région, au plus 20 effets.
+/// Effects of an instance: a single write per region, at most 20 effects.
 fn effects_instance(items: &[ItemSpec], neq: usize, del: bool) -> Effects {
     let mut seen_items = BTreeSet::new();
     let mut all = Vec::new();
@@ -461,8 +461,8 @@ fn effects_instance(items: &[ItemSpec], neq: usize, del: bool) -> Effects {
     Effects::new(all)
 }
 
-/// Ramène un élément à la région du profil `profile` : interface `e<profile>`, règle `5 + profile`
-/// (une entrée absente de toute config de départ).
+/// Brings an element back to the region of profile `profile`: interface `e<profile>`, rule `5 + profile`
+/// (an entry absent from every starting config).
 fn normalize(it: &ItemSpec, profile: usize) -> ItemSpec {
     let key = u8::try_from(profile).unwrap_or(0);
     let mut it = it.clone();
@@ -475,7 +475,7 @@ fn normalize(it: &ItemSpec, profile: usize) -> ItemSpec {
     it
 }
 
-/// Tous les nœuds comptés que les effets peuvent toucher (sans les feuilles clés).
+/// All counted nodes that the effects can touch (without the key leaves).
 fn universe(neq: usize) -> Vec<(String, String)> {
     let mut v = Vec::new();
     for e in 0..neq {
@@ -498,7 +498,7 @@ fn universe(neq: usize) -> Vec<(String, String)> {
     v
 }
 
-/// Écarts à l'invariant des compteurs (M2) ; `None` si tout va bien.
+/// Deviations from the counter invariant (M2); `None` if all is well.
 fn violation_counters(
     m: &ServiceMemory,
     base: &DevicesState,
@@ -534,7 +534,7 @@ fn violation_counters(
     None
 }
 
-/// `true` si `net` est exactement `diff(prior, après)` pour les équipements qui ont changé.
+/// `true` if `net` is exactly `diff(prior, après)` for the devices that changed.
 fn net_conformant(
     prior: &DevicesState,
     after: &DevicesState,
@@ -586,8 +586,8 @@ proptest! {
         let prior = configs.clone();
         let mut m = ServiceMemory::new_value();
         let n = choice.len();
-        // Chaque instance reprend les effets d'un profil : deux instances du même profil ont des
-        // effets identiques, deux profils différents touchent des nœuds disjoints.
+        // Each instance takes over the effects of a profile: two instances of the same profile have
+        // identical effects; two different profiles touch disjoint nodes.
         for (k, c) in choice.iter().enumerate() {
             let profile = c % profiles.len();
             let elements: Vec<ItemSpec> =
@@ -686,7 +686,7 @@ proptest! {
             let net = m.record(&id(k), &mut configs, &effects).map_err(failure)?;
             prop_assert!(net_conformant(&prior, &configs, &net)?);
         }
-        // L'inverse : toutes les instances sans suppression, ou l'instance seule.
+        // The inverse: all instances without deletion, or the single instance.
         if !del || instances.len() == 1 {
             for k in permutation(&keys, instances.len()) {
                 let prior = configs.clone();
@@ -723,7 +723,7 @@ proptest! {
         }
         let mut reread_entry = ServiceMemory::since_annexes(&annexes).map_err(failure)?;
         prop_assert_eq!(&reread_entry, &m);
-        // La mémoire reconstruite défait les instances restantes comme l'originale.
+        // The rebuilt memory undoes the remaining instances just like the original.
         let (mut c_a, mut c_b) = (configs.clone(), configs);
         for k in order.iter().skip(nb_inverses) {
             m.inverse(&id(*k), &mut c_a).map_err(failure)?;

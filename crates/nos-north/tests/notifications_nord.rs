@@ -1,4 +1,4 @@
-//! Tests d’acceptation des flux de notifications nord.
+//! Acceptance tests for the northbound notification streams.
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use nos_north::notifications::{

@@ -1,13 +1,13 @@
-//! Tests d'acceptation (WP212T) : empreintes de branche et `branches_different` de `nos-store`.
+//! Acceptance tests (WP212T): branch fingerprints and `branches_different` of `nos-store`.
 //!
-//! Les signatures et les règles viennent du contrat J2 `WP202-contrat-j2-store.md` (§3) et des
-//! signatures de `crates/nos-store/src/fingerprints.rs` ; là où la spec du paquet et le contrat
-//! divergent, le test suit le contrat (voir le rapport). Le format `nos-branch-v1` est recalculé
-//! ici avec `sha2` pour ancrer les empreintes de référence.
+//! The signatures and rules come from the J2 contract `WP202-contrat-j2-store.md` (§3) and from
+//! the signatures of `crates/nos-store/src/fingerprints.rs`; where the package spec and the contract diverge,
+//! the test follows the contract (see the report). The `nos-branch-v1` format is
+//! recomputed here with `sha2` to anchor the reference fingerprints.
 //!
-//! Le module YANG de test est celui de la spec, plus une feuille `ttl` avec une valeur par défaut
-//! (pour tester la marque « défaut » : une marque se pose seulement sur une vraie valeur par
-//! défaut). La feuille `ttl` n'entre dans aucun vecteur de référence.
+//! The test YANG module is that of the spec, plus a `ttl` leaf with a
+//! default value (to test the "default" mark: a mark is only set on
+//! a real default value). The `ttl` leaf enters no reference vector.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -48,7 +48,7 @@ module ex-st {
 }
 "#;
 
-/// Même module avec une révision : une autre empreinte de schéma.
+/// Same module with a revision: another schema fingerprint.
 const EXAMPLE_ST_REVISION: &str = r#"
 module ex-st {
   yang-version 1.1; namespace "urn:nos:test:ex-st"; prefix st;
@@ -118,13 +118,13 @@ fn leaf(name: &str, f: &str) -> String {
     format!("{}/{f}", iface(name))
 }
 
-/// Définit une feuille (crée les parents).
+/// Defines a leaf (creates the parents).
 fn def(a: &mut DataTree, path: &str, value: &str) {
     succeeded(a.define_text(&cur_path(path), value), path);
 }
 
-/// Config de test : interfaces `(name, description, mtu)` ; une chaîne vide veut dire « absente ».
-/// Les feuilles sont posées dans l'ordre donné.
+/// Test config: interfaces `(name, description, mtu)`; an empty string means "absent".
+/// The leaves are set in the given order.
 fn cfg(interfaces: &[(&str, &str, &str)]) -> DataTree {
     let mut a = DataTree::new(ctx());
     for (name, description, mtu) in interfaces {
@@ -147,7 +147,7 @@ fn root(a: &DataTree) -> Option<BranchFingerprint> {
     fingerprint_tree(a, &DataPath::root())
 }
 
-/// Empreinte qui doit exister.
+/// Fingerprint that must exist.
 fn exists(e: Option<BranchFingerprint>, what: &str) -> BranchFingerprint {
     match e {
         Some(v) => v,
@@ -155,7 +155,7 @@ fn exists(e: Option<BranchFingerprint>, what: &str) -> BranchFingerprint {
     }
 }
 
-// --- le format `nos-branch-v1`, recalculé -----------------------------------------------------
+// --- the `nos-branch-v1` format, recomputed -----------------------------------------------------
 
 fn sequence(label: u8, name: &str, value: &str, children: &[[u8; 32]]) -> [u8; 32] {
     let mut h = Sha256::new();
@@ -176,7 +176,7 @@ fn hex(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|o| format!("{o:02x}")).collect()
 }
 
-/// Dossier temporaire unique, supprimé à la fin du test (même en cas d'échec).
+/// Unique temporary directory, deleted at the end of the test (even on failure).
 struct Folder(PathBuf);
 
 impl Folder {
@@ -202,7 +202,7 @@ impl Drop for Folder {
     }
 }
 
-/// Écrit un commit de `r1` qui amène sa config à `target` ; `current` = (version, arbre) actuels.
+/// Writes a commit of `r1` that brings its config to `target`; `current` = current (version, tree).
 fn write_r1(store: &Store, current: &mut (Option<u64>, DataTree), target: &DataTree) {
     let mut changes = Vec::new();
     if current.0.is_none() {
@@ -233,7 +233,7 @@ fn empty() -> DataTree {
 }
 
 // ---------------------------------------------------------------------------------------------
-// empreinte_arbre : ce qui compte et ce qui ne compte pas
+// empreinte_arbre: what counts and what does not
 // ---------------------------------------------------------------------------------------------
 
 // exigence: BRIEF-SIG-3
@@ -248,7 +248,7 @@ fn fingerprint_same_content_different_orders() {
     def(&mut a, "/ex-st:conf/tag[.='x']", "x");
     def(&mut a, "/ex-st:conf/tag[.='y']", "y");
 
-    // Même contenu, inséré dans l'ordre inverse, feuilles comprises.
+    // Same content, inserted in reverse order, leaves included.
     let mut b = DataTree::new(ctx());
     def(&mut b, "/ex-st:conf/tag[.='y']", "y");
     def(&mut b, "/ex-st:conf/tag[.='x']", "x");
@@ -278,7 +278,7 @@ fn fingerprint_change_local() {
     let mut after = prior.clone();
     def(&mut after, &leaf("eth0", "description"), "a2");
 
-    // La feuille, ses ancêtres et la racine changent.
+    // The leaf, its ancestors and the root change.
     for path in [
         leaf("eth0", "description"),
         iface("eth0"),
@@ -292,7 +292,7 @@ fn fingerprint_change_local() {
         exists(root(&prior), "racine"),
         exists(root(&after), "racine")
     );
-    // Les branches sœurs ne changent pas.
+    // Sibling branches do not change.
     for path in [
         leaf("eth0", "mtu"),
         leaf("eth0", "name"),
@@ -308,7 +308,7 @@ fn fingerprint_change_local() {
 // exigence: BRIEF-SIG-3
 #[test]
 fn fingerprint_depends_on_node_name() {
-    // Même valeur « 5 » dans deux feuilles de noms différents : empreintes différentes.
+    // Same value "5" in two leaves with different names: different fingerprints.
     let mut a = cfg(&[("eth0", "", "")]);
     def(&mut a, &leaf("eth0", "description"), "5");
     let mut b = cfg(&[("eth0", "", "")]);
@@ -320,8 +320,8 @@ fn fingerprint_depends_on_node_name() {
         exists(fp(&a, &iface("eth0")), "entrée a"),
         exists(fp(&b, &iface("eth0")), "entrée b")
     );
-    // Le chemin n'entre pas dans l'empreinte : deux feuilles de même nom, même valeur et même
-    // schéma, à deux endroits, ont la même empreinte.
+    // The path does not enter the fingerprint: two leaves with the same name,
+    // same value and same schema, at two places, have the same fingerprint.
     let c = cfg(&[("eth0", "x", ""), ("eth1", "x", "")]);
     assert_eq!(
         fp(&c, &leaf("eth0", "description")),
@@ -337,7 +337,7 @@ fn fingerprint_list_ordered_by_user() {
     succeeded(a.create(&cur_path("/ex-st:conf/regle[id='1']")), "règle 1");
     succeeded(a.create(&cur_path("/ex-st:conf/regle[id='2']")), "règle 2");
     let mut b = a.clone();
-    // On échange les deux entrées : la 2 passe en tête.
+    // We swap the two entries: the 2 comes first.
     succeeded(
         b.place(&cur_path("/ex-st:conf/regle[id='2']"), Position::First),
         "placer",
@@ -345,13 +345,13 @@ fn fingerprint_list_ordered_by_user() {
     assert_ne!(fp(&a, CONF), fp(&b, CONF));
     assert!(fp(&a, CONF).is_some() && fp(&b, CONF).is_some());
     assert_ne!(root(&a), root(&b));
-    // Le contenu de chaque entrée n'a pas changé, seule leur position.
+    // The content of each entry has not changed, only their position.
     assert_eq!(
         fp(&a, "/ex-st:conf/regle[id='1']"),
         fp(&b, "/ex-st:conf/regle[id='1']")
     );
     assert!(fp(&a, "/ex-st:conf/regle[id='1']").is_some());
-    // Une troisième entrée créée dans l'ordre inverse donne aussi l'ordre inverse.
+    // A third entry created in reverse order also gives reverse order.
     let mut c = DataTree::new(ctx());
     succeeded(c.create(&cur_path("/ex-st:conf/regle[id='2']")), "règle 2");
     succeeded(c.create(&cur_path("/ex-st:conf/regle[id='1']")), "règle 1");
@@ -369,7 +369,7 @@ fn fingerprint_list_ordered_by_system() {
     assert_eq!(fp(&a, CONF), fp(&b, CONF));
     assert_eq!(fp(&a, CONF), fp(&c, CONF));
     assert_eq!(root(&a), root(&b));
-    // Une entrée de moins ou une description de plus : l'empreinte change.
+    // One fewer entry or one more description: the fingerprint changes.
     let d = cfg(&[("eth0", "a", ""), ("eth1", "b", "")]);
     assert_ne!(fp(&a, CONF), fp(&d, CONF));
 }
@@ -378,15 +378,15 @@ fn fingerprint_list_ordered_by_system() {
 #[test]
 fn fingerprint_path_absent() {
     let a = cfg(&[("eth0", "a", "")]);
-    // Chemins valides mais absents : `None`, pas d'erreur.
+    // Valid but absent paths: `None`, no error.
     assert_eq!(fp(&a, &iface("eth9")), None);
     assert_eq!(fp(&a, &leaf("eth0", "mtu")), None);
     assert_eq!(fp(&a, "/ex-st:conf/tag[.='zzz']"), None);
     assert_eq!(fp(&a, "/ex-st:conf/regle[id='7']"), None);
-    // L'arbre vide n'a pas de conteneur `conf`, mais il a une racine.
+    // The empty tree has no `conf` container, but it has a root.
     assert_eq!(fp(&empty(), CONF), None);
     assert!(root(&empty()).is_some());
-    // Même réponse par le magasin : `Ok(None)` pour une branche absente (le schéma est connu).
+    // Same answer through the store: `Ok(None)` for an absent branch (the schema is known).
     let store = succeeded(Store::in_memory(), "magasin");
     let mut current = (None, empty());
     write_r1(&store, &mut current, &a);
@@ -403,12 +403,12 @@ fn fingerprint_path_absent() {
 #[test]
 fn fingerprint_path_outside_schema() {
     let a = cfg(&[("eth0", "a", "")]);
-    // Hors schéma (nom inconnu, clé manquante, liste sans prédicat) : `None` pour la fonction pure.
+    // Out of schema (unknown name, missing key, list without predicate): `None` for the pure function.
     assert_eq!(fp(&a, "/ex-st:inconnu"), None);
     assert_eq!(fp(&a, &leaf("eth0", "inconnue")), None);
     assert_eq!(fp(&a, "/ex-st:conf/interface"), None);
     assert_eq!(fp(&a, "/ex-st:conf/interface[autre='x']"), None);
-    // Par le magasin, c'est `InvalidPath` (le schéma est connu : on distingue).
+    // Through the store, it is `InvalidPath` (the schema is known: we distinguish).
     let store = succeeded(Store::in_memory(), "magasin");
     let mut current = (None, empty());
     write_r1(&store, &mut current, &a);
@@ -424,7 +424,7 @@ fn fingerprint_path_outside_schema() {
             "{path} : {r:?}"
         );
     }
-    // Le chemin vide est toujours valide.
+    // The empty path is always valid.
     let root_m = store.fingerprint_branch(&id("r1"), n(1), &DataPath::root(), &schema);
     assert!(matches!(root_m, Ok(Some(_))));
 }
@@ -441,17 +441,17 @@ fn fingerprint_text_format() {
             .chars()
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
     );
-    // Aller-retour exact.
+    // Exact round trip.
     let reread_entry: BranchFingerprint = succeeded(text.parse(), "relecture");
     assert_eq!(reread_entry, e);
-    // Les majuscules sont acceptées ; on relit les mêmes octets.
+    // Uppercase letters are accepted; we read back the same bytes.
     let uppercase_chars: BranchFingerprint = succeeded(text.to_ascii_uppercase().parse(), "majuscules");
     assert_eq!(uppercase_chars, e);
-    // Octets connus.
+    // Known bytes.
     let b = BranchFingerprint::from_bytes([0xAB; 32]);
     assert_eq!(b.to_string(), "ab".repeat(32));
     assert_eq!(b.bytes(), &[0xAB; 32]);
-    // Refus : 63 chiffres, 65 chiffres, `g`, texte vide, espace final, préfixe, retour à la ligne.
+    // Refusals: 63 digits, 65 digits, `g`, empty text, trailing space, prefix, line break.
     let refused_items = [
         "a".repeat(63),
         "a".repeat(65),
@@ -474,9 +474,9 @@ fn fingerprint_text_format() {
 // exigence: BRIEF-TECH-8
 #[test]
 fn fingerprint_reference_vector() {
-    // Arbre fixe : `conf` contient `interface[name='eth0']` avec `mtu` = 1500.
+    // Fixed tree: `conf` contains `interface[name='eth0']` with `mtu` = 1500.
     let a = cfg(&[("eth0", "", "1500")]);
-    // 1. L'octet-suite du contrat (§3.2), recalculée ici.
+    // 1. The byte sequence of the contract (§3.2), recomputed here.
     let mtu = sequence(0x03, "ex-st:mtu", "1500", &[]);
     let name = sequence(0x03, "ex-st:name", "eth0", &[]);
     let entry = sequence(0x02, "ex-st:interface", "", &[name, mtu]);
@@ -485,8 +485,8 @@ fn fingerprint_reference_vector() {
     let tag = sequence(0x04, "ex-st:tag", "bonjour", &[]);
     let flag = sequence(0x03, "ex-st:flag", "", &[]);
     let tree_empty = sequence(0x00, "", "", &[]);
-    // 2. Elle donne les empreintes de la proposition (ancre du format : une dérive de l'algorithme
-    //    change toutes les empreintes d'un coup).
+    // 2. It gives the fingerprints of the proposal (format anchor: a drift in the algorithm
+    //    changes all the fingerprints at once).
     assert_eq!(
         hex(&mtu),
         "001964c53b6513553333ba22204bc101ab5f0b8a082545ba1f081f5aa208a796"
@@ -519,7 +519,7 @@ fn fingerprint_reference_vector() {
         hex(&tree_empty),
         "1fbdfb5cbede99bf072ecf30603967c295d7ece41f91726ac7406dd15efca09a"
     );
-    // 3. Le code rend ces mêmes empreintes.
+    // 3. The code returns these same fingerprints.
     let lu = |t: &DataTree, c: &str| exists(fp(t, c), c).to_string();
     assert_eq!(lu(&a, &leaf("eth0", "mtu")), hex(&mtu));
     assert_eq!(lu(&a, &leaf("eth0", "name")), hex(&name));
@@ -533,7 +533,7 @@ fn fingerprint_reference_vector() {
         exists(root(&empty()), "racine vide").to_string(),
         hex(&tree_empty)
     );
-    // Entrée de liste de feuilles (étiquette 0x04).
+    // Leaf-list entry (tag 0x04).
     let mut with_tag = empty();
     def(&mut with_tag, "/ex-st:conf/tag[.='bonjour']", "bonjour");
     assert_eq!(lu(&with_tag, "/ex-st:conf/tag[.='bonjour']"), hex(&tag));
@@ -583,7 +583,7 @@ fn fingerprint_stable_after_reopening() {
             store.fingerprint_branch(&id("r1"), n(1), c, &schema),
             "empreinte_branche",
         );
-        // Le magasin rend la même chose que la fonction pure sur l'arbre écrit.
+        // The store returns the same as the pure function on the written tree.
         assert_eq!(e, fingerprint_tree(&a, c), "{c}");
         assert!(e.is_some());
         prior.push(e);
@@ -613,7 +613,7 @@ fn fingerprint_past_version_from_snapshot() {
     def(&mut v3, &leaf("eth1", "mtu"), "9000");
     let mut current = (None, empty());
     write_r1(&store, &mut current, &v1);
-    // Instantané pris après le commit 1 : il ne verra jamais les suivants.
+    // Snapshot taken after commit 1: it will never see the following ones.
     let vue1 = succeeded(store.reading(), "instantané 1");
     write_r1(&store, &mut current, &v2);
     write_r1(&store, &mut current, &v3);
@@ -626,25 +626,25 @@ fn fingerprint_past_version_from_snapshot() {
             "empreinte_branche",
         )
     };
-    // L'empreinte à la version 1 est celle de la version 1, pas de l'actuelle.
+    // The fingerprint at version 1 is that of version 1, not the current one.
     assert_eq!(read(&view, 1, &mtu), fp(&v1, &leaf("eth0", "mtu")));
     assert_eq!(read(&view, 2, &mtu), fp(&v2, &leaf("eth0", "mtu")));
     assert_eq!(read(&view, 3, &mtu), fp(&v3, &leaf("eth0", "mtu")));
     assert_ne!(read(&view, 1, &mtu), read(&view, 3, &mtu));
     assert!(read(&view, 1, &mtu).is_some());
-    // Même sens que `read_version` : l'état juste après le commit, même s'il ne touche pas la
-    // branche (le commit 3 ne touche pas `eth0/mtu`).
+    // Same meaning as `read_version`: the state just after the commit, even if it does not touch the
+    // branch (commit 3 does not touch `eth0/mtu`).
     assert_eq!(read(&view, 3, &mtu), read(&view, 2, &mtu));
-    // Une branche qui n'existait pas encore : `Ok(None)`.
+    // A branch that did not exist yet: `Ok(None)`.
     let eth1 = cur_path(&iface("eth1"));
     assert_eq!(read(&view, 1, &eth1), None);
     assert_eq!(read(&view, 2, &eth1), None);
     assert!(read(&view, 3, &eth1).is_some());
-    // Racine : change à chaque commit qui touche la config.
+    // Root: changes at each commit that touches the config.
     let r = DataPath::root();
     assert_ne!(read(&view, 1, &r), read(&view, 2, &r));
     assert_ne!(read(&view, 2, &r), read(&view, 3, &r));
-    // Version inconnue : `UnknownCommit`, même pour un équipement inconnu.
+    // Unknown version: `UnknownCommit`, even for an unknown device.
     for (e, number) in [("r1", 0u64), ("r1", 4), ("r9", 0), ("r9", 4)] {
         let rr = view.fingerprint_branch(&id(e), n(number), &mtu, &schema);
         assert!(
@@ -652,16 +652,16 @@ fn fingerprint_past_version_from_snapshot() {
             "{e} {number} : {rr:?}"
         );
     }
-    // Équipement inconnu : `Ok(None)` ; chemin hors schéma : `InvalidPath` avant ce contrôle.
+    // Unknown device: `Ok(None)`; path out of schema: `InvalidPath` before this check.
     let unknown = view.fingerprint_branch(&id("r9"), n(1), &mtu, &schema);
     assert!(matches!(unknown, Ok(None)));
     let out = view.fingerprint_branch(&id("r9"), n(1), &cur_path("/ex-st:inconnu"), &schema);
     assert!(matches!(out, Err(StorageError::InvalidPath { .. })));
-    // L'instantané 1 est figé : il répond pour la version 1 comme `view`, et ne connaît pas la 2.
+    // Snapshot 1 is frozen: it answers for version 1 as `view`, and does not know 2.
     assert_eq!(read(&vue1, 1, &mtu), read(&view, 1, &mtu));
     let future = vue1.fingerprint_branch(&id("r1"), n(2), &mtu, &schema);
     assert!(matches!(future, Err(StorageError::UnknownCommit { .. })));
-    // Le magasin répond comme l'instantané.
+    // The store answers like the snapshot.
     let m1 = succeeded(
         store.fingerprint_branch(&id("r1"), n(1), &mtu, &schema),
         "magasin",
@@ -673,7 +673,7 @@ fn fingerprint_past_version_from_snapshot() {
 #[test]
 fn fingerprint_ignores_default_brand() {
     let path = leaf("eth0", "ttl");
-    // `ttl` vaut 64 : marqué « défaut » d'un côté, valeur explicite de l'autre.
+    // `ttl` is 64: marked "default" on one side, explicit value on the other.
     let mut brand = cfg(&[("eth0", "a", "")]);
     succeeded(
         brand.define_default(&cur_path(&path), DataValue::Uint8(64)),
@@ -687,7 +687,7 @@ fn fingerprint_ignores_default_brand() {
             .obtain(&cur_path(&path))
             .is_some_and(|v| !v.is_default())
     );
-    // Même empreinte pour le nœud, son entrée, `conf` et la racine.
+    // Same fingerprint for the node, its entry, `conf` and the root.
     assert!(fp(&brand, &path).is_some());
     assert_eq!(fp(&brand, &path), fp(&ordinary, &path));
     assert_eq!(
@@ -696,14 +696,14 @@ fn fingerprint_ignores_default_brand() {
     );
     assert_eq!(fp(&brand, CONF), fp(&ordinary, CONF));
     assert_eq!(root(&brand), root(&ordinary));
-    // Mais la valeur compte : 65 donne une autre empreinte.
+    // But the value matters: 65 gives another fingerprint.
     let mut other = cfg(&[("eth0", "a", "")]);
     def(&mut other, &path, "65");
     assert_ne!(fp(&brand, &path), fp(&other, &path));
 }
 
 // ---------------------------------------------------------------------------------------------
-// branches_differentes
+// different_branches
 // ---------------------------------------------------------------------------------------------
 
 fn is_sorted_without_duplicate(v: &[DataPath]) -> bool {
@@ -714,7 +714,7 @@ fn is_sorted_without_duplicate(v: &[DataPath]) -> bool {
 #[test]
 fn branches_different_exact() {
     let a = cfg(&[("eth0", "a", "1500"), ("eth1", "b", ""), ("eth2", "c", "")]);
-    // Trois différences : description de eth0 changée, mtu de eth1 créée, entrée eth2 supprimée.
+    // Three differences: description of eth0 changed, mtu of eth1 created, eth2 entry removed.
     let b = cfg(&[("eth0", "a2", "1500"), ("eth1", "b", "9000")]);
     let expected = succeeded(diff(&a, &b), "différence").touched_paths();
     let lu = succeeded(
@@ -731,9 +731,9 @@ fn branches_different_exact() {
     ] {
         assert!(lu.contains(&cur_path(&path)), "{path} manque dans {lu:?}");
     }
-    // Rien d'autre : eth0/mtu n'a pas changé.
+    // Nothing else: eth0/mtu has not changed.
     assert!(!lu.contains(&cur_path(&leaf("eth0", "mtu"))));
-    // Dans l'autre sens, mêmes chemins (la différence est symétrique en chemins).
+    // In the other direction, same paths (the difference is symmetric in paths).
     let inverse = succeeded(
         branches_different(&b, &a, &DataPath::root()),
         "branches_different",
@@ -772,7 +772,7 @@ fn branches_different_sub_tree() {
     let a = cfg(&[("eth0", "a", "1500"), ("eth1", "b", "")]);
     let b = cfg(&[("eth0", "a2", "1500"), ("eth1", "b", "9000")]);
     let everything = succeeded(diff(&a, &b), "différence").touched_paths();
-    // Seulement les différences sous `sub`.
+    // Only the differences under `sub`.
     for sub in [iface("eth0"), iface("eth1"), leaf("eth0", "description")] {
         let s = cur_path(&sub);
         let expected: Vec<DataPath> = everything
@@ -791,7 +791,7 @@ fn branches_different_sub_tree() {
     );
     assert!(eth0.contains(&cur_path(&leaf("eth0", "description"))));
     assert!(!eth0.contains(&cur_path(&leaf("eth1", "mtu"))));
-    // Une branche qui n'a pas changé : liste vide.
+    // A branch that has not changed: empty list.
     let nothing = succeeded(
         branches_different(&a, &b, &cur_path(&leaf("eth0", "mtu"))),
         "branches_different",
@@ -807,19 +807,19 @@ fn branches_different_sub_tree() {
 // exigence: NSO-TXN-CONCURRENCE-04
 #[test]
 fn branches_different_ancestor() {
-    // Contrat §3.3, règle 6 : un changement plus haut que `sub` est rendu sous la forme de `sub`
-    // lui-même, et seulement si l'empreinte de `sub` diffère.
+    // Contract §3.3, rule 6: a change above `sub` is returned as
+    // `sub` itself, and only if the fingerprint of `sub` differs.
     let sub = cur_path(&leaf("eth0", "description"));
-    // Suppression de l'entrée qui contient `sub` : `sub` a disparu.
+    // Removal of the entry that contains `sub`: `sub` has disappeared.
     let a = cfg(&[("eth0", "a", ""), ("eth1", "b", "")]);
     let b = cfg(&[("eth1", "b", "")]);
     let l = succeeded(branches_different(&a, &b, &sub), "branches_different");
     assert_eq!(l, vec![sub.clone()]);
-    // Création de l'entrée qui contient `sub`.
+    // Creation of the entry that contains `sub`.
     let l = succeeded(branches_different(&b, &a, &sub), "branches_different");
     assert_eq!(l, vec![sub.clone()]);
-    // Déplacement d'un ancêtre dans une liste `ordered-by user` : le contenu de `sub` ne change
-    // pas, donc rien n'est rendu.
+    // Moving an ancestor into a `ordered-by user` list: the content
+    // of `sub` does not change, so nothing is returned.
     let mut c = DataTree::new(ctx());
     succeeded(c.create(&cur_path("/ex-st:conf/regle[id='1']")), "règle 1");
     succeeded(c.create(&cur_path("/ex-st:conf/regle[id='2']")), "règle 2");
@@ -834,7 +834,7 @@ fn branches_different_ancestor() {
     let key = cur_path("/ex-st:conf/regle[id='1']/id");
     let l = succeeded(branches_different(&c, &d, &key), "branches_different");
     assert!(l.is_empty(), "{l:?}");
-    // Mais la liste entière a bien changé.
+    // But the whole list has indeed changed.
     let l = succeeded(
         branches_different(&c, &d, &cur_path(CONF)),
         "branches_different",
@@ -848,7 +848,7 @@ fn branches_different_schemas_differ() {
     let a = DataTree::new(ctx());
     let b = DataTree::new(ctx_revision());
     assert_ne!(ctx().fingerprint(), ctx_revision().fingerprint());
-    // Pas de `panic` : `Data(SchemaDifferent)`.
+    // No `panic`: `Data(SchemaDifferent)`.
     let r = branches_different(&a, &b, &DataPath::root());
     assert!(matches!(
         r,
@@ -856,7 +856,7 @@ fn branches_different_schemas_differ() {
             DataError::SchemaDifferent { .. }
         ))
     ));
-    // Avec du contenu des deux côtés, et un `sub` quelconque.
+    // With content on both sides, and some `sub`.
     let mut a2 = DataTree::new(ctx());
     def(&mut a2, &leaf("eth0", "mtu"), "1500");
     let mut b2 = DataTree::new(ctx_revision());
@@ -868,7 +868,7 @@ fn branches_different_schemas_differ() {
             DataError::SchemaDifferent { .. }
         ))
     ));
-    // Le contrôle de schéma passe avant celui du chemin `sub`.
+    // The schema check passes before the path check `sub`.
     let r = branches_different(&a2, &b2, &cur_path("/ex-st:inconnu"));
     assert!(matches!(
         r,
@@ -876,7 +876,7 @@ fn branches_different_schemas_differ() {
             DataError::SchemaDifferent { .. }
         ))
     ));
-    // Même schéma, `sub` hors schéma : `InvalidPath`.
+    // Same schema, `sub` out of schema: `InvalidPath`.
     let r = branches_different(&a2, &a2.clone(), &cur_path("/ex-st:inconnu"));
     assert!(matches!(r, Err(StorageError::InvalidPath { .. })));
 }

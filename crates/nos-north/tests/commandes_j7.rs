@@ -1,4 +1,4 @@
-//! Tests d'acceptation des commandes d'exploitation J7 de `nos-north`.
+//! Acceptance tests of the J7 operations commands of `nos-north`.
 
 use nos_north::commands::{
     CommandJ7, CommandsJ7, CommandContext, AlarmFilterJ7, AuditFilterJ7, PaginationJ7,

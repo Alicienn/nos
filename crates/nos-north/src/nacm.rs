@@ -1,7 +1,7 @@
-//! Modèle public du contrôle d'accès NACM (RFC 8341, WP703).
+//! Public model of the NACM access control (RFC 8341, WP703).
 //!
-//! Cette API décrit l'instantané de règles et les requêtes évaluées par le moteur de WP710.
-//! Les opérations inconnues ou non encore raccordées refusent l'accès (échec fermé).
+//! This API describes the snapshot of rules and the requests evaluated by the engine of WP710.
+//! Unknown or not-yet-connected operations deny access (fail closed).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,38 +9,38 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub use crate::errors::NacmError;
 use nos_data::tree::DataTree;
 
-/// Type d'opération contrôlée par NACM.
+/// Type of operation controlled by NACM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccessType {
-    /// Lecture de données ou d'un événement.
+    /// Read of data or of an event.
     Read,
-    /// Création d'un nœud.
+    /// Creation of a node.
     Create,
-    /// Modification d'un nœud.
+    /// Modification of a node.
     Update,
-    /// Suppression d'un nœud.
+    /// Deletion of a node.
     Delete,
-    /// Exécution d'une opération ou commande.
+    /// Execution of an operation or command.
     Exec,
 }
 
-/// Verdict d'autorisation rendu par NACM.
+/// Authorization verdict returned by NACM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionNacm {
-    /// L'opération est autorisée par les règles en vigueur.
+    /// The operation is allowed by the rules in force.
     Permitted,
-    /// L'opération est refusée, sans divulguer le motif ni l'existence du nœud.
+    /// The operation is denied, without disclosing the reason or the existence of the node.
     Refused,
 }
 
-/// Session locale de récupération, créée uniquement par l'option de démarrage locale.
+/// Local recovery session, created only by the local startup option.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RecoverySession {
     _sealed: (),
 }
 
 impl RecoverySession {
-    /// Crée le sceau après lecture de l'option locale de démarrage, jamais depuis un paquet réseau.
+    /// Creates the seal after reading the local startup option, never from a network packet.
     pub(crate) fn from_local_startup() -> Self {
         Self { _sealed: () }
     }
@@ -52,16 +52,16 @@ impl std::fmt::Debug for RecoverySession {
     }
 }
 
-/// Identité et groupes figés pour toute la durée d'une requête nord.
+/// Identity and groups frozen for the whole duration of a northbound request.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SessionNacm {
-    /// Nom de l'utilisateur authentifié.
+    /// Name of the authenticated user.
     pub user: String,
-    /// Groupes connus au début de la requête.
+    /// Groups known at the start of the request.
     pub groups: Vec<String>,
-    /// Groupes du transport, ignorés si `enable-external-groups` est désactivé.
+    /// Transport groups, ignored if `enable-external-groups` is disabled.
     transport_groups: Vec<String>,
-    /// Indique une session de récupération locale; une valeur réseau est toujours ignorée.
+    /// Indicates a local recovery session; a network value is always ignored.
     local_recovery: bool,
 }
 
@@ -76,7 +76,7 @@ impl std::fmt::Debug for SessionNacm {
 }
 
 impl SessionNacm {
-    /// Construit une session authentifiée sans privilège de récupération.
+    /// Builds an authenticated session without recovery privilege.
     pub fn authenticated(user: String, groups: Vec<String>) -> Self {
         Self {
             user,
@@ -86,7 +86,7 @@ impl SessionNacm {
         }
     }
 
-    /// Construit une identité avec les groupes fournis par l'authentificateur de transport.
+    /// Builds an identity with the groups provided by the transport authenticator.
     pub fn authenticated_with_transport_groups(
         user: String,
         groups: Vec<String>,
@@ -100,7 +100,7 @@ impl SessionNacm {
         }
     }
 
-    /// Marque la session avec un sceau de récupération réservé au démarrage local.
+    /// Marks the session with a recovery seal reserved for local startup.
     pub fn recovery(mut self, seal: &RecoverySession) -> Self {
         let _ = seal;
         self.local_recovery = true;
@@ -108,28 +108,28 @@ impl SessionNacm {
     }
 }
 
-/// Règle ordonnée d'autorisation sur une opération et un chemin YANG.
+/// Ordered authorization rule on an operation and a YANG path.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NacmRule {
-    /// Nom de la règle, unique dans sa liste.
+    /// Name of the rule, unique within its list.
     pub name: String,
-    /// Motif de module ou `*`.
+    /// Module pattern or `*`.
     pub module: String,
-    /// Motif de chemin; `None` vise une opération RPC.
+    /// Path pattern; `None` targets an RPC operation.
     pub path: Option<String>,
-    /// Nom RPC ou `*` pour une opération protocole.
+    /// RPC name or `*` for a protocol operation.
     pub rpc: Option<String>,
-    /// Opérations couvertes par la règle.
+    /// Operations covered by the rule.
     pub access: Vec<AccessType>,
-    /// Valeur NACM spéciale `*`, distincte d'une liste de bits vide.
+    /// Special NACM value `*`, distinct from an empty bit list.
     pub all_access: bool,
-    /// Groupes auxquels la règle s'applique.
+    /// Groups to which the rule applies.
     pub groups: Vec<String>,
-    /// Motif de commande déjà tokenisée; `*` correspond à un token complet seulement.
+    /// Pattern of an already tokenized command; `*` matches a complete token only.
     pub command: Option<Vec<String>>,
-    /// Décision de la première règle correspondante.
+    /// Decision of the first matching rule.
     pub decision: DecisionNacm,
-    /// Type de cible; `None` applique la règle aux opérations RPC et aux nœuds de données.
+    /// Target type; `None` applies the rule to RPC operations and data nodes.
     pub rule_type: Option<NacmRuleType>,
 }
 
@@ -149,25 +149,25 @@ impl std::fmt::Debug for NacmRule {
     }
 }
 
-/// Portée d'une règle NACM.
+/// Scope of a NACM rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NacmRuleType {
-    /// RPC ou commande protégée par `exec`.
+    /// RPC or command protected by `exec`.
     ProtocolOperation,
-    /// Nœud de données, action ou notification.
+    /// Data node, action or notification.
     NodeData,
 }
 
-/// Liste ordonnée de règles NACM.
+/// Ordered list of NACM rules.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NacmRuleList {
-    /// Groupes couverts; vide signifie tous les groupes.
+    /// Groups covered; empty means all groups.
     pub groups: Vec<String>,
-    /// Règles évaluées dans l'ordre du vecteur.
+    /// Rules evaluated in vector order.
     pub rules: Vec<NacmRule>,
-    /// Groupes locaux liés explicitement à des utilisateurs.
+    /// Local groups explicitly bound to users.
     pub users: Vec<String>,
-    /// Groupes issus de l'identité transport, utilisables seulement si activés.
+    /// Groups from the transport identity, usable only if enabled.
     pub external_groups: Vec<String>,
 }
 
@@ -182,24 +182,24 @@ impl std::fmt::Debug for NacmRuleList {
     }
 }
 
-/// Instantané immuable de la configuration NACM au début d'une requête.
+/// Immutable snapshot of the NACM configuration at the start of a request.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RulesInForce {
-    /// Numéro de génération monotone du chargement.
+    /// Monotonic generation number of the load.
     pub generation: u64,
-    /// Active ou désactive NACM selon `enable-nacm`.
+    /// Enables or disables NACM according to `enable-nacm`.
     pub active: bool,
-    /// Distingue `enable-nacm=false` d'une configuration non encore opérationnelle.
+    /// Distinguishes `enable-nacm=false` from a configuration not yet operational.
     pub operational_configuration: bool,
-    /// Autorise l'ajout des groupes fournis par le transport à l'identité locale.
+    /// Allows adding the groups provided by the transport to the local identity.
     pub active_external_groups: bool,
-    /// Valeurs de repli pour les opérations sans règle correspondante.
+    /// Fallback values for operations with no matching rule.
     pub exec_default: DecisionNacm,
-    /// Valeur de repli pour les lectures sans règle correspondante.
+    /// Fallback value for reads with no matching rule.
     pub reading_default: DecisionNacm,
-    /// Valeur de repli pour les écritures sans règle correspondante.
+    /// Fallback value for writes with no matching rule.
     pub default_write: DecisionNacm,
-    /// Listes évaluées strictement dans leur ordre de configuration.
+    /// Lists evaluated strictly in their configuration order.
     pub lists: Vec<NacmRuleList>,
 }
 
@@ -214,28 +214,28 @@ impl std::fmt::Debug for RulesInForce {
     }
 }
 
-/// Opération nord à autoriser avant tout effet observable.
+/// Northbound operation to authorize before any observable effect.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NacmRequest {
-    /// Nom du module YANG, ou chaîne vide pour une commande globale.
+    /// YANG module name, or empty string for a global command.
     pub module: String,
-    /// Chemin YANG ou nom RPC/commande déjà tokenisée.
+    /// YANG path or RPC/command name already tokenized.
     pub path_or_operation: String,
-    /// Type de contrôle demandé.
+    /// Type of control requested.
     pub access: AccessType,
-    /// Extension NACM `default-deny-all` applicable à la cible.
+    /// NACM extension `default-deny-all` applicable to the target.
     pub default_deny_all: bool,
-    /// Indique une commande CLI dont les tokens sont séparés et sûrs.
+    /// Indicates a CLI command whose tokens are separated and safe.
     pub command_tokenized: Option<Vec<String>>,
-    /// Type exact de règle recherché; `None` utilise la portée de `access`.
+    /// Exact type of rule sought; `None` uses the scope of `access`.
     pub rule_type: Option<NacmRuleType>,
-    /// Marqueur YANG `default-deny-write` sur la cible.
+    /// YANG marker `default-deny-write` on the target.
     pub default_deny_write: bool,
-    /// Opération NETCONF fermée : exception normative, toujours permise après recovery.
+    /// Closed NETCONF operation: normative exception, always permitted after recovery.
     pub close_session: bool,
-    /// Opération NETCONF qui est refusée par défaut (`kill-session`/`delete-config`).
+    /// NETCONF operation denied by default (`kill-session`/`delete-config`).
     pub protected_operation: bool,
-    /// Le RPC est défini dans un module annoncé par les capacités serveur.
+    /// The RPC is defined in a module announced by the server capabilities.
     pub module_announcement: bool,
 }
 
@@ -252,18 +252,18 @@ impl std::fmt::Debug for NacmRequest {
     }
 }
 
-/// Nombre de refus observés par catégorie.
+/// Number of denials observed per category.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NacmCounters {
-    /// Opérations RPC ou commandes refusées.
+    /// RPC operations or commands denied.
     pub refused_operations: u64,
-    /// Écritures de données refusées.
+    /// Data writes denied.
     pub writes_refused: u64,
-    /// Notifications masquées ou refusées.
+    /// Notifications hidden or denied.
     pub refused_notifications: u64,
 }
 
-/// Moteur NACM lié à un instantané immuable.
+/// NACM engine bound to an immutable snapshot.
 #[derive(Debug, Clone)]
 pub struct NacmEngine {
     rules: Arc<RulesInForce>,
@@ -274,12 +274,12 @@ pub struct NacmEngine {
 }
 
 impl NacmEngine {
-    /// Crée un moteur à partir des règles publiées et d'une éventuelle récupération locale.
+    /// Creates an engine from the published rules and an optional local recovery.
     pub fn do_load(
         rules: RulesInForce,
         recovery: Option<RecoverySession>,
     ) -> Result<Self, NacmError> {
-        // Référence interne au constructeur local; aucune interface réseau ne peut l'appeler.
+        // Internal reference to the local constructor; no network interface can call it.
         let _local_builder: fn() -> RecoverySession =
             RecoverySession::from_local_startup;
         if rules.generation == 0 {
@@ -294,12 +294,12 @@ impl NacmEngine {
         })
     }
 
-    /// Retourne l'instantané conservé pour toute la requête courante.
+    /// Returns the snapshot kept for the whole current request.
     pub fn rules(&self) -> &RulesInForce {
         &self.rules
     }
 
-    /// Renvoie un instantané des compteurs monotones de refus observés par ce moteur.
+    /// Returns a snapshot of the monotonic counters of denials observed by this engine.
     pub fn counters(&self) -> NacmCounters {
         NacmCounters {
             refused_operations: self.refused_operations.load(Ordering::Relaxed),
@@ -308,7 +308,7 @@ impl NacmEngine {
         }
     }
 
-    /// Évalue une opération en mode refus par défaut; l'ordre des règles est conservé.
+    /// Evaluates an operation in default-deny mode; the rule order is preserved.
     pub fn authorize_operation(
         &self,
         session: &SessionNacm,
@@ -454,7 +454,7 @@ impl NacmEngine {
         }
     }
 
-    /// Élague les nœuds non lisibles et conserve les ancêtres nécessaires aux nœuds autorisés.
+    /// Prunes unreadable nodes and keeps the ancestors needed by allowed nodes.
     pub fn filter_read(
         &self,
         session: &SessionNacm,
@@ -477,9 +477,9 @@ impl NacmEngine {
                 protected_operation: false,
                 module_announcement: true,
             };
-            // `extract` conserve tout le sous-arbre d'un chemin choisi. Ne choisir que les
-            // feuilles autorisées (et les nœuds vides) empêche qu'un conteneur lisible ne
-            // réintroduise ses descendants refusés.
+            // `extract` keeps the whole subtree of a chosen path. Choosing only
+            // the allowed leaves (and empty nodes) prevents a readable
+            // container from reintroducing its denied descendants.
             if self.evaluate_operation(session, &request)? == DecisionNacm::Permitted
                 && view.children().is_empty()
             {
@@ -489,7 +489,7 @@ impl NacmEngine {
         Ok(tree.extract(&authorized_list))
     }
 
-    /// Vérifie les droits de lecture portant sur une notification.
+    /// Checks read rights applying to a notification.
     pub fn authorize_notification(
         &self,
         session: &SessionNacm,

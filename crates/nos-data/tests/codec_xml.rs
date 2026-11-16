@@ -1,14 +1,14 @@
-//! Tests d'acceptation du codec XML de `nos-data` (WP113T).
+//! Acceptance tests of the XML codec of `nos-data` (WP113T).
 //!
-//! Les fixtures (modules YANG inventés et documents XML écrits à la main) sont dans
-//! `tests/fixtures/codec_xml/`. Les propriétés sont dans `tests/prop_codec_xml.rs`.
+//! The fixtures (invented YANG modules and hand-written XML documents) are in
+//! `tests/fixtures/codec_xml/`. The properties are in `tests/prop_codec_xml.rs`.
 //!
-//! Choix de lecture du contrat par ces tests :
-//! - `UnknownPath` pour un élément inconnu porte le chemin jusqu'au pas inconnu compris ;
-//! - `MissingKeys` porte le chemin de la liste (sans prédicat) ;
-//! - `MultipleCases` porte le chemin de l'entrée ou du conteneur qui contient le choix ;
-//! - dans `UnknownAttribute`, `InvalidAttribute` et `MissingAttribute`, `attribute` est le nom local
-//!   (`operation`, `insert`, `key`, `value`, `default`) et `path` celui de l'élément.
+//! Reading choices of the contract by these tests:
+//! - `UnknownPath` for an unknown element carries the path up to and including the unknown step;
+//! - `MissingKeys` carries the path of the list (without predicate);
+//! - `MultipleCases` carries the path of the entry or container that contains the choice;
+//! - in `UnknownAttribute`, `InvalidAttribute` and `MissingAttribute`, `attribute` is the local name
+//!   (`operation`, `insert`, `key`, `value`, `default`) and `path` that of the element.
 
 #[cfg(test)]
 mod tests {
@@ -143,7 +143,7 @@ mod tests {
         DataValue::Chain(s.to_owned())
     }
 
-    /// L'arbre de `complete-compact.xml`, construit par l'API.
+    /// The tree of `complete-compact.xml`, built through the API.
     fn tree_complete() -> DataTree {
         let mut a = empty();
         let r = root_child();
@@ -226,7 +226,7 @@ mod tests {
         a
     }
 
-    /// Arbre avec `name-host` = `r1` et `active` = `false` (sans l'élément inconnu).
+    /// Tree with `name-host` = `r1` and `active` = `false` (without the unknown element).
     fn tree_r1() -> DataTree {
         let mut a = empty();
         txt(&mut a, &son(&root_child(), "nom-hote"), "r1");
@@ -254,8 +254,8 @@ mod tests {
         err
     }
 
-    /// Le contrat promet le chemin de l'instance quand il est connu ; on accepte aussi la forme
-    /// sans prédicat (chemin du nœud de schéma).
+    /// The contract promises the instance path when it is known; the form without predicate
+    /// (path of the schema node) is also accepted.
     fn same_leaf(obtained: &DataPath, expected: &DataPath) -> bool {
         let without_predicate = DataPath::from_steps(
             expected
@@ -334,7 +334,7 @@ mod tests {
         }
     }
 
-    /// L'édition de `edition.xml`, écrite par littéraux.
+    /// The edit of `edition.xml`, written with literals.
     fn expected_revision() -> Edition {
         use OperationKind::{Creation, Erasure, Merge, Replacement, Removal};
         let r = root_child();
@@ -418,7 +418,7 @@ mod tests {
         format!("<{name} xmlns=\"{NS_NC}\">{content}</{name}>")
     }
 
-    /// `n` éléments `<x>` imbriqués dans `<root>` (élément inconnu du schéma).
+    /// `n` elements `<x>` nested in `<root>` (element unknown to the schema).
     fn nested(n: usize, envelope: Option<&str>) -> Vec<u8> {
         let core = format!(
             "<racine xmlns=\"{NS_TD}\">{}{}</racine>",
@@ -438,7 +438,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ X01 à X10
+    // ------------------------------------------------------------------ X01 to X10
 
     #[test]
     fn x01_decode_complete() {
@@ -508,7 +508,7 @@ mod tests {
         let s2 = output.find("<serveurs>ntp2</serveurs>").unwrap();
         let s1 = output.find("<serveurs>ntp1</serveurs>").unwrap();
         assert!(s2 < s1);
-        // une liste `ordered-by system` est triée, quel que soit l'ordre du document
+        // a list `ordered-by system` is sorted, whatever the document order
         let inverse = root_xml(
             "<interface><nom>ge1</nom></interface><interface><nom>ge0</nom></interface>",
         );
@@ -561,7 +561,7 @@ mod tests {
                 "<interface><nom>ge0</nom><genre xmlns:ta=\"urn:nos:test:aug\">ta:rapide</genre></interface>"
             )
         );
-        // sans préfixe : l'espace de noms par défaut en portée désigne le module
+        // without prefix: the default namespace in scope designates the module
         let without = format!(
             "<racine xmlns=\"{NS_TD}\"><interface><nom>ge0</nom><genre>ethernet</genre></interface></racine>"
         );
@@ -652,7 +652,7 @@ mod tests {
             encoder_xml(&empty(), &data),
             format!("<data xmlns=\"{NS_NC}\"/>")
         );
-        // enveloppe vide ou document vide : arbre vide
+        // empty envelope or empty document: empty tree
         assert_eq!(
             dec_str(&format!("<data xmlns=\"{NS_NC}\"/>")).unwrap(),
             empty()
@@ -660,7 +660,7 @@ mod tests {
         assert_eq!(dec_str("  \n ").unwrap(), empty());
     }
 
-    // ------------------------------------------------------------------ X11 à X18
+    // ------------------------------------------------------------------ X11 to X18
 
     #[test]
     fn x11_declaration_xml() {
@@ -709,7 +709,7 @@ mod tests {
         let attr = root_xml("<nom-hote bidule=\"1\">r1</nom-hote><actif>false</actif>");
         let lu2 = decoder_xml(&ctx(), attr.as_bytes(), &ignore()).unwrap();
         assert_eq!(lu2, tree_r1());
-        // la version détaillée liste ce qui a été ignoré, dans l'ordre du document
+        // the detailed version lists what was ignored, in document order
         let (lu3, ignored_fields) =
             decode_xml_detailed(&ctx(), &bytes("err-element-inconnu.xml"), &ignore()).unwrap();
         assert_eq!(lu3, tree_r1());
@@ -823,7 +823,7 @@ mod tests {
         );
     }
 
-    // ------------------------------------------------------------------ X19 à X26
+    // ------------------------------------------------------------------ X19 to X26
 
     #[test]
     fn x19_doctype_refused() {
@@ -837,7 +837,7 @@ mod tests {
             error_ed(ed, "malformed-message"),
             DataError::ForbiddenDoctype
         );
-        // une entité autre que les cinq prédéfinies, sans DOCTYPE, est mal formée
+        // an entity other than the five predefined ones, without DOCTYPE, is malformed
         let entity = root_xml("<note>&inconnue;</note>");
         let err2 = error(dec_str(&entity), "malformed-message");
         assert!(matches!(err2, DataError::XmlMalformed { .. }));
@@ -846,7 +846,7 @@ mod tests {
     #[test]
     fn x20_malformed() {
         // exigence: RFC6241-3-MUST-1, RFC6241-3-SHOULD-1
-        // `0` signifie « position inconnue » dans le contrat : ligne et colonne ne sont pas figées.
+        // `0` means "unknown position" in the contract: line and column are not fixed.
         let err = error(dec("err-mal-forme.xml"), "malformed-message");
         match err {
             DataError::XmlMalformed { reason, .. } => {
@@ -859,8 +859,8 @@ mod tests {
     #[test]
     fn x21_not_utf8() {
         // exigence: RFC6241-3-MUST-1, RFC6241-3-SHOULD-1
-        // Un seul octet 0xFF, jamais valide en UTF-8. Écrit ici plutôt que dans un fichier
-        // `.bin` : la règle juridique du dépôt interdit tout fichier `.bin` (BRIEF-JUR-1).
+        // A single byte 0xFF, never valid in UTF-8. Written here rather than in a file
+        // `.bin`: the repository's legal rule forbids any `.bin` file (BRIEF-JUR-1).
         let not_utf8: &[u8] = &[0xFF];
         let err = error(decode_bytes(not_utf8), "malformed-message");
         assert!(matches!(err, DataError::XmlMalformed { .. }));
@@ -896,13 +896,13 @@ mod tests {
     fn x23_limited_depth() {
         // exigence: BRIEF-TEST-3
         let limit = DataError::ExcessiveDepth { limit: 256 };
-        // 100 000 éléments inconnus imbriqués, ignorés : refus sans débordement de pile
+        // 100,000 nested unknown elements, ignored: refusal without stack overflow
         let huge = nested(100_000, None);
         let r = decoder_xml(&ctx(), &huge, &ignore());
         assert_eq!(error(r, "malformed-message"), limit);
         let r = decoder_edition_xml(&ctx(), &huge, &ignore());
         assert_eq!(error_ed(r, "malformed-message"), limit);
-        // sans `Ignore`, le premier inconnu est refusé
+        // without `Ignore`, the first unknown is refused
         let r = decoder_xml(&ctx(), &huge, &opts());
         assert_eq!(
             error(r, "unknown-element"),
@@ -910,20 +910,20 @@ mod tests {
                 path: son(&root_child(), "x")
             }
         );
-        // 300 niveaux
+        // 300 levels
         let r = decoder_xml(&ctx(), &nested(300, None), &ignore());
         assert_eq!(error(r, "malformed-message"), limit);
-        // limite exacte : `root` + 255 `x` = 256 niveaux acceptés, 257 refusés
+        // exact limit: `root` + 255 `x` = 256 levels accepted, 257 refused
         let ok = decoder_xml(&ctx(), &nested(255, None), &ignore()).unwrap();
         assert_eq!(ok, empty());
         let r = decoder_xml(&ctx(), &nested(256, None), &ignore());
         assert_eq!(error(r, "malformed-message"), limit);
-        // l'enveloppe ne compte pas
+        // the envelope does not count
         let ok = decoder_xml(&ctx(), &nested(255, Some("config")), &ignore()).unwrap();
         assert_eq!(ok, empty());
         let r = decoder_xml(&ctx(), &nested(256, Some("data")), &ignore());
         assert_eq!(error(r, "malformed-message"), limit);
-        // limite personnalisée
+        // custom limit
         let small_value = DecodingOptions {
             max_depth: 10,
             ..ignore()
@@ -956,7 +956,7 @@ mod tests {
             )
         );
         assert_eq!(dec_str(&ind).unwrap(), a);
-        // les valeurs d'attribut yang:value : `"` devient `&quot;`, `'` reste tel quel
+        // yang:value attribute values: `"` becomes `&quot;`, `'` stays as is
         let ge0 = ifc("ge0");
         let edition = revision_root(vec![interface_entry(
             "ge0",
@@ -981,7 +981,7 @@ mod tests {
         assert!(xml.contains("yang:insert=\"before\""));
         assert!(!xml.contains("yang:value=\"g\"1"));
         assert_eq!(ed_str(&xml).unwrap(), edition);
-        // `yang:value` est une valeur brute : une valeur qui mêle `'` et `"` est représentable
+        // `yang:value` is a raw value: a value that mixes `'` and `"` is representable
         let mix = revision_root(vec![interface_entry(
             "ge0",
             None,
@@ -1028,7 +1028,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ X27 à X33
+    // ------------------------------------------------------------------ X27 to X33
 
     fn xml_default(value_attribute: &str) -> String {
         format!(
@@ -1046,7 +1046,7 @@ mod tests {
     #[test]
     fn x27_default_attribute_accepted() {
         // exigence: RFC6243-6-MUST-1
-        // exigence-na: RFC6243-3.4-MUST-2 serveurs seulement, aucune édition avec wd:default en J1
+        // exigence-na: RFC6243-3.4-MUST-2 servers only, no edit with wd:default in J1
         let mtu = son(&ifc("ge0"), "mtu");
         let lu = decoder_xml(&ctx(), xml_default("true").as_bytes(), &with_defaults()).unwrap();
         let mtu_node = lu.obtain(&mtu).unwrap();
@@ -1064,7 +1064,7 @@ mod tests {
                 attribute: "default".to_owned()
             }
         );
-        // dans une édition, `wd:default` est toujours refusé (même avec l'option)
+        // in an edit, `wd:default` is always refused (even with the option)
         let r = decoder_edition_xml(&ctx(), xml_default("true").as_bytes(), &with_defaults());
         assert_eq!(
             error_ed(r, "unknown-attribute"),
@@ -1097,7 +1097,7 @@ mod tests {
             encoder_xml(&lu, &compact()),
             root_xml("<interface><nom>ge0</nom><mtu>1500</mtu></interface>")
         );
-        // une valeur explicite n'est jamais marquée
+        // an explicit value is never marked
         let explicit = dec_str(&root_xml(
             "<interface><nom>ge0</nom><mtu>1500</mtu></interface>",
         ))
@@ -1152,7 +1152,7 @@ mod tests {
             error_ed(ed_str(&uppercase), "bad-attribute"),
             DataError::InvalidAttribute { .. }
         ));
-        // `operation` sans espace de noms : attribut inconnu
+        // `operation` without namespace: unknown attribute
         let without = root_xml("<actif operation=\"merge\">true</actif>");
         assert_eq!(
             error_ed(ed_str(&without), "unknown-attribute"),
@@ -1161,7 +1161,7 @@ mod tests {
                 attribute: "operation".to_owned(),
             }
         );
-        // chaque valeur permise est acceptée
+        // each permitted value is accepted
         for op in ["merge", "replace", "create", "delete", "remove"] {
             let xml = format!(
                 "<racine xmlns=\"{NS_TD}\" xmlns:nc=\"{NS_NC}\"><actif nc:operation=\"{op}\">true</actif></racine>"
@@ -1183,13 +1183,13 @@ mod tests {
                 attribute: "insert".to_owned(),
             }
         );
-        // `insert` sur une feuille ordinaire
+        // `insert` on an ordinary leaf
         let leaf_xml = root_xml_yang("<actif yang:insert=\"first\">true</actif>");
         assert!(matches!(
             error_ed(ed_str(&leaf_xml), "unknown-attribute"),
             DataError::UnknownAttribute { .. }
         ));
-        // `insert` sur une liste de feuilles `ordered-by system`
+        // `insert` on a leaf-list `ordered-by system`
         let system = root_xml_yang("<ports-libres yang:insert=\"first\">5</ports-libres>");
         assert!(matches!(
             error_ed(ed_str(&system), "unknown-attribute"),
@@ -1227,7 +1227,7 @@ mod tests {
                 }
             );
         }
-        // liste de feuilles : `before` / `after` exigent `value`
+        // leaf-list: `before` / `after` require `value`
         let without_value = root_xml_yang(
             "<interface><nom>ge0</nom><groupes yang:insert=\"after\">g</groupes></interface>",
         );
@@ -1238,7 +1238,7 @@ mod tests {
                 attribute: "value".to_owned(),
             }
         );
-        // `key` sans `before` / `after` : attribut inconnu
+        // `key` without `before` / `after`: unknown attribute
         let key_only = root_xml_yang(
             "<regle yang:insert=\"first\" yang:key=\"[seq='1']\"><seq>5</seq><action>accepter</action></regle>",
         );
@@ -1293,7 +1293,7 @@ mod tests {
             set(&mut a, &son(&c, "vlan"), DataValue::Uint16((i % 4000) as u16));
             set(&mut a, &c.join(e(TA, "cout")), DataValue::Uint32(i));
         }
-        // racine + 5 000 entrées + 5 000 x 10 feuilles (clé comprise)
+        // root + 5,000 entries + 5,000 x 10 leaves (key included)
         assert_eq!(a.size(), 55_001);
         let start = Instant::now();
         let xml = encoder_xml(&a, &compact());
@@ -1337,7 +1337,7 @@ mod tests {
             err,
             DataError::InvalidAttribute { ref attribute, .. } if attribute == "key"
         ));
-        // l'ordre utilisateur de `alias` est conservé au décodage
+        // the user order of `alias` is kept on decoding
         let two = root_xml("<alias><nom>z</nom></alias><alias><nom>a</nom></alias>");
         let lu = dec_str(&two).unwrap();
         assert_eq!(encoder_xml(&lu, &compact()), two);
@@ -1379,7 +1379,7 @@ mod tests {
             assert_eq!(output, expected);
             let reread = decoder_xml(&ctx_reserve(), output.as_bytes(), &opts()).unwrap();
             assert_eq!(reread, a);
-            // un document qui lie lui-même `nc` ou `yang` à ce module est aussi accepté
+            // a document that itself binds `nc` or `yang` to this module is also accepted
             let free = root_xml(&format!(
                 "<interface><nom>ge0</nom><genre xmlns:nc=\"{space}\">nc:special</genre></interface>"
             ));
@@ -1431,7 +1431,7 @@ mod tests {
             assert_eq!(n.value, None);
             assert_eq!(n.operation, Some(op));
         }
-        // hors effacement, la chaîne vide fait l'aller-retour
+        // outside erasure, the empty string round-trips
         let empty_ok = revision_root(vec![leaf(&root_child(), "note", chain(""))]);
         let xml = encoder_edition_xml(&empty_ok, &compact()).unwrap();
         assert_eq!(ed_str(&xml).unwrap(), empty_ok);

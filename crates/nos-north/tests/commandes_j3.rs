@@ -1,29 +1,29 @@
-//! Tests d'acceptation verrouillés (WP322T) : commandes de services de J3 de `nos-north`
+//! Locked acceptance tests (WP322T): J3 service commands of `nos-north`
 //! (`service list_entries|create|modify|delete|re-deploy|check-sync|get-modifications`).
 //!
-//! Écrits contre le CONTRAT FINAL WP302 (§9 : grammaire, règles d'analyse, sorties, table des codes)
-//! et son rapport. Les commandes passent par `execute_services` (arguments, sortie standard et
-//! sortie d'erreur en paramètres), sans processus. Le moteur des tests (`TestEngine`) implémente
-//! `ServicesEngine` (donc `Engine` de J1) : il **note chaque appel** (type et arguments) et rend des
-//! résultats préparés, ce qui permet de vérifier **quels** appels sont faits (`--plan` : aucun appel
-//! d'application), avec **quels** arguments, et ce qui est écrit. Aucun réseau, aucun simulateur.
+//! Written against the FINAL WP302 CONTRACT (§9: grammar, parsing rules, outputs, exit code table)
+//! and its report. The commands go through `execute_services` (arguments, standard output and
+//! error output as parameters), with no process. The test engine (`TestEngine`) implements
+//! `ServicesEngine` (so `Engine` of J1): it **records each call** (type and arguments) and returns
+//! prepared results, which makes it possible to check **which** calls are made (`--plan`: no application
+//! call), with **which** arguments, and what is written. No network, no simulator.
 //!
-//! Fichiers d'instance : écrits par la std dans un dossier temporaire unique, supprimé par une garde
-//! `Drop`. Aucun secret n'est écrit dans ce fichier ni dans une sortie attendue.
+//! Instance files: written by std into a unique temporary folder, removed by a guard
+//! `Drop`. No secret is written in this file nor in an expected output.
 //!
-//! Écarts avec la spec WP322T (le contrat WP302 final fait foi) :
-//! - `service_error_exit_codes` passe **par `execute_services`** (le moteur de test
-//!   rend l'erreur, la commande la range sur la sortie d'erreur avec son code) : la table
-//!   `ServiceError` -> code est déjà écrite dans `errors.rs` et serait verte seule. La variante
-//!   `ServiceConflict` (ajoutée par la relecture) a le code 5 (`ExpiredPlan`) ;
-//! - `is_service_command` est vrai aussi pour `help`, `--help`, `-h` (testé dans
-//!   `help_lists_service_commands`, en plus de l'aide elle-même) ;
-//! - les erreurs de fichier (illisible : `Io`, code 2, sans le contenu), de clé et de liste à
-//!   plusieurs clés sont **rendues par le moteur** (contrat §9.2) : la commande doit les ranger sur la
-//!   sortie d'erreur avec leur code (testées avec un moteur qui les rend) ;
-//! - la clé affichée par `appliqué : service <point> <key>` n'est connue de la commande que pour
-//!   `modify`, `delete` et `re-deploy` : pour `create`, seul le préfixe `appliqué : service <point>`
-//!   et la parenthèse `(version … ; … équipement(s))` sont figés par les tests (point ouvert).
+//! Deviations from the WP322T spec (the final WP302 contract prevails):
+//! - `service_error_exit_codes` goes **through `execute_services`** (the test engine
+//!   returns the error, the command puts it on the error output with its code): the table
+//!   `ServiceError` -> code is already written in `errors.rs` and would be green on its own. The variant
+//!   `ServiceConflict` (added by the review) has code 5 (`ExpiredPlan`);
+//! - `is_service_command` is also true for `help`, `--help`, `-h` (tested in
+//!   `help_lists_service_commands`, in addition to the help itself);
+//! - file errors (unreadable: `Io`, code 2, without the content), key and list errors with several keys
+//!   are **returned by the engine** (contract §9.2): the command must put them on the
+//!   error output with their code (tested with an engine that returns them);
+//! - the key displayed by `appliqué : service <point> <key>` is known to the command only for
+//!   `modify`, `delete` and `re-deploy`: for `create`, only the prefix `appliqué : service <point>`
+//!   and the parenthesis `(version … ; … équipement(s))` are frozen by the tests (open point).
 
 #[cfg(test)]
 mod tests {
@@ -58,15 +58,15 @@ mod tests {
     use nos_yang::context::YangContext;
     use proptest::prelude::{ProptestConfig, prop_assert, proptest};
 
-    /// Contenu de test du fichier d'instance (sans secret).
+    /// Test content of the instance file (no secret).
     const DATA_V1: &str =
         "<vpn xmlns=\"urn:ex-svc\"><name>v1</name><endpoint>r1</endpoint><mtu>9000</mtu></vpn>";
-    /// Plan « natif » rendu par le moteur de test.
+    /// "Native" plan returned by the test engine.
     const NATIVE_TEXT: &str = "équipement : r1\n<conf xmlns=\"urn:ex\"><interface><nom>eth0</nom><mtu>9000</mtu></interface></conf>\néquipement : r2\n<conf xmlns=\"urn:ex\"/>\n";
     const MTU_ETH0: &str = "/ex-conf:conf/interface[nom='eth0']/mtu";
     const DESC_ROOT: &str = "/ex-conf:conf/description";
 
-    // ------------------------------------------------------------------ aides : données
+    // ------------------------------------------------------------------ helpers: data
 
     fn a(l: &[&str]) -> Vec<String> {
         l.iter().map(|s| (*s).to_owned()).collect()
@@ -117,7 +117,7 @@ mod tests {
         usage("appel non prévu par ces tests")
     }
 
-    /// Texte rendu par `get-modifications` selon les options (préparé, distinct pour chaque cas).
+    /// Text returned by `get-modifications` depending on the options (prepared, distinct for each case).
     fn modifications_text(inverse: bool, format: FormatModifications) -> String {
         match (inverse, format) {
             (false, FormatModifications::Cli) => "devices {\n    device r1 {\n        config {\n            ex:conf {\n                interface eth0 {\n                    mtu 9000;\n                }\n            }\n        }\n    }\n}\n".to_owned(),
@@ -127,9 +127,9 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ aides : fichiers
+    // ------------------------------------------------------------------ helpers: files
 
-    /// Dossier temporaire unique, supprimé à la sortie.
+    /// Unique temporary folder, removed on exit.
     struct Folder {
         path: PathBuf,
     }
@@ -167,9 +167,9 @@ mod tests {
         p.to_string_lossy().into_owned()
     }
 
-    // ------------------------------------------------------------------ le moteur de test
+    // ------------------------------------------------------------------ the test engine
 
-    /// Un appel noté par le moteur de test.
+    /// A call recorded by the test engine.
     #[derive(Debug, Clone, PartialEq)]
     enum Call {
         Enumerate,
@@ -205,9 +205,9 @@ mod tests {
         project: ServiceProject,
         report: ServiceReport,
         sync: ServiceSyncState,
-        /// Erreur rendue par `list_entries`, `compute`, `verify_sync`, `modifications`.
+        /// Error returned by `list_entries`, `compute`, `verify_sync`, `modifications`.
         error: Option<Factory>,
-        /// Erreur rendue par `apply`.
+        /// Error returned by `apply`.
         application_error: Option<Factory>,
         devices: Vec<Device>,
         commits: Vec<CommitSummary>,
@@ -472,7 +472,7 @@ mod tests {
         }
     }
 
-    /// Lance une commande ; rend (code, sortie standard, sortie d'erreur).
+    /// Runs a command; returns (code, standard output, error output).
     async fn launch(args: &[&str], engine: &TestEngine) -> (ExitCode, String, String) {
         let (code, output, errors) = launch_bytes(&a(args), engine).await;
         (
@@ -525,7 +525,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ analyse (fonction pure)
+    // ------------------------------------------------------------------ parsing (pure function)
 
     #[test]
     fn parse_service_list() {
@@ -566,7 +566,7 @@ mod tests {
                 author: Some("a".to_owned()),
             })
         );
-        // `--meta-data` est accepté avec ou sans `--plan`.
+        // `--meta-data` is accepted with or without `--plan`.
         let without_plan = parse(&[
             "service",
             "creer",
@@ -600,7 +600,7 @@ mod tests {
                 ..
             })
         ));
-        // Une empreinte mal formée : erreur de transaction (code 2, comme J1).
+        // A malformed fingerprint: transaction error (code 2, as in J1).
         let bad_value = parse(&[
             "service",
             "creer",
@@ -663,7 +663,7 @@ mod tests {
                 ..
             })
         ));
-        // Sans `--plan`, le format est `Native` et vaut « pas de plan ».
+        // Without `--plan`, the format is `Native` and equals "no plan".
         let without = parse(&["service", "creer", "p1", "--fichier", "f.xml"]);
         assert!(matches!(
             without,
@@ -673,7 +673,7 @@ mod tests {
                 ..
             })
         ));
-        // `--format` sans `--plan` : usage « --format demande --plan ».
+        // `--format` without `--plan`: usage "--format demande --plan".
         let without_plan = parse(&[
             "service",
             "creer",
@@ -688,7 +688,7 @@ mod tests {
             m.contains("--format") && m.contains("--plan"),
             "message : {m}"
         );
-        // Format inconnu : usage qui cite les choix permis, jamais la valeur donnée.
+        // Unknown format: usage that lists the allowed choices, never the value given.
         let unknown = parse(&[
             "service",
             "creer",
@@ -705,7 +705,7 @@ mod tests {
             "message : {m}"
         );
         assert!(!m.contains("zzz-inconnu"), "valeur recopiée : {m}");
-        // Les mêmes règles pour `modify`, `delete` et `re-deploy`.
+        // The same rules for `modify`, `delete` and `re-deploy`.
         for args in [
             vec![
                 "service",
@@ -767,7 +767,7 @@ mod tests {
                 author: None,
             })
         );
-        // `--file` n'existe pas pour `delete`.
+        // `--file` does not exist for `delete`.
         let with_file = parse(&["service", "delete", "p1", "c1", "--fichier", "f.xml"]);
         let m = message_usage(with_file).unwrap_or_default();
         assert!(m.contains("--fichier"), "message : {m}");
@@ -811,7 +811,7 @@ mod tests {
                 ..
             })
         ));
-        // Pas d'`--fingerprint` ni de `--file` pour `re-deploy`.
+        // No `--fingerprint` nor `--file` for `re-deploy`.
         let hex = hex_given();
         let fingerprint = parse(&["service", "re-deploy", "p1", "c1", "--empreinte", &hex]);
         let m = message_usage(fingerprint).unwrap_or_default();
@@ -869,7 +869,7 @@ mod tests {
                 format: FormatModifications::Xml,
             })
         );
-        // Format inconnu (`native` et `diff` sont ceux de la prévisualisation, pas de celui-ci).
+        // Unknown format (`native` and `diff` are those of the preview, not of this one).
         let unknown = parse(&[
             "service",
             "get-modifications",
@@ -880,11 +880,11 @@ mod tests {
         ]);
         let m = message_usage(unknown).unwrap_or_default();
         assert!(m.contains("cli") && m.contains("xml"), "message : {m}");
-        // `--inverse` n'existe pas pour les autres commandes.
+        // `--inverse` does not exist for the other commands.
         let other = parse(&["service", "check-sync", "p1", "c1", "--inverse"]);
         let m = message_usage(other).unwrap_or_default();
         assert!(m.contains("--inverse"), "message : {m}");
-        // `--plan` n'existe pas pour `get-modifications`.
+        // `--plan` does not exist for `get-modifications`.
         let plan = parse(&["service", "get-modifications", "p1", "c1", "--plan"]);
         assert!(matches!(plan, Err(NorthError::Usage { .. })));
     }
@@ -892,20 +892,20 @@ mod tests {
     #[test]
     fn parse_usage_errors() {
         // exigence: BRIEF-TEST-1
-        // `service` seul : sous-commande manquante.
+        // `service` alone: missing subcommand.
         let m = message_usage(parse(&["service"])).unwrap_or_default();
         assert!(m.contains("sous-commande"), "message : {m}");
-        // Sous-commande inconnue : cite le mot fautif.
+        // Unknown subcommand: cites the faulty word.
         let m = message_usage(parse(&["service", "bidule"])).unwrap_or_default();
         assert!(m.contains("bidule"), "message : {m}");
-        // `create` sans point, sans `--file`.
+        // `create` without a point, without `--file`.
         assert!(matches!(
             parse(&["service", "creer"]),
             Err(NorthError::Usage { .. })
         ));
         let m = message_usage(parse(&["service", "creer", "p1"])).unwrap_or_default();
         assert!(m.contains("--fichier"), "message : {m}");
-        // Option inconnue : citée par son nom, sa valeur jamais recopiée.
+        // Unknown option: cited by its name, its value never repeated.
         let m = message_usage(parse(&[
             "service",
             "creer",
@@ -918,7 +918,7 @@ mod tests {
         .unwrap_or_default();
         assert!(m.contains("--bidon"), "message : {m}");
         assert!(!m.contains("valeur-secrete"), "valeur recopiée : {m}");
-        // Option donnée deux fois : nommée, aucune des valeurs recopiée.
+        // Option given twice: named, none of the values repeated.
         let m = message_usage(parse(&[
             "service",
             "creer",
@@ -934,11 +934,11 @@ mod tests {
             !m.contains("premier.xml") && !m.contains("second.xml"),
             "valeur recopiée : {m}"
         );
-        // Valeur manquante.
+        // Missing value.
         let m =
             message_usage(parse(&["service", "creer", "p1", "--fichier"])).unwrap_or_default();
         assert!(m.contains("--fichier"), "message : {m}");
-        // Argument en trop.
+        // Extra argument.
         assert!(matches!(
             parse(&["service", "delete", "p1", "c1", "en-trop"]),
             Err(NorthError::Usage { .. })
@@ -962,7 +962,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ commandes
+    // ------------------------------------------------------------------ commands
 
     #[tokio::test]
     async fn command_list_services() {
@@ -977,12 +977,12 @@ mod tests {
         );
         assert_eq!(errors, "");
         assert_eq!(engine.calls(), vec![Call::Enumerate]);
-        // Les options globales de J1 précèdent la commande.
+        // The global J1 options come before the command.
         let (code, avec_globales, _) =
             launch(&["--donnees", "d", "service", "lister"], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(avec_globales, output);
-        // Aucun point ni paquet : sortie vide, code 0.
+        // No point nor package: empty output, code 0.
         let empty = TestEngine::new();
         let (code, output, errors) = launch(&["service", "lister"], &empty).await;
         assert_eq!(code, ExitCode::Success);
@@ -1012,7 +1012,7 @@ mod tests {
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, NATIVE_TEXT);
         assert_eq!(errors, "");
-        // Un seul calcul, aucune application ; le contenu du fichier part tel quel.
+        // A single computation, no apply; the file content is sent as is.
         assert_eq!(
             engine.calls(),
             vec![Call::Compute {
@@ -1024,7 +1024,7 @@ mod tests {
                 meta: false,
             }]
         );
-        // Sans `--format`, le format est `native` ; `--meta-data` est transmis ; `diff` aussi.
+        // Without `--format`, the format is `native`; `--meta-data` is passed on; `diff` too.
         let engine = TestEngine::new();
         let (code, _, _) = launch(
             &[
@@ -1096,7 +1096,7 @@ mod tests {
         .await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(errors, "");
-        // Le plan d'abord, tel quel ; puis la ligne `appliqué : ...` et une ligne par équipement.
+        // The plan first, as is; then the `appliqué : ...` line and one line per device.
         let remains = output.strip_prefix(NATIVE_TEXT).unwrap_or("");
         let lines: Vec<&str> = remains.lines().collect();
         assert_eq!(lines.len(), 3, "sortie : {output}");
@@ -1108,7 +1108,7 @@ mod tests {
         );
         assert_eq!(lines[1], "r1 : appliqué");
         assert_eq!(lines[2], "r2 : appliqué");
-        // Un calcul puis UNE application, avec l'empreinte du plan calculé, le message et l'auteur.
+        // One computation then ONE apply, with the fingerprint of the computed plan, the message and the author.
         let request = ServiceRequest::Create {
             point: "vpn-p1".to_owned(),
             data_xml: DATA_V1.to_owned(),
@@ -1129,7 +1129,7 @@ mod tests {
                 },
             ]
         );
-        // Sans `--message` ni `--author` : message vide, auteur par défaut du moteur.
+        // Without `--message` nor `--author`: empty message, default author of the engine.
         let engine = TestEngine::new();
         let (code, _, _) = launch(&["service", "creer", "vpn-p1", "--fichier", &f], &engine).await;
         assert_eq!(code, ExitCode::Success);
@@ -1138,7 +1138,7 @@ mod tests {
             Some(Call::Apply { message, author, .. })
                 if message.is_empty() && author == "operateur-test"
         ));
-        // `--fingerprint` remplace celle du plan calculé.
+        // `--fingerprint` replaces that of the computed plan.
         let engine = TestEngine::new();
         let hex = hex_given();
         let (code, _, _) = launch(
@@ -1191,7 +1191,7 @@ mod tests {
         });
         let (code, output, errors) =
             launch(&["service", "creer", "vpn-p1", "--fichier", &f], &engine).await;
-        // Empreinte différente : code 5, rien n'est annoncé comme appliqué, le plan reste affiché.
+        // Different fingerprint: code 5, nothing is announced as applied, the plan stays displayed.
         assert_eq!(code, ExitCode::ExpiredPlan);
         assert_eq!(output, NATIVE_TEXT);
         assert!(errors.starts_with("erreur : "), "erreurs : {errors}");
@@ -1238,7 +1238,7 @@ mod tests {
                 Call::Apply { request: d2, message, .. },
             ] if *d1 == request && *d2 == request && message == "maj"
         ));
-        // Avec `--plan` : seul le plan rendu par le moteur est affiché.
+        // With `--plan`: only the plan returned by the engine is displayed.
         let engine = TestEngine::new();
         let (code, output, _) = launch(
             &[
@@ -1283,7 +1283,7 @@ mod tests {
                 Call::Apply { request: d2, .. },
             ] if *d1 == request && *d2 == request
         ));
-        // Instance inconnue : code 9, rien sur la sortie standard, aucune application.
+        // Unknown instance: code 9, nothing on standard output, no apply.
         let engine = TestEngine::new().with_error(|| {
             NorthError::Service(Box::new(ServiceError::InstanceUnknown {
                 instance: instance(),
@@ -1343,7 +1343,7 @@ mod tests {
                 },
             ]
         );
-        // Avec `--plan` : calcul seul (format demandé), aucune application.
+        // With `--plan`: computation only (requested format), no apply.
         let engine = TestEngine::new();
         let (code, output, _) = launch(
             &[
@@ -1368,7 +1368,7 @@ mod tests {
                 meta: false,
             }]
         );
-        // Plan vide (rien à faire) : la ligne de J1, aucune application, avec ou sans `--plan`.
+        // Empty plan (nothing to do): the J1 line, no apply, with or without `--plan`.
         for args in [
             vec!["service", "re-deploy", "vpn-p1", "v1"],
             vec!["service", "re-deploy", "vpn-p1", "v1", "--plan"],
@@ -1389,7 +1389,7 @@ mod tests {
             assert_eq!(errors, "");
             assert_eq!(engine.applications_count(), 0, "{args:?}");
         }
-        // Plan vide mais mémoire de service modifiée : le plan est affiché et l'application a lieu.
+        // Empty plan but service memory changed: the plan is displayed and the apply takes place.
         let mut engine = TestEngine::new();
         engine.project = ServiceProject {
             text: "aucun changement\n".to_owned(),
@@ -1428,7 +1428,7 @@ mod tests {
     async fn command_verify_sync_drift() {
         // exigence: NSO-SERVICE-CHECKSYNC-04
         let mut engine = TestEngine::new();
-        // Écarts rendus dans le désordre : la commande les trie par (équipement, texte du chemin).
+        // Drifts returned out of order: the command sorts them by (device, path text).
         engine.sync = ServiceSyncState::NotSynced {
             drifts: vec![
                 ServiceDrift {
@@ -1453,7 +1453,7 @@ mod tests {
         };
         let (code, output, errors) =
             launch(&["service", "check-sync", "vpn-p1", "v1"], &engine).await;
-        // Écart : code 1, détail sur la sortie standard.
+        // Drift: code 1, detail on standard output.
         assert_eq!(code, ExitCode::Drift);
         assert_eq!(
             output,
@@ -1506,7 +1506,7 @@ mod tests {
         )
         .await;
         assert_eq!(xml_direct, modifications_text(false, FormatModifications::Xml));
-        // Chaque appel transmet le point, la clé, `inverse` et le format.
+        // Each call passes the point, the key, `inverse` and the format.
         assert_eq!(
             engine.calls(),
             vec![
@@ -1543,7 +1543,7 @@ mod tests {
         // exigence: BRIEF-TEST-1
         let folder = Folder::new().unwrap();
         let f = path_text(&folder.write("v1.xml", DATA_V1).unwrap());
-        // Erreur de template : la position est dans le message, code 7 (jamais 1).
+        // Template error: the position is in the message, code 7 (never 1).
         let engine = TestEngine::new().with_error(|| {
             NorthError::Service(Box::new(ServiceError::Template(Box::new(
                 TemplateError::UnknownInstruction {
@@ -1562,7 +1562,7 @@ mod tests {
         assert_eq!(output, "");
         assert!(errors.contains("t.xml:12:7"), "erreurs : {errors}");
         assert_eq!(engine.applications_count(), 0);
-        // Donnée invalide : le chemin fautif est dans le message, code 7.
+        // Invalid data: the faulty path is in the message, code 7.
         let engine = TestEngine::new().with_error(|| {
             NorthError::Service(Box::new(ServiceError::Data(Box::new(
                 DataError::UnknownPath {
@@ -1578,7 +1578,7 @@ mod tests {
         assert!(errors.starts_with("erreur : "), "erreurs : {errors}");
     }
 
-    /// Les 16 variantes d'`ServiceError`, avec le code attendu (contrat §9.4).
+    /// The 16 variants of `ServiceError`, with the expected code (contract §9.4).
     fn number_error(n: usize) -> Option<(&'static str, NorthError, u8)> {
         let service = |e: ServiceError| NorthError::Service(Box::new(e));
         Some(match n {
@@ -1714,8 +1714,8 @@ mod tests {
                 continue;
             };
             views += 1;
-            // Le moteur de test rend l'erreur ; la commande doit la ranger sur la sortie d'erreur et
-            // sortir avec le code du contrat (§9.4), pour une commande qui calcule comme pour `list_entries`.
+            // The test engine returns the error; the command must put it on the error output and
+            // exit with the contract code (§9.4), for a command that computes as for `list_entries`.
             let engine = TestEngine::new()
                 .with_error(move || number_error(n).map(|t| t.1).unwrap_or_else(not_expected));
             let (code, output, errors) = launch(&["service", "lister"], &engine).await;
@@ -1734,7 +1734,7 @@ mod tests {
         }
         assert_eq!(views, 16);
         assert!(number_error(16).is_none());
-        // `Transaction(e)` : le code de la table de `nos-txn` pour `e` (plan périmé : 5).
+        // `Transaction(e)`: the code from the table of `nos-txn` for `e` (stale plan: 5).
         let engine = TestEngine::new().with_error(|| {
             NorthError::Service(Box::new(ServiceError::Transaction(Box::new(
                 TxnError::DifferentFingerprint {
@@ -1745,7 +1745,7 @@ mod tests {
         });
         let (code, _, _) = launch(&["service", "lister"], &engine).await;
         assert_eq!(code, ExitCode::ExpiredPlan);
-        // Erreur de lecture du fichier d'instance : `Io`, code 2.
+        // Instance file read error: `Io`, code 2.
         let engine = TestEngine::new();
         let (code, _, _) = launch(
             &[
@@ -1765,7 +1765,7 @@ mod tests {
     async fn file_and_key_errors() {
         // exigence: NSO-CLI-COMMANDE-10
         let folder = Folder::new().unwrap();
-        // Fichier illisible : `Io` (code 2), jamais de contenu, aucun appel au moteur.
+        // Unreadable file: `Io` (code 2), never any content, no call to the engine.
         let absent = path_text(&folder.path.join("absent.xml"));
         let engine = TestEngine::new();
         let (code, output, errors) = launch(
@@ -1778,7 +1778,7 @@ mod tests {
         assert!(errors.starts_with("erreur : "), "erreurs : {errors}");
         assert!(errors.contains("absent.xml"), "erreurs : {errors}");
         assert_eq!(engine.calls(), Vec::<Call>::new());
-        // Les trois cas du contrat §9.2 rendus par le moteur.
+        // The three cases of contract §9.2 returned by the engine.
         let f = path_text(&folder.write("v2.xml", DATA_V1).unwrap());
         let case: [ErrorCase; 3] = [
             (
@@ -1817,7 +1817,7 @@ mod tests {
             assert_eq!(output, "", "cas {name}");
             assert!(errors.starts_with("erreur : "), "cas {name} : {errors}");
             assert!(errors.contains(extracted), "cas {name} : {errors}");
-            // Les données du fichier ne sont jamais recopiées.
+            // The file data is never repeated.
             assert!(!errors.contains("<endpoint>"), "cas {name} : {errors}");
             assert_eq!(engine.applications_count(), 0, "cas {name}");
         }
@@ -1880,7 +1880,7 @@ mod tests {
             assert_eq!(code1, code2, "{args:?}");
             assert_eq!(sortie1, sortie2, "{args:?}");
             assert_eq!(erreurs1, erreurs2, "{args:?}");
-            // UTF-8, sans couleur ni retour chariot.
+            // UTF-8, without colour or carriage return.
             assert!(std::str::from_utf8(&sortie1).is_ok(), "{args:?}");
             assert!(
                 !sortie1.contains(&0x1b) && !sortie1.contains(&b'\r'),
@@ -1918,7 +1918,7 @@ mod tests {
             assert!(!text.contains('\u{1b}'), "{args:?} : {text}");
             assert_eq!(engine.applications_count(), 0, "{args:?}");
         }
-        // Erreur d'usage : même chemin.
+        // Usage error: same path.
         let engine = TestEngine::new();
         let (code, output, errors) = launch(&["service", "bidule"], &engine).await;
         assert_eq!(code, ExitCode::Usage);
@@ -1933,7 +1933,7 @@ mod tests {
     #[tokio::test]
     async fn help_lists_service_commands() {
         // exigence: NSO-CLI-COMMANDE-10
-        // Le branchement de `nos-server` : `service` et l'aide vont à `execute_services`.
+        // The wiring of `nos-server`: `service` and the help go to `execute_services`.
         for args in [
             vec!["service", "lister"],
             vec!["aide"],
@@ -1954,7 +1954,7 @@ mod tests {
         let (code, output, errors) = launch(&["aide"], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(errors, "");
-        // L'aide de J3 est celle de J2, suivie de `Commandes J3 :` et des sept lignes du contrat.
+        // The J3 help is that of J2, followed by `Commandes J3 :` and the seven contract lines.
         assert_eq!(output, help_services());
         assert!(
             output.starts_with(&help_j2()),
@@ -1978,7 +1978,7 @@ mod tests {
                 "ligne manquante : {line}"
             );
         }
-        // `--help` et `-h` rendent la même aide ; les commandes de J1 y restent.
+        // `--help` and `-h` return the same help; the J1 commands remain there.
         for option in ["--help", "-h"] {
             let (code, other, _) = launch(&[option], &engine).await;
             assert_eq!(code, ExitCode::Success, "{option}");
@@ -2035,15 +2035,15 @@ mod tests {
         assert_eq!(synonyme, expected);
         let (_, avec_globales, _) = launch(&["--donnees", "d", "equipements"], &engine).await;
         assert_eq!(avec_globales, expected);
-        // `remove` : une ligne, le numéro de commit du moteur.
+        // `remove`: one line, the engine's commit number.
         let (code, output, _) = launch(&["equipement", "r1", "retirer"], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, "r1 : retiré (commit 7)\n");
-        // `history_log --device r1` ne montre que les commits qui touchent r1.
+        // `history_log --device r1` shows only the commits that touch r1.
         let (code, output, _) = launch(&["historique", "--equipement", "r1"], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, "1  2023-11-14T22:13:20Z  alice  r1  ajout r1\n");
-        // Erreurs d'usage de J1 : code 2, sur la sortie d'erreur.
+        // J1 usage errors: code 2, on the error output.
         let (code, output, errors) = launch(&["equipement"], &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert_eq!(output, "");
@@ -2054,7 +2054,7 @@ mod tests {
             errors.contains("commande-qui-n-existe-pas"),
             "erreurs : {errors}"
         );
-        // Aucune commande de J1 n'appelle le moteur de services.
+        // No J1 command calls the service engine.
         assert_eq!(engine.calls(), Vec::<Call>::new());
         assert_eq!(engine.computations_count(), 0);
     }

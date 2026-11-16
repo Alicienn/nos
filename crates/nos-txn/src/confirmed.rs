@@ -1,17 +1,17 @@
-//! Commit confirmé demandé par l'utilisateur et retour automatique (contrat J2 de WP203, corps de
-//! WP217).
+//! Confirmed commit requested by the user, and automatic
+//! return (contract J2 of WP203, body of WP217).
 //!
-//! `transaction apply --confirmed <s>` envoie à chaque équipement un commit confirmé avec un jeton
-//! `persist` ; le **retour automatique est celui des équipements** (`RFC6241-8.4.1-MUST-1`,
-//! `-MUST-5`) : la CLI exécute une commande puis sort, aucun minuteur ne reste en vie côté serveur.
-//! Le magasin ne reçoit le commit de config qu'à la confirmation ; avant, il n'a que des marqueurs.
-//! Les commandes suivantes (`confirm`, `cancel`, `state`, `resume`) constatent et closent.
+//! `transaction apply --confirmed <s>` sends each device a confirmed commit with a token
+//! `persist`; the **automatic return is the devices'** (`RFC6241-8.4.1-MUST-1`,
+//! `-MUST-5`): the CLI runs a command then exits, no timer stays alive on the server side.
+//! The store receives the config commit only at confirmation; before that, it has only markers.
+//! The following commands (`confirm`, `cancel`, `state`, `resume`) check and close.
 //!
-//! # Marqueur d'attente
+//! # Wait marker
 //!
-//! Commit **sans changement**, écrit après la relecture de la config provisoire. Message (la dernière
-//! ligne est le marqueur ; ce qui la précède est le message de l'utilisateur, éventuellement sur
-//! plusieurs lignes) :
+//! Commit **without change**, written after re-reading the
+//! provisional config. Message (the last line is the marker; what
+//! precedes it is the user's message, possibly on several lines):
 //!
 //! ```text
 //! <message de l'utilisateur>
@@ -19,10 +19,10 @@
 //! transaction <id> : attente (jusqu'à <ms>, jeton <jeton>, équipements <r1,r2>)
 //! ```
 //!
-//! `<ms>` : millisecondes Unix UTC. `<token>` : `[A-Za-z0-9._-]{1,64}`. Équipements triés, séparés by
-//! item virgule without space. Message empty : le marker only. [`crate::tracked::parse_message`]
-//! de J1 **ne reconnaît step** cette line (J1 inchangé) : le début de chaque équipement remains donc
-//! « is_open » purpose J1 (donc `apply_plan` refused). L'author est celui du commit.
+//! `<ms>`: Unix UTC milliseconds. `<token>`: `[A-Za-z0-9._-]{1,64}`. Devices sorted, separated by
+//! a comma without space. Empty message: the marker alone. [`crate::tracked::parse_message`]
+//! of J1 **does not recognize** this line (J1 unchanged): the start of each device thus stays
+//! "open" for J1 (so `apply_plan` refuses). The author is that of the commit.
 //!
 //! ```
 //! use nos_store::moteur::Horodatage;
@@ -101,7 +101,7 @@ fn commit_confirmed_event(
     Ok(event_item)
 }
 
-/// Contenu d'un marqueur d'attente.
+/// Content of a wait marker.
 ///
 /// ```
 /// # fn exemple(m: &nos_txn::confirmed::MarkWait) {
@@ -110,20 +110,20 @@ fn commit_confirmed_event(
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkWait {
-    /// Transaction en attente.
+    /// Pending transaction.
     pub id: IdTransaction,
-    /// Échéance, millisecondes Unix UTC.
+    /// Deadline, Unix UTC milliseconds.
     pub until: Timestamp,
-    /// Jeton `persist` (`persist-id` des confirmations).
+    /// Token `persist` (`persist-id` of the confirmations).
     pub token: String,
-    /// Équipements en attente, triés.
+    /// Devices pending, sorted.
     pub devices: Vec<DeviceId>,
-    /// Message de l'utilisateur (vide possible ; plusieurs lignes possibles).
+    /// User's message (empty possible; several lines possible).
     pub message: String,
 }
 
-/// Texte du message de commit d'un marqueur d'attente (format du module). `message` d'abord (s'il
-/// n'est pas vide), une ligne vide, puis la ligne `transaction <id> : waiting (...)`.
+/// Text of the commit message of a wait marker (module format). `message` first (if
+/// it is not empty), an empty line, then the line `transaction <id> : waiting (...)`.
 ///
 /// ```no_run
 /// # fn exemple(m: &nos_txn::confirmed::MarkWait) {
@@ -149,8 +149,8 @@ pub fn wait_message(brand: &MarkWait) -> String {
     )
 }
 
-/// Relit un marqueur d'attente : exactement l'inverse de [`wait_message`]. `None` pour tout autre
-/// texte (les quatre formats de J1 compris), sans jamais paniquer.
+/// Reads a wait marker: exactly the inverse of [`wait_message`]. `None` for any other
+/// text (the four J1 formats included), without ever panicking.
 ///
 /// ```no_run
 /// assert!(nos_txn::confirmed::parse_wait_message("transaction 0000000000000001").is_none());
@@ -188,7 +188,7 @@ pub fn parse_wait_message(message: &str) -> Option<MarkWait> {
     })
 }
 
-/// Où en est une confirmation.
+/// Status of a confirmation.
 ///
 /// ```
 /// use nos_txn::confirmed::ConfirmationState;
@@ -197,26 +197,26 @@ pub fn parse_wait_message(message: &str) -> Option<MarkWait> {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmationState {
-    /// L'échéance n'est pas passée : `confirm` et `cancel` sont possibles.
+    /// The deadline has not passed: `confirm` and `cancel` are possible.
     Waiting,
-    /// L'échéance est passée, la clôture n'est pas écrite : `resume` constate et clôt.
+    /// The deadline has passed, the closing is not written: `resume` checks and closes.
     Expired,
-    /// Le marqueur « confirmation en cours » est écrit : `confirm` a commencé à confirmer les équipements
-    /// et n'a pas fini (arrêt brutal). Ce n'est **plus** une attente : `resume` la traite comme une
-    /// transaction interrompue (retour à la copie), et `confirm` peut être **rejoué**.
+    /// The "confirmation in progress" marker is written: `confirm` started confirming the devices
+    /// and has not finished (abrupt stop). This is **no longer** a wait: `resume` treats it as an
+    /// interrupted transaction (return to the copy), and `confirm` can be **replayed**.
     InConfirmation,
 }
 
-/// Marqueur « confirmation en cours », écrit (commit sans changement) **avant** la première confirmation
-/// d'un équipement par `confirm` :
+/// "Confirmation in progress" marker, written (commit without change) **before** the first confirmation
+/// of a device by `confirm`:
 ///
 /// ```text
 /// transaction <id> : confirmation en cours (jeton <jeton>)
 /// ```
 ///
-/// `parse_message` de J1 ne le reconnaît step. Rejouer `confirm` est permitted : one équipement déjà
-/// confirmé (step de commit en waiting) est accepté **si** sa rereading a le hash `target` du marker de
-/// début.
+/// `parse_message` of J1 does not recognize it. Replaying `confirm` is allowed: a device already
+/// confirmed (no pending commit) is accepted **if** its re-read has the hash `target` of the
+/// start marker.
 ///
 /// ```no_run
 /// # fn exemple(id: nos_txn::suivi::IdTransaction) {
@@ -228,8 +228,8 @@ pub fn confirmation_in_progress_message(id: IdTransaction, token: &str) -> Strin
     format!("transaction {id} : confirmation en cours (jeton {token})")
 }
 
-/// Relit le marqueur « confirmation en cours » : rend l'identifiant et le jeton ; `None` pour tout autre
-/// texte.
+/// Re-reads the "confirmation in progress" marker: returns the identifier and the token; `None` for any other
+/// text.
 ///
 /// ```no_run
 /// assert!(nos_txn::confirmed::parse_confirmation_message_in_progress("rien").is_none());
@@ -247,27 +247,27 @@ pub fn parse_confirmation_message_in_progress(_message: &str) -> Option<(IdTrans
     Some((id.parse().ok()?, token.to_owned()))
 }
 
-/// Une confirmation qui n'est pas terminée.
+/// A confirmation that is not finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmationInProgress {
-    /// Contenu du marqueur d'attente (la plus récente par transaction : une prolongation écrit un
-    /// nouveau marqueur).
+    /// Content of the wait marker (the most recent per
+    /// transaction: an extension writes a new marker).
     pub brand: MarkWait,
-    /// Auteur du lancement (du marqueur d'attente).
+    /// Author of the launch (of the wait marker).
     pub author: String,
-    /// Commit du marqueur d'attente.
+    /// Commit of the wait marker.
     pub commit: CommitNumber,
-    /// État à l'instant demandé.
+    /// State at the requested instant.
     pub state: ConfirmationState,
 }
 
-/// Les confirmations non terminées, **triées de la plus proche à la plus lointaine échéance**
-/// (égalité : identifiant croissant). Lecture seule du journal, **aucune connexion**. `now`
-/// décide de `Waiting` ou `Expired` (`until <= now` : expirée). Une confirmation est
-/// terminée par le commit final (succès) ou par la clôture de **tous** ses équipements (annulée,
-/// expirée, reprise).
+/// Unfinished confirmations, **sorted from nearest to farthest
+/// deadline** (tie: increasing identifier). Read-only on the journal,
+/// **no connection**. `now` decides between `Waiting` and `Expired` (`until <= now`: expired). A
+/// confirmation is finished by the final commit (success) or by the
+/// closing of **all** its devices (cancelled, expired, resumed).
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// [`TxnError::Storage`].
 ///
@@ -315,8 +315,8 @@ pub fn confirmations_state(
                     active_items.remove(&m.id);
                 }
                 BrandKind::Closure { .. } => {
-                    // Clôture globale du format J1. Les clôtures J2 par équipement sont
-                    // traitées par le marqueur dédié parsé ci-dessous.
+                    // Global closing of the J1 format. The per-device J2 closings are
+                    // handled by the dedicated marker parsed below.
                     active_items.remove(&m.id);
                     closures.remove(&m.id);
                 }
@@ -361,7 +361,7 @@ pub fn confirmations_state(
     Ok(outcome)
 }
 
-/// Paramètres de [`confirm`], [`cancel`] et [`extend`].
+/// Parameters of [`confirm`], [`cancel`] and [`extend`].
 ///
 /// ```
 /// use nos_txn::confirmed::OptionsConfirmation;
@@ -371,19 +371,19 @@ pub fn confirmations_state(
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionsConfirmation {
-    /// Auteur de l'écriture (commit final ou clôtures) ; non vide.
+    /// Author of the write (final commit or closings); non-empty.
     pub author: String,
-    /// Message du commit final ; `None` : celui du lancement. Ignoré par `cancel` et `extend`.
+    /// Message of the final commit; `None`: that of the launch. Ignored by `cancel` and `extend`.
     pub message: Option<String>,
-    /// Jeton donné par l'utilisateur (`--persist-id`) ; `None` : celui du marqueur. Différent de celui du
-    /// marqueur : `InvalidToken`, rien n'est envoyé.
+    /// Token given by the user (`--persist-id`); `None`: that of the marker.
+    /// Different from the marker's: `InvalidToken`, nothing is sent.
     pub persist_id: Option<String>,
-    /// `cancel` seulement : écraser un changement manuel détecté (`--overwrite`, voir `resume_transactions`).
+    /// `cancel` only: overwrite a detected manual change (`--overwrite`, see `resume_transactions`).
     pub overwrite: bool,
 }
 
 impl OptionsConfirmation {
-    /// Options avec auteur seul.
+    /// Options with author only.
     ///
     /// ```
     /// assert_eq!(nos_txn::confirmed::OptionsConfirmation::new_items("a").author, "a");
@@ -398,36 +398,36 @@ impl OptionsConfirmation {
     }
 }
 
-/// Rapport d'une confirmation ou d'une annulation.
+/// Report of a confirmation or a cancellation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmationReport {
     /// Transaction.
     pub id: IdTransaction,
-    /// `WasApplied { version }` pour `confirm` ; `Waiting` pour `extend` ; `NothingToDo` pour
+    /// `WasApplied { version }` for `confirm`; `Waiting` for `extend`; `NothingToDo` for
     /// `cancel`.
     pub outcome: TransactionResult,
-    /// Équipements touchés, triés.
+    /// Devices affected, sorted.
     pub devices: Vec<DeviceId>,
-    /// Commits de clôture écrits par `cancel` (vide pour `confirm` : le commit final clôt tout).
+    /// Closing commits written by `cancel` (empty for `confirm`: the final commit closes everything).
     pub closures: Vec<CommitNumber>,
 }
 
-/// Confirme une transaction en attente : contrôles sans connexion, verrous fins, **marqueur « confirmation
-/// en cours »** (écrit avant la première confirmation), puis par équipement : connexion, `lock`, confirmation
-/// (`commit` avec `persist-id`), relecture, **vérification de ce qui est confirmé** (le hachage de la
-/// relecture, `empreinte_configuration`, doit égaler le hachage `target` du marqueur de début ; sinon retour à
-/// la copie de **tous** les équipements et `VerificationFailed`), déverrouillage ; puis **un** commit final
-/// du magasin (message de lancement ou `options.message`, auteur de la **confirmation**). Mêmes règles
-/// d'abandon que `Transaction::apply` (retour à la copie, `IncompleteAbandon`). **Rejouable** après un
-/// arrêt : un équipement déjà confirmé est accepté si sa relecture a le bon hachage.
+/// Confirms a pending transaction: checks without connection, fine locks, **"confirmation in
+/// progress" marker** (written before the first confirmation), then per device: connection,
+/// `lock`, confirmation (`commit` with `persist-id`), re-read, **verification of what is confirmed** (the
+/// hash of the re-read, `empreinte_configuration`, must equal the hash `target` of the start marker; otherwise return
+/// to the copy of **all** devices and `VerificationFailed`), unlocking; then **one** final commit of the
+/// store (launch message or `options.message`, author of the **confirmation**). Same abort rules as `Transaction::apply`
+/// (return to the copy, `IncompleteAbandon`). **Replayable** after a stop: a device already confirmed is
+/// accepted if its re-read has the right hash.
 ///
-/// `id` absent : la seule confirmation en attente (`AmbiguousConfirmation` s'il y en a plusieurs,
-/// `UnknownConfirmation` s'il n'y en a aucune).
+/// `id` absent: the only pending confirmation (`AmbiguousConfirmation` if there are several,
+/// `UnknownConfirmation` if there are none).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `UnknownConfirmation`, `AmbiguousConfirmation`, `ConfirmationExpired` (rien n'est envoyé),
-/// `InvalidToken` (rien n'est envoyé, l'attente reste valable), `LockNotObtained`,
+/// `UnknownConfirmation`, `AmbiguousConfirmation`, `ConfirmationExpired` (nothing is sent),
+/// `InvalidToken` (nothing is sent, the wait remains valid), `LockNotObtained`,
 /// `DeviceFailure`, `VerificationFailed`, `UnrecordedCopy`, `IncompleteAbandon`.
 ///
 /// ```no_run
@@ -468,7 +468,7 @@ pub async fn confirm<C: Connector>(
             ctx.settings.lock_timeout,
         )
         .await?;
-    // Le verrou peut avoir attendu une opération concurrente ; relire l'état terminal après lui.
+    // The lock may have waited for a concurrent operation; re-read the terminal state after it.
     waiting = select(
         ctx.store,
         ctx.clock.now(),
@@ -532,8 +532,8 @@ pub async fn confirm<C: Connector>(
             overwrite: false,
             timeout: ctx.settings.prepare_timeout,
         };
-        // Le commit confirmé a appliqué `running`, mais `candidate` peut encore porter
-        // l'édition préparée ; le vider avant de reprendre ses verrous.
+        // The confirmed commit applied `running`, but `candidate` may still carry
+        // the prepared edit; empty it before resuming its locks.
         let _ = clear_candidate(ctx, &device).await;
         match crate::application::confirm_by_token(ctx.connector, &params).await {
             Ok(reread_entry) => {
@@ -728,7 +728,7 @@ async fn reread_after_confirmation<C: Connector>(
     Some(tree)
 }
 
-/// `true` si `cancel-commit` a confirmé qu'une attente portant ce jeton existe encore.
+/// `true` if `cancel-commit` confirmed that a wait bearing this token still exists.
 fn confirmation_applied_after_error(cancellation_succeeded: bool, hash_matches: bool) -> bool {
     !cancellation_succeeded && hash_matches
 }
@@ -746,10 +746,10 @@ async fn cancel_pending_commit<C: Connector>(
     outcome
 }
 
-/// Annule une transaction en attente : pour chaque équipement `cancel-commit` avec `persist-id`,
-/// relecture (la copie est retrouvée, sinon restauration), clôture `clusterôture (annulée)` par équipement.
-/// Aucun commit de config. Mêmes erreurs que [`confirm`] ; un équipement injoignable donne
-/// `IncompleteAbandon` (son marqueur reste ouvert).
+/// Cancels a pending transaction: for each device `cancel-commit` with `persist-id`,
+/// re-read (the copy is retrieved, otherwise restoration), closing `clusterôture (annulée)` per device.
+/// No config commit. Same errors as [`confirm`]; an unreachable device gives
+/// `IncompleteAbandon` (its marker stays open).
 ///
 /// ```no_run
 /// # async fn exemple<C: nos_connect::netconf_client::Connector>(ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
@@ -889,18 +889,18 @@ pub async fn cancel<C: Connector>(
     })
 }
 
-/// Prolonge une attente : un **nouveau commit confirmé** avec `persist-id` et `persist` (même jeton
-/// inchangé) et le délai `timeout` est envoyé à chaque équipement (demande à M6 :
-/// `commit_confirmed_extended`), puis un nouveau marqueur d'attente (même jeton) est écrit. « Maintenant » est relevé **une fois, avant le
-/// premier nouveau commit confirmé** ; la nouvelle échéance est ce `now + timeout` (borne basse de
-/// l'échéance réelle de chaque équipement, comme au lancement).
-/// Si un équipement échoue : `DeviceFailure`, **aucun** nouveau marqueur n'est écrit ; le marqueur
-/// reste celui de l'ancienne échéance (borne basse sûre : les équipements déjà prolongés reviennent
-/// plus tard que prévu, jamais plus tôt) ; `cancel` ou `resume` ramènent tout à la copie.
+/// Extends a wait: a **new confirmed commit** with `persist-id` and `persist` (same token,
+/// unchanged) and the delay `timeout` is sent to each device (request to M6: `commit_confirmed_extended`),
+/// then a new wait marker (same token) is written. "Now" is read **once, before
+/// the first new confirmed commit**; the new deadline is this `now + timeout` (lower bound
+/// of the actual deadline of each device, as at launch). If a device fails: `DeviceFailure`,
+/// **no** new marker is written; the marker stays the one with the old deadline
+/// (safe lower bound: devices already extended come back later than planned,
+/// never earlier); `cancel` or `resume` bring everything back to the copy.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Celles de [`confirm`] (sauf `VerificationFailed`, `UnrecordedCopy`).
+/// Those of [`confirm`] (except `VerificationFailed`, `UnrecordedCopy`).
 ///
 /// ```no_run
 /// # async fn exemple<C: nos_connect::netconf_client::Connector>(ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
@@ -1231,7 +1231,7 @@ mod tests {
     // exigence: RFC6241-8.4.1-MUST-3
     #[test]
     fn reread_target_not_enough_if_cancel_commit_succeeds() {
-        // Une cible encore en running n'est pas confirmée tant que le jeton est annulable.
+        // A target still in running is not confirmed while the token is cancellable.
         assert!(!confirmation_applied_after_error(true, true));
         assert!(confirmation_applied_after_error(false, true));
         assert!(!confirmation_applied_after_error(false, false));

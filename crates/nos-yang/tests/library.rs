@@ -1,8 +1,8 @@
-//! Tests d'acceptation de la YANG library (RFC 8525 et RFC 7895), des modules annoncés dans le
-//! `<hello>` et des jeux de modules (WP111T, contrat WP101).
+//! Acceptance tests of the YANG library (RFC 8525 and RFC 7895), of the modules announced in the
+//! `<hello>` and of the module sets (WP111T, contract WP101).
 //!
-//! Les documents et les modules viennent de `tests/fixtures/library/` ; tous sont inventés
-//! à partir de la structure décrite par les RFC.
+//! The documents and the modules come from `tests/fixtures/library/`; all are invented
+//! from the structure described by the RFC.
 
 use std::collections::HashMap;
 use std::fs;
@@ -20,7 +20,7 @@ use proptest::prelude::*;
 const RUNNING: &str = "ietf-datastores:running";
 const OPERATIONAL: &str = "ietf-datastores:operational";
 
-/// Extraction qui échoue le test avec un message clair (les aides hors `#[test]` n'ont pas droit à `unwrap`).
+/// Extraction that fails the test with a clear message (helpers outside `#[test]` are not allowed to use `unwrap`).
 trait Expected<T> {
     fn expected(self) -> T;
 }
@@ -83,7 +83,7 @@ fn set_simple() -> ModuleSet {
     set_from("yl-8525-simple.xml", RUNNING).expected()
 }
 
-/// Erreur d'un résultat qui doit échouer.
+/// Error of a result that must fail.
 fn failure<T>(r: Result<T, YangError>) -> YangError {
     match r {
         Ok(_) => panic!("une erreur était attendue"),
@@ -91,7 +91,7 @@ fn failure<T>(r: Result<T, YangError>) -> YangError {
     }
 }
 
-/// Raison d'une `InvalidLibrary`.
+/// Reason of a `InvalidLibrary`.
 fn invalid_reason(e: YangError) -> String {
     match e {
         YangError::InvalidLibrary { reason } => reason,
@@ -131,7 +131,7 @@ fn expected_value(
     }
 }
 
-/// Les trois entrées de `yl-8525-simple.xml` et de `yl-7895-simple.xml`.
+/// The three entries of `yl-8525-simple.xml` and `yl-7895-simple.xml`.
 fn expected_simple_entries() -> Vec<ModuleEntry> {
     vec![
         expected_value(
@@ -179,7 +179,7 @@ fn exists(ctx: &YangContext, path: &str) -> bool {
     ctx.node(path).is_ok()
 }
 
-/// Document RFC 8525 construit pour B23 : les fragments sont placés dans l'ordre donné.
+/// RFC 8525 document built for B23: the fragments are placed in the given order.
 fn document_ordered(order_modules: [usize; 3], order_blocks: [usize; 4]) -> String {
     let modules = [
         "<module><deviation>ex-biblio-dev</deviation><feature>option-a</feature>\
@@ -211,7 +211,7 @@ fn document_ordered(order_modules: [usize; 3], order_blocks: [usize; 4]) -> Stri
 }
 
 // ---------------------------------------------------------------------------------------------
-// B01 à B06 : lecture
+// B01 to B06: reading
 // ---------------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-3
@@ -392,7 +392,7 @@ fn b06_root_modules_state_in_rpc_reply() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// B07 à B11 : erreurs de lecture
+// B07 to B11: reading errors
 // ---------------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-3
@@ -501,7 +501,7 @@ fn b11_degenerate_entries_without_panic() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// B12 à B14 : capacités du hello
+// B12 to B14: hello capabilities
 // ---------------------------------------------------------------------------------------------
 
 // exigence: RFC6020-5.6.4-MUST-1
@@ -519,7 +519,7 @@ fn b12_capabilities_modules_1_0() {
         Conformance::Implemented,
     );
     types.namespace = Some("urn:ex:biblio-types".to_owned());
-    // Les entrées sont triées par nom : `example-biblio-types` avant `example-biblio-v10`.
+    // Entries are sorted by name: `example-biblio-types` before `example-biblio-v10`.
     assert_eq!(set.entries(), [types, v10].as_slice());
     assert_eq!(set.format_source(), None);
     assert_eq!(set.identifier_content(), None);
@@ -719,7 +719,7 @@ fn b14_empty_parameter_refused() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// B15, B16 : opérations sur les jeux
+// B15, B16: operations on sets
 // ---------------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-3
@@ -738,7 +738,7 @@ fn b15_complete_with_sorted_union() {
             "ex-biblio-v10"
         ]
     );
-    // Même module à la même révision : une seule entrée, `Implemented` l'emporte.
+    // Same module at the same revision: a single entry, `Implemented` wins.
     let types = set
         .entries()
         .iter()
@@ -746,9 +746,9 @@ fn b15_complete_with_sorted_union() {
         .expected();
     assert_eq!(types.conformance, Conformance::Implemented);
     assert_eq!(types.revision.as_deref(), Some("2024-01-01"));
-    // Les entrées propres au premier jeu sont inchangées.
+    // Entries specific to the first set are unchanged.
     assert_eq!(set.entries()[0], expected_simple_entries()[0]);
-    // Ce que l'équipement a annoncé est conservé.
+    // What the device announced is kept.
     assert_eq!(set.identifier_content(), Some("c-001"));
     assert_eq!(set.format_source(), Some(LibraryFormat::Rfc8525));
 }
@@ -909,22 +909,22 @@ fn b16_from_entries_refuses_violated_invariants() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// B17 à B20 : construction d'un contexte depuis un jeu
+// B17 to B20: building a context from a set
 // ---------------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-3
 #[test]
 fn b17_compile_from_set_features_and_deviations() {
     let ctx = compile(&set_simple());
-    // Fonctionnalité activée par le jeu : le nœud existe.
+    // Feature enabled by the set: the node exists.
     assert!(exists(&ctx, "/ex-biblio:racine/noeud-a"));
-    // Fonctionnalité non activée : le nœud n'existe pas.
+    // Feature not enabled: the node does not exist.
     let e = failure(ctx.node("/ex-biblio:racine/noeud-b").map(|_| ()));
     assert!(matches!(e, YangError::NodeMissing { .. }), "{e:?}");
-    // Déviation `not-supported` appliquée : le nœud n'existe pas.
+    // Deviation `not-supported` applied: the node does not exist.
     let e = failure(ctx.node("/ex-biblio:racine/supprime").map(|_| ()));
     assert!(matches!(e, YangError::NodeMissing { .. }), "{e:?}");
-    // Un nœud sans condition ni déviation existe, ainsi que celui du sous-module.
+    // A node with no condition and no deviation exists, as does the one from the submodule.
     assert!(exists(&ctx, "/ex-biblio:racine/toujours"));
     assert!(exists(&ctx, "/ex-biblio:racine-sous/valeur-sous"));
 }
@@ -1096,7 +1096,7 @@ fn b19_directory_module_absent() {
     assert_eq!(r, None);
 }
 
-/// Source en mémoire qui compte les appels.
+/// In-memory source that counts calls.
 struct CountedSource {
     table: HashMap<String, String>,
     calls: Mutex<Vec<(String, Option<String>)>>,
@@ -1159,7 +1159,7 @@ fn b20_custom_source_one_request_per_module() {
             e.name
         );
     }
-    // Chaque nom n'est demandé qu'une fois, sous-module compris.
+    // Each name is requested only once, submodule included.
     let mut by_name: HashMap<&str, usize> = HashMap::new();
     for (n, _) in &calls {
         *by_name.entry(n.as_str()).or_default() += 1;
@@ -1179,7 +1179,7 @@ fn b20_custom_source_one_request_per_module() {
             "demande inattendue : {name}"
         );
     }
-    // Le résultat est utilisable.
+    // The result is usable.
     let ctx = builder.compile().expected();
     assert!(exists(&ctx, "/ex-biblio:racine/noeud-a"));
 }
@@ -1201,7 +1201,7 @@ fn b20_source_without_module_gives_missing_module() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// B21 à B24 : génération de la YANG library et empreinte
+// B21 to B24: generation of the YANG library and fingerprint
 // ---------------------------------------------------------------------------------------------
 
 // exigence: RFC8525-3-MUST-1
@@ -1261,7 +1261,7 @@ fn b21_context_library() {
     assert_eq!(set.format_source(), Some(LibraryFormat::Rfc8525));
 }
 
-/// Jeu de B01 avec la fonctionnalité `option-b` en plus sur `example-biblio`.
+/// Set of B01 with feature `option-b` added on `example-biblio`.
 fn set_with_option_b() -> ModuleSet {
     let mut entries = set_simple().entries().to_vec();
     entries[0].features.push("option-b".to_owned());
@@ -1313,8 +1313,8 @@ fn b22_content_id_identical_for_recompiled_context() {
 // exigence: RFC8525-3-MUST-1
 #[test]
 fn b22_content_id_changes_with_one_less_deviation() {
-    // Jeu fermé `example-biblio` + `example-biblio-types` : la déviation et son module sont retirés
-    // ensemble (un module `Implemented` du jeu s'appliquerait même sans être cité).
+    // Closed set `example-biblio` + `example-biblio-types`: the deviation and its module are removed together
+    // (a `Implemented` module of the set would apply even without being cited).
     let mut entries = set_simple().entries().to_vec();
     entries[0].deviations.clear();
     entries.retain(|e| e.name != "ex-biblio-dev");
@@ -1381,7 +1381,7 @@ fn b24_fingerprint_depends_on_features_and_deviations() {
 // exigence: BRIEF-TEST-3
 #[test]
 fn b24_fingerprint_does_not_depend_on_set_source() {
-    // Le même contenu lu en RFC 8525 et en RFC 7895 a la même empreinte.
+    // The same content read as RFC 8525 and as RFC 7895 has the same fingerprint.
     let a = set_from("yl-8525-simple.xml", RUNNING).expected();
     let b = set_from("yl-7895-simple.xml", RUNNING).expected();
     assert_eq!(a.fingerprint(), b.fingerprint());
@@ -1403,17 +1403,17 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Alignement sur le contrat corrigé (WP101, 63a1d8e) : jeu fermé, révision absente, API ajoutées
+// Aligned with the corrected contract (WP101, 63a1d8e): closed set, missing revision, APIs added
 // ---------------------------------------------------------------------------------------------
 
-/// Jeu de B01 réduit à `example-biblio` : il importe `example-biblio-types`, absent du jeu, donc **pas fermé**.
+/// Set of B01 reduced to `example-biblio`: it imports `example-biblio-types`, absent from the set, so **not closed**.
 fn set_not_closed() -> ModuleSet {
     let mut entry = set_simple().entries()[0].clone();
     entry.deviations.clear();
     ModuleSet::from_entries(vec![entry]).expected()
 }
 
-/// Jeu avec un module importé sans révision (`example-biblio-bare` n'a pas d'énoncé `revision`).
+/// Set with a module imported without a revision (`example-biblio-bare` has no `revision` statement).
 fn set_import_without_revision() -> ModuleSet {
     let mut bare = ModuleEntry::new_value("ex-biblio-nu", None, Conformance::ImportOnly);
     bare.namespace = Some("urn:ex:biblio-nu".to_owned());
@@ -1437,7 +1437,7 @@ fn b25_context_library_always_has_context_fingerprint() {
 fn b25_non_closed_set_has_other_fingerprint_than_context() {
     let set = set_not_closed();
     let ctx = compile(&set);
-    // `example-biblio-types` vient de la fermeture de la source, hors jeu : le contexte le liste.
+    // `example-biblio-types` comes from the closure of the source, outside the set: the context lists it.
     assert!(ctx.module("ex-biblio-types").is_some());
     assert_ne!(set.fingerprint(), ctx.fingerprint());
     assert_eq!(ctx.library().fingerprint(), ctx.fingerprint());
@@ -1577,13 +1577,13 @@ fn b27_define_features_errors_leave_set_unchanged() {
             revision: Some("2000-01-01".to_owned()),
         }
     );
-    // Entrée `ImportOnly` : liste non vide refusée.
+    // `ImportOnly` entry: non-empty list rejected.
     let e = failure(set.define_features("ex-biblio-types", None, &["x"]));
     assert!(
         matches!(e, YangError::InvalidLibrary { .. }),
         "{e:?}"
     );
-    // Nom de fonctionnalité invalide.
+    // Invalid feature name.
     let e = failure(set.define_features("ex-biblio", None, &["pas valide"]));
     assert!(
         matches!(e, YangError::InvalidLibrary { .. }),
@@ -1604,7 +1604,7 @@ fn b27_define_features_absent_revision_designates_implemented() {
     assert!(set.entries()[0].features.is_empty());
     assert_eq!(set.entries()[1].features, text(&["f"]));
 
-    // Deux candidates et aucune implémentée : ambigu.
+    // Two candidates and none implemented: ambiguous.
     let mut ambiguous = ModuleSet::from_entries(vec![
         ModuleEntry::new_value("ex-m", Some("2024-01-01"), Conformance::ImportOnly),
         ModuleEntry::new_value("ex-m", Some("2024-02-02"), Conformance::ImportOnly),

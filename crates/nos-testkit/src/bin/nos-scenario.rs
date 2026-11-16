@@ -1,22 +1,22 @@
-//! Rejoue les scénarios de bout en bout.
+//! Replays the scenarios end to end.
 //!
 //! ```text
 //! nos-scenario [--verify] [--rapport <fichier.yaml>] [--captures <dossier>]
 //!              [--filtre banc|autonome] [--binaires <dossier>] <chemin>...
 //! ```
 //!
-//! `<path>` est one file de scénario or one folder (files `*.yaml`, non récursif, by
-//! order alphabétique). Avec `--verify`, les scénarios sont solely consumed_all and contrôlés :
-//! none accès at réseau nor à l'environment. Sinon ils sont joués : item line by
-//! scénario on current output standard, `OK <name>` or `ECHEC <name> étape <étape> : <reason>`.
+//! `<path>` is a scenario file or a folder (files `*.yaml`, non-recursive, in
+//! alphabetical order). With `--verify`, the scenarios are only read and
+//! checked: no network or environment access. Otherwise they are
+//! played: one line per scenario on standard output, `OK <name>` or `ECHEC <name> étape <étape> : <reason>`.
 //!
-//! Les captures d'one scénario vont inside `<folder>/<name>/` (défaut :
-//! `target/nos-scenario/<name>/`). `--report` écrit one file YAML : item list de reports,
-//! one by scénario joué. Les binaries `nos-*` de l'action `program` sont cherchés inside
-//! `--binaries`, otherwise inside le folder de ce binary.
+//! The captures of a scenario go into `<folder>/<name>/` (default: `target/nos-scenario/<name>/`). `--report`
+//! writes a YAML file: a list of reports, one per scenario
+//! played. The `nos-*` binaries of the action `program` are looked up
+//! in `--binaries`, otherwise in the folder of this binary.
 //!
-//! Codes de output : 0 everything a réussi, 1 item waiting n'est step satisfaite, 2 one file est
-//! invalid (or les arguments), 3 item error d'exécution. Le more big code l'emporte.
+//! Exit codes: 0 everything succeeded, 1 a wait is not satisfied, 2 a file
+//! is invalid (or the arguments), 3 a runtime error. The highest code wins.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,19 +28,19 @@ use nos_testkit::scenario::{
 const USAGE: &str = "usage : nos-scenario [--verify] [--rapport <fichier.yaml>] \
 [--captures <dossier>] [--filtre banc|autonome] [--binaires <dossier>] <chemin>...";
 
-/// Dossier des captures par défaut.
+/// Default folder for captures.
 const DEFAULT_CAPTURES: &str = "target/nos-scenario";
 
-/// Scénarios gardés.
+/// Guarded scenarios.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Filter {
-    /// Seulement ceux qui ont besoin du banc (`bench: true`).
+    /// Only those that need the bench (`bench: true`).
     Bench,
-    /// Seulement les autres.
+    /// Only the others.
     Autonomous,
 }
 
-/// Arguments de la ligne de commande.
+/// Command-line arguments.
 #[derive(Debug, PartialEq, Eq)]
 struct Arguments {
     verify: bool,
@@ -89,7 +89,7 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
     Ok(a)
 }
 
-/// Les fichiers de scénario désignés par `path` : lui-même, ou les `*.yaml` du dossier.
+/// The scenario files designated by `path`: itself, or the `*.yaml` of the folder.
 fn files_of(path: &Path) -> Result<Vec<PathBuf>, ScenarioError> {
     if !path.is_dir() {
         return Ok(vec![path.to_path_buf()]);
@@ -140,7 +140,7 @@ fn display_error(file: &Path, error: &ScenarioError) {
     }
 }
 
-/// Une ligne par scénario joué.
+/// One line per scenario played.
 fn display_report(report: &ScenarioReport) {
     if report.succeeded {
         println!("OK {}", report.name);
@@ -158,7 +158,7 @@ fn display_report(report: &ScenarioReport) {
     );
 }
 
-/// Liste YAML des rapports : chaque rapport décalé de deux espaces sous un tiret.
+/// YAML list of reports: each report indented two spaces under a dash.
 fn reports_in_yaml(reports: &[ScenarioReport]) -> String {
     if reports.is_empty() {
         return "[]\n".to_string();

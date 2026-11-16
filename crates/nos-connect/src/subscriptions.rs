@@ -1,21 +1,21 @@
-//! Abonnements dynamiques aux données : YANG-Push sur NETCONF (RFC 8639, RFC 8641) et gNMI
-//! `Subscribe` en mode `STREAM`.
+//! Dynamic data subscriptions: YANG-Push over NETCONF (RFC 8639, RFC 8641) and gNMI
+//! `Subscribe` in `STREAM` mode.
 //!
-//! Contrat J7 (WP702, section 4). Corps réalisés par WP713 ; simulateur : WP724 (NETCONF) et
-//! WP511 (gNMI, déjà livré).
+//! Contract J7 (WP702, section 4). Bodies implemented by WP713; simulator: WP724 (NETCONF) and
+//! WP511 (gNMI, already delivered).
 //!
-//! L'orchestrateur est **abonné** (récepteur) : il établit des abonnements **dynamiques** (jamais
-//! d'abonnement configuré sur l'équipement, RFC 8639 §2.5 hors périmètre), reçoit les mises à
-//! jour, les convertit en changements de l'arbre de M2 ([`ObservedChange`]) et les remet à des
-//! consommateurs locaux (le détecteur d'écarts de `nos-devices`) par une file bornée.
+//! The orchestrator is a **subscriber** (receiver): it establishes **dynamic** subscriptions (never
+//! a subscription configured on the device, RFC 8639 §2.5 out of scope), receives the updates,
+//! converts them into changes to the M2 tree ([`ObservedChange`]) and hands them to
+//! local consumers (the drift detector of `nos-devices`) through a bounded queue.
 //!
-//! Règle centrale : **toute ambiguïté donne une demande de resynchronisation**
-//! ([`SubscriptionEvent::ResynchronizationRequest`]) : trou de `patch-id`, drapeau
-//! `incomplete-update`, reprise après suspension, perte de file, coupure, mise à jour illisible,
-//! reconnexion gNMI. Le consommateur programme alors une comparaison complète de l'état.
+//! Core rule: **any ambiguity yields a resynchronization request**
+//! ([`SubscriptionEvent::ResynchronizationRequest`]): gap in `patch-id`, flag
+//! `incomplete-update`, resume after suspension, queue loss, disconnection, unreadable update,
+//! gNMI reconnection. The consumer then schedules a full state comparison.
 //!
-//! Une vue n'est **synchronisée** qu'après la première mise à jour complète (`push-update` de
-//! `sync-on-start`, ou `sync_response: true` en gNMI) : [`SubscriptionEvent::Synced`].
+//! A view is **synchronized** only after the first complete update (`push-update` of
+//! `sync-on-start`, or `sync_response: true` in gNMI): [`SubscriptionEvent::Synced`].
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -41,7 +41,7 @@ const XPATH_SIZE_MAX: usize = 4096;
 const GLOBAL_MEMORY_BUDGET: usize = 570_425_344;
 static GLOBAL_RESERVED_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-/// Réserve atomiquement une part du budget mémoire J7 avant toute allocation associée.
+/// Atomically reserves a share of the J7 memory budget before any associated allocation.
 #[derive(Debug)]
 struct MemoryReservation(usize);
 
@@ -307,7 +307,7 @@ fn read_items(
     Ok(nodes)
 }
 
-/// Espace de noms de `ietf-subscribed-notifications` (RFC 8639).
+/// Namespace of `ietf-subscribed-notifications` (RFC 8639).
 ///
 /// ```
 /// assert!(nos_connect::subscriptions::SUBSCRIBED_NOTIFICATIONS_SPACE.ends_with("ietf-subscribed-notifications"));
@@ -315,15 +315,15 @@ fn read_items(
 pub const SUBSCRIBED_NOTIFICATIONS_SPACE: &str =
     "urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications";
 
-/// Espace de noms de `ietf-yang-push` (RFC 8641).
+/// Namespace of `ietf-yang-push` (RFC 8641).
 ///
 /// ```
 /// assert!(nos_connect::subscriptions::YANG_PUSH_SPACE.ends_with("ietf-yang-push"));
 /// ```
 pub const YANG_PUSH_SPACE: &str = "urn:ietf:params:xml:ns:yang:ietf-yang-push";
 
-/// Identifiant d'abonnement **donné par l'équipement** (`subscription-id`, `uint32`, RFC 8639 ;
-/// pour gNMI, numéro local du flux `Subscribe`).
+/// Subscription identifier **assigned by the device** (`subscription-id`, `uint32`, RFC 8639;
+/// for gNMI, local stream number `Subscribe`).
 ///
 /// ```
 /// use nos_connect::subscriptions::DeviceSubscriptionId;
@@ -332,7 +332,7 @@ pub const YANG_PUSH_SPACE: &str = "urn:ietf:params:xml:ns:yang:ietf-yang-push";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DeviceSubscriptionId(pub u32);
 
-/// Filtre de sélection (RFC 8641 §3.6 : au moins un type de filtre ; gNMI : liste de chemins).
+/// Selection filter (RFC 8641 §3.6: at least one filter type; gNMI: list of paths).
 ///
 /// ```
 /// use nos_connect::subscriptions::SelectionFilter;
@@ -341,17 +341,17 @@ pub struct DeviceSubscriptionId(pub u32);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectionFilter {
-    /// `datastore-subtree-filter` : élément XML de filtre de sous-arbre (au plus 64 Kio).
+    /// `datastore-subtree-filter`: XML subtree filter element (64 KiB at most).
     Subtree(Vec<u8>),
-    /// `datastore-xpath-filter` : expression XPath (au plus 4 096 octets).
+    /// `datastore-xpath-filter`: XPath expression (4,096 bytes at most).
     XPath(String),
-    /// Chemins gNMI (au moins un, sans joker `...` ; au plus `GnmiLimits::max_paths`).
+    /// gNMI paths (at least one, no `...` wildcard; at most `GnmiLimits::max_paths`).
     GnmiPaths(Vec<GnmiPath>),
 }
 
-/// Sélection d'un datastore et d'un filtre (RFC 8641 §3.6). Les écarts en direct ne suivent que
-/// `running` (`NSO-DEVICE-DATASTORE-04` : `candidate` peut être touché par l'orchestrateur
-/// lui-même) ; un autre datastore est permis pour l'observation.
+/// Selection of a datastore and a filter (RFC 8641 §3.6). Live drifts follow only
+/// `running` (`NSO-DEVICE-DATASTORE-04`: `candidate` can be touched by the orchestrator
+/// itself); another datastore is allowed for observation.
 ///
 /// ```
 /// use nos_connect::subscriptions::{SelectionFilter, SelectionDatastore};
@@ -361,13 +361,13 @@ pub enum SelectionFilter {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionDatastore {
-    /// Datastore suivi.
+    /// Tracked datastore.
     pub datastore: IdDatastore,
-    /// Filtre.
+    /// Filter.
     pub filter: SelectionFilter,
 }
 
-/// Type de changement qu'un abonnement `on-change` peut exclure (`excluded-change`, RFC 8641).
+/// Type of change that a `on-change` subscription can exclude (`excluded-change`, RFC 8641).
 ///
 /// ```
 /// use nos_connect::subscriptions::ExcludedChange;
@@ -387,8 +387,8 @@ pub enum ExcludedChange {
     Replacement,
 }
 
-/// Déclencheur d'un abonnement YANG-Push (RFC 8641 §3.1 et §4.2). Les durées sont en
-/// **centisecondes** comme sur le fil.
+/// Trigger of a YANG-Push subscription (RFC 8641 §3.1 and §4.2). Durations are in
+/// **centiseconds** as on the wire.
 ///
 /// ```
 /// use nos_connect::subscriptions::SubscriptionTrigger;
@@ -397,20 +397,20 @@ pub enum ExcludedChange {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubscriptionTrigger {
-    /// `periodic` : `push-update` toutes les `period_cs` centisecondes (au moins 1), alignées
-    /// sur `anchor` (`anchor-time`) si elle est donnée.
+    /// `periodic`: `push-update` every `period_cs` centiseconds (at least 1), aligned
+    /// to `anchor` (`anchor-time`) if given.
     Periodic {
-        /// Période, en centisecondes.
+        /// Period, in centiseconds.
         period_cs: u32,
         /// `anchor-time`.
         anchor: Option<DateTime>,
     },
-    /// `on-change` : `push-change-update` à chaque changement, regroupés par
-    /// `damping_cs` (`dampening-period`, 0 : sans amortissement).
+    /// `on-change`: `push-change-update` on each change, grouped by
+    /// `damping_cs` (`dampening-period`, 0: no dampening).
     OnChange {
-        /// `dampening-period`, en centisecondes.
+        /// `dampening-period`, in centiseconds.
         damping_cs: u32,
-        /// `sync-on-start` (défaut RFC : `true`) : un `push-update` complet d'abord.
+        /// `sync-on-start` (RFC default: `true`): a complete `push-update` first.
         sync_at_departure: bool,
         /// `excluded-change`.
         excluded: Vec<ExcludedChange>,
@@ -418,8 +418,8 @@ pub enum SubscriptionTrigger {
 }
 
 impl SubscriptionTrigger {
-    /// Valide `period` dans 1..=8_640_000 centisecondes (24 h) et `dampening-period` dans
-    /// 0..=8_640_000 centisecondes avant tout calcul d'échéance.
+    /// Validates `period` within 1..=8_640_000 centiseconds (24 h) and `dampening-period` within
+    /// 0..=8_640_000 centiseconds before any deadline calculation.
     pub fn verify(&self) -> Result<(), SubscriptionError> {
         match self {
             Self::Periodic { period_cs, .. } if *period_cs == 0 || *period_cs > 8_640_000 => {
@@ -433,7 +433,7 @@ impl SubscriptionTrigger {
     }
 }
 
-/// Mode d'un abonnement gNMI `STREAM` (`Subscription.mode`).
+/// Mode of a gNMI subscription `STREAM` (`Subscription.mode`).
 ///
 /// ```
 /// use nos_connect::subscriptions::ModeGnmi;
@@ -444,9 +444,9 @@ impl SubscriptionTrigger {
 pub enum ModeGnmi {
     /// `ON_CHANGE`.
     OnChange,
-    /// `SAMPLE` avec `sample_interval` (au moins 1 ms).
+    /// `SAMPLE` with `sample_interval` (at least 1 ms).
     Sample {
-        /// Intervalle d'échantillonnage.
+        /// Sampling interval.
         interval: Duration,
     },
     /// `TARGET_DEFINED`.
@@ -454,7 +454,7 @@ pub enum ModeGnmi {
 }
 
 impl ModeGnmi {
-    /// Valide l'intervalle `SAMPLE` dans 1 ms..=24 h.
+    /// Validates the interval `SAMPLE` within 1 ms..=24 h.
     pub fn verify(&self) -> Result<(), SubscriptionError> {
         match self {
             Self::Sample { interval }
@@ -468,9 +468,9 @@ impl ModeGnmi {
     }
 }
 
-/// Demande `Subscribe` gNMI en mode `STREAM` (gNMI §3.5). Le client n'envoie **jamais**
-/// `allow_aggregation` (`gNMI-spec-3.5-MUST-1` : l'agrégation n'est pas demandée) ; il attend donc
-/// des mises à jour feuille par feuille (`gNMI-spec-3.5-MUST-2`).
+/// gNMI `Subscribe` request in `STREAM` mode (gNMI §3.5). The client **never** sends
+/// `allow_aggregation` (`gNMI-spec-3.5-MUST-1`: aggregation is not requested); it therefore expects
+/// leaf-by-leaf updates (`gNMI-spec-3.5-MUST-2`).
 ///
 /// ```
 /// use nos_connect::subscriptions::{GnmiSubscriptionRequest, ModeGnmi};
@@ -480,20 +480,20 @@ impl ModeGnmi {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct GnmiSubscriptionRequest {
-    /// Préfixe (`target` seulement).
+    /// Prefix (`target` only).
     pub path_prefix: GnmiPrefix,
-    /// Chemins suivis (au moins un).
+    /// Followed paths (at least one).
     pub paths: Vec<GnmiPath>,
-    /// Mode appliqué à chaque chemin.
+    /// Mode applied to each path.
     pub mode: ModeGnmi,
-    /// `updates_only` : pas d'état initial (alors pas de vue synchronisée : refusé pour la
-    /// détection d'écarts, voir contrat § 4.3).
+    /// `updates_only`: no initial state (then no synchronized view: rejected for the
+    /// drift detection, see contract § 4.3).
     pub updates_only: bool,
-    /// Encodage demandé (`JsonIetf` seulement en J7).
+    /// Requested encoding (`JsonIetf` only in J7).
     pub encoding: GnmiEncoding,
 }
 
-/// Demande d'abonnement dynamique.
+/// Dynamic subscription request.
 ///
 /// ```
 /// use nos_connect::subscriptions::{SubscriptionTrigger, SubscriptionRequest, SelectionFilter, SelectionDatastore};
@@ -507,12 +507,12 @@ pub struct GnmiSubscriptionRequest {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub enum SubscriptionRequest {
-    /// `establish-subscription` YANG-Push sur la session NETCONF dédiée (encodage XML, celui de
-    /// la RPC : `RFC8639-2.4.2-MUST-1`, aucun `encoding` envoyé).
+    /// `establish-subscription` YANG-Push on the dedicated NETCONF session (XML encoding, that of
+    /// the RPC: `RFC8639-2.4.2-MUST-1`, no `encoding` sent).
     YangPush {
-        /// Datastore et filtre.
+        /// Datastore and filter.
         selection: SelectionDatastore,
-        /// Déclencheur.
+        /// Trigger.
         trigger: SubscriptionTrigger,
         /// `stop-time`.
         end: Option<DateTime>,
@@ -521,8 +521,8 @@ pub enum SubscriptionRequest {
     Gnmi(GnmiSubscriptionRequest),
 }
 
-/// Modification d'un abonnement YANG-Push (`modify-subscription`, RFC 8641 §4.4.2). Au moins un
-/// champ ; le **type** de déclencheur ne change pas (périodique reste périodique).
+/// Modification of a YANG-Push subscription (`modify-subscription`, RFC 8641 §4.4.2). At least one
+/// field; the trigger **type** does not change (periodic stays periodic).
 ///
 /// ```
 /// use nos_connect::subscriptions::SubscriptionModification;
@@ -531,15 +531,15 @@ pub enum SubscriptionRequest {
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SubscriptionModification {
-    /// Nouveau déclencheur, du même type.
+    /// New trigger, of the same type.
     pub trigger: Option<SubscriptionTrigger>,
-    /// Nouveau filtre.
+    /// New filter.
     pub filter: Option<SelectionFilter>,
-    /// Nouvelle fin (`Some(None)` : retirer la fin).
+    /// New end (`Some(None)`: remove the end).
     pub end: Option<Option<DateTime>>,
 }
 
-/// Abonnement établi.
+/// Established subscription.
 ///
 /// ```no_run
 /// # fn exemple(a: &nos_connect::subscriptions::EstablishedSubscription) {
@@ -548,21 +548,21 @@ pub struct SubscriptionModification {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct EstablishedSubscription {
-    /// Identifiant local.
+    /// Local identifier.
     pub id: SubscriptionIdentifier,
-    /// Équipement.
+    /// Device.
     pub device: String,
-    /// Identifiant de l'équipement.
+    /// Device identifier.
     pub device_id: DeviceSubscriptionId,
-    /// Consommateur propriétaire.
+    /// Owning consumer.
     pub owner: SessionId,
-    /// Demande telle qu'acceptée (après modification éventuelle).
+    /// Request as accepted (after any modification).
     pub request: SubscriptionRequest,
-    /// État courant.
+    /// Current state.
     pub state: SubscriptionState,
 }
 
-/// Description d'un abonnement gNMI établi (nom imposé par le paquet : c'est la forme gNMI de
+/// Description of an established gNMI subscription (name imposed by the package: it is the gNMI form of
 /// [`EstablishedSubscription::request`]).
 ///
 /// ```
@@ -571,13 +571,13 @@ pub struct EstablishedSubscription {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct GnmiSubscription {
-    /// Demande envoyée.
+    /// Request sent.
     pub request: GnmiSubscriptionRequest,
-    /// `sync_response: true` reçu depuis la dernière (re)connexion.
+    /// `sync_response: true` received since the last (re)connection.
     pub synced: bool,
 }
 
-/// Opération d'une édition de patch YANG (RFC 8072 §2.5).
+/// Operation of a YANG patch edit (RFC 8072 §2.5).
 ///
 /// ```
 /// use nos_connect::subscriptions::OperationPatch;
@@ -601,7 +601,7 @@ pub enum OperationPatch {
     Remove,
 }
 
-/// Une édition d'un patch YANG.
+/// One edit of a YANG patch.
 ///
 /// ```
 /// use nos_connect::subscriptions::{EditionPatch, OperationPatch};
@@ -614,14 +614,14 @@ pub struct EditionPatch {
     pub id_edition: String,
     /// `operation`.
     pub operation: OperationPatch,
-    /// `target` : chemin d'instance, tel que reçu (borné à 4 096 octets).
+    /// `target`: instance path, as received (bounded to 4,096 bytes).
     pub target: String,
-    /// `value` : octets XML, absent pour `delete` et `remove`.
+    /// `value`: XML bytes, absent for `delete` and `remove`.
     pub value: Option<Vec<u8>>,
 }
 
 impl fmt::Debug for EditionPatch {
-    /// Sans la valeur (taille seulement).
+    /// Without the value (size only).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EditionPatch")
             .field("id_edition", &self.id_edition)
@@ -632,7 +632,7 @@ impl fmt::Debug for EditionPatch {
     }
 }
 
-/// Patch YANG d'un `push-change-update` (RFC 8641 §3.7).
+/// YANG patch of a `push-change-update` (RFC 8641 §3.7).
 ///
 /// ```
 /// use nos_connect::subscriptions::PatchYang;
@@ -641,13 +641,13 @@ impl fmt::Debug for EditionPatch {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchYang {
-    /// `patch-id` (texte ; [`PatchTracking`] le lit comme compteur quand c'est un entier).
+    /// `patch-id` (text; [`PatchTracking`] reads it as a counter when it is an integer).
     pub id_patch: String,
-    /// Éditions, dans l'ordre (au plus `SubscriptionLimits::editions_max`).
+    /// Edits, in order (at most `SubscriptionLimits::editions_max`).
     pub editions: Vec<EditionPatch>,
 }
 
-/// Mise à jour YANG-Push lue sur le fil, avant conversion vers M2.
+/// YANG-Push update read from the wire, before conversion to M2.
 ///
 /// ```
 /// use nos_connect::subscriptions::{DeviceSubscriptionId, YangPushUpdate};
@@ -657,32 +657,32 @@ pub struct PatchYang {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub enum YangPushUpdate {
-    /// `push-update` : contenu complet de la sélection (`datastore-contents`).
+    /// `push-update`: full content of the selection (`datastore-contents`).
     Complete {
         /// `id`.
         id: DeviceSubscriptionId,
-        /// `eventTime` de la notification.
+        /// `eventTime` of the notification.
         time: DateTime,
-        /// Octets XML de `datastore-contents`.
+        /// XML bytes of `datastore-contents`.
         content: Vec<u8>,
-        /// `incomplete-update` présent.
+        /// `incomplete-update` present.
         incomplete: bool,
     },
     /// `push-change-update` : patch YANG.
     Change {
         /// `id`.
         id: DeviceSubscriptionId,
-        /// `eventTime` de la notification.
+        /// `eventTime` of the notification.
         time: DateTime,
         /// `datastore-changes`.
         patch: PatchYang,
-        /// `incomplete-update` présent.
+        /// `incomplete-update` present.
         incomplete: bool,
     },
 }
 
 impl fmt::Debug for YangPushUpdate {
-    /// Sans le contenu (taille seulement).
+    /// Without the content (size only).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             YangPushUpdate::Complete {
@@ -713,7 +713,7 @@ impl fmt::Debug for YangPushUpdate {
     }
 }
 
-/// Notification d'état d'un abonnement (RFC 8639 §2.7).
+/// Status notification of a subscription (RFC 8639 §2.7).
 ///
 /// ```
 /// use nos_connect::subscriptions::{DeviceSubscriptionId, NotificationState};
@@ -722,7 +722,7 @@ impl fmt::Debug for YangPushUpdate {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotificationState {
-    /// `subscription-started` (abonnements configurés : ignorée, journalisée).
+    /// `subscription-started` (configured subscriptions: ignored, logged).
     Starts {
         /// `id`.
         id: DeviceSubscriptionId,
@@ -736,7 +736,7 @@ pub enum NotificationState {
     Suspended {
         /// `id`.
         id: DeviceSubscriptionId,
-        /// `reason` (identité, bornée).
+        /// `reason` (identity, bounded).
         pattern: String,
     },
     /// `subscription-resumed`.
@@ -748,7 +748,7 @@ pub enum NotificationState {
     Finished {
         /// `id`.
         id: DeviceSubscriptionId,
-        /// `reason` (identité, bornée).
+        /// `reason` (identity, bounded).
         pattern: String,
     },
     /// `replay-completed`.
@@ -758,7 +758,7 @@ pub enum NotificationState {
     },
 }
 
-/// Un changement de l'arbre de M2, au niveau **feuille** (ou nœud supprimé).
+/// A change in the M2 tree, at the **leaf** level (or deleted node).
 ///
 /// ```
 /// use nos_connect::subscriptions::ObservedChange;
@@ -768,23 +768,23 @@ pub enum NotificationState {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservedChange {
-    /// Chemin de la feuille (ou du nœud supprimé).
+    /// Path of the leaf (or of the deleted node).
     pub path: DataPath,
-    /// Nouvelle valeur ; `None` : nœud supprimé.
+    /// New value; `None`: deleted node.
     pub value: Option<DataValue>,
 }
 
-/// Contenu d'une mise à jour, converti vers M2.
+/// Content of an update, converted to M2.
 #[derive(Clone)]
 pub enum UpdateContent {
-    /// Vue complète de la sélection (`push-update`, ou fin de l'état initial gNMI).
+    /// Full view of the selection (`push-update`, or end of the initial gNMI state).
     Complete(DataTree),
-    /// Changements feuille à feuille, dans l'ordre reçu.
+    /// Leaf-by-leaf changes, in the order received.
     Delta(Vec<ObservedChange>),
 }
 
 impl fmt::Debug for UpdateContent {
-    /// Sans les valeurs : nombre de nœuds ou de changements.
+    /// Without the values: number of nodes or of changes.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             UpdateContent::Complete(tree) => {
@@ -797,7 +797,7 @@ impl fmt::Debug for UpdateContent {
     }
 }
 
-/// Pourquoi une resynchronisation complète est demandée.
+/// Why a full resynchronization is requested.
 ///
 /// ```
 /// use nos_connect::subscriptions::ResynchronizationCause;
@@ -806,73 +806,73 @@ impl fmt::Debug for UpdateContent {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResynchronizationCause {
-    /// `patch-id` non consécutif.
+    /// `patch-id` not consecutive.
     PatchGap {
-        /// Valeur attendue.
+        /// Expected value.
         expected: u32,
-        /// Valeur reçue.
+        /// Received value.
         received: u32,
     },
-    /// Drapeau `incomplete-update` (RFC 8641 §3.11.1).
+    /// `incomplete-update` flag (RFC 8641 §3.11.1).
     IncompleteUpdate,
-    /// `subscription-resumed` après une suspension.
+    /// `subscription-resumed` after a suspension.
     Resumption,
-    /// File d'un consommateur pleine.
+    /// Consumer queue full.
     QueueLoss {
-        /// Mises à jour perdues.
+        /// Updates lost.
         lost_items: u64,
     },
-    /// Session ou flux coupé, puis rétabli (gNMI : nouvelle attente de `sync_response`).
+    /// Session or stream cut, then restored (gNMI: new wait for `sync_response`).
     Reconnection,
-    /// Mise à jour illisible ignorée.
+    /// Unreadable update ignored.
     UnreadableUpdate,
 }
 
-/// Ce que le gestionnaire remet au consommateur, dans l'ordre.
+/// What the manager hands to the consumer, in order.
 #[derive(Debug, Clone)]
 pub enum SubscriptionEvent {
-    /// Mise à jour convertie.
+    /// Converted update.
     Update {
-        /// Abonnement local.
+        /// Local subscription.
         subscription: SubscriptionIdentifier,
-        /// Équipement.
+        /// Device.
         device: String,
-        /// Instant de l'équipement.
+        /// Device time.
         time: DateTime,
-        /// Contenu.
+        /// Content.
         content: UpdateContent,
     },
-    /// La vue est complète (première vue reçue, ou `sync_response`).
+    /// The view is complete (first view received, or `sync_response`).
     Synced {
-        /// Abonnement local.
+        /// Local subscription.
         subscription: SubscriptionIdentifier,
     },
-    /// Changement d'état (suspension, reprise, fin) ; `pattern` borné.
+    /// State change (suspension, resumption, end); `pattern` bounded.
     State {
-        /// Abonnement local.
+        /// Local subscription.
         subscription: SubscriptionIdentifier,
-        /// Nouvel état.
+        /// New state.
         state: SubscriptionState,
-        /// Motif (identité RFC 8639 ou raison courte).
+        /// Reason (RFC 8639 identity or short reason).
         pattern: String,
     },
-    /// Une vérification complète de l'équipement est due.
+    /// A full check of the device is due.
     ResynchronizationRequest {
-        /// Abonnement local.
+        /// Local subscription.
         subscription: SubscriptionIdentifier,
-        /// Équipement.
+        /// Device.
         device: String,
         /// Cause.
         cause: ResynchronizationCause,
     },
 }
 
-/// Suivi pur de la séquence `patch-id` d'un abonnement `on-change` (RFC 8641 §3.7).
+/// Pure tracking of the sequence `patch-id` of a subscription `on-change` (RFC 8641 §3.7).
 ///
-/// Règles : un `push-update` remet le compteur attendu à 0 (`RFC8641-3.7-MUST-2`) ; après
-/// `4294967295` on attend 0 (`RFC8641-3.7-MUST-3`) ; un `patch-id` qui n'est pas un entier
-/// désactive le suivi (l'équipement ne l'emploie pas en compteur, permis : c'est un SHOULD) ;
-/// tout autre écart rend [`ResynchronizationCause::PatchGap`].
+/// Rules: a `push-update` resets the expected counter to 0 (`RFC8641-3.7-MUST-2`); after
+/// `4294967295` we expect 0 (`RFC8641-3.7-MUST-3`); a `patch-id` that is not an integer
+/// disables tracking (the device does not use it as a counter, which is permitted: it is a SHOULD);
+/// any other gap makes [`ResynchronizationCause::PatchGap`].
 ///
 /// ```no_run
 /// use nos_connect::subscriptions::PatchTracking;
@@ -888,22 +888,22 @@ pub struct PatchTracking {
 }
 
 impl PatchTracking {
-    /// Suivi neuf : rien n'est attendu avant le premier `push-update` ou `patch-id`.
+    /// New tracking: nothing is expected before the first `push-update` or `patch-id`.
     pub fn new() -> PatchTracking {
         PatchTracking::default()
     }
 
-    /// Un `push-update` est arrivé : on attend `0` ensuite.
+    /// A `push-update` has arrived: we then expect `0`.
     pub fn complete_update(&mut self) {
         self._expected = Some(0);
         self._active = true;
     }
 
-    /// Un `push-change-update` est arrivé avec ce `patch-id`.
+    /// A `push-change-update` has arrived with this `patch-id`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// La cause de resynchronisation (`PatchGap`) ; le suivi repart alors du `patch-id` reçu.
+    /// The resynchronization cause (`PatchGap`); tracking then restarts from the `patch-id` received.
     pub fn observer(&mut self, id_patch: &str) -> Result<(), ResynchronizationCause> {
         let Ok(received) = id_patch.parse::<u32>() else {
             self._active = false;
@@ -923,11 +923,11 @@ impl PatchTracking {
     }
 }
 
-/// Bornes des abonnements (`BRIEF-PERF-8`). Le plafond YANG-Push est appliqué par le lecteur
-/// NETCONF avant accumulation par morceaux ; gNMI conserve le plafond effectif J5 de
-/// [`GNMI_RECEIVED_SIZE_MAX_BYTES`] (4 Mio), sans valeur concurrente. Le budget du gestionnaire
-/// est subordonné à l'arbitre mémoire global J7 (570 425 344 octets pour toutes les connexions et
-/// tous les modules J7). Les octets sont réservés avant chaque allocation/copie.
+/// Subscription bounds (`BRIEF-PERF-8`). The YANG-Push cap is applied by the NETCONF reader
+/// before chunked accumulation; gNMI keeps the effective J5 cap of
+/// [`GNMI_RECEIVED_SIZE_MAX_BYTES`] (4 MiB), with no competing value. The manager budget is subordinate
+/// to the global J7 memory arbiter (570 425 344 bytes for all connections and
+/// all J7 modules). Bytes are reserved before each allocation/copy.
 ///
 /// ```
 /// let l = nos_connect::subscriptions::SubscriptionLimits::by_default();
@@ -935,33 +935,33 @@ impl PatchTracking {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubscriptionLimits {
-    /// Taille maximale d'une mise à jour YANG-Push, en octets (défaut 16 Mio). Pour gNMI, le
-    /// plafond de réception est toujours [`GNMI_RECEIVED_SIZE_MAX_BYTES`] (4 Mio), identique au
-    /// réglage effectif du décodeur Tonic de J5.
+    /// Maximum size of a YANG-Push update, in bytes (default 16 MiB). For gNMI, the
+    /// receive cap is always [`GNMI_RECEIVED_SIZE_MAX_BYTES`] (4 MiB), identical to the
+    /// effective setting of the J5 Tonic decoder.
     pub message_max_size: usize,
-    /// Plafond gNMI effectif, identique à J5 : 4 194 304 octets. Toute valeur supérieure est
-    /// invalide et le décodeur Tonic n'est jamais réglé au-dessus de cette valeur.
+    /// Effective gNMI cap, identical to J5: 4 194 304 bytes. Any higher value is
+    /// invalid and the Tonic decoder is never set above this value.
     pub max_gnmi_message_size: usize,
-    /// Éditions par patch (défaut 10 000).
+    /// Edits per patch (default 10 000).
     pub editions_max: usize,
-    /// Profondeur XML (défaut 64).
+    /// XML depth (default 64).
     pub xml_max_depth: usize,
-    /// Capacité de la file vers le consommateur, en événements (défaut 4 096).
+    /// Capacity of the queue to the consumer, in events (default 4 096).
     pub capability_queue: usize,
-    /// Octets cumulés au plus dans la file de chaque abonnement (défaut 16 Mio).
+    /// Cumulative bytes at most in each subscription's queue (default 16 MiB).
     pub queue_max_bytes: usize,
-    /// Abonnements simultanés par gestionnaire (défaut 16).
+    /// Simultaneous subscriptions per manager (default 16).
     pub max_subscriptions: usize,
-    /// Budget total d'octets détenus par ce gestionnaire, files comprises (défaut 128 Mio).
-    /// Les messages immuables partagés sont comptés une seule fois par stockage physique. Chaque
-    /// réservation passe également par l'arbitre mémoire global J7 partagé entre connexions ; un
-    /// budget global épuisé refuse typiquement un nouvel abonnement et compte les pertes entrantes.
+    /// Total budget of bytes held by this manager, queues included (default 128 MiB). Shared
+    /// immutable messages are counted only once per physical storage. Each reservation also
+    /// goes through the global J7 memory arbiter shared between connections; an exhausted
+    /// global budget typically refuses a new subscription and counts incoming losses.
     pub manager_max_bytes: usize,
 }
 
 impl SubscriptionLimits {
-    /// YANG-Push 16 Mio, gNMI 4 Mio, 10 000 éditions, profondeur 64, file 4 096 / 16 Mio,
-    /// 16 abonnements, budget du gestionnaire 128 Mio.
+    /// YANG-Push 16 MiB, gNMI 4 MiB, 10 000 edits, depth 64, queue 4 096 / 16 MiB,
+    /// 16 subscriptions, manager budget 128 MiB.
     ///
     /// ```
     /// let l = nos_connect::subscriptions::SubscriptionLimits::by_default();
@@ -980,8 +980,8 @@ impl SubscriptionLimits {
         }
     }
 
-    /// Vérifie les limites non nulles et la cohérence des budgets par file et par gestionnaire
-    /// avant d'ouvrir un flux ou d'allouer une file.
+    /// Checks non-zero limits and the consistency of the per-queue and per-manager
+    /// budgets before opening a stream or allocating a queue.
     pub fn verify(&self) -> Result<(), SubscriptionError> {
         let max = 570_425_344usize;
         if self.message_max_size == 0
@@ -1014,12 +1014,12 @@ impl Default for SubscriptionLimits {
     }
 }
 
-/// Lit une `<notification>` YANG-Push (`push-update` ou `push-change-update`). Pure, bornée, ne
-/// panique jamais (fuzzing).
+/// Reads a YANG-Push `<notification>` (`push-update` or `push-change-update`). Pure, bounded, never
+/// panics (fuzzing).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`SubscriptionError::InvalidUpdate`] ; [`SubscriptionError::LimitReached`] (éditions).
+/// [`SubscriptionError::InvalidUpdate`]; [`SubscriptionError::LimitReached`] (edits).
 ///
 /// ```no_run
 /// use nos_connect::subscriptions::{decode_yang_push_update, SubscriptionLimits};
@@ -1137,9 +1137,9 @@ pub fn decode_yang_push_update(
     }
 }
 
-/// Lit une notification d'état RFC 8639 §2.7. `Ok(None)` : ce n'est pas une notification d'état.
+/// Reads an RFC 8639 §2.7 status notification. `Ok(None)`: this is not a status notification.
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// [`SubscriptionError::InvalidUpdate`].
 ///
@@ -1184,8 +1184,8 @@ pub fn decode_state_notification(
     }))
 }
 
-/// Lit les indices d'un refus (`<error-info>` d'une `<rpc-error>`, octets XML). Champs inconnus
-/// ignorés ; jamais d'erreur (au pire des indices vides).
+/// Reads the indices of a denial (`<error-info>` of a `<rpc-error>`, XML bytes). Unknown
+/// fields ignored; never an error (at worst empty indices).
 ///
 /// ```no_run
 /// let i = nos_connect::subscriptions::read_rejection_indices(b"<error-info/>");
@@ -1213,8 +1213,8 @@ pub fn read_rejection_indices(error_info: &[u8]) -> RejectionIndices {
     out
 }
 
-/// Gestionnaire des abonnements dynamiques d'**un** équipement, sur **un** transport (NETCONF ou
-/// gNMI). `Send`, pas `Sync` : un propriétaire (la tâche de suivi de l'équipement dans
+/// Manager of the dynamic subscriptions of **one** device, over **one** transport
+/// (NETCONF or gNMI). `Send`, not `Sync`: an owner (the device's tracking task in
 /// `nos-devices`).
 ///
 /// ```no_run
@@ -1264,7 +1264,7 @@ fn collect_leaves(
 }
 
 impl fmt::Debug for SubscriptionManager {
-    /// Nom et bornes seulement.
+    /// Name and bounds only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GestionnaireAbonnements")
             .field("nom", &self._name)
@@ -1274,9 +1274,9 @@ impl fmt::Debug for SubscriptionManager {
 }
 
 impl SubscriptionManager {
-    /// Sur une session NETCONF dédiée (non abonnée). Vérifie les modules annoncés :
-    /// `ietf-subscribed-notifications`, `ietf-yang-push` et `:interleave` ; sinon
-    /// [`SubscriptionError::AbsentCapability`] (repli), rien n'est envoyé. Démarre la lecture
+    /// On a dedicated NETCONF session (not subscribed). Checks the announced modules:
+    /// `ietf-subscribed-notifications`, `ietf-yang-push` and `:interleave`; otherwise
+    /// [`SubscriptionError::AbsentCapability`] (fallback), nothing is sent. Starts the read
     /// (`SessionNotifications::start_read`).
     pub async fn on_netconf(
         session: SessionNotifications,
@@ -1315,9 +1315,9 @@ impl SubscriptionManager {
         })
     }
 
-    /// Sur un client gNMI connecté. Le canal gRPC et la vérification TLS sont ceux du client
-    /// (aucune seconde configuration TLS ; les accès internes sont limités aux types nécessaires
-    /// à `Subscribe`).
+    /// On a connected gNMI client. The gRPC channel and the TLS verification are those
+    /// of the client (no second TLS configuration; internal accesses are limited to the
+    /// types needed for `Subscribe`).
     pub async fn on_gnmi(
         client: ClientGnmi,
         schema: Arc<YangContext>,
@@ -1343,21 +1343,21 @@ impl SubscriptionManager {
         })
     }
 
-    /// Nom de l'équipement.
+    /// Device name.
     pub fn name(&self) -> &str {
         &self._name
     }
 
-    /// Établit un abonnement (`establish-subscription` ou `Subscribe`).
+    /// Establishes a subscription (`establish-subscription` or `Subscribe`).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `InvalidFilter` (avant envoi ; chemin gNMI syntaxiquement invalide ⇒ `INVALID_ARGUMENT`,
-    /// RPC fermée, abonnement non conservé), `AbsentCapability` (`UNIMPLEMENTED` pour un chemin ou
-    /// capacité absente), `AccessDenied` (`PERMISSION_DENIED` ou `access-denied`), `Rejected` pour les
-    /// autres refus gRPC terminaux ou NETCONF, `LimitReached`, `Connection`. Un chemin inexistant
-    /// en gNMI `STREAM` ne produit aucune mise à jour et ne ferme pas l'appel. Toute erreur terminale
-    /// supprime l'appel concerné ; une coupure transport marque tous les abonnements perdus.
+    /// `InvalidFilter` (before sending; syntactically invalid gNMI path ⇒ `INVALID_ARGUMENT`,
+    /// closed RPC, subscription not kept), `AbsentCapability` (`UNIMPLEMENTED` for a path or
+    /// capability absent), `AccessDenied` (`PERMISSION_DENIED` or `access-denied`), `Rejected` for the
+    /// other terminal gRPC or NETCONF refusals, `LimitReached`, `Connection`. A nonexistent path
+    /// in gNMI `STREAM` produces no update and does not close the call. Any terminal error
+    /// removes the call concerned; a transport cut marks all subscriptions lost.
     pub async fn establish(
         &mut self,
         request: SubscriptionRequest,
@@ -1484,11 +1484,11 @@ impl SubscriptionManager {
         Ok(established)
     }
 
-    /// `modify-subscription` (YANG-Push seulement).
+    /// `modify-subscription` (YANG-Push only).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `UnknownSubscription`, `InvalidModification` (gNMI, type de déclencheur changé, vide),
+    /// `UnknownSubscription`, `InvalidModification` (gNMI, trigger type changed, empty),
     /// `Rejected`.
     pub async fn modify(
         &mut self,
@@ -1568,12 +1568,12 @@ impl SubscriptionManager {
         Ok(self.established_flag[index].clone())
     }
 
-    /// `delete-subscription` (YANG-Push) ou annulation du RPC `Subscribe` (gNMI). Plus aucun
-    /// événement de cet abonnement n'est remis après le retour.
+    /// `delete-subscription` (YANG-Push) or cancellation of the `Subscribe` RPC (gNMI). No more
+    /// event of this subscription is delivered after the return.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `UnknownSubscription` ; `AccessDenied` si `requester` n'est pas le propriétaire.
+    /// `UnknownSubscription`; `AccessDenied` if `requester` is not the owner.
     pub async fn delete(
         &mut self,
         id: SubscriptionIdentifier,
@@ -1624,13 +1624,13 @@ impl SubscriptionManager {
         }
     }
 
-    /// Injecte un changement observé **hors abonnement** (relecture de repli, sondage) dans la
-    /// même file, pour chaque abonnement dont la sélection contient `path`. Rend le nombre
-    /// d'abonnements servis.
+    /// Injects a change observed **outside the subscription** (fallback re-read,
+    /// polling) into the same queue, for each subscription whose selection contains
+    /// `path`. Returns the number of subscriptions served.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `InvalidFilter` (chemin vide) ; `FullBuffer` si toutes les files concernées sont pleines.
+    /// `InvalidFilter` (empty path); `FullBuffer` if all the queues concerned are full.
     pub fn publish_change(
         &mut self,
         path: &DataPath,
@@ -1682,8 +1682,8 @@ impl SubscriptionManager {
         }
     }
 
-    /// Prochain événement, tous abonnements confondus, dans l'ordre d'arrivée. `None` : transport
-    /// fermé et file vide.
+    /// Next event, across all subscriptions, in arrival order. `None`: transport
+    /// closed and queue empty.
     pub async fn receive(&mut self) -> Option<SubscriptionEvent> {
         if let Some(e) = self.queue.pop_front() {
             return Some(e);
@@ -1995,12 +1995,12 @@ impl SubscriptionManager {
         })
     }
 
-    /// Abonnements en cours.
+    /// Subscriptions in progress.
     pub fn subscriptions(&self) -> Vec<EstablishedSubscription> {
         self.established_flag.clone()
     }
 
-    /// Supprime tous les abonnements puis ferme le transport.
+    /// Removes all subscriptions, then closes the transport.
     pub async fn close(self) -> Result<(), SubscriptionError> {
         if let Some(s) = self.session {
             s.close().await?;

@@ -1,12 +1,12 @@
-//! Redéploiement et contrôle de synchronisation d'une instance (contrat de WP302, corps de WP317).
+//! Redeployment and sync check of an instance (contract of WP302, body of WP317).
 //!
-//! - [`redeploy`] : `re-deploy` — le plan qui réécrit ce que le service doit produire, vide si rien à
-//!   faire (`NSO-SERVICE-REDEPLOY-05`) ;
-//! - [`verify_sync`] : `deep-check-sync` — compare ce que l'instance a écrit (sa mémoire) à la
-//!   config **relue** des équipements.
+//! - [`redeploy`]: `re-deploy` — the plan that rewrites what the service must produce, empty if nothing to
+//!   do (`NSO-SERVICE-REDEPLOY-05`);
+//! - [`verify_sync`]: `deep-check-sync` — compares what the instance has written (its memory) with the
+//!   **re-read** configuration of the devices.
 
 //!
-//! Les valeurs sont rendues telles quelles ; le masquage des types sensibles est du ressort de J6.
+//! Values are rendered as-is; masking of sensitive types is the responsibility of J6.
 
 use crate::cycle::{CycleServices, CycleEntry, OperationService, PlanService};
 use crate::errors::ServiceError;
@@ -15,11 +15,11 @@ use crate::memory::{DevicesState, IdInstance, ModificationInstance};
 use nos_data::path::DataPath;
 use nos_yang::context::YangContext;
 
-/// Un écart entre ce que l'instance a écrit et ce qui est sur l'équipement.
+/// A difference between what the instance has written and what is on the device.
 ///
-/// `expected` / `found` : valeur canonique d'une feuille ; `Some("")` pour un nœud sans valeur propre
-/// (conteneur de présence, entrée de liste) qui doit exister / qui existe ; `None` pour un nœud qui
-/// doit être absent / qui est absent.
+/// `expected` / `found`: canonical value of a leaf; `Some("")` for a node without its own value
+/// (presence container, list entry) that must exist / that exists; `None` for a node that
+/// must be absent / that is absent.
 ///
 /// ```
 /// use nos_services::redeployment::ServiceDrift;
@@ -31,13 +31,13 @@ use nos_yang::context::YangContext;
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct ServiceDrift {
-    /// Équipement.
+    /// Device.
     pub device: String,
-    /// Nœud, relatif à la config de l'équipement.
+    /// Node, relative to the device configuration.
     pub path: DataPath,
-    /// Ce que l'instance a écrit.
+    /// What the instance has written.
     pub expected: Option<String>,
-    /// Ce que l'équipement a.
+    /// What the device has.
     pub found: Option<String>,
 }
 
@@ -52,7 +52,7 @@ impl std::fmt::Debug for ServiceDrift {
     }
 }
 
-/// Résultat de `verify_sync`.
+/// Result of `verify_sync`.
 ///
 /// ```
 /// use nos_services::redeployment::ServiceSyncState;
@@ -62,23 +62,23 @@ impl std::fmt::Debug for ServiceDrift {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceSyncState {
-    /// Tout ce que l'instance a écrit est sur les équipements.
+    /// Everything the instance has written is on the devices.
     Synced,
-    /// Au moins un écart, triés par (équipement, chemin).
+    /// At least one difference, sorted by (device, path).
     NotSynced {
-        /// Les écarts (jamais vide).
+        /// The differences (never empty).
         drifts: Vec<ServiceDrift>,
     },
 }
 
-/// Calcule un `re-deploy` : une opération `Modify` de l'instance, sur les données et les configs de
-/// `entry` (`entry.operations` est ignoré et doit être vide). Le point de service est lu dans le
-/// schéma de l'instance (`service_point`). Rend le plan, vide si rien à faire ; ne change rien.
+/// Computes a `re-deploy`: one `Modify` operation of the instance, on the data and configurations of
+/// `entry` (`entry.operations` is ignored and must be empty). The service point is read from the
+/// schema of the instance (`service_point`). Returns the plan, empty if nothing to do; changes nothing.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `InstanceUnknown` (hors mémoire ou hors données), `UnknownServicePoint` (le nœud n'a pas de point
-/// de service ou le point n'est pas enregistré), puis celles de `CycleServices::compute`.
+/// `InstanceUnknown` (out of memory or out of data), `UnknownServicePoint` (the node has no service
+/// point or the point is not registered), then those of `CycleServices::compute`.
 ///
 /// ```no_run
 /// use nos_services::redeployment::redeploy;
@@ -141,13 +141,13 @@ fn resolve_service_point(schema: &YangContext, path: &DataPath) -> Option<String
         .filter(|p| !p.is_empty())
 }
 
-/// `deep-check-sync` : compare ce que l'instance a écrit (`ServiceMemory::modifications`, vue
-/// « comme si seule ») à `real_values`, les configs **relues** des équipements. La comparaison est brute,
-/// sans normalisation des valeurs par défaut. Un équipement absent de
-/// `real_values` est vu vide (un écart par nœud, `found: None`). Ne change rien. Pour un contrôle local
-/// (sans relecture), passer `entry.configs` comme `real_values`.
+/// `deep-check-sync`: compares what the instance has written (`ServiceMemory::modifications`, seen
+/// "as if alone") with `real_values`, the **re-read** configurations of the devices. The comparison is raw,
+/// without normalization of default values. A device absent from
+/// `real_values` is seen as empty (one difference per node, `found: None`). Changes nothing. For a local check
+/// (without re-reading), pass `entry.configs` as `real_values`.
 ///
-/// # Erreurs
+/// # Errors
 ///
 /// `InstanceUnknown`.
 ///

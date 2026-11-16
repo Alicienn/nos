@@ -1,22 +1,22 @@
-//! Tests d'acceptation verrouillés (WP513T) : profil déclaratif Arista EOS (gNMI, OpenConfig).
+//! Locked acceptance tests (WP513T): declarative Arista EOS profile (gNMI, OpenConfig).
 //!
-//! Aucun banc requis : le simulateur gNMI de `nos-testkit` (WP502, réalisé par WP511) joue un EOS
-//! qui annonce des modèles OpenConfig, sous TLS (certificat de test `rcgen`). Le profil lu est celui
-//! du dépôt, `profiles/arista-eos/` (écrit par WP513). Données, modèles YANG et noms : inventés ou
-//! publics (noms de modèles OpenConfig), aucun contenu constructeur.
+//! No testbed required: the gNMI simulator of `nos-testkit` (WP502, built by WP511) plays a EOS
+//! that announces OpenConfig models, over TLS (test certificate `rcgen`). The profile read is
+//! that of the repository, `profiles/arista-eos/` (written by WP513). Data, YANG models and names: invented or
+//! public (OpenConfig model names), no vendor content.
 //!
-//! Les tests `p01` à `p07` jugent le profil et le client. Les tests `b01` à `b09` y rejouent « à
-//! blanc », contre le simulateur, les neuf scénarios du banc (`banc_eos.rs`) : même enchaînement,
-//! mêmes vérifications, sans EOS. Ils portent les mêmes noms que ceux du banc parce que la ligne
-//! `done_when` de la spec les cherche dans ce fichier-ci (voir le rapport).
+//! The tests `p01` to `p07` judge the profile and the client. The tests `b01` to `b09` replay
+//! "dry run", against the simulator, the nine scenarios of the testbed (`banc_eos.rs`): same sequence,
+//! same checks, without EOS. They carry the same names as the testbed ones because the line
+//! `done_when` of the spec looks for them in this file (see the report).
 //!
-//! Choix de lecture :
-//! - une erreur rendue par `ClientGnmi` est enveloppée (`Operation { .. }`) : on teste par `cause()` ;
-//! - le simulateur n'a pas de modèle YANG : son schéma léger est écrit ici, avec des noms locaux
-//!   OpenConfig ; le schéma `nos-yang` des tests `p03` et `p04` est un module inventé ;
-//! - `serde_json` n'est pas une dépendance de test de la crate : un `Value` s'obtient par
-//!   `ControlValue::to_json` et se compare par son texte canonique (clés triées) ;
-//! - les tests qui attendent un délai ont des marges larges (machine chargée).
+//! Reading choices:
+//! - an error returned by `ClientGnmi` is wrapped (`Operation { .. }`): we test by `cause()`;
+//! - the simulator has no YANG model: its light schema is written here, with local OpenConfig
+//!   names; the schema `nos-yang` of the tests `p03` and `p04` is an invented module;
+//! - `serde_json` is not a test dependency of the crate: a `Value` is obtained by
+//!   `ControlValue::to_json` and compared by its canonical text (sorted keys);
+//! - the tests that wait for a timeout have wide margins (loaded machine).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -47,7 +47,7 @@ use nos_testkit::sim_gnmi::{
 use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
 // ---------------------------------------------------------------------------------------
-// Constantes et aides (sans unwrap ni expect : le lint du workspace vise aussi les tests)
+// Constants and helpers (no unwrap or expect: the workspace lint also targets tests)
 // ---------------------------------------------------------------------------------------
 
 const USER: &str = "nos-test";
@@ -58,8 +58,8 @@ const OPENCONFIG_MODELS: [&str; 3] = [
     "openconfig-network-instance",
 ];
 
-/// État initial du faux équipement (noms locaux OpenConfig). `Ethernet1` sert aux tests de lecture
-/// et d'écriture simples, `Ethernet2` et `Ethernet3` restent nus pour les scénarios `b03` à `b09`.
+/// Initial state of the fake device (local OpenConfig names). `Ethernet1` serves the simple read
+/// and write tests, `Ethernet2` and `Ethernet3` stay bare for scenarios `b03` to `b09`.
 const INITIAL: &str = r#"{
   "interfaces": {"interface": [
     {"name": "Ethernet1", "config": {"name": "Ethernet1", "description": "initial", "mtu": 1500, "enabled": true}},
@@ -73,7 +73,7 @@ const INITIAL: &str = r#"{
 
 const INSTANCE: &str = "/network-instances/network-instance[name=default]";
 
-/// Exécute une expression JSON et rend un `serde_json::Value` sans nommer la crate.
+/// Runs a JSON expression and returns a `serde_json::Value` without naming the crate.
 macro_rules! json {
     ($text:expr) => {
         ok(
@@ -118,7 +118,7 @@ fn repository_profile() -> DeviceProfile {
     )
 }
 
-/// Tous les fichiers sous `root` (récursif, ordre stable). Un dossier absent donne une liste vide.
+/// All files under `root` (recursive, stable order). A missing folder gives an empty list.
 fn files_under(root: &Path) -> Vec<PathBuf> {
     let mut outcome = Vec::new();
     let mut to_see = vec![root.to_path_buf()];
@@ -173,7 +173,7 @@ fn plan_update(updates: Vec<GnmiUpdate>) -> PlanSet {
     }
 }
 
-/// Texte canonique (clés triées) d'une charge JSON.
+/// Canonical text (sorted keys) of a JSON payload.
 fn canonical(bytes: &[u8]) -> String {
     ok(
         ControlValue::JsonIetf(bytes.to_vec()).to_json(),
@@ -182,7 +182,7 @@ fn canonical(bytes: &[u8]) -> String {
     .to_string()
 }
 
-/// Concatène le texte de toutes les valeurs d'une lecture.
+/// Concatenates the text of all values of a read.
 fn notifications_text(notifications: &[NotificationGnmi]) -> String {
     let mut text = String::new();
     for n in notifications {
@@ -203,7 +203,7 @@ fn data_canonical(sim: &GnmiSimulatorHandle) -> String {
     some(sim.data("openconfig"), "données openconfig").to_string()
 }
 
-/// Observateur qui garde les octets exacts envoyés.
+/// Observer that keeps the exact bytes sent.
 #[derive(Default)]
 struct Capture {
     sent_all: Mutex<Vec<(OperationGnmi, Vec<u8>)>>,
@@ -236,7 +236,7 @@ impl GnmiObserver for Capture {
 }
 
 // ---------------------------------------------------------------------------------------
-// Faux EOS : schéma léger, données, simulateur, client
+// Fake EOS: light schema, data, simulator, client
 // ---------------------------------------------------------------------------------------
 
 fn list(path: &str, keys: &[&str]) -> SimulatedList {
@@ -262,7 +262,7 @@ fn integer(min: i64, max: i64) -> LeafType {
     LeafType::Integer { min, max }
 }
 
-/// Schéma léger OpenConfig du faux équipement : interfaces, VLAN, BGP, routes statiques.
+/// Light OpenConfig schema of the fake device: interfaces, VLAN, BGP, static routes.
 fn schema_light() -> LightGnmiSchema {
     let i = "/interfaces/interface";
     let sub = "/interfaces/interface/subinterfaces/subinterface";
@@ -381,7 +381,7 @@ struct Fake {
     fixture: FixtureTls,
 }
 
-/// Démarre un faux EOS qui annonce `models` et `encodings`, exige `OpenConfig` en origine.
+/// Starts a fake EOS that announces `models` and `encodings`, and requires `OpenConfig` as origin.
 async fn start_fake(
     models: &[&str],
     encodings: Vec<ControlEncoding>,
@@ -464,7 +464,7 @@ fn schema_yang() -> Arc<YangContext> {
     Arc::new(ok(builder.compile(), "compilation du schéma de test"))
 }
 
-/// Faux EOS + client connecté (schéma, observateur).
+/// Fake EOS + connected client (schema, observer).
 struct Bench {
     bogus: Fake,
     client: ClientGnmi,
@@ -493,7 +493,7 @@ impl Bench {
         self.bogus.sim.stop().await;
     }
 
-    /// Lecture de configuration d'un chemin, rendue en texte.
+    /// Configuration read of a path, rendered as text.
     async fn read_text(&mut self, path_text: &str) -> String {
         let notifications = ok(
             self.client
@@ -511,7 +511,7 @@ impl Bench {
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests sans banc
+// Tests without testbed
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-PROD-3
@@ -550,7 +550,7 @@ fn p01_loading_arista_profile() {
     for module in OPENCONFIG_MODELS {
         assert!(openconfig.modules.iter().any(|m| m == module), "{module}");
     }
-    // Éligibilité au kit de conformité : au moins un fragment, et il existe sous le dossier du profil.
+    // Eligibility for the conformance kit: at least one fragment, and it exists under the profile folder.
     let kit = some(profile.extensions.conformance_kit.as_ref(), "kit_conformite");
     assert!(!kit.fragments.is_empty());
     for fragment in &kit.fragments {
@@ -559,7 +559,7 @@ fn p01_loading_arista_profile() {
             "fragment absent : {fragment}"
         );
     }
-    // Le registre du dépôt connaît le profil et le registre central le cite.
+    // The repository registry knows the profile, and the central registry cites it.
     let registry = ok(
         ProfileRegistry::from_directory(&root_repository().join("profils")),
         "registre des profils",
@@ -577,7 +577,7 @@ fn p01_loading_arista_profile() {
 async fn p02_validation_models_openconfig_required() {
     let profile = repository_profile();
 
-    // Équipement complet : le profil le reconnaît et rend ses réglages.
+    // Complete device: the profile recognizes it and returns its settings.
     let complete = fake_complete().await;
     let client = ok(
         ClientGnmi::connect(parameters(&complete)).await,
@@ -595,7 +595,7 @@ async fn p02_validation_models_openconfig_required() {
     let _ = client.close().await;
     complete.sim.stop().await;
 
-    // Un module obligatoire manque : refus typé qui le nomme, avant toute écriture.
+    // A mandatory module is missing: typed refusal that names it, before any write.
     let without_vlan = start_fake(
         &["openconfig-interfaces", "openconfig-network-instance"],
         vec![ControlEncoding::JsonIetf],
@@ -617,7 +617,7 @@ async fn p02_validation_models_openconfig_required() {
     let _ = client.close().await;
     without_vlan.sim.stop().await;
 
-    // Un équipement qui n'annonce pas JSON_IETF est refusé dès la connexion.
+    // A device that does not announce JSON_IETF is refused at connection.
     let without_ietf = start_fake(&OPENCONFIG_MODELS, vec![ControlEncoding::Json], true).await;
     let error = error_of(
         ClientGnmi::connect(parameters(&without_ietf)).await,
@@ -661,7 +661,7 @@ async fn p03_read_get_tree_openconfig() {
         "chemin Ethernet3",
     );
     assert!(tree.obtain(&other).is_some());
-    // Une lecture est sans effet : aucun Set n'est parti.
+    // A read has no effect: no Set was sent.
     assert_eq!(bench.bogus.sim.counter_requests(RpcGnmi::Set), 0);
     bench.end().await;
 }
@@ -692,7 +692,7 @@ async fn p04_projection_plan_set_unique() {
         ),
         "projection de l'édition",
     );
-    // Une seule opération `update`, au plus profond chemin à enfant unique, rien d'autre.
+    // A single operation `update`, at the deepest single-child path, nothing else.
     assert!(plan.deletions.is_empty());
     assert!(plan.replacements.is_empty());
     assert_eq!(plan.updates.len(), 1);
@@ -708,12 +708,12 @@ async fn p04_projection_plan_set_unique() {
         json!(r#"{"description": "nos-test-p04", "mtu": 9000}"#).to_string()
     );
 
-    // Le plan affiché : une ligne par opération, l'update annoncé.
+    // The displayed plan: one line per operation, the update announced.
     let displayed = plan.describe(Some(&schema), &MaskedValues::by_default());
     assert_eq!(displayed.lines().count(), 1);
     assert!(displayed.starts_with("update "), "plan affiché : {displayed}");
 
-    // Ce qui part est le plan : un seul Set, octets identiques côté client et côté équipement.
+    // What is sent is the plan: a single Set, identical bytes on the client side and the device side.
     bench.apply(&plan).await;
     let sent_all = bench.capture.sets();
     assert_eq!(sent_all.len(), 1);
@@ -732,7 +732,7 @@ async fn p04_projection_plan_set_unique() {
     );
     assert!(matches!(&decode, MessageGnmi::WriteRequest(p) if *p == plan));
 
-    // La fusion a laissé le reste de l'interface intact.
+    // The merge left the rest of the interface intact.
     let data = data_canonical(&bench.bogus.sim);
     assert!(data.contains("nos-test-p04"));
     assert!(data.contains("9000"));
@@ -746,7 +746,7 @@ async fn p04_projection_plan_set_unique() {
 async fn p05_failure_transaction_set_rollback() {
     let mut bench = Bench::new().await;
     let prior = data_canonical(&bench.bogus.sim);
-    // Première opération valide, seconde hors plage (MTU) : le tout est refusé, rien n'est appliqué.
+    // First operation valid, second out of range (MTU): the whole thing is refused, nothing is applied.
     let plan = plan_update(vec![
         update(
             "/interfaces/interface[name=Ethernet1]/config/description",
@@ -763,11 +763,11 @@ async fn p05_failure_transaction_set_rollback() {
         "attendu INVALID_ARGUMENT (3), reçu : {error:?}"
     );
     assert_eq!(error.effect_writing(), WriteEffect::Unchanged);
-    // L'équipement n'a pas bougé d'un octet et le message ne montre aucun secret.
+    // The device has not moved a byte, and the message shows no secret.
     assert_eq!(data_canonical(&bench.bogus.sim), prior);
     assert!(!format!("{error:?}").contains(PASSWORD));
     assert!(!error.to_string().contains(PASSWORD));
-    // Le refus nomme le chemin fautif (détails précis activés sur ce faux équipement).
+    // The refusal names the faulty path (detailed messages enabled on this fake device).
     assert!(format!("{error:?}").contains("mtu"));
     bench.end().await;
 }
@@ -786,7 +786,7 @@ async fn p06_simulator_arista_silent() {
     );
     let prior = data_canonical(&bogus.sim);
 
-    // Lecture sans réponse : le délai configuré est respecté (marges larges).
+    // Read without response: the configured timeout is respected (wide margins).
     bogus.sim.define_failures(vec![GnmiFailure {
         trigger: GnmiTrigger::Rpc(RpcGnmi::Get),
         effect: GnmiEffect::Silent,
@@ -811,7 +811,7 @@ async fn p06_simulator_arista_silent() {
     assert!(elapsed < Duration::from_secs(30), "trop long : {elapsed:?}");
     assert_eq!(error.effect_writing(), WriteEffect::Unchanged);
 
-    // Écriture sans réponse : résultat incertain, session inutilisable, aucun nouvel essai.
+    // Write without response: uncertain result, session unusable, no retry.
     bogus.sim.define_failures(vec![GnmiFailure {
         trigger: GnmiTrigger::Rpc(RpcGnmi::Set),
         effect: GnmiEffect::Silent,
@@ -845,7 +845,7 @@ async fn p06_simulator_arista_silent() {
 fn p07_absence_files_yang_builder() {
     let folder = root_repository().join("profils/arista-eos");
     let files = files_under(&folder);
-    // Un dossier vide ou absent ne prouve rien : le profil et sa documentation doivent exister.
+    // An empty or missing folder proves nothing: the profile and its documentation must exist.
     assert!(files.iter().any(|f| f.ends_with("profil.yaml")));
     assert!(files.iter().any(|f| f.ends_with("LISEZMOI.md")));
     for file in &files {
@@ -860,7 +860,7 @@ fn p07_absence_files_yang_builder() {
             file.display()
         );
     }
-    // Aucun texte de modèle YANG collé dans un autre fichier (ni mot de passe littéral).
+    // No YANG model text pasted into another file (nor any literal password).
     for file in &files {
         let text = std::fs::read_to_string(file).unwrap_or_default();
         assert!(
@@ -886,7 +886,7 @@ fn p07_absence_files_yang_builder() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Répétition à blanc des scénarios du banc, contre le simulateur (mêmes noms que `banc_eos.rs`)
+// Dry-run replay of the testbed scenarios, against the simulator (same names as `banc_eos.rs`)
 // ---------------------------------------------------------------------------------------
 
 // exigence: gNMI-spec-3.2-MUST-1
@@ -916,7 +916,7 @@ async fn b01_connection_gnmi_tls_eos() {
     );
     assert_eq!(new_items.models.len(), OPENCONFIG_MODELS.len());
 
-    // Mauvaise empreinte de certificat : refus de sécurité typé, jamais de repli.
+    // Wrong certificate fingerprint: typed security refusal, never a fallback.
     let bad_value = GnmiParameters {
         verification: VerificationTls::Fingerprint("00".repeat(32)),
         ..parameters(&bench.bogus)
@@ -1060,7 +1060,7 @@ async fn b08_external_change_detection() {
         .await;
     assert!(!prior.contains("nos-test-externe"));
 
-    // Modification faite hors du client (console de l'équipement) : aucun Set n'est passé par lui.
+    // Change made outside the client (device console): no Set passed through it.
     let target = control_path(&[
         ("interfaces", None),
         ("interface", Some(("name", "Ethernet2"))),
@@ -1089,7 +1089,7 @@ async fn b09_delete_and_return_initial_state() {
     let mut bench = Bench::new().await;
     let initial = data_canonical(&bench.bogus.sim);
 
-    // Injections des scénarios b03 à b06 en un seul Set (une transaction).
+    // Injections of scenarios b03 to b06 in a single Set (one transaction).
     let injection = plan_update(vec![
         update(
             "/interfaces/interface[name=Ethernet2]",
@@ -1115,7 +1115,7 @@ async fn b09_delete_and_return_initial_state() {
     bench.apply(&injection).await;
     assert_ne!(data_canonical(&bench.bogus.sim), initial);
 
-    // Élagage : ce que les scénarios ont ajouté, et seulement cela, puis retour strict à l'initial.
+    // Pruning: what the scenarios added, and only that, then a strict return to the initial state.
     let pruning = PlanSet {
         deletions: vec![
             path("/interfaces/interface[name=Ethernet2]/config/description"),

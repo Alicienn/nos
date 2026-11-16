@@ -1,4 +1,4 @@
-//! Génération du code gRPC du transport Raft.
+//! Generation of the gRPC code for the Raft transport.
 
 fn main() {
     println!("cargo:rerun-if-changed=proto/raft.proto");

@@ -1,4 +1,4 @@
-//! Serveur NOS : assemblage des modules, configuration, observabilité, cluster, mise à jour.
+//! NOS server: assembly of modules, configuration, observability, cluster, update.
 
 pub mod assembly;
 pub mod cluster;

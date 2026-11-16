@@ -1,16 +1,16 @@
-//! Erreurs typées de `nos-devices` (contrat WP105, J1).
+//! Typed errors of `nos-devices` (WP105 contract, J1).
 //!
-//! Toutes les fonctions faillibles de M5 rendent une [`DeviceError`]. Chaque variante dit **quel
-//! équipement** est concerné (quand il y en a un) et **pourquoi**. Les erreurs des autres modules
-//! (`nos-connect`, `nos-yang`, `nos-data`, `nos-store`) sont enveloppées avec le nom de l'équipement,
-//! jamais avalées. Aucun secret n'apparaît dans une erreur : seuls les **noms** des variables
-//! d'environnement sont cités ([`DeviceError::AbsentCredentials`]).
+//! All the fallible functions of M5 return a [`DeviceError`]. Each variant says
+//! **which device** is concerned (when there is one) and **why**. Errors
+//! from the other modules (`nos-connect`, `nos-yang`, `nos-data`, `nos-store`) are wrapped with the
+//! device name, never swallowed. No secret appears in an error: only the
+//! **names** of the environment variables are cited ([`DeviceError::AbsentCredentials`]).
 //!
-//! L'énumération n'est volontairement pas `#[non_exhaustive]` : toute variante ajoutée plus tard
-//! (WP215, WP714) est une modification de contrat relue par un humain. Les erreurs d'ordonnancement
-//! de flotte J8 sont dans [`FleetError`] pour préserver les consommateurs existants. Elle ne dérive que
-//! `Debug` : `ConnectionError` (WP104) ne dérive pas `Eq` partout et `StorageError` (WP103) ne
-//! dérive que `Debug`. Les appelants reconnaissent les variantes avec `matches!`.
+//! The enumeration is deliberately not `#[non_exhaustive]`: any variant added later (WP215,
+//! WP714) is a contract change reviewed by a human. The fleet scheduling
+//! errors of J8 are in [`FleetError`] to preserve existing consumers. It only derives
+//! `Debug`: `ConnectionError` (WP104) does not derive `Eq` everywhere and `StorageError` (WP103) only
+//! derives `Debug`. Callers recognize the variants with `matches!`.
 //!
 //! ```
 //! use nos_devices::errors::DeviceError;
@@ -32,24 +32,24 @@ use nos_store::engine::DeviceId;
 use nos_yang::errors::YangError;
 use thiserror::Error;
 
-/// Erreur du module M5 (`nos-devices`).
+/// Error of module M5 (`nos-devices`).
 ///
-/// | Variante | Rendue quand |
+/// | Variant | Returned when |
 /// |---|---|
-/// | `UnknownDevice` | l'équipement n'est pas dans l'inventaire (retrait, lecture, synchronisation, vérification) |
-/// | `Duplicate` | un équipement du même nom existe déjà |
-/// | `InventoryInvalid` | un champ de l'équipement est refusé (hôte, port, nom de variable…) |
-/// | `AbsentCredentials` | une variable d'environnement d'identifiants est absente ou vide |
-/// | `Connection` | `nos-connect` échoue (réseau, SSH, clé d'hôte, délai, trame cassée, `<rpc-error>`, échec de `get-schema`) |
-/// | `Models` | la compilation des modèles YANG échoue (import non résolu…) |
-/// | `Data` | le décodage de la config lue échoue (XML invalide pour le schéma, élément hors schéma) |
-/// | `Storage` | `nos-store` échoue pour cet équipement (commit, base obsolète, schéma incompatible) |
-/// | `InventoryStorage` | `nos-store` échoue pour une opération sur tout l'inventaire (liste) |
-/// | `IncompatibleProfile` | le profil ne convient pas à l'équipement (capacités, nom du profil) |
-/// | `UnknownProfile` | le profil demandé n'est pas dans la liste des profils connus |
-/// | `InvalidName` | le nom ne respecte pas les règles de `DeviceId` |
-/// | `CorruptRecord` | la fiche d'inventaire lue dans le magasin n'a pas le format attendu |
-/// | `UnknownCapabilities` | un calcul sans connexion exige les capacités du dernier `<hello>` et il n'y en a pas |
+/// | `UnknownDevice` | the device is not in the inventory (removal, read, sync, check) |
+/// | `Duplicate` | a device with the same name already exists |
+/// | `InventoryInvalid` | a field of the device is refused (host, port, variable name…) |
+/// | `AbsentCredentials` | a credentials environment variable is missing or empty |
+/// | `Connection` | `nos-connect` fails (network, SSH, host key, timeout, broken frame, `<rpc-error>`, failure of `get-schema`) |
+/// | `Models` | compilation of the YANG models fails (unresolved import…) |
+/// | `Data` | decoding of the read config fails (XML invalid for the schema, element outside the schema) |
+/// | `Storage` | `nos-store` fails for this device (commit, stale base, incompatible schema) |
+/// | `InventoryStorage` | `nos-store` fails for an operation on the whole inventory (list) |
+/// | `IncompatibleProfile` | the profile does not suit the device (capabilities, profile name) |
+/// | `UnknownProfile` | the requested profile is not in the list of known profiles |
+/// | `InvalidName` | the name does not respect the rules of `DeviceId` |
+/// | `CorruptRecord` | the device record read from the store does not have the expected format |
+/// | `UnknownCapabilities` | a calculation without connection requires the capabilities of the last `<hello>` and there are none |
 ///
 /// ```
 /// use nos_devices::errors::DeviceError;
@@ -62,236 +62,236 @@ use thiserror::Error;
 /// ```
 #[derive(Debug, Error)]
 pub enum DeviceError {
-    /// L'équipement n'est pas dans l'inventaire.
+    /// The device is not in the inventory.
     #[error("équipement {id} : inconnu de l'inventaire")]
     UnknownDevice {
-        /// Équipement demandé.
+        /// Requested device.
         id: DeviceId,
     },
 
-    /// Un équipement de ce nom existe déjà (le nom est unique, `NSO-DEVICE-ARBRE-02`).
+    /// A device with this name already exists (the name is unique, `NSO-DEVICE-ARBRE-02`).
     #[error("équipement {id} : existe déjà dans l'inventaire")]
     Duplicate {
-        /// Nom en double.
+        /// Duplicate name.
         id: DeviceId,
     },
 
-    /// Un champ de la fiche d'équipement est refusé. `reason` commence par le nom de l'équipement
-    /// puis dit quel champ et pourquoi (exemple : « équipement r1 : port 0 interdit »).
+    /// A field of the device record is refused. `reason` starts with the device name, then says
+    /// which field and why (example: "device r1: port 0 forbidden").
     #[error("inventaire invalide : {reason}")]
     InventoryInvalid {
-        /// Explication précise, qui nomme l'équipement et le champ.
+        /// Precise explanation, naming the device and the field.
         reason: String,
     },
 
-    /// Une variable d'environnement d'identifiants est absente ou vide au moment de la connexion.
-    /// Nomme la variable, **jamais** une valeur.
+    /// A credentials environment variable is missing or empty at connection time.
+    /// Names the variable, **never** a value.
     #[error("équipement {device} : variable d'environnement absente ou vide : {variable}")]
     AbsentCredentials {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Nom de la variable (utilisateur ou mot de passe).
+        /// Variable name (user or password).
         variable: String,
     },
 
-    /// Erreur de `nos-connect` (connexion, session, trame cassée, lecture, échec de `get-schema`).
-    /// Une `ConnectionError::IncompatibleProfile` (au besoin sous l'enveloppe `Operation`) devient
-    /// [`DeviceError::IncompatibleProfile`], pas cette variante.
+    /// Error of `nos-connect` (connection, session, broken frame, read, failure of `get-schema`).
+    /// A `ConnectionError::IncompatibleProfile` (if needed under the `Operation` wrapper) becomes
+    /// [`DeviceError::IncompatibleProfile`], not this variant.
     #[error("équipement {device} : {source}")]
     Connection {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Erreur de fond.
+        /// Underlying error.
         source: ConnectionError,
     },
 
-    /// Erreur de `nos-yang` pendant la compilation du contexte de modèles.
+    /// Error of `nos-yang` while compiling the model context.
     #[error("équipement {device} : modèles YANG : {source}")]
     Models {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Erreur de fond.
+        /// Underlying error.
         source: YangError,
     },
 
-    /// Erreur de `nos-data` : décodage de la config lue (XML mal formé, élément hors schéma…),
-    /// ou schémas différents entre deux arbres comparés. `DataError::path()` donne le chemin
-    /// de l'élément fautif quand il existe.
+    /// Error of `nos-data`: decoding of the read config (malformed XML, element outside the schema…),
+    /// or different schemas between two compared trees. `DataError::path()` gives the path
+    /// of the faulty element when it exists.
     #[error("équipement {device} : données : {source}")]
     Data {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Erreur de fond.
+        /// Underlying error.
         source: DataError,
     },
 
-    /// Erreur de `nos-store` pour cet équipement (`BaseObsolete`, `SchemaIncompatible`, `Corrupted`…).
+    /// Error of `nos-store` for this device (`BaseObsolete`, `SchemaIncompatible`, `Corrupted`…).
     #[error("équipement {device} : stockage : {source}")]
     Storage {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Erreur de fond.
+        /// Underlying error.
         source: StorageError,
     },
 
-    /// Erreur de `nos-store` pour une opération qui ne vise pas un équipement précis
-    /// (lecture de toute la liste de l'inventaire).
+    /// Error of `nos-store` for an operation that does not target a specific device
+    /// (reading the whole inventory list).
     #[error("inventaire : stockage : {source}")]
     InventoryStorage {
-        /// Erreur de fond.
+        /// Underlying error.
         source: StorageError,
     },
 
-    /// Le profil ne convient pas à l'équipement : capacités insuffisantes (cible `candidate` sans
-    /// `:candidate`…), ou profil passé qui n'est pas celui de la fiche de l'équipement.
+    /// The profile does not suit the device: insufficient capabilities (target `candidate` without
+    /// `:candidate`…), or a passed profile that is not the one of the device record.
     #[error("équipement {device} : profil incompatible : {reason}")]
     IncompatibleProfile {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Explication précise.
+        /// Precise explanation.
         reason: String,
     },
 
-    /// Le profil demandé n'est pas dans la liste `known_profiles` donnée à `Inventory::add`
+    /// The requested profile is not in the list `known_profiles` given to `Inventory::add`
     /// (`NSO-DEVICE-ARBRE-05`).
     #[error("profil « {profile} » inconnu (profils connus : {})", .known_items.join(", "))]
     UnknownProfile {
-        /// Profil demandé.
+        /// Requested profile.
         profile: String,
-        /// Profils connus, dans l'ordre reçu.
+        /// Known profiles, in the order received.
         known_items: Vec<String>,
     },
 
-    /// Le nom d'équipement ne respecte pas les règles de `DeviceId` (1 à 64 caractères parmi
+    /// The device name does not respect the rules of `DeviceId` (1 to 64 characters among
     /// `[A-Za-z0-9._-]`).
     #[error("nom d'équipement « {name} » invalide : {reason}")]
     InvalidName {
-        /// Nom refusé, tel que reçu.
+        /// Refused name, as received.
         name: String,
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
 
-    /// La fiche d'inventaire lue dans le magasin n'a pas le format de `decode_record` (magie,
-    /// version, longueur, UTF-8, octets en trop, nom différent de la clé).
+    /// The device record read from the store does not have the format of `decode_record` (magic,
+    /// version, length, UTF-8, extra bytes, name different from the key).
     #[error("équipement {device} : fiche d'inventaire corrompue : {reason}")]
     CorruptRecord {
-        /// Équipement dont la fiche est fautive (la clé du magasin).
+        /// Device whose record is faulty (the store key).
         device: DeviceId,
-        /// Ce qui ne va pas.
+        /// What is wrong.
         reason: String,
     },
 
-    /// Un calcul sans connexion (`Device::offline_settings`) exige les capacités du dernier
-    /// `<hello>`, et l'équipement n'en a pas encore (aucune connexion réussie mémorisée par
+    /// A calculation without connection (`Device::offline_settings`) requires the capabilities of the last
+    /// `<hello>`, and the device has none yet (no successful connection remembered by
     /// `Inventory::memorize_capabilities`).
     #[error(
         "équipement {device} : capacités du dernier <hello> inconnues (aucune connexion mémorisée)"
     )]
     UnknownCapabilities {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
     },
 
     // ------------------------------------------------------------------------------------------
-    // Variantes ajoutées par le contrat J2 (WP203, corps de WP215) : à la fin, J1 intact.
+    // Variants added by the J2 contract (WP203, body of WP215): at the end, J1 intact.
     // ------------------------------------------------------------------------------------------
-    /// J2 : la clé maîtresse des identifiants chiffrés est absente (aucune des deux variables
-    /// d'environnement). Nomme l'équipement quand l'usage en vise un, et la variable ; jamais une valeur.
+    /// J2: the master key for the encrypted credentials is missing (neither of the two
+    /// environment variables). Names the device when the use targets one, and the variable; never a value.
     #[error(
         "clé maîtresse absente : définir {variable} (ou NOS_CLE_MAITRESSE_FICHIER){}",
         device_option_text(.device)
     )]
     AbsentMasterKey {
-        /// Équipement dont on voulait lire les identifiants, s'il y en a un.
+        /// Device whose credentials were to be read, if any.
         device: Option<DeviceId>,
-        /// Variable d'environnement attendue.
+        /// Expected environment variable.
         variable: String,
     },
 
-    /// J2 : la clé maîtresse est refusée (base 64 invalide, longueur ≠ 32 octets, deux sources,
-    /// fichier illisible ou lisible par tous). `reason` ne recopie jamais la valeur.
+    /// J2: the master key is refused (invalid base 64, length other than 32 bytes, two sources,
+    /// file unreadable or readable by everyone). `reason` never copies the value.
     #[error("clé maîtresse invalide : {reason}")]
     InvalidMasterKey {
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
 
-    /// J2 : les identifiants chiffrés d'un équipement ne se déchiffrent pas (mauvaise clé, chiffré
-    /// d'un autre équipement, modifié ou tronqué). Ne contient ni secret, ni clé, ni octet du chiffré.
+    /// J2: the encrypted credentials of a device cannot be decrypted (wrong key, encrypted for
+    /// another device, modified or truncated). Contains no secret, no key, and no byte of the ciphertext.
     #[error(
         "équipement {device} : identifiants chiffrés illisibles (mauvaise clé, ou chiffré modifié ou copié d'un autre équipement)"
     )]
     DecryptionImpossible {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
     },
 
-    /// J2 : une modification d'inventaire est refusée (`Inventory::modify`, `encrypt`). Nomme
-    /// l'équipement et le champ ; ne recopie jamais un secret. Rien n'est écrit.
+    /// J2: an inventory change is refused (`Inventory::modify`, `encrypt`). Names the device and the
+    /// field; never copies a secret. Nothing is written.
     #[error("équipement {device} : modification refusée : champ {field} : {reason}")]
     InvalidModification {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Champ fautif (`host`, `port`, `profile`, `fingerprint_host`, `identifiers`).
+        /// Faulty field (`host`, `port`, `profile`, `fingerprint_host`, `identifiers`).
         field: String,
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
 }
 
-/// Erreurs d'ordonnancement propres à la flotte J8. Elles restent distinctes de
-/// [`DeviceError`] pour préserver les `match` exhaustifs des consommateurs de M5.
+/// Fleet scheduling errors specific to J8. They remain distinct from [`DeviceError`] to preserve the
+/// exhaustive `match` matches of M5 consumers.
 #[derive(Error)]
 pub enum FleetError {
-    /// Erreur d'inventaire ou d'équipement existante, conservée sous son type M5.
+    /// Existing inventory or device error, kept under its M5 type.
     #[error("équipement : erreur M5 expurgée")]
     Device(#[source] Box<DeviceError>),
-    /// Un équipement demande plus de mémoire que le budget total.
+    /// A device requests more memory than the total budget.
     #[error("équipement {device} : besoin mémoire {need} octets, budget {budget} octets")]
     BudgetExceeded {
-        /// Équipement qui ne peut pas être traité.
+        /// Device that cannot be processed.
         device: DeviceId,
-        /// Besoin estimé avant lecture.
+        /// Estimated need before reading.
         need: u64,
-        /// Budget maximal configuré.
+        /// Configured maximum budget.
         budget: u64,
     },
-    /// Aucun budget de ressource ne permet d'admettre une tâche.
+    /// No resource budget allows admitting a task.
     #[error("flotte occupée : aucun budget de ressource disponible")]
     FleetOccupied,
-    /// Le suivi demandé ne correspond à aucune tâche connue.
+    /// The requested tracking matches no known task.
     #[error("flotte : tâche inconnue")]
     UnknownTask,
-    /// La sélection est vide ou contient une valeur refusée.
+    /// The selection is empty or contains a refused value.
     #[error("sélection d'équipements invalide")]
     InvalidSelection {
-        /// Cause précise du refus.
+        /// Precise cause of the refusal.
         reason: String,
     },
-    /// L'inventaire dépasse la borne avant allocation.
+    /// The inventory exceeds the bound before allocation.
     #[error("inventaire trop grand : {count} équipements, maximum {maximum}")]
     InventoryTooBig {
-        /// Nombre observé ou estimé.
+        /// Observed or estimated count.
         count: usize,
-        /// Nombre maximal accepté.
+        /// Maximum accepted count.
         maximum: usize,
     },
-    /// Une opération de tâche personnalisée n'a pas terminé dans son délai configuré.
+    /// A custom task operation did not finish within its configured timeout.
     #[error("équipement {device} : délai de tâche dépassé")]
     TaskTimeout {
-        /// Équipement concerné.
+        /// Device concerned.
         device: DeviceId,
-        /// Durée maximale appliquée.
+        /// Maximum applied duration.
         timeout: std::time::Duration,
     },
-    /// Budget, délai ou calcul d'échéance invalide ou non représentable.
+    /// Budget, timeout or deadline computation invalid or not representable.
     #[error("réglages de la flotte invalides")]
     InvalidSettings,
 }
 
 impl std::fmt::Debug for FleetError {
-    /// N'expose pas les causes de connecteurs ni le texte fourni par une tâche personnalisée.
+    /// Does not expose the connector causes nor the text provided by a custom task.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Device(_) => f.write_str("Equipement([détails expurgés])"),
@@ -331,12 +331,12 @@ fn device_option_text(e: &Option<DeviceId>) -> String {
 }
 
 impl DeviceError {
-    /// Enveloppe une erreur de `nos-connect` pour l'équipement `device`.
+    /// Wraps an error of `nos-connect` for device `device`.
     ///
-    /// Règle (la même partout dans M5) : si la cause (`ConnectionError::cause()`, sous l'enveloppe
-    /// `Operation` éventuelle) est `IncompatibleProfile`, le résultat est
-    /// [`DeviceError::IncompatibleProfile`] avec la même `reason` ; sinon c'est
-    /// [`DeviceError::Connection`] avec l'erreur entière.
+    /// Rule (the same everywhere in M5): if the cause
+    /// (`ConnectionError::cause()`, under the optional `Operation` wrapper) is `IncompatibleProfile`,
+    /// the result is [`DeviceError::IncompatibleProfile`] with the same `reason`; otherwise
+    /// it is [`DeviceError::Connection`] with the entire error.
     ///
     /// ```no_run
     /// use nos_connect::errors::ConnectionError;
@@ -363,13 +363,13 @@ impl DeviceError {
 }
 
 // ------------------------------------------------------------------------------------------------
-// Ajouts de J7 (contrat WP702) : écarts en direct et alarmes. `DeviceError` est inchangée.
+// Additions from J7 (WP702 contract): live drifts and alarms. `DeviceError` is unchanged.
 // ------------------------------------------------------------------------------------------------
 
-/// Erreur du détecteur d'écarts en direct (`direct_drifts`, contrat WP702 § 5).
+/// Error of the live drift detector (`direct_drifts`, WP702 contract § 5).
 ///
-/// Ne dérive que `Debug` (comme [`DeviceError`]). Aucun secret, aucune valeur de
-/// configuration dans les messages : chemins et raisons courtes seulement.
+/// Only derives `Debug` (like [`DeviceError`]). No secret, no configuration value in the messages:
+/// short paths and reasons only.
 ///
 /// ```no_run
 /// use nos_devices::errors::DriftError;
@@ -381,88 +381,88 @@ impl DeviceError {
 /// ```
 #[derive(Debug, Error)]
 pub enum DriftError {
-    /// Réglage de durée nul, excessif ou dont le calcul d'échéance déborde.
+    /// Duration setting zero, excessive, or whose deadline computation overflows.
     #[error("réglages du détecteur invalides : {reason}")]
     InvalidSettings {
-        /// Raison courte, sans donnée sensible.
+        /// Short reason, no sensitive data.
         reason: String,
     },
 
-    /// L'équipement n'est pas suivi par le détecteur (jamais démarré, ou arrêté).
+    /// The device is not tracked by the detector (never started, or stopped).
     #[error("équipement {device} : non suivi par le détecteur d'écarts")]
     UnknownDevice {
-        /// Équipement.
+        /// Device.
         device: DeviceId,
     },
 
-    /// L'équipement est déjà suivi (`start` deux fois).
+    /// The device is already tracked (`start` twice).
     #[error("équipement {device} : déjà suivi par le détecteur d'écarts")]
     AlreadyTracked {
-        /// Équipement.
+        /// Device.
         device: DeviceId,
     },
 
-    /// La source demandée n'est pas offerte par l'équipement ; l'appelant choisit une autre
-    /// source ou le sondage ([`crate::direct_drifts::choose_source`]).
+    /// The requested source is not offered by the device; the caller chooses another source or
+    /// polling ([`crate::direct_drifts::choose_source`]).
     #[error("équipement {device} : source de changements indisponible : {capability}")]
     AbsentCapability {
-        /// Équipement.
+        /// Device.
         device: DeviceId,
-        /// Capacité manquante.
+        /// Missing capability.
         capability: String,
     },
 
-    /// Erreur de `nos-connect` pendant la mise en place de la source.
+    /// Error of `nos-connect` while setting up the source.
     #[error("équipement {device} : {source}")]
     Connection {
-        /// Équipement.
+        /// Device.
         device: DeviceId,
-        /// Erreur de fond.
+        /// Underlying error.
         source: ConnectionError,
     },
 
-    /// Notification de changement inutilisable (équipement différent de celui annoncé, chemin
-    /// hors schéma, arbre complet d'un autre schéma). Rien n'est modifié dans le détecteur.
+    /// Unusable change notification (device different from the announced one, path outside
+    /// the schema, complete tree of another schema). Nothing is modified in the detector.
     #[error("équipement {device} : changement inutilisable : {reason}")]
     InvalidData {
-        /// Équipement.
+        /// Device.
         device: DeviceId,
-        /// Raison courte.
+        /// Short reason.
         reason: String,
     },
 
-    /// La configuration attendue (copie gardée par M3) n'a pas pu être lue.
+    /// The expected configuration (copy guarded by M3) could not be read.
     #[error("équipement {device} : lecture de la configuration attendue impossible : {reason}")]
     ReadConfiguration {
-        /// Équipement.
+        /// Device.
         device: DeviceId,
-        /// Raison courte.
+        /// Short reason.
         reason: String,
     },
 
-    /// La demande de resynchronisation n'a pas pu être programmée (file pleine, programmeur
-    /// arrêté).
+    /// The resynchronization request could not be
+    /// scheduled (queue full, scheduler stopped).
     #[error("équipement {device} : resynchronisation impossible à programmer : {reason}")]
     Application {
-        /// Équipement.
+        /// Device.
         device: DeviceId,
-        /// Raison courte.
+        /// Short reason.
         reason: String,
     },
 
-    /// Une borne du détecteur est atteinte (équipements suivis).
+    /// A detector bound is reached (tracked devices).
     #[error("détecteur d'écarts : limite atteinte : {what} (au plus {limit})")]
     LimitReached {
-        /// Ce qui est compté.
+        /// What is counted.
         what: String,
-        /// Borne.
+        /// Bound.
         limit: usize,
     },
 }
 
-/// Erreur de la table d'alarmes (`alarms`, contrat WP702 § 6).
+/// Error of the alarm table (`alarms`, WP702 contract § 6).
 ///
-/// Ne dérive que `Debug` (`StorageError` ne dérive que `Debug`).
+/// Only derives `Debug` (`StorageError` only derives `Debug`).
 ///
 /// ```
 /// use nos_devices::errors::AlarmError;
@@ -471,58 +471,58 @@ pub enum DriftError {
 /// ```
 #[derive(Debug, Error)]
 pub enum AlarmError {
-    /// Limites de capacité nulles, incohérentes ou supérieures aux plafonds J7.
+    /// Zero or inconsistent capacity limits, or above the J7 ceilings.
     #[error("limites de la table d'alarmes invalides")]
     InvalidLimits,
 
-    /// Clé refusée (objet géré vide ou trop long, type vide, caractère de contrôle).
+    /// Key refused (managed object empty or too long, empty type, control character).
     #[error("clé d'alarme invalide : {reason}")]
     InvalidKey {
-        /// Règle non respectée.
+        /// Rule not respected.
         reason: String,
     },
 
-    /// Aucune alarme de cette clé.
+    /// No alarm for this key.
     #[error("alarme absente")]
     Absent,
 
-    /// L'acteur n'a pas le droit de traiter les alarmes (décision prise en amont par NACM).
+    /// The actor is not allowed to handle alarms (decision taken upstream by NACM).
     #[error("droit insuffisant pour traiter les alarmes")]
     InsufficientPermission,
 
-    /// Filtre refusé (XPath invalide ou sans schéma, bornes incohérentes).
+    /// Filter refused (invalid XPath or without schema, inconsistent bounds).
     #[error("filtre d'alarmes invalide : {reason}")]
     InvalidFilter {
-        /// Raison courte.
+        /// Short reason.
         reason: String,
     },
 
-    /// Lecture de la table impossible (verrou empoisonné, évaluation XPath échouée).
+    /// Reading the table is impossible (poisoned lock, XPath evaluation failed).
     #[error("lecture des alarmes impossible : {reason}")]
     Read {
-        /// Raison courte.
+        /// Short reason.
         reason: String,
     },
 
-    /// La table est pleine d'alarmes **actives** : aucune alarme effacée à évincer.
+    /// The table is full of **active** alarms: no cleared alarm to evict.
     #[error("table d'alarmes pleine (au plus {limit} alarmes)")]
     FullTable {
-        /// Borne.
+        /// Bound.
         limit: usize,
     },
 
-    /// Une alarme relue du magasin n'a pas le format attendu ; elle est ignorée au chargement et
-    /// signalée.
+    /// An alarm re-read from the store does not have the expected format; it is ignored at load
+    /// and reported.
     #[error("alarme persistée corrompue : {reason}")]
     Damaged {
-        /// Raison.
+        /// Reason.
         reason: String,
     },
 
-    /// Erreur de `nos-store` (lecture ou écriture des annexes `alarms/`).
+    /// Error of `nos-store` (reading or writing the `alarms/` annexes).
     #[error("alarmes : stockage : {source}")]
     Storage {
-        /// Erreur de fond.
+        /// Underlying error.
         source: StorageError,
     },
 }

@@ -1,8 +1,8 @@
-//! Tests de propriétés (WP115T) : validation minimale et valeurs par défaut de `nos_data` (L17, L18,
-//! T21, T22, T23). Les modules YANG sont inventés pour ces tests.
+//! Property tests (WP115T): minimal validation and default values of `nos_data` (L17,
+//! L18, T21, T22, T23). The YANG modules are invented for these tests.
 //!
-//! Écart à la spec, tranché en faveur du contrat : le `path` d'une erreur « obligatoire manquant »
-//! est celui du nœud sous lequel la feuille devrait se trouver (son parent), voir `validation.rs`.
+//! Spec deviation, settled in favour of the contract: the `path` of a "missing mandatory"
+//! error is that of the node under which the leaf should be located, see `validation.rs`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -142,20 +142,20 @@ fn word() -> BoxedStrategy<String> {
     "[a-z]{1,6}".boxed()
 }
 
-// Générateur de arbres valides dans V ---------------------------------------------------------------
+// Generator of valid trees in V ---------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 enum OptV {
-    /// Cas `a` : `a1` toujours présent, `a2` facultatif.
+    /// Case `a`: `a1` always present, `a2` optional.
     A(String, Option<String>),
-    /// Cas `b`.
+    /// Case `b`.
     B(String),
 }
 
 #[derive(Debug, Clone)]
 struct IfV {
     mtu: Option<u16>,
-    /// `watch` présent avec son `threshold` et une `period` facultative.
+    /// `watch` present with its `threshold` and an optional `period`.
     watch: Option<(u8, Option<u16>)>,
 }
 
@@ -165,7 +165,7 @@ struct PlanV {
     timezone: Option<String>,
     interfaces: BTreeMap<String, IfV>,
     rules: BTreeMap<u32, Option<String>>,
-    /// `services` présent avec un cas `tcp` (`true`) ou `udp` (`false`).
+    /// `services` present with a `tcp` case (`true`) or `udp` (`false`).
     services: Option<(bool, u16)>,
     options: Option<OptV>,
 }
@@ -253,8 +253,8 @@ fn build_v(p: &PlanV) -> DataTree {
     a
 }
 
-/// Feuilles obligatoires présentes dont le retrait laisse une erreur : (chemin de la feuille, chemin
-/// du parent attendu dans l'erreur, nom de la feuille).
+/// Mandatory leaves present whose removal leaves an error: (path of the
+/// leaf, path of the expected parent in the error, name of the leaf).
 fn mandatory_removable(p: &PlanV) -> Vec<(String, String, &'static str)> {
     let mut v = vec![(
         "/t-valid:systeme/contact".to_owned(),
@@ -273,7 +273,7 @@ fn mandatory_removable(p: &PlanV) -> Vec<(String, String, &'static str)> {
             ));
         }
     }
-    // Retirer `a1` seul ferait disparaître le cas `a` : on ne le retire que si `a2` reste.
+    // Removing `a1` alone would make the case `a` disappear: it is removed only if `a2` remains.
     if let Some(OptV::A(_, Some(_))) = &p.options {
         v.push((
             "/t-valid:options/a1".to_owned(),
@@ -284,7 +284,7 @@ fn mandatory_removable(p: &PlanV) -> Vec<(String, String, &'static str)> {
     v
 }
 
-// Générateur d'arbres dans D ---------------------------------------------------------------------
+// Generator of trees in D ---------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 enum Mode {
@@ -297,7 +297,7 @@ struct If {
     mtu: Option<u16>,
     state: Option<&'static str>,
     mode: Option<Mode>,
-    /// `watch` créé, avec une `period` facultative.
+    /// `watch` created, with an optional `period`.
     watch: Option<Option<u16>>,
     description: Option<String>,
 }
@@ -311,7 +311,7 @@ enum StyleOptionD {
 #[derive(Debug, Clone)]
 struct RegDelta {
     style: Option<StyleOptionD>,
-    /// `log` créé, avec une `size` facultative.
+    /// `log` created, with an optional `size`.
     log: Option<Option<u32>>,
     pace: Option<&'static str>,
     imposed: Option<&'static str>,
@@ -447,7 +447,7 @@ fn build_data(p: &PlanDelta) -> DataTree {
     a
 }
 
-/// Contenu avec les marques, dans l'ordre du parcours.
+/// Content with the marks, in traversal order.
 fn content(a: &DataTree) -> Vec<(String, Option<String>, bool)> {
     a.browse()
         .map(|(c, v)| {
@@ -524,7 +524,7 @@ proptest! {
         let a = build_data(&plan);
         let c = full_form(&a);
 
-        // Tout nœud de A est dans la forme complète, avec la même valeur.
+        // Every node of A is in the complete form, with the same value.
         for (path, v) in a.browse() {
             let n = c.obtain(&path);
             prop_assert!(n.is_some(), "nœud perdu : {}", path);
@@ -535,7 +535,7 @@ proptest! {
             );
         }
 
-        // Tout nœud ajouté est un défaut marqué et effectif, ou un conteneur nécessaire à un défaut.
+        // Every added node is an effective marked default, or a container needed by a default.
         for (path, v) in c.browse() {
             if a.obtain(&path).is_some() {
                 continue;

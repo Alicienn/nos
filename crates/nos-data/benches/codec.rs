@@ -1,4 +1,4 @@
-//! Banc Criterion JSON et XML sur une configuration de 50 000 feuilles.
+//! Criterion JSON and XML benchmark on a configuration of 50 000 leaves.
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use nos_data::tree::DataTree;

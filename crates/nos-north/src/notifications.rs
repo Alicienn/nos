@@ -1,4 +1,4 @@
-//! Flux de notifications nord, rejeu borné et abonnements isolés (WP703).
+//! North notification stream, bounded replay and isolated subscriptions (WP703).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -7,26 +7,26 @@ use std::sync::{Arc, Mutex, RwLock};
 
 pub use crate::errors::NorthFlowError;
 
-/// Limite maximale par défaut du tampon de rejeu, en événements.
+/// Default maximum limit of the replay buffer, in events.
 pub const REPLAY_EVENTS_MAX: usize = 10_000;
-/// Limite maximale par défaut de la charge utile d'un événement, en octets.
+/// Default maximum limit of the event payload, in bytes.
 pub const EVENT_SIZE_MAX: usize = 1024 * 1024;
-/// Limite maximale de la notification complète encodée.
+/// Maximum limit of the complete encoded notification.
 pub const COMPLETE_NOTIFICATION_SIZE_MAX: usize = 1024 * 1024;
-/// Borne totale du tampon de rejeu, indépendante du nombre d'abonnés.
+/// Total bound of the replay buffer, independent of the number of subscribers.
 pub const REPLAY_BUFFER_SIZE_MAX: usize = 64 * 1024 * 1024;
-/// Limite stricte de charge utile mise en attente par abonné, avant copie.
+/// Strict limit of payload queued per subscriber, before copying.
 pub const SUBSCRIBER_QUEUE_SIZE_MAX: usize = 2 * 1024 * 1024;
-/// Budget strict agrégé de charge utile de toutes les files d'abonnés.
+/// Aggregate strict payload budget of all subscriber queues.
 pub const SUBSCRIBER_QUEUES_SIZE_MAX: usize = 64 * 1024 * 1024;
-/// Borne maximale de tous les délais de souscription, en secondes.
+/// Maximum bound of all subscription delays, in seconds.
 pub const SUBSCRIPTION_MAX_SECONDS: u64 = 7 * 24 * 60 * 60;
 
-/// Instant UTC d'un événement nord, en nanosecondes depuis l'époque Unix.
+/// UTC instant of a northbound event, in nanoseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NorthboundDateTime(pub i64);
 
-/// Valide les charges des files avant copie/allocation et renvoie les nouveaux compteurs.
+/// Validates the queue payloads before copy/allocation and returns the new counters.
 pub fn verify_subscriber_queue_budget(
     subscriber_bytes: usize,
     global_bytes: usize,
@@ -44,42 +44,42 @@ pub fn verify_subscriber_queue_budget(
     Ok((new_subscriber, new_global))
 }
 
-/// Notification nord sérialisable sans dépendance directe à `nos-connect`.
+/// Northbound notification, serializable without direct dependency on `nos-connect`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NorthboundNotification {
-    /// Flux d'origine.
+    /// Origin stream.
     pub flow: String,
-    /// Nom du module YANG propriétaire de l'événement.
+    /// Name of the YANG module that owns the event.
     pub module: String,
-    /// Heure d'origine.
+    /// Origin time.
     pub event_time: NorthboundDateTime,
-    /// Espace de noms de l'élément.
+    /// Namespace of the element.
     pub namespace_names: Option<String>,
-    /// Nom de l'élément.
+    /// Name of the element.
     pub name: String,
-    /// Charge XML bornée avant décodage et diffusion.
+    /// XML payload bounded before decoding and dissemination.
     pub content: Vec<u8>,
-    /// Format logique de la charge utile déjà sérialisée selon le schéma YANG.
+    /// Logical format of the payload already serialized according to the YANG schema.
     pub encoding: NorthboundNotificationEncoding,
 }
 
-/// Encodage demandé ou livré par un protocole de souscription.
+/// Encoding requested or delivered by a subscription protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NorthboundNotificationEncoding {
-    /// XML selon le schéma de notification NETCONF.
+    /// XML according to the NETCONF notification schema.
     Xml,
-    /// JSON selon le nom de module et le schéma de notification.
+    /// JSON according to the module name and notification schema.
     Json,
 }
 
-/// Filtre de sélection transportable sans interprétation shell.
+/// Selection filter, transportable without shell interpretation.
 #[derive(Clone, PartialEq, Eq)]
 pub enum NorthNotificationFilter {
-    /// Filtre de sous-arbre XML, limité à 16 Kio.
+    /// XML subtree filter, limited to 16 KiB.
     XmlSubtree(Vec<u8>),
-    /// Expression XPath déjà bornée à 16 Kio.
+    /// XPath expression already bounded to 16 KiB.
     XPath(String),
-    /// Aucun filtre applicatif.
+    /// No application filter.
     NoneValue,
 }
 
@@ -89,22 +89,22 @@ impl std::fmt::Debug for NorthNotificationFilter {
     }
 }
 
-/// Requête commune aux souscriptions NETCONF et RESTCONF.
+/// Request common to NETCONF and RESTCONF subscriptions.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NorthboundSubscribeRequest {
-    /// Flux public ciblé, `NETCONF` par défaut pour RFC 5277.
+    /// Targeted public stream, `NETCONF` by default for RFC 5277.
     pub flow: NorthEventsFlow,
-    /// Filtre de contenu.
+    /// Content filter.
     pub filter: NorthNotificationFilter,
-    /// Curseur temporel fourni par `start-time` (RFC 8639) ou `startTime` (RFC 5277).
+    /// Time cursor provided by `start-time` (RFC 8639) or `startTime` (RFC 5277).
     pub since: Option<NorthboundDateTime>,
-    /// Fin temporelle; RFC 8639 exclut les événements à cette borne.
+    /// Time end; RFC 8639 excludes events at this bound.
     pub up_to: Option<NorthboundDateTime>,
-    /// Encodage de sortie.
+    /// Output encoding.
     pub encoding: NorthboundNotificationEncoding,
-    /// Capacité de la file de sortie, entre 1 et 10 000.
+    /// Output queue capacity, between 1 and 10 000.
     pub capability_queue: usize,
-    /// Protocole et opérations de cycle de vie.
+    /// Protocol and lifecycle operations.
     pub protocole: NorthSubscriptionProtocol,
 }
 
@@ -121,54 +121,54 @@ impl std::fmt::Debug for NorthboundSubscribeRequest {
     }
 }
 
-/// Événement observable sur un flux de souscription.
+/// Observable event on a subscription stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NorthDeliveryEvent {
-    /// Événement métier après filtrage NACM et encodage demandé.
+    /// Business event after NACM filtering and requested encoding.
     Notification(NorthEvent),
-    /// Fin immédiate du rejeu, après la réponse positive de création.
+    /// Immediate end of the replay, after the positive creation reply.
     ReplayTerminated,
-    /// `stop-time` atteint; l'abonnement est ensuite terminé.
+    /// `stop-time` reached; the subscription is then terminated.
     TerminatedNotification,
-    /// Changement d'état RFC 8639, non filtrable ni supprimable par le filtre métier.
+    /// RFC 8639 state change, neither filterable nor removable by the business filter.
     ChangeState(NorthSubscriptionState),
 }
 
-/// Bilan d'une publication, y compris les événements filtrés ou les abonnements résiliés.
+/// Outcome of a publication, including filtered events or terminated subscriptions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NorthboundPublicationResult {
-    /// Notifications mises en file après autorisation NACM.
+    /// Notifications queued after NACM authorization.
     pub queued_updates: usize,
-    /// Destinataires exclus par le filtre métier.
+    /// Recipients excluded by the business filter.
     pub filtered_ones: usize,
-    /// Abonnements arrêtés après perte d'autorisation.
+    /// Subscriptions stopped after loss of authorization.
     pub terminated_items: usize,
 }
 
-/// État de vie envoyé aux clients RFC 8639.
+/// Lifecycle state sent to RFC 8639 clients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NorthSubscriptionState {
-    /// Abonnement créé.
+    /// Subscription created.
     Started,
-    /// Filtre ou intervalle modifié.
+    /// Filter or interval modified.
     Altered,
-    /// Abonnement arrêté par le serveur.
+    /// Subscription stopped by the server.
     Terminated,
 }
 
-/// Variante de protocole pour une demande de création ou de modification.
+/// Protocol variant for a creation or modification request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NorthSubscriptionProtocol {
-    /// `create-subscription` RFC 5277; une seule souscription par session.
+    /// `create-subscription` RFC 5277; only one subscription per session.
     Netconf5277,
-    /// `establish-subscription` ou `modify-subscription` RFC 8639.
+    /// `establish-subscription` or `modify-subscription` RFC 8639.
     Netconf8639,
-    /// RESTCONF SSE; exige l'identité commune authentifiée sur TLS.
+    /// RESTCONF SSE; requires the common identity authenticated over TLS.
     RestconfSse,
 }
 
 impl std::fmt::Debug for NorthboundNotification {
-    /// Ne révèle pas le corps de la notification.
+    /// Does not reveal the notification body.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NotificationNord")
             .field("metadonnees", &"[expurgées]")
@@ -178,36 +178,36 @@ impl std::fmt::Debug for NorthboundNotification {
     }
 }
 
-/// Flux publié par le serveur nord.
+/// Stream published by the northbound server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NorthEventsFlow {
-    /// Flux standard des notifications NETCONF.
+    /// Standard NETCONF notifications stream.
     Netconf,
-    /// Flux des alarmes du serveur.
+    /// Server alarms stream.
     Alarms,
-    /// Flux des entrées d'audit autorisées.
+    /// Stream of authorized audit entries.
     Audit,
 }
 
-/// Événement nord avec identifiant stable pour la reprise SSE.
+/// Northbound event with a stable identifier for SSE resumption.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NorthEvent {
-    /// Identifiant strictement croissant dans le flux.
+    /// Strictly increasing identifier in the stream.
     pub id: u64,
-    /// Nom du flux.
+    /// Stream name.
     pub flow: NorthEventsFlow,
-    /// Horodatage UTC de l'événement.
+    /// UTC timestamp of the event.
     pub time: NorthboundDateTime,
-    /// Notification XML à filtrer individuellement par NACM.
+    /// XML notification to be filtered individually by NACM.
     pub notification: NorthboundNotification,
 }
 
-/// Résultat d'un rejeu, avec éventuelle révision du curseur RFC 8639.
+/// Outcome of a replay, with possible revision of the RFC 8639 cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NorthboundReplayResult {
-    /// Événements de la fenêtre protocolaire demandée.
+    /// Events of the requested protocol window.
     pub events: Vec<NorthEvent>,
-    /// Borne effective annoncée dans `replay-start-time-revision` si le départ a été purgé.
+    /// Effective bound announced in `replay-start-time-revision` if the start has been purged.
     pub replay_start_time_revision: Option<NorthboundDateTime>,
 }
 
@@ -222,14 +222,14 @@ impl std::fmt::Debug for NorthEvent {
     }
 }
 
-/// Identité authentifiée et figée d'un client nord.
+/// Authenticated and frozen identity of a northbound client.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NorthboundSession {
-    /// Identifiant de session opaque.
+    /// Opaque session identifier.
     pub identifier: String,
-    /// Session NACM capturée au début de la requête.
+    /// NACM session captured at the start of the request.
     pub nacm: crate::nacm::SessionNacm,
-    /// Transport chiffré ou socket local de récupération.
+    /// Encrypted transport or local recovery socket.
     pub transport_secured: bool,
 }
 
@@ -243,18 +243,18 @@ impl std::fmt::Debug for NorthboundSession {
     }
 }
 
-/// Identifiant opaque d'abonnement nord.
+/// Opaque northbound subscription identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SubscriptionIdentifier(pub u64);
 
-/// Abonnement détenu par une session nord.
+/// Subscription held by a northbound session.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NorthboundSubscription {
-    /// Identifiant attribué par le gestionnaire.
+    /// Identifier assigned by the manager.
     pub identifier: SubscriptionIdentifier,
-    /// Session propriétaire.
+    /// Owning session.
     pub session: String,
-    /// Filtre retenu.
+    /// Retained filter.
     pub filter: NorthboundSubscribeRequest,
 }
 
@@ -268,19 +268,19 @@ impl std::fmt::Debug for NorthboundSubscription {
     }
 }
 
-/// Tampon FIFO de rejeu borné en nombre d'événements et en octets.
+/// FIFO replay buffer bounded by number of events and by bytes.
 #[derive(Debug, Clone)]
 pub struct NorthboundReplayBuffer {
     capability: usize,
     max_bytes: usize,
     bytes: usize,
-    /// Dernier instant purgé, utilisable comme watermark de révision RFC 8639.
+    /// Last purged instant, usable as the RFC 8639 revision watermark.
     age: Option<NorthboundDateTime>,
     events: VecDeque<NorthEvent>,
 }
 
 impl NorthboundReplayBuffer {
-    /// Crée un tampon avec bornes validées avant toute réservation.
+    /// Creates a buffer with bounds validated before any reservation.
     pub fn new(capability: usize, max_bytes: usize) -> Result<Self, NorthFlowError> {
         if capability == 0
             || capability > REPLAY_EVENTS_MAX
@@ -298,7 +298,7 @@ impl NorthboundReplayBuffer {
         })
     }
 
-    /// Ajoute un événement; les entrées les plus anciennes sont purgées avant dépassement.
+    /// Adds an event; the oldest entries are purged before overflow.
     pub fn add(&mut self, event: NorthEvent) -> Result<(), NorthFlowError> {
         let size = event.notification.content.len();
         if size > EVENT_SIZE_MAX || size > self.max_bytes {
@@ -328,8 +328,8 @@ impl NorthboundReplayBuffer {
         Ok(())
     }
 
-    /// Renvoie les événements à partir de l'instant inclus (RFC 5277 / RESTCONF SSE).
-    /// RFC 8639 doit utiliser `replay` pour ses bornes strictes.
+    /// Returns the events from the instant, inclusive (RFC 5277 / RESTCONF SSE).
+    /// RFC 8639 must use `replay` for its strict bounds.
     pub fn since(&self, since: NorthboundDateTime) -> Result<Vec<NorthEvent>, NorthFlowError> {
         if self.events.front().is_some_and(|e| since < e.time) {
             return Err(NorthFlowError::ReplayUnavailable);
@@ -342,7 +342,7 @@ impl NorthboundReplayBuffer {
             .collect())
     }
 
-    /// Sélectionne une fenêtre selon le protocole, avec bornes strictes RFC 8639.
+    /// Selects a window according to the protocol, with RFC 8639 strict bounds.
     pub fn window(
         &self,
         protocole: NorthSubscriptionProtocol,
@@ -352,7 +352,7 @@ impl NorthboundReplayBuffer {
         Ok(self.replay(protocole, since, up_to)?.events)
     }
 
-    /// Rejoue une fenêtre et fournit la révision RFC 8639 si le départ demandé a été purgé.
+    /// Replays a window and provides the RFC 8639 revision if the requested start has been purged.
     pub fn replay(
         &self,
         protocole: NorthSubscriptionProtocol,
@@ -409,18 +409,18 @@ impl NorthboundReplayBuffer {
         })
     }
 
-    /// Nombre d'événements actuellement conservés.
+    /// Number of events currently retained.
     pub fn len(&self) -> usize {
         self.events.len()
     }
 
-    /// Indique si le tampon ne contient aucun événement.
+    /// Indicates whether the buffer contains no event.
     pub fn is_empty(&self) -> bool {
         self.events.is_empty()
     }
 }
 
-/// Gestionnaire des abonnements nord, avec files bornées par session.
+/// Manager of northbound subscriptions, with bounded queues per session.
 #[derive(Debug)]
 pub struct NorthSubscriptionManager {
     next: u64,
@@ -464,17 +464,17 @@ impl NorthSubscriptionManager {
         }
     }
 
-    /// Construit le gestionnaire avec le moteur NACM partagé avec le rechargement des règles.
+    /// Builds the manager with the NACM engine shared with rule reloading.
     pub(crate) fn with_nacm_engine(engine: Arc<RwLock<crate::nacm::NacmEngine>>) -> Self {
         Self::new(Some(engine))
     }
 
-    /// Prochain identifiant monotone, ou `None` si l'espace d'identifiants est épuisé.
+    /// Next monotonic identifier, or `None` if the identifier space is exhausted.
     pub fn next_identifier(&self) -> Option<SubscriptionIdentifier> {
         self.next.checked_add(1).map(SubscriptionIdentifier)
     }
 
-    /// Crée un abonnement authentifié; l'identité doit utiliser TLS/SSH ou la récupération locale.
+    /// Creates an authenticated subscription; the identity must use TLS/SSH or local recovery.
     pub fn subscribe(
         &mut self,
         session: NorthboundSession,
@@ -564,7 +564,7 @@ impl NorthSubscriptionManager {
         Ok((subscription, receiver))
     }
 
-    /// Publie un événement avec filtrage NACM individuel et bilan explicite, sans perte silencieuse.
+    /// Publishes an event with individual NACM filtering and an explicit outcome, without silent loss.
     pub fn publish(
         &self,
         event: NorthEvent,
@@ -629,7 +629,7 @@ impl NorthSubscriptionManager {
         Ok(summary)
     }
 
-    /// Supprime l'abonnement appartenant à la session authentifiée.
+    /// Deletes the subscription belonging to the authenticated session.
     pub fn delete(
         &mut self,
         identifier: SubscriptionIdentifier,
@@ -655,7 +655,7 @@ impl NorthSubscriptionManager {
         Ok(())
     }
 
-    /// Modifie une souscription RFC 8639; aucun événement filtré ne précède la réponse RPC.
+    /// Modifies an RFC 8639 subscription; no filtered event precedes the RPC reply.
     pub fn modify(
         &mut self,
         identifier: SubscriptionIdentifier,
@@ -690,7 +690,7 @@ impl NorthSubscriptionManager {
         Ok(subscriber.subscription.clone())
     }
 
-    /// Termine une souscription; aucun événement ne suit le retour positif.
+    /// Terminates a subscription; no event follows the positive return.
     pub fn terminate(
         &mut self,
         identifier: SubscriptionIdentifier,
@@ -699,7 +699,7 @@ impl NorthSubscriptionManager {
         self.delete(identifier, session.clone())
     }
 
-    /// Résilie une souscription par action administrative avec marqueur d'état.
+    /// Terminates a subscription through an administrative action, with a state marker.
     pub fn kill(&mut self, identifier: SubscriptionIdentifier) -> Result<(), NorthFlowError> {
         let Some(index) = self
             .subscriptions

@@ -1,8 +1,8 @@
-//! Tests d'acceptation verrouillés (WP310T) : extensions YANG (`ncs:servicepoint` et autres).
+//! Locked acceptance tests (WP310T): YANG extensions (`ncs:servicepoint` and others).
 //!
-//! Les modules de test sont inventés ; ils vivent dans `tests/fixtures/extensions/`. Le seul module
-//! appelé `tailf-ncs` est un module minimal écrit pour ces tests (il ne déclare que `servicepoint`).
-//! Les règles testées sont celles de la proposition de contrat WP301, section 2.
+//! The test modules are invented; they live in `tests/fixtures/extensions/`. The only module
+//! called `tailf-ncs` is a minimal module written for these tests (it declares only `servicepoint`).
+//! The rules tested are those of the contract proposal WP301, section 2.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,9 +14,9 @@ use nos_yang::extensions::{
 };
 use nos_yang::schema::{NodeKind, NodeSchema};
 
-/// Espace de noms du module de test `example-ext-def`.
+/// Namespace of the test module `example-ext-def`.
 const NS_DEF: &str = "urn:nos-test:ext-def";
-/// Espace de noms du module minimal `tailf-ncs` de test.
+/// Namespace of the minimal test module `tailf-ncs`.
 const NS_NCS: &str = "urn:nos-test:tailf-ncs-minimal";
 
 fn fixtures() -> PathBuf {
@@ -30,10 +30,10 @@ fn read(name: &str) -> String {
     }
 }
 
-/// Modules de test qui déclarent ou importent `tailf-ncs`. Leur contenu est inventé pour ces tests :
-/// seuls le nom de module `tailf-ncs` et le mot-clé `servicepoint` sont repris, pour
-/// l'interopérabilité. Ils ne sont jamais
-/// versionnés comme fichiers `.yang` : chaque test les écrit dans un dossier temporaire nettoyé.
+/// Test modules that declare or import `tailf-ncs`. Their content is invented for these tests:
+/// only the module name `tailf-ncs` and the keyword `servicepoint` are reused, for
+/// interoperability. They are never
+/// versioned as `.yang` files: each test writes them into a temporary directory that is cleaned up.
 const GENERATED_MODULES: [(&str, &str); 4] = [
     (
         "tailf-ncs",
@@ -200,13 +200,13 @@ const GENERATED_MODULES: [(&str, &str); 4] = [
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-/// Dossier temporaire unique, supprimé à la fin du test.
+/// Unique temporary directory, deleted at the end of the test.
 struct Temporary {
     path: PathBuf,
 }
 
 impl Temporary {
-    /// Crée le dossier et y écrit les modules générés.
+    /// Creates the directory and writes the generated modules into it.
     fn new() -> Temporary {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let path =
@@ -229,8 +229,8 @@ impl Drop for Temporary {
     }
 }
 
-/// Appelle `f` avec un constructeur dont les chemins de recherche sont les fixtures et les modules
-/// générés ; `f` doit compiler avant de rendre la main (le dossier temporaire est ensuite effacé).
+/// Calls `f` with a constructor whose search paths are the fixtures and the
+/// generated modules; `f` must compile before returning control (the temporary directory is then erased).
 fn with_base<T>(f: impl FnOnce(ContextBuilder) -> T) -> T {
     let temp = Temporary::new();
     f(ContextBuilder::new()
@@ -238,7 +238,7 @@ fn with_base<T>(f: impl FnOnce(ContextBuilder) -> T) -> T {
         .search_path(&temp.path))
 }
 
-/// Charge les modules dans cet ordre depuis le chemin de recherche des fixtures.
+/// Loads the modules in this order from the fixtures' search path.
 fn do_load(modules: &[&str]) -> Result<YangContext, YangError> {
     with_base(|mut c| {
         for m in modules {
@@ -248,7 +248,7 @@ fn do_load(modules: &[&str]) -> Result<YangContext, YangError> {
     })
 }
 
-/// Ajoute des textes de module dans cet ordre (les `import` viennent des fixtures).
+/// Adds module texts in this order (the `import` come from the fixtures).
 fn compile_texts(texts: &[String]) -> Result<YangContext, YangError> {
     with_base(|mut c| {
         for t in texts {
@@ -284,8 +284,8 @@ fn text_error(text: &str) -> YangError {
     error(compile_texts(&[text.to_owned()]))
 }
 
-/// Texte d'un module : 6 lignes d'en-tête (le corps commence à la ligne 7), préfixe propre `own`,
-/// imports de `example-ext-def` (préfixe `def`) et de `tailf-ncs` (préfixe `ncs`).
+/// Text of a module: 6 header lines (the body starts at line 7), own prefix `own`,
+/// imports of `example-ext-def` (prefix `def`) and of `tailf-ncs` (prefix `ncs`).
 fn inline(name: &str, body: &str) -> String {
     format!(
         "module {name} {{\n  yang-version 1.1;\n  namespace \"urn:nos-test:{name}\";\n  prefix own;\n  \
@@ -304,7 +304,7 @@ fn paths(nodes: &[NodeSchema<'_>]) -> Vec<String> {
     nodes.iter().map(NodeSchema::schema_path).collect()
 }
 
-/// `name` ou `name=argument`, dans l'ordre de la liste.
+/// `name` or `name=argument`, in list order.
 fn list(usages: &[UsageExtension]) -> Vec<String> {
     usages
         .iter()
@@ -315,7 +315,7 @@ fn list(usages: &[UsageExtension]) -> Vec<String> {
         .collect()
 }
 
-/// `module:name` ou `module:name=argument`, dans l'ordre de la liste.
+/// `module:name` or `module:name=argument`, in list order.
 fn list_m(usages: &[UsageExtension]) -> Vec<String> {
     usages
         .iter()
@@ -330,7 +330,7 @@ fn usage_def(name: &str, argument: Option<&str>) -> UsageExtension {
     UsageExtension::new_value("ex-ext-def", name, NS_DEF, argument, Vec::new(), Vec::new())
 }
 
-/// Les champs de `InvalidExtension`, `None` pour toute autre erreur.
+/// The fields of `InvalidExtension`, `None` for any other error.
 fn form(e: &YangError) -> Option<(String, String, ExtensionReason, Option<u32>)> {
     match e {
         YangError::InvalidExtension {
@@ -343,7 +343,7 @@ fn form(e: &YangError) -> Option<(String, String, ExtensionReason, Option<u32>)>
     }
 }
 
-/// Description de tous les nœuds du schéma (genre, chemin, nom), pour comparer deux schémas.
+/// Description of all schema nodes (kind, path, name), to compare two schemas.
 fn all_nodes(ctx: &YangContext) -> Vec<String> {
     fn browse(n: NodeSchema<'_>, output: &mut Vec<String>) {
         output.push(format!("{} {:?} {}", n.schema_path(), n.kind(), n.name()));
@@ -374,7 +374,7 @@ fn extension_servicepoint_on_list() {
     assert!(sp.instructions_yang().is_empty());
     assert_eq!(vpn.service_point(), Some("mon-vpn".to_owned()));
     assert_eq!(vpn.extensions(), vec![sp]);
-    // Le préfixe d'import (`ncs`) ne désigne jamais l'extension : seul le module qui la définit compte.
+    // The import prefix (`ncs`) never designates the extension: only the module that defines it counts.
     assert!(vpn.extension("ncs", "servicepoint").is_none());
     assert!(vpn.extension("ex-ext-def", "marque").is_none());
     assert!(vpn.extension("tailf-ncs", "autre").is_none());
@@ -411,7 +411,7 @@ fn extension_local_prefixed() {
     );
 }
 
-// exigence-na: RFC7950-6.3.1-MUST-3 la RFC n'impose rien pour une extension non prise en charge (décision du contrat WP301)
+// exigence-na: RFC7950-6.3.1-MUST-3 the RFC requires nothing for an unsupported extension (decision of contract WP301)
 // exigence: BRIEF-TEST-1
 #[test]
 fn extension_third_not_interpreted_tolerated() {
@@ -429,7 +429,7 @@ fn extension_third_not_interpreted_tolerated() {
         c.nodes_with_extension(MODULE_TAILF_NCS, EXTENSION_SERVICEPOINT)
             .is_empty()
     );
-    // Aucun effet de bord : le même module sans les extensions donne le même schéma.
+    // No side effects: the same module without the extensions gives the same schema.
     let bare: String = read("ex-ext-usage-tiers.yang")
         .lines()
         .filter(|l| !l.contains("t:audit") && !l.contains("t:sans-effet"))
@@ -458,15 +458,15 @@ fn nodes_with_extension_lookup() {
         ]
     );
     assert!(r.iter().all(|n| n.kind() == NodeKind::List));
-    // Une autre extension ne se mélange pas à servicepoint.
+    // Another extension does not mix with servicepoint.
     assert_eq!(
         paths(&c.nodes_with_extension("ex-ext-def", "marque")),
         ["/ex-ext-service:zone-a"]
     );
-    // Le préfixe ne sert jamais de clé de recherche.
+    // The prefix is never used as a lookup key.
     assert!(c.nodes_with_extension("ncs", "servicepoint").is_empty());
     assert!(c.nodes_with_extension("def", "marque").is_empty());
-    // Le module qui utilise l'extension n'est pas celui qui la définit.
+    // The module that uses the extension is not the one that defines it.
     assert!(
         c.nodes_with_extension("ex-ext-service", "servicepoint")
             .is_empty()
@@ -493,16 +493,16 @@ fn extension_in_grouping_and_uses() {
 fn extension_sub_uses_refine_and_nested() {
     let c = ctx(&["ex-ext-uses"]);
     let ext = |path: &str| list(&node(&c, path).extensions());
-    // Sous `uses` : chaque nœud de premier niveau ajouté la porte, après les siennes.
+    // Under `uses`: each top-level node added carries it, after its own.
     assert_eq!(
         ext("/ex-ext-uses:r1/c"),
         ["detail=propre", "marque=du-uses"]
     );
     assert_eq!(ext("/ex-ext-uses:r1/l"), ["marque=du-uses"]);
-    // Sous `refine` : le nœud raffiné seulement.
+    // Under `refine`: the refined node only.
     assert_eq!(ext("/ex-ext-uses:r2/l"), ["etiquette"]);
     assert_eq!(ext("/ex-ext-uses:r2/c"), ["detail=propre"]);
-    // `uses` imbriqués : du plus proche du nœud au plus éloigné.
+    // Nested `uses`: from the node nearest to the farthest.
     assert_eq!(
         ext("/ex-ext-uses:r3/c"),
         ["detail=propre", "detail=interne", "marque=externe"]
@@ -517,7 +517,7 @@ fn extension_sub_uses_refine_and_nested() {
 #[test]
 fn extension_augment_in_uses_class_augment() {
     let c = ctx(&["ex-ext-uses"]);
-    // `augment` écrit dans un `uses` : classe « augment », rangée après celle du `uses`.
+    // `augment` written in a `uses`: class "augment", ranked after that of the `uses`.
     assert_eq!(
         list(&node(&c, "/ex-ext-uses:r4/c").extensions()),
         ["detail=propre", "marque=du-uses", "etiquette"]
@@ -537,8 +537,8 @@ fn extension_in_augment() {
     ] {
         let c = ctx(&order);
         let target = node(&c, "/ex-ext-cible:cible");
-        // D'abord celle du nœud, puis celles des `augment` dans l'ordre des modules (nom), quel que
-        // soit l'ordre de chargement.
+        // First the node's own, then those of the `augment` in module order (name), whatever
+        // the loading order.
         assert_eq!(
             list_m(&target.extensions()),
             [
@@ -571,7 +571,7 @@ fn extension_with_sub_statements() {
             usage_def("detail", Some("imbriquee"))
         ]
     );
-    // Premier niveau seulement : `error-message`, enfant de `must`, n'y est pas.
+    // Top level only: `error-message`, a child of `must`, is not there.
     assert_eq!(
         block.instructions_yang(),
         [
@@ -607,12 +607,12 @@ fn extension_with_sub_statements() {
 // exigence: RFC7950-7.19-MUST-2
 #[test]
 fn extension_argument_missing() {
-    // Ligne 7 : le corps commence après les 6 lignes d'en-tête de `inline`.
+    // Line 7: the body starts after the 6 header lines of `inline`.
     let text = inline(
         "ex-ext-manque",
         "  container zone {\n    def:marque;\n    leaf f { type string; }\n  }",
     );
-    // Aucune méthode `ajouter_*` ne rend cette erreur : seul `compile()` la rend.
+    // No `ajouter_*` method returns this error: only `compile()` returns it.
     assert!(with_base(|c| c.add_module_text(&text, FormatSource::Yang)).is_ok());
     let e = text_error(&text);
     let (module, extension, reason, line) =
@@ -641,7 +641,7 @@ fn extension_argument_unexpected() {
     assert_eq!(extension, "def:etiquette");
     assert_eq!(reason, ExtensionReason::UnexpectedArgument);
     assert!(matches!(line, None | Some(8)), "ligne : {line:?}");
-    // Même règle pour une extension définie et utilisée dans le même module.
+    // Same rule for an extension defined and used in the same module.
     let local = "module ex-ext-inattendu-l {\n  yang-version 1.1;\n  namespace \"urn:nos-test:ex-ext-inattendu-l\";\n  prefix own;\n  \
                  extension sans-arg;\n  container zone {\n    own:sans-arg \"x\";\n    leaf f { type string; }\n  }\n}\n";
     let e = text_error(local);
@@ -655,34 +655,34 @@ fn extension_argument_unexpected() {
 // exigence: RFC7950-6.3.1-MUST-1, RFC7950-6.3.1-MUST-2
 #[test]
 fn extension_undefined_refused() {
-    // (corps du module, extension telle qu'écrite)
+    // (module body, extension as written)
     let case = [
-        // Module importé qui ne déclare pas cette extension.
+        // Imported module that does not declare this extension.
         (
             "  container zone {\n    def:inexistante \"x\";\n    leaf f { type string; }\n  }",
             "def:inexistante",
         ),
-        // Préfixe qui ne mène à aucun import.
+        // Prefix that leads to no import.
         (
             "  container zone {\n    inconnu:truc;\n    leaf f { type string; }\n  }",
             "inconnu:truc",
         ),
-        // Préfixe du module lui-même, extension non déclarée.
+        // Prefix of the module itself, undeclared extension.
         (
             "  container zone {\n    own:truc;\n    leaf f { type string; }\n  }",
             "own:truc",
         ),
-        // Extension d'un module importé écrite avec un autre préfixe que celui de l'import.
+        // Extension of an imported module written with a prefix other than the import's.
         (
             "  container zone {\n    ex-ext-def:marque \"x\";\n    leaf f { type string; }\n  }",
             "ex-ext-def:marque",
         ),
-        // « À n'importe quelle place du texte » : dans un `grouping`.
+        // "Anywhere in the text": in a `grouping`.
         (
             "  grouping g {\n    def:inexistante \"x\";\n    leaf a { type string; }\n  }",
             "def:inexistante",
         ),
-        // Dans un `typedef`.
+        // In a `typedef`.
         (
             "  typedef t {\n    type string;\n    inconnu:truc;\n  }",
             "inconnu:truc",
@@ -701,7 +701,7 @@ fn extension_undefined_refused() {
 // exigence: RFC7950-6.3.1-MUST-1
 #[test]
 fn extension_undefined_module_only_imported() {
-    // Le module fautif n'est qu'importé (E9) : son erreur sort quand même de `compile()`.
+    // The faulty module is only imported (E9): its error still comes out of `compile()`.
     let e = error(do_load(&["ex-ext-importeur"]));
     let (module, extension, reason, _) =
         form(&e).unwrap_or_else(|| panic!("ExtensionInvalide attendue, reçu {e:?}"));
@@ -725,7 +725,7 @@ fn extension_sub_module_import_of_parent_hidden() {
 #[test]
 fn extension_sub_module_definitions_and_uses() {
     let c = ctx(&["ex-ext-parent-ok"]);
-    // Les extensions du sous-module sont rendues au module auquel il appartient, après les siennes.
+    // The extensions of the submodule are returned to the module it belongs to, after its own.
     assert_eq!(
         c.definitions_extensions("ex-ext-parent-ok"),
         [
@@ -764,7 +764,7 @@ fn conflict_homonym_modules() {
     assert_eq!(b.argument(), Some("valeur-b"));
     assert_eq!(b.module(), "ex-ext-hom-b");
     assert_eq!(b.namespace(), "urn:nos-test:ext-hom-b");
-    // Les préfixes d'import sont croisés (`b:` est le module A) : le préfixe ne décide de rien.
+    // The import prefixes are crossed (`b:` is module A): the prefix decides nothing.
     assert_eq!(
         list_m(&two.extensions()),
         [
@@ -813,7 +813,7 @@ fn traversal_order_document() {
         "/ex-ext-ordre:alpha/aa",
         "/ex-ext-ordre-a:premier",
     ];
-    // Deux ordres de chargement : le résultat est celui du document (modules par nom).
+    // Two loading orders: the result is that of the document (modules by name).
     for order in [
         ["ex-ext-ordre-a", "ex-ext-ordre"],
         ["ex-ext-ordre", "ex-ext-ordre-a"],
@@ -854,7 +854,7 @@ fn service_points_list() {
 #[test]
 fn service_point_duplicate_and_two_instances() {
     let c = ctx(&["ex-ext-doublon"]);
-    // Deux nœuds avec le même point : deux couples (ce n'est pas une erreur de M1).
+    // Two nodes with the same point: two pairs (this is not an error of M1).
     let points: Vec<(String, String)> = c
         .service_points()
         .into_iter()
@@ -868,7 +868,7 @@ fn service_point_duplicate_and_two_instances() {
             ("premier".to_owned(), "/ex-ext-doublon:double".to_owned()),
         ]
     );
-    // Un nœud n'apparaît qu'une fois même avec deux instances ; la première fait foi.
+    // A node appears only once even with two instances; the first one counts.
     let double = node(&c, "/ex-ext-doublon:double");
     assert_eq!(
         list(&double.extensions()),
@@ -905,7 +905,7 @@ fn definitions_extensions_module() {
     let d = c.definitions_extensions("ex-ext-deux");
     assert_eq!(d[0].argument(), Some("nom"));
     assert_eq!(d[1].argument(), None);
-    // Modules seulement importés, dans l'ordre du texte.
+    // Modules only imported, in text order.
     assert_eq!(
         c.definitions_extensions("ex-ext-def"),
         [
@@ -923,7 +923,7 @@ fn definitions_extensions_module() {
             Some("name")
         )]
     );
-    // Un module qui utilise des extensions sans en déclarer n'en rend aucune.
+    // A module that uses extensions without declaring any returns none.
     assert!(c.definitions_extensions("ex-ext-service").is_empty());
 }
 
@@ -933,9 +933,9 @@ fn unknown_module_empty_result() {
     let c = ctx(&["ex-ext-service"]);
     assert!(c.nodes_with_extension("absent", "x").is_empty());
     assert!(c.definitions_extensions("absent").is_empty());
-    // Module connu, extension inconnue : vide aussi.
+    // Known module, unknown extension: empty too.
     assert!(c.nodes_with_extension("tailf-ncs", "inconnue").is_empty());
-    // Un schéma sans aucune extension ne produit ni erreur ni panique.
+    // A schema without any extension produces neither an error nor a panic.
     let bare = ctx(&["ex-ext-deux"]);
     assert!(bare.service_points().is_empty());
     assert!(
@@ -945,7 +945,7 @@ fn unknown_module_empty_result() {
     assert!(empty_context().definitions_extensions("absent").is_empty());
 }
 
-/// Contexte sans aucun module.
+/// Context without any module.
 fn empty_context() -> YangContext {
     context(ContextBuilder::new().compile())
 }
@@ -977,7 +977,7 @@ fn argument_empty_and_utf8() {
         Some("  garde  deux  espaces  ".to_owned())
     );
     assert_eq!(arg("/ex-ext-arg:morceaux"), Some("abcd".to_owned()));
-    // Argument vide d'un point de service : `Some("")`, pas `None`.
+    // Empty argument of a service point: `Some("")`, not `None`.
     let p = node(&c, "/ex-ext-arg:point-vide");
     assert_eq!(p.service_point(), Some(String::new()));
 }
@@ -986,8 +986,8 @@ fn argument_empty_and_utf8() {
 #[test]
 fn service_point_absent_outside_list_or_container() {
     let c = ctx(&["ex-ext-genres"]);
-    // Un `choice` de premier niveau est traversé par `roots()` (contrat de J1) : le choix est
-    // donc cherché sous son conteneur `group`, là où il est exposé.
+    // A top-level `choice` is traversed by `roots()` (contract of J1): the choice is
+    // therefore searched under its `group` container, where it is exposed.
     let mut available_items = c.roots();
     if let Some(group) = available_items.iter().find(|n| n.name() == "groupe").copied() {
         available_items.extend(group.children());
@@ -1008,21 +1008,21 @@ fn service_point_absent_outside_list_or_container() {
         let n = by_name(name);
         assert_eq!(n.kind(), kind, "{name}");
         assert_eq!(n.service_point(), None, "{name}");
-        // L'extension reste visible sans erreur.
+        // The extension remains visible without error.
         let sp = n
             .extension(MODULE_TAILF_NCS, EXTENSION_SERVICEPOINT)
             .unwrap_or_else(|| panic!("{name} devrait garder son extension"));
         assert_eq!(sp.argument(), Some(argument), "{name}");
     }
     assert_eq!(by_name("simple").service_point(), None);
-    // La recherche par extension les rend tous, quel que soit le genre (E8).
+    // The search by extension returns them all, whatever the kind (E8).
     let names: Vec<&str> = c
         .nodes_with_extension(MODULE_TAILF_NCS, EXTENSION_SERVICEPOINT)
         .iter()
         .map(NodeSchema::name)
         .collect();
     assert_eq!(names, ["conteneur", "feuille", "liste-feuilles", "choix"]);
-    // Les points de service ne gardent que la liste et le conteneur.
+    // Service points keep only the list and the container.
     let points: Vec<(String, String)> = c
         .service_points()
         .into_iter()
@@ -1037,7 +1037,7 @@ fn service_point_absent_outside_list_or_container() {
 // exigence: RFC7950-7.19-MUST-1, RFC7950-7.19-MUST-2
 #[test]
 fn instruction_unprefixed_under_extension_refused() {
-    // Mot-clé non préfixé qui n'est pas une instruction YANG, sous une instance d'extension.
+    // Unprefixed keyword that is not a YANG statement, under an extension instance.
     let sub_instance = inline(
         "ex-ext-syn",
         "  container zone {\n    def:marque \"x\" {\n      foo \"y\";\n    }\n    leaf f { type string; }\n  }",
@@ -1047,14 +1047,14 @@ fn instruction_unprefixed_under_extension_refused() {
         matches!(&e, YangError::Syntax { module, .. } if module == "ex-ext-syn"),
         "{e:?}"
     );
-    // Même règle dans la définition d'une extension.
+    // Same rule in the definition of an extension.
     let in_definition = inline("ex-ext-syn-d", "  extension e {\n    foo \"x\";\n  }");
     let e = text_error(&in_definition);
     assert!(
         matches!(&e, YangError::Syntax { module, .. } if module == "ex-ext-syn-d"),
         "{e:?}"
     );
-    // À l'inverse, des sous-instructions conformes à la section 14 sont acceptées et lues.
+    // Conversely, sub-statements conforming to section 14 are accepted and read.
     let conformant = inline(
         "ex-ext-syn-ok",
         "  container zone {
@@ -1079,7 +1079,7 @@ fn instruction_unprefixed_under_extension_refused() {
 // exigence: RFC7950-7.19-MUST-2
 #[test]
 fn several_errors_fixed_order() {
-    // Dans un module : la première instance fautive dans l'ordre du texte.
+    // In a module: the first faulty instance in text order.
     let module = inline(
         "ex-ext-faute",
         "  container c1 {\n    def:etiquette \"x\";\n    leaf f { type string; }\n  }\n  \
@@ -1091,7 +1091,7 @@ fn several_errors_fixed_order() {
     assert_eq!(module, "ex-ext-faute");
     assert_eq!(extension, "def:etiquette");
     assert_eq!(reason, ExtensionReason::UnexpectedArgument);
-    // Entre modules : le premier dans l'ordre des modules (nom), pas dans l'ordre d'ajout.
+    // Between modules: the first in module order (name), not in order of addition.
     let b = inline(
         "ex-ext-faute-b",
         "  container c {\n    def:etiquette \"x\";\n    leaf f { type string; }\n  }",
@@ -1111,13 +1111,13 @@ fn several_errors_fixed_order() {
 // exigence: BRIEF-TEST-1
 #[test]
 fn extension_node_deactivated_by_if_feature() {
-    // Fonctionnalité inactive : le nœud n'existe pas, donc la recherche ne le rend pas.
+    // Inactive feature: the node does not exist, so the search does not return it.
     let without = ctx(&["ex-ext-feature"]);
     assert_eq!(
         paths(&without.nodes_with_extension("ex-ext-def", "etiquette")),
         ["/ex-ext-feature:actif"]
     );
-    // Fonctionnalité active : les deux, dans l'ordre du document.
+    // Active feature: both, in document order.
     let with = context(with_base(|c| {
         c.load_module("ex-ext-feature", None)
             .map(|c| c.all_features("ex-ext-feature"))
@@ -1132,7 +1132,7 @@ fn extension_node_deactivated_by_if_feature() {
 // exigence: RFC7950-6.3.1-MUST-1
 #[test]
 fn extension_undefined_on_deactivated_node() {
-    // Le contrôle de forme porte sur le texte : un nœud désactivé n'y échappe pas.
+    // The form check applies to the text: a disabled node does not escape it.
     let e = error(do_load(&["ex-ext-feature-ko"]));
     let (module, extension, reason, _) =
         form(&e).unwrap_or_else(|| panic!("ExtensionInvalide attendue, reçu {e:?}"));

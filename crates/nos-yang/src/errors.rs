@@ -1,12 +1,12 @@
-//! Erreurs typées de `nos-yang` (définitives pour J1).
+//! Typed errors of `nos-yang` (final for J1).
 //!
-//! Toutes les fonctions faillibles du module M1 rendent une [`YangError`]. Les messages disent
-//! quel module, quel chemin et pourquoi (brief, « Rust »). Une erreur de libyang n'est jamais
-//! convertie en `panic!` : elle devient l'une des variantes ci-dessous.
+//! All fallible functions of module M1 return a [`YangError`]. The messages say
+//! which module, which path and why (brief, "Rust"). A libyang error
+//! is never converted into `panic!`: it becomes one of the variants below.
 //!
-//! Les variantes portent des champs publics pour que les appelants (et les tests) puissent les
-//! comparer exactement ; l'énumération n'est volontairement pas `#[non_exhaustive]` : toute
-//! variante ajoutée plus tard (WP301) est une modification de contrat relue par un humain.
+//! The variants carry public fields so that callers (and tests) can compare them exactly; the
+//! enumeration is deliberately not `#[non_exhaustive]`: any variant added later (WP301) is a contract change
+//! reviewed by a human.
 //!
 //! ```
 //! use nos_yang::errors::YangError;
@@ -22,7 +22,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-/// Écrit `@revision` quand une révision est connue, rien sinon (aide de formatage des messages).
+/// Written `@revision` when a revision is known, nothing otherwise (message formatting helper).
 fn revision_suffix(revision: &Option<String>) -> String {
     match revision {
         Some(r) => format!("@{r}"),
@@ -30,7 +30,7 @@ fn revision_suffix(revision: &Option<String>) -> String {
     }
 }
 
-/// Écrit ` (line N)` quand la ligne est connue, rien sinon.
+/// Written ` (line N)` when the line is known, nothing otherwise.
 fn line_suffix(line: &Option<u32>) -> String {
     match line {
         Some(n) => format!(" (ligne {n})"),
@@ -38,7 +38,7 @@ fn line_suffix(line: &Option<u32>) -> String {
     }
 }
 
-/// Écrit ` at path X` quand un chemin est connu, rien sinon.
+/// Written ` at path X` when a path is known, nothing otherwise.
 fn path_suffix(path: &Option<String>) -> String {
     match path {
         Some(c) => format!(" au chemin {c}"),
@@ -46,17 +46,17 @@ fn path_suffix(path: &Option<String>) -> String {
     }
 }
 
-/// Erreur du module M1 (`nos-yang`).
+/// Error from module M1 (`nos-yang`).
 ///
-/// Chaque variante dit **quel module**, **quel chemin** et **pourquoi**. `Clone`, `PartialEq` et
-/// `Eq` permettent aux tests de comparer des valeurs exactes.
+/// Each variant says **which module**, **which path** and **why**. `Clone`, `PartialEq` and
+/// `Eq` let tests compare exact values.
 ///
-/// # Où une erreur est rendue
+/// # Where an error is rendered
 ///
-/// Pour la construction d'un contexte, une erreur due à un module (syntaxe, import absent,
-/// compilation, révision en conflit, fonctionnalité inconnue) est rendue **soit** par la méthode
-/// qui introduit le module (`ajouter_*`, `load_module`), **soit** par `compile()`. La variante
-/// et ses champs ne dépendent pas de l'endroit. Voir la documentation de
+/// When building a context, an error caused by a module (syntax, missing import,
+/// compilation, conflicting revision, unknown feature) is rendered **either** by the
+/// method that introduces the module (`ajouter_*`, `load_module`), **or** by `compile()`. The variant
+/// and its fields do not depend on where it is raised. See the documentation of
 /// [`crate::context::ContextBuilder`].
 ///
 /// ```
@@ -71,137 +71,137 @@ fn path_suffix(path: &Option<String>) -> String {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum YangError {
-    /// Un module (ou un sous-module) demandé, importé ou inclus n'existe pas dans les sources
-    /// disponibles. Une révision demandée explicitement (`revision-date` d'un `import`, ou
-    /// `load_module(name, Some(rev))`) qui n'existe pas est aussi une erreur de ce type
-    /// (RFC 7950 §5.1, §7.1.5) : le contexte ne se rabat jamais sur une autre révision.
+    /// A module (or submodule) that is requested, imported or included does not exist in the
+    /// available sources. A revision explicitly requested (`revision-date` of a `import`, or
+    /// `load_module(name, Some(rev))`) that does not exist is also an error of this kind
+    /// (RFC 7950 §5.1, §7.1.5): the context never falls back to another revision.
     #[error("module YANG introuvable : {name}{}", revision_suffix(.revision))]
     ModuleMissing {
-        /// Nom du module ou du sous-module.
+        /// Name of the module or submodule.
         name: String,
-        /// Révision demandée (`AAAA-MM-JJ`), ou `None` si aucune n'était demandée.
+        /// Requested revision (`AAAA-MM-JJ`), or `None` if none was requested.
         revision: Option<String>,
     },
 
-    /// Le texte d'un module n'est pas du YANG (ou du YIN) syntaxiquement valide.
+    /// The text of a module is not syntactically valid YANG (or YIN).
     #[error("erreur de syntaxe dans le module {module}{} : {message}", line_suffix(.line))]
     Syntax {
-        /// Nom du module fautif ; si le nom n'a pas pu être lu, le nom du fichier sans extension,
-        /// ou `"<text>"` pour un texte fourni directement.
+        /// Name of the faulty module; if the name could not be read, the file name without extension,
+        /// or `"<text>"` for text provided directly.
         module: String,
-        /// Numéro de ligne (à partir de 1) quand libyang l'indique.
+        /// Line number (starting at 1) when libyang reports it.
         line: Option<u32>,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         message: String,
     },
 
-    /// Le module est syntaxiquement correct mais ne se compile pas (cible d'`augment` ou de
-    /// `deviation` absente, type invalide, référence non résolue...).
+    /// The module is syntactically correct but does not compile (missing target of `augment` or
+    /// `deviation`, invalid type, unresolved reference...).
     #[error("erreur de compilation du module {module}{} : {message}", path_suffix(.path))]
     Compilation {
-        /// Nom du module fautif.
+        /// Name of the faulty module.
         module: String,
-        /// Chemin de schéma du nœud en cause, quand libyang le donne.
+        /// Schema path of the node in question, when libyang provides it.
         path: Option<String>,
-        /// Explication, jamais vide.
+        /// Explanation, never empty.
         message: String,
     },
 
-    /// Deux révisions du même module sont demandées en tant que modules **implémentés**
-    /// (RFC 7950 §5.6.5 : un serveur n'en implémente qu'une).
+    /// Two revisions of the same module are requested as **implemented** modules
+    /// (RFC 7950 §5.6.5: a server implements only one).
     #[error("plusieurs révisions implémentées du module {name} : {}", .revisions.join(", "))]
     RevisionConflict {
-        /// Nom du module.
+        /// Name of the module.
         name: String,
-        /// Les révisions en conflit, triées par ordre lexicographique croissant. Un module sans
-        /// énoncé `revision` est représenté par la chaîne `"without-revision"`.
+        /// The conflicting revisions, sorted in ascending lexicographic order.
+        /// A module without a `revision` statement is represented by the string `"without-revision"`.
         revisions: Vec<String>,
     },
 
-    /// Une fonctionnalité à activer n'est pas définie par le module (RFC 7950 §7.20.1).
+    /// A feature to enable is not defined by the module (RFC 7950 §7.20.1).
     #[error("fonctionnalité inconnue {name} dans le module {module}")]
     UnknownFeature {
-        /// Nom du module.
+        /// Name of the module.
         module: String,
-        /// Nom de la fonctionnalité demandée.
+        /// Name of the requested feature.
         name: String,
     },
 
-    /// Un chemin de schéma texte est mal formé (pas absolu, pas vide, premier pas sans module,
-    /// caractère interdit...). Ne dit rien de l'existence du nœud.
+    /// A text schema path is malformed (not absolute, empty, first step without a module,
+    /// forbidden character...). Says nothing about whether the node exists.
     #[error("chemin de schéma invalide « {path} » : {reason}")]
     InvalidSchemaPath {
-        /// Le chemin reçu, tel quel.
+        /// The path received, as is.
         path: String,
-        /// Pourquoi il est refusé.
+        /// Why it is rejected.
         reason: String,
     },
 
-    /// Un chemin de schéma bien formé ne désigne aucun nœud du contexte (module inconnu, nœud
-    /// absent, nœud supprimé par une déviation, nœud d'une fonctionnalité non activée...).
+    /// A well-formed schema path does not designate any node in the context (unknown module,
+    /// absent node, node removed by a deviation, node of a feature that is not enabled...).
     #[error("nœud de schéma introuvable : {path}")]
     NodeMissing {
-        /// Le chemin reçu, tel quel.
+        /// The path received, as is.
         path: String,
     },
 
-    /// Une valeur texte ne respecte pas le type du nœud (RFC 7950 §9).
+    /// A text value does not respect the type of the node (RFC 7950 §9).
     #[error("valeur « {value} » invalide pour {path} : {reason}")]
     InvalidValue {
-        /// Chemin de schéma du nœud (`NodeSchema::schema_path`).
+        /// Schema path of the node (`NodeSchema::schema_path`).
         path: String,
-        /// La valeur reçue, telle quelle.
+        /// The value received, as is.
         value: String,
-        /// La règle violée, jamais vide (plage, longueur, motif, membre d'énumération...).
+        /// The rule violated, never empty (range, length, pattern, enumeration member...).
         reason: String,
     },
 
-    /// Un document ou une liste de capacités de YANG library est invalide (RFC 8525, RFC 7895,
-    /// RFC 7950 §5.6.4) : XML mal formé, `DOCTYPE`, mauvais espace de noms, champ obligatoire
-    /// absent, datastore ou schéma inconnu, paramètre de capacité manquant...
+    /// A YANG library document or capability list is invalid (RFC 8525, RFC 7895,
+    /// RFC 7950 §5.6.4): malformed XML, `DOCTYPE`, wrong namespace, missing mandatory field,
+    /// unknown datastore or schema, missing capability parameter...
     #[error("YANG library invalide : {reason}")]
     InvalidLibrary {
-        /// Ce qui est faux ; nomme l'élément, le paramètre, le module ou le datastore en cause.
+        /// What is wrong; names the element, parameter, module or datastore involved.
         reason: String,
     },
 
-    /// Lecture impossible d'un fichier ou d'un répertoire.
+    /// A file or directory cannot be read.
     #[error("erreur d'entrée-sortie sur {} : {message}", .path.display())]
     Io {
-        /// Le chemin tel que l'appelant l'a donné (jamais canonisé ni réécrit).
+        /// The path as the caller gave it (never canonicalized or rewritten).
         path: PathBuf,
-        /// Message de l'erreur système.
+        /// System error message.
         message: String,
     },
 
-    /// Erreur interne de libyang qui n'entre dans aucune autre catégorie. À éviter : toute
-    /// erreur classable doit l'être.
+    /// Internal libyang error that fits no other category. To
+    /// be avoided: any error that can be classified must be.
     #[error("erreur libyang : {message}")]
     Libyang {
-        /// Message de libyang.
+        /// libyang message.
         message: String,
     },
 
-    /// Une instance d'extension YANG est invalide (RFC 7950 §6.3.1, §7.19) : l'extension n'est pas
-    /// définie, ou son argument ne correspond pas à sa définition. Rendue par `compile()`, comme
-    /// les autres erreurs de module (variante ajoutée par WP301).
+    /// A YANG extension instance is invalid (RFC 7950 §6.3.1, §7.19): the extension is not
+    /// defined, or its argument does not match its definition. Rendered by `compile()`, like
+    /// the other module errors (variant added by WP301).
     #[error(
         "extension {extension} invalide dans le module {module}{} : {reason}",
         line_suffix(.line)
     )]
     InvalidExtension {
-        /// Module (ou sous-module) dans le texte duquel l'extension est écrite.
+        /// Module (or submodule) in whose text the extension is written.
         module: String,
-        /// L'extension telle qu'elle est écrite dans le texte : `préfixed:name`.
+        /// The extension as written in the text: `préfixed:name`.
         extension: String,
-        /// Pourquoi l'instance est refusée.
+        /// Why the instance is rejected.
         reason: ExtensionReason,
-        /// Numéro de ligne (à partir de 1) de l'instance, quand libyang l'indique.
+        /// Line number (starting at 1) of the instance, when libyang provides it.
         line: Option<u32>,
     },
 }
 
-/// Raison pour laquelle une instance d'extension est refusée ([`YangError::InvalidExtension`]).
+/// Reason why an extension instance is rejected ([`YangError::InvalidExtension`]).
 ///
 /// ```
 /// use nos_yang::errors::ExtensionReason;
@@ -210,12 +210,12 @@ pub enum YangError {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExtensionReason {
-    /// Le préfixe ne mène à aucun module importé (ni au module lui-même), ou le module désigné ne
-    /// déclare pas d'`extension` de ce nom (RFC 7950 §6.3.1).
+    /// The prefix leads to no imported module (nor to the module itself), or the designated module does not
+    /// declare an `extension` of this name (RFC 7950 §6.3.1).
     NotDefined,
-    /// La définition déclare un `argument`, l'instance n'en donne pas.
+    /// The definition declares an `argument`, the instance does not give one.
     MissingArgument,
-    /// La définition ne déclare pas d'`argument`, l'instance en donne un.
+    /// The definition does not declare an `argument`, the instance gives one.
     UnexpectedArgument,
 }
 

@@ -1,14 +1,14 @@
-//! Tests verrouillés de WP612T : pont gRPC entre le serveur et une VM Python, échanges normaux.
+//! Locked tests of WP612T: gRPC bridge between the server and a Python VM, normal exchanges.
 //!
-//! Contrat : proposition WP601 § 6 (`agentwork/proposals/contrats/WP601-contrat-j6-compat.md`) et
-//! `crates/nos-compat/proto/python_bridge.proto`. Les VM de test sont de petits scripts Python écrits par ces
-//! tests dans un dossier temporaire ; ils n'utilisent que les talons gRPC `ncs._proto` (WP602) et sont lancés
-//! par `DefinitionVm::command`. Les tests exigent `python3` avec `grpcio` et `protobuf` : s'ils manquent, le
-//! test échoue avec un message explicite.
+//! Contract: proposal WP601 § 6 (`agentwork/proposals/contrats/WP601-contrat-j6-compat.md`) and
+//! `crates/nos-compat/proto/python_bridge.proto`. The test VMs are small Python scripts written by these
+//! tests in a temporary folder; they only use the gRPC stubs `ncs._proto` (WP602) and are launched
+//! by `DefinitionVm::command`. The tests require `python3` with `grpcio` and `protobuf`: if they are missing, the
+//! test fails with an explicit message.
 //!
-//! Observation : chaque VM écrit des « notes » (une ligne `clusteré<TAB>value...` par événement) dans un fichier
-//! du dossier temporaire ; le journal du serveur est capturé par un abonné `tracing` global ; les appels de
-//! la VM vers la transaction arrivent dans un espion qui implémente `ServiceTransactionAccess`.
+//! Observation: each VM writes "notes" (one `clusteré<TAB>value...` line per event) into a file
+//! in the temporary folder; the server log is captured by a global `tracing` subscriber; the calls from
+//! the VM to the transaction arrive in a spy that implements `ServiceTransactionAccess`.
 
 use std::collections::HashSet;
 use std::fs;
@@ -32,11 +32,11 @@ use nos_services::servicepoint::{
     CallbackResult,
 };
 
-// ================================================================== script de la VM de test
+// ================================================================== test VM script
 
-/// VM de test : parle au pont par les talons gRPC de `ncs._proto` ; aucun code NSO. Arguments : le fichier
-/// de notes, puis des options `clusteré=value` (`clusteré@<n>=value` : seulement pour le n-ième lancement, à partir
-/// de 0). Le comportement d'un `create` vient de l'option `create`, ou du chemin du service `/m-<mode>/...`.
+/// Test VM: talks to the bridge through the gRPC stubs of `ncs._proto`; no NSO code. Arguments:
+/// the notes file, then options `clusteré=value` (`clusteré@<n>=value`: only for the nth launch, counting from 0).
+/// The behavior of a `create` comes from option `create`, or from the service path `/m-<mode>/...`.
 const SCRIPT_VM: &str = r##"# VM de test de WP612T, ecrite par les tests (jamais livree).
 import os
 import queue
@@ -453,8 +453,8 @@ if RESTER[0]:
 os._exit(0)
 "##;
 
-/// Processus intrus : appelle la socket d'une VM sans jeton, puis avec les jetons donnés. Écrit
-/// `attempt<TAB>code` sur sa sortie standard.
+/// Intruder process: calls a VM's socket without a token, then
+/// with the given tokens. Writes `attempt<TAB>code` to its standard output.
 const INTRUDER_SCRIPT: &str = r##"# Intrus de WP612T, ecrit par les tests (jamais livre).
 import sys
 import grpc
@@ -487,15 +487,15 @@ for i, j in enumerate(jetons):
     essai("point-%d" % i, lambda m=m: stub.EnregistrerPoint(pb.EnregistrerPointDemande(contexte=pb.Contexte(vm=vm), point="pt-intrus", classe="x.Y"), metadata=m, timeout=10))
 "##;
 
-// ================================================================== environnement Python
+// ================================================================== Python environment
 
-/// Le Python des tests : programme absolu et dossiers à mettre dans `python_bridge_paths`.
+/// The test Python: absolute program and folders to put in `python_bridge_paths`.
 struct EnvPython {
     program: String,
     paths: Vec<PathBuf>,
 }
 
-/// Trouve `python3` avec `grpcio` et `protobuf` ; échoue avec un message explicite sinon (jamais d'`ignore`).
+/// Finds `python3` with `grpcio` and `protobuf`; fails with an explicit message otherwise (never `ignore`).
 fn env_python() -> &'static EnvPython {
     static E: OnceLock<EnvPython> = OnceLock::new();
     E.get_or_init(|| {
@@ -532,7 +532,7 @@ fn env_python() -> &'static EnvPython {
     })
 }
 
-// ================================================================== capture du journal du serveur
+// ================================================================== server log capture
 
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -574,7 +574,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
     }
 }
 
-/// Abonné global (une fois par processus) : le pont journalise depuis ses propres tâches.
+/// Global subscriber (once per process): the bridge logs from its own tasks.
 fn capture() -> &'static Capture {
     static C: OnceLock<Capture> = OnceLock::new();
     C.get_or_init(|| {
@@ -594,7 +594,7 @@ fn log() -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-// ================================================================== dossier temporaire et banc
+// ================================================================== temporary folder and testbed
 
 struct Folder(PathBuf);
 
@@ -645,7 +645,7 @@ impl Bench {
         &self.folder.0
     }
 
-    /// Réglages courts pour les tests (jamais les défauts).
+    /// Short settings for the tests (never the defaults).
     fn config(&self) -> ConfigBridge {
         let py = env_python();
         ConfigBridge {
@@ -675,7 +675,7 @@ impl Bench {
         self.root().join(format!("notes-{vm}.txt"))
     }
 
-    /// Une VM de test : paquet `package-<vm>`, point `point-<vm>` (sauf option `points`).
+    /// A test VM: package `package-<vm>`, point `point-<vm>` (unless option `points`).
     fn definition(&self, vm: &str, options: &[&str]) -> DefinitionVm {
         self.definition_packages(vm, &[&format!("paquet-{vm}")], options)
     }
@@ -708,7 +708,7 @@ impl Bench {
             .collect()
     }
 
-    /// Les champs (après la clé) de chaque note `key` de la VM, dans l'ordre.
+    /// The fields (after the key) of each `key` note of the VM, in order.
     fn notes_of(&self, vm: &str, key: &str) -> Vec<Vec<String>> {
         self.notes(vm)
             .into_iter()
@@ -724,7 +724,7 @@ impl Bench {
             .collect()
     }
 
-    /// Valeur d'environnement vue par chaque lancement de la VM.
+    /// Environment value seen by each launch of the VM.
     fn env_of(&self, vm: &str, key: &str) -> Vec<String> {
         self.notes_of(vm, "envval")
             .into_iter()
@@ -733,7 +733,7 @@ impl Bench {
             .collect()
     }
 
-    /// Attend au moins `n` notes `key` (30 s au plus).
+    /// Waits for at least `n` `key` notes (30 s at most).
     async fn wait_notes(&self, vm: &str, key: &str, n: usize) -> Vec<Vec<String>> {
         let start = Instant::now();
         loop {
@@ -770,9 +770,9 @@ fn unescape(s: &str) -> String {
     r
 }
 
-// ================================================================== espion de la transaction
+// ================================================================== transaction spy
 
-/// Transaction du service vue par le pont : enregistre chaque appel relayé.
+/// Service transaction as seen by the bridge: records each relayed call.
 #[derive(Default)]
 struct Spy {
     calls: Mutex<Vec<String>>,
@@ -798,7 +798,7 @@ impl Spy {
     }
 }
 
-/// Note l'instant où le `read` lent est abandonné (futur détruit).
+/// Notes the moment the slow `read` is abandoned (future dropped).
 struct Guard<'a>(&'a Mutex<Option<Instant>>);
 
 impl Drop for Guard<'_> {
@@ -914,7 +914,7 @@ impl ServiceTransactionAccess for Spy {
     }
 }
 
-// ================================================================== outils
+// ================================================================== helpers
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -968,7 +968,7 @@ fn state_of(bridge: &PythonBridge, vm: &str) -> Option<VmState> {
     bridge.vms_state().into_iter().find(|e| e.id.name() == vm)
 }
 
-/// Attend que la VM ait le statut voulu (au plus `limit`).
+/// Waits for the VM to reach the wanted status (at most `limit`).
 async fn wait_status(
     bridge: &PythonBridge,
     vm: &str,
@@ -995,7 +995,7 @@ async fn wait_ready(bridge: &PythonBridge, vm: &str) -> VmState {
     wait_status(bridge, vm, VmStatus::Ready, Duration::from_secs(20)).await
 }
 
-/// Vrai tant que le processus existe et n'est pas un zombie.
+/// True as long as the process exists and is not a zombie.
 fn alive(pid: u32) -> bool {
     match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(s) => match s.rfind(')') {
@@ -1034,7 +1034,7 @@ fn is_hex_64(s: &str) -> bool {
     s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Lance l'intrus (autre processus) contre une socket ; rend (essai, code gRPC).
+/// Launches the intruder (another process) against a socket; returns (attempt, gRPC code).
 async fn intruder(bench: &Bench, address: &str, vm: &str, tokens: &[&str]) -> Vec<(String, String)> {
     let py = env_python();
     let pythonpath = py
@@ -1065,7 +1065,7 @@ async fn intruder(bench: &Bench, address: &str, vm: &str, tokens: &[&str]) -> Ve
         .collect()
 }
 
-/// Identifiant de trace (32 hexadécimaux) d'un `traceparent` W3C bien formé.
+/// Trace identifier (32 hex digits) of a well-formed W3C `traceparent`.
 fn trace_id(tp: &str) -> Option<String> {
     let p: Vec<&str> = tp.split('-').collect();
     let hex_text = |s: &str, n: usize| s.len() == n && s.chars().all(|c| c.is_ascii_hexdigit());
@@ -1341,7 +1341,7 @@ async fn socket_directory_permissions() {
         .unwrap_or_else(|e| panic!("/proc/self : {e}"))
         .uid();
 
-    // Dossier créé en 0700, appartenant au serveur.
+    // Folder created as 0700, owned by the server.
     let bridge = start(config.clone()).await;
     let m = fs::symlink_metadata(&rep).unwrap_or_else(|e| panic!("dossier du pont absent : {e}"));
     assert!(m.is_dir());
@@ -1361,7 +1361,7 @@ async fn socket_directory_permissions() {
     bridge.stop().await;
     drop(bridge);
 
-    // Mauvais droits : refus, rien n'est corrigé.
+    // Wrong permissions: refused, nothing is corrected.
     let _ = fs::remove_dir_all(&rep);
     fs::DirBuilder::new()
         .mode(0o755)
@@ -1378,7 +1378,7 @@ async fn socket_directory_permissions() {
     let m = fs::metadata(&rep).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(m.mode() & 0o777, 0o755, "aucun correctif silencieux");
 
-    // Lien symbolique : refus.
+    // Symbolic link: refused.
     fs::remove_dir_all(&rep).unwrap_or_else(|e| panic!("{e}"));
     let elsewhere = bench.root().join("ailleurs");
     fs::DirBuilder::new()
@@ -1393,7 +1393,7 @@ async fn socket_directory_permissions() {
         other => panic!("PontRepertoireInvalide attendu : {:?}", other.err()),
     }
 
-    // Autre chose qu'un dossier : refus.
+    // Something other than a folder: refused.
     fs::remove_file(&rep).unwrap_or_else(|e| panic!("{e}"));
     fs::write(&rep, b"pas un dossier").unwrap_or_else(|e| panic!("{e}"));
     match PythonBridge::start(config.clone()).await {
@@ -1403,7 +1403,7 @@ async fn socket_directory_permissions() {
         other => panic!("PontRepertoireInvalide attendu : {:?}", other.err()),
     }
 
-    // Socket périmée d'une exécution précédente : supprimée au démarrage.
+    // Stale socket from a previous run: deleted at startup.
     fs::remove_file(&rep).unwrap_or_else(|e| panic!("{e}"));
     fs::DirBuilder::new()
         .mode(0o700)

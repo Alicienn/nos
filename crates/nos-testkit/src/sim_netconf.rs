@@ -1,19 +1,19 @@
-//! Simulateur NETCONF sur SSH : trames, processeur de messages, serveur, journal.
+//! NETCONF simulator over SSH: frames, message processor, server, log.
 //!
-//! Contrat de WP014, implémenté par WP015 (le serveur) ; WP016 branche les réglages
-//! (latence, pannes, particularités). `nos-testkit` ne dépend d'aucune crate produit.
+//! Contract of WP014, implemented by WP015 (the server); WP016 wires the settings (latency, failures,
+//! quirks). `nos-testkit` depends on no product crate.
 //!
-//! Le client de test ([`crate::client_netconf`]) a son propre code de trames : il ne
-//! réutilise rien de ce module hormis les types de données, pour que l'un vérifie l'autre.
+//! The test client ([`crate::client_netconf`]) has its own frame code: it reuses nothing from this module except the data
+//! types, so that each one verifies the other.
 //!
-//! # Fonctionnement
+//! # How it works
 //!
-//! Chaque connexion SSH a un gestionnaire `russh` ; la demande du sous-système `netconf`
-//! lance une tâche par session NETCONF. La tâche envoie le `<hello>` du serveur, attend celui
-//! du client (délai `hello_timeout`), puis décode les trames, passe chaque message au
-//! [`NetconfProcessor`] et renvoie la réponse. Le magasin est partagé par toutes les
-//! sessions d'un simulateur (`Arc<Mutex<_>>`) ; les verrous NETCONF y sont tenus par numéro
-//! de session.
+//! Each SSH connection has a `russh` handler; the `netconf` subsystem request
+//! starts a task per NETCONF session. The task sends the server's
+//! `<hello>`, waits for the client's one (`hello_timeout` timeout), then decodes the
+//! frames, passes each message to the [`NetconfProcessor`] and returns the response.
+//! The store is shared by all sessions of a simulator (`Arc<Mutex<_>>`);
+//! NETCONF locks are held there per session number.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -45,17 +45,17 @@ use crate::sim_store::{
     protocol_error,
 };
 
-/// Version de la base NETCONF négociée dans les `<hello>` (RFC 6241 §8.1, RFC 6242 §4.1).
+/// NETCONF base version negotiated in the `<hello>` (RFC 6241 §8.1, RFC 6242 §4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VersionBase {
-    /// NETCONF 1.0 : messages terminés par `]]>]]>`.
+    /// NETCONF 1.0: messages terminated by `]]>]]>`.
     V1_0,
-    /// NETCONF 1.1 : messages découpés en blocs (RFC 6242 §4.2).
+    /// NETCONF 1.1: messages split into chunks (RFC 6242 §4.2).
     V1_1,
 }
 
 impl VersionBase {
-    /// URN de la capacité de base (`urn:ietf:params:netconf:base:1.0` ou `...:1.1`).
+    /// URN of the base capability (`urn:ietf:params:netconf:base:1.0` or `...:1.1`).
     ///
     /// ```no_run
     /// use nos_testkit::sim_netconf::VersionBase;
@@ -69,10 +69,10 @@ impl VersionBase {
     }
 }
 
-/// Encode un message avec les trames de la version donnée.
+/// Encodes a message with the frames of the given version.
 ///
-/// En 1.0 : le message suivi de `]]>]]>`. En 1.1 : un ou plusieurs blocs `\n#<size>\n...`
-/// puis `\n##\n` (RFC 6242 §4.2).
+/// In 1.0: the message followed by `]]>]]>`. In 1.1: one or
+/// more `\n#<size>\n...` chunks, then `\n##\n` (RFC 6242 §4.2).
 ///
 /// ```no_run
 /// use nos_testkit::sim_netconf::{encode_frame, VersionBase};
@@ -99,29 +99,29 @@ pub fn encode_frame(version: VersionBase, message: &str) -> Vec<u8> {
     }
 }
 
-/// Marque de fin de message en base 1.0 (RFC 6242 §4.3).
+/// End-of-message marker in base 1.0 (RFC 6242 §4.3).
 const MARK_END_10: &[u8] = b"]]>]]>";
 
-/// Plus grande taille de bloc permise en base 1.1 (RFC 6242 §4.2).
+/// Largest chunk size allowed in base 1.1 (RFC 6242 §4.2).
 const BLOCK_MAX: u64 = 4_294_967_295;
 
-/// Découpe un flux d'octets en messages NETCONF complets.
+/// Splits a byte stream into complete NETCONF messages.
 #[derive(Debug)]
 pub struct FrameDecoder {
     version: VersionBase,
     max_size: usize,
-    /// Octets reçus et pas encore consommés.
+    /// Bytes received and not yet consumed.
     buffer: Vec<u8>,
-    /// Base 1.0 : longueur du tampon déjà examinée sans trouver la marque de fin.
+    /// Base 1.0: length of the buffer already examined without finding the end marker.
     sweep: usize,
-    /// Base 1.1 : contenu des blocs déjà lus du message en cours.
+    /// Base 1.1: content of the chunks already read of the current message.
     message: Vec<u8>,
-    /// Base 1.1 : octets (en-têtes compris) des blocs déjà lus du message en cours.
+    /// Base 1.1: bytes (headers included) of the chunks already read of the current message.
     raw: Vec<u8>,
 }
 
 impl FrameDecoder {
-    /// Crée un décodeur pour une version et une taille maximale de message.
+    /// Creates a decoder for a version and a maximum message size.
     ///
     /// ```no_run
     /// use nos_testkit::sim_netconf::{FrameDecoder, VersionBase};
@@ -138,7 +138,7 @@ impl FrameDecoder {
         }
     }
 
-    /// Change de version de trames (après l'échange des `<hello>`, RFC 6242 §4.1).
+    /// Changes the frame version (after the exchange of `<hello>`, RFC 6242 §4.1).
     ///
     /// ```no_run
     /// use nos_testkit::sim_netconf::{FrameDecoder, VersionBase};
@@ -150,12 +150,12 @@ impl FrameDecoder {
         self.sweep = 0;
     }
 
-    /// Ajoute des octets reçus et renvoie les messages devenus complets (le reste est gardé).
+    /// Adds received bytes and returns the messages that became complete (the rest is kept).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`FrameError`] si l'en-tête ou la taille d'un bloc est invalide, si un message
-    /// dépasse la taille maximale ou si le texte n'est pas de l'UTF-8.
+    /// [`FrameError`] if the header or the size of a chunk is invalid, if a message exceeds the maximum size, or if
+    /// the text is not UTF-8.
     ///
     /// ```no_run
     /// use nos_testkit::sim_netconf::{FrameDecoder, VersionBase};
@@ -171,9 +171,9 @@ impl FrameDecoder {
             .collect())
     }
 
-    /// Comme [`FrameDecoder::push`], mais rend aussi les octets exacts de chaque message
-    /// (trames comprises) et s'arrête après `limit` messages ; le reste attend dans le
-    /// tampon (utile pour changer de version après le `<hello>`).
+    /// Like [`FrameDecoder::push`], but also returns the exact bytes of each message
+    /// (framing included) and stops after `limit` messages; the rest waits
+    /// in the buffer (useful to change version after the `<hello>`).
     pub(crate) fn push_raw(
         &mut self,
         bytes: &[u8],
@@ -200,7 +200,7 @@ impl FrameDecoder {
         }
     }
 
-    /// Base 1.0 : un message se termine par `]]>]]>`.
+    /// Base 1.0: a message ends with `]]>]]>`.
     fn extract_10(&mut self) -> Result<Option<(String, Vec<u8>)>, FrameError> {
         let brand = MARK_END_10.len();
         let departure = self.sweep.saturating_sub(brand - 1);
@@ -226,7 +226,7 @@ impl FrameDecoder {
         Ok(Some((text, raw)))
     }
 
-    /// Base 1.1 : blocs `\n#<size>\n<données>` puis `\n##\n` (RFC 6242 §4.2).
+    /// Base 1.1: chunks `\n#<size>\n<données>`, then `\n##\n` (RFC 6242 §4.2).
     fn extract_11(&mut self) -> Result<Option<(String, Vec<u8>)>, FrameError> {
         loop {
             let Some(step) = self.read_header_11()? else {
@@ -251,8 +251,8 @@ impl FrameDecoder {
         }
     }
 
-    /// Examine le début du tampon : `None` s'il est incomplet, une erreur s'il est invalide.
-    /// Le bloc n'est pas consommé ici.
+    /// Examines the start of the buffer: `None` if incomplete,
+    /// an error if invalid. The chunk is not consumed here.
     fn read_header_11(&self) -> Result<Option<BlockStep>, FrameError> {
         let buffer = &self.buffer;
         match buffer.first() {
@@ -280,7 +280,7 @@ impl FrameDecoder {
         let digits = match after.iter().position(|b| *b == b'\n') {
             Some(end) => after.get(..end).unwrap_or_default(),
             None => {
-                // En-tête incomplet : refuser tout de suite ce qui ne peut plus devenir valide.
+                // Incomplete header: reject immediately what can no longer become valid.
                 if after.len() > 10 || !after.iter().all(u8::is_ascii_digit) {
                     return Err(FrameError::InvalidBlockSize);
                 }
@@ -309,51 +309,51 @@ impl FrameDecoder {
     }
 }
 
-/// Ce que le début du tampon contient en base 1.1.
+/// What the start of the buffer contains in base 1.1.
 enum BlockStep {
-    /// `\n##\n` : fin du message.
+    /// `\n##\n`: end of message.
     End,
-    /// Un bloc complet : longueur de l'en-tête et du contenu.
+    /// A complete chunk: length of the header and of the content.
     Block { start: usize, size: usize },
 }
 
-/// Erreur de décodage des trames (RFC 6242 §4).
+/// Frame decoding error (RFC 6242 §4).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FrameError {
-    /// L'en-tête d'un bloc (`\n#`) est invalide.
+    /// The header of a chunk (`\n#`) is invalid.
     #[error("en-tête de bloc invalide")]
     InvalidHeader,
-    /// La taille d'un bloc est invalide (zéro, non numérique, hors limites).
+    /// The size of a chunk is invalid (zero, non-numeric, out of bounds).
     #[error("taille de bloc invalide")]
     InvalidBlockSize,
-    /// Le message dépasse la taille maximale.
+    /// The message exceeds the maximum size.
     #[error("message trop grand (limite : {limit} octets)")]
     MessageTooBig {
-        /// La limite configurée, en octets.
+        /// The configured limit, in bytes.
         limit: usize,
     },
-    /// Le message n'est pas de l'UTF-8 valide.
+    /// The message is not valid UTF-8.
     #[error("message non UTF-8")]
     Utf8Invalid,
 }
 
-/// Identifiants acceptés par le simulateur.
+/// Credentials accepted by the simulator.
 ///
-/// `Debug` masque les secrets (`"***"`).
+/// `Debug` masks secrets (`"***"`).
 #[derive(Clone, PartialEq, Eq)]
 pub enum Authentication {
-    /// Authentification par mot de passe.
+    /// Password authentication.
     Password {
-        /// Nom d'utilisateur.
+        /// User name.
         user: String,
-        /// Mot de passe (jamais affiché).
+        /// Password (never displayed).
         password: String,
     },
-    /// Authentification par clé publique.
+    /// Public key authentication.
     PublicKeys {
-        /// Nom d'utilisateur.
+        /// User name.
         user: String,
-        /// Clés autorisées, au format `authorized_keys` d'OpenSSH.
+        /// Authorized keys, in `authorized_keys` OpenSSH format.
         openssh_keys: Vec<String>,
     },
 }
@@ -381,26 +381,26 @@ impl fmt::Debug for Authentication {
     }
 }
 
-/// Module YANG servi par `<get-schema>` (RFC 6022 §3.1) et listé dans la YANG library.
+/// YANG module served by `<get-schema>` (RFC 6022 §3.1) and listed in the YANG library.
 ///
-/// Dans les listes calculées (`/netconf-state/schemas`, `/yang-library`, `/modules-state`),
-/// chaque module a `conformance-type` = `implement` ; ses `feature` et ses `deviation`
-/// sont **vides**. Le format de schéma servi est `yang` seulement.
+/// In the computed lists (`/netconf-state/schemas`, `/yang-library`, `/modules-state`), each module
+/// has `conformance-type` = `implement`; its `feature` and its `deviation` are **empty**.
+/// The schema format served is `yang` only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleYang {
-    /// Nom du module.
+    /// Module name.
     pub name: String,
-    /// Révision (`AAAA-MM-JJ`).
+    /// Revision (`AAAA-MM-JJ`).
     pub revision: String,
-    /// Espace de noms (URI).
+    /// Namespace (URI).
     pub namespace_names: String,
-    /// Texte YANG du module.
+    /// YANG text of the module.
     pub text: String,
 }
 
-/// Clé d'hôte SSH partageable entre plusieurs simulateurs (une flotte n'en génère qu'une).
+/// SSH host key that can be shared between several simulators (a fleet generates only one).
 ///
-/// `Debug` n'affiche que l'empreinte, jamais la clé privée.
+/// `Debug` displays only the fingerprint, never the private key.
 pub struct SharedHostKey {
     key: PrivateKey,
 }
@@ -414,11 +414,11 @@ impl fmt::Debug for SharedHostKey {
 }
 
 impl SharedHostKey {
-    /// Génère une nouvelle clé d'hôte (Ed25519).
+    /// Generates a new host key (Ed25519).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`SimulatorError::HostKey`] si la génération échoue.
+    /// [`SimulatorError::HostKey`] if generation fails.
     ///
     /// ```no_run
     /// use nos_testkit::sim_netconf::SharedHostKey;
@@ -435,11 +435,11 @@ impl SharedHostKey {
         Ok(SharedHostKey { key })
     }
 
-    /// Lit une clé d'hôte au format OpenSSH.
+    /// Reads a host key in OpenSSH format.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`SimulatorError::HostKey`] si le fichier est illisible ou invalide.
+    /// [`SimulatorError::HostKey`] if the file is unreadable or invalid.
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -459,7 +459,7 @@ impl SharedHostKey {
         Ok(SharedHostKey { key })
     }
 
-    /// Empreinte de la clé, au format OpenSSH : `SHA256:<base64 without =>`.
+    /// Fingerprint of the key, in OpenSSH format: `SHA256:<base64 without =>`.
     ///
     /// ```no_run
     /// # fn f(key: &nos_testkit::sim_netconf::SharedHostKey) {
@@ -471,9 +471,9 @@ impl SharedHostKey {
     }
 }
 
-/// 32 octets imprévisibles pour la clé d'hôte générée : l'état aléatoire de la bibliothèque
-/// standard (initialisé par le système), mélangé à l'heure, au processus et à un compteur.
-/// Suffisant pour la clé d'un simulateur de test ; pas pour un secret de production.
+/// 32 unpredictable bytes for the generated host key: the random state of the standard library (seeded
+/// by the system), mixed with the time, the process and a counter. Sufficient for the key of a test
+/// simulator; not for a production secret.
 fn random_seed() -> [u8; 32] {
     use std::hash::{BuildHasher, Hasher};
     let state = std::collections::hash_map::RandomState::new();
@@ -491,26 +491,26 @@ fn random_seed() -> [u8; 32] {
     seed
 }
 
-/// Origine de la clé d'hôte d'un simulateur.
+/// Origin of a simulator's host key.
 #[derive(Debug, Clone)]
 pub enum HostKey {
-    /// Clé lue dans un fichier au format OpenSSH.
+    /// Key read from a file in OpenSSH format.
     File(PathBuf),
-    /// Clé générée au démarrage, propre à ce simulateur.
+    /// Key generated at start-up, specific to this simulator.
     Generated,
-    /// Clé déjà chargée, partagée (une flotte n'en génère qu'une pour tous ses équipements).
+    /// Key already loaded and shared (a fleet generates only one for all its devices).
     Shared(Arc<SharedHostKey>),
 }
 
-/// Version du commit confirmé annoncée et gérée par le simulateur (J2, WP203).
+/// Confirmed-commit version announced and handled by the simulator (J2, WP203).
 ///
-/// | Valeur | Capacité annoncée | `<confirmed/>`, `<confirm-timeout>` | `<persist>`, `<persist-id>`, `<cancel-commit>` |
+/// | Value | Announced capability | `<confirmed/>`, `<confirm-timeout>` | `<persist>`, `<persist-id>`, `<cancel-commit>` |
 /// |---|---|---|---|
-/// | `NoneEntry` | aucune (J0) | refusés (`operation-not-supported`) | refusés |
-/// | `V1_0` | `urn:ietf:params:netconf:capability:confirmed-commit:1.0` | acceptés (confirmation sur la **même** session, retour à la fin de session) | **refusés** (`operation-not-supported`) |
-/// | `V1_1` | `urn:ietf:params:netconf:capability:confirmed-commit:1.1` | acceptés | acceptés |
+/// | `NoneEntry` | none (J0) | refused (`operation-not-supported`) | refused |
+/// | `V1_0` | `urn:ietf:params:netconf:capability:confirmed-commit:1.0` | accepted (confirmation on the **same** session, rollback at session end) | **refused** (`operation-not-supported`) |
+/// | `V1_1` | `urn:ietf:params:netconf:capability:confirmed-commit:1.1` | accepted | accepted |
 ///
-/// Sert à tester le repli `1.0` de M4 (`ModeProtection::ConfirmedCandidate { with_persist: false }`).
+/// Used to test the `1.0` fallback of M4 (`ModeProtection::ConfirmedCandidate { with_persist: false }`).
 ///
 /// ```
 /// use nos_testkit::sim_netconf::ConfirmedCommitVersion;
@@ -519,74 +519,74 @@ pub enum HostKey {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ConfirmedCommitVersion {
-    /// Pas de commit confirmé (comportement de J0, défaut de `ConfigSimulator::new_value`).
+    /// No confirmed commit (J0 behaviour, default of `ConfigSimulator::new_value`).
     #[default]
     NoneEntry,
-    /// `:confirmed-commit:1.0` seul.
+    /// `:confirmed-commit:1.0` only.
     V1_0,
-    /// `:confirmed-commit:1.1` (défaut de `ConfigSimulator::new_j2`).
+    /// `:confirmed-commit:1.1` (default of `ConfigSimulator::new_j2`).
     V1_1,
 }
 
-/// Configuration d'un simulateur NETCONF.
+/// Configuration of a NETCONF simulator.
 ///
-/// Pas de `PartialEq` : la clé d'hôte partagée est opaque.
+/// No `PartialEq`: the shared host key is opaque.
 #[derive(Debug, Clone)]
 pub struct ConfigSimulator {
-    /// Nom du simulateur (utilisé dans les journaux et les flottes).
+    /// Name of the simulator (used in logs and fleets).
     pub name: String,
-    /// Adresse d'écoute (port 0 : choisi par le système).
+    /// Listen address (port 0: chosen by the system).
     pub listen: SocketAddr,
-    /// Identifiants acceptés.
+    /// Accepted credentials.
     pub authentication: Authentication,
-    /// Origine de la clé d'hôte.
+    /// Origin of the host key.
     pub host_key: HostKey,
-    /// Versions de base annoncées dans le `<hello>`.
+    /// Base versions announced in the `<hello>`.
     pub versions_base: Vec<VersionBase>,
-    /// Annonce et gère `:candidate`.
+    /// Announces and handles `:candidate`.
     pub with_candidate: bool,
-    /// Annonce `:writable-running` (`running` modifiable).
+    /// Announces `:writable-running` (`running` can be changed).
     pub running_modifiable: bool,
-    /// Capacités annoncées en plus des capacités de base.
+    /// Capabilities announced in addition to the base capabilities.
     pub capabilities_additional: Vec<String>,
-    /// Schéma léger du magasin.
+    /// Light schema of the store.
     pub schema: LightSchema,
-    /// Configuration initiale : élément `<data>`, partagée par `Arc` (copiée à la première
-    /// modification d'un datastore seulement).
+    /// Initial configuration: element `<data>`, shared by `Arc` (copied
+    /// only at the first modification of a datastore).
     pub config_initial: Option<Arc<NodeXml>>,
-    /// Réglages de latence, de pannes et de particularités.
+    /// Settings for latency, failures and quirks.
     pub behaviors: Behaviors,
-    /// Garde un journal des messages.
+    /// Keeps a log of messages.
     pub write_log: bool,
-    /// Délai maximal pour recevoir le `<hello>` du client.
+    /// Maximum delay to receive the client's `<hello>`.
     pub hello_timeout: Duration,
-    /// Taille maximale d'un message, en octets.
+    /// Maximum size of a message, in bytes.
     pub max_message_size: usize,
-    /// Modules YANG servis par `<get-schema>` et la YANG library.
+    /// YANG modules served by `<get-schema>` and the YANG library.
     pub modules: Vec<ModuleYang>,
-    /// **J2 (WP203)** : annonce et gère `:confirmed-commit:1.1` (`<confirmed/>`, `<confirm-timeout>`,
-    /// `<persist>`, `<persist-id>`, `<cancel-commit>`). Défaut `false` (J0/J1 inchangés) ;
-    /// `ConfigSimulator::new_j2` le met à `true`.
+    /// **J2 (WP203)**: announces and handles `:confirmed-commit:1.1`
+    /// (`<confirmed/>`, `<confirm-timeout>`, `<persist>`, `<persist-id>`, `<cancel-commit>`). Default `false`
+    /// (J0/J1 unchanged); `ConfigSimulator::new_j2` sets it to `true`.
     pub with_confirmed_commit: bool,
-    /// **J2 (WP203)** : version du commit confirmé (`with_confirmed_commit`). Reste cohérente avec
-    /// `with_confirmed_commit` : `NoneEntry` ⇔ `false`. Défaut `NoneEntry` ; `new_j2` : `V1_1`.
+    /// **J2 (WP203)**: confirmed-commit version (`with_confirmed_commit`). Remains consistent with `with_confirmed_commit`: `NoneEntry` ⇔ `false`. Default `NoneEntry`;
+    /// `new_j2`: `V1_1`.
     pub confirmed_commit_version: ConfirmedCommitVersion,
-    /// **J2 (WP203)** : annonce et gère `:validate:1.1`. Défaut `false`.
+    /// **J2 (WP203)**: announces and handles `:validate:1.1`. Default `false`.
     pub with_validate: bool,
-    /// **J2 (WP203)** : horloge **manuelle** : les minuteurs de commit confirmé ne bougent que par
-    /// `SimulatorHandle::advance`. Défaut `false` (temps réel).
+    /// **J2 (WP203)**: **manual** clock: the confirmed-commit
+    /// timers only move through `SimulatorHandle::advance`. Default `false` (real time).
     pub manual_clock: bool,
-    /// **J2 (WP203)** : le minuteur d'un commit confirmé ne revient jamais (équipement qui ne se
-    /// remet pas en arrière seul). Défaut `false`.
+    /// **J2 (WP203)**: the timer of a confirmed commit never comes back
+    /// (a device that does not roll back on its own). Default `false`.
     pub ignore_timer: bool,
 }
 
 impl ConfigSimulator {
-    /// Crée une configuration avec les valeurs par défaut.
+    /// Creates a configuration with the default values.
     ///
-    /// Valeurs : écoute `127.0.0.1:0`, clé d'hôte `Generated`, les deux versions de base,
-    /// `candidate` et `running` modifiables, journal actif, `hello_timeout` de 30 s, 64 Mio,
-    /// aucun module, aucune capacité supplémentaire, comportements neutres.
+    /// Values: listen `127.0.0.1:0`, host key `Generated`, both base versions,
+    /// `candidate` and `running` modifiable, active log, `hello_timeout` timeout of 30 s, 64 MiB,
+    /// no module, no extra capability, neutral behaviours.
     ///
     /// ```no_run
     /// use nos_testkit::sim_netconf::{Authentication, ConfigSimulator};
@@ -623,10 +623,10 @@ impl ConfigSimulator {
         }
     }
 
-    /// Configuration **J2** : comme [`ConfigSimulator::new_value`] avec `:confirmed-commit:1.1` et
-    /// `:validate:1.1` annoncés et gérés (`candidate_announced` de WP223T). Le `<hello>` contient alors
-    /// `urn:ietf:params:netconf:capability:confirmed-commit:1.1` et
-    /// `urn:ietf:params:netconf:capability:validate:1.1`.
+    /// Configuration **J2**: like [`ConfigSimulator::new_value`]
+    /// with `:confirmed-commit:1.1` and `:validate:1.1` announced and
+    /// managed (`candidate_announced` of WP223T). The
+    /// `<hello>` then contains `urn:ietf:params:netconf:capability:confirmed-commit:1.1` and `urn:ietf:params:netconf:capability:validate:1.1`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_netconf::{Authentication, ConfigSimulator};
@@ -644,10 +644,10 @@ impl ConfigSimulator {
         config
     }
 
-    /// **J2 (WP203)** : règle la version du commit confirmé (voir [`ConfirmedCommitVersion`]) ; met aussi
-    /// `with_confirmed_commit` (`version != NoneEntry`). `V1_0` : le `<hello>` annonce
-    /// `:confirmed-commit:1.0` **seulement**, et `<persist>`, `<persist-id>` et `<cancel-commit>` sont
-    /// refusés. Ne change ni `new_value` ni `new_j2`.
+    /// **J2 (WP203)**: sets the version of the confirmed commit (see [`ConfirmedCommitVersion`]); also sets
+    /// `with_confirmed_commit` (`version != NoneEntry`). `V1_0`: the `<hello>` announces
+    /// `:confirmed-commit:1.0` **only**, and `<persist>`, `<persist-id>` and `<cancel-commit>` are
+    /// rejected. Changes neither `new_value` nor `new_j2`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_netconf::{Authentication, ConfigSimulator, ConfirmedCommitVersion};
@@ -665,34 +665,34 @@ impl ConfigSimulator {
     }
 }
 
-/// Erreur de lecture d'un `<hello>` du client.
+/// Read error on a `<hello>` from the client.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum HelloError {
-    /// Le message n'est pas un `<hello>` bien formé.
+    /// The message is not a well-formed `<hello>`.
     #[error("<hello> invalide")]
     XmlInvalid,
-    /// Aucune version de base en commun avec le serveur.
+    /// No base version in common with the server.
     #[error("aucune version de base commune")]
     WithoutCommonVersion,
-    /// Le client a envoyé un `<session-id>` (réservé au serveur, RFC 6241 §8.1).
+    /// The client sent a `<session-id>` (reserved for the server, RFC 6241 §8.1).
     #[error("<session-id> interdit dans le <hello> du client")]
     SessionIdPresent,
 }
 
-/// Réponse du processeur à un message.
+/// Processor response to a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessorResponse {
-    /// Message à renvoyer (`None` : aucune réponse).
+    /// Message to send back (`None`: no reply).
     pub xml: Option<String>,
-    /// Fermer la session après l'envoi (`<close-session>`).
+    /// Close the session after sending (`<close-session>`).
     pub close: bool,
-    /// Session à fermer de force (`<kill-session>`), s'il y en a une.
+    /// Session to force-close (`<kill-session>`), if there is one.
     pub kill_session: Option<u32>,
 }
 
-/// Processeur de messages NETCONF : transforme un `<rpc>` en `<rpc-reply>`, sans réseau.
+/// NETCONF message processor: turns a `<rpc>` into a `<rpc-reply>`, without network.
 ///
-/// Il sert au simulateur SSH et aux mesures de traitement (`bench`).
+/// It serves the SSH simulator and the processing measurements (`bench`).
 #[derive(Debug)]
 pub struct NetconfProcessor {
     store: Arc<Mutex<SimulatedStore>>,
@@ -708,30 +708,30 @@ pub struct NetconfProcessor {
     manual_clock: bool,
     clock: Mutex<Duration>,
     start: Instant,
-    /// Version de base négociée de chaque session (RFC 6242 §4.1) : elle décide de la
-    /// réponse à un message illisible (RFC 6241 annexe A, `malformed-message`).
+    /// Base version negotiated for each session (RFC 6242 §4.1): it decides the
+    /// response to an unreadable message (RFC 6241 annex A, `malformed-message`).
     versions_sessions: Mutex<HashMap<u32, VersionBase>>,
 }
 
 impl NetconfProcessor {
-    /// Crée un processeur au-dessus d'un magasin partagé et d'une configuration.
+    /// Creates a processor on top of a shared store and a configuration.
     ///
-    /// Le processeur lit dans `config` : `versions_base`, `capabilities_additional`,
-    /// `running_modifiable`, `modules` et, dans `behaviors.quirks`,
-    /// `prefix_response` et `attributes_response`. Il **n'applique pas** lui-même
-    /// `Quirks::apply` : `Simulator::start` l'a déjà fait, et un test qui
-    /// construit le processeur seul passe une configuration déjà ajustée. `name`, `listen`,
-    /// `authentication` et `host_key` sont ignorés.
+    /// The processor reads from `config`: `versions_base`, `capabilities_additional`,
+    /// `running_modifiable`, `modules` and, in `behaviors.quirks`,
+    /// `prefix_response` and `attributes_response`. It **does not apply** itself
+    /// `Quirks::apply`: `Simulator::start` has already done so, and a test that
+    /// builds the processor alone passes an already adjusted configuration. `name`, `listen`,
+    /// `authentication` and `host_key` are ignored.
     ///
-    /// Capacités annoncées dans `hello_server` :
-    /// - une capacité de base par version de `versions_base` ;
-    /// - `urn:ietf:params:netconf:capability:candidate:1.0` si le magasin possède
-    ///   `candidate` (`SimulatedStore::owns_candidate`), et `...:validate`/`confirmed-commit`
-    ///   jamais ;
-    /// - `urn:ietf:params:netconf:capability:writable-running:1.0` si `running_modifiable` ;
-    /// - la capacité `ietf-netconf-monitoring` (RFC 6022 §2) **dès que `modules` est non
-    ///   vide** ;
-    /// - puis `capabilities_additional`, dans l'ordre.
+    /// Capabilities announced in `hello_server`:
+    /// - one base capability per version of `versions_base`;
+    /// - `urn:ietf:params:netconf:capability:candidate:1.0` if the store has
+    ///   `candidate` (`SimulatedStore::owns_candidate`), and `...:validate`/`confirmed-commit`
+    ///   never;
+    /// - `urn:ietf:params:netconf:capability:writable-running:1.0` if `running_modifiable`;
+    /// - the `ietf-netconf-monitoring` capability (RFC 6022 §2) **as soon as `modules` is not
+    ///   empty**;
+    /// - then `capabilities_additional`, in order.
     ///
     /// ```no_run
     /// use std::sync::{Arc, Mutex};
@@ -771,7 +771,7 @@ impl NetconfProcessor {
         }
     }
 
-    /// Texte du `<hello>` du serveur pour une session (RFC 6241 §8.1).
+    /// Server `<hello>` text for a session (RFC 6241 §8.1).
     ///
     /// ```no_run
     /// # fn f(p: &nos_testkit::sim_netconf::NetconfProcessor) {
@@ -794,14 +794,14 @@ impl NetconfProcessor {
             .serialize()
     }
 
-    /// Lit le `<hello>` du client et renvoie la version de base à utiliser.
+    /// Reads the client's `<hello>` and returns the base version to use.
     ///
-    /// La version est la plus haute annoncée par les deux côtés (RFC 6242 §4.1) ; les
-    /// versions du serveur sont celles de `versions_base`.
+    /// The version is the highest announced by both sides (RFC 6242 §4.1); the
+    /// server versions are those of `versions_base`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`HelloError`] : XML invalide, aucune version commune, `<session-id>` présent.
+    /// [`HelloError`]: invalid XML, no common version, `<session-id>` present.
     ///
     /// ```no_run
     /// # fn f(p: &nos_testkit::sim_netconf::NetconfProcessor) {
@@ -829,26 +829,26 @@ impl NetconfProcessor {
             .ok_or(HelloError::WithoutCommonVersion)
     }
 
-    /// Traite un message d'une session établie.
+    /// Processes a message from an established session.
     ///
-    /// Gère les opérations de RFC 6241 §7.1 à §7.9 (`get-config`, `edit-config`,
+    /// Handles the operations of RFC 6241 §7.1 to §7.9 (`get-config`, `edit-config`,
     /// `copy-config`, `delete-config`, `lock`, `unlock`, `get`, `close-session`,
-    /// `kill-session`) et `commit`, `discard-changes` (§8.3).
+    /// `kill-session`) and `commit`, `discard-changes` (§8.3).
     ///
-    /// Les attributs du `<rpc>` sont renvoyés dans le `<rpc-reply>` (§4.2) ; un `message-id`
-    /// absent donne `missing-attribute` (§4.1), un message illisible `malformed-message`.
-    /// `prefix_response` et `attributes_response` des particularités s'appliquent à chaque
+    /// The attributes of the `<rpc>` are returned in the `<rpc-reply>` (§4.2); a missing `message-id`
+    /// gives `missing-attribute` (§4.1), an unreadable message `malformed-message`.
+    /// `prefix_response` and `attributes_response` particularities apply to each
     /// `<rpc-reply>`.
     ///
-    /// Supervision et schémas (seulement si `modules` est non vide ; sinon ces opérations
-    /// et ces données sont absentes et donnent `operation-not-supported` / un `<data/>`
-    /// sans ces sous-arbres) :
-    /// - `<get-schema>` (RFC 6022 §3.1, format `yang`) renvoie le texte du module ; module
-    ///   inconnu ou format autre que `yang` → `invalid-value` ; `version` omise alors que
-    ///   le module existe en plusieurs révisions → `operation-failed` avec
-    ///   `error-app-tag` = `data-not-unique` ;
-    /// - `<get>` renvoie en plus `/netconf-state/schemas` (RFC 6022 §2), `/yang-library`
-    ///   (RFC 8525 §3) et `/modules-state` (RFC 7895 §2), calculés depuis `modules`.
+    /// Monitoring and schemas (only if `modules` is not empty; otherwise these operations
+    /// and this data are absent and give `operation-not-supported` / a `<data/>`
+    /// without these subtrees):
+    /// - `<get-schema>` (RFC 6022 §3.1, format `yang`) returns the module text; unknown module
+    ///   or a format other than `yang` → `invalid-value`; `version` omitted although
+    ///   the module exists in several revisions → `operation-failed` with
+    ///   `error-app-tag` = `data-not-unique`;
+    /// - `<get>` additionally returns `/netconf-state/schemas` (RFC 6022 §2), `/yang-library`
+    ///   (RFC 8525 §3) and `/modules-state` (RFC 7895 §2), computed from `modules`.
     ///
     /// ```no_run
     /// # fn f(p: &nos_testkit::sim_netconf::NetconfProcessor) {
@@ -879,8 +879,8 @@ impl NetconfProcessor {
         self.respond(&attributes, output)
     }
 
-    /// Réponse `<rpc-error>` imposée à un message (injection d'erreur de WP016), avec les
-    /// attributs du `<rpc>` reçu quand il est lisible.
+    /// Forced `<rpc-error>` reply to a message (error injection of WP016), with the
+    /// attributes of the received `<rpc>` when readable.
     pub(crate) fn error_response(&self, message: &str, error: RpcError) -> ProcessorResponse {
         let attributes = NodeXml::parse(message)
             .ok()
@@ -890,18 +890,18 @@ impl NetconfProcessor {
         self.respond(&attributes, Output::error(error))
     }
 
-    /// Note la version de base négociée d'une session (appelé après le `<hello>`).
+    /// Notes the negotiated base version of a session (called after the `<hello>`).
     pub(crate) fn record_session(&self, session_id: u32, version: VersionBase) {
         lock(&self.versions_sessions).insert(session_id, version);
     }
 
-    /// Oublie une session terminée.
+    /// Forgets a finished session.
     pub(crate) fn forget_session(&self, session_id: u32) {
         lock(&self.versions_sessions).remove(&session_id);
         lock(&self.store).terminate_session(session_id);
     }
 
-    /// Capacités annoncées dans le `<hello>` du serveur, dans l'ordre du contrat.
+    /// Capabilities announced in the server's `<hello>`, in contract order.
     pub(crate) fn capabilities_announced(&self) -> Vec<String> {
         let mut capabilities: Vec<String> = self
             .versions_base
@@ -931,7 +931,7 @@ impl NetconfProcessor {
         capabilities
     }
 
-    /// Version de base de la session ; à défaut, celle que le serveur imposerait seul.
+    /// Session base version; failing that, the one the server would impose alone.
     fn version_session(&self, session_id: u32) -> VersionBase {
         lock(&self.versions_sessions)
             .get(&session_id)
@@ -943,8 +943,8 @@ impl NetconfProcessor {
             })
     }
 
-    /// Message illisible : `malformed-message` (base 1.1) ou fermeture (base 1.0, RFC 6241
-    /// annexe A : ce code n'existe que pour un pair en base 1.1).
+    /// Unreadable message: `malformed-message` (base 1.1) or close (base 1.0, RFC 6241
+    /// annex A: this code exists only for a base 1.1 peer).
     fn unreadable_message(&self, session_id: u32) -> ProcessorResponse {
         if self.version_session(session_id) == VersionBase::V1_0 {
             return ProcessorResponse {
@@ -1071,7 +1071,7 @@ impl NetconfProcessor {
             None | Some("stop-on-error") => ErrorOption::StopOnError,
             Some("continue-on-error") => ErrorOption::ContinueOnError,
             Some("rollback-on-error") => {
-                // RFC 6241 §8.5 : l'option n'existe que si la capacité est annoncée.
+                // RFC 6241 §8.5: the option exists only if the capability is announced.
                 if !self
                     .capabilities_additional
                     .iter()
@@ -1120,7 +1120,7 @@ impl NetconfProcessor {
         Output::since(lock(&self.store).do_copy(session, target, source))
     }
 
-    /// `running` n'est modifiable que si `:writable-running` est annoncé (RFC 6241 §8.2).
+    /// `running` is modifiable only if `:writable-running` is announced (RFC 6241 §8.2).
     fn permitted_writing(&self, ds: Datastore) -> Result<(), RpcError> {
         if ds == Datastore::Running && !self.running_modifiable {
             return Err(protocol_error(
@@ -1339,7 +1339,7 @@ impl NetconfProcessor {
         NodeXml::element(Some(NS_MONITORING), "netconf-state").with_child(schemas)
     }
 
-    /// `/yang-library` (RFC 8525 §3) : un seul jeu de modules, `complete`.
+    /// `/yang-library` (RFC 8525 §3): a single module set, `complete`.
     fn yang_library(&self) -> NodeXml {
         let field = |name: &str, text: &str| {
             NodeXml::element(Some(NS_YANG_LIBRARY), name).with_text(text)
@@ -1383,7 +1383,7 @@ impl NetconfProcessor {
         state
     }
 
-    /// Identifiant du jeu de modules : empreinte FNV-1a des noms et révisions.
+    /// Module set identifier: FNV-1a fingerprint of names and revisions.
     fn fingerprint_modules(&self) -> String {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for module in &self.modules {
@@ -1411,12 +1411,12 @@ const CAP_VALIDATE_11: &str = "urn:ietf:params:netconf:capability:validate:1.1";
 const CAP_WRITABLE_RUNNING: &str = "urn:ietf:params:netconf:capability:writable-running:1.0";
 const CAP_ROLLBACK_ON_ERROR: &str = "urn:ietf:params:netconf:capability:rollback-on-error:1.0";
 
-/// Verrou d'un `Mutex` ; un verrou empoisonné (panique dans un autre fil) reste utilisable.
+/// Lock of a `Mutex`; a poisoned lock (panic in another thread) remains usable.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Contenu d'un `<rpc-reply>` et suites à donner à la session.
+/// Content of a `<rpc-reply>` and follow-ups to give the session.
 struct Output {
     body: Vec<NodeXml>,
     close: bool,
@@ -1501,7 +1501,7 @@ fn value_invalid(element: &str, value: &str) -> RpcError {
     error
 }
 
-/// Datastore désigné par `<parent><running/></parent>` (`source` ou `target`).
+/// Datastore designated by `<parent><running/></parent>` (`source` or `target`).
 fn datastore_of(operation: &NodeXml, parent: &str) -> Result<Datastore, RpcError> {
     let Some(parent_xml) = named_child(operation, parent) else {
         return Err(element_missing(parent));
@@ -1517,29 +1517,29 @@ fn datastore_of(operation: &NodeXml, parent: &str) -> Result<Datastore, RpcError
     }
 }
 
-/// Filtre de sous-arbre de l'opération, s'il y en a un.
+/// Subtree filter of the operation, if there is one.
 fn filter_of(operation: &NodeXml) -> Result<Option<SubtreeFilter>, RpcError> {
     named_child(operation, "filter")
         .map(SubtreeFilter::parse)
         .transpose()
 }
 
-/// Point d'entrée du serveur SSH + NETCONF.
+/// Entry point of the SSH + NETCONF server.
 #[derive(Debug)]
 pub struct Simulator;
 
 impl Simulator {
-    /// Démarre un simulateur : serveur SSH (`russh`) avec le sous-système `netconf`.
+    /// Starts a simulator: SSH server (`russh`) with the `netconf` subsystem.
     ///
-    /// Applique d'abord `config.behaviors.quirks` à la configuration
-    /// (`Quirks::apply`). Sortie : la poignée qui permet de l'interroger et de
-    /// l'arrêter.
+    /// First applies `config.behaviors.quirks` to the configuration
+    /// (`Quirks::apply`). Output: the handle used to query it and
+    /// stop it.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`SimulatorError`] : écoute impossible, clé d'hôte illisible, configuration
-    /// incohérente (par exemple `config_initial` dont la racine n'est pas `<data>`),
-    /// erreur interne.
+    /// [`SimulatorError`]: cannot listen, unreadable host key,
+    /// inconsistent configuration (for example `config_initial`
+    /// whose root is not `<data>`), internal error.
     ///
     /// ```no_run
     /// use nos_testkit::sim_netconf::{Authentication, ConfigSimulator, Simulator};
@@ -1651,7 +1651,7 @@ impl Simulator {
     }
 }
 
-/// Poignée d'un simulateur démarré.
+/// Handle of a started simulator.
 pub struct SimulatorHandle {
     ctx: Arc<Context>,
     address: SocketAddr,
@@ -1670,11 +1670,11 @@ impl fmt::Debug for SimulatorHandle {
 }
 
 impl SimulatorHandle {
-    /// Retourne le moteur partagé des notifications et des abonnements simulés.
+    /// Returns the shared engine for simulated notifications and subscriptions.
     pub fn notifications(&self) -> crate::sim_notifications::SimNotifications {
         self.ctx.notifications.clone()
     }
-    /// Nom du simulateur.
+    /// Name of the simulator.
     ///
     /// ```no_run
     /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
@@ -1685,7 +1685,7 @@ impl SimulatorHandle {
         &self.ctx.name
     }
 
-    /// Adresse réelle d'écoute (le port choisi si la configuration demandait le port 0).
+    /// Actual listen address (the chosen port if the configuration requested port 0).
     ///
     /// ```no_run
     /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
@@ -1696,7 +1696,7 @@ impl SimulatorHandle {
         self.address
     }
 
-    /// Empreinte de la clé d'hôte, au format OpenSSH : `SHA256:<base64 without =>`.
+    /// Host key fingerprint, OpenSSH format: `SHA256:<base64 without =>`.
     ///
     /// ```no_run
     /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
@@ -1707,7 +1707,7 @@ impl SimulatorHandle {
         self.fingerprint.clone()
     }
 
-    /// Capacités annoncées dans le `<hello>` du serveur.
+    /// Capabilities announced in the server's `<hello>`.
     ///
     /// ```no_run
     /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
@@ -1718,8 +1718,8 @@ impl SimulatorHandle {
         self.ctx.processor.capabilities_announced()
     }
 
-    /// Copie du contenu d'un datastore : élément `<data>`. Si le datastore est absent
-    /// (`candidate` sans `with_candidate`), un `<data/>` vide.
+    /// Copy of a datastore's content: element `<data>`. If the datastore is absent
+    /// (`candidate` without `with_candidate`), an empty `<data/>`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::Datastore;
@@ -1731,8 +1731,8 @@ impl SimulatorHandle {
         lock(&self.ctx.processor.store).snapshot(ds)
     }
 
-    /// Remplace le contenu d'un datastore sans passer par une session ; `config` est un
-    /// élément `<data>`. Sans effet si le datastore est absent ou si la racine n'est pas
+    /// Replaces a datastore's content without going through a session; `config` is an
+    /// `<data>` element. No effect if the datastore is absent or if the root is not
     /// `<data>`.
     ///
     /// ```no_run
@@ -1745,9 +1745,9 @@ impl SimulatorHandle {
         lock(&self.ctx.processor.store).replace_data(ds, config);
     }
 
-    /// Messages journalisés depuis le démarrage (ou le dernier `clear_log`).
+    /// Messages logged since startup (or since the last `clear_log`).
     ///
-    /// **Sens du point de vue de l'équipement** : `Direction::Received` = reçu par le simulateur.
+    /// **Direction from the device's point of view**: `Direction::Received` = received by the simulator.
     ///
     /// ```no_run
     /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
@@ -1758,9 +1758,9 @@ impl SimulatorHandle {
         lock(&self.ctx.log).clone()
     }
 
-    /// **J2 (WP203)** : fait avancer l'horloge **manuelle** (`manual_clock`) de `duration` : les commits
-    /// confirmés dont l'échéance est atteinte reviennent à l'état d'avant. Ne fait avancer rien d'autre
-    /// (ni latences, ni délais des pannes). Sans effet en temps réel.
+    /// **J2 (WP203)**: advances the **manual** clock (`manual_clock`) by `duration`: confirmed
+    /// commits whose deadline is reached revert to the previous state. Advances
+    /// nothing else (no latencies, no failure delays). No effect in real time.
     ///
     /// ```no_run
     /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
@@ -1771,9 +1771,9 @@ impl SimulatorHandle {
         self.ctx.processor.advance(duration);
     }
 
-    /// **J2 (WP203)** : redémarre l'équipement simulé (`SimulatedStore::restart_server`) : oublie verrous et
-    /// commit en attente, restaure l'état d'avant un commit confirmé (`RFC6241-8.4.1-MUST-5`) et ferme les
-    /// sessions ouvertes.
+    /// **J2 (WP203)**: restarts the simulated device (`SimulatedStore::restart_server`): forgets
+    /// locks and the pending commit, restores the state before a
+    /// confirmed commit (`RFC6241-8.4.1-MUST-5`) and closes open sessions.
     ///
     /// ```no_run
     /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
@@ -1788,7 +1788,7 @@ impl SimulatorHandle {
         }
     }
 
-    /// **J2 (WP203)** : le commit confirmé en attente, s'il y en a un.
+    /// **J2 (WP203)**: the pending confirmed commit, if there is one.
     ///
     /// ```no_run
     /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
@@ -1801,7 +1801,7 @@ impl SimulatorHandle {
             .cloned()
     }
 
-    /// Efface le journal.
+    /// Clears the log.
     ///
     /// ```no_run
     /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
@@ -1812,18 +1812,17 @@ impl SimulatorHandle {
         lock(&self.ctx.log).clear();
     }
 
-    /// Nombre de sessions NETCONF ouvertes en ce moment.
-    ///
     /// ```no_run
     /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
     /// let _n = sim.sessions_open();
     /// # }
     /// ```
+    /// Number of NETCONF sessions currently open.
     pub fn sessions_open(&self) -> usize {
         lock(&self.ctx.sessions).len()
     }
 
-    /// Arrête le simulateur : ferme l'écoute et les sessions.
+    /// Stops the simulator: closes the listener and the sessions.
     ///
     /// ```no_run
     /// # async fn f(sim: nos_testkit::sim_netconf::SimulatorHandle) {
@@ -1836,43 +1835,43 @@ impl SimulatorHandle {
     }
 }
 
-/// Sens d'un message journalisé, **du point de vue de l'équipement** (le simulateur ou
-/// l'cible externe capturé).
+/// Direction of a logged message, **from the device's point
+/// of view** (the simulator or a captured protocol endpoint).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Direction {
-    /// Message **reçu par l'équipement**.
+    /// Message **received by the device**.
     Received,
-    /// Message **envoyé par l'équipement**.
+    /// Message **sent by the device**.
     Sent,
 }
 
-/// Message du journal d'échanges.
+/// Message of the exchange log.
 ///
-/// **Le sens est celui de l'équipement** : `Direction::Received` = reçu par l'équipement. Le journal
-/// du simulateur (`SimulatorHandle::log`) et celui produit par l'action de scénario
-/// `capture: log` ont cette même vue, même quand le journal vient du client de test
-/// (le moteur inverse alors les sens).
+/// **The direction is the device's**: `Direction::Received` = received by the device.
+/// The simulator's log (`SimulatorHandle::log`) and the one produced by the scenario
+/// action `capture: log` have this same view, even when the log comes from the
+/// test client (the engine then reverses the directions).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogMessage {
-    /// Session NETCONF concernée.
+    /// NETCONF session concerned.
     pub session_id: u32,
-    /// Sens du message, du point de vue de l'équipement.
+    /// Direction of the message, from the device's point of view.
     pub direction: Direction,
-    /// Instant, en millisecondes depuis le démarrage du journal.
+    /// Instant, in milliseconds since the log started.
     pub instant_ms: u64,
-    /// Texte du message, sans les trames.
+    /// Text of the message, without frames.
     pub xml: String,
-    /// Octets reçus ou envoyés tels quels, trames comprises : le journal des octets reçus
-    /// sert à comparer exactement ce que l'outil envoie.
+    /// Bytes received or sent as-is, frames included: the log of
+    /// received bytes is used to compare exactly what the tool sends.
     pub bytes: Vec<u8>,
 }
 
-/// Écrit un journal en YAML : liste de `{session_id, direction, instant_ms, xml, bytes}`.
+/// Writes a log in YAML: list of `{session_id, direction, instant_ms, xml, bytes}`.
 ///
-/// **Le sens est celui de l'équipement** : `direction` vaut `received` (reçu par l'équipement) ou
-/// `sent`. `bytes` est écrit en hexadécimal minuscule, sans séparateur (deux chiffres par
-/// octet ; chaîne vide pour aucun octet), de sorte que
-/// `log_from_yaml(&log_to_yaml(j)) == Ok(j)` pour tout journal.
+/// **The direction is the device's**: `direction` is `received` (received
+/// by the device) or `sent`. `bytes` is written in lowercase
+/// hexadecimal, without separator (two digits per byte;
+/// empty string for no byte), so that `log_from_yaml(&log_to_yaml(j)) == Ok(j)` for any log.
 ///
 /// ```no_run
 /// use nos_testkit::sim_netconf::log_to_yaml;
@@ -1896,7 +1895,7 @@ pub fn log_to_yaml(log: &[LogMessage]) -> String {
     yaml_serde::to_string(&entries).unwrap_or_else(|_| "[]\n".to_string())
 }
 
-/// Une entrée du journal telle qu'elle est écrite en YAML.
+/// One log entry as written in YAML.
 #[derive(Serialize, Deserialize)]
 struct LogEntry {
     session_id: u32,
@@ -1925,16 +1924,16 @@ fn bytes_from_hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// Lit un journal écrit par [`log_to_yaml`].
+/// Reads a log written by [`log_to_yaml`].
 ///
-/// La clé `bytes` est facultative à la lecture (absente : vide), ce qui permet de lire des
-/// journaux écrits à la main ; si elle est présente, elle doit être de l'hexadécimal de
-/// longueur paire.
+/// The `bytes` key is optional when reading (absent:
+/// empty), which allows reading logs written by hand;
+/// if present, it must be even-length hexadecimal.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`LogError::Yaml`] si le YAML est invalide ou ne respecte pas le format (clé
-/// manquante, `direction` inconnu, hexadécimal invalide).
+/// [`LogError::Yaml`] if the YAML is invalid or does not respect the format
+/// (missing key, unknown `direction`, invalid hexadecimal).
 ///
 /// ```no_run
 /// use nos_testkit::sim_netconf::log_from_yaml;
@@ -1965,55 +1964,55 @@ pub fn log_from_yaml(text: &str) -> Result<Vec<LogMessage>, LogError> {
         .collect()
 }
 
-/// Erreur de lecture d'un journal.
+/// Error reading a log.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum LogError {
-    /// Le YAML est invalide.
+    /// The YAML is invalid.
     #[error("journal : YAML invalide : {message}")]
     Yaml {
-        /// Message de l'analyseur YAML.
+        /// YAML parser message.
         message: String,
     },
 }
 
-/// Erreur de démarrage ou de fonctionnement du simulateur.
+/// Error starting or running the simulator.
 #[derive(Debug, Error)]
 pub enum SimulatorError {
-    /// L'adresse d'écoute n'a pas pu être ouverte.
+    /// The listen address could not be opened.
     #[error("écoute impossible sur {address} : {source}")]
     Listen {
-        /// L'adresse demandée.
+        /// The requested address.
         address: SocketAddr,
-        /// L'erreur système.
+        /// The system error.
         source: std::io::Error,
     },
-    /// La clé d'hôte n'a pas pu être lue ou générée.
+    /// The host key could not be read or generated.
     #[error("clé d'hôte {path:?} : {reason}")]
     HostKey {
-        /// Le fichier de la clé (`None` : clé générée).
+        /// The key file (`None`: key generated).
         path: Option<PathBuf>,
-        /// Pourquoi elle est refusée.
+        /// Why it is rejected.
         reason: String,
     },
-    /// La configuration est incohérente.
+    /// The configuration is inconsistent.
     #[error("configuration invalide : {reason}")]
     Configuration {
-        /// Ce qui est incohérent.
+        /// What is inconsistent.
         reason: String,
     },
-    /// Erreur interne inattendue.
+    /// Unexpected internal error.
     #[error("erreur interne : {reason}")]
     Internal {
-        /// Description de l'erreur.
+        /// Error description.
         reason: String,
     },
 }
 
 // ---------------------------------------------------------------------------
-// Serveur SSH : contexte partagé, acceptation, sessions
+// SSH server: shared context, acceptance, sessions
 // ---------------------------------------------------------------------------
 
-/// État partagé par toutes les connexions d'un simulateur.
+/// Shared state for all connections of a simulator.
 struct Context {
     name: String,
     processor: NetconfProcessor,
@@ -2024,18 +2023,18 @@ struct Context {
     write_log: bool,
     log: Mutex<Vec<LogMessage>>,
     start: Instant,
-    /// Sessions NETCONF ouvertes : numéro, signal de fermeture (`kill-session`).
+    /// Open NETCONF sessions: number, close signal (`kill-session`).
     sessions: Mutex<HashMap<u32, Arc<Notify>>>,
     next_id: AtomicU32,
     user: String,
     password: Option<String>,
     authorized_keys: Vec<PublicKey>,
-    /// `Some` seulement si la latence n'est pas neutre (sinon `sim_behaviors` n'est pas appelé).
+    /// `Some` only if latency is not neutral (otherwise `sim_behaviors` is not called).
     latency: Option<Latency>,
     random: Option<Mutex<Random>>,
-    /// `Some` seulement s'il y a des pannes.
+    /// `Some` only if there are failures.
     outages: Option<Mutex<FailuresState>>,
-    /// Effet imposé au prochain message (tests : évite de dépendre des réglages de pannes).
+    /// Effect imposed on the next message (tests: avoids depending on failure settings).
     #[cfg(test)]
     effect_test: Mutex<Option<Effect>>,
 }
@@ -2055,7 +2054,7 @@ impl Context {
         });
     }
 
-    /// Envoie un message encadré et le journalise ; faux si le canal est fermé.
+    /// Sends a framed message and logs it; false if the channel is closed.
     async fn send(
         &self,
         channel: &mut Channel<Msg>,
@@ -2085,7 +2084,7 @@ impl Context {
     }
 }
 
-/// Identifiants du simulateur : utilisateur, mot de passe éventuel, clés publiques autorisées.
+/// Simulator credentials: user, optional password, authorized public keys.
 fn identifiers(
     authentication: &Authentication,
 ) -> Result<(String, Option<String>, Vec<PublicKey>), SimulatorError> {
@@ -2113,7 +2112,7 @@ fn identifiers(
     }
 }
 
-/// Accepte les connexions TCP jusqu'à l'arrêt, puis attend (au plus 2 s) leur fin.
+/// Accepts TCP connections until stop, then waits (at most 2 s) for their end.
 async fn loop_acceptance(
     ctx: Arc<Context>,
     listener: TcpListener,
@@ -2151,7 +2150,7 @@ async fn loop_acceptance(
     connections.abort_all();
 }
 
-/// Applique les pannes de connexion (WP016) : vrai si la connexion doit être coupée.
+/// Applies connection failures (WP016): true if the connection must be cut.
 fn connection_refused(ctx: &Context) -> bool {
     let Some(outages) = &ctx.outages else {
         return false;
@@ -2162,23 +2161,23 @@ fn connection_refused(ctx: &Context) -> bool {
     )
 }
 
-/// Où en est une connexion SSH (pour fermer celles qui n'ouvrent jamais `netconf`).
+/// State of an SSH connection (to close those that never open `netconf`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConnectionState {
-    /// Connectée, pas encore authentifiée.
+    /// Connected, not yet authenticated.
     Opened,
-    /// Authentifiée, sous-système `netconf` pas encore ouvert.
+    /// Authenticated, `netconf` subsystem not yet opened.
     Authenticated,
-    /// Sous-système `netconf` ouvert.
+    /// `netconf` subsystem opened.
     Netconf,
 }
 
-/// Instant limite d'une connexion qui n'a pas progressé ; `None` si le délai déborde.
+/// Deadline of a connection that has not progressed; `None` if the timeout overflows.
 fn deadline(timeout: Duration) -> Option<tokio::time::Instant> {
     tokio::time::Instant::now().checked_add(timeout)
 }
 
-/// Coupe la connexion TCP sans aucun message SSH (comme une panne réseau).
+/// Cuts the TCP connection without any SSH message (like a network failure).
 fn cut_raw(socket: &std::net::TcpStream) {
     let _ = socket.shutdown(std::net::Shutdown::Both);
 }
@@ -2189,8 +2188,8 @@ async fn serve_connection(
     socket: TcpStream,
     mut stopping: watch::Receiver<bool>,
 ) {
-    // `russh` garde le flux dans une tâche détachée : une copie du descripteur permet de
-    // couper la connexion de l'extérieur.
+    // `russh` keeps the stream in a detached task: a copy of the
+    // descriptor allows cutting the connection from outside.
     let Ok(socket) = socket.into_std() else {
         return;
     };
@@ -2248,13 +2247,13 @@ async fn serve_connection(
     }
 }
 
-/// Gestionnaire `russh` d'une connexion : authentification et sous-système `netconf`.
+/// `russh` handler of a connection: authentication and `netconf` subsystem.
 struct Manager {
     ctx: Arc<Context>,
     stopping: watch::Receiver<bool>,
     channels: HashMap<ChannelId, Channel<Msg>>,
     state: watch::Sender<ConnectionState>,
-    /// Signal de coupure brute de la connexion (effet `CutConnection`).
+    /// Raw cut signal for the connection (effect `CutConnection`).
     do_cut: Arc<Notify>,
 }
 
@@ -2335,7 +2334,7 @@ impl Handler for Manager {
     }
 }
 
-/// Retire la session des tables du simulateur à la fin de sa tâche, quelle que soit la cause.
+/// Removes the session from the simulator's tables at the end of its task, whatever the cause.
 struct SessionGuard {
     ctx: Arc<Context>,
     id: u32,
@@ -2349,23 +2348,23 @@ impl Drop for SessionGuard {
     }
 }
 
-/// Événement de lecture d'un canal.
+/// Channel read event.
 enum Event {
     Bytes(Vec<u8>),
     End,
 }
 
-/// Ce qu'une tâche de session tient pour lire le canal et en sortir (fermeture, `kill-session`, arrêt).
+/// What a session task holds to read the channel and exit it (close, `kill-session`, stop).
 struct Link<'a> {
     channel: &'a mut Channel<Msg>,
     kill: &'a Notify,
     stopping: &'a mut watch::Receiver<bool>,
-    /// Octets reçus pendant une attente (délai injecté), à décoder ensuite.
+    /// Bytes received during a wait (injected delay), to be decoded afterwards.
     received_list: Vec<u8>,
 }
 
 impl Link<'_> {
-    /// Attend des octets du client, ou la fin de la session (fermeture, `kill-session`, arrêt).
+    /// Waits for bytes from the client, or for the end of the session (close, `kill-session`, stop).
     async fn next(&mut self) -> Event {
         loop {
             tokio::select! {
@@ -2380,9 +2379,9 @@ impl Link<'_> {
         }
     }
 
-    /// Attend `duration`. Faux si la session se termine avant (fermeture du canal,
-    /// `kill-session`, arrêt du simulateur) : il ne faut alors rien répondre. Les octets
-    /// reçus entre-temps sont gardés dans `received_list`.
+    /// Waits `duration`. False if the session ends before (channel
+    /// closed, `kill-session`, simulator stop): then nothing must be
+    /// replied. Bytes received in the meantime are kept in `received_list`.
     async fn wait(&mut self, duration: Duration) -> bool {
         let end = tokio::time::sleep(duration);
         tokio::pin!(end);
@@ -2401,7 +2400,7 @@ impl Link<'_> {
     }
 }
 
-/// Tâche d'une session NETCONF.
+/// Task of a NETCONF session.
 async fn serve_session(
     ctx: Arc<Context>,
     mut channel: Channel<Msg>,
@@ -2417,7 +2416,7 @@ async fn serve_session(
     };
     let end = dialoguer(&ctx, &mut channel, id, &kill, &mut stopping).await;
     if end == Some(End::Severed) {
-        // Coupure brute : aucun message SSH (ni fin de canal) ne doit partir avant.
+        // Raw cut: no SSH message (nor channel end) must be sent before.
         do_cut.notify_one();
         return;
     }
@@ -2425,25 +2424,25 @@ async fn serve_session(
     let _ = channel.close().await;
 }
 
-/// Suite à donner après un message.
+/// Follow-up to give after a message.
 #[derive(PartialEq, Eq)]
 enum Sequence {
     Continue,
     Terminate,
-    /// Couper la connexion TCP sans message.
+    /// Cut the TCP connection without a message.
     Cut,
 }
 
-/// Comment une session se termine.
+/// How a session ends.
 #[derive(PartialEq, Eq)]
 enum End {
     Normal,
     Severed,
 }
 
-/// Échange des `<hello>` puis boucle des `<rpc>`. `None` : la session s'arrête avant d'avoir
-/// commencé (délai, `<hello>` invalide, trame invalide, canal fermé) ; `Some(_)` : elle s'est
-/// terminée après l'échange.
+/// Exchange of `<hello>` then loop of `<rpc>`. `None`: the session stops
+/// before having started (timeout, `<hello>` invalid, invalid frame,
+/// channel closed); `Some(_)`: it ended after the exchange.
 async fn dialoguer(
     ctx: &Context,
     channel: &mut Channel<Msg>,
@@ -2515,7 +2514,7 @@ async fn dialoguer(
     }
 }
 
-/// Nom local de l'opération d'un `<rpc>` (pour les pannes par opération).
+/// Local name of a `<rpc>` operation (for per-operation failures).
 fn operation_name(xml: &str) -> String {
     NodeXml::parse(xml)
         .ok()
@@ -2523,7 +2522,7 @@ fn operation_name(xml: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Effet de panne à appliquer au message reçu, s'il y en a un.
+/// Failure effect to apply to the received message, if there is one.
 fn effect_of_message(ctx: &Context, xml: &str) -> Option<Effect> {
     #[cfg(test)]
     if let Some(effect) = lock(&ctx.effect_test).take() {
@@ -2533,7 +2532,7 @@ fn effect_of_message(ctx: &Context, xml: &str) -> Option<Effect> {
     lock(outages).on_message(&operation_name(xml))
 }
 
-/// Traite un `<rpc>` : pannes, traitement, latence, réponse.
+/// Processes a `<rpc>`: failures, processing, latency, reply.
 async fn process_rpc(
     ctx: &Context,
     binding: &mut Link<'_>,
@@ -2756,14 +2755,14 @@ mod tests {
         assert!(d.push(b"<a/>]").unwrap().is_empty());
         assert!(d.push(b"]>]").unwrap().is_empty());
         assert_eq!(d.push(b"]>").unwrap(), ["<a/>"]);
-        // Au plus taille_max + 6 octets en attente sans marque.
+        // At most taille_max + 6 bytes pending without a marker.
         let mut d = FrameDecoder::new(VersionBase::V1_0, 10);
         assert!(d.push(&[b'a'; 16]).unwrap().is_empty());
         assert_eq!(
             d.push(b"a"),
             Err(FrameError::MessageTooBig { limit: 10 })
         );
-        // Un message vide est un message.
+        // An empty message is a message.
         let mut d = FrameDecoder::new(VersionBase::V1_0, 10);
         assert_eq!(d.push(b"]]>]]>").unwrap(), [""]);
     }
@@ -2966,7 +2965,7 @@ mod tests {
         }
         let without_operation = rpc(&p, 1, "");
         assert_eq!(tags(&without_operation), [TagError::MissingElement]);
-        // Le `<rpc>` sans espace de noms est toléré.
+        // The `<rpc>` without namespace is tolerated.
         let r = p.process(1, "<rpc message-id=\"3\"><get/></rpc>");
         assert!(r.xml.unwrap().contains("message-id=\"3\""));
     }
@@ -3186,7 +3185,7 @@ mod tests {
         let p = edition_rollback(true);
         assert!(is_ok(&rpc(&p, 1, &edit_rollback("<x/>"))));
         let prior = p.store.lock().unwrap().snapshot(Datastore::Running);
-        // <a/> serait ajouté, puis <x/> en `create` échoue (data-exists) : rien ne doit rester.
+        // <a/> would be added, then <x/> in `create` fails (data-exists): nothing must remain.
         let body =
             "<a/><x xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\" nc:operation=\"create\"/>";
         let response = rpc(&p, 1, &edit_rollback(body));
@@ -3427,7 +3426,7 @@ mod tests {
         }
     }
 
-    /// Lit des messages jusqu'à ce que `buffer` contienne la marque de fin `]]>]]>`.
+    /// Reads messages until `buffer` contains the end marker `]]>]]>`.
     async fn read_message(channel: &mut Channel<client::Msg>, buffer: &mut Vec<u8>) -> String {
         let brand = b"]]>]]>";
         loop {
@@ -3498,7 +3497,7 @@ mod tests {
                 .lock_holder(Datastore::Running),
             Some(1)
         );
-        // Coupure sans `close-session` ni fermeture SSH propre.
+        // Cut without `close-session` nor clean SSH close.
         drop(channel);
         drop(handle);
         let limit = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -3591,7 +3590,7 @@ mod tests {
         sim.stop().await;
     }
 
-    /// Client de test qui note comment la connexion s'est terminée.
+    /// Test client that notes how the connection ended.
     #[derive(Clone, Default)]
     struct Tracking {
         closed: Arc<std::sync::atomic::AtomicBool>,
@@ -3669,7 +3668,7 @@ mod tests {
         );
     }
 
-    /// Connexion complète : authentifiée, sous-système ouvert, `<hello>` échangés.
+    /// Complete connection: authenticated, subsystem opened, `<hello>` exchanged.
     async fn session_netconf(
         sim: &SimulatorHandle,
     ) -> (client::Handle<Tracking>, Tracking, Channel<client::Msg>, Vec<u8>) {
@@ -3759,7 +3758,7 @@ mod tests {
             wait_sessions(&sim, 1, Duration::from_secs(5)).await,
             "la session tuée reste bloquée dans le délai"
         );
-        // Aucune réponse n'est envoyée à la session tuée.
+        // No reply is sent to the killed session.
         let mut received = false;
         while let Ok(Some(message)) =
             tokio::time::timeout(Duration::from_millis(300), canal1.wait()).await
@@ -3886,7 +3885,7 @@ mod tests {
         let (mut handle, tracked) = connect_ssh(&sim).await;
         tokio::time::sleep(Duration::from_millis(1000)).await;
         authenticate(&mut handle).await;
-        // 2,0 s depuis la connexion mais 1,0 s seulement depuis l'authentification.
+        // 2.0 s since the connection but only 1.0 s since authentication.
         tokio::time::sleep(Duration::from_millis(1000)).await;
         assert!(
             !tracked.is_closed(),

@@ -1,4 +1,4 @@
-//! Génération des stubs gNMI pour le client Tonic.
+//! Generation of the gNMI stubs for the Tonic client.
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=proto/gnmi.proto");
@@ -10,10 +10,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ".gnmi.SubscribeResponse.response",
             "#[allow(clippy::enum_variant_names)]",
         )
-        // Messages d'abonnement du schéma gNMI : générés avec le reste du schéma, ils ne servent
-        // qu'aux subscriptions (J7, WP713). Seuls ces cinq types générés sont marqués, jamais le
-        // code écrit à la main.
-        // (prost applique aussi l'attribut d'un message à ses types imbriqués : `request`, `response`.)
+        // Subscription messages of the gNMI schema: generated with the rest of the schema, they serve
+        // only subscriptions (J7, WP713). Only these five generated types are marked, never the
+        // hand-written code.
+        // (prost also applies a message's attribute to its nested types: `request`, `response`.)
         .type_attribute(".gnmi.SubscribeRequest", "#[allow(dead_code)]")
         .type_attribute(".gnmi.SubscribeResponse", "#[allow(dead_code)]")
         .type_attribute(".gnmi.Poll", "#[allow(dead_code)]")

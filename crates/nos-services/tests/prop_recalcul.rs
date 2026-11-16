@@ -1,21 +1,21 @@
-//! Propriétés (WP318T) du recalcul partiel : `RecalculationEngine::{touched_instances, recalculate}`
-//! (contrat WP302, §7, invariants `R1` et `R2`).
+//! Properties (WP318T) of the partial recalculation: `RecalculationEngine::{touched_instances, recalculate}`
+//! (contract WP302, §7, invariants `R1` and `R2`).
 //!
-//! Écrites contre les signatures et la documentation du contrat final, sans lire `recalculation.rs`. Les
-//! services de test sont ceux de `recalculation.rs` (rappels Rust qui déclarent leurs dépendances comme le
-//! ferait `Template::dependencies()`), avec quatre genres d'instances choisis pour que `R1` soit fausse
-//! si une règle manque :
+//! Written against the signatures and the documentation of the final contract, without reading `recalculation.rs`. The
+//! test services are those of `recalculation.rs` (Rust callbacks that declare their dependencies as
+//! `Template::dependencies()` would), with four kinds of instances chosen so that `R1` is false
+//! if a rule is missing:
 //!
-//! - `vpn` : lit `/global_values/as` (dépendance par chemin absolu) ;
-//! - `tunnel` : change de racine pour lire une classe de `/politiques/qos` : dépendance « tout »
-//!   (`"/"`), sans quoi une classe modifiée serait oubliée ;
-//! - `bridge` : lit une entrée de `/links/link` désignée par sa clé : dépendance = l'entrée de liste, sans
-//!   quoi un `throughput` modifié serait oublié ;
-//! - `opaque` : ne déclare rien (`"/"` par défaut).
+//! - `vpn`: reads `/global_values/as` (dependency by absolute path);
+//! - `tunnel`: changes root to read a class of `/politiques/qos`: "everything" dependency
+//!   (`"/"`), otherwise a modified class would be forgotten;
+//! - `bridge`: reads an entry of `/links/link` designated by its key: dependency = the list entry, otherwise
+//!   a modified `throughput` would be forgotten;
+//! - `opaque`: declares nothing (`"/"` by default).
 //!
-//! Chaque cas engendre 1 à 12 équipements, 1 à 6 instances et 1 à 3 modifications des données
-//! (changement de l'AS, d'une classe, d'un lien global, d'un débit de vpn, ajout ou retrait d'un lien
-//! de vpn, instance supprimée...). Chaque propriété appelle `RecalculationEngine::index` en premier.
+//! Each case generates 1 to 12 devices, 1 to 6 instances and 1 to 3 data changes
+//! (change of the AS, of a class, of a global link, of a vpn bandwidth, addition or removal of a
+//! vpn link, instance deleted...). Each property calls `RecalculationEngine::index` first.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -123,7 +123,7 @@ fn dependencies_text(texts: &[&str]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Services de test (rappels Rust)
+// Test services (Rust callbacks)
 // ---------------------------------------------------------------------------------------
 
 fn failure(point: &str, reason: impl std::fmt::Display) -> ServiceError {
@@ -162,7 +162,7 @@ fn read_u32(
     )
 }
 
-/// Valeurs texte des feuilles `name`, `device`, `class_name`, `link` de l'instance.
+/// Text values of the leaves `name`, `device`, `class_name`, `link` of the instance.
 fn leaves_text(
     point: &str,
     context: &TemplateContext<'_>,
@@ -190,7 +190,7 @@ fn field<'a>(
         .ok_or_else(|| failure(point, format!("feuille {name} absente")))
 }
 
-/// `vpn` : une interface `<name du vpn>` par équipement de ses `link`, plus l'AS commun. Lit
+/// `vpn`: one interface `<name du vpn>` per device of its `link`, plus the common AS. Reads
 /// `/global_values/as`.
 struct VpnCallback;
 
@@ -253,8 +253,8 @@ impl ServiceCallback for VpnCallback {
     }
 }
 
-/// `tunnel` : lit la classe `/politiques/qos/class_name[name=<class_name>]/throughput` après un changement de
-/// racine. Un template qui fait cela déclare la dépendance « tout » (`"/"`, §7, décision B3).
+/// `tunnel`: reads the class `/politiques/qos/class_name[name=<class_name>]/throughput` after a change of
+/// root. A template that does this declares the "everything" dependency (`"/"`, §7, decision B3).
 struct TunnelCallback;
 
 impl ServiceCallback for TunnelCallback {
@@ -286,8 +286,8 @@ impl ServiceCallback for TunnelCallback {
     }
 }
 
-/// `bridge` : lit `throughput` dans l'entrée `/links/link[name=<link>]` désignée par sa clé. Le template
-/// équivalent lit la clé `/links/link/name` (le contexte passe à l'entrée) puis `throughput` en relatif.
+/// `bridge`: reads `throughput` in the entry `/links/link[name=<link>]` designated by its key. The equivalent
+/// template reads the key `/links/link/name` (the context moves to the entry) then `throughput` relatively.
 struct BridgeCallback;
 
 impl ServiceCallback for BridgeCallback {
@@ -319,8 +319,8 @@ impl ServiceCallback for BridgeCallback {
     }
 }
 
-/// `opaque` : ne déclare **aucune** dépendance (valeur par défaut du trait : `["/"]`) ; écrit toujours
-/// la même chose.
+/// `opaque`: declares **no** dependency (default value of the trait: `["/"]`); always writes
+/// the same thing.
 struct OpaqueCallback;
 
 impl ServiceCallback for OpaqueCallback {
@@ -342,7 +342,7 @@ impl ServiceCallback for OpaqueCallback {
 }
 
 // ---------------------------------------------------------------------------------------
-// Les données de service, sous forme d'une description qu'on modifie puis qu'on construit
+// The service data, as a description that is modified and then built
 // ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Default)]
@@ -358,8 +358,8 @@ struct Data {
 }
 
 impl Data {
-    /// Ajoute le vpn `name` sur les `devices`, tous avec le même débit.
-    /// Arbre de la vue de données.
+    /// Adds the vpn `name` to the `devices`, all with the same bandwidth.
+    /// Data view tree.
     fn tree(&self, svc: &Arc<YangContext>) -> DataTree {
         let mut a = DataTree::new(Arc::clone(svc));
         if let Some(v) = self.as_global {
@@ -441,7 +441,7 @@ impl Data {
         a
     }
 
-    /// Instances de service décrites, avec leur point.
+    /// Described service instances, with their point.
     fn instances(&self) -> Vec<(IdInstance, &'static str)> {
         let mut v = Vec::new();
         v.extend(self.vpns.keys().map(|n| (id_of("vpn", n), POINT_VPN)));
@@ -459,7 +459,7 @@ impl Data {
         v
     }
 
-    /// Les opérations `Create` de toutes les instances.
+    /// The `Create` operations of all instances.
     fn operations_create(&self) -> Vec<OperationService> {
         self.instances()
             .into_iter()
@@ -470,7 +470,7 @@ impl Data {
             .collect()
     }
 
-    /// Dépendances déclarées par l'implémentation de chaque instance.
+    /// Dependencies declared by the implementation of each instance.
     fn dependencies(&self) -> Vec<(IdInstance, Vec<String>)> {
         let mut v = Vec::new();
         v.extend(
@@ -497,8 +497,8 @@ impl Data {
     }
 }
 
-/// Moteur dont l'index suit les dépendances déclarées par les rappels des instances décrites. Premier
-/// appel du service dans chaque test.
+/// Engine whose index tracks the dependencies declared by the callbacks of the described instances. First
+/// call of the service in each test.
 fn engine_for(data: &Data) -> RecalculationEngine {
     let mut engine = RecalculationEngine::new();
     for (instance, dependencies) in data.dependencies() {
@@ -508,7 +508,7 @@ fn engine_for(data: &Data) -> RecalculationEngine {
 }
 
 // ---------------------------------------------------------------------------------------
-// Le monde : schémas, registre, cycle
+// The world: schemas, registry, lifecycle
 // ---------------------------------------------------------------------------------------
 
 struct Provider {
@@ -595,7 +595,7 @@ impl World {
         }
     }
 
-    /// Une config vide par équipement.
+    /// One empty config per device.
     fn empty_configs(&self) -> DevicesState {
         self.names
             .iter()
@@ -604,7 +604,7 @@ impl World {
     }
 }
 
-/// Copie des configs `base` où les équipements du plan prennent leur config voulue.
+/// Copy of the configs `base` where the plan's devices take their desired config.
 fn with_targets(base: &DevicesState, plan: &PlanService) -> DevicesState {
     let mut configs = base.clone();
     for (device, target) in plan.targets() {
@@ -613,7 +613,7 @@ fn with_targets(base: &DevicesState, plan: &PlanService) -> DevicesState {
     configs
 }
 
-/// État du service après un cycle : données, configs et mémoire.
+/// Service state after a cycle: data, configs and memory.
 struct State {
     data: DataTree,
     spec: Data,
@@ -621,7 +621,7 @@ struct State {
     memory: ServiceMemory,
 }
 
-/// Crée toutes les instances de `spec` (un seul `compute`), sans cible externe.
+/// Creates all instances of `spec` (a single `compute`), with in-process simulators.
 fn create_all(world: &World, spec: Data) -> (State, PlanService) {
     let data = spec.tree(&world.svc);
     let configs = world.empty_configs();
@@ -646,7 +646,7 @@ fn create_all(world: &World, spec: Data) -> (State, PlanService) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Le cas engendré
+// The generated case
 // ---------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
@@ -700,7 +700,7 @@ impl Case {
         (1..=self.devices).map(|i| format!("r{i:05}")).collect()
     }
 
-    /// Données avant les modifications.
+    /// Data before the changes.
     fn prior(&self) -> Data {
         let n = self.devices;
         let mut d = Data {
@@ -744,7 +744,7 @@ impl Case {
         d
     }
 
-    /// Données après les modifications (sans effet quand une modification ne s'applique pas).
+    /// Data after the changes (no effect when a change does not apply).
     fn after(&self, prior: &Data) -> Data {
         let n = self.devices;
         let mut d = prior.clone();
@@ -809,7 +809,7 @@ impl Case {
     }
 }
 
-/// Supprime la `i`-ième instance (modulo leur nombre) tant qu'il en reste au moins une autre.
+/// Deletes the `i`-th instance (modulo their count) as long as at least one other remains.
 fn delete_instance(d: &mut Data, i: usize) {
     let total = d.vpns.len() + d.tunnels.len() + d.bridges.len() + d.opaque_items.len();
     if total < 2 {
@@ -890,13 +890,13 @@ fn case_strategy() -> impl Strategy<Value = Case> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Exécution d'un cas
+// Running a case
 // ---------------------------------------------------------------------------------------
 
 struct Execution {
     world: World,
     prior: State,
-    /// État obtenu en créant d'un coup toutes les instances sur les données d'après (référence).
+    /// State obtained by creating all instances at once on the data after (reference).
     complete: State,
     touched: BTreeSet<IdInstance>,
     plan: PlanService,
@@ -905,7 +905,7 @@ struct Execution {
 fn execute(case: &Case) -> Execution {
     let prior = case.prior();
     let after = case.after(&prior);
-    // Premier appel du service : l'index des dépendances.
+    // First service call: the dependency index.
     let engine = engine_for(&prior);
     let world = World::new(case.names());
     let (state, _) = create_all(&world, prior);
@@ -949,8 +949,8 @@ fn same_configs(world: &World, a: &DevicesState, b: &DevicesState) -> bool {
     })
 }
 
-/// Configs voulues par l'instance seule (créée sur des équipements vides) ; vides si l'instance
-/// n'existe pas dans `state`.
+/// Desired configs by the instance alone (created on empty devices); empty if the instance
+/// does not exist in `state`.
 fn evaluate_only(
     world: &World,
     state: &State,
@@ -985,7 +985,7 @@ proptest! {
     #[test]
     fn prop_recalcul_seuls_equipements_concernes(case in case_strategy()) {
         let e = execute(&case);
-        // Les équipements du plan sont exactement ceux dont la config change vraiment.
+        // The plan's devices are exactly those whose config really changes.
         let expected_all: BTreeSet<String> = e
             .world
             .names
@@ -1031,7 +1031,7 @@ proptest! {
                 );
             }
         }
-        // Seules les instances de la mémoire sont rendues.
+        // Only the instances in memory are returned.
         for instance in &e.touched {
             prop_assert!(e.prior.memory.contains(instance));
         }

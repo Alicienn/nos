@@ -1,31 +1,31 @@
-//! Tests de conformité verrouillés (WP422T) : RFC 6243 (`with-defaults`), par la porte NETCONF
-//! (`OperationsNetconf`, serveur SSH pour le `hello`) ; le paramètre `with-defaults` de RESTCONF est
-//! traité avec RFC 8040 §4.8.9 dans `conformite_rfc8040.rs`.
+//! Locked conformance tests (WP422T): RFC 6243 (`with-defaults`), through the NETCONF listener
+//! (`OperationsNetconf`, SSH server for the `hello`); the RESTCONF `with-defaults` parameter is
+//! handled with RFC 8040 §4.8.9 in `conformite_rfc8040.rs`.
 //!
-//! Banc en mémoire : `Core` de test avec `running`, `candidate` et un `level` à valeur par défaut
-//! (`default 5`) que le serveur met de lui-même ou que le client écrit. Le mode de base annoncé est
-//! `explicit` : les comportements des modes de base `report-all` et `trim` sont `exigence-na`.
-//! Chaque test de ce fichier prouve son ou ses MUST par un scénario en mémoire commun à plusieurs
-//! exigences d'une même phrase (la fonction `verif_*` du scénario est appelée par le test de chaque
-//! identifiant).
+//! In-memory bench: `Core` test with `running`, `candidate` and a `level` with a default value
+//! (`default 5`) that the server sets by itself or that the client writes. The announced base mode is
+//! `explicit`: the behaviors of the base modes `report-all` and `trim` are `exigence-na`.
+//! Each test in this file proves its MUST(s) with a scenario in memory shared by several
+//! requirements of the same sentence (the `verif_*` function of the scenario is called by the test of each
+//! identifier).
 
-// exigence-na: RFC6243-2.1.1-MUST-1 Comportements du mode de base report-all (autre mode de base)
-// exigence-na: RFC6243-2.1.2-MUST-1 Comportements du mode de base report-all (autre mode de base)
-// exigence-na: RFC6243-2.1.3-MUST-1 Comportements du mode de base report-all (autre mode de base)
-// exigence-na: RFC6243-2.1.3-MUST-2 Comportements du mode de base report-all (autre mode de base)
-// exigence-na: RFC6243-2.1.3-MUST-3 Comportements du mode de base report-all (autre mode de base)
-// exigence-na: RFC6243-2.1.3-MUST-4 Comportements du mode de base report-all (autre mode de base)
-// exigence-na: RFC6243-2.2-MUST-1 Comportements du mode de base trim (autre mode de base)
-// exigence-na: RFC6243-2.2.1-MUST-1 Comportements du mode de base trim (autre mode de base)
-// exigence-na: RFC6243-2.2.1-MUST-2 Comportements du mode de base trim (autre mode de base)
-// exigence-na: RFC6243-2.2.2-MUST-1 Comportements du mode de base trim (autre mode de base)
-// exigence-na: RFC6243-2.2.3-MUST-1 Comportements du mode de base trim (autre mode de base)
-// exigence-na: RFC6243-2.2.3-MUST-2 Comportements du mode de base trim (autre mode de base)
-// exigence-na: RFC6243-2.2.3-MUST-3 Comportements du mode de base trim (autre mode de base)
-// exigence-na: RFC6243-2.2.3-MUST-4 Comportements du mode de base trim (autre mode de base)
-// exigence-na: RFC6243-2.2.3-MUST-5 Comportements du mode de base trim (autre mode de base)
-// exigence-na: RFC6243-2.2.3-MUST-6 Comportements du mode de base trim (autre mode de base)
-// exigence-na: RFC6243-2.2.3-MUST-7 Comportements du mode de base trim (autre mode de base)
+// exigence-na: RFC6243-2.1.1-MUST-1 report-all base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.1.2-MUST-1 report-all base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.1.3-MUST-1 report-all base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.1.3-MUST-2 report-all base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.1.3-MUST-3 report-all base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.1.3-MUST-4 report-all base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.2-MUST-1 trim base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.2.1-MUST-1 trim base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.2.1-MUST-2 trim base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.2.2-MUST-1 trim base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.2.3-MUST-1 trim base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.2.3-MUST-2 trim base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.2.3-MUST-3 trim base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.2.3-MUST-4 trim base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.2.3-MUST-5 trim base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.2.3-MUST-6 trim base mode behaviors (another base mode)
+// exigence-na: RFC6243-2.2.3-MUST-7 trim base mode behaviors (another base mode)
 
 #[cfg(test)]
 mod tests {
@@ -85,11 +85,11 @@ mod tests {
     const PASSWORD: &str = "mdp-test-wp422t";
     const URI_WITH_DEFAULTS: &str = "urn:ietf:params:netconf:capability:with-defaults:1.0?basic-mode=explicit&also-supported=report-all,trim,report-all-tagged";
 
-    // ------------------------------------------------------------------ modèles YANG d'exemple (écrits par le projet)
+    // ------------------------------------------------------------------ sample YANG models (written by the project)
 
-    /// Module du « serveur » : container, leaf à `default` et à plage, leaf-list et list `ordered-by user`,
-    /// clé composée, `identityref`, `union`, `anyxml`, `must` avec `error-app-tag`, nœuds `config false`,
-    /// RPC avec et sans entrée ou sortie.
+    /// Server module: container, leaf with `default` and range, leaf-list and list `ordered-by user`,
+    /// composite key, `identityref`, `union`, `anyxml`, `must` with `error-app-tag`, nodes `config false`,
+    /// RPC with and without input or output.
     const EXAMPLE_YANG: &str = r#"module ex {
   yang-version 1.1;
   namespace "urn:nos:ex422";
@@ -182,7 +182,7 @@ mod tests {
 }
 "#;
 
-    /// Deuxième module : `augment` (préfixe de module au changement de module) et identité d'un autre
+    /// Second module: `augment` (module prefix at module change) and identity from another
     /// module (RFC 7951 §6.8).
     const EXAMPLE_AUG_YANG: &str = r#"module ex-aug {
   yang-version 1.1;
@@ -197,7 +197,7 @@ mod tests {
 }
 "#;
 
-    /// Module de déviation (RFC 8525 §4, RFC 7895 §2.2) : il ne désigne pas le module dévié lui-même.
+    /// Deviation module (RFC 8525 §4, RFC 7895 §2.2): it does not designate the deviated module itself.
     const EXAMPLE_DEV_YANG: &str = r#"module ex-dev {
   yang-version 1.1;
   namespace "urn:nos:ex422-dev";
@@ -210,7 +210,7 @@ mod tests {
 }
 "#;
 
-    /// Mini-modèle `ncs` : les équipements sont montés sous `devices/device/config`.
+    /// Mini model `ncs`: devices are mounted under `devices/device/config`.
     const NCS_YANG: &str = r#"module ncs {
   yang-version 1.1;
   namespace "urn:nos:ncs422";
@@ -226,7 +226,7 @@ mod tests {
 }
 "#;
 
-    /// Schéma d'un équipement.
+    /// Schema of a device.
     const DEVICE_YANG: &str = r#"module eq {
   yang-version 1.1;
   namespace "urn:nos:eq422";
@@ -285,7 +285,7 @@ mod tests {
         })
     }
 
-    // ------------------------------------------------------------------ aides : arbres de données
+    // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
         DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
@@ -309,7 +309,7 @@ mod tests {
             .and_then(|v| v.value().map(|x| x.canonical_form()))
     }
 
-    /// Contenu initial de `running` du serveur.
+    /// Initial content of `running` on the server.
     fn populate_server(a: &mut DataTree) {
         set(a, "/ex:top/nom", "coeur");
         create_node(a, "/ex:top/tags[.='rouge']");
@@ -349,7 +349,7 @@ mod tests {
         set(a, "/eq:interfaces/interface[name='eth0']/mtu", "1500");
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
     type Res<T> = Result<T, NorthError>;
 
@@ -396,14 +396,14 @@ mod tests {
         vec![("session-id".to_owned(), session.to_string())]
     }
 
-    /// La configuration d'un datastore : arbre du serveur et copie de chaque équipement.
+    /// Datastore configuration: server tree and copy of each device.
     #[derive(Clone)]
     struct Set {
         server: DataTree,
         devices: BTreeMap<DeviceId, DataTree>,
     }
 
-    /// Un commit confirmé en attente.
+    /// A pending confirmed commit.
     struct Confirmation {
         persist: Option<String>,
         deadline: u64,
@@ -412,14 +412,14 @@ mod tests {
         prior: Set,
     }
 
-    /// Un plan préparé par la porte (ce que `apply_plan` doit retrouver).
+    /// A plan prepared by the listener (what `apply_plan` must find again).
     struct Prepare {
         fingerprint: PlanFingerprint,
         desired: Set,
         from_candidate: bool,
     }
 
-    /// Un commit appliqué (ce que `apply_plan` a reçu).
+    /// An applied commit (what `apply_plan` received).
     #[derive(Clone)]
     struct Applied {
         message: String,
@@ -448,7 +448,7 @@ mod tests {
         candidate: Set,
         version_running: u64,
         base_candidate: u64,
-        /// Session qui a modifié `candidate` depuis la dernière synchronisation.
+        /// Session that modified `candidate` since the last sync.
         candidate_modified_by: Option<u32>,
         state: DataTree,
         locks: BTreeMap<&'static str, NorthboundLock>,
@@ -463,7 +463,7 @@ mod tests {
         history_log: Vec<CommitSummary>,
     }
 
-    /// Un commit de plus dans l'historique (numéro = version de `running`).
+    /// One more commit in the history (number = version of `running`).
     fn note_commit(state: &mut CoreState, author: &str, message: &str) {
         let number_value = state.version_running;
         state.history_log.push(CommitSummary {
@@ -480,7 +480,7 @@ mod tests {
         state: Mutex<CoreState>,
     }
 
-    /// Extrait du `path` de `tree` (ancêtres compris). `None` : le nœud n'existe pas.
+    /// Extract of the `path` of `tree` (ancestors included). `None`: the node does not exist.
     fn extract_path(tree: &DataTree, path: &DataPath) -> Option<DataTree> {
         if path.is_root() {
             return Some(tree.clone());
@@ -509,8 +509,8 @@ mod tests {
         has_entries.then_some(extracted)
     }
 
-    /// Validation complète (`must`, plages) ; `All` parce que `full_form` ajoute les défauts
-    /// `config false` de l'arbre.
+    /// Full validation (`must`, ranges); `All` because `full_form` adds the defaults
+    /// `config false` of the tree.
     fn options_validation() -> OptionsValidationComplete {
         OptionsValidationComplete {
             scope: Scope::All,
@@ -531,7 +531,7 @@ mod tests {
         Ok(())
     }
 
-    /// Applique des modifications à un jeu (sans valider).
+    /// Applies changes to a set (without validating).
     fn apply_modifications(set: &mut Set, modifications: Vec<NorthboundModification>) -> Res<()> {
         for m in modifications {
             let tree = match &m.device {
@@ -573,8 +573,8 @@ mod tests {
             .map_err(|e| NorthError::Transaction(Box::new(e)))
     }
 
-    /// Les écritures sont refusées si une **autre** session tient le verrou de `running` (et de
-    /// `candidate` si `candidate_also`).
+    /// Writes are refused if **another** session holds the lock on `running` (and of
+    /// `candidate` if `candidate_also`).
     fn verify_write(state: &CoreState, identity: &Identity, candidate_also: bool) -> Res<()> {
         let mut names = vec!["running"];
         if candidate_also {
@@ -659,7 +659,7 @@ mod tests {
             self.state.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        // ---- ce que les tests inspectent ou provoquent, hors du trait
+        // ---- what the tests inspect or trigger, outside the trait
 
         fn value_running(&self, path: &str) -> Option<String> {
             text_of(&self.acquire_lock().running.server, path)
@@ -669,7 +669,7 @@ mod tests {
             self.acquire_lock().locks.get(datastore.name()).cloned()
         }
 
-        /// Un client a écrit `value` dans `running` (hors NETCONF) : un commit de plus.
+        /// A client wrote `value` in `running` (outside NETCONF): one more commit.
         fn set_running(&self, path: &str, value: &str) {
             let mut state = self.acquire_lock();
             set(&mut state.running.server, path, value);
@@ -681,7 +681,7 @@ mod tests {
             }
         }
 
-        // ---- écriture
+        // ---- write
 
         fn prepare_set(
             state: &mut CoreState,
@@ -901,7 +901,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ le trait Coeur
+    // ------------------------------------------------------------------ the Coeur trait
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
@@ -1260,7 +1260,7 @@ mod tests {
         }
     }
 
-    /// Authentificateur de test : un seul mot de passe pour tous les noms.
+    /// Test authenticator: a single password for all names.
     struct TestAuthenticator;
 
     impl Authenticator for TestAuthenticator {
@@ -1304,10 +1304,10 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ lecture du XML des réponses
+    // ------------------------------------------------------------------ reading XML of the responses
 
-    /// Un élément XML lu : nom local, espace de noms résolu, attributs (espace, nom local, valeur), texte
-    /// direct et enfants.
+    /// An XML element read: local name, resolved namespace, attributes (space, local name, value), direct text
+    /// and children.
     #[derive(Clone, Default)]
     struct Node {
         name: String,
@@ -1342,12 +1342,12 @@ mod tests {
             self.text.trim().to_owned()
         }
 
-        /// Texte de l'enfant `name`.
+        /// Text of child `name`.
         fn text_of(&self, name: &str) -> Option<String> {
             self.child(name).map(Node::net_text)
         }
 
-        /// Tous les descendants (profondeur d'abord) de nom local `name`.
+        /// All descendants (depth first) with local name `name`.
         fn descendants(&self, name: &str) -> Vec<&Node> {
             let mut found_all = Vec::new();
             for e in &self.children {
@@ -1420,7 +1420,7 @@ mod tests {
         String::new()
     }
 
-    /// Fin (`>`) de la balise qui commence à `remains[0]`, hors guillemets.
+    /// End (`>`) of the tag starting at `remains[0]`, outside quotes.
     fn end_of_tag(remains: &str) -> Option<usize> {
         let mut quote: Option<char> = None;
         for (i, c) in remains.char_indices() {
@@ -1435,7 +1435,7 @@ mod tests {
         None
     }
 
-    /// Lit les attributs d'une balise : `(name qualifié, value)`.
+    /// Reads the attributes of a tag: `(name qualifié, value)`.
     fn read_attributes(mut s: &str) -> Result<Vec<(String, String)>, String> {
         let mut attrs = Vec::new();
         loop {
@@ -1462,7 +1462,7 @@ mod tests {
         }
     }
 
-    /// Un lecteur XML minimal (les réponses du serveur sont du XML bien formé).
+    /// A minimal XML reader (server responses are well-formed XML).
     fn parse_xml(text: &str) -> Result<Node, String> {
         let mut stack: Vec<Node> = Vec::new();
         let mut scopes: Vec<Vec<(String, String)>> = Vec::new();
@@ -1561,7 +1561,7 @@ mod tests {
         root.ok_or_else(|| "aucun élément".to_owned())
     }
 
-    /// Une réponse du serveur lue.
+    /// A server response read.
     struct Rep {
         raw: String,
         root: Node,
@@ -1619,19 +1619,19 @@ mod tests {
         assert!(!r.is_ok(), "pas de <ok/> avec une erreur : {}", r.raw);
     }
 
-    /// Le `<data>` de la réponse, ou échec du test.
+    /// The `<data>` of the response, or test failure.
     fn data_of(r: &Rep) -> &Node {
         r.data()
             .unwrap_or_else(|| panic!("<data> attendu : {}", r.raw))
     }
 
-    /// L'élément `top` du serveur dans `<data>`.
+    /// The `top` element of the server in `<data>`.
     fn top_of(r: &Rep) -> &Node {
         data_of(r)
             .child("top")
             .unwrap_or_else(|| panic!("<top> attendu : {}", r.raw))
     }
-    // ------------------------------------------------------------------ le banc
+    // ------------------------------------------------------------------ the bench
 
     struct Bench {
         core: Arc<TestCore>,
@@ -1674,7 +1674,7 @@ mod tests {
             }
         }
 
-        /// Une session fabriquée (hors registre) : numéro `id`.
+        /// A fabricated session (outside the registry): number `id`.
         fn session(&self, id: u32, name: &str) -> InfoSession {
             InfoSession {
                 id,
@@ -1691,7 +1691,7 @@ mod tests {
             }
         }
 
-        /// Envoie `<rpc>` avec `content` et lit la réponse.
+        /// Sends `<rpc>` with `content` and reads the response.
         async fn rpc(&self, session: &InfoSession, content: &str) -> Rep {
             let id = MESSAGES.fetch_add(1, Ordering::SeqCst);
             let message = format!("<rpc xmlns=\"{NS_BASE}\" message-id=\"{id}\">{content}</rpc>");
@@ -1707,7 +1707,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ constructeurs de requêtes
+    // ------------------------------------------------------------------ request builders
 
     fn get_config(source: &str, filter: &str) -> String {
         format!("<get-config><source><{source}/></source>{filter}</get-config>")
@@ -1741,7 +1741,7 @@ mod tests {
         )
     }
 
-    // ------------------------------------------------------------------ le banc SSH
+    // ------------------------------------------------------------------ the SSH bench
 
     struct SshBench {
         bench: Bench,
@@ -1847,9 +1847,9 @@ mod tests {
         Rep::from_text(&r.raw)
     }
 
-    // ------------------------------------------------------------------ inventaire des exigences
+    // ------------------------------------------------------------------ requirements inventory
 
-    /// Identifiants `MUST` du fichier d'exigences de la RFC.
+    /// Identifiers `MUST` of the RFC requirements file.
     fn must_rfc(number_value: &str) -> Vec<String> {
         let path = format!(
             "{}/../../connaissances/exigences/rfc/RFC{number_value}.md",
@@ -1870,7 +1870,7 @@ mod tests {
         ids
     }
 
-    /// Identifiants cités dans le fichier de test par les commentaires de citation.
+    /// Identifiers cited in the test file by the citation comments.
     fn file_quotes(name: &str) -> BTreeSet<String> {
         let path = format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"));
         let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path} : {e}"));
@@ -1895,7 +1895,7 @@ mod tests {
         cites
     }
 
-    /// Chaque `MUST` de la RFC est cité par un test ou classé `exigence-na`.
+    /// Each `MUST` of the RFC is cited by a test or classified `exigence-na`.
     fn require_inventory(number_value: &str) {
         let cites = file_quotes(&format!("conformite_rfc{number_value}.rs"));
         let missing_list: Vec<String> = must_rfc(number_value)
@@ -1907,7 +1907,7 @@ mod tests {
 
     // ================================================================== RFC 6243
 
-    /// Les paires (identifiant, version) du `get` de `/netconf-state/schemas`.
+    /// Pairs (identifier, version) of the `get` of `/netconf-state/schemas`.
     fn schemas_announced(r: &Rep) -> Vec<(String, String)> {
         data_of(r)
             .descendants("schema")
@@ -1931,7 +1931,7 @@ mod tests {
     async fn verify_defaults_attribute_default_operation_effective() -> Rep {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // L'opération effective doit être create, merge ou replace : `remove` et `none` sont refusés.
+        // The effective operation must be create, merge or replace: `remove` and `none` are refused.
         let r = bench
             .rpc(
                 &a,
@@ -1954,7 +1954,7 @@ mod tests {
             )
             .await;
         wait_error(&r, &["invalid-value"]);
-        // Les trois opérations permises passent.
+        // The three permitted operations pass.
         for operation in ["merge", "replace", "create"] {
             let bench = Bench::new();
             let a = bench.session(101, "alice");
@@ -1972,7 +1972,7 @@ mod tests {
                 .await;
             wait_ok(&r);
         }
-        // Un `create` avec `default` reste un `create` : le nœud déjà présent est une erreur.
+        // A `create` with `default` remains a `create`: the node already present is an error.
         bench.core.set_running("/ex:top/niveau", "5");
         let r = bench
             .rpc(
@@ -1992,7 +1992,7 @@ mod tests {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         bench.core.set_running("/ex:top/niveau", "8");
-        // `report-all-tagged` est annoncé : l'attribut est accepté ; le nœud revient à son défaut.
+        // `report-all-tagged` is announced: the attribute is accepted; the node returns to its default.
         let r = bench
             .rpc(
                 &a,
@@ -2022,7 +2022,7 @@ mod tests {
     async fn verify_defaults_attribute_default_value_equal_or_not() -> Rep {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // Valeur égale au défaut : accepté.
+        // Value equal to the default: accepted.
         let r = bench
             .rpc(
                 &a,
@@ -2030,7 +2030,7 @@ mod tests {
             )
             .await;
         wait_ok(&r);
-        // Valeur différente du défaut (7 au lieu de 5) : invalid-value.
+        // Value different from the default (7 instead of 5): invalid-value.
         let r = bench
             .rpc(
                 &a,
@@ -2038,7 +2038,7 @@ mod tests {
             )
             .await;
         wait_error(&r, &["invalid-value"]);
-        // `default` avec delete : invalid-value.
+        // `default` with delete: invalid-value.
         let r = bench
             .rpc(
                 &a,
@@ -2075,7 +2075,7 @@ mod tests {
                 "default=\"{lexical}\" remet le défaut"
             );
         }
-        // Une valeur qui n'est pas un booléen XML est refusée.
+        // A value that is not an XML boolean is refused.
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let r = bench
@@ -2091,7 +2091,7 @@ mod tests {
     async fn verify_defaults_capability_in_hello() -> Rep {
         let ssh = SshBench::start().await;
         let mut a = ssh.connect("alice").await;
-        // Le hello du serveur : l'URI de capacité exacte, avec le paramètre `basic-mode`.
+        // The server hello: the exact capability URI, with the `basic-mode` parameter.
         let capabilities = a.capabilities_server().to_vec();
         assert!(
             capabilities.iter().any(|c| c == URI_WITH_DEFAULTS),
@@ -2101,7 +2101,7 @@ mod tests {
             URI_WITH_DEFAULTS.contains("basic-mode=explicit"),
             "un seul mode de base annoncé"
         );
-        // Les capacités du contrat sont toutes annoncées, dans le hello aussi.
+        // The capabilities of the contract are all announced, in the hello too.
         for expected_value in capabilities_announced("x")
             .iter()
             .filter(|c| !c.contains("content-id="))
@@ -2111,7 +2111,7 @@ mod tests {
                 "{expected_value} absente du hello"
             );
         }
-        // Le module `ietf-netconf-with-defaults` est annoncé (liste des schémas) et implémenté (servi).
+        // Module `ietf-netconf-with-defaults` is announced (schema list) and implemented (served).
         let r = rpc_ssh(&mut a, &get_monitoring("<schemas/>")).await;
         let schemas = schemas_announced(&r);
         assert!(
@@ -2140,7 +2140,7 @@ mod tests {
     async fn verify_defaults_copy_config_ignore_parameter() -> Rep {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // candidate porte un nœud écrit par le client à son défaut.
+        // candidate carries a node written by the client at its default.
         wait_ok(
             &bench
                 .rpc(&a, &edit_top("candidate", "", "<niveau>5</niveau>"))
@@ -2156,13 +2156,13 @@ mod tests {
             )
             .await;
         wait_ok(&r);
-        // Le paramètre est ignoré : le mode de base (explicit) garde le nœud écrit à son défaut.
+        // The parameter is ignored: the base mode (explicit) keeps the node written at its default.
         assert_eq!(
             bench.core.value_running("/ex:top/niveau").as_deref(),
             Some("5"),
             "trim n'est pas appliqué à une copie"
         );
-        // Une valeur non prise en charge est ignorée de même (le paramètre n'est pas lu).
+        // An unsupported value is likewise ignored (the parameter is not read).
         wait_ok(
             &bench
                 .rpc(&a, &edit_top("candidate", "", "<niveau>6</niveau>"))
@@ -2188,7 +2188,7 @@ mod tests {
     async fn verify_defaults_create_existing_and_default_write() -> Rep {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // `create` d'un nœud existant : erreur.
+        // `create` of an existing node: error.
         let r = bench
             .rpc(
                 &a,
@@ -2196,7 +2196,7 @@ mod tests {
             )
             .await;
         wait_error(&r, &["data-exists"]);
-        // Écrire la valeur par défaut d'un nœud est accepté ; en mode de base explicit elle est gardée.
+        // Writing the default value of a node is accepted; in explicit base mode it is kept.
         let r = bench
             .rpc(&a, &edit_top("running", "", "<niveau>5</niveau>"))
             .await;
@@ -2224,10 +2224,10 @@ mod tests {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let filter = filter_top("<niveau/>");
-        // Mis par le serveur (jamais écrit) : pas rapporté.
+        // Set by the server (never written): not reported.
         let r = bench.rpc(&a, &get_config_defaults("explicit", &filter)).await;
         assert!(top_of(&r).child("niveau").is_none(), "{}", r.raw);
-        // Écrit par le client à son défaut : rapporté.
+        // Written by the client at its default: reported.
         bench.core.set_running("/ex:top/niveau", "5");
         let r = bench.rpc(&a, &get_config_defaults("explicit", &filter)).await;
         assert_eq!(
@@ -2236,7 +2236,7 @@ mod tests {
             "{}",
             r.raw
         );
-        // Donnée d'état à son défaut : rapportée.
+        // State data at its default: reported.
         let r = bench
             .rpc(
                 &a,
@@ -2271,7 +2271,7 @@ mod tests {
     async fn verify_defaults_explicit_create_set_by_server() -> Rep {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // `level` n'a jamais été écrit : il n'existe que par le défaut du serveur.
+        // `level` was never written: it exists only through the server's default.
         let r = bench
             .rpc(
                 &a,
@@ -2340,7 +2340,7 @@ mod tests {
             "pas de marque en report-all : {}",
             r.raw
         );
-        // Le paramètre est accepté pour chaque mode pris en charge.
+        // The parameter is accepted for each supported mode.
         for mode in ["report-all", "trim", "explicit", "report-all-tagged"] {
             let r = bench
                 .rpc(&a, &get_config_defaults(mode, &filter_top("<nom/>")))
@@ -2354,7 +2354,7 @@ mod tests {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let filter = filter_top("<niveau/>");
-        // Mis par le serveur à son défaut : porte default="true" dans l'espace de noms du module.
+        // Set by the server at its default: carries default="true" in the module namespace.
         let r = bench
             .rpc(&a, &get_config_defaults("report-all-tagged", &filter))
             .await;
@@ -2369,7 +2369,7 @@ mod tests {
             "default=\"true\" attendu ({brand:?}) : {}",
             r.raw
         );
-        // Écrit par le client : pas de marque.
+        // Written by the client: no mark.
         bench.core.set_running("/ex:top/niveau", "5");
         let r = bench
             .rpc(&a, &get_config_defaults("report-all-tagged", &filter))
@@ -2378,7 +2378,7 @@ mod tests {
             .child("niveau")
             .unwrap_or_else(|| panic!("niveau attendu : {}", r.raw));
         assert_eq!(level.attribute(NS_WD, "default"), None, "{}", r.raw);
-        // L'attribut est accepté en entrée.
+        // The attribute is accepted on input.
         let r = bench
             .rpc(
                 &a,
@@ -2393,10 +2393,10 @@ mod tests {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         let filter = filter_top("<nom/><niveau/>");
-        // Mode de base explicit : `level` jamais écrit n'est pas rapporté.
+        // Explicit base mode: `level` never written is not reported.
         let r = bench.rpc(&a, &get_config("running", &filter)).await;
         assert!(top_of(&r).child("niveau").is_none(), "{}", r.raw);
-        // Même réponse avec `explicit` demandé : c'est le mode de base.
+        // Same response with `explicit` requested: this is the base mode.
         let explicit = format!(
             "<get-config><source><running/></source>{filter}{}</get-config>",
             with_defaults("explicit")
@@ -2405,7 +2405,7 @@ mod tests {
         assert!(r2.errors().is_empty(), "{}", r2.raw);
         assert!(top_of(&r2).child("niveau").is_none(), "{}", r2.raw);
         assert_eq!(top_of(&r2).text_of("nom").as_deref(), Some("coeur"));
-        // Écrit par le client à son défaut, il est rapporté sans paramètre.
+        // Written by the client with its default value, it is reported without a parameter.
         bench.core.set_running("/ex:top/niveau", "5");
         let r = bench.rpc(&a, &get_config("running", &filter)).await;
         assert_eq!(
@@ -2420,7 +2420,7 @@ mod tests {
     async fn verify_defaults_trim() -> Rep {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // Un nœud écrit par le client à son défaut n'est pas rapporté en trim.
+        // A node written by the client with its default value is not reported in trim mode.
         bench.core.set_running("/ex:top/niveau", "5");
         let r = bench
             .rpc(
@@ -2436,7 +2436,7 @@ mod tests {
             r.raw
         );
         assert_eq!(top.text_of("nom").as_deref(), Some("coeur"));
-        // Une valeur différente du défaut est rapportée.
+        // A value different from the default is reported.
         bench.core.set_running("/ex:top/niveau", "8");
         let r = bench
             .rpc(&a, &get_config_defaults("trim", &filter_top("<niveau/>")))
@@ -2447,7 +2447,7 @@ mod tests {
             "{}",
             r.raw
         );
-        // Donnée d'état égale à son défaut : absente en trim, présente en explicit.
+        // State data equal to its default: absent in trim, present in explicit.
         let r = bench
             .rpc(
                 &a,

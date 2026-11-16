@@ -1,4 +1,4 @@
-//! Tests verrouillés des commandes de file, grappe et mise à jour de J8.
+//! Locked tests of the commit_queue, cluster and upgrade commands of J8.
 
 use std::cell::Cell;
 use std::io::{self, Write};
@@ -25,9 +25,9 @@ fn a(args: &[&str]) -> Vec<String> {
 #[derive(Default)]
 struct TestEngine;
 
-// Correction de l'orchestrateur (WP827, 2026-11-16) : la spec WP820T décrit un moteur qui refuse le deuxième
-// `reset` et le deuxième `cancel` (`JoinRefused`), et un moteur suiveur qui rend `LeaderStep` ; la
-// doublure ne gardait aucun état et répondait toujours `Ok`. Chaque test a son fil, donc son état.
+// Orchestrator correction (WP827, 2026-11-16): the WP820T spec describes an engine that rejects the
+// second `reset` and the second `cancel` (`JoinRefused`), and a follower engine that returns `LeaderStep`; the test double kept
+// no state and always answered `Ok`. Each test has its own thread, hence its own state.
 thread_local! {
     static REINITIALISATIONS: Cell<u32> = const { Cell::new(0) };
     static ANNULATIONS: Cell<u32> = const { Cell::new(0) };

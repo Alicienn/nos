@@ -1,37 +1,37 @@
-//! API JSON-RPC compatible NSO (contrat de WP402, J4) : une seule URL `/jsonrpc` (et
-//! `/jsonrpc/<n'importe what>`, non interprété : `NSO-NB-JSONRPC-01`), JSON-RPC 2.0, cookie de
-//! session `sessionid` (`NSO-NB-JSONRPC-23`).
+//! JSON-RPC API compatible with NSO (contract of WP402,
+//! J4): a single URL `/jsonrpc` (and `/jsonrpc/<n'importe what>`, not interpreted:
+//! `NSO-NB-JSONRPC-01`), JSON-RPC 2.0, session cookie `sessionid` (`NSO-NB-JSONRPC-23`).
 //!
-//! # Cycle de vie d'une session
+//! # Session lifecycle
 //!
-//! 1. **Connexion** : HTTPS seulement (même serveur que RESTCONF, port 8888). Aucun appel sauf `login`
-//!    n'est permis sans cookie valide.
-//! 2. **Authentification** : `login` (`user`, `passwd`) vérifié par l'`Authenticator` unique ;
-//!    succès : une session est ouverte dans le `SessionRegistry` (numéro unique partagé avec NETCONF
-//!    et la CLI, au plus `sessions_jsonrpc_max`) et un jeton aléatoire de 256 bits (32 octets, encodé
-//!    en hexadécimal) est rendu dans `Set-Cookie: sessionid=<jeton>; HttpOnly; Secure;
-//!    SameSite=Strict; Path=/`. Denial : error d'application `rpc.method.failed`. Toute requête doit
-//!    porter `Content-Type: application/json` (sinon `415`) : un formulaire d'un autre site ne peut
-//!    donc pas déclencher d'appel.
-//! 3. **Requêtes** : chaque requête (ou lot) porte le cookie ; la session compte ses requêtes (au plus
-//!    `max_requests_per_session`, sinon `session.overload`) et son dernier accès (inactivité 30 minutes,
-//!    sinon la session est supprimée et l'erreur est `session.invalid_sessionid`).
-//! 4. **Transactions** : `new_trans` ouvre une transaction logique (`th`) rattachée à la session (au
-//!    plus `transactions_logical_max` par session) ; les écritures s'accumulent, `validate_commit`
-//!    puis `commit` les envoient par `Core::prepare_plan` et `apply_plan` : **une** transaction
-//!    M4 (message `jsonrpc commit`), **sans passer par `candidate`**, qui reste partagé et protégé par
-//!    les verrous. Le résultat porte `transaction_id`. Une transaction logique garde une base (la
-//!    version de `running` vue à `new_trans`) : un `commit` est refusé si `running` a changé depuis.
-//! 5. **Fermeture** : `logout`, `kick_user`, inactivité : les transactions logiques ouvertes sont
-//!    abandonnées, les verrous pris par `new_trans` exclusif sont libérés, le cookie est invalidé.
+//! 1. **Connection**: HTTPS only (same server as RESTCONF, port 8888). No call except `login`
+//!    is allowed without a valid cookie.
+//! 2. **Authentication**: `login` (`user`, `passwd`) checked by the single `Authenticator`;
+//!    success: a session is opened in the `SessionRegistry` (unique number shared with NETCONF
+//!    and the CLI, at most `sessions_jsonrpc_max`) and a random 256-bit token (32 bytes, encoded
+//!    in hexadecimal) is returned in `Set-Cookie: sessionid=<token>; HttpOnly; Secure;
+//!    SameSite=Strict; Path=/`. Denial : error d'application `rpc.method.failed`. Every request must
+//!    carry `Content-Type: application/json` (otherwise `415`): a form from another site therefore
+//!    cannot trigger a call.
+//! 3. **Requests**: each request (or batch) carries the cookie; the session counts its requests (at most
+//!    `max_requests_per_session`, otherwise `session.overload`) and its last access (inactivity 30 minutes,
+//!    otherwise the session is deleted and the error is `session.invalid_sessionid`).
+//! 4. **Transactions**: `new_trans` opens a logical transaction (`th`) attached to the session (at
+//!    most `transactions_logical_max` per session); writes accumulate, `validate_commit`
+//!    then `commit` send them via `Core::prepare_plan` and `apply_plan`: **one** transaction
+//!    M4 (`jsonrpc commit` message), **without going through `candidate`**, which remains shared and protected by
+//!    the locks. The result carries `transaction_id`. A logical transaction keeps a base (the
+//!    version of `running` seen at `new_trans`): a `commit` is refused if `running` has changed since.
+//! 5. **Closing**: `logout`, `kick_user`, inactivity: open logical transactions are
+//!    abandoned, locks taken by `new_trans` exclusive are released, the cookie is invalidated.
 //!
-//! # Méthodes de J4
+//! # J4 methods
 //!
-//! [`RpcMethod`] liste celles de J4 ; les abonnements (`subscribe_*`, `unsubscribe`, `get_subscriptions`)
-//! sont en J7 (`NSO-NB-JSONRPC-19`, `-22`) ; `comet` est hors J4.
-//! Une méthode inconnue ou hors J4 : `-32601`.
+//! [`RpcMethod`] lists those of J4; the subscriptions (`subscribe_*`, `unsubscribe`, `get_subscriptions`)
+//! are in J7 (`NSO-NB-JSONRPC-19`, `-22`); `comet` is outside J4.
+//! An unknown or non-J4 method: `-32601`.
 //!
-//! Corps : WP417.
+//! Body: WP417.
 //!
 //! ```
 //! use nos_north::jsonrpc::RpcMethod;
@@ -65,7 +65,7 @@ use nos_txn::plan::PlanFingerprint;
 use serde_json::{Value, json};
 use sha2::Digest;
 
-/// Une méthode JSON-RPC de J4.
+/// One J4 JSON-RPC method.
 ///
 /// ```
 /// use nos_north::jsonrpc::RpcMethod;
@@ -157,7 +157,7 @@ pub enum RpcMethod {
 }
 
 impl RpcMethod {
-    /// Toutes les méthodes de J4, dans l'ordre de la déclaration.
+    /// All methods of J4, in declaration order.
     pub const ALL_ITEMS: [RpcMethod; 40] = [
         RpcMethod::Login,
         RpcMethod::Logout,
@@ -201,7 +201,7 @@ impl RpcMethod {
         RpcMethod::UnhideSchema,
     ];
 
-    /// Nom de la méthode dans la requête. Fonction écrite (table pure).
+    /// Name of the method in the request. Written function (pure table).
     ///
     /// ```
     /// use nos_north::jsonrpc::RpcMethod;
@@ -253,7 +253,7 @@ impl RpcMethod {
         }
     }
 
-    /// Cherche une méthode par son nom exact. Fonction écrite.
+    /// Looks up a method by its exact name. Written function.
     ///
     /// ```
     /// use nos_north::jsonrpc::RpcMethod;
@@ -268,9 +268,9 @@ impl RpcMethod {
     }
 }
 
-/// Erreur JSON-RPC rendue au client. Les erreurs standard ont les codes -32700 à -32603 ; les
-/// erreurs d'application ont **toujours** le code -32000 et un champ `type` littéral à préférer au
-/// code (`NSO-NB-JSONRPC-02`).
+/// JSON-RPC error returned to the client. Standard errors have codes
+/// -32700 to -32603; application errors **always** have code -32000 and
+/// a literal `type` field, to be preferred over the code (`NSO-NB-JSONRPC-02`).
 ///
 /// ```
 /// use nos_north::jsonrpc::JsonRpcError;
@@ -280,20 +280,20 @@ impl RpcMethod {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct JsonRpcError {
-    /// Code numérique (-32700, -32600, -32601, -32602, -32603 ou -32000).
+    /// Numeric code (-32700, -32600, -32601, -32602, -32603 or -32000).
     pub code: i32,
-    /// Type littéral d'une erreur d'application (`rpc.method.failed`, `session.invalid_sessionid`,
-    /// `session.overload`, `db.locked`, `trans.confirmed_commit_in_progress`, `comet.duplicated_channel`...) ;
-    /// vide pour une erreur standard.
+    /// Literal type of an application error (`rpc.method.failed`, `session.invalid_sessionid`,
+    /// `session.overload`, `db.locked`, `trans.confirmed_commit_in_progress`, `comet.duplicated_channel`...);
+    /// empty for a standard error.
     pub type_: String,
-    /// Message court, sans secret.
+    /// Short message, without secrets.
     pub message: String,
-    /// Détails (`data`) : `null` quand il n'y en a pas.
+    /// Details (`data`): `null` when there are none.
     pub data: serde_json::Value,
 }
 
 impl JsonRpcError {
-    /// Erreur « méthode inconnue » (-32601). Fonction écrite.
+    /// Unknown-method error (-32601). Written function.
     ///
     /// ```
     /// use nos_north::jsonrpc::JsonRpcError;
@@ -309,7 +309,7 @@ impl JsonRpcError {
         }
     }
 
-    /// Erreur d'application : code -32000 et `type_` donné. Fonction écrite.
+    /// Application error: code -32000 and the given `type_`. Written function.
     ///
     /// ```
     /// use nos_north::jsonrpc::JsonRpcError;
@@ -327,14 +327,14 @@ impl JsonRpcError {
     }
 }
 
-/// Identifiant d'une requête JSON-RPC (nombre, texte ou `null`), recopié dans la réponse.
+/// Identifier of a JSON-RPC request (number, text or `null`), copied into the response.
 pub type IdJsonRpc = serde_json::Value;
 
-/// Résultat de la lecture d'un élément d'un lot : la requête, ou l'`id` lu et l'erreur à rendre.
+/// Result of reading one batch element: the request, or the `id` read and the error to return.
 pub type ReadRequest = Result<RpcRequest, (IdJsonRpc, JsonRpcError)>;
 
-/// Une requête JSON-RPC lue. Le `Debug` est écrit à la main : il ne montre pas `params` (mots de
-/// passe de `login`, valeurs de configuration).
+/// A read JSON-RPC request. The `Debug` is written by hand: it does
+/// not show `params` (passwords of `login`, configuration values).
 ///
 /// ```
 /// use nos_north::jsonrpc::{RpcMethod, RpcRequest};
@@ -346,14 +346,14 @@ pub type ReadRequest = Result<RpcRequest, (IdJsonRpc, JsonRpcError)>;
 pub struct RpcRequest {
     /// `id`.
     pub id: IdJsonRpc,
-    /// Méthode.
+    /// Method.
     pub method: RpcMethod,
-    /// `params` (objet, ou `null`).
+    /// `params` (object, or `null`).
     pub params: serde_json::Value,
 }
 
 impl std::fmt::Debug for RpcRequest {
-    /// `id` et méthode, jamais `params`.
+    /// `id` and method, never `params`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RequeteRpc")
             .field("id", &self.id)
@@ -362,11 +362,11 @@ impl std::fmt::Debug for RpcRequest {
     }
 }
 
-/// Lit le corps d'une requête HTTP : une requête ou un lot (tableau). Chaque élément est lu à part
-/// (une erreur sur un élément n'empêche pas les autres). Fonction **pure**, cible de fuzzing
-/// (`BRIEF-TEST-7`). Erreurs : JSON invalide (-32700), élément qui n'est pas une requête (-32600),
-/// méthode inconnue (-32601), `params` d'un mauvais type (-32602), lot vide (-32600), corps plus
-/// grand que 16 Mio. Corps : WP417.
+/// Reads the body of an HTTP request: one request or a batch (array). Each element
+/// is read separately (an error on one element does not prevent the others).
+/// **Pure** function, fuzzing target (`BRIEF-TEST-7`). Errors: invalid JSON (-32700), element
+/// that is not a request (-32600), unknown method (-32601), `params` of a wrong type
+/// (-32602), empty batch (-32600), body larger than 16 MiB. Body: WP417.
 ///
 /// ```no_run
 /// use nos_north::jsonrpc::parse_requests;
@@ -530,8 +530,8 @@ fn read_request(v: Value) -> ReadRequest {
     })
 }
 
-/// Une requête HTTP vers `/jsonrpc`, déjà bornée en taille. Le `Debug` ne montre ni en-têtes (cookie
-/// `sessionid`) ni corps.
+/// An HTTP request to `/jsonrpc`, already size-bounded. The
+/// `Debug` shows neither headers (cookie `sessionid`) nor body.
 ///
 /// ```
 /// use nos_north::jsonrpc::HttpRequest;
@@ -547,20 +547,20 @@ fn read_request(v: Value) -> ReadRequest {
 /// ```
 #[derive(Clone)]
 pub struct HttpRequest {
-    /// Méthode HTTP (seule `POST` est servie ; sinon `405`).
+    /// HTTP method (only `POST` is served; otherwise `405`).
     pub method: String,
-    /// Chemin (`/jsonrpc` ou `/jsonrpc/...`).
+    /// Path (`/jsonrpc` or `/jsonrpc/...`).
     pub path: String,
-    /// En-têtes.
+    /// Headers.
     pub in_headers: Vec<(String, String)>,
-    /// Corps.
+    /// Body.
     pub body: Vec<u8>,
-    /// Adresse du client.
+    /// Client address.
     pub address: IpAddr,
 }
 
 impl std::fmt::Debug for HttpRequest {
-    /// Méthode, chemin, nombre d'en-têtes, taille du corps, adresse.
+    /// Method, path, number of headers, body size, address.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RequeteHttp")
             .field("methode", &self.method)
@@ -573,7 +573,7 @@ impl std::fmt::Debug for HttpRequest {
 }
 
 impl HttpRequest {
-    /// Valeur d'un cookie de l'en-tête `Cookie`. Fonction écrite.
+    /// Value of a cookie from the `Cookie` header. Written function.
     ///
     /// ```
     /// use nos_north::jsonrpc::HttpRequest;
@@ -603,7 +603,7 @@ impl HttpRequest {
     }
 }
 
-/// Une réponse HTTP de `/jsonrpc`. Le `Debug` ne montre ni en-têtes (`Set-Cookie`) ni corps.
+/// An HTTP response from `/jsonrpc`. The `Debug` shows neither headers (`Set-Cookie`) nor body.
 ///
 /// ```
 /// use nos_north::jsonrpc::HttpResponse;
@@ -613,16 +613,16 @@ impl HttpRequest {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpResponse {
-    /// Statut HTTP (200 même pour une erreur JSON-RPC ; table `status_http` pour les refus HTTP).
+    /// HTTP status (200 even for a JSON-RPC error; `status_http` table for HTTP refusals).
     pub status: u16,
-    /// En-têtes (`Content-Type: application/json`, `Set-Cookie`).
+    /// Headers (`Content-Type: application/json`, `Set-Cookie`).
     pub in_headers: Vec<(String, String)>,
-    /// Corps JSON.
+    /// JSON body.
     pub body: Vec<u8>,
 }
 
 impl std::fmt::Debug for HttpResponse {
-    /// Statut, nombre d'en-têtes, taille du corps.
+    /// Status, number of headers, body size.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReponseHttp")
             .field("statut", &self.status)
@@ -632,14 +632,14 @@ impl std::fmt::Debug for HttpResponse {
     }
 }
 
-/// L'état des sessions JSON-RPC, partagé entre les requêtes du serveur HTTPS. Il contient, par jeton
-/// de cookie : le numéro de session du `SessionRegistry`, l'identité authentifiée, le nombre de
-/// requêtes (borné par `max_requests_per_session`), l'instant du dernier accès (inactivité), les
-/// transactions logiques (`th`) avec leur base, leurs modifications en attente et leur commentaire,
-/// les requêtes de `start_query` et les canaux `comet`. Bornes : `sessions_jsonrpc_max` sessions,
-/// `transactions_logical_max` transactions par session. Le jeton n'est jamais écrit dans un
-/// journal ni un `Debug`. Les champs sont ajoutés par WP417 (aujourd'hui : jeton vers compteur de
-/// requêtes).
+/// The state of JSON-RPC sessions, shared between requests of the HTTPS
+/// server. It holds, per cookie token: the session number of the `SessionRegistry`, the
+/// authenticated identity, the number of requests (bounded by `max_requests_per_session`), the
+/// instant of last access (inactivity), the logical transactions (`th`) with
+/// their base, their pending changes and their comment, the requests of `start_query`
+/// and the `comet` channels. Bounds: `sessions_jsonrpc_max` sessions, `transactions_logical_max` transactions per
+/// session. The token is never written to a log nor to a `Debug`. The fields
+/// are added by WP417 (today: token to request counter).
 ///
 /// ```
 /// use nos_north::jsonrpc::JsonRpcState;
@@ -650,7 +650,7 @@ impl std::fmt::Debug for HttpResponse {
 #[derive(Default)]
 pub struct JsonRpcState {
     sessions: std::sync::Mutex<std::collections::HashMap<String, SessionRpc>>,
-    /// Instant de la dernière purge des sessions de CET état (pas du processus).
+    /// Instant of the last purge of the sessions of THIS state (not of the process).
     last_purge: std::sync::Mutex<Option<Instant>>,
 }
 
@@ -710,18 +710,18 @@ struct SessionRpc {
     last_access: Instant,
     transactions: std::collections::HashMap<u64, TransactionRpc>,
     queries: std::collections::HashMap<u64, QueryRpc>,
-    /// Sérialise, dans la session, « compter les détenteurs du verrou `candidate` puis le poser ou
-    /// le libérer » (jamais « vérifier » puis « poser » en deux temps séparés).
+    /// Serializes, in the session, "count the holders of lock `candidate`, then take or
+    /// release it" (never "check" then "take" in two separate steps).
     lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
-/// Avance d'une requête `run_query` appliquée seulement quand la réponse est sûre d'être envoyée.
+/// Advances a `run_query` request, applied only when the response is certain to be sent.
 struct AdvanceQuery {
     cookie: String,
     qh: u64,
     start: usize,
     end: usize,
 }
-/// Remet `commit_in_progress` à `false` dans tous les cas (succès, erreur, requête annulée).
+/// Resets `commit_in_progress` to `false` in all cases (success, error, cancelled request).
 struct CommitGuard<'a> {
     state: &'a JsonRpcState,
     cookie: &'a str,
@@ -741,7 +741,7 @@ impl Drop for CommitGuard<'_> {
         }
     }
 }
-/// Compte les octets JSON écrits sans les stocker.
+/// Counts the JSON bytes written without storing them.
 struct ByteCounter(usize);
 impl std::io::Write for ByteCounter {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
@@ -759,20 +759,20 @@ fn json_size(value: &Value) -> usize {
     }
     counter.0
 }
-/// Budget d'octets d'un résultat : la construction s'arrête dès qu'il est dépassé.
+/// Byte budget of a result: construction stops as soon as it is exceeded.
 struct Budget {
     remaining: usize,
     elements: usize,
 }
 impl Budget {
-    /// `template` : la réponse JSON-RPC complète avec un résultat vide (enveloppes comprises).
+    /// `template`: the full JSON-RPC response with an empty result (envelopes included).
     fn new(maximum: usize, template: &Value) -> Budget {
         Budget {
             remaining: maximum.saturating_sub(json_size(template)),
             elements: 0,
         }
     }
-    /// Compte un élément (virgule comprise) ; `false` si le budget est dépassé.
+    /// Counts an element (comma included); `false` if the budget is exceeded.
     fn add(&mut self, element: &Value) -> bool {
         let size = json_size(element).saturating_add(usize::from(self.elements > 0));
         if size > self.remaining {
@@ -794,12 +794,12 @@ static NEXT_TH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const MODIFICATIONS_TRANSACTION_MAX: usize = 256;
 const OPEN_REQUESTS_MAX: usize = 16;
-/// Octets de lignes qu'un `start_query` garde en mémoire au plus.
+/// Bytes of lines that a `start_query` keeps in memory at most.
 const STORAGE_REQUEST_MAX: usize = 64 * 1024 * 1024;
 const SESSION_PURGE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl std::fmt::Debug for JsonRpcState {
-    /// Le nombre de sessions seulement : jamais un jeton.
+    /// The number of sessions only: never a token.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EtatJsonRpc")
             .field("sessions", &self.session_count())
@@ -808,7 +808,7 @@ impl std::fmt::Debug for JsonRpcState {
 }
 
 impl JsonRpcState {
-    /// État vide. Fonction écrite.
+    /// Empty state. Written function.
     ///
     /// ```
     /// use nos_north::jsonrpc::JsonRpcState;
@@ -819,7 +819,7 @@ impl JsonRpcState {
         JsonRpcState::default()
     }
 
-    /// Nombre de sessions ouvertes (un verrou empoisonné compte pour zéro). Fonction écrite.
+    /// Number of open sessions (a poisoned lock counts as zero). Written function.
     ///
     /// ```
     /// use nos_north::jsonrpc::JsonRpcState;
@@ -831,9 +831,9 @@ impl JsonRpcState {
     }
 }
 
-/// Traite une requête HTTP vers `/jsonrpc` : vérifie la méthode (`POST`), lit le corps
-/// ([`parse_requests`]), authentifie par le cookie (sauf `login`), exécute chaque requête, écrit la
-/// réponse (un objet, ou un tableau pour un lot). Ne rend jamais d'erreur Rust. Corps : WP417.
+/// Processes an HTTP request to `/jsonrpc`: checks the method (`POST`), reads the body
+/// ([`parse_requests`]), authenticates by cookie (except `login`), executes each request, writes the
+/// response (an object, or an array for a batch). Never returns a Rust error. Body: WP417.
 ///
 /// ```no_run
 /// use nos_north::jsonrpc::{process, JsonRpcState, HttpRequest};
@@ -948,7 +948,7 @@ pub async fn process(
             )
         {
             too_huge = true;
-            // La réponse de cet élément est remplacée par `too_big` : aucune requête n'avance.
+            // The response of this item is replaced by `too_big`: no request advances.
             advanced.truncate(advanced_before);
             let rejected_size = response_size;
             response = json!({"jsonrpc":"2.0","id":id,"error":json_error(&app("rpc.request.too_big", "la limite de réponse du lot est dépassée"))});
@@ -960,7 +960,7 @@ pub async fn process(
                 .saturating_add(separator)
                 .saturating_add(response_size);
         } else if too_huge {
-            // Chaque élément après la limite reçoit explicitement `too_big`.
+            // Each item beyond the limit explicitly receives `too_big`.
             response_sizes = response_sizes
                 .saturating_add(separator)
                 .saturating_add(response_size);
@@ -1002,14 +1002,14 @@ pub async fn process(
         }
     } else {
         if !replaced_entry {
-            // La réponse est complète et sans `await` restant : les `run_query` avancent.
+            // The response is complete and has no `await` left: the `run_query` advance.
             apply_advanced(state, &advanced);
         }
         final_response
     }
 }
 
-/// Fait avancer les requêtes `run_query` dont la réponse part vraiment, dans l'ordre.
+/// Advances the `run_query` requests whose response is really sent, in order.
 fn apply_advanced(state: &JsonRpcState, advanced: &[AdvanceQuery]) {
     if advanced.is_empty() {
         return;
@@ -1393,7 +1393,7 @@ async fn execute(
                 );
             };
             let requires_candidate_lock = conf == "exclusive" && mode == "read_write";
-            // Compter les détenteurs puis poser le verrou : un seul à la fois dans la session.
+            // Count the holders, then take the lock: only one at a time in the session.
             let _lock_guard = if requires_candidate_lock {
                 let Some(guard) = guard_lock(state, &cookie).await else {
                     return (
@@ -1661,7 +1661,7 @@ async fn execute(
                                     })
                                     .collect(),
                             );
-                            // Construction arrêtée dès que le cumul dépasse la limite.
+                            // Construction stopped as soon as the cumulative total exceeds the limit.
                             if !budget.add(&row) {
                                 return (Err(response_too_large()), None);
                             }
@@ -1702,7 +1702,7 @@ async fn execute(
                                 .and_then(|n| n.value())
                                 .map(|v| json!({"value":v.canonical_form()}))
                                 .unwrap_or_else(|| json!({}));
-                            // Construction arrêtée dès que le cumul dépasse la limite.
+                            // Construction stopped as soon as the cumulative total exceeds the limit.
                             if !budget.add(&value) {
                                 return (Err(response_too_large()), None);
                             }
@@ -1713,7 +1713,7 @@ async fn execute(
                 }
                 RpcMethod::ShowConfig => {
                     let mut budget = budget_result(c, &r.id, &json!({"config":""}));
-                    // Parcours borné AVANT l'encodage : on ne construit pas un texte énorme.
+                    // Bounded traversal BEFORE encoding: we do not build a huge text.
                     if !sub_tree_fits_in(&node, &mut budget.remaining) {
                         return (Err(response_too_large()), None);
                     }
@@ -1744,7 +1744,7 @@ async fn execute(
                                     .map(|value| value.canonical_form())
                             })
                             .collect::<Vec<_>>();
-                        // Construction arrêtée dès que le cumul dépasse la limite.
+                        // Construction stopped as soon as the cumulative total exceeds the limit.
                         if !budget.add(&json!(keys)) {
                             return (Err(response_too_large()), None);
                         }
@@ -1801,7 +1801,7 @@ async fn execute(
             t.revisions_in_progress = t.revisions_in_progress.saturating_add(1);
             let mut working = t.current.clone();
             drop(ss);
-            // Arc::make_mut peut copier l'arbre complet : cette copie se fait hors du mutex global.
+            // Arc::make_mut may copy the entire tree: this copy is done outside the global mutex.
             let edit_result = modify_tree_rpc(
                 std::sync::Arc::make_mut(&mut working),
                 r.method,
@@ -2214,7 +2214,7 @@ async fn execute(
                 }
                 current.commit_in_progress = true;
             }
-            // Remet le drapeau à `false` dans tous les cas, même si la requête est abandonnée.
+            // Resets the flag to `false` in all cases, even if the request is abandoned.
             let _commit_guard = CommitGuard {
                 state,
                 cookie: &cookie,
@@ -2416,8 +2416,8 @@ async fn execute(
             };
             drop(ss);
             let limit = query_limit(p.get("limit").and_then(Value::as_u64));
-            // `query` : tout part dans UNE réponse, enveloppe comprise. `start_query` : les lignes sont
-            // servies par morceaux ; seul le total stocké (mémoire) est borné.
+            // `query`: everything goes in ONE response, envelope included. `start_query`: the lines are
+            // served in chunks; only the stored total (memory) is bounded.
             let mut budget = if r.method == RpcMethod::Query {
                 budget_result(c, &r.id, &json!({"results":[],"truncated":false}))
             } else {
@@ -2506,7 +2506,7 @@ async fn execute(
                 return (Err(invalid_params("transaction supprimée")), None);
             }
             drop(ss);
-            // Une avance déjà décidée plus tôt dans le même lot compte comme position courante.
+            // An advance already decided earlier in the same batch counts as the current position.
             let pos = advanced
                 .iter()
                 .rev()
@@ -2534,7 +2534,7 @@ async fn execute(
                 );
             }
             let out = rows.get(pos..end).unwrap_or(&[]).to_vec();
-            // La position n'avance qu'à l'envoi de la réponse (voir `apply_advanced`).
+            // The position only advances when the response is sent (see `apply_advanced`).
             advanced.push(AdvanceQuery {
                 cookie: cookie.clone(),
                 qh,
@@ -2663,8 +2663,8 @@ async fn execute(
     };
     (result, None)
 }
-/// Verrou de session pour « compter les détenteurs du verrou `candidate` puis le poser ou le
-/// libérer » ; `None` si la session n'existe plus.
+/// Session lock for "count the holders of lock `candidate`, then take or release it"; `None` if the
+/// session no longer exists.
 async fn guard_lock(
     state: &JsonRpcState,
     cookie: &str,
@@ -2685,8 +2685,8 @@ fn response_too_large() -> JsonRpcError {
     )
 }
 
-/// `true` si les textes (noms et valeurs) du sous-arbre tiennent dans `remaining` octets ; le
-/// parcours s'arrête dès que le total le dépasse. Le total est un minimum de la taille JSON.
+/// `true` if the texts (names and values) of the subtree fit in `remaining` bytes; the
+/// traversal stops as soon as the total exceeds it. The total is a minimum of the JSON size.
 fn sub_tree_fits_in(root: &nos_data::tree::NodeView<'_>, remaining: &mut usize) -> bool {
     let mut stack = vec![root.children()];
     let mut used = root.name().len();
@@ -2872,10 +2872,10 @@ async fn purge_expired_sessions(context: &ListenersContext, state: &JsonRpcState
         }
         *last = Some(now);
     }
-    // Le registre est relu SOUS le verrou des sessions : un `login` qui a déjà inséré sa session ici
-    // l'a d'abord enregistrée dans le registre, donc il y figure. On ne retire que ce que le
-    // registre dit fermé, ou que l'inactivité dit expiré, et jamais une session dont un commit
-    // est en cours.
+    // The registry is re-read UNDER the session lock: a `login` that has already inserted its session here
+    // has first registered it in the registry, so it is listed there. We only remove what the registry
+    // says is closed, or what inactivity says has expired, and never a session for which a commit is
+    // in progress.
     let removed_items = {
         let mut sessions = state
             .sessions
@@ -3158,7 +3158,7 @@ fn query_tree(
         if value_exceeded_message_size(&row, line_max) {
             return Err(());
         }
-        // Le cumul est borné pendant la construction : on s'arrête à la première ligne de trop.
+        // The total is bounded during construction: we stop at the first excess line.
         if !budget.add(&row) {
             if rows.is_empty() {
                 return Err(());
@@ -3181,8 +3181,8 @@ fn value_exceeded_message_size(value: &Value, maximum: usize) -> bool {
     json_size(value) > maximum
 }
 
-/// Budget d'une réponse JSON-RPC dont le résultat est construit ligne par ligne : plafond de
-/// réponse et de message, moins la taille de l'envelope (`template` = résultat vide).
+/// Budget of a JSON-RPC response whose result is built line by line: response and message cap,
+/// minus the size of the envelope (`template` = empty result).
 fn budget_result(c: &ListenersContext, id: &IdJsonRpc, template: &Value) -> Budget {
     let maximum = c
         .limits
@@ -3505,8 +3505,8 @@ mod tests {
     }
 }
 
-/// Tests de comportement : chacun passe par la vraie requête HTTP JSON-RPC (`process`) avec un
-/// cœur factice en mémoire (copié et réduit du banc de `tests/jsonrpc.rs`).
+/// Behavior tests: each one goes through the real JSON-RPC HTTP request (`process`) with an
+/// in-memory fake core (copied and reduced from the `tests/jsonrpc.rs` testbed).
 #[cfg(test)]
 mod behavior {
     use std::collections::{HashMap, HashSet};
@@ -3566,7 +3566,7 @@ module ex {
         DataPath::parse(text).expect("chemin de test valide")
     }
 
-    /// Texte de la note de l'entrée `i<n>` : 100 caractères, distincts d'une entrée à l'autre.
+    /// Text of the note of entry `i<n>`: 100 characters, distinct from one entry to another.
     fn note(n: usize) -> String {
         format!("i{n}{}", "x".repeat(97))
     }
@@ -3612,8 +3612,8 @@ module ex {
         session_ends: Vec<u32>,
     }
 
-    /// Cœur en mémoire. `apply_plan` peut être suspendu par le test ; `set_lock` cède la
-    /// main une fois, pour que deux requêtes d'une même session s'entrelacent.
+    /// In-memory core. `apply_plan` can be suspended by the test; `set_lock` yields once, so that
+    /// two requests of the same session interleave.
     struct TestCore {
         schema: Arc<YangContext>,
         state: Mutex<CoreState>,
@@ -4048,7 +4048,7 @@ module ex {
             }
         }
 
-        /// Même cœur et même registre de sessions, mais un autre `JsonRpcState`.
+        /// Same core and same session registry, but another `JsonRpcState`.
         fn other_state(&self) -> Bench {
             Bench {
                 ctx: self.ctx.clone(),
@@ -4058,7 +4058,7 @@ module ex {
             }
         }
 
-        /// Un `POST /jsonrpc` : la réponse HTTP et son corps JSON.
+        /// A `POST /jsonrpc`: the HTTP response and its JSON body.
         async fn post(&self, cookie: Option<&str>, body: &Value) -> (HttpResponse, Value) {
             let mut in_headers = vec![("Content-Type".to_owned(), "application/json".to_owned())];
             if let Some(c) = cookie {
@@ -4161,14 +4161,14 @@ module ex {
         let bench = Bench::new();
         let c = bench.connect("alice").await;
         let th = bench.trans_write(&c).await;
-        // Le 3e élément n'est pas une chaîne : tout le `set_value` est refusé.
+        // The 3rd item is not a string: the whole `set_value` is refused.
         let r = bench
             .set_value(&c, th, "/ex:top/tag", json!(["a", "b", 3]))
             .await;
         assert_eq!(error_type(&r), "rpc.method.failed");
         let changes = bench.rpc(&c, "get_trans", json!({"th": th})).await;
         assert_eq!(ok(&changes)["changes"], json!([]));
-        // Un tableau dont un élément contient `'` ET `"` n'est pas représentable : refusé.
+        // An array in which one item contains `'` AND `"` is not representable: refused.
         let r = bench
             .set_value(&c, th, "/ex:top/tag", json!(["a", "x'y\"z"]))
             .await;
@@ -4179,7 +4179,7 @@ module ex {
         ok(&bench.rpc(&c, "commit", json!({"th": th})).await);
         assert!(bench.core.tag_values().is_empty(), "arbre modifié");
 
-        // Une valeur contenant `'` est acceptée de bout en bout.
+        // A value containing `'` is accepted end to end.
         let th = bench.trans_write(&c).await;
         ok(&bench
             .set_value(&c, th, "/ex:top/tag", json!(["it's", "b"]))
@@ -4201,13 +4201,13 @@ module ex {
         let holding = bench.core.holding_candidate();
         assert!(holding.is_some(), "alice devrait tenir candidate");
         let private_entry = bench.trans_write(&a).await;
-        // `limit` sous `floor` : la validation échoue (règle `must`).
+        // `limit` under `floor`: validation fails (rule `must`).
         ok(&bench
             .set_value(&a, private_entry, "/ex:top/limit", json!("5"))
             .await);
         let failure = bench.validate(&a, private_entry).await;
         assert!(failure.get("error").is_some(), "validation attendue en échec");
-        // Le verrou de la transaction exclusive tient toujours : bob ne peut pas le prendre.
+        // The lock of the exclusive transaction still holds: bob cannot take it.
         assert_eq!(bench.core.holding_candidate(), holding);
         let r = bench
             .rpc(
@@ -4228,7 +4228,7 @@ module ex {
         let th = bench.trans_write(&c).await;
         ok(&bench.set_value(&c, th, "/ex:top/name", json!("x")).await);
         ok(&bench.validate(&c, th).await);
-        // Un `set_value` arrive APRÈS la validation.
+        // A `set_value` arrives AFTER validation.
         ok(&bench.set_value(&c, th, "/ex:top/floor", json!("20")).await);
         let r = bench.rpc(&c, "commit", json!({"th": th})).await;
         assert!(r.get("error").is_some(), "commit non refusé : {r}");
@@ -4237,7 +4237,7 @@ module ex {
             bench.core.running_text("/ex:top/name").as_deref(),
             Some("alpha")
         );
-        // Rien n'est perdu : après une nouvelle validation, les DEUX changements partent.
+        // Nothing is lost: after a new validation, BOTH changes are sent.
         ok(&bench.validate(&c, th).await);
         ok(&bench.rpc(&c, "commit", json!({"th": th})).await);
         assert_eq!(
@@ -4259,7 +4259,7 @@ module ex {
             ..ListenerLimits::default()
         };
         let bench = Bench::with_limits(limits);
-        // Un gros registre rend la lecture de l'instantané lente : la fenêtre de course s'élargit.
+        // A large registry makes reading the snapshot slow: the race window widens.
         let identity = Identity::new_value(
             "zz",
             Method::Password,
@@ -4291,7 +4291,7 @@ module ex {
                     })
                 });
                 barrier.wait();
-                // Cette requête déclenche la purge de l'état.
+                // This request triggers the purge of the state.
                 let r = rt.block_on(turn.rpc(&principal, "get_trans", json!({})));
                 assert!(r.get("result").is_some(), "{r}");
                 logins.join().expect("thread des logins")
@@ -4321,10 +4321,10 @@ module ex {
         std::thread::sleep(Duration::from_millis(250));
         let frais1 = rt.block_on(banc1.connect("bob"));
         let frais2 = rt.block_on(banc2.connect("bob"));
-        // La requête du premier état déclenche SA purge : la vieille session disparaît.
+        // The request of the first state triggers ITS purge: the old session disappears.
         ok(&rt.block_on(banc1.rpc(&frais1, "get_trans", json!({}))));
         assert_eq!(banc1.state.session_count(), 1);
-        // La purge du premier état ne doit pas empêcher celle du second.
+        // The purge of the first state must not prevent that of the second.
         ok(&rt.block_on(banc2.rpc(&frais2, "get_trans", json!({}))));
         assert_eq!(banc2.state.session_count(), 1);
         assert_eq!(banc1.core.state().session_ends.len(), 2);
@@ -4345,7 +4345,7 @@ module ex {
             () = bench.core.apply_start.notified() => {}
             r = &mut commit => panic!("commit terminé trop tôt : {r}"),
         }
-        // Le commit est en cours dans le cœur : la transaction ne peut pas être supprimée.
+        // The commit is in progress in the core: the transaction cannot be deleted.
         let r = bench.rpc(&c, "delete_trans", json!({"th": th})).await;
         assert_eq!(error_type(&r), "trans.conflict");
         bench.core.apply_released.notify_one();
@@ -4366,7 +4366,7 @@ module ex {
         ok(&bench.set_value(&c, th, "/ex:top/name", json!("x")).await);
         ok(&bench.validate(&c, th).await);
         bench.core.block_apply.store(true, Ordering::SeqCst);
-        // Le client part : la requête de commit est abandonnée pendant `apply_plan`.
+        // The client leaves: the commit request is abandoned during `apply_plan`.
         let abandoned = tokio::time::timeout(
             Duration::from_millis(100),
             bench.rpc(&c, "commit", json!({"th": th})),
@@ -4374,7 +4374,7 @@ module ex {
         .await;
         assert!(abandoned.is_err(), "le commit aurait dû rester bloqué");
         assert_eq!(bench.core.call_count("appliquer_plan"), 0);
-        // Le drapeau « commit en cours » est retombé : l'écriture est acceptée.
+        // The "commit in progress" flag has been cleared: the write is accepted.
         ok(&bench.set_value(&c, th, "/ex:top/floor", json!("20")).await);
         bench.core.block_apply.store(false, Ordering::SeqCst);
         ok(&bench.validate(&c, th).await);
@@ -4393,7 +4393,7 @@ module ex {
         let (r1, r2) = tokio::join!(bench.trans_exclusive(&c), bench.trans_exclusive(&c));
         assert_ne!(r1, r2);
         assert_eq!(bench.core.call_count("poser_verrou"), 1);
-        // Supprimer la première ne libère pas le verrou : la seconde le tient encore.
+        // Deleting the first does not release the lock: the second one still holds it.
         ok(&bench.rpc(&c, "delete_trans", json!({"th": r1})).await);
         assert!(bench.core.holding_candidate().is_some());
         assert_eq!(bench.core.call_count("liberer_verrou"), 0);
@@ -4402,7 +4402,7 @@ module ex {
         assert_eq!(bench.core.call_count("liberer_verrou"), 1);
     }
 
-    /// Réponse JSON-RPC complète d'un `run_query` de `n` lignes (id 1), pour calibrer les limites.
+    /// Complete JSON-RPC response of a `run_query` of `n` lines (id 1), to calibrate the limits.
     fn run_query_response_size(lines: usize) -> usize {
         let rows: Vec<Value> = (1..=lines).map(|n| json!([note(n)])).collect();
         super::json_size(
@@ -4443,8 +4443,8 @@ module ex {
             )
             .await;
         let outcome = ok(&r);
-        // Quatre lignes de 104 octets ne tiennent pas : les deux premières partent, `truncated`
-        // l'annonce, et la réponse tient dans le plafond.
+        // Four lines of 104 bytes do not fit: the first two are sent, `truncated`
+        // announces it, and the response fits within the cap.
         assert_eq!(outcome["results"].as_array().map(Vec::len), Some(2));
         assert_eq!(outcome["truncated"], json!(true));
     }
@@ -4452,7 +4452,7 @@ module ex {
     // exigence: NSO-NB-JSONRPC-15
     #[tokio::test]
     async fn run_query_counts_envelope_and_loses_no_line() {
-        // Deux lignes tiendraient seules, mais pas avec l'enveloppe `{"results":…,"truncated":…}`.
+        // Two lines would fit on their own, but not with the envelope `{"results":…,"truncated":…}`.
         let limits = ListenerLimits {
             max_response_size: run_query_response_size(2) - 5,
             ..ListenerLimits::default()
@@ -4474,8 +4474,8 @@ module ex {
         assert_eq!(received_items.len(), 4, "des lignes ont été perdues : {received_items:?}");
     }
 
-    /// Un lot de deux `run_query` sous un plafond de réponse `maximum`, puis des `run_query`
-    /// simples jusqu'à la fin : rend les lignes reçues et le corps du lot.
+    /// A batch of two `run_query` under a response cap `maximum`, then `run_query`
+    /// simple ones up to the end: returns the received lines and the batch body.
     async fn batch_two_run_query(maximum: usize) -> (HashSet<String>, Value) {
         let limits = ListenerLimits {
             max_response_size: maximum,
@@ -4510,8 +4510,8 @@ module ex {
     // exigence: NSO-NB-JSONRPC-15
     #[tokio::test]
     async fn run_query_advances_only_if_response_is_sent() {
-        // 1. La seconde réponse du lot dépasse le plafond : elle devient `too_big` (le lot part) ;
-        //    sa position ne doit pas avancer.
+        // 1. The second response of the batch exceeds the cap: it becomes `too_big` (the batch is sent);
+        //    its position must not advance.
         let batch_error = super::json_size(&json!({
             "jsonrpc":"2.0","id":2,
             "error":super::json_error(&super::app(
@@ -4523,8 +4523,8 @@ module ex {
             batch_two_run_query(run_query_response_size(2) + batch_error + 3).await;
         assert_eq!(response[1]["error"]["type"], json!("rpc.request.too_big"));
         assert_eq!(received_items.len(), 4, "des lignes ont été perdues : {received_items:?}");
-        // 2. Tout le lot dépasse le plafond : il est remplacé par `[]`, rien n'est envoyé, et
-        //    aucune position n'avance.
+        // 2. The whole batch exceeds the cap: it is replaced by `[]`, nothing is sent, and
+        //    no position advances.
         let (received_items, response) = batch_two_run_query(run_query_response_size(2) + 20).await;
         assert_eq!(response, json!([]));
         assert_eq!(received_items.len(), 4, "des lignes ont été perdues : {received_items:?}");
@@ -4540,12 +4540,12 @@ module ex {
         let bench = Bench::with_limits(limits);
         let c = bench.connect("alice").await;
         let th = bench.trans_write(&c).await;
-        // `show_config` de tout `/example:top` dépasse 200 octets : refusé sans encoder.
+        // `show_config` of all `/example:top` exceeds 200 bytes: refused without encoding.
         let r = bench
             .rpc(&c, "show_config", json!({"th":th,"path":"/ex:top"}))
             .await;
         assert_eq!(error_type(&r), "rpc.request.too_big");
-        // Des feuilles lues en nombre : le cumul dépasse 200 octets.
+        // Leaves read in count: the cumulative total exceeds 200 bytes.
         let leaves: Vec<Value> = (0..40).map(|_| json!("name")).collect();
         let r = bench
             .rpc(
@@ -4555,7 +4555,7 @@ module ex {
             )
             .await;
         assert_eq!(error_type(&r), "rpc.request.too_big");
-        // Les clés de la liste : quatre entrées tiennent ; avec un plafond plus bas non.
+        // The keys of the list: four entries fit; with a lower cap they do not.
         let r = bench
             .rpc(&c, "get_list_keys", json!({"th":th,"path":"/ex:top/item"}))
             .await;

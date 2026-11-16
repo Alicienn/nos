@@ -1,40 +1,40 @@
-//! Inventaire des équipements (contrat WP105, J1).
+//! Inventory of devices (WP105 contract, J1).
 //!
-//! L'inventaire est la liste des équipements gérés (`NSO-DEVICE-ARBRE-01`). Il est **persisté dans
-//! `nos-store`** : chaque ajout ou retrait est un commit du journal portant un changement
-//! `DeviceChange::Record`. La fiche est encodée par [`encode_record`] (format déterministe
-//! décrit ci-dessous, sans nouvelle dépendance) et ne contient **jamais un secret** : seuls les
-//! **noms** des variables d'environnement qui portent l'utilisateur et le mot de passe y figurent
-//! (J1 ; le chiffrement des identifiants est prévu en J2, WP215).
+//! The inventory is the list of managed devices (`NSO-DEVICE-ARBRE-01`). It is **persisted in
+//! `nos-store`**: each addition or removal is a log commit carrying a change `DeviceChange::Record`.
+//! The record is encoded by [`encode_record`] (deterministic format described below, with
+//! no new dependency) and never contains **a secret**: only the **names** of
+//! the environment variables carrying the user and the password appear in it
+//! (J1; credential encryption is planned for J2, WP215).
 //!
-//! ## Règles
+//! ## Rules
 //!
-//! - Le nom est un `DeviceId` (1 à 64 caractères parmi `[A-Za-z0-9._-]`, jamais de `/`) ; il sert
-//!   de clé dans le magasin. Un nom refusé donne [`DeviceError::InvalidName`].
-//! - Le nom est unique et sensible à la casse (`NSO-DEVICE-ARBRE-02`) ; un doublon donne
-//!   [`DeviceError::Duplicate`].
-//! - `host` est obligatoire (`NSO-DEVICE-ARBRE-03`) ; `port` vaut 830 par défaut
-//!   (`NSO-DEVICE-ARBRE-04`, [`DEFAULT_PORT`]) ; `profile` désigne le type d'équipement et le
-//!   protocole sud (`NSO-DEVICE-ARBRE-05`) : en J1, le nom d'un profil de `nos-connect`.
-//! - Aucune limite sur le nombre d'équipements. J1 en exerce un seul.
-//! - `capabilities` est la liste des URI du dernier `<hello>` reçu (vide avant la première connexion
-//!   réussie). Elle sert à calculer les `EffectiveSettings` **sans connexion** (contrat `nos-connect`
-//!   §6.2) : voir [`Device::offline_settings`] et [`Inventory::memorize_capabilities`].
+//! - The name is a `DeviceId` (1 to 64 characters from `[A-Za-z0-9._-]`, never `/`);
+//!   it serves as the key in the store. A refused name gives [`DeviceError::InvalidName`].
+//! - The name is unique and case-sensitive
+//!   (`NSO-DEVICE-ARBRE-02`); a duplicate gives [`DeviceError::Duplicate`].
+//! - `host` is mandatory (`NSO-DEVICE-ARBRE-03`); `port` is 830 by default (`NSO-DEVICE-ARBRE-04`,
+//!   [`DEFAULT_PORT`]); `profile` designates the device type and the southbound
+//!   protocol (`NSO-DEVICE-ARBRE-05`): in J1, the name of a profile of `nos-connect`.
+//! - No limit on the number of devices. J1 exercises only one.
+//! - `capabilities` is the list of URIs of the last `<hello>` received (empty before
+//!   the first successful connection). It serves to compute the `EffectiveSettings`
+//!   **without connection** (`nos-connect` contract §6.2): see [`Device::offline_settings`] and [`Inventory::memorize_capabilities`].
 //!
-//! ## Validation (`Device::validate`, appelée par `add`)
+//! ## Validation (`Device::validate`, called by `add`)
 //!
-//! Dans cet ordre, la première règle violée donne [`DeviceError::InventoryInvalid`] :
-//! 1. `host` : 1 à 255 octets, aucun caractère de contrôle, espace ni `/` ;
-//! 2. `port` : différent de 0 ;
-//! 3. `profile` : non vide ;
-//! 4. noms de variables (utilisateur, mot de passe) : forme `[A-Za-z_][A-Za-z0-9_]*` ;
-//! 5. `fingerprint_host` : non vide, sans caractère de contrôle (le **format** `SHA256:…` est contrôlé
-//!    par `nos-connect` avant toute connexion ; M5 ne le contrôle pas, pour ne pas dupliquer la règle) ;
-//! 6. `capabilities` : aucune entrée vide, aucun caractère de contrôle. Ce contrôle ne vaut que pour
-//!    `add` : les capacités venues de M6 (synchronisation, `memorize_capabilities`) sont
-//!    acceptées telles quelles, pour qu'une synchronisation réussie n'échoue jamais ensuite.
+//! In this order, the first violated rule gives [`DeviceError::InventoryInvalid`]:
+//! 1. `host`: 1 to 255 bytes, no control character, no space nor `/`;
+//! 2. `port`: different from 0;
+//! 3. `profile`: non-empty;
+//! 4. variable names (user, password): `[A-Za-z_][A-Za-z0-9_]*` form;
+//! 5. `fingerprint_host`: non-empty, without control character (the **format** `SHA256:…` is checked by
+//!    `nos-connect` before any connection; M5 does not check it, to avoid duplicating the rule);
+//! 6. `capabilities`: no empty entry, no control character. This check applies only to
+//!    `add`: the capabilities coming from M6 (synchronization, `memorize_capabilities`) are accepted
+//!    as they are, so that a successful synchronization never fails afterwards.
 //!
-//! ## Format de la fiche (version 1)
+//! ## Record format (version 1)
 //!
 //! ```text
 //! "NOSEQ" (5 octets) | version u8 = 1
@@ -44,21 +44,21 @@
 //! texte = longueur u32 petit-boutiste, puis octets UTF-8
 //! ```
 //!
-//! NoneValue byte après current dernière capacité. Tag de source 2 (J2, WP203) : identifiers chiffrés,
-//! `2 | n u32 small-boutiste | n bytes` à current place de `user` and `password` ; les tags 3 and
-//! next_items sont réservés ; item record without identifiers chiffrés guard les bytes de J1 (tag 1). Le
-//! décodeur ne réserve never de mémoire d'après item length annoncée (`n` est borné by les bytes
-//! remaining_entries). One byte who ne respects step le format donne [`DeviceError::CorruptRecord`],
-//! never one `panic!`.
+//! No byte after the last capability. Source tag 2 (J2, WP203):
+//! encrypted credentials, `2 | n u32 small-boutiste | n bytes` instead of `user` and `password`; tags 3 and
+//! above are reserved; a record without encrypted credentials keeps
+//! the J1 bytes (tag 1). The decoder never reserves memory based on
+//! an announced length (`n` is bounded by the remaining bytes). A
+//! byte that does not respect the format gives [`DeviceError::CorruptRecord`], never a `panic!`.
 //!
-//! ## Atomicité
+//! ## Atomicity
 //!
-//! `add`, `remove` and `memorize_capabilities` font leur vérification **and** leur écriture sub item
-//! même transaction d'écriture du store. Procédé : open `Store::writing()`, read current record by
-//! `Store::read_record` **inside le même thread**, puis `TransactionWrite::add` and `validate`
-//! (le store refused item second écriture inside le même thread and wait celle d'one other thread : two
-//! additions concurrents du même name, one only réussit). M5 appelle le store directement
-//! (calls bloquants courts) : l'appelant fournit one runtime tokio multi-thread.
+//! `add`, `remove` and `memorize_capabilities` perform their check **and** their write under a single
+//! store write transaction. Procedure: open `Store::writing()`, read the record by `Store::read_record` **in
+//! the same thread**, then `TransactionWrite::add` and `validate` (the store refuses a second write in
+//! the same thread and waits for the one of another thread: two concurrent
+//! additions of the same name, only one succeeds). M5 calls the store directly
+//! (short blocking calls): the caller provides a multi-threaded tokio runtime.
 //!
 //! ```no_run
 //! use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants};
@@ -94,16 +94,16 @@ use nos_store::engine::{DeviceChange, Timestamp, DeviceId, Store, CommitNumber};
 use crate::errors::DeviceError;
 use crate::identifiers::{MasterKey, EncryptedCredentials};
 
-/// Port NETCONF par défaut (830, `NSO-DEVICE-ARBRE-04`).
+/// Default NETCONF port (830, `NSO-DEVICE-ARBRE-04`).
 pub const DEFAULT_PORT: u16 = NETCONF_DEFAULT_PORT;
 
 const MAGIC_RECORD: &[u8; 5] = b"NOSEQ";
 const VERSION_RECORD: u8 = 1;
 const TAG_SOURCE_ENVIRONMENT: u8 = 1;
-/// Tag de fiche des identifiants chiffrés (J2, WP203) : `2 | n u32 LE | n bytes` (nonce, chiffré, étiquette).
+/// Encrypted credentials record tag (J2, WP203): `2 | n u32 LE | n bytes` (nonce, ciphertext, tag).
 const TAG_SOURCE_DIGITS: u8 = 2;
 
-/// Vérifie la validité d'un nom de variable d'environnement : `[A-Za-z_][A-Za-z0-9_]*`.
+/// Checks the validity of an environment variable name: `[A-Za-z_][A-Za-z0-9_]*`.
 fn is_valid_variable_name(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
@@ -113,11 +113,11 @@ fn is_valid_variable_name(name: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// D'où viennent l'utilisateur et le mot de passe SSH d'un équipement.
+/// Where the device's SSH user and password come from.
 ///
-/// J1 : seulement des variables d'environnement (catalogue §6.8). Ce type ne porte que des
-/// **noms** de variables ; ses `Debug` et `Display` n'affichent jamais une valeur (elles ne sont
-/// pas lues ici).
+/// J1: only environment variables (catalog §6.8). This
+/// type carries only variable **names**; its `Debug` and
+/// `Display` never display a value (they are not read here).
 ///
 /// ```
 /// use nos_devices::inventory::CredentialsSource;
@@ -130,21 +130,21 @@ fn is_valid_variable_name(name: &str) -> bool {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CredentialsSource {
-    /// Variables d'environnement lues au moment de la connexion.
+    /// Environment variables read at connection time.
     Environment {
-        /// Nom de la variable qui porte l'utilisateur.
+        /// Name of the variable carrying the user.
         user: String,
-        /// Nom de la variable qui porte le mot de passe.
+        /// Name of the variable carrying the password.
         password: String,
     },
-    /// **J2** : utilisateur et mot de passe **chiffrés** (AES-256-GCM, voir `identifiers`), stockés
-    /// dans la fiche (tag 2). `Debug` n'écrit qu'une taille.
+    /// **J2**: encrypted user and password (AES-256-GCM, see `identifiers`),
+    /// stored in the record (tag 2). `Debug` writes only a size.
     Digits(EncryptedCredentials),
 }
 
 impl fmt::Display for CredentialsSource {
-    /// `variables d'environment <U> (user) and <P> (word de password)` : des noms, jamais des
-    /// valeurs.
+    /// `variables d'environment <U> (user) and <P> (word de password)`: names, never
+    /// values.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CredentialsSource::Environment {
@@ -159,11 +159,11 @@ impl fmt::Display for CredentialsSource {
     }
 }
 
-/// Modification d'une fiche d'équipement (`Inventory::modify`). Chaque champ `Some` remplace la
-/// valeur actuelle ; `None` la laisse **telle quelle** (octets identiques). `Default` : aucune
-/// modification. Les capacités ne se modifient pas ici (`memorize_capabilities`).
+/// Modification of a device record (`Inventory::modify`). Each `Some` field replaces
+/// the current value; `None` leaves it **as is** (identical bytes).
+/// `Default`: no change. Capabilities are not modified here (`memorize_capabilities`).
 ///
-/// `Debug` n'écrit jamais d'octet de secret (`CredentialsSource::Digits` n'écrit qu'une taille).
+/// `Debug` never writes a secret byte (`CredentialsSource::Digits` writes only a size).
 ///
 /// ```
 /// use nos_devices::inventory::DeviceModification;
@@ -173,23 +173,23 @@ impl fmt::Display for CredentialsSource {
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeviceModification {
-    /// Nouvelle adresse (mêmes règles que `Device::validate`).
+    /// New address (same rules as `Device::validate`).
     pub host: Option<String>,
-    /// Nouveau port (≠ 0).
+    /// New port (≠ 0).
     pub port: Option<u16>,
-    /// Nouveau profil (doit figurer dans `known_profiles`).
+    /// New profile (must appear in `known_profiles`).
     pub profile: Option<String>,
-    /// Nouvelle empreinte de clé d'hôte.
+    /// New host key fingerprint.
     pub fingerprint_host: Option<String>,
-    /// Nouvelle source d'identifiants (typiquement `CredentialsSource::Digits`, produite par
-    /// `encrypt`).
+    /// New credentials source (typically
+    /// `CredentialsSource::Digits`, produced by `encrypt`).
     pub identifiers: Option<CredentialsSource>,
 }
 
-/// Une fiche d'équipement de l'inventaire.
+/// A device record of the inventory.
 ///
-/// Aucun champ ne porte un secret. `Debug` est dérivé et `Display` écrit
-/// `<id> (<host>:<port>, profile <profile>)`.
+/// No field carries a secret. `Debug`
+/// is derived and `Display` writes `<id> (<host>:<port>, profile <profile>)`.
 ///
 /// ```no_run
 /// use nos_devices::inventory::{Device, CredentialsSource};
@@ -211,33 +211,33 @@ pub struct DeviceModification {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
-    /// Nom unique (clé du magasin).
+    /// Unique name (store key).
     pub id: DeviceId,
-    /// Adresse IP ou nom d'hôte de l'interface de gestion (`NSO-DEVICE-ARBRE-03`).
+    /// IP address or host name of the management interface (`NSO-DEVICE-ARBRE-03`).
     pub host: String,
-    /// Port TCP ; 830 par défaut.
+    /// TCP port; 830 by default.
     pub port: u16,
-    /// Nom du profil `nos-connect` de l'équipement.
+    /// Name of the device `nos-connect` profile.
     pub profile: String,
-    /// D'où viennent l'utilisateur et le mot de passe (des noms de variables).
+    /// Where the user and password come from (variable names).
     pub identifiers: CredentialsSource,
-    /// Empreinte attendue de la clé d'hôte SSH, au format d'OpenSSH (`SHA256:…`). La clé d'hôte est
-    /// toujours vérifiée avant l'authentification (`nos-connect`, invariant C3).
+    /// Expected SSH host key fingerprint, in OpenSSH format (`SHA256:…`). The host
+    /// key is always checked before authentication (`nos-connect`, invariant C3).
     pub fingerprint_host: String,
-    /// URI des capacités du dernier `<hello>` reçu, dans l'ordre reçu ; vide avant la première
-    /// connexion réussie.
+    /// URIs of the capabilities of the last `<hello>` received, in the order
+    /// received; empty before the first successful connection.
     pub capabilities: Vec<String>,
 }
 
 impl Device {
-    /// Construit une fiche : port [`DEFAULT_PORT`], `capabilities` vide. Valide le nom avec
-    /// [`device_name`] ; ne valide **pas** les autres champs (c'est le rôle de
-    /// [`Device::validate`], appelée par `Inventory::add`).
+    /// Builds a record: port [`DEFAULT_PORT`], `capabilities` empty. Validates the
+    /// name with [`device_name`]; does **not** validate the other fields
+    /// (that is the role of [`Device::validate`], called by `Inventory::add`).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`DeviceError::InvalidName`] (nom vide, de plus de 64 caractères, ou avec un caractère
-    /// hors `[A-Za-z0-9._-]`).
+    /// [`DeviceError::InvalidName`] (empty name, more than 64 characters,
+    /// or with a character outside `[A-Za-z0-9._-]`).
     ///
     /// ```no_run
     /// use nos_devices::inventory::{Device, CredentialsSource, DEFAULT_PORT};
@@ -276,7 +276,7 @@ impl Device {
         })
     }
 
-    /// Remplace le port.
+    /// Replaces the port.
     ///
     /// ```no_run
     /// # fn exemple(r1: nos_devices::inventory::Device) {
@@ -289,7 +289,7 @@ impl Device {
         self
     }
 
-    /// Remplace les capacités du dernier `<hello>`.
+    /// Replaces the capabilities of the last `<hello>`.
     ///
     /// ```no_run
     /// # fn exemple(r1: nos_devices::inventory::Device) {
@@ -302,11 +302,11 @@ impl Device {
         self
     }
 
-    /// Contrôle les champs (règles et ordre : documentation du module).
+    /// Checks the fields (rules and order: module documentation).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`DeviceError::InventoryInvalid`], dont `reason` commence par `équipement <id> :`.
+    /// [`DeviceError::InventoryInvalid`], of which `reason` begins with `équipement <id> :`.
     ///
     /// ```no_run
     /// # fn exemple(r1: nos_devices::inventory::Device) -> Result<(), nos_devices::errors::DeviceError> {
@@ -361,7 +361,7 @@ impl Device {
                     });
                 }
             }
-            // J2 : un chiffré n'a pas de forme à contrôler ici (contrôlé au déchiffrement).
+            // J2: an encrypted value has no format to check here (checked at decryption).
             CredentialsSource::Digits(_) => {}
         }
 
@@ -384,17 +384,17 @@ impl Device {
         Ok(())
     }
 
-    /// Calcule les réglages effectifs **sans connexion**, d'après les capacités mémorisées du
-    /// dernier `<hello>` : `Capabilities::from_uris(&self.capabilities)` puis
-    /// `profile.effective_settings(..)`. Fonction pure, aucune entrée-sortie. Le résultat est celui
-    /// que la session aurait donné (contrat `nos-connect` §6.2 : les deux voies donnent les mêmes
-    /// réglages) tant que l'équipement n'a pas changé de capacités.
+    /// Computes the effective settings **without connection**, from the
+    /// capabilities stored at the last `<hello>`: `Capabilities::from_uris(&self.capabilities)` then `profile.effective_settings(..)`. Pure
+    /// function, no I/O. The result is the one the session would have
+    /// produced (contract `nos-connect` §6.2: both paths give the same settings)
+    /// as long as the device's capabilities have not changed.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Dans cet ordre : [`DeviceError::IncompatibleProfile`] si `profile.name != self.profile` ;
-    /// [`DeviceError::UnknownCapabilities`] si `capabilities` est vide ; puis, pour une erreur de
-    /// `nos-connect` (capacité mal formée, cible `candidate` sans `:candidate`…),
+    /// In this order: [`DeviceError::IncompatibleProfile`] if `profile.name != self.profile`;
+    /// [`DeviceError::UnknownCapabilities`] if `capabilities` is empty; then, for an error of
+    /// `nos-connect` (malformed capability, target `candidate` without `:candidate`…),
     /// [`DeviceError::from_connection`].
     ///
     /// ```no_run
@@ -436,7 +436,7 @@ impl Device {
 }
 
 impl fmt::Display for Device {
-    /// `<id> (<host>:<port>, profile <profile>)`. Pas de secret, pas de nom de variable.
+    /// `<id> (<host>:<port>, profile <profile>)`. No secret, no variable name.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
@@ -446,11 +446,11 @@ impl fmt::Display for Device {
     }
 }
 
-/// Valide un nom d'équipement avec `DeviceId::new`.
+/// Validates a device name with `DeviceId::new`.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`DeviceError::InvalidName`] avec le nom reçu et la raison de `nos-store`.
+/// [`DeviceError::InvalidName`] with the received name and the reason for `nos-store`.
 ///
 /// ```no_run
 /// use nos_devices::inventory::device_name;
@@ -472,8 +472,8 @@ fn write_text(buf: &mut Vec<u8>, s: &str) {
     buf.extend_from_slice(bytes);
 }
 
-/// Encode une fiche (format : documentation du module). Déterministe : mêmes champs, mêmes octets.
-/// Ne contrôle rien (voir [`Device::validate`]).
+/// Encodes a record (format: see the module documentation). Deterministic: same fields, same bytes.
+/// Checks nothing (see [`Device::validate`]).
 ///
 /// ```no_run
 /// # fn exemple(r1: &nos_devices::inventory::Device) -> Result<(), nos_devices::errors::DeviceError> {
@@ -575,13 +575,13 @@ impl<'a> RecordReader<'a> {
     }
 }
 
-/// Décode une fiche lue sous la clé `id`.
+/// Decodes a record read under the key `id`.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`DeviceError::CorruptRecord`] (avec `id`) : magie ou version inconnue, tag de source
-/// inconnu, longueur qui dépasse les octets restants, UTF-8 invalide, octets en trop, ou nom dans
-/// la fiche différent de `id`. Jamais de `panic!`.
+/// [`DeviceError::CorruptRecord`] (with `id`): unknown magic or version, unknown source tag,
+/// length exceeding the remaining bytes, invalid UTF-8, extra
+/// bytes, or a name in the record different from `id`. Never `panic!`.
 ///
 /// ```no_run
 /// use nos_devices::inventory::decode_record;
@@ -665,7 +665,7 @@ pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError>
     })
 }
 
-/// Vue sur le magasin qui tient l'inventaire. Se copie librement (une référence).
+/// View on the store that holds the inventory. Freely copyable (a reference).
 ///
 /// ```no_run
 /// use nos_devices::inventory::Inventory;
@@ -683,7 +683,7 @@ pub struct Inventory<'m> {
 }
 
 impl<'m> Inventory<'m> {
-    /// Ouvre l'inventaire d'un magasin. Ne lit rien.
+    /// Opens a store's inventory. Reads nothing.
     ///
     /// ```no_run
     /// # fn exemple(store: &nos_store::engine::Store) {
@@ -694,7 +694,7 @@ impl<'m> Inventory<'m> {
         Inventory { store }
     }
 
-    /// Le magasin sous-jacent.
+    /// The underlying store.
     ///
     /// ```no_run
     /// # fn exemple(inventory: nos_devices::inventory::Inventory<'_>) {
@@ -705,17 +705,17 @@ impl<'m> Inventory<'m> {
         self.store
     }
 
-    /// Ajoute un équipement : **un commit** du journal, message `inventory : addition de <id>`.
+    /// Adds a device: **one commit** to the log, message `inventory : addition de <id>`.
     ///
-    /// Ordre des contrôles : [`Device::validate`] (`InventoryInvalid`) ; profil absent de
-    /// `known_profiles` (`UnknownProfile`, qui rend la liste reçue, `NSO-DEVICE-ARBRE-05`) ; nom déjà
-    /// présent (`Duplicate`, le premier équipement reste inchangé). Les contrôles de nom ont eu lieu à
-    /// la construction (`InvalidName`). Les secrets ne sont pas lus. En cas d'erreur, rien n'est
-    /// écrit. `known_profiles` vient de `ProfileRegistry::names()` (`nos-connect`).
+    /// Order of checks: [`Device::validate`] (`InventoryInvalid`); profile absent from `known_profiles` (`UnknownProfile`,
+    /// which returns the received list, `NSO-DEVICE-ARBRE-05`); name already present
+    /// (`Duplicate`, the first device stays unchanged). Name checks took
+    /// place at construction (`InvalidName`). Secrets are not read. On error,
+    /// nothing is written. `known_profiles` comes from `ProfileRegistry::names()` (`nos-connect`).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Celles ci-dessus, plus [`DeviceError::Storage`] (écriture, lecture).
+    /// Those above, plus [`DeviceError::Storage`] (write, read).
     ///
     /// ```no_run
     /// # use nos_devices::inventory::{Device, Inventory};
@@ -785,14 +785,14 @@ impl<'m> Inventory<'m> {
         Ok(number_value)
     }
 
-    /// Retire un équipement : **un commit**, message `inventory : removal de <id>`. La fiche est
-    /// retirée, donc la copie de config n'est plus lisible (`Store::read_config` rend `None`) ;
-    /// le journal garde tout.
+    /// Removes a device: **one commit**, message `inventory : removal de <id>`. The
+    /// record is removed, so the config copy is no longer
+    /// readable (`Store::read_config` returns `None`); the log keeps everything.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`DeviceError::UnknownDevice`] (rien n'est écrit), [`DeviceError::Storage`].
-    /// `remove` ne décode pas la fiche : une fiche corrompue peut donc être retirée.
+    /// [`DeviceError::UnknownDevice`] (nothing is written), [`DeviceError::Storage`].
+    /// `remove` does not decode the record: a corrupt record can therefore be removed.
     ///
     /// ```no_run
     /// # use nos_devices::inventory::{device_name, Inventory};
@@ -847,9 +847,9 @@ impl<'m> Inventory<'m> {
         Ok(number_value)
     }
 
-    /// Lit un équipement, `None` s'il n'existe pas.
+    /// Reads a device, `None` if it does not exist.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`DeviceError::CorruptRecord`], [`DeviceError::Storage`].
     ///
@@ -876,11 +876,11 @@ impl<'m> Inventory<'m> {
         }
     }
 
-    /// Tous les équipements, **triés par identifiant** (ordre des octets du nom), lus dans un même
-    /// instantané du magasin. Une seule fiche corrompue fait échouer toute la liste
-    /// ([`DeviceError::CorruptRecord`]) : jamais de liste partielle.
+    /// All devices, **sorted by identifier** (byte order of the
+    /// name), read in a single store snapshot. A single corrupt
+    /// record makes the whole list fail ([`DeviceError::CorruptRecord`]): never a partial list.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`DeviceError::CorruptRecord`], [`DeviceError::InventoryStorage`].
     ///
@@ -906,15 +906,15 @@ impl<'m> Inventory<'m> {
         Ok(res)
     }
 
-    /// Mémorise les URI du dernier `<hello>` dans la fiche de l'équipement (pour
-    /// [`Device::offline_settings`]). Si `capabilities` est égale (même suite) à celle de la
-    /// fiche : `Ok(None)`, **aucun commit**. Sinon un commit (`inventory : capacités de <id>`) et
-    /// `Ok(Some(number_value))`. Les capacités sont acceptées telles quelles (aucun contrôle).
+    /// Stores the URIs of the last `<hello>` in the device's record (for
+    /// [`Device::offline_settings`]). If `capabilities` is equal (same sequence) to that of the record:
+    /// `Ok(None)`, **no commit**. Otherwise one commit (`inventory : capacités de <id>`) and `Ok(Some(number_value))`.
+    /// Capabilities are accepted as they are (no check).
     ///
-    /// Utile surtout après `load_models` sans synchronisation (`do_load-models`) :
-    /// `synchroniser_*` écrit déjà les capacités du `<hello>` dans son propre commit.
+    /// Useful mainly after `load_models` without synchronization (`do_load-models`): `synchroniser_*`
+    /// already writes the capabilities of the `<hello>` in its own commit.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`DeviceError::UnknownDevice`], [`DeviceError::CorruptRecord`],
     /// [`DeviceError::Storage`].
@@ -981,18 +981,18 @@ impl<'m> Inventory<'m> {
         Ok(Some(number_value))
     }
 
-    /// Cible SSH d'un équipement : lit l'utilisateur et le mot de passe dans l'environnement **au
-    /// moment de l'appel**, jamais avant. Fonction associée (elle n'utilise pas le magasin).
+    /// SSH target of a device: reads the user and the password from the environment **at
+    /// call time**, never before. Associated function (it does not use the store).
     ///
-    /// Résultat : `CibleSsh::nouvelle(hote, utilisateur, Authentification::MotDePasse(secret),
-    /// VerificationHote::Empreinte(empreinte_hote))` with `port` de la fiche. L'utilisateur est lu
-    /// avant le mot de passe.
+    /// Result: `CibleSsh::nouvelle(hote, utilisateur, Authentification::MotDePasse(secret),
+    /// VerificationHote::Empreinte(empreinte_hote))` with `port` of the record. The user is read
+    /// before the password.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`DeviceError::AbsentCredentials`] : variable absente, vide ou non UTF-8 ; l'erreur
-    /// nomme la variable, jamais une valeur. Les `Debug` et `Display` de la cible rendue n'affichent
-    /// jamais le mot de passe (`Secret` écrit `***`, `nos-connect` C8).
+    /// [`DeviceError::AbsentCredentials`]: variable absent, empty or not UTF-8; the error names the
+    /// variable, never a value. The `Debug` and `Display` of the returned target
+    /// never display the password (`Secret` writes `***`, `nos-connect` C8).
     ///
     /// ```no_run
     /// # use nos_devices::inventory::{Device, Inventory};
@@ -1042,20 +1042,20 @@ impl<'m> Inventory<'m> {
         }
     }
 
-    /// **Modifie** la fiche d'un équipement : **un commit**, message `inventaire : modification de
-    /// <id>`, auteur et horodatage donnés. Lecture et écriture sous une même transaction d'écriture du
-    /// magasin (deux modifications concurrentes de champs différents ne se perdent pas).
+    /// **Modifies** a device's record: **one commit**, message `inventaire : modification
+    /// de <id>`, author and timestamp given. Read and write under the same store write
+    /// transaction (two concurrent modifications of different fields are not lost).
     ///
-    /// Ordre des contrôles : équipement présent (`UnknownDevice`) ; fiche lisible
-    /// (`CorruptRecord`) ; champs refusés (`InvalidModification` qui nomme le champ : hôte vide ou
-    /// invalide, port 0, empreinte vide, identifiants vides) ; profil absent de `known_profiles`
-    /// (`UnknownProfile`). Si la fiche modifiée est **égale** à l'actuelle : `Ok(None)`, aucun commit, fiche
-    /// inchangée octet pour octet. Les capacités et les identifiants non visés sont conservés tels
-    /// quels. Une fiche sans identifiants chiffrés garde le format de J1 (tag 1).
+    /// Order of checks: device present (`UnknownDevice`); record readable (`CorruptRecord`); fields rejected
+    /// (`InvalidModification`, which names the field: host empty or invalid, port 0, empty
+    /// fingerprint, empty credentials); profile absent from `known_profiles` (`UnknownProfile`). If the
+    /// modified record is **equal** to the current one: `Ok(None)`, no commit, record
+    /// unchanged byte for byte. Capabilities and untargeted credentials are kept as
+    /// they are. A record without encrypted credentials keeps the J1 format (tag 1).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Celles ci-dessus, plus [`DeviceError::Storage`].
+    /// Those above, plus [`DeviceError::Storage`].
     ///
     /// ```no_run
     /// # use nos_devices::inventory::{Inventory, DeviceModification, device_name};
@@ -1169,13 +1169,13 @@ impl<'m> Inventory<'m> {
         Ok(Some(number_value))
     }
 
-    /// Comme [`Inventory::ssh_target`], et lit aussi les identifiants **chiffrés** (déchiffrés avec
-    /// `key`). Pour des identifiants par variables d'environnement, `key` n'est pas utilisée.
+    /// Like [`Inventory::ssh_target`], and also reads **encrypted** credentials (decrypted with
+    /// `key`). For credentials from environment variables, `key` is not used.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Celles de `ssh_target`, plus [`DeviceError::DecryptionImpossible`]. `ssh_target` (sans clé)
-    /// sur une fiche chiffrée rend [`DeviceError::AbsentMasterKey`] qui nomme l'équipement.
+    /// Those of `ssh_target`, plus [`DeviceError::DecryptionImpossible`]. `ssh_target` (without key) on an
+    /// encrypted record returns [`DeviceError::AbsentMasterKey`], which names the device.
     ///
     /// ```no_run
     /// # use nos_devices::identifiers::MasterKey;
@@ -1236,7 +1236,7 @@ mod tests {
     // exigence: NSO-DEVICE-ARBRE-02
     #[test]
     fn device_name_bounds() {
-        // Noms valides
+        // Valid names
         assert!(device_name("a").is_ok());
         assert!(device_name("1").is_ok());
         assert!(device_name("_").is_ok());
@@ -1244,7 +1244,7 @@ mod tests {
         assert!(device_name(".").is_ok());
         assert!(device_name(&"a".repeat(64)).is_ok());
 
-        // Noms invalides
+        // Invalid names
         assert!(device_name("").is_err());
         assert!(device_name(&"a".repeat(65)).is_err());
         assert!(device_name("a b").is_err());
@@ -1262,7 +1262,7 @@ mod tests {
             password: "PASS_1".to_owned(),
         };
 
-        // Hôte aux bornes (1 à 255 octets)
+        // Host at the bounds (1 to 255 bytes)
         let dev_host_255 =
             Device::new("r1", &"h".repeat(255), "prof", source.clone(), "fp").unwrap();
         assert!(dev_host_255.validate().is_ok());
@@ -1283,17 +1283,17 @@ mod tests {
         dev_host_slash.host = "a/b".to_owned();
         assert!(dev_host_slash.validate().is_err());
 
-        // Port aux bornes (différent de 0)
+        // Port at the bounds (non-zero)
         assert!(dev_host_255.clone().with_port(0).validate().is_err());
         assert!(dev_host_255.clone().with_port(1).validate().is_ok());
         assert!(dev_host_255.clone().with_port(65535).validate().is_ok());
 
-        // Profil non vide
+        // Non-empty profile
         let mut dev_without_profile = dev_host_255.clone();
         dev_without_profile.profile = String::new();
         assert!(dev_without_profile.validate().is_err());
 
-        // Empreinte hôte non vide et sans contrôle
+        // Non-empty host fingerprint and without check
         let mut dev_without_fingerprint = dev_host_255.clone();
         dev_without_fingerprint.fingerprint_host = String::new();
         assert!(dev_without_fingerprint.validate().is_err());
@@ -1302,7 +1302,7 @@ mod tests {
         dev_fingerprint_ctrl.fingerprint_host = "fp\n".to_owned();
         assert!(dev_fingerprint_ctrl.validate().is_err());
 
-        // Capacités non vides et sans contrôle
+        // Non-empty capabilities and without check
         let mut dev_cap_empty = dev_host_255.clone();
         dev_cap_empty.capabilities = vec!["".to_owned()];
         assert!(dev_cap_empty.validate().is_err());
@@ -1333,26 +1333,26 @@ mod tests {
         let reread_entry = decode_record(&id, &bytes).unwrap();
         assert_eq!(reread_entry, eq);
 
-        // Id différent de l'argument
+        // Id different from the argument
         let other_id = device_name("r2").unwrap();
         assert!(decode_record(&other_id, &bytes).is_err());
 
-        // Magie invalide
+        // Invalid magic
         let mut bad_magic = bytes.clone();
         bad_magic[0] = b'X';
         assert!(decode_record(&id, &bad_magic).is_err());
 
-        // Version invalide
+        // Invalid version
         let mut bad_version_number = bytes.clone();
         bad_version_number[5] = 99;
         assert!(decode_record(&id, &bad_version_number).is_err());
 
-        // Octets en trop
+        // Extra bytes
         let mut too_many_bytes = bytes.clone();
         too_many_bytes.push(0);
         assert!(decode_record(&id, &too_many_bytes).is_err());
 
-        // Troncature
+        // Truncation
         assert!(decode_record(&id, &bytes[..10]).is_err());
     }
 }

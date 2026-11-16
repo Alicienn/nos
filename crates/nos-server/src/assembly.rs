@@ -1,4 +1,4 @@
-//! Assemblage des contrats de stockage et de commandes de J1.
+//! Assembly of the storage and command contracts of J1.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -157,8 +157,8 @@ fn current_traceparent() -> Option<String> {
 
 use crate::config::Configuration;
 
-/// Façade J4 vers l'assemblage J1-J3. Elle conserve le même magasin, inventaire, moteur de
-/// transactions et registre de schémas que les commandes locales.
+/// J4 facade over the J1-J3 assembly. It keeps the same store, inventory, transaction
+/// engine and schema registry as the local commands.
 pub struct ServerCore {
     server: Arc<Server>,
     schema_server: Arc<YangContext>,
@@ -182,17 +182,17 @@ struct CandidateState {
 }
 
 impl ServerCore {
-    /// Signale un arrêt ordonné afin que la fermeture des sessions conserve les commits confirmés.
+    /// Signals an orderly shutdown so that closing the sessions keeps the confirmed commits.
     pub fn mark_stop(&self) {
         self.stop_progress.store(true, Ordering::SeqCst);
     }
 
-    /// Construit la façade des portes à partir du serveur déjà ouvert.
+    /// Builds the gate facade from the already-open server.
     pub fn new(server: Arc<Server>, schema_server: Arc<YangContext>) -> Self {
         Self::with_sources(server, schema_server, HashMap::new())
     }
 
-    /// Construit le cœur avec les fichiers YANG connus du chargeur de démarrage.
+    /// Builds the core with the YANG files known to the startup loader.
     pub fn with_sources(
         server: Arc<Server>,
         schema_server: Arc<YangContext>,
@@ -215,13 +215,13 @@ impl ServerCore {
         }
     }
 
-    /// Attache la politique NACM des commandes d'équipement.
+    /// Attaches the NACM policy of the device commands.
     pub fn avec_nacm_equipements(mut self, nacm: crate::nacm_equipements::NacmEquipements) -> Self {
         self.nacm_equipements = Some(nacm);
         self
     }
 
-    /// Attache le nœud Raft avant l'ouverture des portes nord.
+    /// Attaches the Raft node before the northbound gates are opened.
     pub fn attach_cluster(&self, node: Arc<crate::cluster::ClusterNode>) {
         *self
             .cluster_node
@@ -614,7 +614,7 @@ impl nos_north::tls::Core for ServerCore {
                     }
                     .await
                 }
-                // J1-J3 n'expose pas de lecture opérationnelle d'équipement via `Server`.
+                // J1-J3 does not expose an operational read of devices via `Server`.
                 nos_north::tls::NorthboundTarget::Device { .. } => Ok(None),
             };
             observe_listener_call(&identity, &outcome, start, None);
@@ -1441,7 +1441,7 @@ impl nos_north::tls::Core for ServerCore {
         _action: nos_north::tls::AccessAction,
         _target: &nos_north::tls::NorthboundTarget,
     ) -> Result<(), NorthError> {
-        // J4 suit le contrat WP402 : tout compte authentifié est autorisé jusqu'à NACM en J7.
+        // J4 follows the WP402 contract: any authenticated account is authorized until NACM in J7.
         Ok(())
     }
 
@@ -1460,9 +1460,9 @@ impl nos_north::tls::Core for ServerCore {
     }
 }
 
-/// Empreinte de clé d'hôte posée à la création d'un équipement par la CLI : bien formée, mais elle ne
-/// correspond à aucune clé. La connexion est refusée tant que `ssh fetch-host-keys` n'a pas enregistré
-/// la vraie empreinte.
+/// Host key fingerprint set when a device is created by the
+/// CLI: well-formed, but it matches no key. The connection
+/// is refused until `ssh fetch-host-keys` has recorded the real fingerprint.
 const FINGERPRINT_TO_RECOVER: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 fn device_cli_error(message: String) -> NorthError {
@@ -1476,7 +1476,7 @@ fn device_cli_error(message: String) -> NorthError {
     }
 }
 
-/// Le serveur, avec l'utilisateur de la CLI pour auteur des commits (au lieu de `USER`).
+/// The server, with the CLI user as commit author (instead of `USER`).
 struct AuthorEngine<'a> {
     server: &'a Server,
     author: String,
@@ -1598,8 +1598,8 @@ impl Engine for AuthorEngine<'_> {
 }
 
 impl ServerCore {
-    /// Gestion des équipements demandée par la CLI : même magasin et même processus que les portes
-    /// RESTCONF et NETCONF ; droit demandé avant tout, écritures refusées sur un suiveur de grappe.
+    /// Device management requested by the CLI: same store and same process as the
+    /// RESTCONF and NETCONF gates; permission requested first, writes refused on a cluster follower.
     async fn manage_internal_device(
         &self,
         identity: &nos_north::tls::Identity,
@@ -1652,8 +1652,8 @@ impl ServerCore {
     }
 }
 
-/// Lance la commande hors ligne `device <id> <action>` sur le serveur en marche et rend son texte
-/// (erreurs puis résultat) ; « réussi » = code de sortie 0.
+/// Runs the offline command `device <id> <action>` on the running server and returns its text
+/// (errors then result); "success" = exit code 0.
 async fn execute_text(
     engine: &AuthorEngine<'_>,
     id: &DeviceId,
@@ -1675,8 +1675,8 @@ impl Server {
         self.profiles.names().into_iter().map(str::to_owned).collect()
     }
 
-    /// Ajoute l'équipement (adresse, profil et identifiants exigés ; clé d'hôte à récupérer ensuite) ou
-    /// modifie les seuls champs saisis d'un équipement connu.
+    /// Adds the device (address, profile and credentials required; host key to be fetched later) or
+    /// modifies only the fields entered for a known device.
     fn declare_device_cli(
         &self,
         record: nos_north::tls::NorthDeviceRecord,
@@ -1734,8 +1734,8 @@ impl Server {
         }
     }
 
-    /// `ssh fetch-host-keys` : lit la clé d'hôte (la vérification a lieu **avant** toute authentification
-    /// et refuse l'empreinte factice : la clé reçue est dans l'erreur), puis enregistre son empreinte.
+    /// `ssh fetch-host-keys`: reads the host key (verification happens **before** any authentication
+    /// and refuses the dummy fingerprint: the received key is in the error), then records its fingerprint.
     async fn recover_host_keys_cli(
         &self,
         id: &DeviceId,
@@ -1823,7 +1823,7 @@ struct SchemasState {
     recent_closures: HashMap<DeviceId, Vec<CommitNumber>>,
 }
 
-/// Moteur J1 tenant ouvert le magasin et les chemins configurés.
+/// J1 engine opening the store and the configured paths.
 pub struct Server {
     data: PathBuf,
     store: Arc<Store>,
@@ -1859,7 +1859,7 @@ enum ServiceOperationKind {
     Redeploy,
 }
 
-/// Garde des verrous fins d'instances service conservée pendant l'application.
+/// Fine-grained service instance lock guard kept during application.
 pub struct ServiceLockGuard {
     _guard: LockGuard,
 }
@@ -1890,12 +1890,12 @@ impl FournisseurSchemasService for SchemaServices {
 }
 
 impl Server {
-    /// Rend une référence comptée au magasin pour le démarrage du transport Raft.
+    /// Returns a counted reference to the store for starting the Raft transport.
     pub fn shared_store(&self) -> Arc<Store> {
         Arc::clone(&self.store)
     }
 
-    /// Attache un chargeur de paquets pour les commandes exécutées hors démon.
+    /// Attaches a package loader for commands run outside the daemon.
     pub fn attach_loader_j6(&self, loader: Arc<nos_compat::loader::Loader>) {
         *self
             .loader_j6
@@ -1903,7 +1903,7 @@ impl Server {
             .unwrap_or_else(PoisonError::into_inner) = Some(loader);
     }
 
-    /// Enregistre un rappel externe fourni par le pont Python J6 dans le registre de services.
+    /// Registers an external callback provided by the J6 Python bridge in the service registry.
     pub fn record_external_callback(
         &self,
         point: &str,
@@ -1918,12 +1918,12 @@ impl Server {
             })
     }
 
-    /// Ouvre le magasin NOS dans le répertoire de données configuré.
+    /// Opens the NOS store in the configured data directory.
     ///
-    /// Entrée : `configuration`, les chemins résolus du serveur.
-    /// Sortie : l'instance de [`Server`] prête à exécuter les commandes.
-    /// Erreurs : création du dossier de données, ouverture du magasin redb, lecture des profils
-    /// ou initialisation du cache de schémas impossible.
+    /// Input: `configuration`, the resolved server paths.
+    /// Output: the [`Server`] instance ready to run commands.
+    /// Errors: data directory creation, redb store opening, profile reading
+    /// or schema cache initialization impossible.
     ///
     /// ```no_run
     /// use std::path::PathBuf;
@@ -1942,7 +1942,7 @@ impl Server {
         Self::open_with_admission(configuration, true)
     }
 
-    /// Ouvre le serveur en appliquant la politique d'admission des profils communautaires.
+    /// Opens the server applying the community profile admission policy.
     pub fn open_with_admission(
         configuration: &Configuration,
         admit_community_profiles: bool,
@@ -1960,7 +1960,7 @@ impl Server {
         )
     }
 
-    /// Ouvre le serveur avec la politique d'admission et les niveaux lus depuis un registre J5.
+    /// Opens the server with the admission policy and the levels read from a J5 registry.
     pub fn open_with_registry(
         configuration: &Configuration,
         admit_community_profiles: bool,
@@ -2047,14 +2047,14 @@ impl Server {
         })
     }
 
-    /// Résout les transactions inachevées avant l'ouverture des portes J4.
+    /// Resolves unfinished transactions before the J4 gates are opened.
     pub async fn resume_at_startup(&self) -> Result<nos_txn::transaction::ResumptionReport> {
         self.resume_transactions("systeme", false)
             .await
             .map_err(|e| anyhow::anyhow!("reprise des transactions inachevées au démarrage : {e}"))
     }
 
-    /// Persiste les changements en attente de la table d'alarmes J7.
+    /// Persists the pending changes of the J7 alarm table.
     pub fn persist_alarms_j7(&self) -> Result<usize> {
         self.table_alarms
             .persist()
@@ -2395,11 +2395,11 @@ impl Server {
 
         self.record_schema(&eq.id, report.capabilities.clone(), schema);
 
-        // Tout appel à `sync_from` hors de `Command::SyncFrom` doit clore
-        // les transactions inachevées (spec WP127). Si la clôture échoue ici, on
-        // journalise l'erreur et on rend quand même le rapport de synchronisation
-        // (contrat `commands.rs` : `Command::SyncFrom` affiche le rapport puis
-        // rappelle `close_transactions`, opération idempotente).
+        // Any call to `sync_from` outside `Command::SyncFrom` must close
+        // unfinished transactions (WP127 spec). If closing fails here, we
+        // log the error and still return the sync report
+        // (`commands.rs` contract: `Command::SyncFrom` displays the report then
+        // calls `close_transactions` again, an idempotent operation).
         match nos_txn::tracked::close_transactions_unfinished(
             &self.store,
             &eq.id,
@@ -2533,8 +2533,8 @@ impl Server {
             schema,
             settings,
         };
-        // Ce chemin appelle explicitement `NetconfConnector`; les autres transports sont
-        // raccordés par les paquets ultérieurs, même si le profil en déclare plusieurs.
+        // This path explicitly calls `NetconfConnector`; the other transports are
+        // wired by later packages, even if the profile declares several.
         let transport = "netconf";
         let transaction_id = plan.id.to_string();
         let span =
@@ -2680,7 +2680,7 @@ impl Server {
             })
     }
 
-    /// Compte les instances persistées dont le schéma résout le point de service.
+    /// Counts the persisted instances whose schema resolves the service point.
     pub fn active_service_instances(&self) -> Result<BTreeMap<String, f64>> {
         let mut counts = BTreeMap::new();
         for key in self.store.annex_keys(MEMORY_ANNEX_PREFIX)? {
@@ -2865,8 +2865,8 @@ impl Server {
                 message: "la clé XML ne correspond pas à la clé demandée".to_owned(),
             });
         }
-        // L'identifiant de l'instance vient du XML validé. Le verrou est pris avant
-        // toute lecture de la mémoire ou des versions annexes/configurations.
+        // The instance identifier comes from the validated XML. The lock is taken before
+        // any read of memory or of the side versions/configurations.
         let instance = instance_xml;
         let operation = match kind {
             ServiceOperationKind::Create => OperationService::Create {
@@ -4706,11 +4706,11 @@ impl Engine for Server {
             reason,
         )
         .map(|commits| {
-            // `sync_from` a déjà appelé `close_transactions_unfinished` (opération
-            // idempotente) et enregistré les commits clos dans `recent_closures`. Lorsque
-            // `Command::SyncFrom` rappelle `close_transactions` avec la raison `"sync-from <id>"`,
-            // ce second appel ne trouve plus rien à clore (`commits.is_empty()`) et on lui restitue
-            // `recent_closures` afin que la sortie CLI annonce les transactions closes.
+            // `sync_from` has already called `close_transactions_unfinished` (idempotent
+            // operation) and recorded the closed commits in `recent_closures`. When
+            // `Command::SyncFrom` calls `close_transactions` with the reason `"sync-from <id>"`,
+            // this second call finds nothing more to close (`commits.is_empty()`) and is given
+            // `recent_closures` so that the CLI output reports the closed transactions.
             let recent_entries = self.lock_schemas().recent_closures.remove(id);
             if commits.is_empty() && reason.starts_with("sync-from ") {
                 recent_entries.unwrap_or_default()
@@ -5236,10 +5236,10 @@ impl TransactionsEngine for Server {
     }
 }
 
-/// Horodatage Unix en millisecondes pour les écritures du magasin.
+/// Unix timestamp in milliseconds for store writes.
 ///
-/// Entrée : aucune (lit l'horloge système).
-/// Sortie : [`Timestamp`] en millisecondes depuis l'époque Unix.
+/// Input: none (reads the system clock).
+/// Output: [`Timestamp`] in milliseconds since the Unix epoch.
 ///
 /// ```
 /// use nos_server::assembly::now;
@@ -5255,7 +5255,7 @@ pub fn now() -> Timestamp {
 }
 
 impl Server {
-    /// Attache le chargeur J6 et son superviseur Python à ce serveur.
+    /// Attaches the J6 loader and its Python supervisor to this server.
     pub fn attach_j6(
         &self,
         loader: Arc<nos_compat::loader::Loader>,
@@ -5304,7 +5304,7 @@ impl Server {
     }
 }
 
-/// Vérifie que la première partie d'une requête de contrôle appartient aux familles J8 permises.
+/// Checks that the first part of a control request belongs to the allowed J8 families.
 pub fn family_control_permitted(arguments: &[String]) -> bool {
     matches!(
         arguments.first().map(String::as_str),
@@ -5312,7 +5312,7 @@ pub fn family_control_permitted(arguments: &[String]) -> bool {
     )
 }
 
-/// Refuse une écriture si le nœud Raft local n'est pas meneur.
+/// Refuses a write if the local Raft node is not the leader.
 pub fn refuse_if_follower(node: Option<&crate::cluster::ClusterNode>) -> Result<(), NorthError> {
     let Some(node) = node else {
         return Ok(());
@@ -5350,7 +5350,7 @@ fn adapt_result_guards_cluster(
     }
 }
 
-/// Lie une socket Unix de contrôle avec un dossier privé et des droits limités à l'utilisateur.
+/// Binds a control Unix socket with a private directory and rights limited to the user.
 #[cfg(unix)]
 pub fn open_control_socket(path: &Path) -> Result<tokio::net::UnixListener> {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -5599,7 +5599,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    // référence de spec non reconnue (pas une citation active): NSO-PKG-CHARGEMENT-01
+    // unrecognized spec reference (not an active citation): NSO-PKG-CHARGEMENT-01
     #[test]
     fn package_broken_is_discarded_without_blocking_others() {
         let root = folder_test("paquets");
@@ -5793,7 +5793,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    // référence de spec non reconnue (pas une citation active): NSO-PKG-CHARGEMENT-01
+    // unrecognized spec reference (not an active citation): NSO-PKG-CHARGEMENT-01
     #[test]
     fn second_template_failure_does_not_publish_first() {
         let root = folder_test("paquet-atomique-templates");
@@ -5987,7 +5987,7 @@ mod tests {
     }
 
     // exigence: RFC8040-4.2-MUST-1, BRIEF-SIG-4
-    // exigence-na: RFC6241-7-SHOULD-2 Ce test vérifie le chemin de succès RESTCONF/NETCONF, pas le contrôle des rpc-error dans les réponses RPC.
+    // exigence-na: RFC6241-7-SHOULD-2 This test checks the RESTCONF/NETCONF success path, not the handling of rpc-error in RPC replies.
     #[tokio::test]
     async fn assembly_j4_linked_https_netconf_history_and_metrics_same_engine() {
         let var_user = "CARGO_PKG_NAME";
@@ -7160,7 +7160,7 @@ mod tests {
         let server = Server::open(&config).expect("ouverture serveur");
         let id_r1 = DeviceId::new("r1").expect("id r1 valide");
 
-        // 1. Ajout de l'équipement r1
+        // 1. Adding device r1
         let (code, out, _err) = execute_without_secret(
             &[
                 "equipement",
@@ -7186,13 +7186,13 @@ mod tests {
         assert_eq!(code, ExitCode::Success);
         assert!(out.contains("r1 : ajouté"));
 
-        // 2. Avant synchronisation, check-sync signale « jamais synchronisé »
+        // 2. Before sync, check-sync reports "never synchronized"
         let (code, out, _err) =
             execute_without_secret(&["equipement", "r1", "check-sync"], &server, &secret).await;
         assert_eq!(code, ExitCode::Drift);
         assert!(out.contains("jamais synchronisé"));
 
-        // 3. charger-modeles et réutilisation du ContexteYang tant que l'empreinte ne change pas
+        // 3. charger-modeles and reuse of the ContexteYang as long as the hash does not change
         let (code, out, err) =
             execute_without_secret(&["equipement", "r1", "charger-modeles"], &server, &secret).await;
         assert_eq!(code, ExitCode::Success, "err: {err}");
@@ -7217,7 +7217,7 @@ mod tests {
         assert_eq!(code, ExitCode::Success);
         assert!(out.contains("<name>sr-initial</name>"));
 
-        // 6. plan (hors-ligne, y compris sur une nouvelle instance de Serveur)
+        // 6. plan (offline, including on a new Serveur instance)
         drop(server);
         let serveur2 = Server::open(&config).expect("réouverture serveur");
         let (code, texte_plan, err) = execute_without_secret(
@@ -7236,7 +7236,7 @@ mod tests {
         assert!(texte_plan.contains("sr-modifie"));
         assert!(texte_plan.contains("empreinte :"));
 
-        // 7. appliquer
+        // 7. apply
         let (code, out, err) = execute_without_secret(
             &[
                 "equipement",
@@ -7254,7 +7254,7 @@ mod tests {
         assert_eq!(code, ExitCode::Success, "err: {err}");
         assert!(out.contains("appliqué : équipement r1"));
 
-        // 8. check-sync et compare-config (« en phase »)
+        // 8. check-sync and compare-config ("in phase")
         let (code, out, _err) =
             execute_without_secret(&["equipement", "r1", "check-sync"], &serveur2, &secret).await;
         assert_eq!(code, ExitCode::Success);
@@ -7265,7 +7265,7 @@ mod tests {
         assert_eq!(code, ExitCode::Success);
         assert!(out.is_empty());
 
-        // 9. historique et détail du dernier commit
+        // 9. history and detail of the last commit
         let (code, texte_hist, _err) =
             execute_without_secret(&["historique"], &serveur2, &secret).await;
         assert_eq!(code, ExitCode::Success);
@@ -7287,7 +7287,7 @@ mod tests {
         assert!(texte_detail.contains("renommer systeme"));
         assert!(texte_detail.contains("sr-modifie"));
 
-        // 10. Écart provoqué : modification hors-bande du simulateur puis check-sync et compare-config
+        // 10. Induced drift: out-of-band change on the simulator, then check-sync and compare-config
         let xml_derived = r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>sr-derive</name></system></configure></data>"#;
         sim.replace_config(
             Datastore::Running,
@@ -7370,9 +7370,9 @@ mod tests {
         let commit_r1 = r1_sync.version.expect("version r1");
         let commit_r2 = r2_sync.version.expect("version r2");
 
-        // Réouverture à froid : `by_fingerprint` et `by_device` sont vides.
-        // Le premier `models(&id_r1)` peuple `by_fingerprint`, le second `models(&id_r2)`
-        // emprunte la branche `by_fingerprint.get(&fp)` (sans double verrouillage).
+        // Cold reopening: `by_fingerprint` and `by_device` are empty.
+        // The first `models(&id_r1)` populates `by_fingerprint`, the second `models(&id_r2)`
+        // takes the `by_fingerprint.get(&fp)` branch (without double locking).
         drop(server);
         let server_cold = Server::open(&config).expect("réouverture à froid");
         let ctx_r1 = server_cold.models(&id_r1).await.expect("modeles r1");
@@ -7382,7 +7382,7 @@ mod tests {
             "r1 et r2 partagent la même instance Arc<ContexteYang>"
         );
 
-        // Même vérification en passant par la reconstruction depuis les capacités (sans fichiers .xml).
+        // Same check, going through reconstruction from the capabilities (without .xml files).
         drop(server_cold);
         let _ = std::fs::remove_dir_all(config.data.join("schemas"));
         let server_without_xml = Server::open(&config).expect("réouverture sans xml");
@@ -7396,7 +7396,7 @@ mod tests {
             .expect("modeles r2 depuis capacités");
         assert!(Arc::ptr_eq(&ctx_caps_r1, &ctx_caps_r2));
 
-        // Et vérification via `detail_commit` à froid (sans fichiers .xml).
+        // And check via `detail_commit` cold (without .xml files).
         drop(server_without_xml);
         let _ = std::fs::remove_dir_all(config.data.join("schemas"));
         let server_detail = Server::open(&config).expect("réouverture pour detail_commit");
@@ -7463,9 +7463,9 @@ mod tests {
             .expect("chargement initial");
         assert!(server.schema_device_path(&id_r1).exists());
 
-        // On dépose une nouvelle révision de `nokia-conf` dans le cache et dans les capacités
-        // enregistrées de r1 : le contexte en mémoire et le fichier `<id>.xml` (écrit avec les
-        // anciennes capacités) doivent être invalidés au profit du nouveau schéma compilé.
+        // A new revision of `nokia-conf` is dropped into the cache and into the
+        // registered capabilities of r1: the in-memory context and the `<id>.xml` file (written with the
+        // old capabilities) must be invalidated in favor of the new compiled schema.
         let module_v2 = MODULE_NOKIA_CONF.replace("revision 2025-10-01;", "revision 2025-11-01;");
         std::fs::write(
             config.cache_schemas.join("nokia-conf@2025-11-01.yang"),
@@ -7495,8 +7495,8 @@ mod tests {
             "le contexte doit être reconstruit quand les capacités enregistrées diffèrent du fichier"
         );
 
-        // Un retrait en échec (équipement inconnu) renvoie une erreur, tandis que le retrait
-        // réussi de r1 supprime bien son fichier de schéma `<id>.xml`.
+        // A failed removal (unknown device) returns an error, while the
+        // successful removal of r1 does delete its schema file `<id>.xml`.
         let id_unknown = DeviceId::new("inconnu").expect("id valide");
         assert!(
             server
@@ -7517,7 +7517,7 @@ mod tests {
     }
 
     // exigence: BRIEF-TEST-1
-    // référence de spec non reconnue (pas une citation active): NSO-TXN-ATOMIQUE-02
+    // unrecognized spec reference (not an active citation): NSO-TXN-ATOMIQUE-02
     #[tokio::test]
     async fn sync_closes_unfinished_transaction_including_unchanged() {
         let var_u = "CARGO_PKG_NAME";
@@ -7558,14 +7558,14 @@ mod tests {
             .await
             .expect("ajout r1");
 
-        // Première synchronisation pour établir la copie de référence.
+        // First synchronization to establish the reference copy.
         let r1 = server
             .sync_from(&id_r1, "alice")
             .await
             .expect("premier sync-from");
         assert!(!r1.unchanged);
 
-        // On insère une transaction inachevée dans le magasin.
+        // An unfinished transaction is inserted into the store.
         let fp = PlanFingerprint::from_bytes([0x11; 32]);
         server
             .store
@@ -7585,8 +7585,8 @@ mod tests {
             1
         );
 
-        // Appel direct à synchroniser_depuis (hors de la commande sync-from de WP125)
-        // alors que la configuration sur l'équipement est inchangée.
+        // Direct call to synchroniser_depuis (outside the sync-from command of WP125)
+        // while the configuration on the device is unchanged.
         let r2 = server
             .sync_from(&id_r1, "alice")
             .await
@@ -7601,7 +7601,7 @@ mod tests {
             "la transaction inachevée doit être close après synchroniser_depuis, même inchangé"
         );
 
-        // Même vérification quand la configuration a changé sur le simulateur.
+        // Same check when the configuration has changed on the simulator.
         let xml_mod = r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>sr-externe</name></system></configure></data>"#;
         sim.replace_config(
             Datastore::Running,
@@ -7851,8 +7851,8 @@ mod tests {
         assert_eq!(schemas.profile("r-b").as_deref(), Some("même-profil"));
     }
 
-    /// Régression WP423 (4e et 5e passes) : concurrence sur la candidate partagée, `persist`,
-    /// arrêt du serveur. Les tests passent par le trait `Core`, comme les portes.
+    /// WP423 regression (4th and 5th passes): concurrency on the shared candidate, `persist`,
+    /// server shutdown. The tests go through the `Core` trait, as the gates do.
     mod regression_j4 {
         use super::*;
         use nos_data::path::DataPath;
@@ -7883,8 +7883,8 @@ mod tests {
             ids: Vec<DeviceId>,
         }
 
-        /// Monte un serveur sur un dossier temporaire avec `count` équipements simulés locaux
-        /// (`r1`, `r2`…) déjà synchronisés ; chacun a `name = device_ref-<n>-initial` et
+        /// Starts a server on a temporary directory with `count` local simulated devices
+        /// (`r1`, `r2`…) already synchronized; each one has `name = device_ref-<n>-initial` and
         /// `contact = contact-initial`.
         async fn mount_post_j4(name: &str, count: usize) -> PostJ4 {
             let var_u = "CARGO_PKG_NAME";
@@ -8046,7 +8046,7 @@ mod tests {
                 .is_empty()
         }
 
-        /// Édition de `candidate` (fusion) d'une seule feuille.
+        /// Edit of `candidate` (merge) of a single leaf.
         async fn edition(
             server: &Server,
             id: &DeviceId,
@@ -8069,7 +8069,7 @@ mod tests {
             }
         }
 
-        /// Écriture directe sur `running` : l'arbre voulu est la copie courante modifiée.
+        /// Direct write to `running`: the desired tree is the modified current copy.
         async fn desired(
             server: &Server,
             id: &DeviceId,
@@ -8158,7 +8158,7 @@ mod tests {
             let session = identity_test(1);
             let mut expected = "equip-1-initial".to_owned();
 
-            // Annulation puis commit d'un plan déjà préparé : refusé, running intact.
+            // Abort then commit of an already-prepared plan: refused, running intact.
             let modification = edition(&post.server, &id, "name", "abandonne").await;
             Core::modify_candidate(&*post.core, &session, vec![modification])
                 .await
@@ -8184,7 +8184,7 @@ mod tests {
             );
             assert!(candidate_empty(&post.core), "aucune entrée ressuscitée");
 
-            // Commit et annulation simultanés : l'un puis l'autre, jamais un mélange.
+            // Simultaneous commit and abort: one then the other, never a mix.
             for turn in 0..15 {
                 let value = format!("tour-{turn}");
                 let modification = edition(&post.server, &id, "name", &value).await;
@@ -8326,7 +8326,7 @@ mod tests {
             let (r1, r2) = (post.ids[0].clone(), post.ids[1].clone());
             let session = identity_test(1);
 
-            // r1 est dans la candidate mais inchangé ; seul r2 diffère : le plan n'est pas vide.
+            // r1 is in the candidate but unchanged; only r2 differs: the plan is not empty.
             let unchanged = edition(&post.server, &r1, "name", "equip-1-initial").await;
             let change = edition(&post.server, &r2, "contact", "contact-r2").await;
             Core::modify_candidate(&*post.core, &session, vec![unchanged, change])
@@ -8355,7 +8355,7 @@ mod tests {
                 Some("contact-initial")
             );
 
-            // Les deux équipements modifiés : le commit change les deux.
+            // Both modified devices: the commit changes both.
             let modification_r1 = edition(&post.server, &r1, "contact", "contact-r1").await;
             Core::modify_candidate(&*post.core, &session, vec![modification_r1])
                 .await
@@ -8392,7 +8392,7 @@ mod tests {
             let id = post.ids[0].clone();
             let core = &*post.core;
 
-            // Avec `persist` : la fin de session ne l'annule pas.
+            // With `persist`: ending the session does not cancel it.
             let session = identity_test(31);
             let plan = Core::prepare_plan(
                 core,
@@ -8417,7 +8417,7 @@ mod tests {
                 .expect("état lu")
                 .expect("le commit confirmé avec persist survit à sa session");
             assert_eq!(state.persist.as_deref(), Some("jeton-wp423"));
-            // La copie locale n'avance qu'à la confirmation.
+            // The local copy only advances on confirmation.
             assert_eq!(
                 running(&post.server, &id, "name").await.as_deref(),
                 Some("equip-1-initial")
@@ -8436,7 +8436,7 @@ mod tests {
                     .is_none()
             );
 
-            // Sans `persist` : la fin de session l'annule et running revient en arrière.
+            // Without `persist`: ending the session cancels it and running rolls back.
             let session = identity_test(33);
             let plan = Core::prepare_plan(
                 core,
@@ -8498,7 +8498,7 @@ mod tests {
                 .await
                 .expect("commit confirmé sans persist");
 
-            // Chemin d'arrêt de `serve_j4` : `mark_stop`, puis fermeture des sessions.
+            // Shutdown path of `serve_j4`: `mark_stop`, then closing the sessions.
             post.core.mark_stop();
             Core::session_terminated(&*post.core, 41)
                 .await
@@ -8519,8 +8519,8 @@ mod tests {
                 "toujours en attente dans le magasin : {in_progress:?}"
             );
 
-            // Redémarrage : la reprise voit l'attente non échue et la laisse ; une fois
-            // l'échéance passée, elle la résout par un retour à la copie.
+            // Restart: recovery sees the pending, not-yet-due wait and leaves it; once
+            // the deadline has passed, it resolves it by a rollback to the copy.
             let PostJ4 {
                 folder,
                 configuration,
@@ -8657,7 +8657,7 @@ mod tests {
             "{addition:?}"
         );
 
-        // Une fiche incomplète pour un équipement nouveau est refusée.
+        // An incomplete record for a new device is refused.
         let incomplete = core
             .manage_device(
                 &alice,
@@ -8672,7 +8672,7 @@ mod tests {
             .await;
         assert!(incomplete.is_err(), "fiche incomplète refusée");
 
-        // Avant la récupération de la clé d'hôte, la connexion est refusée.
+        // Before the host key is fetched, the connection is refused.
         let prior = core
             .manage_device(&alice, DeviceRequest::SyncFrom(id.clone()))
             .await
@@ -8720,7 +8720,7 @@ mod tests {
             assert!(!text.contains(&secret), "aucun secret dans les sorties");
         }
 
-        // Les commits d'inventaire portent l'utilisateur de la CLI pour auteur.
+        // Inventory commits carry the CLI user as author.
         let log = Engine::log(&*server, Some(&id))
             .await
             .expect("journal");
@@ -8729,7 +8729,7 @@ mod tests {
             "auteur alice : {log:?}"
         );
 
-        // Modification partielle puis retrait.
+        // Partial modification then removal.
         let modification = core
             .manage_device(
                 &alice,

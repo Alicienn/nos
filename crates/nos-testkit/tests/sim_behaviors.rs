@@ -1,9 +1,9 @@
-//! Tests d'acceptation (WP016T) : réglages du simulateur (latence, pannes, particularités,
-//! générateur de configuration) et effets observés par SSH sur un simulateur réel.
+//! Acceptance tests (WP016T): simulator settings (latency, faults, quirks, configuration
+//! generator) and effects observed over SSH on a real simulator.
 //!
-//! Le client SSH ci-dessous est volontairement brut : sous-système `netconf`, trames `]]>]]>`
-//! découpées par le test, sans `client_netconf` (WP017). Les identifiants sont générés à
-//! l'exécution.
+//! The raw SSH client below is deliberately bare: subsystem `netconf`, frames `]]>]]>`
+//! split by the test, without `client_netconf` (WP017). The identifiers are generated at
+//! run time.
 
 use std::collections::HashSet;
 use std::error::Error;
@@ -33,7 +33,7 @@ const BASE_1_0: &str = "urn:ietf:params:netconf:base:1.0";
 const GET_CONFIG: &str = "<get-config><source><running/></source></get-config>";
 const HELLO_CLIENT: &str = "<hello xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities></hello>";
 
-// ---------------------------------------------------------------- aides générales
+// ---------------------------------------------------------------- general helpers
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -133,7 +133,7 @@ async fn wait_sessions(sim: &SimulatorHandle, expected: usize) -> bool {
     sim.sessions_open() == expected
 }
 
-// ---------------------------------------------------------------- réponses XML
+// ---------------------------------------------------------------- XML responses
 
 fn parse(text: &str) -> Res<NodeXml> {
     Ok(NodeXml::parse(text)?)
@@ -177,7 +177,7 @@ fn verify_error(response: &NodeXml, tag: &str, message: &str, identifier: &str) 
     Ok(())
 }
 
-// ---------------------------------------------------------------- client SSH brut
+// ---------------------------------------------------------------- raw SSH client
 
 struct Host;
 
@@ -276,8 +276,8 @@ impl Ssh {
         }
     }
 
-    /// Lit le `<hello>` du serveur, envoie celui du client (base 1.0 seulement) et renvoie
-    /// le texte du `<hello>` du serveur.
+    /// Reads the server's `<hello>`, sends the client's (base 1.0 only) and returns
+    /// the text of the server's `<hello>`.
     async fn hello(&mut self) -> Res<String> {
         let server = wait(
             self.read(Duration::from_secs(10)).await,
@@ -287,14 +287,14 @@ impl Ssh {
         Ok(server)
     }
 
-    /// Ouvre une session complète (SSH, sous-système, échange des `<hello>`).
+    /// Opens a complete session (SSH, subsystem, exchange of `<hello>`).
     async fn open(address: SocketAddr, id: &Id) -> Res<Ssh> {
         let mut ssh = Self::connect(address, id).await?;
         ssh.hello().await?;
         Ok(ssh)
     }
 
-    /// Envoie un `<rpc>` et renvoie son `message-id`.
+    /// Sends a `<rpc>` and returns its `message-id`.
     async fn send_rpc(&mut self, body: &str) -> Res<String> {
         self.counter += 1;
         let identifier = self.counter.to_string();
@@ -309,7 +309,7 @@ impl Ssh {
         Ok((identifier, self.read(timeout).await))
     }
 
-    /// Envoie un `<rpc>` et exige une réponse analysée, dans un délai de 10 s.
+    /// Sends a `<rpc>` and requires a parsed response, within a 10 s timeout.
     async fn rpc_response(&mut self, body: &str) -> Res<(String, NodeXml)> {
         let (identifier, reading) = self.rpc(body, Duration::from_secs(10)).await?;
         let text = wait(reading, body)?;
@@ -338,7 +338,7 @@ fn capabilities_of_hello(hello: &str) -> Res<Vec<String>> {
         .collect())
 }
 
-// ================================================================ réglages : défaut et YAML
+// ================================================================ settings: default and YAML
 
 // exigence: BRIEF-BANC-2
 #[test]
@@ -358,7 +358,7 @@ fn behaviors_default_neutral() -> Res<()> {
     assert!(c.quirks.attributes_response.is_empty());
     assert_eq!(c.seed, 0);
 
-    // La latence neutre ne retarde jamais, quelle que soit la taille.
+    // Neutral latency never delays, whatever the size.
     let mut random = Random::new(c.seed);
     assert_eq!(c.latency.compute(0, &mut random), Duration::ZERO);
     assert_eq!(
@@ -366,14 +366,14 @@ fn behaviors_default_neutral() -> Res<()> {
         Duration::ZERO
     );
 
-    // Aucune panne ne se déclenche.
+    // No fault is triggered.
     let mut state = FailuresState::new(&c.outages);
     for _ in 0..10 {
         assert_eq!(state.on_connection(), None);
         assert_eq!(state.on_message("commit"), None);
     }
 
-    // Des particularités neutres ne changent rien à la configuration.
+    // Neutral quirks change nothing in the configuration.
     let id = identifiers();
     let mut config = configuration("sim-neutre", &id, Behaviors::default())?;
     let prior = config.clone();
@@ -499,7 +499,7 @@ pannes:
     ];
     let lu = Behaviors::from_yaml(text)?;
     assert_eq!(lu.outages, expected);
-    // Les autres clés sont absentes : valeurs neutres.
+    // The other keys are absent: neutral values.
     assert_eq!(lu.latency, Latency::default());
     assert_eq!(lu.quirks, Quirks::default());
     assert_eq!(lu.seed, 0);
@@ -589,7 +589,7 @@ fn yaml_absent_keys() -> Res<()> {
 // exigence: BRIEF-BANC-2
 #[test]
 fn yaml_invalid() {
-    // YAML mal formé : variante `Yaml`.
+    // malformed YAML: variant `Yaml`
     for text in [
         "graine: [1, 2\n",
         "latence: {fixe_ms: 20\n",
@@ -602,7 +602,7 @@ fn yaml_invalid() {
         );
     }
 
-    // Valeurs refusées : variante `DataValue`, avec le champ nommé.
+    // refused values: variant `DataValue`, with the named field
     let values: [(&str, &str); 9] = [
         (
             "pannes:\n  - declencheur: toujours\n    effet:\n      erreur_rpc:\n        tag: frob\n        message: x\n    repetition: une_fois\n",
@@ -666,14 +666,14 @@ proptest! {
             prop_assert_eq!(v, w.between(min, max));
         }
 
-        // Bornes échangées : le résultat reste dans l'intervalle.
+        // Swapped bounds: the result stays within the interval.
         let mut s = Random::new(seed);
         for _ in 0..20 {
             let v = s.between(max, min);
             prop_assert!((min..=max).contains(&v));
         }
 
-        // Bornes égales.
+        // Equal bounds.
         assert_eq!(Random::new(seed).between(a, a), a);
     }
 }
@@ -689,16 +689,16 @@ fn random_different_seeds() {
     let two = sequence(2);
     assert_ne!(one, two);
     assert_ne!(one.first(), two.first());
-    // Une suite qui varie vraiment (pas un générateur constant).
+    // A sequence that really varies (not a constant generator).
     assert!(one.iter().collect::<HashSet<_>>().len() >= 95);
     assert!(two.iter().collect::<HashSet<_>>().len() >= 95);
-    // La graine 0 (celle de `Behaviors::default()`) ne bloque pas le générateur.
+    // Seed 0 (that of `Behaviors::default()`) does not block the generator.
     assert!(sequence(0).iter().collect::<HashSet<_>>().len() >= 95);
-    // Une même graine redonne la même suite.
+    // The same seed gives back the same sequence.
     assert_eq!(one, sequence(1));
 }
 
-// ================================================================ Latence
+// ================================================================ Latency
 
 // exigence: BRIEF-BANC-2
 #[test]
@@ -711,7 +711,7 @@ fn fixed_latency() {
     assert_eq!(latency.compute(0, &mut random), ms(20));
     assert_eq!(latency.compute(5000, &mut random), ms(20));
     assert_eq!(latency.compute(1, &mut random), ms(20));
-    // Sans gigue, l'aléa n'est pas consommé.
+    // Without jitter, the randomness is not consumed.
     assert_eq!(random.next(), Random::new(5).next());
 }
 
@@ -741,10 +741,10 @@ fn latency_jitter() {
         "gigue trop peu variée : {}",
         distinct.len()
     );
-    // La gigue couvre l'intervalle, sans se limiter à un côté.
+    // The jitter covers the interval, not limited to one side.
     assert!(durations.iter().any(|d| *d < ms(20)));
     assert!(durations.iter().any(|d| *d > ms(30)));
-    // Déterministe pour une graine donnée.
+    // Deterministic for a given seed.
     assert_eq!(durations, draw(3));
 }
 
@@ -760,10 +760,10 @@ fn latency_size() {
     assert_eq!(latency.compute(0, &mut random), Duration::ZERO);
     assert_eq!(latency.compute(1, &mut random), ms(1));
     assert_eq!(latency.compute(1024, &mut random), ms(1));
-    // Chaque Kio entamé compte.
+    // Each Kio started counts.
     assert_eq!(latency.compute(1025, &mut random), ms(2));
     assert_eq!(latency.compute(4097, &mut random), ms(5));
-    // Avec un délai fixe, les deux s'additionnent.
+    // With a fixed delay, the two add up.
     let with_fixed = Latency {
         fixed: ms(3),
         by_kio: ms(1),
@@ -790,7 +790,7 @@ fn latency_saturated() {
     assert_eq!(by_kio_max.compute(2048, &mut random), Duration::MAX);
 }
 
-// ================================================================ Pannes
+// ================================================================ Faults
 
 // exigence: BRIEF-BANC-2
 #[test]
@@ -844,7 +844,7 @@ fn failure_operation() {
     assert_eq!(state.on_message("commit"), Some(effect.clone()));
     assert_eq!(state.on_message("get-config"), None);
 
-    // Une seule fois : la deuxième opération `commit` passe.
+    // Once only: the second operation `commit` passes.
     let once = [failure(
         Trigger::Operation("commit".into()),
         effect.clone(),
@@ -859,7 +859,7 @@ fn failure_operation() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn failure_connection() {
-    // Une fois : la deuxième connexion est refusée, pas les suivantes.
+    // Once: the second connection is refused, not the following ones.
     let once = [failure(
         Trigger::AfterConnections(1),
         Effect::RefuseConnection,
@@ -870,7 +870,7 @@ fn failure_connection() {
     assert_eq!(state.on_connection(), Some(Effect::RefuseConnection));
     assert_eq!(state.on_connection(), None);
 
-    // Toujours : la deuxième connexion et toutes les suivantes.
+    // Always: the second connection and all the following ones.
     let always = [failure(
         Trigger::AfterConnections(1),
         Effect::RefuseConnection,
@@ -881,7 +881,7 @@ fn failure_connection() {
     assert_eq!(state.on_connection(), Some(Effect::RefuseConnection));
     assert_eq!(state.on_connection(), Some(Effect::RefuseConnection));
 
-    // `Always` avec `RefuseConnection` : à chaque connexion, jamais à un message.
+    // `Always` with `RefuseConnection`: on each connection, never on a message.
     let denial = [failure(
         Trigger::Always,
         Effect::RefuseConnection,
@@ -893,7 +893,7 @@ fn failure_connection() {
     assert_eq!(state.on_connection(), Some(Effect::RefuseConnection));
     assert_eq!(state.on_message("get-config"), None);
 
-    // Une panne de messages ne concerne pas les connexions.
+    // A message fault does not concern connections.
     let messages = [failure(
         Trigger::AfterMessages(0),
         Effect::Silent,
@@ -918,14 +918,14 @@ fn failure_first_list() {
         failure(Trigger::Always, timeout.clone(), Repetition::Always),
     ];
     let mut state = FailuresState::new(&outages);
-    // Les deux se déclenchent : la première de la liste l'emporte.
+    // Both trigger: the first one in the list wins.
     assert_eq!(state.on_message("commit"), Some(Effect::Silent));
-    // La première est épuisée : la seconde s'applique.
+    // The first is exhausted: the second applies.
     assert_eq!(state.on_message("commit"), Some(timeout.clone()));
     assert_eq!(state.on_message("get-config"), Some(timeout));
 }
 
-// ================================================================ Particularités
+// ================================================================ Quirks
 
 // exigence: BRIEF-BANC-2
 #[test]
@@ -935,7 +935,7 @@ fn quirks_apply() -> Res<()> {
     config.capabilities_additional = vec!["urn:avant".into()];
     let initial = config.clone();
 
-    // Tout est remplacé.
+    // Everything is replaced.
     let replaced = Quirks {
         capabilities: Some(vec!["urn:exemple:cap-a".into(), "urn:exemple:cap-b".into()]),
         versions_base: Some(vec![VersionBase::V1_0]),
@@ -957,7 +957,7 @@ fn quirks_apply() -> Res<()> {
     assert_eq!(config.name, initial.name);
     assert_eq!(config.listen, initial.listen);
 
-    // Les champs `None` ne changent rien : un seul champ remplacé à la fois.
+    // The `None` fields change nothing: only one field replaced at a time.
     let mut config = initial.clone();
     Quirks {
         with_candidate: Some(false),
@@ -994,7 +994,7 @@ fn quirks_apply() -> Res<()> {
         initial.capabilities_additional
     );
 
-    // `Some(empty)` remplace aussi : plus aucune capacité supplémentaire.
+    // `Some(empty)` also replaces: no extra capability left.
     let mut config = initial.clone();
     Quirks {
         capabilities: Some(Vec::new()),
@@ -1007,7 +1007,7 @@ fn quirks_apply() -> Res<()> {
     Ok(())
 }
 
-// ================================================================ Générateur de configuration
+// ================================================================ Configuration generator
 
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, cases: 48, ..ProptestConfig::default() })]
@@ -1086,7 +1086,7 @@ fn generator_schema() -> Res<()> {
         assert_eq!(child.namespace_names.as_deref(), Some(NS_SYNTHETIC));
     }
 
-    // La liste la moins profonde du schéma : ses ancêtres sont des conteneurs.
+    // The shallowest list in the schema: its ancestors are containers.
     let definition = schema
         .lists
         .iter()
@@ -1103,7 +1103,7 @@ fn generator_schema() -> Res<()> {
     let entry_count = prior.len();
     let lines_before = config.serialize_indented().lines().count();
 
-    // Édition : mêmes clés, une feuille hors clé changée (ou ajoutée s'il n'y en a pas).
+    // Edit: same keys, one non-key leaf changed (or added if there is none).
     let new_value = format!("modifie-{}", random_hex_value());
     let existing_leaf = entry
         .children
@@ -1169,7 +1169,7 @@ fn generator_schema() -> Res<()> {
     Ok(())
 }
 
-// ================================================================ Effets sur un simulateur réel
+// ================================================================ Effects on a real simulator
 
 // exigence: BRIEF-BANC-2
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1214,12 +1214,12 @@ async fn effect_silent() -> Res<()> {
     let (sim, id) = start(behaviors).await?;
     let mut ssh = Ssh::open(sim.address(), &id).await?;
 
-    // Premier RPC : réponse normale.
+    // First RPC: normal response.
     let (identifier, response) = ssh.rpc_response(GET_CONFIG).await?;
     assert_eq!(identifier_message(&response), Some(identifier.as_str()));
     assert!(data(&response).is_some());
 
-    // Deuxième et troisième RPC : aucune réponse en 1 s, connexion toujours ouverte.
+    // Second and third RPC: no response within 1 s, connection still open.
     for _ in 0..2 {
         let (_, reading) = ssh.rpc(GET_CONFIG, Duration::from_secs(1)).await?;
         assert!(
@@ -1246,8 +1246,8 @@ async fn effect_counter_by_simulator() -> Res<()> {
     let (_, response) = first_one.rpc_response(GET_CONFIG).await?;
     assert!(data(&response).is_some());
 
-    // Le compteur est celui du simulateur, pas de la connexion : le premier RPC de la
-    // deuxième session est déjà le deuxième du simulateur.
+    // The counter is the simulator's, not the connection's: the first RPC of the second
+    // session is already the second of the simulator.
     let mut second = Ssh::open(sim.address(), &id).await?;
     let (_, reading) = second.rpc(GET_CONFIG, Duration::from_secs(1)).await?;
     assert!(matches!(reading, Read::Silence), "obtenu {reading:?}");
@@ -1266,7 +1266,7 @@ async fn effect_outage() -> Res<()> {
     let (sim, id) = start(behaviors).await?;
     let mut ssh = Ssh::open(sim.address(), &id).await?;
 
-    // Une opération non visée passe normalement.
+    // An untargeted operation passes normally.
     let (_, response) = ssh.rpc_response(GET_CONFIG).await?;
     assert!(data(&response).is_some());
 
@@ -1321,7 +1321,7 @@ async fn effect_error_rpc() -> Res<()> {
             &identifier,
         )?;
     }
-    // `running` n'a pas changé, `candidate` garde sa modification.
+    // `running` has not changed, `candidate` keeps its modification.
     assert_eq!(
         system_name(&sim.config(Datastore::Running)).as_deref(),
         Some("initial")
@@ -1330,7 +1330,7 @@ async fn effect_error_rpc() -> Res<()> {
         system_name(&sim.config(Datastore::Candidate)).as_deref(),
         Some("candidat")
     );
-    // Une opération non visée reste normale.
+    // An untargeted operation stays normal.
     let (_, response) = ssh.rpc_response(GET_CONFIG).await?;
     assert!(data(&response).is_some() && error(&response).is_none());
     sim.stop().await;
@@ -1363,7 +1363,7 @@ async fn effect_timeout() -> Res<()> {
     assert_eq!(identifier_message(&response), Some(identifier.as_str()));
     assert!(data(&response).is_some());
 
-    // Une opération non visée n'est pas retardée.
+    // An untargeted operation is not delayed.
     let start = Instant::now();
     let (_, response) = ssh.rpc_response(&edit_config("running", "rapide")).await?;
     assert!(is_ok(&response));
@@ -1395,7 +1395,7 @@ async fn effect_connection_denial() -> Res<()> {
     );
     sim.stop().await;
 
-    // Témoin : le même scénario sans panne réussit (les identifiants sont bons).
+    // Control: the same scenario without fault succeeds (the identifiers are correct).
     let (probe, id) = start(Behaviors::default()).await?;
     let mut ssh = Ssh::open(probe.address(), &id).await?;
     let (_, response) = ssh.rpc_response(GET_CONFIG).await?;
@@ -1433,7 +1433,7 @@ async fn effect_close_after_response() -> Res<()> {
     Ok(())
 }
 
-// ================================================================ Particularités observées
+// ================================================================ Observed quirks
 
 // exigence: BRIEF-BANC-2
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1463,7 +1463,7 @@ async fn quirk_prefix() -> Res<()> {
         );
         assert!(!text.contains("<rpc-reply"), "réponse : {text}");
 
-        // Elle reste valide : le préfixe se résout dans l'espace de noms de base.
+        // It stays valid: the prefix is resolved in the base namespace.
         let response = parse(&text)?;
         assert_eq!(response.name, "rpc-reply");
         assert_eq!(response.namespace_names.as_deref(), Some(NS_NETCONF_BASE));
@@ -1537,7 +1537,7 @@ async fn quirk_capabilities() -> Res<()> {
     Ok(())
 }
 
-// ================================================================ Injection d'erreur sur une opération
+// ================================================================ Error injection on an operation
 
 // exigence: BRIEF-BANC-2
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1555,7 +1555,7 @@ async fn injection_error_chosen_operation() -> Res<()> {
     assert_eq!(identifier_message(&response), Some(identifier.as_str()));
     assert!(is_ok(&response), "edit-config doit réussir");
 
-    // Premier `commit` : erreur injectée, `running` inchangé.
+    // First `commit`: injected error, `running` unchanged.
     let (identifier, response) = ssh.rpc_response("<commit/>").await?;
     verify_error(&response, "operation-failed", "x", &identifier)?;
     assert_eq!(
@@ -1563,7 +1563,7 @@ async fn injection_error_chosen_operation() -> Res<()> {
         Some("initial")
     );
 
-    // Second `commit` : normal, la modification arrive dans `running`.
+    // Second `commit`: normal, the change arrives in `running`.
     let (identifier, response) = ssh.rpc_response("<commit/>").await?;
     assert_eq!(identifier_message(&response), Some(identifier.as_str()));
     assert!(is_ok(&response), "le second commit doit réussir");

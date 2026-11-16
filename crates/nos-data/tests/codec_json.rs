@@ -1,21 +1,21 @@
-//! Tests d'acceptation du codec JSON de `nos-data` (WP410T), écrits d'après la proposition de
-//! contrat WP401 (`agentwork/proposals/contrats/WP401-contrat-j4-json.md`) et la RFC 7951.
-//! Les propriétés sont dans `tests/prop_codec_json.rs`.
+//! Acceptance tests of the JSON codec of `nos-data` (WP410T), written from the contract proposal of
+//! WP401 (`agentwork/proposals/contrats/WP401-contrat-j4-json.md`) and RFC 7951.
+//! The properties are in `tests/prop_codec_json.rs`.
 //!
-//! Les modules YANG d'exemple (`example-network`, `example-extra`) sont écrits par le projet, dans ce fichier.
+//! The example YANG modules (`example-network`, `example-extra`) are written by the project, in this file.
 //!
-//! Choix de lecture du contrat par ces tests :
-//! - `UnknownPath` pour un membre inconnu porte le chemin jusqu'au pas inconnu compris (comme le
-//!   codec XML) ;
-//! - dans `Resource` et `Child`, un membre qui n'est pas celui attendu donne `UnknownPath`
-//!   (`unknown-element`), comme le fixe le tableau du contrat (la spécification de WP410T parlait
-//!   d'`invalid-value` pour `Resource` : le contrat, plus récent, fait foi) ;
-//! - pour `OperationTree`, seules les formes fixées par le contrat sont comparées ; la présence des
-//!   feuilles clés dans `children` d'un `NodeOperation::List` n'est pas exigée ;
-//! - une `union` dont un membre `string` précède ou suit un membre numérique est testée sur des
-//!   formes que `DataTree` sait représenter : `DataTree` refuse `Chain("42")` pour une
-//!   union `int32 | string` (la forme canonique est `Int32(42)`), donc le cas « la chaîne `"42"`
-//!   devient une chaîne » est testé avec une union `string{pattern} | uint8`.
+//! Reading choices of the contract by these tests:
+//! - `UnknownPath` for an unknown member carries the path up to and including the unknown step (as
+//!   the XML codec);
+//! - in `Resource` and `Child`, a member that is not the expected one gives `UnknownPath`
+//!   (`unknown-element`), as fixed by the contract table (the WP410T specification spoke of
+//!   `invalid-value` for `Resource`: the contract, the more recent one, prevails);
+//! - for `OperationTree`, only the forms fixed by the contract are compared; the presence of the
+//!   key leaves in `children` of an `NodeOperation::List` is not required;
+//! - an `union` whose `string` member precedes or follows a numeric member is tested on
+//!   forms that `DataTree` can represent: `DataTree` refuses `Chain("42")` for a
+//!   union `int32 | string` (the canonical form is `Int32(42)`), so the case "the string `"42"`
+//!   becomes a string" is tested with a union `string{pattern} | uint8`.
 
 #[cfg(test)]
 mod tests {
@@ -201,14 +201,14 @@ module ex-extra {
         DataValue::Chain(s.to_owned())
     }
 
-    /// Arbre avec la seule feuille `path` (valeur texte).
+    /// Tree with the single leaf `path` (text value).
     fn tree_text(path: &DataPath, text: &str) -> DataTree {
         let mut a = empty();
         txt(&mut a, path, text);
         a
     }
 
-    /// Arbre avec la seule feuille `path` (valeur typée).
+    /// Tree with the single leaf `path` (typed value).
     fn tree_value(path: &DataPath, value: DataValue) -> DataTree {
         let mut a = empty();
         set(&mut a, path, value);
@@ -336,14 +336,14 @@ module ex-extra {
         decoder_operation_json(&ctx(), text.as_bytes(), context, &opts())
     }
 
-    // ------------------------------------------------- noms et espaces de noms (§4)
+    // ------------------------------------------------- names and namespaces (§4)
 
     #[test]
     fn json_node_first_level_qualified() {
         // exigence: RFC7951-4-MUST-2
         let a = tree_text(&son(&network(), "description"), "coeur");
         assert_eq!(enc_short(&a), r#"{"ex-reseau:reseau":{"description":"coeur"}}"#);
-        // chaque module porte son propre membre de premier niveau, tous qualifiés
+        // each module carries its own top-level member, all qualified
         let mut two = a.clone();
         txt(
             &mut two,
@@ -363,7 +363,7 @@ module ex-extra {
                 .collect::<std::collections::BTreeSet<&str>>()
         );
         assert_eq!(v["ex-extra:supplement"], serde_json::json!({"note": "n"}));
-        // et ce texte se relit tel quel
+        // and this text reads back as is
         assert_eq!(dec(&text).unwrap(), two);
     }
 
@@ -384,7 +384,7 @@ module ex-extra {
     #[test]
     fn json_child_augmented_qualified_name() {
         // exigence: RFC7951-4-MUST-2
-        // Exemple chiffré de la proposition de contrat (section 3), octet pour octet.
+        // Encoded example of the contract proposal (section 3), byte for byte.
         let mut a = empty();
         txt(&mut a, &son(&network(), "description"), "coeur");
         set(&mut a, &son(&network(), "mtu"), DataValue::Uint16(1500));
@@ -421,10 +421,10 @@ module ex-extra {
   }
 }"#;
         assert_eq!(encoder_json(&a, &indented()), indented_expected);
-        // les deux textes se relisent
+        // both texts read back
         assert_eq!(dec(compact_expected).unwrap(), a);
         assert_eq!(dec(indented_expected).unwrap(), a);
-        // un membre augmenté écrit sans préfixe n'est pas du module du parent
+        // an augmented member written without prefix is not from the parent's module
         let err = error(decode_body(r#""bande":"5g""#), "unknown-element");
         assert_eq!(
             err,
@@ -447,7 +447,7 @@ module ex-extra {
                 space: String::new()
             }
         );
-        // même pour un nœud d'un module que le schéma connaît
+        // even for a node of a module the schema knows
         let err = error(dec(r#"{"supplement":{"note":"x"}}"#), "unknown-namespace");
         assert_eq!(
             err,
@@ -470,7 +470,7 @@ module ex-extra {
                 space: "module-inconnu".to_owned()
             }
         );
-        // sous un parent connu, un module inconnu est refusé de même
+        // under a known parent, an unknown module is refused likewise
         let err = error(decode_body(r#""autre-module:truc":1"#), "unknown-namespace");
         assert_eq!(
             err,
@@ -478,7 +478,7 @@ module ex-extra {
                 space: "autre-module".to_owned()
             }
         );
-        // avec `Ignore`, le membre est rendu dans la liste des ignorés
+        // with `Ignore`, the member is returned in the ignored list
         let (tree, ignored_fields) = decode_json_detailed(
             &ctx(),
             br#"{"module-inconnu:reseau":{"a":1},"ex-reseau:reseau":{"description":"x"}}"#,
@@ -508,7 +508,7 @@ module ex-extra {
                 path: son(&network(), "inconnu")
             }
         );
-        // plus bas dans l'arbre, le chemin va jusqu'au pas inconnu
+        // further down the tree, the path goes up to the unknown step
         let err = error(decode_body(r#""resolveur":{"zzz":1}"#), "unknown-element");
         assert_eq!(
             err,
@@ -516,7 +516,7 @@ module ex-extra {
                 path: son(&son(&network(), "resolveur"), "zzz")
             }
         );
-        // avec `Ignore` : le membre et tout son contenu sont ignorés et listés
+        // with `Ignore`: the member and all its content are ignored and listed
         let (tree, ignored_fields) = decode_json_detailed(
             &ctx(),
             body(r#""description":"x","inconnu":{"a":[1,2,{"b":null}]}"#).as_bytes(),
@@ -534,7 +534,7 @@ module ex-extra {
                 is_attribute: false,
             }]
         );
-        // avec `Reject`, la liste détaillée n'existe pas : l'appel échoue de la même façon
+        // with `Reject`, the detailed list does not exist: the call fails in the same way
         let r = decode_json_detailed(
             &ctx(),
             body(r#""inconnu":1"#).as_bytes(),
@@ -550,11 +550,11 @@ module ex-extra {
         let expected = tree_text(&son(&network(), "description"), "x");
         let lu = dec(r#"{"ex-reseau:reseau":{"ex-reseau:description":"x"}}"#).unwrap();
         assert_eq!(lu, expected);
-        // réécrit sous la forme simple
+        // rewritten in the simple form
         assert_eq!(enc_short(&lu), r#"{"ex-reseau:reseau":{"description":"x"}}"#);
     }
 
-    // ------------------------------------------------------------- nœuds (§5)
+    // ------------------------------------------------------------- nodes (§5)
 
     #[test]
     fn json_decode_invalid_utf8() {
@@ -570,7 +570,7 @@ module ex-extra {
         );
         let r = decoder_json(&ctx(), &[0xff], &JsonDecodingContext::Data, &opts());
         assert!(matches!(r.unwrap_err(), DataError::JsonMalformed { .. }));
-        // un BOM UTF-8 est toléré
+        // a UTF-8 BOM is tolerated
         let mut with_bom = vec![0xef, 0xbb, 0xbf];
         with_bom.extend_from_slice(body(r#""description":"é""#).as_bytes());
         let lu = decoder_json(&ctx(), &with_bom, &JsonDecodingContext::Data, &opts()).unwrap();
@@ -589,7 +589,7 @@ module ex-extra {
         let lu = dec(text).unwrap();
         assert_eq!(lu, a);
         assert_eq!(enc_short(&lu), text);
-        // un autre ordre est un autre arbre (I6) : le décodeur ne trie pas
+        // another order is another tree (I6): the decoder does not sort
         let other = dec(r#"{"ex-reseau:reseau":{"serveur":["a","m","z"]}}"#).unwrap();
         assert_ne!(other, a);
         assert_eq!(
@@ -632,16 +632,16 @@ module ex-extra {
         mk(&mut a, &ifc("eth0"));
         let expected = r#"{"ex-reseau:reseau":{"interface":[{"nom":"eth0"},{"nom":"eth1"}]}}"#;
         assert_eq!(enc_short(&a), expected);
-        // même arbre construit dans l'autre ordre : mêmes octets
+        // same tree built in the other order: same bytes
         let mut b = empty();
         mk(&mut b, &ifc("eth0"));
         mk(&mut b, &ifc("eth1"));
         assert_eq!(enc_short(&b), expected);
-        // un document dans le désordre se relit en arbre trié et se réécrit trié
+        // a document in disorder reads back as a sorted tree and is rewritten sorted
         let disorder = dec(&body(r#""interface":[{"nom":"eth1"},{"nom":"eth0"}]"#)).unwrap();
         assert_eq!(disorder, a);
         assert_eq!(enc_short(&disorder), expected);
-        // liste de feuilles `ordered-by system` : triée
+        // leaf-list `ordered-by system`: sorted
         let mut c = empty();
         for v in ["b", "a"] {
             set(&mut c, &network().join(evnt(R, "etiquette", v)), chain(v));
@@ -666,7 +666,7 @@ module ex-extra {
             }
             other => panic!("ClesManquantes attendue, obtenu {other:?}"),
         }
-        // liste à deux clés : seule la clé absente est nommée, dans l'ordre de `key`
+        // two-key list: only the missing key is named, in the order of `key`
         let err = error(
             decode_body(r#""voisin":[{"adresse":"10.0.0.1","poids":3}]"#),
             "missing-element",
@@ -677,7 +677,7 @@ module ex-extra {
             }
             other => panic!("ClesManquantes attendue, obtenu {other:?}"),
         }
-        // les clés peuvent être n'importe où dans l'objet
+        // keys may be anywhere in the object
         let mut expected = empty();
         set(
             &mut expected,
@@ -697,11 +697,11 @@ module ex-extra {
         let lu = dec(r#"{"ex-reseau:reseau":{"secours":{}}}"#).unwrap();
         assert_eq!(lu, a);
         assert!(lu.obtain(&son(&network(), "secours")).is_some());
-        // arbre vide : `{}`, aller et retour
+        // empty tree: `{}`, round trip
         assert_eq!(enc_short(&empty()), "{}");
         assert_eq!(dec("{}").unwrap(), empty());
         assert_eq!(dec(" \n{ } \n").unwrap(), empty());
-        // un objet là où le nœud est une feuille, un tableau là où il n'y a pas de liste
+        // an object where the node is a leaf, an array where there is no list
         incompatible_kind(decode_body(r#""description":{}"#));
         incompatible_kind(decode_body(r#""secours":[]"#));
         incompatible_kind(decode_body(r#""secours":"x""#));
@@ -710,13 +710,13 @@ module ex-extra {
     #[test]
     fn json_decode_anyxml_refused() {
         // exigence: RFC7951-8-SHOULD-1
-        // exigence-na: RFC7951-5.6-MUST-1 anyxml non représentable dans ArbreDonnees
+        // exigence-na: RFC7951-5.6-MUST-1 anyxml not representable in ArbreDonnees
         incompatible_kind(decode_body(r#""libre-d":{"a":1}"#));
         incompatible_kind(decode_body(r#""libre-x":{"a":1}"#));
         incompatible_kind(decode_body(r#""libre-x":"texte""#));
-        // le refus ne dépend pas de la place du membre
+        // the refusal does not depend on the position of the member
         incompatible_kind(decode_body(r#""description":"x","libre-d":{}"#));
-        // assertion directe pour le portail (les aides ci-dessus vérifient le genre d'erreur)
+        // direct assertion for the gate (the helpers above check the kind of error)
         assert!(decode_body(r#""libre-x":{"a":1}"#).is_err());
     }
 
@@ -734,7 +734,7 @@ module ex-extra {
                 name: "description".to_owned()
             }
         );
-        // au premier niveau : chemin racine, nom tel qu'écrit
+        // at top level: root path, name as written
         let err = error(
             dec(r#"{"ex-reseau:reseau":{"mtu":1},"ex-reseau:reseau":{"mtu":2}}"#),
             "malformed-message",
@@ -746,13 +746,13 @@ module ex-extra {
                 name: "ex-reseau:reseau".to_owned()
             }
         );
-        // le même nœud sous deux orthographes n'est pas le même nom de membre
+        // the same node under two spellings is not the same member name
         let err = error(decode_body(r#""mtu":1,"ex-reseau:mtu":2"#), "bad-element");
         assert!(
             matches!(err, DataError::DuplicatedItem { .. }),
             "ElementDuplique attendue, obtenu {err:?}"
         );
-        // même valeur deux fois dans une liste de feuilles, même entrée deux fois dans une liste
+        // same value twice in a leaf-list, same entry twice in a list
         let err = error(decode_body(r#""etiquette":["a","a"]"#), "bad-element");
         assert!(matches!(err, DataError::DuplicatedItem { .. }));
         let err = error(
@@ -766,7 +766,7 @@ module ex-extra {
     fn json_metadata_at() {
         // exigence: RFC8040-4.8.9-MUST-6
         let mtu = son(&network(), "mtu");
-        // feuille marquée
+        // marked leaf
         let lu = decode_with(
             &body(&format!(r#""@mtu":{DEFAULT},"mtu":1500"#)),
             &opts_default(),
@@ -774,14 +774,14 @@ module ex-extra {
         .unwrap();
         assert!(lu.obtain(&mtu).unwrap().is_default());
         assert_eq!(value_of(&lu, &mtu), Some(DataValue::Uint16(1500)));
-        // `default: false` : accepté, le nœud n'est pas marqué
+        // `default: false`: accepted, the node is not marked
         let bogus = decode_with(
             &body(r#""@mtu":{"ietf-netconf-with-defaults:default":false},"mtu":1500"#),
             &opts_default(),
         )
         .unwrap();
         assert!(!bogus.obtain(&mtu).unwrap().is_default());
-        // le membre « @mtu » peut suivre « mtu »
+        // the member "@mtu" may follow "mtu"
         let after = decode_with(
             &body(&format!(r#""mtu":1500,"@mtu":{DEFAULT}"#)),
             &opts_default(),
@@ -789,7 +789,7 @@ module ex-extra {
         .unwrap();
         assert!(after.obtain(&mtu).unwrap().is_default());
 
-        // liste de feuilles : tableau parallèle, `null` pour un élément non marqué
+        // leaf-list: parallel array, `null` for an unmarked element
         let dns = son(&son(&network(), "resolveur"), "dns");
         let dns_text = body(&format!(
             r#""mtu":9000,"resolveur":{{"@dns":[{DEFAULT},null],"dns":["1.1.1.1","8.8.8.8"]}}"#
@@ -805,7 +805,7 @@ module ex-extra {
                 .unwrap()
                 .is_default()
         );
-        // écrit en mode `report-all-tagged`, le tableau parallèle revient identique
+        // written in `report-all-tagged` mode, the parallel array comes back identical
         let brand = mode(DefaultMode::ReportAllBrands);
         let rewritten = encoder_json(&lu, &brand);
         assert_eq!(
@@ -814,7 +814,7 @@ module ex-extra {
                 r#""mtu":9000,"resolveur":{{"@dns":[{DEFAULT},null],"dns":["1.1.1.1","8.8.8.8"]}}"#
             ))
         );
-        // aucun élément marqué : pas de membre « @dns »
+        // no element marked: no "@dns" member
         let none = decode_with(
             &body(r#""mtu":9000,"resolveur":{"dns":["8.8.8.8"]}"#),
             &opts_default(),
@@ -825,29 +825,29 @@ module ex-extra {
             body(r#""mtu":9000,"resolveur":{"dns":["8.8.8.8"]}"#)
         );
 
-        // refus
+        // refusal
         let invalid = |members: &str| decode_with(&body(members), &opts_default());
-        // tableau de longueur différente
+        // array of different length
         incompatible_kind(invalid(&format!(
             r#""resolveur":{{"@dns":[{DEFAULT}],"dns":["1.1.1.1","9.9.9.9"]}}"#
         )));
-        // élément qui n'est ni null ni un objet ; tableau sur une feuille ; objet sur une liste
+        // element that is neither null nor an object; array on a leaf; object on a list
         incompatible_kind(invalid(r#""resolveur":{"@dns":[1],"dns":["1.1.1.1"]}"#));
         incompatible_kind(invalid(&format!(r#""@mtu":[{DEFAULT}],"mtu":1500"#)));
         incompatible_kind(invalid(&format!(
             r#""resolveur":{{"@dns":{DEFAULT},"dns":["1.1.1.1"]}}"#
         )));
-        // « @nom » sans « nom »
+        // "@nom" without "nom"
         let err = error(invalid(&format!(r#""@mtu":{DEFAULT}"#)), "unknown-element");
         assert!(matches!(err, DataError::UnknownPath { .. }));
-        // `default` qui n'est pas un booléen
+        // `default` that is not a boolean
         value_invalid(invalid(
             r#""@mtu":{"ietf-netconf-with-defaults:default":"oui"},"mtu":1500"#,
         ));
-        // `default: true` sur une valeur qui n'est pas un défaut effectif
+        // `default: true` on a value that is not an effective default
         value_invalid(invalid(&format!(r#""@mtu":{DEFAULT},"mtu":9000"#)));
 
-        // sans `metadata_default`, `default` est une métadonnée inconnue
+        // without `metadata_default`, `default` is an unknown metadata
         let text = body(&format!(r#""@mtu":{DEFAULT},"mtu":1500"#));
         let err = error(dec(&text), "unknown-attribute");
         assert!(
@@ -873,7 +873,7 @@ module ex-extra {
         assert_eq!(ignored_fields.len(), 1);
         assert!(ignored_fields[0].is_attribute);
 
-        // toute autre métadonnée : rejetée, ou rendue ignorée
+        // any other metadata: rejected, or returned as ignored
         let other = body(r#""@mtu":{"autre-module:truc":1},"mtu":1500"#);
         let err = error(decode_with(&other, &opts_default()), "unknown-attribute");
         assert!(matches!(err, DataError::UnknownAttribute { .. }));
@@ -898,7 +898,7 @@ module ex-extra {
                 is_attribute: true,
             }]
         );
-        // le membre « @ » (métadonnées de l'objet parent) est une métadonnée inconnue
+        // the "@" member (metadata of the parent object) is an unknown metadata
         let err = error(
             decode_with(&body(r#""@":{"autre-module:truc":1}"#), &opts_default()),
             "unknown-attribute",
@@ -936,7 +936,7 @@ module ex-extra {
         );
         assert_eq!(enc_short(&a), text);
         assert_eq!(dec(text).unwrap(), a);
-        // bornes des types
+        // type bounds
         let bounds = tree_value(&son(&r, "debit"), DataValue::Uint64(u64::MAX));
         assert_eq!(
             enc_short(&bounds),
@@ -970,7 +970,7 @@ module ex-extra {
         value_invalid(decode_body(r#""debit":5"#));
         value_invalid(decode_body(r#""delta":-5"#));
         value_invalid(decode_body(r#""ratio":3.5"#));
-        // la chaîne est la forme attendue
+        // the string is the expected form
         let lu = decode_body(r#""debit":"5","delta":"-5""#).unwrap();
         assert_eq!(
             value_of(&lu, &son(&network(), "debit")),
@@ -980,7 +980,7 @@ module ex-extra {
             value_of(&lu, &son(&network(), "delta")),
             Some(DataValue::Int64(-5))
         );
-        // et un entier de 32 bits ou moins, écrit en chaîne, est refusé
+        // and an integer of 32 bits or less, written as a string, is refused
         value_invalid(decode_body(r#""mtu":"1500""#));
         value_invalid(decode_body(r#""petit":"5""#));
     }
@@ -996,12 +996,12 @@ module ex-extra {
         value_invalid(decode_body(r#""compte":4294967296"#));
         value_invalid(decode_body(r#""debit":"18446744073709551616""#));
         value_invalid(decode_body(r#""delta":"-9223372036854775809""#));
-        // un nombre non entier pour un type entier
+        // a non-integer number for an integer type
         value_invalid(decode_body(r#""mtu":1.5"#));
-        // booléen, chaîne ou null pour un entier
+        // boolean, string or null for an integer
         value_invalid(decode_body(r#""mtu":true"#));
         value_invalid(decode_body(r#""mtu":null"#));
-        // l'erreur désigne la feuille fautive
+        // the error designates the faulty leaf
         let err = decode_body(r#""octet":256"#).unwrap_err();
         if let DataError::InvalidValue { path, .. } = err {
             assert_eq!(
@@ -1020,7 +1020,7 @@ module ex-extra {
         value_invalid(decode_body(r#""ratio":"3.567""#));
         value_invalid(decode_body(r#""ratio":"abc""#));
         value_invalid(decode_body(r#""ratio":"""#));
-        // des zéros de fin sont acceptés et la forme écrite est canonique
+        // trailing zeros are accepted and the written form is canonical
         let lu = decode_body(r#""ratio":"3.50""#).unwrap();
         assert_eq!(
             value_of(&lu, &ratio),
@@ -1030,7 +1030,7 @@ module ex-extra {
             })
         );
         assert_eq!(enc_short(&lu), r#"{"ex-reseau:reseau":{"ratio":"3.5"}}"#);
-        // au moins un chiffre de chaque côté de la virgule, sans zéro final superflu
+        // at least one digit on each side of the decimal point, without superfluous trailing zero
         let integer = tree_value(
             &ratio,
             DataValue::Decimal64 {
@@ -1101,7 +1101,7 @@ module ex-extra {
             enc_short(&lu),
             r#"{"ex-reseau:reseau":{"options":"rapide chiffre"}}"#
         );
-        // relus triés par position
+        // read back sorted by position
         let inverse = decode_body(r#""options":"chiffre rapide""#).unwrap();
         assert_eq!(value_of(&inverse, &options), Some(expected));
         assert_eq!(
@@ -1156,7 +1156,7 @@ module ex-extra {
             r#"{"ex-reseau:reseau":{"type":"ex-extra:cuivre"}}"#
         );
         assert_eq!(dec(&enc_short(&copper)).unwrap(), copper);
-        // une identité du module de la feuille est aussi écrite qualifiée
+        // an identity of the leaf's module is also written qualified
         let fibre = tree_value(
             &child_type,
             DataValue::Identityref(Identity::new_value(R, "fibre")),
@@ -1165,13 +1165,13 @@ module ex-extra {
             enc_short(&fibre),
             r#"{"ex-reseau:reseau":{"type":"ex-reseau:fibre"}}"#
         );
-        // forme simple d'une identité d'un autre module : refusée
+        // simple form of an identity of another module: refused
         value_invalid(decode_body(r#""type":"cuivre""#));
-        // identité inconnue, module inconnu, préfixe de module au lieu du nom
+        // unknown identity, unknown module, module prefix instead of the name
         value_invalid(decode_body(r#""type":"ex-reseau:zzz""#));
         value_invalid(decode_body(r#""type":"nope:fibre""#));
         value_invalid(decode_body(r#""type":"exe:cuivre""#));
-        // une identité qui n'est pas dérivée de la base
+        // an identity not derived from the base
         value_invalid(decode_body(r#""type":"ex-reseau:media2""#));
         value_invalid(decode_body(r#""type":5"#));
     }
@@ -1188,7 +1188,7 @@ module ex-extra {
         assert_eq!(simple, expected);
         let qualified = decode_body(r#""type":"ex-reseau:fibre""#).unwrap();
         assert_eq!(qualified, expected);
-        // réécrit toujours qualifié
+        // always rewritten qualified
         assert_eq!(
             enc_short(&simple),
             r#"{"ex-reseau:reseau":{"type":"ex-reseau:fibre"}}"#
@@ -1199,12 +1199,12 @@ module ex-extra {
     fn json_instance_identifier_modules() {
         // exigence: BRIEF-TEST-1
         let target = son(&network(), "cible");
-        // clés dans un prédicat
+        // keys in a predicate
         let a = tree_text(&target, "/ex-reseau:reseau/interface[nom='eth0']");
         let text = r#"{"ex-reseau:reseau":{"cible":"/ex-reseau:reseau/interface[nom='eth0']"}}"#;
         assert_eq!(enc_short(&a), text);
         assert_eq!(dec(text).unwrap(), a);
-        // pas simple dans le même module, nom de module au changement de module
+        // simple step in the same module, module name at change of module
         let b = tree_text(&target, "/ex-reseau:reseau/interface[nom='eth0']/mtu");
         assert_eq!(
             enc_short(&b),
@@ -1216,16 +1216,16 @@ module ex-extra {
             r#"{"ex-reseau:reseau":{"cible":"/ex-reseau:reseau/ex-extra:bande"}}"#
         );
         assert_eq!(dec(&enc_short(&c)).unwrap(), c);
-        // le décodeur accepte la forme qualifiée à chaque pas, et la réécrit minimale
+        // the decoder accepts the qualified form at each step, and rewrites it minimal
         let verbose = body(
             r#""cible":"/ex-reseau:reseau/ex-reseau:interface[ex-reseau:nom='eth0']/ex-reseau:mtu""#,
         );
         let lu = dec(&verbose).unwrap();
         assert_eq!(lu, b);
         assert_eq!(enc_short(&lu), enc_short(&b));
-        // préfixe de schéma (exr) au lieu du nom de module : refusé
+        // schema prefix (exr) instead of the module name: refused
         value_invalid(decode_body(r#""cible":"/exr:reseau/interface[nom='eth0']""#));
-        // chemin qui ne désigne rien dans le schéma
+        // path that designates nothing in the schema
         value_invalid(decode_body(r#""cible":"/ex-reseau:reseau/zzz""#));
         value_invalid(decode_body(r#""cible":12"#));
     }
@@ -1241,21 +1241,21 @@ module ex-extra {
         let text = decode_body(r#""valeur":"haut""#).unwrap();
         assert_eq!(value_of(&text, &value_child), Some(chain("haut")));
         assert_eq!(enc_short(&text), r#"{"ex-reseau:reseau":{"valeur":"haut"}}"#);
-        // un nombre ne convient pas au membre `string`, un booléen à aucun
+        // a number does not suit member `string`, a boolean suits none
         value_invalid(decode_body(r#""valeur":300"#));
         value_invalid(decode_body(r#""valeur":true"#));
         value_invalid(decode_body(r#""valeur":1.5"#));
         value_invalid(decode_body(r#""valeur":null"#));
 
-        // union `string{pattern} | uint8` : le type JSON reçu compte, pas seulement le texte
+        // union `string{pattern} | uint8`: the received JSON type counts, not only the text
         let per = son(&network(), "selon");
         let count = decode_body(r#""selon":7"#).unwrap();
         assert_eq!(value_of(&count, &per), Some(DataValue::Uint8(7)));
         assert_eq!(enc_short(&count), r#"{"ex-reseau:reseau":{"selon":7}}"#);
         let text = decode_body(r#""selon":"abc""#).unwrap();
         assert_eq!(value_of(&text, &per), Some(chain("abc")));
-        // la chaîne "7" ne convient ni au motif du membre `string`, ni au membre `uint8`
-        // (qui veut un nombre JSON) : refusée
+        // the string "7" suits neither the pattern of member `string`, nor member `uint8`
+        // (which wants a JSON number): refused
         value_invalid(decode_body(r#""selon":"7""#));
         value_invalid(decode_body(r#""selon":"ABC""#));
         value_invalid(decode_body(r#""selon":256"#));
@@ -1265,13 +1265,13 @@ module ex-extra {
     fn json_leafref_as_target() {
         // exigence: BRIEF-TEST-1
         let link = son(&network(), "lien");
-        // `../mtu` est un uint16 : nombre JSON
+        // `../mtu` is a uint16: JSON number
         let a = tree_value(&link, DataValue::Uint16(1500));
         assert_eq!(enc_short(&a), r#"{"ex-reseau:reseau":{"lien":1500}}"#);
         assert_eq!(dec(&enc_short(&a)).unwrap(), a);
         value_invalid(decode_body(r#""lien":"1500""#));
         value_invalid(decode_body(r#""lien":70000"#));
-        // `../description` est une chaîne
+        // `../description` is a string
         let link_text = son(&network(), "lien-texte");
         let b = tree_value(&link_text, chain("coeur"));
         assert_eq!(enc_short(&b), r#"{"ex-reseau:reseau":{"lien-texte":"coeur"}}"#);
@@ -1286,19 +1286,19 @@ module ex-extra {
         let value = "a\"b\\c\n\t\r/é€😀";
         let a = tree_value(&description, chain(value));
         let text = enc_short(&a);
-        // seuls `"`, `\` et les caractères de contrôle sont échappés ; le reste est écrit en UTF-8
+        // only `"`, `\` and control characters are escaped; the rest is written in UTF-8
         assert_eq!(
             text,
             "{\"ex-reseau:reseau\":{\"description\":\"a\\\"b\\\\c\\n\\t\\r/é€😀\"}}"
         );
         assert_eq!(dec(&text).unwrap(), a);
-        // le décodeur accepte aussi les échappements \u et les paires de substitution
+        // the decoder also accepts \u escapes and surrogate pairs
         let escaped = body(r#""description":"aé😀\/A""#);
         assert_eq!(
             value_of(&dec(&escaped).unwrap(), &description),
             Some(chain("aé😀/A"))
         );
-        // chaîne vide
+        // empty string
         let empty_child = tree_value(&description, chain(""));
         assert_eq!(enc_short(&empty_child), r#"{"ex-reseau:reseau":{"description":""}}"#);
         assert_eq!(dec(&enc_short(&empty_child)).unwrap(), empty_child);
@@ -1307,17 +1307,17 @@ module ex-extra {
         value_invalid(decode_body(r#""description":null"#));
     }
 
-    // ----------------------------------------------- contextes et valeurs par défaut
+    // ----------------------------------------------- contexts and default values
 
     #[test]
     fn json_context_resource() {
         // exigence: RFC7951-4-MUST-2, RFC8040-4.4.1-MUST-1
-        // nœud conteneur
+        // container node
         let target = JsonDecodingContext::Resource(network());
         let lu = dec_ctx(r#"{"ex-reseau:reseau":{"description":"x"}}"#, &target).unwrap();
         assert_eq!(lu, tree_text(&son(&network(), "description"), "x"));
 
-        // entrée de liste : l'arbre rendu est complet depuis la racine, ancêtres compris
+        // list entry: the returned tree is complete from the root, ancestors included
         let entry = JsonDecodingContext::Resource(ifc("eth0"));
         let lu = dec_ctx(
             r#"{"ex-reseau:interface":[{"nom":"eth0","mtu":9000}]}"#,
@@ -1329,26 +1329,26 @@ module ex-extra {
             tree_value(&son(&ifc("eth0"), "mtu"), DataValue::Uint16(9000))
         );
         assert!(lu.obtain(&network()).is_some());
-        // clés du corps différentes de celles du chemin
+        // body keys different from those of the path
         value_invalid(dec_ctx(
             r#"{"ex-reseau:interface":[{"nom":"eth1","mtu":9000}]}"#,
             &entry,
         ));
-        // tableau de liste qui n'a pas exactement un élément
+        // list array that does not have exactly one element
         incompatible_kind(dec_ctx(
             r#"{"ex-reseau:interface":[{"nom":"eth0"},{"nom":"eth0"}]}"#,
             &entry,
         ));
         incompatible_kind(dec_ctx(r#"{"ex-reseau:interface":[]}"#, &entry));
 
-        // feuille
+        // leaf
         let leaf = JsonDecodingContext::Resource(son(&network(), "mtu"));
         let lu = dec_ctx(r#"{"ex-reseau:mtu":9000}"#, &leaf).unwrap();
         assert_eq!(
             lu,
             tree_value(&son(&network(), "mtu"), DataValue::Uint16(9000))
         );
-        // entrée de liste de feuilles : la valeur du corps est celle du chemin
+        // leaf-list entry: the body value is that of the path
         let entry_f = JsonDecodingContext::Resource(network().join(evnt(R, "serveur", "a")));
         let lu = dec_ctx(r#"{"ex-reseau:serveur":["a"]}"#, &entry_f).unwrap();
         assert_eq!(
@@ -1358,18 +1358,18 @@ module ex-extra {
         value_invalid(dec_ctx(r#"{"ex-reseau:serveur":["b"]}"#, &entry_f));
         incompatible_kind(dec_ctx(r#"{"ex-reseau:serveur":["a","a"]}"#, &entry_f));
 
-        // un seul membre de premier niveau
+        // a single top-level member
         incompatible_kind(dec_ctx(
             r#"{"ex-reseau:reseau":{"description":"x"},"ex-extra:supplement":{"note":"n"}}"#,
             &target,
         ));
-        // mauvais nœud : `unknown-element`
+        // wrong node: `unknown-element`
         let err = error(
             dec_ctx(r#"{"ex-extra:supplement":{"note":"n"}}"#, &target),
             "unknown-element",
         );
         assert!(matches!(err, DataError::UnknownPath { .. }));
-        // premier niveau sans préfixe : même règle que pour `Data`
+        // top level without prefix: same rule as for `Data`
         let err = error(
             dec_ctx(r#"{"reseau":{"description":"x"}}"#, &target),
             "unknown-namespace",
@@ -1380,14 +1380,14 @@ module ex-extra {
                 space: String::new()
             }
         );
-        // corps vide d'objet : zéro membre
+        // empty object body: zero members
         incompatible_kind(dec_ctx("{}", &target));
     }
 
     #[test]
     fn json_context_child() {
         // exigence: RFC8040-4.4.1-MUST-1, RFC7951-4-MUST-2
-        // POST : le chemin est celui du parent, le corps contient un enfant direct
+        // POST: the path is that of the parent, the body contains a direct child
         let parent = JsonDecodingContext::Child(network());
         let lu = dec_ctx(r#"{"ex-reseau:interface":[{"nom":"eth0"}]}"#, &parent).unwrap();
         let mut expected = empty();
@@ -1395,29 +1395,29 @@ module ex-extra {
         assert_eq!(lu, expected);
         let lu = dec_ctx(r#"{"ex-reseau:description":"x"}"#, &parent).unwrap();
         assert_eq!(lu, tree_text(&son(&network(), "description"), "x"));
-        // enfant d'un autre module (augment)
+        // child of another module (augment)
         let lu = dec_ctx(r#"{"ex-extra:bande":"5g"}"#, &parent).unwrap();
         assert_eq!(lu, tree_text(&band(), "5g"));
-        // enfant d'une entrée de liste : l'arbre rendu porte la clé tirée du chemin
+        // child of a list entry: the returned tree carries the key taken from the path
         let sub_entry = JsonDecodingContext::Child(ifc("eth0"));
         let lu = dec_ctx(r#"{"ex-reseau:mtu":9000}"#, &sub_entry).unwrap();
         assert_eq!(
             lu,
             tree_value(&son(&ifc("eth0"), "mtu"), DataValue::Uint16(9000))
         );
-        // liste ou liste de feuilles : un tableau d'une seule entrée
+        // list or leaf-list: an array of a single entry
         incompatible_kind(dec_ctx(
             r#"{"ex-reseau:interface":[{"nom":"a"},{"nom":"b"}]}"#,
             &parent,
         ));
         incompatible_kind(dec_ctx(r#"{"ex-reseau:interface":[]}"#, &parent));
         incompatible_kind(dec_ctx(r#"{"ex-reseau:etiquette":["a","b"]}"#, &parent));
-        // plus d'un membre
+        // more than one member
         incompatible_kind(dec_ctx(
             r#"{"ex-reseau:description":"x","ex-reseau:actif":true}"#,
             &parent,
         ));
-        // le membre n'est pas un enfant direct du parent
+        // the member is not a direct child of the parent
         let err = error(
             dec_ctx(r#"{"ex-reseau:reseau":{"description":"x"}}"#, &parent),
             "unknown-element",
@@ -1428,7 +1428,7 @@ module ex-extra {
             "unknown-element",
         );
         assert!(matches!(err, DataError::UnknownPath { .. }));
-        // les contextes d'opération sont refusés par `decoder_json`
+        // operation contexts are refused by `decoder_json`
         incompatible_kind(dec_ctx(
             r#"{"ex-reseau:input":{}}"#,
             &JsonDecodingContext::OperationEntry(operation_restart()),
@@ -1458,7 +1458,7 @@ module ex-extra {
             encoder_operation_json(&expected_value, &compact()).unwrap(),
             r#"{"ex-reseau:input":{"delai":5}}"#
         );
-        // une opération sans paramètre
+        // an operation without parameter
         let without = dec_op(r#"{"ex-reseau:input":{}}"#, &entry).unwrap();
         assert!(without.nodes.is_empty());
         assert_eq!(without.direction, OperationDirection::Entry);
@@ -1483,7 +1483,7 @@ module ex-extra {
             encoder_operation_json(&expected_value, &compact()).unwrap(),
             r#"{"ex-reseau:output":{"etat":"ok"}}"#
         );
-        // entrée et sortie ne sont pas interchangeables
+        // input and output are not interchangeable
         assert_ne!(
             dec_op(r#"{"ex-reseau:input":{}}"#, &entry).unwrap(),
             OperationTree {
@@ -1492,17 +1492,17 @@ module ex-extra {
             }
         );
 
-        // valeur fausse, membre inconnu
+        // false value, unknown member
         value_invalid(dec_op(r#"{"ex-reseau:input":{"delai":300}}"#, &entry));
         let err = error(
             dec_op(r#"{"ex-reseau:input":{"zzz":1}}"#, &entry),
             "unknown-element",
         );
         assert!(matches!(err, DataError::UnknownPath { .. }));
-        // corps vide : ce n'est pas du JSON
+        // empty body: this is not JSON
         let err = error(dec_op("", &entry), "malformed-message");
         assert!(matches!(err, DataError::JsonMalformed { .. }));
-        // les contextes de données sont refusés par `decoder_operation_json`
+        // data contexts are refused by `decoder_operation_json`
         for context in [
             JsonDecodingContext::Data,
             JsonDecodingContext::Resource(network()),
@@ -1523,18 +1523,18 @@ module ex-extra {
         let expected =
             format!(r#"{{"ex-reseau:reseau":{{"description":"x","@mtu":{DEFAULT},"mtu":1500}}}}"#);
         assert_eq!(encoder_json(&a, &brand), expected);
-        // le nom de module de la métadonnée est celui du module « with-defaults »
+        // the module name of the metadata is that of the "with-defaults" module
         let v: serde_json::Value = serde_json::from_str(&expected).unwrap();
         assert_eq!(
             v["ex-reseau:reseau"]["@mtu"]["ietf-netconf-with-defaults:default"],
             serde_json::Value::Bool(true)
         );
-        // relu avec l'option, le nœud est de nouveau marqué
+        // read back with the option, the node is marked again
         let lu = decode_with(&expected, &opts_default()).unwrap();
         assert_eq!(lu, a);
         assert!(lu.obtain(&mtu).unwrap().is_default());
         assert_eq!(encoder_json(&lu, &brand), expected);
-        // une valeur posée par un client, même égale au défaut, n'est jamais marquée
+        // a value set by a client, even equal to the default, is never marked
         let mut client = empty();
         txt(&mut client, &son(&network(), "description"), "x");
         set(&mut client, &mtu, DataValue::Uint16(1500));
@@ -1542,7 +1542,7 @@ module ex-extra {
             encoder_json(&client, &brand),
             r#"{"ex-reseau:reseau":{"description":"x","mtu":1500}}"#
         );
-        // les autres modes n'écrivent jamais de métadonnée
+        // the other modes never write metadata
         for m in [
             DefaultMode::ReportAll,
             DefaultMode::Reduce,
@@ -1550,7 +1550,7 @@ module ex-extra {
         ] {
             assert!(!encoder_json(&a, &mode(m)).contains('@'));
         }
-        // entrée de liste : la marque est écrite dans l'objet de l'entrée, avant la feuille
+        // list entry: the mark is written in the entry's object, before the leaf
         let mut b = empty();
         mk(&mut b, &ifc("eth0"));
         b.define_default(&son(&ifc("eth0"), "mtu"), DataValue::Uint16(1500))
@@ -1569,8 +1569,8 @@ module ex-extra {
         // exigence: RFC6243-3.1-MUST-1, RFC6243-3.2-MUST-1, RFC6243-3.3-MUST-1
         let mtu = son(&network(), "mtu");
         let description = son(&network(), "description");
-        // A : mtu absent ; B : mtu posé par un client à sa valeur par défaut ;
-        // C : mtu posé par le serveur (marqué) ; D : mtu posé à autre chose que le défaut
+        // A: mtu absent; B: mtu set by a client to its default value;
+        // C: mtu set by the server (marked); D: mtu set to something other than the default
         let mut a = empty();
         txt(&mut a, &description, "x");
         let mut b = a.clone();
@@ -1587,28 +1587,28 @@ module ex-extra {
         let reduced = mode(DefaultMode::Reduce);
         let explicit = mode(DefaultMode::Explicit);
 
-        // report-all : tous les nœuds, défauts compris (même celui que personne n'a écrit)
+        // report-all: all nodes, defaults included (even the one nobody wrote)
         assert_eq!(encoder_json(&a, &everything), with_default);
         assert_eq!(encoder_json(&b, &everything), with_default);
         assert_eq!(encoder_json(&c, &everything), with_default);
         assert_eq!(encoder_json(&d, &everything), with_9000);
-        // trim : aucun nœud égal à son défaut
+        // trim: no node equal to its default
         assert_eq!(encoder_json(&a, &reduced), without);
         assert_eq!(encoder_json(&b, &reduced), without);
         assert_eq!(encoder_json(&c, &reduced), without);
         assert_eq!(encoder_json(&d, &reduced), with_9000);
-        // explicit : ce qu'un client a écrit, même égal au défaut ; pas ce que le serveur a posé
+        // explicit: what a client wrote, even equal to the default; not what the server set
         assert_eq!(encoder_json(&a, &explicit), without);
         assert_eq!(encoder_json(&b, &explicit), with_default);
         assert_eq!(encoder_json(&c, &explicit), without);
         assert_eq!(encoder_json(&d, &explicit), with_9000);
-        // le mode par défaut des options est `explicit`
+        // the default mode of the options is `explicit`
         assert_eq!(
             JsonEncodingOptions::default().defaults_mode,
             DefaultMode::Explicit
         );
         assert_eq!(enc_short(&c), without);
-        // un conteneur sans `presence` devenu vide disparaît
+        // a container without `presence` that became empty disappears
         let only = tree_value(&mtu, DataValue::Uint16(1500));
         assert_eq!(encoder_json(&only, &reduced), "{}");
     }
@@ -1672,13 +1672,13 @@ module ex-extra {
                 value: chain("y"),
             }
         );
-        // réencodé à l'identique
+        // re-encoded identically
         assert_eq!(encoder_operation_json(&read_data, &compact()).unwrap(), text);
-        // et indenté, le texte se relit en la même opération
+        // and indented, the text reads back as the same operation
         let indent = encoder_operation_json(&read_data, &indented()).unwrap();
         assert_eq!(dec_op(&indent, &entry).unwrap(), read_data);
 
-        // sortie avec un conteneur
+        // output with a container
         let output = JsonDecodingContext::OperationOutput(operation_test());
         let output_text = r#"{"ex-reseau:output":{"resultat":{"code":0,"message":"ok"}}}"#;
         let read_data = dec_op(output_text, &output).unwrap();
@@ -1706,7 +1706,7 @@ module ex-extra {
             output_text
         );
 
-        // membre inconnu dans `input`, clé manquante, valeur fausse
+        // unknown member in `input`, missing key, false value
         let err = error(
             dec_op(r#"{"ex-reseau:input":{"zzz":1}}"#, &entry),
             "unknown-element",
@@ -1720,13 +1720,13 @@ module ex-extra {
         value_invalid(dec_op(r#"{"ex-reseau:input":{"delai":"5"}}"#, &entry));
     }
 
-    // ----------------------------------------------------- limites et entrées hostiles
+    // ----------------------------------------------------- limits and hostile inputs
 
     #[test]
     fn json_excessive_depth() {
         // exigence: BRIEF-TEST-7
-        // 10 000 niveaux construits en mémoire, sous un membre inconnu que `Ignore` saute :
-        // seule la limite de profondeur peut refuser ce document, et sans débordement de pile
+        // 10,000 levels built in memory, under an unknown member that `Ignore` skips:
+        // only the depth limit can refuse this document, and without stack overflow
         let deep = 10_000;
         let text = format!(
             r#"{{"ex-reseau:reseau":{{"inconnu":{}{}}}}}"#,
@@ -1742,7 +1742,7 @@ module ex-extra {
         .unwrap_err();
         assert_eq!(err, DataError::ExcessiveDepth { limit: 256 });
         assert_eq!(err.netconf_label(), "malformed-message");
-        // avec `Reject`, le document est refusé par une erreur typée, jamais par un plantage
+        // with `Reject`, the document is refused by a typed error, never by a crash
         let err = decoder_json(
             &ctx(),
             text.as_bytes(),
@@ -1757,7 +1757,7 @@ module ex-extra {
             ),
             "erreur typée attendue, obtenu {err:?}"
         );
-        // la profondeur compte les objets et les tableaux ; la valeur de premier niveau est au niveau 1
+        // depth counts objects and arrays; the top-level value is at level 1
         let text = body(r#""interface":[{"nom":"a"}]"#);
         let level_4 = JsonDecodingOptions {
             max_depth: 4,
@@ -1791,10 +1791,10 @@ module ex-extra {
         let text = body(r#""description":"x""#);
         let err = error(decode_with(&text, &small), "too-big");
         assert_eq!(err, DataError::ExcessiveSize { limit: 10 });
-        // la taille est comparée avant toute lecture : un texte non JSON trop long est « trop gros »
+        // size is compared before any reading: a non-JSON text that is too long is "too big"
         let err = error(decode_with(&"x".repeat(1000), &small), "too-big");
         assert_eq!(err, DataError::ExcessiveSize { limit: 10 });
-        // exactement à la limite : accepté
+        // exactly at the limit: accepted
         let just = JsonDecodingOptions {
             max_size: 2,
             ..JsonDecodingOptions::default()
@@ -1802,7 +1802,7 @@ module ex-extra {
         assert_eq!(decode_with("{}", &just).unwrap(), empty());
         let err = error(decode_with("{ }", &just), "too-big");
         assert_eq!(err, DataError::ExcessiveSize { limit: 2 });
-        // limite par défaut : 16 Mio
+        // default limit: 16 MiB
         assert_eq!(JsonDecodingOptions::default().max_size, 16 * 1024 * 1024);
         let mut huge = vec![b' '; 16 * 1024 * 1024 + 1];
         huge[0] = b'{';
@@ -1819,29 +1819,29 @@ module ex-extra {
     fn json_text_malformed() {
         // exigence: BRIEF-TEST-7
         let malformed_inputs: [&str; 17] = [
-            // tronqué
+            // truncated
             r#"{"ex-reseau:reseau":{"description":"a""#,
             r#"{"ex-reseau:reseau":"#,
             "{",
-            // virgule finale
+            // trailing comma
             r#"{"ex-reseau:reseau":{"description":"a",}}"#,
             r#"{"ex-reseau:reseau":{"etiquette":["a",]}}"#,
-            // commentaires
+            // comments
             "// c\n{}",
             "{} // c",
             "/* c */ {}",
-            // texte vide ou blancs seuls
+            // empty text or whitespace only
             "",
             "   \n ",
-            // le premier niveau doit être un objet
+            // the top level must be an object
             "[]",
             r#""x""#,
             "42",
             "null",
-            // deux valeurs, ou du texte après la valeur
+            // two values, or text after the value
             "{}{}",
             "{} x",
-            // apostrophes et littéraux non JSON
+            // single quotes and non-JSON literals
             "{'a':1}",
         ];
         for text in malformed_inputs {
@@ -1856,7 +1856,7 @@ module ex-extra {
             dec(r#"{"ex-reseau:reseau":{"mtu":NaN}}"#).unwrap_err(),
             DataError::JsonMalformed { .. }
         ));
-        // ligne et colonne : à partir de 1
+        // line and column: starting from 1
         let err = dec("{\n  \"ex-reseau:reseau\": x\n}").unwrap_err();
         match err {
             DataError::JsonMalformed {
@@ -1877,7 +1877,7 @@ module ex-extra {
             }
             other => panic!("JsonMalForme attendue, obtenu {other:?}"),
         }
-        // des blancs autour d'un document valide sont permis
+        // whitespace around a valid document is allowed
         assert_eq!(dec("\n\t {} \r\n").unwrap(), empty());
     }
 
@@ -1890,21 +1890,21 @@ module ex-extra {
         value_invalid(decode_body(r#""compte":99999999999999999999999999999"#));
         value_invalid(decode_body(r#""signe":-99999999999999999999999999999"#));
         value_invalid(decode_body(&format!(r#""moyen":{}"#, "9".repeat(5000))));
-        // hors du type même quand le nombre tient en 64 bits
+        // out of the type even when the number fits in 64 bits
         value_invalid(decode_body(r#""octet":18446744073709551615"#));
-        // un nombre pour une feuille qui n'en veut pas
+        // a number for a leaf that does not want one
         value_invalid(decode_body(r#""description":1e999999"#));
         value_invalid(decode_body(r#""actif":1e999999"#));
-        // assertion directe pour le portail (les aides ci-dessus vérifient le genre d'erreur)
+        // direct assertion for the gate (the helpers above check the kind of error)
         assert!(decode_body(r#""mtu":1e999999"#).is_err());
     }
 
-    // ------------------------------------------------ erreurs de lecture et JSON-RPC
+    // ------------------------------------------------ read errors and JSON-RPC
 
     #[test]
     fn json_typed_read_errors() {
         // exigence: NSO-NB-JSONRPC-02
-        // une erreur d'analyse est `JsonMalformed` (que JSON-RPC range dans -32700)
+        // a parse error is `JsonMalformed` (which JSON-RPC files under -32700)
         for text in ["", "{", "[]", "{\"a\":}"] {
             let err = dec(text).unwrap_err();
             assert!(
@@ -1922,7 +1922,7 @@ module ex-extra {
             .unwrap_err(),
             DataError::JsonMalformed { .. }
         ));
-        // une donnée bien formée mais fausse n'est pas `JsonMalformed` (paramètres invalides, -32602)
+        // well-formed but wrong data is not `JsonMalformed` (invalid parameters, -32602)
         let spurious_entries = [
             decode_body(r#""mtu":"x""#),
             decode_body(r#""inconnu":1"#),
@@ -1936,7 +1936,7 @@ module ex-extra {
                 "{err:?} ne doit pas être JsonMalForme"
             );
         }
-        // les opérations aussi
+        // operations too
         let entry = JsonDecodingContext::OperationEntry(operation_restart());
         assert!(matches!(
             dec_op("{", &entry).unwrap_err(),
@@ -1944,7 +1944,7 @@ module ex-extra {
         ));
     }
 
-    // --------------------------------------------- enveloppe, cible, flux, portée
+    // --------------------------------------------- envelope, target, stream, scope
 
     #[test]
     fn json_envelope_data() {
@@ -1957,11 +1957,11 @@ module ex-extra {
         let envelope = r#"{"ietf-restconf:data":{"ex-reseau:reseau":{"description":"x"}}}"#;
         assert_eq!(encoder_json(&a, &with), envelope);
         assert_eq!(encoder_json(&empty(), &with), r#"{"ietf-restconf:data":{}}"#);
-        // `Data` accepte le document nu et le document enveloppé
+        // `Data` accepts the bare document and the wrapped document
         assert_eq!(dec(envelope).unwrap(), a);
         assert_eq!(dec(&enc_short(&a)).unwrap(), a);
         assert_eq!(dec(r#"{"ietf-restconf:data":{}}"#).unwrap(), empty());
-        // indenté
+        // indented
         let indented_env = JsonEncodingOptions {
             indentation: Some(2),
             envelope: Some(EnvelopeJson::Data),
@@ -1977,7 +1977,7 @@ module ex-extra {
   }
 }"#
         );
-        // l'enveloppe ne doit pas être mêlée à d'autres membres
+        // the envelope must not be mixed with other members
         let err = dec(r#"{"ietf-restconf:data":{},"ex-reseau:reseau":{"mtu":1}}"#).unwrap_err();
         assert_eq!(err.netconf_label(), "bad-element");
     }
@@ -1997,7 +1997,7 @@ module ex-extra {
         txt(&mut a, &band(), "5g");
         txt(&mut a, &son(&son(&ifc("eth0"), "stats"), "paquets"), "12");
 
-        // un seul membre de premier niveau, qualifié, le nœud désigné
+        // a single top-level member, qualified, the designated node
         let with_envelope = JsonEncodingOptions {
             envelope: Some(EnvelopeJson::Data),
             scope: Scope::All,
@@ -2019,16 +2019,16 @@ module ex-extra {
             encode_json_target(&a, &band(), &compact()).unwrap(),
             r#"{"ex-extra:bande":"5g"}"#
         );
-        // jamais d'enveloppe, même demandée
+        // never an envelope, even if requested
         assert_eq!(
             encode_json_target(&a, &ifc("eth1"), &with_envelope).unwrap(),
             r#"{"ex-reseau:interface":[{"nom":"eth1"}]}"#
         );
-        // chemin absent de l'arbre
+        // path absent from the tree
         let err = encode_json_target(&a, &ifc("eth9"), &compact()).unwrap_err();
         assert_eq!(err.netconf_label(), "unknown-element");
         assert!(matches!(err, DataError::UnknownPath { .. }));
-        // nœud `config false` avec `Scope::Config`
+        // node `config false` with `Scope::Config`
         let stats = son(&ifc("eth0"), "stats");
         let err = encode_json_target(&a, &stats, &compact()).unwrap_err();
         assert_eq!(err.netconf_label(), "bad-element");
@@ -2068,7 +2068,7 @@ module ex-extra {
                 encoder_json(&a, &options)
             );
         }
-        // indentation de 4 espaces par niveau, sans `\n` final
+        // indentation of 4 spaces per level, without `\n` at the end
         let four = JsonEncodingOptions {
             indentation: Some(4),
             ..JsonEncodingOptions::default()
@@ -2079,7 +2079,7 @@ module ex-extra {
             "{\n    \"ex-reseau:reseau\": {\n        \"description\": \"x\"\n    }\n}"
         );
         assert!(!text.ends_with('\n'));
-        // une erreur d'écriture est rendue telle quelle
+        // a write error is returned as is
         struct Broken;
         impl std::io::Write for Broken {
             fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
@@ -2097,10 +2097,10 @@ module ex-extra {
         // exigence: BRIEF-TEST-1
         let packages = son(&son(&ifc("eth0"), "stats"), "paquets");
         let text = body(r#""interface":[{"nom":"eth0","stats":{"paquets":"12"}}]"#);
-        // `Scope::Config` (défaut) : un nœud d'état est refusé
+        // `Scope::Config` (default): a state node is refused
         let err = error(dec(&text), "bad-element");
         assert!(matches!(err, DataError::NodeNotConfig { .. }));
-        // `Scope::All` : accepté, et écrit seulement avec la même portée
+        // `Scope::All`: accepted, and written only with the same scope
         let lu = decode_with(&text, &opts_all()).unwrap();
         assert_eq!(value_of(&lu, &packages), Some(DataValue::Uint64(12)));
         let everything = JsonEncodingOptions {
@@ -2112,7 +2112,7 @@ module ex-extra {
             enc_short(&lu),
             r#"{"ex-reseau:reseau":{"interface":[{"nom":"eth0"}]}}"#
         );
-        // aller-retour avec la portée qui le garantit
+        // round trip with the scope that guarantees it
         assert_eq!(
             decode_with(&encoder_json(&lu, &everything), &opts_all()).unwrap(),
             lu

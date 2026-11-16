@@ -1,4 +1,4 @@
-# Profil de nuit. Ces volumes complètent le profil court et ne sont pas le done_when local.
+# Night profile. These volumes complement the short profile and are not the local done_when.
 profile: stockage-gros
 graine: 218
 moteurs: [redb, rocksdb]

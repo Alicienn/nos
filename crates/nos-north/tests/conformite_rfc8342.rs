@@ -1,16 +1,16 @@
-//! Tests de conformité verrouillés (WP422T) : RFC 8342 (NMDA, datastores), par la porte NETCONF.
+//! Locked conformance tests (WP422T): RFC 8342 (NMDA, datastores), through the NETCONF listener.
 //!
-//! Banc en mémoire : un `Core` de test (`running` et `candidate`, verrous, commit confirmé) derrière
-//! `OperationsNetconf` (contrat WP402, §4). Modèles YANG d'exemple écrits par le projet. Le module de
-//! la RFC 8342 est servi en J4 pour le seul `running` ; `intended` et `operational` (NMDA, RFC 8526 et
-//! 8527) ne sont pas exposés : leurs MUST sont classés `exigence-na`.
+//! In-memory testbench: a test `Core` (`running` and `candidate`, locks, confirmed commit) behind
+//! `OperationsNetconf` (WP402 contract, §4). Example YANG models written by the project. The module of
+//! RFC 8342 is served in J4 for the sole `running`; `intended` and `operational` (NMDA, RFC 8526 and
+//! 8527) are not exposed: their MUSTs are classified `exigence-na`.
 
-// exigence-na: RFC8342-5.1.4-MUST-1 `intended` n'est pas exposé en J4 (NMDA hors périmètre, RFC 8526 non annoncée)
-// exigence-na: RFC8342-5.1.4-MUST-2 `intended` n'est pas exposé en J4 (NMDA hors périmètre, RFC 8526 non annoncée)
-// exigence-na: RFC8342-5.3-MUST-1 `operational` n'est pas exposé en J4 (NMDA hors périmètre, RFC 8527 non annoncée)
-// exigence-na: RFC8342-5.3-MUST-2 `operational` n'est pas exposé en J4 (NMDA hors périmètre, RFC 8527 non annoncée)
-// exigence-na: RFC8342-5.3-MUST-3 `operational` n'est pas exposé en J4 (NMDA hors périmètre, RFC 8527 non annoncée)
-// exigence-na: RFC8342-6.2-MUST-1 les actions sur `operational` ne sont pas exposées en J4 (NMDA hors périmètre)
+// exigence-na: RFC8342-5.1.4-MUST-1 `intended` is not exposed in J4 (NMDA out of scope, RFC 8526 not announced)
+// exigence-na: RFC8342-5.1.4-MUST-2 `intended` is not exposed in J4 (NMDA out of scope, RFC 8526 not announced)
+// exigence-na: RFC8342-5.3-MUST-1 `operational` is not exposed in J4 (NMDA out of scope, RFC 8527 not announced)
+// exigence-na: RFC8342-5.3-MUST-2 `operational` is not exposed in J4 (NMDA out of scope, RFC 8527 not announced)
+// exigence-na: RFC8342-5.3-MUST-3 `operational` is not exposed in J4 (NMDA out of scope, RFC 8527 not announced)
+// exigence-na: RFC8342-6.2-MUST-1 actions on `operational` are not exposed in J4 (NMDA out of scope)
 
 #[cfg(test)]
 mod tests {
@@ -57,11 +57,11 @@ mod tests {
 
     const PASSWORD: &str = "mdp-test-wp422t";
 
-    // ------------------------------------------------------------------ modèles YANG d'exemple (écrits par le projet)
+    // ------------------------------------------------------------------ example YANG models (written by the project)
 
-    /// Module du « serveur » : container, leaf à `default` et à plage, leaf-list et list `ordered-by user`,
-    /// clé composée, `identityref`, `union`, `anyxml`, `must` avec `error-app-tag`, nœuds `config false`,
-    /// RPC avec et sans entrée ou sortie.
+    /// Module of the "server": container, leaf with `default` and with range, leaf-list and list `ordered-by user`,
+    /// composite key, `identityref`, `union`, `anyxml`, `must` with `error-app-tag`, nodes `config false`,
+    /// RPCs with and without input or output.
     const EXAMPLE_YANG: &str = r#"module ex {
   yang-version 1.1;
   namespace "urn:nos:ex422";
@@ -154,7 +154,7 @@ mod tests {
 }
 "#;
 
-    /// Deuxième module : `augment` (préfixe de module au changement de module) et identité d'un autre
+    /// Second module: `augment` (module prefix on module change) and identity from another
     /// module (RFC 7951 §6.8).
     const EXAMPLE_AUG_YANG: &str = r#"module ex-aug {
   yang-version 1.1;
@@ -169,7 +169,7 @@ mod tests {
 }
 "#;
 
-    /// Module de déviation (RFC 8525 §4, RFC 7895 §2.2) : il ne désigne pas le module dévié lui-même.
+    /// Deviation module (RFC 8525 §4, RFC 7895 §2.2): it does not designate the deviated module itself.
     const EXAMPLE_DEV_YANG: &str = r#"module ex-dev {
   yang-version 1.1;
   namespace "urn:nos:ex422-dev";
@@ -182,7 +182,7 @@ mod tests {
 }
 "#;
 
-    /// Mini-modèle `ncs` : les équipements sont montés sous `devices/device/config`.
+    /// Mini-model `ncs`: devices are mounted under `devices/device/config`.
     const NCS_YANG: &str = r#"module ncs {
   yang-version 1.1;
   namespace "urn:nos:ncs422";
@@ -198,7 +198,7 @@ mod tests {
 }
 "#;
 
-    /// Schéma d'un équipement.
+    /// Schema of a device.
     const DEVICE_YANG: &str = r#"module eq {
   yang-version 1.1;
   namespace "urn:nos:eq422";
@@ -257,7 +257,7 @@ mod tests {
         })
     }
 
-    // ------------------------------------------------------------------ aides : arbres de données
+    // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
         DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
@@ -281,7 +281,7 @@ mod tests {
             .and_then(|v| v.value().map(|x| x.canonical_form()))
     }
 
-    /// Contenu initial de `running` du serveur.
+    /// Initial content of `running` on the server.
     fn populate_server(a: &mut DataTree) {
         set(a, "/ex:top/nom", "coeur");
         create_node(a, "/ex:top/tags[.='rouge']");
@@ -321,7 +321,7 @@ mod tests {
         set(a, "/eq:interfaces/interface[name='eth0']/mtu", "1500");
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
     type Res<T> = Result<T, NorthError>;
 
@@ -368,14 +368,14 @@ mod tests {
         vec![("session-id".to_owned(), session.to_string())]
     }
 
-    /// La configuration d'un datastore : arbre du serveur et copie de chaque équipement.
+    /// The configuration of a datastore: the server tree and a copy for each device.
     #[derive(Clone)]
     struct Set {
         server: DataTree,
         devices: BTreeMap<DeviceId, DataTree>,
     }
 
-    /// Un commit confirmé en attente.
+    /// A confirmed commit pending.
     struct Confirmation {
         persist: Option<String>,
         deadline: u64,
@@ -384,14 +384,14 @@ mod tests {
         prior: Set,
     }
 
-    /// Un plan préparé par la porte (ce que `apply_plan` doit retrouver).
+    /// A plan prepared by the listener (what `apply_plan` must find again).
     struct Prepare {
         fingerprint: PlanFingerprint,
         desired: Set,
         from_candidate: bool,
     }
 
-    /// Un commit appliqué (ce que `apply_plan` a reçu).
+    /// An applied commit (what `apply_plan` received).
     #[derive(Clone)]
     struct Applied {
         message: String,
@@ -420,7 +420,7 @@ mod tests {
         candidate: Set,
         version_running: u64,
         base_candidate: u64,
-        /// Session qui a modifié `candidate` depuis la dernière synchronisation.
+        /// Session that changed `candidate` since the last sync.
         candidate_modified_by: Option<u32>,
         state: DataTree,
         locks: BTreeMap<&'static str, NorthboundLock>,
@@ -435,7 +435,7 @@ mod tests {
         history_log: Vec<CommitSummary>,
     }
 
-    /// Un commit de plus dans l'historique (numéro = version de `running`).
+    /// One more commit in the history (number = version of `running`).
     fn note_commit(state: &mut CoreState, author: &str, message: &str) {
         let number_value = state.version_running;
         state.history_log.push(CommitSummary {
@@ -452,7 +452,7 @@ mod tests {
         state: Mutex<CoreState>,
     }
 
-    /// Extrait du `path` de `tree` (ancêtres compris). `None` : le nœud n'existe pas.
+    /// Extract of the `path` of `tree` (ancestors included). `None`: the node does not exist.
     fn extract_path(tree: &DataTree, path: &DataPath) -> Option<DataTree> {
         if path.is_root() {
             return Some(tree.clone());
@@ -481,8 +481,8 @@ mod tests {
         has_entries.then_some(extracted)
     }
 
-    /// Validation complète (`must`, plages) ; `All` parce que `full_form` ajoute les défauts
-    /// `config false` de l'arbre.
+    /// Full validation (`must`, ranges); `All` because `full_form` adds the defaults
+    /// `config false` of the tree.
     fn options_validation() -> OptionsValidationComplete {
         OptionsValidationComplete {
             scope: Scope::All,
@@ -503,7 +503,7 @@ mod tests {
         Ok(())
     }
 
-    /// Applique des modifications à un jeu (sans valider).
+    /// Applies changes to a set (without validating).
     fn apply_modifications(set: &mut Set, modifications: Vec<NorthboundModification>) -> Res<()> {
         for m in modifications {
             let tree = match &m.device {
@@ -545,8 +545,8 @@ mod tests {
             .map_err(|e| NorthError::Transaction(Box::new(e)))
     }
 
-    /// Les écritures sont refusées si une **autre** session tient le verrou de `running` (et de
-    /// `candidate` si `candidate_also`).
+    /// Writes are refused if an **other** session holds the lock on `running` (and of
+    /// `candidate` if `candidate_also`).
     fn verify_write(state: &CoreState, identity: &Identity, candidate_also: bool) -> Res<()> {
         let mut names = vec!["running"];
         if candidate_also {
@@ -631,7 +631,7 @@ mod tests {
             self.state.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        // ---- ce que les tests inspectent ou provoquent, hors du trait
+        // ---- what the tests inspect or trigger, outside the trait
 
         fn running_server(&self) -> DataTree {
             self.acquire_lock().running.server.clone()
@@ -645,7 +645,7 @@ mod tests {
             self.acquire_lock().locks.get(datastore.name()).cloned()
         }
 
-        // ---- écriture
+        // ---- write
 
         fn prepare_set(
             state: &mut CoreState,
@@ -865,7 +865,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ le trait Coeur
+    // ------------------------------------------------------------------ the Coeur trait
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
@@ -1224,7 +1224,7 @@ mod tests {
         }
     }
 
-    /// Authentificateur de test : un seul mot de passe pour tous les noms.
+    /// Test authenticator: a single password for all names.
     struct TestAuthenticator;
 
     impl Authenticator for TestAuthenticator {
@@ -1268,10 +1268,10 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ lecture du XML des réponses
+    // ------------------------------------------------------------------ reading the XML of responses
 
-    /// Un élément XML lu : nom local, espace de noms résolu, attributs (espace, nom local, valeur), texte
-    /// direct et enfants.
+    /// A read XML element: local name, resolved namespace, attributes (namespace, local name, value), direct text
+    /// and children.
     #[derive(Clone, Default)]
     struct Node {
         name: String,
@@ -1306,7 +1306,7 @@ mod tests {
             self.text.trim().to_owned()
         }
 
-        /// Texte de l'enfant `name`.
+        /// Text of child `name`.
         fn text_of(&self, name: &str) -> Option<String> {
             self.child(name).map(Node::net_text)
         }
@@ -1372,7 +1372,7 @@ mod tests {
         String::new()
     }
 
-    /// Fin (`>`) de la balise qui commence à `remains[0]`, hors guillemets.
+    /// End (`>`) of the tag starting at `remains[0]`, outside quotes.
     fn end_of_tag(remains: &str) -> Option<usize> {
         let mut quote: Option<char> = None;
         for (i, c) in remains.char_indices() {
@@ -1387,7 +1387,7 @@ mod tests {
         None
     }
 
-    /// Lit les attributs d'une balise : `(name qualifié, value)`.
+    /// Reads the attributes of a tag: `(name qualifié, value)`.
     fn read_attributes(mut s: &str) -> Result<Vec<(String, String)>, String> {
         let mut attrs = Vec::new();
         loop {
@@ -1414,7 +1414,7 @@ mod tests {
         }
     }
 
-    /// Un lecteur XML minimal (les réponses du serveur sont du XML bien formé).
+    /// A minimal XML reader (server responses are well-formed XML).
     fn parse_xml(text: &str) -> Result<Node, String> {
         let mut stack: Vec<Node> = Vec::new();
         let mut scopes: Vec<Vec<(String, String)>> = Vec::new();
@@ -1513,7 +1513,7 @@ mod tests {
         root.ok_or_else(|| "aucun élément".to_owned())
     }
 
-    /// Une réponse du serveur lue.
+    /// A server response read.
     struct Rep {
         raw: String,
         root: Node,
@@ -1566,19 +1566,19 @@ mod tests {
         );
     }
 
-    /// Le `<data>` de la réponse, ou échec du test.
+    /// The `<data>` of the response, or test failure.
     fn data_of(r: &Rep) -> &Node {
         r.data()
             .unwrap_or_else(|| panic!("<data> attendu : {}", r.raw))
     }
 
-    /// L'élément `top` du serveur dans `<data>`.
+    /// The server's element `top` in `<data>`.
     fn top_of(r: &Rep) -> &Node {
         data_of(r)
             .child("top")
             .unwrap_or_else(|| panic!("<top> attendu : {}", r.raw))
     }
-    // ------------------------------------------------------------------ le banc
+    // ------------------------------------------------------------------ the testbench
 
     struct Bench {
         core: Arc<TestCore>,
@@ -1621,7 +1621,7 @@ mod tests {
             }
         }
 
-        /// Une session fabriquée (hors registre) : numéro `id`.
+        /// A fabricated session (outside the registry): number `id`.
         fn session(&self, id: u32, name: &str) -> InfoSession {
             InfoSession {
                 id,
@@ -1638,7 +1638,7 @@ mod tests {
             }
         }
 
-        /// Envoie `<rpc>` avec `content` et lit la réponse.
+        /// Sends `<rpc>` with `content` and reads the response.
         async fn rpc(&self, session: &InfoSession, content: &str) -> Rep {
             let id = MESSAGES.fetch_add(1, Ordering::SeqCst);
             let message = format!("<rpc xmlns=\"{NS_BASE}\" message-id=\"{id}\">{content}</rpc>");
@@ -1654,7 +1654,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ constructeurs de requêtes
+    // ------------------------------------------------------------------ request builders
 
     fn get_config(source: &str, filter: &str) -> String {
         format!("<get-config><source><{source}/></source>{filter}</get-config>")
@@ -1674,9 +1674,9 @@ mod tests {
         )
     }
 
-    // ------------------------------------------------------------------ inventaire des exigences
+    // ------------------------------------------------------------------ requirements inventory
 
-    /// Identifiants `MUST` du fichier d'exigences de la RFC.
+    /// `MUST` identifiers from the RFC requirements file.
     fn must_rfc(number_value: &str) -> Vec<String> {
         let path = format!(
             "{}/../../connaissances/exigences/rfc/RFC{number_value}.md",
@@ -1697,7 +1697,7 @@ mod tests {
         ids
     }
 
-    /// Identifiants cités dans le fichier de test par les commentaires de citation.
+    /// Identifiers cited in the test file by citation comments.
     fn file_quotes(name: &str) -> BTreeSet<String> {
         let path = format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"));
         let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path} : {e}"));
@@ -1722,7 +1722,7 @@ mod tests {
         cites
     }
 
-    /// Chaque `MUST` de la RFC est cité par un test ou classé `exigence-na`.
+    /// Each `MUST` of the RFC is cited by a test or classified `exigence-na`.
     fn require_inventory(number_value: &str) {
         let cites = file_quotes(&format!("conformite_rfc{number_value}.rs"));
         let missing_list: Vec<String> = must_rfc(number_value)
@@ -1739,15 +1739,15 @@ mod tests {
     async fn rfc8342_5_1_3_must_1() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // Une écriture qui rendrait `running` invalide (`must` : b >= a) est refusée...
+        // A write that would make `running` invalid (`must`: b >= a) is refused...
         let r = bench.rpc(&a, &edit_top("running", "", "<b>0</b>")).await;
         wait_error(&r, &["operation-failed", "invalid-value"]);
-        // ... et `running` reste un arbre valide, inchangé.
+        // ... and `running` remains a valid, unchanged tree.
         assert_eq!(bench.core.value_running("/ex:top/b").as_deref(), Some("2"));
         assert!(validate_complete(&bench.core.running_server(), &options_validation()).is_ok());
         let r = bench.rpc(&a, &get_config("running", "")).await;
         assert_eq!(top_of(&r).text_of("b").as_deref(), Some("2"), "{}", r.raw);
-        // Une écriture valide, elle, est prise.
+        // A valid write, however, is accepted.
         wait_ok(&bench.rpc(&a, &edit_top("running", "", "<b>3</b>")).await);
         assert_eq!(bench.core.value_running("/ex:top/b").as_deref(), Some("3"));
     }
@@ -1765,7 +1765,7 @@ mod tests {
             "{}",
             r.raw
         );
-        // `running` est annoncé inscriptible.
+        // `running` is announced as writable.
         assert!(
             capabilities_announced("x")
                 .iter()

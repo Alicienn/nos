@@ -1,10 +1,10 @@
-//! Prévisualisation d'un plan de service (contrat de WP302, corps de WP317) : `dry-run` identique à
-//! l'application (`BRIEF-SIG-1`).
+//! Preview of a service plan (contract of WP302, body of WP317): `dry-run` identical to
+//! the application (`BRIEF-SIG-1`).
 //!
-//! Aucune fonction d'ici ne recalcule un plan : elles **mettent en forme** un `PlanService` (et, pour
-//! `Native`, le `PlanTransaction` de `nos-txn`). Formats exacts : proposition §6.
+//! None of the functions here recompute a plan: they **format** a `PlanService` (and, for
+//! `Native`, the `PlanTransaction` of `nos-txn`). Exact formats: proposal §6.
 //!
-//! Les valeurs sont rendues telles quelles ; le masquage des types sensibles est du ressort de J6.
+//! Values are rendered as-is; masking of sensitive types is the responsibility of J6.
 
 use std::fmt;
 use std::str::FromStr;
@@ -21,8 +21,8 @@ use crate::errors::ServiceError;
 use crate::memory::ModificationInstance;
 use crate::template::evaluation::SchemasProvider;
 
-/// Format d'une prévisualisation (`--format`). `FromStr` : `native`, `xml`, `diff` (minuscules
-/// seulement ; sinon erreur qui nomme la valeur et les trois choix).
+/// Format of a preview (`--format`). `FromStr`: `native`, `xml`, `diff` (lowercase
+/// only; otherwise an error naming the value and the three choices).
 ///
 /// ```no_run
 /// use nos_services::preview::PreviewFormat;
@@ -31,18 +31,18 @@ use crate::template::evaluation::SchemasProvider;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PreviewFormat {
-    /// Les octets exacts de `Plan::load` de chaque équipement (opérations dans la langue de
-    /// l'équipement, `NSO-TXN-DRYRUN-03`).
+    /// The exact bytes of `Plan::load` for each device
+    /// (operations in the device's language, `NSO-TXN-DRYRUN-03`).
     Native,
-    /// Arbre XML des éditions nettes par équipement, encodé avec `Deletion::Delete` (et non les
-    /// réglages propres à l'équipement).
+    /// XML tree of the net edits per device, encoded with `Deletion::Delete` (and not the
+    /// device's own settings).
     Xml,
-    /// Lignes `-` / `+` par équipement, comme `Plan::summary`.
+    /// `-` / `+` lines per device, as `Plan::summary`.
     Diff,
 }
 
 impl fmt::Display for PreviewFormat {
-    /// `native`, `xml` ou `diff` (fonction écrite : `UnavailableFormat` s'en sert).
+    /// `native`, `xml` or `diff` (written function: `UnavailableFormat` uses it).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             PreviewFormat::Native => "natif",
@@ -55,7 +55,7 @@ impl fmt::Display for PreviewFormat {
 impl FromStr for PreviewFormat {
     type Err = String;
 
-    /// Voir le type.
+    /// See the type.
     fn from_str(text: &str) -> Result<PreviewFormat, String> {
         match text {
             "natif" => Ok(PreviewFormat::Native),
@@ -68,8 +68,8 @@ impl FromStr for PreviewFormat {
     }
 }
 
-/// Format de `get-modifications` (`--format`) : `cli` (accolades) ou `xml` (un `edit-config` par
-/// équipement). `FromStr` : `cli`, `xml`.
+/// Format of `get-modifications` (`--format`): `cli` (braces) or `xml` (one `edit-config` per
+/// device). `FromStr`: `cli`, `xml`.
 ///
 /// ```no_run
 /// use nos_services::preview::FormatModifications;
@@ -78,14 +78,14 @@ impl FromStr for PreviewFormat {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FormatModifications {
-    /// Accolades, à la manière de la CLI de NSO.
+    /// Braces, in the manner of NSO's CLI.
     Cli,
     /// `edit-config` NETCONF.
     Xml,
 }
 
 impl fmt::Display for FormatModifications {
-    /// `cli` ou `xml` (fonction écrite).
+    /// `cli` or `xml` (written function).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             FormatModifications::Cli => "cli",
@@ -97,7 +97,7 @@ impl fmt::Display for FormatModifications {
 impl FromStr for FormatModifications {
     type Err = String;
 
-    /// Voir le type.
+    /// See the type.
     fn from_str(text: &str) -> Result<FormatModifications, String> {
         match text {
             "cli" => Ok(FormatModifications::Cli),
@@ -107,7 +107,7 @@ impl FromStr for FormatModifications {
     }
 }
 
-/// Options de prévisualisation.
+/// Preview options.
 ///
 /// ```
 /// use nos_services::preview::PreviewOptions;
@@ -116,23 +116,23 @@ impl FromStr for FormatModifications {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PreviewOptions {
-    /// Ajoute compteurs et pointeurs arrière (`NSO-SERVICE-REFCOUNT-06`, `NSO-TXN-DRYRUN-07`) au
-    /// format `Diff`.
+    /// Adds counters and back pointers (`NSO-SERVICE-REFCOUNT-06`, `NSO-TXN-DRYRUN-07`) to the
+    /// `Diff` format.
     pub with_meta_data: bool,
 }
 
-/// Met en forme un plan de service. `plan_transaction` : le plan de `nos-txn` rendu par
-/// `CycleServices::schedule` pour **ce** plan ; il est obligatoire pour `Native` quand le plan n'est pas
-/// vide.
+/// Formats a service plan. `plan_transaction`: the plan of `nos-txn` rendered by
+/// `CycleServices::schedule` for **this** plan; it is mandatory for `Native` when the plan is not
+/// empty.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `UnavailableFormat { format: Native }` si `plan_transaction` est absent ou si une charge native
-/// n'est pas en UTF-8. Une différence d'équipements entre les plans rend `Data` avec la cause
-/// d'incohérence dans son message ; `Data` signale aussi une édition XML invalide. Le format
-/// `Diff` compare les valeurs brutes, sans normalisation des valeurs par défaut. Les métadonnées des
-/// instances supprimées ne sont pas disponibles : `PlanService` n'expose que `memory_after`, où ces
-/// instances ont déjà été retirées.
+/// `UnavailableFormat { format: Native }` if `plan_transaction` is absent or if a native payload is not UTF-8. A difference
+/// of devices between the plans returns `Data` with the cause of
+/// inconsistency in its message; `Data` also reports an invalid XML edit.
+/// The `Diff` format compares raw values, without normalization of default
+/// values. The metadata of deleted instances is not available: `PlanService` only
+/// exposes `memory_after`, where these instances have already been removed.
 ///
 /// ```no_run
 /// use nos_services::preview::*;
@@ -441,13 +441,13 @@ fn build_metadata(
     Ok(table)
 }
 
-/// Met en forme les modifications d'une instance (`get-modifications`, vue directe ou inverse selon la
-/// liste donnée, qui vient de `ServiceMemory::modifications` ou `inverse_modifications`).
-/// `schemas` donne les espaces de noms (`Xml`).
+/// Formats the changes of an instance (`get-modifications`, direct or inverse view depending on the
+/// list given, which comes from `ServiceMemory::modifications` or `inverse_modifications`).
+/// `schemas` gives the namespaces (`Xml`).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// `AbsentDeviceSchema` (équipement sans schéma), `Data` (chemin hors schéma).
+/// `AbsentDeviceSchema` (device without schema), `Data` (path outside schema).
 ///
 /// ```no_run
 /// use nos_services::preview::*;

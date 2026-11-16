@@ -1,4 +1,4 @@
-//! Transport gRPC chiffré entre les nœuds Raft.
+//! Encrypted gRPC transport between Raft nodes.
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -13,17 +13,17 @@ use crate::{
     replication::{RaftTimeouts, Cluster},
 };
 
-/// Première version de protocole prise en charge.
+/// First supported protocol version.
 pub const PROTOCOL_MIN: u16 = 1;
-/// Dernière version de protocole de cette version du serveur.
+/// Last protocol version of this server version.
 pub const PROTOCOL_MAX: u16 = 1;
-/// Taille maximale d'un message Raft, vérifiée sur les octets reçus avant désérialisation.
+/// Maximum size of a Raft message, checked on the received bytes before deserialization.
 pub const NETWORK_MESSAGE_SIZE_MAX: usize = 16 * 1024 * 1024;
-/// Nombre maximal d'entrées dans un message d'ajout, vérifié avant de créer les objets d'entrée.
+/// Maximum number of entries in an append message, checked before creating the entry objects.
 pub const APPEND_ENTRIES_MAX: usize = 10_000;
 
-/// Types gRPC générés depuis `proto/raft.proto`.
-/// Module généré par tonic-build : ses RPC imposent `tonic::Status` comme erreur.
+/// gRPC types generated from `proto/raft.proto`.
+/// Generated module of tonic-build: its RPCs impose `tonic::Status` as the error.
 #[allow(clippy::result_large_err)]
 #[allow(missing_docs)]
 pub mod raft_v1 {
@@ -31,7 +31,7 @@ pub mod raft_v1 {
 }
 use raft_v1 as proto;
 
-/// Certificat d'autorité, certificat serveur et clé privée locale.
+/// Authority certificate, server certificate and local private key.
 #[derive(Clone)]
 pub struct NodeCertificates {
     authority: Vec<u8>,
@@ -40,7 +40,7 @@ pub struct NodeCertificates {
 }
 
 impl std::fmt::Debug for NodeCertificates {
-    /// Affiche les certificats publics sans révéler la clé privée.
+    /// Displays the public certificates without revealing the private key.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CertificatsNoeud")
             .field("autorite_octets", &self.authority.len())
@@ -52,7 +52,7 @@ impl std::fmt::Debug for NodeCertificates {
 }
 
 impl NodeCertificates {
-    /// Analyse les contenus PEM et refuse une autorité, un certificat ou une clé vide ou mal formée.
+    /// Parses PEM contents and refuses an empty or malformed authority, certificate or key.
     pub fn from_pem(
         authority: &[u8],
         certificate: &[u8],
@@ -106,18 +106,18 @@ fn pem_error(field: &str, reason: &str) -> StorageError {
     }
 }
 
-/// Clients TLS vers les membres connus, avec appels bornés par les délais configurés.
+/// TLS clients to the known members, with calls bounded by the configured timeouts.
 #[derive(Debug)]
 pub struct RaftNetwork;
 
 impl RaftNetwork {
-    /// Prépare le transport sécurisé du nœud sans désactiver la vérification TLS.
+    /// Prepares the secure transport of the node without disabling TLS verification.
     pub fn new(_certificates: NodeCertificates, _node_id: u64, _timeouts: RaftTimeouts) -> Self {
         Self
     }
 }
 
-/// Serveur gRPC Raft en TLS mutuel.
+/// Mutual TLS gRPC Raft server.
 #[derive(Debug)]
 pub struct RaftServer {
     stopping: Option<oneshot::Sender<()>>,
@@ -178,7 +178,7 @@ impl proto::transport_raft_server::TransportRaft for ServiceRaft {
 }
 
 impl RaftServer {
-    /// Démarre l'écoute TLS mutuelle à l'adresse configurée.
+    /// Starts mutual TLS listening at the configured address.
     pub async fn start(
         address: &str,
         certificates: NodeCertificates,
@@ -218,7 +218,7 @@ impl RaftServer {
         })
     }
 
-    /// Arrête le serveur et attend la fin de ses tâches réseau.
+    /// Stops the server and waits for the end of its network tasks.
     pub async fn stop(mut self) -> Result<(), StorageError> {
         if let Some(stopping) = self.stopping.take() {
             let _ = stopping.send(());
@@ -235,7 +235,7 @@ impl RaftServer {
     }
 }
 
-/// Négocie la version commune la plus élevée, ou refuse si elle est trop ancienne.
+/// Negotiates the highest common version, or refuses if it is too old.
 pub fn negotiate_protocol(local_max: u16, remote_max: u16) -> Result<u16, StorageError> {
     let version = local_max.min(remote_max);
     if version < PROTOCOL_MIN {

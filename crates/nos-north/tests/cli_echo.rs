@@ -1,4 +1,4 @@
-//! Tests verrouillés de l'écho et de l'édition des touches de la CLI interactive.
+//! Locked tests of the echo and of the key editing of the interactive CLI.
 
 use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};

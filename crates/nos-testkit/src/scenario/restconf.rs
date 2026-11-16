@@ -646,7 +646,7 @@ fn prepare_branch_step(
         action: *branch.action.clone(),
         expected: branch.expected.clone(),
         capture_sub: None,
-        // delai_s borne l'étape entière, pas chaque branche séparément.
+        // delai_s bounds the whole step, not each branch separately.
         timeout_s: None,
         retain: Default::default(),
     }

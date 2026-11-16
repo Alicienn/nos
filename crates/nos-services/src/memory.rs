@@ -1,9 +1,9 @@
-//! Mémoire de service (FASTMAP) : ce que chaque instance a écrit chez les équipements, pour le défaire
-//! exactement (contrat de WP302, corps de WP315).
+//! Service memory (FASTMAP): what each instance wrote at the devices, so as to undo it
+//! exactly (contract of WP302, body of WP315).
 //!
-//! La mémoire note, pour chaque nœud de config d'équipement touché par une instance : s'il existait
-//! avant la première instance, sa valeur d'origine, son compteur de références et ses pointeurs
-//! arrière. Règles complètes : proposition §4. Tout est déterministe (`BTreeMap` partout).
+//! The memory records, for each device config node touched by an instance: if it existed
+//! before the first instance, its original value, its reference counter and its back
+//! pointers. Full rules: proposal §4. Everything is deterministic (`BTreeMap` everywhere).
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,11 +23,11 @@ use crate::errors::ServiceError;
 use crate::template::OperationTemplate;
 use crate::template::evaluation::{Effects, PositionInsertion};
 
-/// Config de chaque équipement concerné, par nom d'équipement (ordre alphabétique).
+/// Config of each device concerned, by device name (alphabetical order).
 pub type DevicesState = BTreeMap<String, DataTree>;
 
-/// Identifiant d'une instance de service : le texte canonique de son chemin, par exemple
-/// `/l3vpn:vpn[name='v1']`. `Ord` = ordre des octets du texte (c'est l'ordre d'évaluation de FASTMAP).
+/// Identifier of a service instance: the canonical text of its path, for example
+/// `/l3vpn:vpn[name='v1']`. `Ord` = byte order of the text (this is FASTMAP's evaluation order).
 ///
 /// ```
 /// use nos_services::memory::IdInstance;
@@ -43,12 +43,12 @@ pub type DevicesState = BTreeMap<String, DataTree>;
 pub struct IdInstance(String);
 
 impl IdInstance {
-    /// Identifiant du chemin donné (son `Display`). Fonction écrite.
+    /// Identifier of the given path (its `Display`). Written function.
     pub fn from_path(path: &DataPath) -> IdInstance {
         IdInstance(path.to_string())
     }
 
-    /// Le texte canonique. Fonction écrite.
+    /// The canonical text. Written function.
     ///
     /// ```
     /// # fn exemple(id: &nos_services::memory::IdInstance) {
@@ -59,8 +59,8 @@ impl IdInstance {
         &self.0
     }
 
-    /// Relit le chemin. Erreur : `Data` si le texte n'est pas un chemin (identifiant fabriqué à
-    /// la main).
+    /// Reads the path back. Error: `Data` if the text
+    /// is not a path (hand-made identifier).
     ///
     /// ```no_run
     /// # fn exemple(id: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
@@ -234,8 +234,8 @@ type PagesTable<K, V> = Arc<Vec<Arc<PageTable<K, V>>>>;
 type PageSet<K> = Vec<Arc<BTreeSet<K>>>;
 type PagesSet<K> = Arc<Vec<Arc<PageSet<K>>>>;
 
-/// Table persistante partitionnée : un fork ne partage que les racines, une écriture ne copie
-/// qu'un petit tableau fixe de racines et la partition concernée.
+/// Persistent partitioned table: a fork shares only the roots, a write copies
+/// only a small fixed array of roots and the affected partition.
 struct SharedTable<K, V>(PagesTable<K, V>, usize);
 
 impl<K, V> Clone for SharedTable<K, V> {
@@ -366,7 +366,7 @@ impl<K: Ord + Hash, V: PartialEq> PartialEq for SharedTable<K, V> {
 
 impl<K: Ord + Hash, V: Eq> Eq for SharedTable<K, V> {}
 
-/// Ensemble persistant des instances d'un index, partitionné par identifiant.
+/// Persistent set of the instances of an index, partitioned by identifier.
 struct SharedSet<K>(PagesSet<K>, usize, Arc<BTreeSet<usize>>, Option<K>);
 
 impl<K: Clone> Clone for SharedSet<K> {
@@ -880,18 +880,18 @@ impl<'a> Reader<'a> {
 }
 
 impl std::fmt::Display for IdInstance {
-    /// Le texte canonique.
+    /// The canonical text.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-/// Une modification d'une instance (`get-modifications`). `Debug` est manuel : équipement, chemin et
-/// opération, jamais les valeurs (`BRIEF-SEC-5`).
+/// A change to an instance (`get-modifications`). `Debug` is manual: device, path and
+/// operation, never the values (`BRIEF-SEC-5`).
 ///
-/// `operation` est `Creation` (nœud créé par l'instance), `Merge` (nœud ou valeur modifié, nœud
-/// préexistant), `Replacement` ou `Deletion`. `value_origin` : valeur de la feuille avant toute
-/// instance (`None` si la feuille n'existait pas ou si le nœud n'a pas de valeur).
+/// `operation` is `Creation` (node created by the instance), `Merge` (node or value modified,
+/// pre-existing node), `Replacement` or `Deletion`. `value_origin`: value of the leaf before any
+/// instance (`None` if the leaf did not exist or if the node has no value).
 ///
 /// ```
 /// use nos_services::memory::ModificationInstance;
@@ -911,23 +911,23 @@ impl std::fmt::Display for IdInstance {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct ModificationInstance {
-    /// Équipement.
+    /// Device.
     pub device: String,
-    /// Chemin relatif à la config de l'équipement.
+    /// Path relative to the device config.
     pub path: DataPath,
-    /// Opération.
+    /// Operation.
     pub operation: OperationTemplate,
-    /// Valeur écrite (feuilles et entrées de feuille-liste).
+    /// Written value (leaves and leaf-list entries).
     pub value: Option<DataValue>,
-    /// Valeur d'origine.
+    /// Original value.
     pub value_origin: Option<DataValue>,
-    /// Liste `ordered-by user` : position demandée par l'instance (vue directe) ou position
-    /// d'origine à restituer (vue inverse) ; `None` ailleurs.
+    /// `ordered-by user` list: position requested by the instance (direct view) or original
+    /// position to restore (inverse view); `None` elsewhere.
     pub position: Option<PositionInsertion>,
 }
 
 impl std::fmt::Debug for ModificationInstance {
-    /// Équipement, chemin, opération ; valeurs seulement signalées.
+    /// Device, path, operation; values only flagged.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ModificationInstance")
             .field("equipement", &self.device)
@@ -939,7 +939,7 @@ impl std::fmt::Debug for ModificationInstance {
     }
 }
 
-/// Différence nette produite par `record` ou `inverse`, par équipement.
+/// Net difference produced by `record` or `inverse`, per device.
 ///
 /// ```
 /// use nos_services::memory::NetModifications;
@@ -954,20 +954,20 @@ pub struct NetModifications {
 }
 
 impl NetModifications {
-    /// Construit sans contrôle. Fonction écrite.
+    /// Built without checking. Written function.
     pub fn new_value(differences: BTreeMap<String, Difference>) -> NetModifications {
         NetModifications { differences }
     }
 
-    /// Différence entre `configs` avant et après, pour les seuls équipements dont elle n'est pas vide.
-    /// Fonction écrite.
+    /// Difference between `configs` before and after, for only the devices for which it is not empty.
+    /// Written function.
     pub fn differences(&self) -> &BTreeMap<String, Difference> {
         &self.differences
     }
 }
 
-/// Mémoire de toutes les instances de service. `Clone` (le cycle travaille sur une copie),
-/// `PartialEq` (deux mémoires égales ont les mêmes instances, compteurs, pointeurs et modifications).
+/// Memory of all service instances. `Clone` (the cycle works on a copy),
+/// `PartialEq` (two equal memories have the same instances, counters, pointers and changes).
 ///
 /// ```
 /// use nos_services::memory::ServiceMemory;
@@ -977,7 +977,7 @@ impl NetModifications {
 /// ```
 pub struct ServiceMemory {
     instances: SharedTable<IdInstance, Arc<Vec<MemoryEntry>>>,
-    /// Index inverse des nœuds vers leurs écrivains, maintenu aux mutations.
+    /// Reverse index from nodes to their writers, maintained on mutations.
     index_nodes: SharedTable<NodeKey, Arc<SharedSet<IdInstance>>>,
     index_lists: SharedTable<ListKey, Arc<SharedSet<IdInstance>>>,
     index_origin_orders: SharedTable<ListKey, Arc<Vec<DataPath>>>,
@@ -1025,7 +1025,7 @@ struct NodeSaved {
 }
 
 impl std::fmt::Debug for ServiceMemory {
-    /// Nombre d'instances seulement.
+    /// Instance count only.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MemoireService")
             .field("instances", &self.instances.len())
@@ -1034,7 +1034,7 @@ impl std::fmt::Debug for ServiceMemory {
 }
 
 impl ServiceMemory {
-    /// Mémoire vide. Fonction écrite.
+    /// Empty memory. Written function.
     pub fn new_value() -> ServiceMemory {
         ServiceMemory {
             instances: SharedTable::new_value(),
@@ -1092,10 +1092,10 @@ impl ServiceMemory {
         index
     }
 
-    /// Applique les effets de `instance` à `configs`, note ce qui est nécessaire pour les défaire, et
-    /// rend la différence nette. Erreurs dans l'ordre : `InstanceAlreadyExisting`, `AbsentDeviceSchema`
-    /// (équipement de l'effet absent de `configs` : `record` est **strict** ; c'est `CycleServices::compute` qui ajoute une config vide pour un équipement que `SchemasProvider` connaît), `Data` (chemin ou valeur refusés). En cas
-    /// d'erreur `self` et `configs` sont **inchangés**.
+    /// Applies the effects of `instance` to `configs`, records what is needed to undo them, and returns
+    /// the net difference. Errors in order: `InstanceAlreadyExisting`, `AbsentDeviceSchema` (device of the effect absent from `configs`:
+    /// `record` is **strict**; it is `CycleServices::compute` that adds an empty config for a device that `SchemasProvider` knows),
+    /// `Data` (path or value rejected). On error `self` and `configs` are **unchanged**.
     ///
     /// ```no_run
     /// # use nos_services::memory::*;
@@ -1395,8 +1395,8 @@ impl ServiceMemory {
         Ok(net)
     }
 
-    /// Défait l'instance (règles du §4 de la proposition) et l'oublie. Erreurs : `InstanceUnknown`,
-    /// `Data`. En cas d'erreur, rien n'est changé.
+    /// Undoes the instance (rules of §4 of the proposal) and forgets it. Errors: `InstanceUnknown`,
+    /// `Data`. On error, nothing is changed.
     ///
     /// ```no_run
     /// # use nos_services::memory::*;
@@ -1615,8 +1615,8 @@ impl ServiceMemory {
         Ok(net)
     }
 
-    /// Vue directe de `get-modifications` : ce que l'instance a modifié, « comme si elle était seule »,
-    /// triée par (équipement, chemin). Erreur : `InstanceUnknown`.
+    /// Direct view of `get-modifications`: what the instance modified, "as if it were alone",
+    /// sorted by (device, path). Error: `InstanceUnknown`.
     ///
     /// ```no_run
     /// # fn exemple(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
@@ -1673,10 +1673,10 @@ impl ServiceMemory {
         Ok(result)
     }
 
-    /// Vue inverse de `get-modifications` (`--inverse`) : ce qui défait l'instance « comme si elle
-    /// était la dernière » (chaque nœud créé devient une `Deletion`, chaque valeur écrasée revient
-    /// à sa valeur d'origine, chaque sous-arbre supprimé est recréé nœud par nœud). Ne change rien.
-    /// Erreur : `InstanceUnknown`.
+    /// Inverse view of `get-modifications` (`--inverse`): what undoes the instance "as if it
+    /// were the last" (each created node becomes a `Deletion`, each
+    /// overwritten value returns to its original value, each deleted
+    /// subtree is recreated node by node). Changes nothing. Error: `InstanceUnknown`.
     ///
     /// ```no_run
     /// # fn exemple(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
@@ -1735,7 +1735,7 @@ impl ServiceMemory {
         Ok(result)
     }
 
-    /// Instances qui référencent le nœud (vide si aucune ou nœud inconnu).
+    /// Instances that reference the node (empty if none or unknown node).
     ///
     /// ```no_run
     /// # fn exemple(m: &nos_services::memory::ServiceMemory, c: &nos_data::path::DataPath) {
@@ -1753,8 +1753,8 @@ impl ServiceMemory {
             .unwrap_or_default()
     }
 
-    /// Compteur de références du nœud : nombre de pointeurs arrière, plus 1 si le nœud existait avant
-    /// la première instance. `None` si la mémoire ne connaît pas le nœud.
+    /// Reference counter of the node: number of back pointers, plus 1 if the node existed before
+    /// the first instance. `None` if the memory does not know the node.
     ///
     /// ```no_run
     /// # fn exemple(m: &nos_services::memory::ServiceMemory, c: &nos_data::path::DataPath) {
@@ -1775,8 +1775,8 @@ impl ServiceMemory {
         u32::try_from(refs.len()).ok()?.checked_add(u32::from(base))
     }
 
-    /// Équipements sur lesquels l'instance a au moins une entrée, même si les effets n'ont
-    /// produit aucune différence nette.
+    /// Devices on which the instance has at least one entry, even if the effects
+    /// produced no net difference.
     ///
     /// ```no_run
     /// # fn exemple(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
@@ -1796,8 +1796,8 @@ impl ServiceMemory {
         Ok(entries.iter().map(|e| e.device.clone()).collect())
     }
 
-    /// Valeur(s) finale(s) imposée(s) par l'instance sur ce nœud. La réponse conserve l'écriture
-    /// même lorsque sa valeur égale l'origine et que `modifications` ne la rend pas.
+    /// Final value(s) imposed by the instance on this node. The answer keeps the write
+    /// even when its value equals the origin and `modifications` does not render it.
     ///
     /// ```no_run
     /// # fn exemple(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance, c: &nos_data::path::DataPath) -> Result<(), nos_services::errors::ServiceError> {
@@ -1823,7 +1823,7 @@ impl ServiceMemory {
             .collect())
     }
 
-    /// Instances ayant écrit ou référencé ce nœud, en ordre déterministe.
+    /// Instances having written or referenced this node, in deterministic order.
     ///
     /// ```no_run
     /// # fn exemple(m: &nos_services::memory::ServiceMemory, c: &nos_data::path::DataPath) {
@@ -1838,7 +1838,7 @@ impl ServiceMemory {
         self.back_pointers(device, path)
     }
 
-    /// Les instances connues, triées.
+    /// The known instances, sorted.
     ///
     /// ```no_run
     /// # fn exemple(m: &nos_services::memory::ServiceMemory) {
@@ -1849,7 +1849,7 @@ impl ServiceMemory {
         self.instances.keys().cloned().collect()
     }
 
-    /// `true` si l'instance est connue.
+    /// `true` if the instance is known.
     ///
     /// ```no_run
     /// # fn exemple(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) {
@@ -1860,8 +1860,8 @@ impl ServiceMemory {
         self.instances.contains_key(instance)
     }
 
-    /// Octets déterministes et versionnés : en-tête de 6 octets (`NOSM` puis la version du format en
-    /// `u16` gros-boutiste, 1 aujourd'hui), puis une charge libre. Mêmes données, mêmes octets.
+    /// Deterministic and versioned bytes: 6-byte header (`NOSM` then the format version in
+    /// `u16` big-endian, 1 today), then a free payload. Same data, same bytes.
     ///
     /// ```no_run
     /// # fn exemple(m: &nos_services::memory::ServiceMemory) {
@@ -1878,9 +1878,9 @@ impl ServiceMemory {
         serialize(&instances, b"NOSM")
     }
 
-    /// Relit des octets de [`ServiceMemory::to_bytes`]. Erreur : `CorruptedMemory` pour des octets
-    /// vides, tronqués, sans l'en-tête `NOSM`, de version 0 ou supérieure à celle connue (la raison cite
-    /// la version lue), ou incohérents. Jamais de panique.
+    /// Reads back bytes of [`ServiceMemory::to_bytes`]. Error: `CorruptedMemory` for bytes
+    /// that are empty, truncated, without the `NOSM` header, of version 0 or higher than the known one (the reason cites
+    /// the version read), or inconsistent. Never a panic.
     ///
     /// ```no_run
     /// # fn exemple(bytes: &[u8]) -> Result<(), nos_services::errors::ServiceError> {
@@ -1940,12 +1940,12 @@ impl ServiceMemory {
 }
 
 impl ServiceMemory {
-    /// Octets de l'annexe **d'une** instance : en-tête `NOSI` + version `u16` gros-boutiste (1), puis
-    /// une charge libre qui contient le journal de l'instance et, pour chacun de ses nœuds, ce qu'il faut
-    /// pour reconstruire le nœud (`preexisting`, valeur et position d'origine, sous-arbre supprimé).
-    /// Chaque annexe est **autonome** : aucune annexe d'une autre instance n'est lue ni réécrite quand
-    /// une instance change. Déterministe. Erreurs : `InstanceUnknown`, `LimitExceeded { MemorySize }`
-    /// (plus de 16 Mio).
+    /// Bytes of the annex of **one** instance: `NOSI` header + version `u16`
+    /// big-endian (1), then a free payload containing the instance's log and,
+    /// for each of its nodes, what is needed to rebuild the node (`preexisting`, original
+    /// value and position, deleted subtree). Each annex is **self-contained**:
+    /// no annex of another instance is read or rewritten when one instance
+    /// changes. Deterministic. Errors: `InstanceUnknown`, `LimitExceeded { MemorySize }` (more than 16 MiB).
     ///
     /// ```no_run
     /// # fn exemple(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
@@ -1971,11 +1971,11 @@ impl ServiceMemory {
         Ok(bytes)
     }
 
-    /// Reconstruit la mémoire à partir des annexes de **toutes** les instances (au démarrage). Les
-    /// compteurs et pointeurs arrière sont recalculés : pointeurs d'un nœud = instances dont l'annexe le
-    /// cite ; `preexisting` et valeur d'origine = ceux que les annexes donnent (identiques par
-    /// construction). Erreur : `CorruptedMemory` (en-tête, version, troncature, annexes
-    /// contradictoires, clé qui n'est pas l'instance de l'annexe). Jamais de panique.
+    /// Rebuilds the memory from the annexes of **all** instances (at startup). The
+    /// counters and back pointers are recalculated: back pointers of a node =
+    /// instances whose annex cites it; `preexisting` and original value = those the annexes
+    /// give (identical by construction). Error: `CorruptedMemory` (header, version, truncation,
+    /// contradictory annexes, key that is not the annex's instance). Never a panic.
     ///
     /// ```no_run
     /// # fn exemple(annexes: &[(nos_services::memory::IdInstance, Vec<u8>)]) -> Result<(), nos_services::errors::ServiceError> {
@@ -2032,20 +2032,20 @@ impl ServiceMemory {
 }
 
 impl Default for ServiceMemory {
-    /// Mémoire vide.
+    /// Empty memory.
     fn default() -> ServiceMemory {
         ServiceMemory::new_value()
     }
 }
 
-/// Préfixe de la clé de l'annexe de **mémoire** d'une instance : la clé est ce préfixe suivi du texte
-/// de l'`IdInstance`. La validité de la clé est contrôlée par le magasin (`validate_annex_key`, WP325).
+/// Prefix of the key of the **memory** annex of an instance: the key is this prefix followed by the text
+/// of the `IdInstance`. The validity of the key is checked by the store (`validate_annex_key`, WP325).
 pub const MEMORY_ANNEX_PREFIX: &str = "service_memoire/";
 
-/// Préfixe de la clé de l'annexe de **données de service** d'une instance (le XML de ses données).
+/// Prefix of the key of the **service data** annex of an instance (its XML data).
 pub const DATA_ANNEX_PREFIX: &str = "service_donnees/";
 
-/// Une annexe de transaction : une clé et des octets opaques (WP325).
+/// A transaction annex: a key and opaque bytes (WP325).
 ///
 /// ```
 /// use nos_services::memory::MemoryAnnex;
@@ -2055,14 +2055,14 @@ pub const DATA_ANNEX_PREFIX: &str = "service_donnees/";
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct MemoryAnnex {
-    /// Clé de l'annexe.
+    /// Annex key.
     pub key: String,
-    /// Octets.
+    /// Bytes.
     pub bytes: Vec<u8>,
 }
 
 impl std::fmt::Debug for MemoryAnnex {
-    /// Clé et taille.
+    /// Key and size.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -2073,10 +2073,10 @@ impl std::fmt::Debug for MemoryAnnex {
     }
 }
 
-/// Ce que `CycleServices::apply` fait écrire dans le commit final : pour **chaque instance touchée
-/// par l'opération** (et elles seules), deux annexes (mémoire, données de service) ; pour chaque
-/// instance supprimée, deux retraits. Le coût d'une opération ne dépend donc ni du nombre d'instances
-/// ni du nombre d'équipements.
+/// What `CycleServices::apply` makes write in the final commit: for **each instance touched by
+/// the operation** (and only them), two annexes (memory, service data); for
+/// each deleted instance, two removals. The cost of an operation therefore
+/// depends neither on the number of instances nor on the number of devices.
 ///
 /// ```
 /// use nos_services::memory::AnnexesService;
@@ -2085,24 +2085,24 @@ impl std::fmt::Debug for MemoryAnnex {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AnnexesService {
-    /// Annexes à écrire, triées par clé.
+    /// Annexes to write, sorted by key.
     pub writes: Vec<MemoryAnnex>,
-    /// Clés à retirer, triées.
+    /// Keys to remove, sorted.
     pub removals: Vec<String>,
 }
 
 impl AnnexesService {
-    /// `true` si rien à écrire ni à retirer. Fonction écrite.
+    /// `true` if nothing to write or remove. Written function.
     pub fn is_empty(&self) -> bool {
         self.writes.is_empty() && self.removals.is_empty()
     }
 }
 
-/// Annexes d'un plan : pour chaque instance `Create` ou `Modify` de `plan.operations()` l'annexe de
-/// mémoire (`MEMORY_ANNEX_PREFIX` + instance, `instance_bytes`) et l'annexe de données
-/// (`DATA_ANNEX_PREFIX` + instance, le XML de `plan.data_instances()`) ; pour chaque
-/// `Delete`, les deux retraits. Les deux annexes d'une instance sont écrites dans le **même**
-/// commit atomique. Erreurs : `LimitExceeded { MemorySize }`, `InstanceUnknown`.
+/// Annexes of a plan: for each instance `Create` or `Modify` of `plan.operations()` the
+/// memory annex (`MEMORY_ANNEX_PREFIX` + instance, `instance_bytes`) and the data annex (`DATA_ANNEX_PREFIX`
+/// + instance, the XML of `plan.data_instances()`); for each `Delete`, the two
+/// removals. The two annexes of an instance are written in
+/// the **same** atomic commit. Errors: `LimitExceeded { MemorySize }`, `InstanceUnknown`.
 ///
 /// ```no_run
 /// # fn exemple(plan: &nos_services::cycle::PlanService) -> Result<(), nos_services::errors::ServiceError> {
@@ -2146,9 +2146,9 @@ pub fn plan_annexes(plan: &PlanService) -> Result<AnnexesService, ServiceError> 
     })
 }
 
-/// Versions vues par `compute` : numéro du commit du magasin qui a écrit la copie de chaque équipement
-/// lu, et celui de chaque annexe de mémoire lue (`None` : annexe absente). `apply` les fait vérifier
-/// sous les verrous (décision B2).
+/// Versions seen by `compute`: commit number of the store that wrote the
+/// copy of each device read, and that of each memory annex read (`None`:
+/// annex absent). `apply` has them checked under the locks (decision B2).
 ///
 /// ```
 /// use nos_services::memory::ServiceFreshness;
@@ -2157,13 +2157,13 @@ pub fn plan_annexes(plan: &PlanService) -> Result<AnnexesService, ServiceError> 
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ServiceFreshness {
-    /// Équipement -> numéro du commit de sa copie gardée.
+    /// Device -> commit number of its guarded copy.
     pub copies: BTreeMap<String, CommitNumber>,
-    /// Clé d'annexe de mémoire -> numéro du commit qui l'a écrite (`None` : absente).
+    /// Memory annex key -> commit number that wrote it (`None`: absent).
     pub annexes: BTreeMap<String, Option<CommitNumber>>,
 }
 
-/// Ce que `MemoryStorage::do_load` rend au démarrage.
+/// What `MemoryStorage::do_load` returns at startup.
 ///
 /// ```
 /// use nos_services::memory::ServiceLoading;
@@ -2173,18 +2173,18 @@ pub struct ServiceFreshness {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct ServiceLoading {
-    /// Mémoire reconstruite par `ServiceMemory::since_annexes`.
+    /// Memory rebuilt by `ServiceMemory::since_annexes`.
     pub memory: ServiceMemory,
-    /// XML des données de chaque instance (annexes de données), pour reconstruire la vue de données
-    /// `data` après un redémarrage (règle du §5.3).
+    /// XML of the data of each instance (data annexes), to rebuild the data view
+    /// `data` after a restart (rule of §5.3).
     pub data: BTreeMap<IdInstance, String>,
-    /// Versions des annexes lues.
+    /// Versions of the annexes read.
     pub freshness: ServiceFreshness,
 }
 
-/// Où vivent la mémoire et les données de service. Réalisé par `nos-server` (WP323) au-dessus du magasin.
+/// Where the memory and the service data live. Implemented by `nos-server` (WP323) on top of the store.
 ///
-/// Les futures sont `Send` (même règle que `Engine`).
+/// The future ones are `Send` (same rule as `Engine`).
 ///
 /// ```no_run
 /// use nos_services::memory::MemoryStorage;
@@ -2195,13 +2195,13 @@ pub struct ServiceLoading {
 /// # Ok(()) }
 /// ```
 pub trait MemoryStorage: Send + Sync {
-    /// Charge au démarrage toutes les annexes (`service_memoire/*`, `service_donnees/*`) ; vide si
-    /// aucune. Erreurs : `MemoryStorage`, `CorruptedMemory`.
+    /// Loads all attachments (`service_memoire/*`, `service_donnees/*`) at startup; empty if
+    /// none. Errors: `MemoryStorage`, `CorruptedMemory`.
     fn do_load(&self) -> impl Future<Output = Result<ServiceLoading, ServiceError>> + Send;
 
-    /// Prépare les annexes de la transaction `transaction` pour `plan` (en pratique `plan_annexes`).
-    /// **N'écrit rien de durable** : l'écriture est celle du commit final de la transaction. Un refus
-    /// (`MemoryStorage`) est rendu **avant** toute connexion, donc rien n'est touché.
+    /// Prepares the attachments of transaction `transaction` for `plan` (in practice `plan_annexes`).
+    /// **Writes nothing durable**: the write is that of the transaction's final commit. A denial
+    /// (`MemoryStorage`) is returned **before** any connection, so nothing is touched.
     fn record(
         &self,
         plan: &PlanService,
@@ -2312,8 +2312,8 @@ mod tests {
         println!(
             "MESURE WP315 clone+enregistrer: lot population 1000 = {lot_petit:?}; lot population 20000 = {lot_grand:?}; après 1000 = {small_value:?}; après 20000 = {large:?}; ratio = {ratio:.3}"
         );
-        // Mémoire partagée : 20 fois plus d'instances ne doit pas rendre clone + enregistrer
-        // nettement plus lent (mesuré à 0,4-0,5 en release ; borne large pour le mode debug).
+        // Shared memory: 20 times more instances must not make clone + register
+        // markedly slower (measured at 0.4-0.5 in release; wide bound for debug mode).
         assert!(
             ratio < 5.0,
             "clone + enregistrer croît avec le nombre d'instances : ratio {ratio:.3}"

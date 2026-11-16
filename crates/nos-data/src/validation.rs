@@ -1,25 +1,25 @@
-//! Validation minimale de J1 (contrat de WP102).
+//! Minimal validation of J1 (contract of WP102).
 //!
-//! Contrôles de J1 : feuilles obligatoires (RFC 7950 §7.6.5), choix obligatoires (§7.9.4, §15.6) et
-//! nœuds `config false` interdits en portée `Config`. Les types, clés, cas multiples et
-//! conteneurs vides sont déjà garantis par l'arbre lui-même (I1 à I4).
+//! Checks of J1: mandatory leaves (RFC 7950 §7.6.5), mandatory choices (§7.9.4, §15.6) and
+//! `config false` nodes forbidden in `Config` scope. Types, keys, multiple cases and
+//! empty containers are already guaranteed by the tree itself (I1 to I4).
 //!
-//! # Règle de l'ancêtre (RFC 7950 §7.6.5, §7.9.4)
+//! # Ancestor rule (RFC 7950 §7.6.5, §7.9.4)
 //!
-//! Pour une feuille `mandatory true` (ou un choix `mandatory true`), l'**ancêtre de référence** est
-//! le plus proche ancêtre de schéma qui est un `case`, une `list` ou un conteneur avec `presence`
-//! (les conteneurs sans `presence` sont ignorés). Sans ancêtre de référence : la feuille doit exister
-//! toujours. Si c'est un `case` : elle doit exister dès qu'un nœud de ce cas existe. Sinon : elle doit
-//! exister dès que l'ancêtre existe dans l'arbre. Le `path` de l'erreur est celui du nœud sous
-//! lequel la feuille (ou le choix) devrait se trouver, en traversant les conteneurs sans `presence`
-//! (chemin vide pour un nœud de premier niveau).
+//! For a `mandatory true` leaf (or a `mandatory true` choice), the **reference ancestor** is
+//! the nearest schema ancestor that is a `case`, a `list`, or a container with `presence`
+//! (containers without `presence` are ignored). Without a reference ancestor: the leaf must always
+//! exist. If it is a `case`: it must exist as soon as a node of this case exists. Otherwise: it must
+//! exist as soon as the ancestor exists in the tree. The `path` of the error is that of the node under
+//! which the leaf (or the choice) should be located, traversing containers without `presence`
+//! (empty path for a top-level node).
 //!
-//! # Limites de J1
+//! # Limits of J1
 //!
-//! Les nœuds pour lesquels `NodeSchema::a_condition_when()` est vrai, et leurs descendants, ne sont
-//! **pas** contrôlés (J2, WP211) ; ce comportement n'est pas figé par un test. `must`, `leafref`,
-//! `unique`, `min-elements` et `max-elements` sont hors J1 : ils sont traités par la validation
-//! complète de J2 ([`validate_complete`], contrat de WP201, plus bas dans ce fichier).
+//! The nodes for which `NodeSchema::a_condition_when()` is true, and their descendants, are
+//! **not** checked (J2, WP211); this behavior is not fixed by a test. `must`, `leafref`,
+//! `unique`, `min-elements` and `max-elements` are outside J1: they are handled by the full
+//! validation of J2 ([`validate_complete`], contract of WP201, further down in this file).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -35,7 +35,7 @@ use crate::diff::Difference;
 use crate::errors::{DataError, ValidationError, ValidationKind, ValidationReport};
 use crate::xpath::{XPathContext, Expression, XPathLimits, Prefixes};
 
-/// Quelle part des données est validée.
+/// Which part of the data is validated.
 ///
 /// ```
 /// use nos_data::validation::Scope;
@@ -44,15 +44,15 @@ use crate::xpath::{XPathContext, Expression, XPathLimits, Prefixes};
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Scope {
-    /// Configuration seulement (`config true`) : un nœud `config false` est une erreur
-    /// (`NodeNotConfig`) et les feuilles obligatoires `config false` ne sont pas contrôlées.
+    /// Configuration only (`config true`): a `config false` node is an error
+    /// (`NodeNotConfig`) and mandatory leaves `config false` are not checked.
     #[default]
     Config,
-    /// Configuration et état : les nœuds `config false` sont permis et leurs obligations contrôlées.
+    /// Configuration and state: `config false` nodes are allowed and their obligations checked.
     All,
 }
 
-/// Options de [`validate`].
+/// Options of [`validate`].
 ///
 /// ```
 /// use nos_data::validation::{OptionsValidation, Scope};
@@ -63,14 +63,14 @@ pub enum Scope {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct OptionsValidation {
-    /// Portée du contrôle.
+    /// Scope of the check.
     pub scope: Scope,
 }
 
-/// Vérifie les nœuds `config false` dans l'arbre pour la portée `Config`.
+/// Checks the `config false` nodes in the tree for the scope `Config`.
 ///
-/// Conforme à la règle : une erreur par nœud `config false` le plus haut, ses descendants ne sont
-/// pas signalés.
+/// Compliant with the rule: one error per topmost `config false` node; its descendants are
+/// not reported.
 fn validate_non_config(view: NodeView<'_>, errors: &mut Vec<ValidationError>) {
     if !view.schema().is_config() {
         errors.push(ValidationError {
@@ -88,7 +88,7 @@ fn validate_non_config(view: NodeView<'_>, errors: &mut Vec<ValidationError>) {
     }
 }
 
-/// Vérifie les feuilles et choix obligatoires sous un domaine d'ancêtre de référence.
+/// Checks the mandatory leaves and choices under a reference-ancestor domain.
 fn verify_node_mandatory(
     tree: &DataTree,
     schema_node: NodeSchema<'_>,
@@ -263,14 +263,13 @@ fn verify_node_mandatory(
     }
 }
 
-/// Valide `tree`.
+/// Validates `tree`.
 ///
-/// Rend `Ok(())` ou un rapport **complet** (toutes les erreurs), trié et sans doublon (ordre de
-/// `ValidationError`). Genres produits : `MissingMandatory`, `MissingMandatoryChoice`,
-/// `NodeNotConfig` (portée `Config` : une erreur par nœud `config false` le plus haut ; ses
-/// descendants ne sont pas signalés). Les nœuds marqués « défaut » comptent comme présents.
-/// Complexité O(taille de l'arbre + nombre de nœuds de schéma concernés).
-///
+/// Returns `Ok(())` or a **complete** report (all errors), sorted and without duplicates (order of
+/// `ValidationError`). Kinds produced: `MissingMandatory`, `MissingMandatoryChoice`,
+/// `NodeNotConfig` (scope `Config`: one error per topmost `config false` node; its
+/// descendants are not reported). Nodes marked "default" count as present.
+/// Complexity O(tree size + number of schema nodes concerned).
 /// ```no_run
 /// use nos_data::validation::{validate, OptionsValidation};
 /// # fn exemple(a: &nos_data::tree::DataTree) {
@@ -283,18 +282,18 @@ fn verify_node_mandatory(
 pub fn validate(tree: &DataTree, options: &OptionsValidation) -> Result<(), ValidationReport> {
     let mut errors = Vec::new();
 
-    // 1. Contrôle des nœuds non-config en portée Config
+    // 1. Check of non-config nodes in Config scope
     if options.scope == Scope::Config {
         for root in tree.roots() {
             validate_non_config(root, &mut errors);
         }
     }
 
-    // 2. Contrôle des feuilles et choix obligatoires
+    // 2. Check of mandatory leaves and choices
     let root_path = DataPath::root();
     let ctx = tree.schema();
     for racine_schema in ctx.roots() {
-        // Obtenir le nœud racine le plus haut dans le schéma (y compris Choice/Conteneur)
+        // Get the topmost root node in the schema (including Choice/Container)
         let mut higher = racine_schema;
         while let Some(parent) = higher.parent() {
             higher = parent;
@@ -319,7 +318,7 @@ pub fn validate(tree: &DataTree, options: &OptionsValidation) -> Result<(), Vali
     }
 }
 
-/// Résout pas à pas un chemin dans le contexte cible pour identifier le nœud de schéma ou l'erreur.
+/// Resolves a path step by step in the target context to identify the schema node or the error.
 fn find_node_in_schema<'c>(
     target: &'c YangContext,
     path: &DataPath,
@@ -356,7 +355,7 @@ fn find_node_in_schema<'c>(
     }
 }
 
-/// Convertit une erreur d'opération [`DataError`] en [`ValidationError`] sans classer aveuglément en NoeudInconnu.
+/// Converts an operation error [`DataError`] into [`ValidationError`] without blindly classifying as NoeudInconnu.
 fn data_error_to_validation_error(
     e: DataError,
     node_path: &DataPath,
@@ -414,20 +413,20 @@ fn data_error_to_validation_error(
     }
 }
 
-/// Reconstruit `tree` dans le schéma `target` (modèles mis à jour) et le valide en portée `Config`.
+/// Rebuilds `tree` in the schema `target` (updated models) and validates it in scope `Config`.
 ///
-/// Chaque nœud est retrouvé par son chemin (module, nom, clés) dans `target` ; chaque valeur est relue
-/// avec le type du nouveau schéma à partir de sa forme canonique. Erreurs signalées (toutes, pas
-/// seulement la première) : `NodeUnknown` (nœud absent du nouveau schéma, ou devenu non-donnée ;
-/// ses descendants ne sont pas signalés), `InvalidValue { value, reason }` (valeur refusée par le
-/// nouveau type), `MissingKey { name }` (clé ajoutée à une liste ; `path` de l'entrée),
-/// `NodeNotConfig` (nœud devenu `config false`), puis, si la reconstruction est sans erreur, les
-/// contrôles de [`validate`] en portée `Config`. Les nœuds marqués « défaut » sont **ignorés** (un
-/// défaut de l'ancien modèle n'a pas de sens dans le nouveau). Le rapport est trié et sans doublon ;
-/// les chemins sont ceux de l'arbre d'origine (ou, pour les contrôles de `validate`, du nouvel arbre).
+/// Each node is found by its path (module, name, keys) in `target`; each value is reread
+/// with the type of the new schema from its canonical form. Errors reported (all, not
+/// only the first): `NodeUnknown` (node absent from the new schema, or no longer data;
+/// its descendants are not reported), `InvalidValue { value, reason }` (value refused by the
+/// new type), `MissingKey { name }` (key added to a list; `path` of the entry),
+/// `NodeNotConfig` (node that became `config false`), then, if the rebuild is error-free, the
+/// checks of [`validate`] in scope `Config`. Nodes marked "default" are **ignored** (a
+/// default of the old model has no meaning in the new one). The report is sorted and without duplicates;
+/// the paths are those of the original tree (or, for the checks of `validate`, of the new tree).
 ///
-/// Si `target` a la même empreinte que le schéma de `tree`, le résultat est égal à `tree` privé de
-/// ses nœuds marqués.
+/// If `target` has the same fingerprint as the schema of `tree`, the result equals `tree` minus
+/// its marked nodes.
 ///
 /// ```no_run
 /// use nos_data::validation::revalidate_in;
@@ -442,7 +441,7 @@ pub fn revalidate_in(
     tree: &DataTree,
     target: &Arc<YangContext>,
 ) -> Result<DataTree, ValidationReport> {
-    // Si l'empreinte est identique, retirer les marques « défaut » et valider en portée Config
+    // If the fingerprint is identical, remove the "default" marks and validate in Config scope
     if tree.fingerprint_schema() == target.fingerprint() {
         let mut copy = tree.clone();
         let marked_paths: Vec<DataPath> = tree
@@ -465,13 +464,13 @@ pub fn revalidate_in(
     let mut unknown_paths: HashSet<DataPath> = HashSet::new();
     let mut non_config_paths: HashSet<DataPath> = HashSet::new();
 
-    // 1. Première passe : vérifier la reconstruction de chaque nœud explicite
+    // 1. First pass: verify the rebuild of each explicit node
     for (path, view) in tree.browse() {
         if view.is_default() {
             continue;
         }
 
-        // Vérifier si un ancêtre est inconnu ou non-config
+        // Check whether an ancestor is unknown or non-config
         let mut is_unknown_descendant = false;
         let mut is_non_config_descendant = false;
         let mut parent_opt = path.parent();
@@ -491,7 +490,7 @@ pub fn revalidate_in(
             continue;
         }
 
-        // Trouver le nœud dans le schéma cible
+        // Find the node in the target schema
         let target_node = match find_node_in_schema(target, &path) {
             Ok(n) => n,
             Err(_) => {
@@ -505,7 +504,7 @@ pub fn revalidate_in(
             }
         };
 
-        // Contrôle de la portée Config
+        // Config scope check
         if !target_node.is_config() {
             errors.push(ValidationError {
                 path: path.clone(),
@@ -518,7 +517,7 @@ pub fn revalidate_in(
             continue;
         }
 
-        // Vérification des clés si c'est une entrée de liste
+        // Key check if it is a list entry
         if view.schema().kind() == NodeKind::List {
             let expected_keys = target_node.keys();
             let empty_keys = Vec::new();
@@ -546,7 +545,7 @@ pub fn revalidate_in(
             }
         }
 
-        // Vérification de la valeur si c'est une feuille ou une liste de feuilles
+        // Value check if it is a leaf or a leaf-list
         if let Some(value) = view.value() {
             let txt = value.canonical_form();
             if let Err(err_yang) = target_node.canonize(&txt) {
@@ -566,14 +565,14 @@ pub fn revalidate_in(
         }
     }
 
-    // Si des erreurs de reconstruction existent, on les renvoie immédiatement sans valider
+    // If rebuild errors exist, they are returned immediately without validating
     if !errors.is_empty() {
         errors.sort();
         errors.dedup();
         return Err(ValidationReport { errors });
     }
 
-    // 2. Deuxième passe : reconstruire l'arbre dans le schéma cible en collectant toutes les erreurs
+    // 2. Second pass: rebuild the tree in the target schema, collecting all errors
     let mut new = DataTree::new(Arc::clone(target));
     let mut reconstruction_errors = Vec::new();
 
@@ -619,7 +618,7 @@ pub fn revalidate_in(
         });
     }
 
-    // 3. Valider le nouvel arbre en portée Config
+    // 3. Validate the new tree in Config scope
     match validate(
         &new,
         &OptionsValidation {
@@ -632,14 +631,14 @@ pub fn revalidate_in(
 }
 
 // ---------------------------------------------------------------------------------------------
-// J2 (contrat de WP201) : validation complète. Corps à écrire par WP211.
+// J2 (contract of WP201): full validation. Body to be written by WP211.
 // ---------------------------------------------------------------------------------------------
 
-/// Options de [`validate_complete`], [`validate_modifications`] et [`apply_deletions`].
+/// Options of [`validate_complete`], [`validate_modifications`] and [`apply_deletions`].
 ///
-/// `limits` s'applique **par expression** (voir [`XPathLimits`]).
+/// `limits` applies **per expression** (see [`XPathLimits`]).
 ///
-/// [`OptionsValidation`] (J1) ne change pas : elle n'a pas de champ de plus.
+/// [`OptionsValidation`] (J1) does not change: it has no extra field.
 ///
 /// ```
 /// use nos_data::validation::{OptionsValidationComplete, Scope};
@@ -650,22 +649,22 @@ pub fn revalidate_in(
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OptionsValidationComplete {
-    /// Portée du contrôle (comme `OptionsValidation::scope`). En `Config`, les nœuds `config false`
-    /// sont signalés (`NodeNotConfig`) et aucun `must`, `when`, `leafref`, `unique` ni
-    /// `min/max-elements` n'est contrôlé sur eux ; en `All`, ils sont contrôlés comme les autres.
+    /// Scope of the check (as `OptionsValidation::scope`). In `Config`, the `config false` nodes
+    /// are reported (`NodeNotConfig`) and no `must`, `when`, `leafref`, `unique` nor
+    /// `min/max-elements` is checked on them; in `All`, they are checked like the others.
     pub scope: Scope,
-    /// Limites passées à l'évaluateur XPath pour chaque expression du modèle. Un dépassement donne
-    /// une erreur `InvalidExpression` sur le nœud concerné, jamais une panique.
+    /// Limits passed to the XPath evaluator for each expression of the model. An overflow gives
+    /// a `InvalidExpression` error on the node concerned, never a panic.
     pub limits: XPathLimits,
-    /// Si vrai, [`apply_deletions`] retire les nœuds sous un `when` faux (RFC 7950 §8.2) ; si
-    /// faux, elle ne retire rien et rend `Ok(vec![])`. N'a aucun effet sur [`validate_complete`] ni
-    /// sur [`validate_modifications`] : un nœud présent sous un `when` faux y est toujours une erreur
+    /// If true, [`apply_deletions`] removes the nodes under a false `when` (RFC 7950 §8.2); if
+    /// false, it removes nothing and returns `Ok(vec![])`. Has no effect on [`validate_complete`] nor
+    /// on [`validate_modifications`]: a node present under a false `when` is always an error
     /// `WhenFalse`.
     pub automatic_deletions: bool,
 }
 
 impl Default for OptionsValidationComplete {
-    /// `scope: Config`, limites par défaut, `automatic_deletions: true`.
+    /// `scope: Config`, default limits, `automatic_deletions: true`.
     ///
     /// ```
     /// use nos_data::validation::OptionsValidationComplete;
@@ -691,9 +690,9 @@ fn terminate_validation(mut errors: Vec<ValidationError>) -> Result<(), Validati
     }
 }
 
-/// Vrai quand le modèle ne porte aucun contrôle dont la validité peut changer avec les données.
-/// Dans ce cas, un arbre précédemment valide reste valide après une différence : l'arbre garantit
-/// déjà les types, les clés, les genres et les choix exclusifs à chaque écriture.
+/// True when the model carries no check whose validity can change with the data.
+/// In this case, a previously valid tree stays valid after a diff: the tree already guarantees
+/// the types, the keys, the kinds and the exclusive choices on each write.
 fn schema_without_controls_data(node: NodeSchema<'_>) -> bool {
     !node.mandatory()
         && node.is_config()
@@ -858,7 +857,7 @@ fn schema_instance_from_schema(
     schema_path: &str,
     near: &DataPath,
 ) -> Option<DataPath> {
-    // Les énoncés when de choice/case nomment généralement un enfant direct du parent de données.
+    // The `when` statements of choice/case usually name a direct child of the data parent.
     let name = schema_path.rsplit('/').next()?.split(':').next_back()?;
     let parent = tree.obtain(near)?;
     parent
@@ -1029,8 +1028,8 @@ fn verify_schema_bounds(
     options: &OptionsValidationComplete,
     errors: &mut Vec<ValidationError>,
 ) {
-    // Les bornes sont évaluées sur les nœuds matérialisés et sur les listes absentes directement
-    // sous chaque parent matériel; les conteneurs sans présence sont transparents.
+    // Bounds are evaluated on instantiated nodes and on lists absent directly
+    // under each concrete parent; presence-less containers are transparent.
     let mut domains = Vec::new();
     for (p, v) in tree.browse() {
         if v.schema().kind() == NodeKind::List {
@@ -1132,68 +1131,68 @@ fn verify_recursive_bound(
     }
 }
 
-/// Validation complète d'une configuration (RFC 7950 §8.1, §8.3.3 ; RFC 8342 §5.1.3).
+/// Full validation of a configuration (RFC 7950 §8.1, §8.3.3; RFC 8342 §5.1.3).
 ///
-/// Rend `Ok(())` ou un rapport **complet** (toutes les violations, pas la première), trié (ordre
-/// `Ord` de `ValidationError`), sans doublon, jamais vide en `Err`. Contrôles, dans cet ordre
-/// (l'ordre n'a pas d'effet sur le résultat, qui est trié) :
+/// Returns `Ok(())` or a **complete** report (all violations, not just the first), sorted (order
+/// `Ord` of `ValidationError`), without duplicates, never empty in `Err`. Checks, in this order
+/// (the order has no effect on the result, which is sorted):
 ///
-/// 1. ceux de [`validate`] (feuilles et choix obligatoires, nœuds `config false` en portée
-///    `Config`) ;
-/// 2. les feuilles et choix obligatoires **sous un `when` vrai** (que `validate` ignore : J1
-///    saute tout nœud sous `when`) ; sous un `when` faux, ils ne sont pas contrôlés ;
-/// 3. `when` : un nœud présent dont un `when` est faux : `WhenFalse` (`RFC7950-8.1-MUST-10`). Les
-///    `when` sont évalués dans l'ordre de leurs dépendances (`RFC7950-7.21.5-MUST-3`) ; une
-///    dépendance circulaire (`RFC7950-7.21.5-MUST-4`) donne `InvalidExpression` sur les nœuds du
-///    cycle. **Évaluation d'un `when` (RFC 7950 §7.21.5)** : l'arbre accessible exclut les nœuds
-///    dont le `when` est faux (`XPathContext::with_masked_nodes`, d'où l'ordre de
-///    dépendance). Pour un `when` du nœud lui-même, le nœud de contexte est un nœud factice (sans
-///    valeur ni enfant : `with_dummy_nodes` ; un nœud absent n'est jamais évalué : rien n'est créé).
-///    Pour un `when`
-///    venu d'un `uses`, d'un `augment`, d'un `choice` ou d'un `case` (`ConditionWhen::parent_context`
-///    vrai), le contexte est le plus proche ancêtre qui est un nœud de données (la racine à défaut) et
-///    les instances des nœuds ajoutés par l'énoncé sont masquées ;
-/// 4. `must` : pour chaque nœud présent (feuille, conteneur, entrée de liste, entrée de liste de
-///    feuilles), chaque `must` faux : `MustViolation` (`RFC7950-7.5.3-MUST-1`,
-///    `RFC7950-8.1-MUST-11`). Un conteneur sans `presence` n'est évalué que s'il est présent dans
-///    l'arbre (donc s'il a des enfants) ; une liste vide n'évalue rien. Raison : la validation
-///    parcourt les nœuds de l'arbre fourni (I4 de WP102 : pas de conteneur vide) ; évaluer le
-///    `must` de chaque conteneur sans `presence` vide ferait dépendre le verdict de la seule liste
-///    des modèles chargés, y compris pour des fonctions que l'équipement n'a pas configurées. Écart
-///    assumé avec RFC 7950 §7.5.3 (« chaque nœud de l'arbre accessible »). **Contraste** avec
-///    `min-elements` (point 7) : là, l'absence d'entrées est elle-même la violation, donc le
-///    contrôle traverse les conteneurs sans `presence` absents ;
-/// 5. `leafref` et `instance-identifier` avec `require-instance true` : une valeur sans instance
-///    cible : `InstanceRequired` (`RFC7950-9.9-MUST-1`, `RFC7950-8.1-MUST-12`). Une liste cible
-///    vide : toute valeur est sans instance ; `require-instance false` : aucun contrôle ;
-/// 6. `unique` : pour chaque clause, les entrées dont **toutes** les feuilles de la clause sont
-///    présentes sont comparées ; une entrée à feuille absente est ignorée (`RFC7950-7.8.3-MUST-4`,
-///    `RFC7950-8.1-MUST-13`). Pour un groupe de n ≥ 2 entrées égales : n − 1 erreurs
-///    `NonUniqueValue`, une par entrée sauf la première du groupe en ordre du document, chacune
-///    avec `other_entry` = cette première entrée et `leaves` = les chemins des feuilles de la
-///    clause ; le `message` a le format fixé par `ValidationKind::NonUniqueValue` (il cite les deux
-///    entrées) ;
-/// 7. `min-elements` et `max-elements` : `TooFewElements` (`RFC7950-7.7.5-MUST-1`) et
-///    `TooManyElements`. L'ancêtre de référence suit la règle de l'ancêtre du module (un conteneur
-///    sans `presence` absent n'empêche pas le contrôle ; un conteneur avec `presence` absent, une
-///    entrée absente ou un `case` absent le suspend). `path` de l'erreur (`error-path`) : celui
-///    du parent, et le `name` de la liste est dans le genre : ensemble ils désignent la liste.
+/// 1. those of [`validate`] (mandatory leaves and choices, nodes `config false` in scope
+///    `Config`);
+/// 2. mandatory leaves and choices **under a true `when`** (which `validate` ignores: J1
+/// skips any node under `when`); under a false `when`, they are not checked;
+/// 3. `when`: a present node whose `when` is false: `WhenFalse` (`RFC7950-8.1-MUST-10`). The
+///    `when` are evaluated in dependency order (`RFC7950-7.21.5-MUST-3`); a
+///    circular dependency (`RFC7950-7.21.5-MUST-4`) yields `InvalidExpression` on the nodes of the
+///    cycle. **Evaluation of a `when` (RFC 7950 §7.21.5)**: the accessible tree excludes the nodes
+///    whose `when` is false (`XPathContext::with_masked_nodes`, hence the dependency
+///    order). For a `when` of the node itself, the context node is a dummy node (with no
+///    value and no child: `with_dummy_nodes`; an absent node is never evaluated: nothing is created).
+/// For a `when`
+/// coming from a `uses`, a `augment`, a `choice` or a `case` (`ConditionWhen::parent_context`
+/// true), the context is the nearest ancestor that is a data node (the root otherwise) and
+/// the instances of the nodes added by the statement are masked;
+/// 4. `must`: for each present node (leaf, container, list entry, leaf-list
+/// entry), each false `must`: `MustViolation` (`RFC7950-7.5.3-MUST-1`,
+/// `RFC7950-8.1-MUST-11`). A container without `presence` is evaluated only if it is present in
+/// the tree (i.e. if it has children); an empty list evaluates nothing. Reason: validation
+/// walks the nodes of the given tree (I4 of WP102: no empty container); evaluating the
+/// `must` of each container without `presence` (empty) would make the verdict depend solely on the list
+/// of loaded models, including for functions the device has not configured. Deliberate
+/// deviation from RFC 7950 §7.5.3 (“each node of the accessible tree”). **Contrast** with
+/// `min-elements` (point 7): there, the absence of entries is itself the violation, so the
+/// check traverses containers without `presence` that are absent;
+/// 5. `leafref` and `instance-identifier` with `require-instance true`: a value without target instance
+/// target: `InstanceRequired` (`RFC7950-9.9-MUST-1`, `RFC7950-8.1-MUST-12`). A target list
+/// empty: any value has no instance; `require-instance false`: no check;
+/// 6. `unique`: for each clause, the entries whose **all** leaves of the clause are
+/// present are compared; an entry with an absent leaf is ignored (`RFC7950-7.8.3-MUST-4`,
+/// `RFC7950-8.1-MUST-13`). For a group of n ≥ 2 equal entries: n − 1 errors
+/// `NonUniqueValue`, one per entry except the first of the group in document order, each
+/// with `other_entry` = that first entry and `leaves` = the paths of the leaves of the
+/// clause; the `message` has the format set by `ValidationKind::NonUniqueValue` (it cites both
+/// entries);
+/// 7. `min-elements` and `max-elements`: `TooFewElements` (`RFC7950-7.7.5-MUST-1`) and
+/// `TooManyElements`. The reference ancestor follows the module ancestor rule (a container
+/// without `presence` absent does not prevent the check; a container with `presence` absent, an
+/// absent entry or an absent `case` suspends it). `path` of the error (`error-path`): that of
+/// the parent, and the `name` of the list is in the kind: together they designate the list.
 ///
-/// Une erreur de l'évaluateur (`XPathError`) sur une expression du modèle donne
-/// `InvalidExpression` sur le nœud concerné, et le contrôle de cette expression s'arrête là.
+/// An evaluator error (`XPathError`) on a model expression yields
+/// `InvalidExpression` on the node concerned, and the check of this expression stops there.
 ///
-/// **Valeurs par défaut en usage** : `validate_complete` travaille en interne sur
-/// `full_form(tree)` (une copie ; l'arbre fourni n'est pas modifié). Les feuilles à valeur
-/// par défaut comptent donc comme présentes pour `unique` (`RFC7950-7.8.3-MUST-4` : « including
-/// leafs with default values »), comme cibles de `leafref` (`RFC7950-9.9-MUST-1` : « a node with a
-/// default value in use ») et pour XPath (RFC 7950 §6.4.1 : « all leafs and leaf-lists with default
-/// values in use exist »). Les chemins des erreurs sont ceux de cet arbre complet : une erreur sur
-/// un nœud à défaut a un chemin qui n'est pas dans l'arbre fourni. Les contrôles de portée `Config`
-/// ne regardent que les nœuds `config true`.
+/// **Default values in use**: `validate_complete` works internally on
+/// `full_form(tree)` (a copy; the given tree is not modified). Leaves with a default value
+/// therefore count as present for `unique` (`RFC7950-7.8.3-MUST-4`: “including
+/// leafs with default values”), as targets of `leafref` (`RFC7950-9.9-MUST-1`: “a node with a
+/// default value in use”) and for XPath (RFC 7950 §6.4.1: “all leafs and leaf-lists with default
+/// values in use exist”). The error paths are those of this complete tree: an error on
+/// a node with a default has a path that is not in the given tree. Scope checks `Config`
+/// only look at the nodes `config true`.
 ///
-/// Dépend de M1 (WP224) pour le texte des expressions : voir « Demande à M1 » de la proposition.
-/// Complexité : O(n × coût des expressions), borné par `options.limits`. Ne panique jamais ; ne
-/// modifie pas l'arbre (`&DataTree`).
+/// Depends on M1 (WP224) for the expression text: see “Request to M1” in the proposal.
+/// Complexity: O(n × cost of expressions), bounded by `options.limits`. Never panics; does not
+/// modify the tree (`&DataTree`).
 ///
 /// ```no_run
 /// use nos_data::validation::{validate_complete, OptionsValidationComplete};
@@ -1259,8 +1258,8 @@ pub fn validate_complete(
     }
     verify_unique(&complete, options, &mut errors);
     verify_schema_bounds(&complete, options, &mut errors);
-    // Les nœuds conditionnels absents ne sont pas visités, mais les obligations inconditionnelles
-    // restent celles de J1.
+    // Absent conditional nodes are not visited, but the unconditional obligations
+    // remain those of J1.
     if let Err(r) = validate(
         tree,
         &OptionsValidation {
@@ -1287,26 +1286,26 @@ pub fn validate_complete(
     terminate_validation(errors)
 }
 
-/// Validation incrémentale : ne revalide que ce que `difference` touche.
+/// Incremental validation: only revalidates what `difference` touches.
 ///
-/// `tree` est l'arbre **final** (après la différence). **Précondition** : l'arbre avant la
-/// différence était valide au sens de [`validate_complete`] avec les mêmes options (non vérifiée ;
-/// si elle est fausse, les violations anciennes ne sont pas rapportées). **Garantie** (invariant
-/// V6) : sous la précondition, le résultat est identique à celui de `valider_complet(arbre,
-/// options)` : même `Ok`, ou même rapport.
+/// `tree` is the **final** tree (after the diff). **Precondition**: the tree before the
+/// diff was valid in the sense of [`validate_complete`] with the same options (not verified;
+/// if it is false, old violations are not reported). **Guarantee** (invariant
+/// V6): under the precondition, the result is identical to that of `valider_complet(arbre,
+/// options)` : même `Ok`, or the same report.
 ///
-/// Ce qui est revalidé : les chemins de `Difference::touched_paths`, leurs ancêtres, les nœuds
-/// frères qui partagent une liste ou un `choice` avec un chemin touché (`unique`,
-/// `min/max-elements`, obligatoires) et tout nœud dont une expression (`must`, `when`, `path`)
-/// peut lire un chemin touché (la façon de le trouver est libre : analyse des chemins lus, ou repli
-/// sur la liste concernée, tant que V6 tient).
+/// What is revalidated: the paths of `Difference::touched_paths`, their ancestors, the sibling nodes
+/// that share a list or a `choice` with a touched path (`unique`,
+/// `min/max-elements`, mandatory) and any node whose expression (`must`, `when`, `path`)
+/// can read a touched path (the way to find it is free: analysis of the paths read, or fallback
+/// to the list concerned, as long as V6 holds).
 ///
-/// Comme `validate_complete`, elle travaille sur `full_form` de l'arbre final (V6 tient : les
-/// deux fonctions voient le même arbre complet).
+/// Like `validate_complete`, it works on `full_form` of the final tree (V6 holds: the
+/// two functions see the same complete tree).
 ///
-/// Schéma : si l'empreinte de `difference` n'est pas celle de `tree`, le rapport ne contient
-/// qu'une erreur de genre `SchemaDifferent { expected, found }` (attendu : l'arbre) sur la racine.
-/// Une différence vide donne `Ok(())` sous la précondition.
+/// Schema: if the fingerprint of `difference` is not that of `tree`, the report contains
+/// only one error of kind `SchemaDifferent { expected, found }` (expected: the tree) on the root.
+/// An empty diff yields `Ok(())` under the precondition.
 ///
 /// ```no_run
 /// use nos_data::validation::{validate_modifications, OptionsValidationComplete};
@@ -1346,25 +1345,25 @@ pub fn validate_modifications(
     validate_complete(tree, options)
 }
 
-/// Suppressions automatiques du serveur (RFC 7950 §8.2) : retire de `tree` les nœuds sous un
-/// `when` devenu faux, et rend les chemins retirés, triés (ordre `Ord` de `DataPath`), sans
-/// doublon : la **racine de chaque sous-arbre retiré** (pas ses descendants), plus les conteneurs
-/// sans `presence` qui sont devenus vides et que l'arbre a donc retirés (I4 de WP102).
+/// Automatic server deletions (RFC 7950 §8.2): removes from `tree` the nodes under a
+/// `when` that has become false, and returns the removed paths, sorted (order `Ord` of `DataPath`), without
+/// duplicates: the **root of each removed subtree** (not its descendants), plus the containers
+/// without `presence` that have become empty and that the tree has therefore removed (I4 of WP102).
 ///
-/// - Si `options.automatic_deletions` est faux : rien n'est retiré, rend `Ok(vec![])`.
-/// - **Cascade** : la suppression d'un nœud peut rendre faux le `when` d'un autre ; la passe est
-///   répétée jusqu'à ce qu'aucun `when` ne change (point fixe). L'ordre de dépendance de
-///   `RFC7950-7.21.5-MUST-3` est respecté. Un conteneur sans `presence` devenu vide disparaît
-///   (invariant I4 de l'arbre) et son chemin est rendu aussi. Un chemin déjà couvert par un
-///   sous-arbre retiré plus haut n'est pas rendu à part.
-/// - Un `when` faux sur un `case` retire tous les nœuds du `case`. Une seule branche de `choice`
-///   est présente dans un arbre (I3 de J1) : il n'y a pas d'« autre cas » à retirer en plus.
-/// - **Idempotente** (invariant V7) : un second appel rend `Ok(vec![])` et laisse l'arbre
-///   inchangé.
-/// - **Atomique** : en cas d'`Err`, l'arbre est inchangé.
+/// - If `options.automatic_deletions` is false: nothing is removed, returns `Ok(vec![])`.
+/// - **Cascade**: the deletion of a node can make the `when` of another false; the pass is
+///   repeated until no `when` changes (fixed point). The dependency order of
+///   `RFC7950-7.21.5-MUST-3` is respected. A container without `presence` that has become empty disappears
+///   (invariant I4 of the tree) and its path is returned too. A path already covered by a
+///   removed subtree higher up is not returned separately.
+/// - A false `when` on a `case` removes all nodes of the `case`. Only one branch of `choice`
+///   is present in a tree (I3 of J1): there is no “other case” to remove in addition.
+/// - **Idempotent** (invariant V7): a second call returns `Ok(vec![])` and leaves the tree
+///   unchanged.
+/// - **Atomic**: in case of `Err`, the tree is unchanged.
 ///
-/// Erreurs : `ValidationReport` avec `InvalidExpression` (un `when` ne s'évalue pas, ou
-/// dépendance circulaire).
+/// Errors: `ValidationReport` with `InvalidExpression` (a `when` does not evaluate, or
+/// circular dependency).
 ///
 /// ```no_run
 /// use nos_data::validation::{apply_deletions, OptionsValidationComplete};
@@ -1448,7 +1447,7 @@ pub fn apply_deletions(
     })
 }
 
-// Assertion de compilation : les options passent d'un fil à l'autre.
+// Compile-time assertion: the options pass from one thread to another.
 const _: fn() = || {
     fn sendable<T: Send + Sync>() {}
     sendable::<OptionsValidationComplete>();
@@ -1491,7 +1490,7 @@ mod tests {
             Err(rep) => rep,
             Ok(_) => unreachable!(),
         };
-        // nom mandatory et choix type-serv mandatory
+        // name mandatory and choice type-serv mandatory
         assert!(r.errors.len() >= 2);
         assert!(r.errors.iter().any(
             |e| matches!(&e.kind, ValidationKind::MissingMandatory { name } if name == "nom")
@@ -1519,7 +1518,7 @@ mod tests {
         )
         .unwrap();
 
-        // En portée Config : etat-root est non-config
+        // In Config scope: etat-root is non-config
         let res_config = validate(
             &a,
             &OptionsValidation {
@@ -1534,7 +1533,7 @@ mod tests {
         assert_eq!(report_config.errors.len(), 1);
         assert_eq!(report_config.errors[0].kind, ValidationKind::NodeNotConfig);
 
-        // En portée Tout : permis
+        // In All scope: permitted
         let all_result = validate(
             &a,
             &OptionsValidation {
@@ -1559,12 +1558,12 @@ mod tests {
 
     #[test]
     fn test_revalidate_same_schema_tree_invalid_rejected() {
-        // Point 1 de relecture : quand les schémas ont la même empreinte,
-        // un arbre invalide (feuille obligatoire absente ou nœud config false)
-        // doit être rejeté par revalider_dans en portée Config.
+        // Review point 1: when the schemas have the same fingerprint,
+        // an invalid tree (missing mandatory leaf or config false node)
+        // must be rejected by revalider_dans in Config scope.
         let ctx = ctx_test();
         let mut a = DataTree::new(Arc::clone(&ctx));
-        // Arbre incomplet : config-root/port sans la feuille obligatoire `name`
+        // Incomplete tree: config-root/port without the mandatory leaf `name`
         a.define_text(
             &DataPath::parse("/test-val:config-root/port").unwrap(),
             "8080",
@@ -1618,7 +1617,7 @@ mod tests {
 
     #[test]
     fn test_revalidate_scope_all_verified_mandatory_not_config() {
-        // mutant visé (WP115) : WP115-MUTANT-PORTÉE-TOUT
+        // targeted mutant (WP115): WP115-MUTANT-PORTÉE-TOUT
         const YANG: &str = r#"
         module test-etat-obligatoire {
           yang-version 1.1; namespace "urn:nos:test:etat:obl"; prefix teo;
@@ -1642,7 +1641,7 @@ mod tests {
 
     #[test]
     fn test_schema_target_respects_name_and_module_root() {
-        // mutant visé (WP115) : WP115-MUTANT-RESOLUTION-RACINE
+        // targeted mutant (WP115): WP115-MUTANT-RESOLUTION-RACINE
         const YANG: &str = r#"
         module test-cible { yang-version 1.1; namespace "urn:nos:test:cible"; prefix tc;
           container racine { leaf valeur { type string; } }
@@ -1662,7 +1661,7 @@ mod tests {
 
     #[test]
     fn test_revalidate_does_not_signal_descendants_of_invalid_ancestor() {
-        // mutant visé (WP115) : WP115-MUTANT-REVALIDATION-ANCETRE
+        // targeted mutant (WP115): WP115-MUTANT-REVALIDATION-ANCETRE
         const SOURCE: &str = r#"
         module test-ancetre { yang-version 1.1; namespace "urn:nos:test:ancetre"; prefix ta;
           container racine {
@@ -1718,7 +1717,7 @@ mod tests {
 
     #[test]
     fn test_revalidate_rebuilt_lists_containers_presence_and_without_presence() {
-        // mutant visé (WP115) : WP115-MUTANT-RECONSTRUCTION-GENRES
+        // targeted mutant (WP115): WP115-MUTANT-RECONSTRUCTION-GENRES
         const SOURCE: &str = r#"
         module test-reconstr { yang-version 1.1; namespace "urn:nos:test:reconstr"; prefix tr;
           container racine {

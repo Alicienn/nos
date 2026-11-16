@@ -1,64 +1,64 @@
-//! Pont gRPC vers l'API Python, dans un processus séparé (contrat de WP601, corps de WP612).
+//! GRPC bridge to the Python API, in a separate process (contract of WP601, body of WP612).
 //!
-//! Le code Python des paquets tourne dans un **processus séparé** relié au serveur par gRPC
-//! (`BRIEF-PROD-1`) : si Python plante, le serveur ne plante pas. Le protocole est
-//! `crates/nos-compat/proto/python_bridge.proto` (`package nos.bridge.v1;`, 20 RPC) ; la compilation par
-//! `tonic-build` est branchée par WP612.
+//! The Python code of the packages runs in a **separate process** connected to the server by gRPC
+//! (`BRIEF-PROD-1`): if Python crashes, the server does not crash. The protocol is
+//! `crates/nos-compat/proto/python_bridge.proto` (`package nos.bridge.v1;`, 20 RPCs); the compilation by
+//! `tonic-build` is wired in by WP612.
 //!
-//! # Principes fixés
+//! # Fixed principles
 //!
-//! - **Le processus Python est le client.** Le serveur écoute sur une **socket Unix** (une par VM,
-//!   nom court `<n>.sock`, dans un sous-répertoire du répertoire d'état en `0700` créé par
-//!   `DirBuilder` avec `mode(0o700)`). **Aucun port réseau** n'est ouvert et aucune option n'en ouvre.
-//! - **Un jeton aléatoire de 256 bits par lancement de VM** (lu dans `/dev/urandom`, écrit en 64
-//!   caractères hexadécimaux), passé par la variable d'environnement `NOS_PONT_JETON` et exigé dans la
-//!   métadonnée gRPC `nos-token` de **chaque** appel, comparé en temps constant. Un jeton n'est valable
-//!   que pour le lancement qui l'a produit. Il n'apparaît jamais dans un journal, une erreur, une trace
-//!   ou un `Debug` (`BRIEF-SEC-1`, `BRIEF-SEC-5`).
-//! - **Commande de lancement** : **aucun shell**. Le pont lance directement `python3 -s -B -c
-//!   "import ncs.application as a; a._start_vm()"` with `Command::env_clear()` puis **exactement six
-//!   variables** : `PYTHONPATH`, `NOS_PONT_ADRESSE`, `NOS_PONT_JETON`, `NOS_VM_NOM`, `LANG` et `PATH`
-//!   minimal (un `sh -c 'ulimit ...'` est exclu : `dash` exporte `PWD`). `PYTHONPATH` = les
-//!   [`ConfigBridge::python_bridge_paths`] (le dossier de `ncs` de WP602, puis ceux de `grpcio` et
-//!   `protobuf`), **puis** les dossiers du paquet ([`DefinitionVm::python_path`]) : un paquet ne peut
-//!   donc pas masquer `ncs`. `python3 -s` est **gardé** (pas de dossier utilisateur) ; les
-//!   dépendances installées par `pip install --user` sont rendues par le **chemin explicite** dans
-//!   `python_bridge_paths` (WP602 et WP612T le trouvent par
-//!   `python3 -c "import site; print(site.getusersitepackages())"`). Pas de `-I` : le mode isolé
-//!   ignorerait `PYTHONPATH`. Une entrée de `PYTHONPATH` qui contient `:`, un caractère nul ou qui
-//!   n'est pas un chemin absolu est refusée (`VmStartup`). Dossier courant : un dossier vide du
-//!   répertoire du pont ; propre groupe de processus (`Command::process_group(0)`).
-//!   Limite de mémoire (facultative) : `prlimit --data=<bytes> --` devant la commande, jamais
-//!   `RLIMIT_AS` (grpcio réserve beaucoup d'adresses virtuelles et y échoue) ; la valeur minimale
-//!   acceptée est [`MIN_MEMORY_MIB`], en dessous : `VmStartup`. [`DefinitionVm::command`] remplace
-//!   la commande (tests de WP612T).
-//! - **Sortie de la VM** : `stdout` et `stderr` sont **lus** par deux tâches du pont (jamais un tube
-//!   laissé sans lecteur : il bloquerait la VM), ligne par ligne, chaque ligne bornée à
-//!   `max_log_line_size` et assainie, au plus `max_log_throughput` lignes par seconde (le surplus
-//!   est compté et jeté), puis écrites dans le journal du serveur sous le composant
-//!   `vm:<name>:stdout|stderr`. Le **jeton est masqué** (remplacé par `***`) dans tout ce que le serveur
-//!   journalise, y compris ces lignes. Côté Python, `_pont.py` (WP602) **retire** `NOS_PONT_JETON` de
-//!   `os.environ` après l'avoir lu.
-//! - **Pas de VM orpheline** : la VM sort d'elle-même quand son flux `Rappels` se ferme ou que son
-//!   processus parent change (`os.getppid()` surveillé toutes les
-//!   `period_monitoring_parent` ; exigence de WP613 et WP615). Au démarrage, le serveur supprime
-//!   les sockets périmées du dossier du pont et vérifie ce dossier (WP612). Voir la proposition, § 6.1.
-//! - **Dossier du pont** : `<state_directory>/`[`BRIDGE_DIRECTORY_NAME`], créé en `0700` ; refus
-//!   (`InvalidBridgeDirectory`) s'il existe avec d'autres droits, un autre propriétaire (comparé au
-//!   propriétaire de `/proc/self`) ou comme lien symbolique.
-//! - **Séquence** : `Bonjour` (version du protocole, nom de VM, paquets) → `EnregistrerPoint` →
-//!   `ComponentState` → flux bidirectionnel `Rappels`. Par ce flux le serveur envoie `create`,
-//!   `pre_modification`, `post_modification`, `stop` et reçoit les réponses ; les appels de la VM
-//!   vers le serveur (sessions, transactions, lecture, écriture, schéma, template, journal) sont des
-//!   RPC unaires qui citent l'**identifiant de transaction du `create` en cours** : tout autre
-//!   identifiant est refusé.
-//! - **Limites** : message 16 Mio au plus ([`VERSION_PROTOCOL`] 1) ; 8 rappels simultanés par VM ;
-//!   ligne de journal de 8 Kio ; aucune allocation de la taille annoncée par un message avant de
-//!   l'avoir bornée. Tout message est une donnée externe : jamais de `panic!`.
-//! - **Panne** : exception, `exit`, signal, boucle sans fin, mémoire, sortie inondée, message mal
-//!   formé, coupure du flux : la demande en cours reçoit une erreur typée (`ExceptionPython`,
-//!   `VmDead`, `TimeoutExceeded`, `BridgeProtocol`), la VM est relancée avec une attente croissante
-//!   (1 s doublée, plafond 60 s) et passe en [`VmStatus::InFailure`] après 5 échecs de démarrage.
+//! - **The Python process is the client.** The server listens on a **Unix socket**
+//!   (one per VM, short name `<n>.sock`, in a subdirectory of the state directory at `0700`
+//!   created by `DirBuilder` with `mode(0o700)`). **No network port** is opened, and no option opens one.
+//! - **A random 256-bit token per VM launch** (read from `/dev/urandom`, written as 64
+//!   hexadecimal characters), passed through the environment variable `NOS_PONT_JETON` and
+//!   required in the gRPC metadata `nos-token` of **each** call, compared in constant
+//!   time. A token is valid only for the launch that produced it. It never
+//!   appears in a log, an error, a trace or a `Debug` (`BRIEF-SEC-1`, `BRIEF-SEC-5`).
+//! - **Launch command**: **no shell**. The bridge runs `python3 -s -B
+//!   -c "import ncs.application as a; a._demarrer_vm()"` directly, after
+//!   ` with `Command::env_clear() then **exactly six variables**: `PYTHONPATH`,
+//!   `NOS_PONT_ADRESSE`, `NOS_PONT_JETON`, `NOS_VM_NOM`, `LANG` and `PATH` minimal (a `sh -c 'ulimit ...'` is excluded: `dash`
+//!   exports `PWD`). `PYTHONPATH` = the [`ConfigBridge::python_bridge_paths`] (the folder of `ncs` from WP602, then
+//!   those of `grpcio` and `protobuf`), **then** the package folders ([`DefinitionVm::python_path`]): a
+//!   package therefore cannot mask `ncs`. `python3 -s` is **guarded** (no user
+//!   folder); the dependencies installed by `pip install --user` are provided through
+//!   the **explicit path** in `python_bridge_paths` (WP602 and WP612T find it through
+//!   `python3 -c "import site; print(site.getusersitepackages())"`). No `-I`: the isolated mode would ignore `PYTHONPATH`. An entry of
+//!   `PYTHONPATH` that contains `:`, a null character, or that is not an
+//!   absolute path is refused (`VmStartup`). Current folder: an empty folder in
+//!   the bridge's directory; its own process group (`Command::process_group(0)`). Memory limit
+//!   (optional): `prlimit --data=<bytes> --` in front of the command, never `RLIMIT_AS` (grpcio
+//!   reserves a large amount of virtual address space and fails there);
+//!   the minimum accepted value is [`MIN_MEMORY_MIB`], below which: `VmStartup`. [`DefinitionVm::command`]
+//!   replaces the command (WP612T tests).
+//! - **VM output**: `stdout` and `stderr` are **read** by two bridge tasks (never a
+//!   pipe left without a reader, which would block the VM), line by line, each
+//!   line bounded to `max_log_line_size` and sanitized, at most `max_log_throughput` lines per second (the
+//!   excess is counted and discarded), then written to the server log under
+//!   the component `vm:<name>:stdout|stderr`. The **token is masked** (replaced by `***`) in
+//!   everything the server logs, including these lines. On the Python side,
+//!   `_pont.py` (WP602) **removes** `NOS_PONT_JETON` from `os.environ` after reading it.
+//! - **No orphan VM**: the VM exits by itself when its `Rappels` stream closes or
+//!   its parent process changes (`os.getppid()` monitored every `period_monitoring_parent`; requirement of WP613
+//!   and WP615). At startup, the server deletes stale sockets in the bridge
+//!   folder and checks this folder (WP612). See the proposal, § 6.1.
+//! - **Bridge folder**: `<state_directory>/`[`BRIDGE_DIRECTORY_NAME`], created at `0700`; refused
+//!   (`InvalidBridgeDirectory`) if it exists with other permissions, another owner (compared to the
+//!   owner of `/proc/self`), or as a symbolic link.
+//! - **Sequence**: `Bonjour` (protocol version, VM name, packages) → `EnregistrerPoint` →
+//!   `ComponentState` → bidirectional stream `Rappels`. Through this stream the server
+//!   sends `create`, `pre_modification`, `post_modification`, `stop` and receives the replies; the VM's
+//!   calls to the server (sessions, transactions, read, write, schema,
+//!   template, log) are unary RPCs that cite the **transaction identifier
+//!   of the current `create`**: any other identifier is refused.
+//! - **Limits**: message 16 MiB at most ([`VERSION_PROTOCOL`] 1); 8 simultaneous callbacks per
+//!   VM; log line of 8 KiB; no allocation of the size announced by a message
+//!   before having bounded it. Every message is external data: never `panic!`.
+//! - **Failure**: exception, `exit`, signal, infinite loop, memory, flooded
+//!   output, malformed message, stream cut: the request in progress receives a
+//!   typed error (`ExceptionPython`, `VmDead`, `TimeoutExceeded`, `BridgeProtocol`), the VM is restarted with an increasing
+//!   wait (1 s doubled, cap 60 s) and goes to [`VmStatus::InFailure`] after 5 startup failures.
 //!
 //! ```no_run
 //! use nos_compat::python_bridge::{ConfigBridge, DefinitionVm, PythonBridge};
@@ -100,51 +100,51 @@ use nos_services::servicepoint::ExternalServiceCallback;
 use crate::errors::CompatError;
 use crate::meta_package::CallbackModel;
 
-/// Version du protocole du pont (`Bonjour`) : l'entier `1`. Une autre version est refusée
+/// Version of the bridge protocol (`Bonjour`): the integer `1`. Another version is refused
 /// (`ProtocolVersion`).
 pub const VERSION_PROTOCOL: u32 = 1;
 
-/// Nom de la métadonnée gRPC qui porte le jeton.
+/// Name of the gRPC metadata field that carries the token.
 pub const TOKEN_METADATA: &str = "nos-jeton";
 
-/// Taille maximale d'un message gRPC : 16 Mio (réglable dans [`ConfigBridge`]).
+/// Maximum size of a gRPC message: 16 MiB (configurable in [`ConfigBridge`]).
 pub const MESSAGE_SIZE_MAX: usize = 16 * 1024 * 1024;
 
-/// Longueur maximale d'une ligne de journal de VM (8 Kio).
+/// Maximum length of a VM log line (8 KiB).
 pub const LOG_LINE_SIZE_MAX: usize = 8 * 1024;
 
 const DURATION_MAX_CONFIG: Duration = Duration::from_millis(u32::MAX as u64);
 
-/// Longueur maximale d'un chemin de socket Unix (limite des systèmes : 108 octets, terminateur compris).
+/// Maximum length of a Unix socket path (system limit: 108 bytes, terminator included).
 pub const SOCKET_LENGTH_MAX: usize = 107;
 
-/// Nom du sous-répertoire du pont, dans le répertoire d'état : `bridge`. Il contient les sockets (`<n>.sock`)
-/// et le dossier courant vide des VM.
+/// Name of the bridge subdirectory, in the state directory: `bridge`. It contains the sockets (`<n>.sock`)
+/// and the empty current folder of the VMs.
 pub const BRIDGE_DIRECTORY_NAME: &str = "pont";
 
-/// Mémoire minimale acceptée pour `max_memory_mib` : 512 Mio. En dessous, `RLIMIT_DATA` fait échouer
-/// `grpcio` au démarrage : `launch_vm` rend `VmStartup`.
+/// Minimum memory accepted for `max_memory_mib`: 512 MiB. Below that, `RLIMIT_DATA` makes
+/// `grpcio` fail at startup: `launch_vm` returns `VmStartup`.
 pub const MIN_MEMORY_MIB: u64 = 512;
 
-/// Longueur maximale (octets) du nom d'une VM (`vm-name`) : 64.
+/// Maximum length (bytes) of a VM name (`vm-name`): 64.
 pub const VM_NAME_LENGTH_MAX: usize = 64;
-/// Longueur maximale (octets) d'un nom de composant ou de paquet venant de la VM : 128.
+/// Maximum length (bytes) of a component or package name coming from the VM: 128.
 pub const COMPONENT_NAME_LENGTH_MAX: usize = 128;
-/// Longueur maximale (octets) d'un nom de classe Python : 256.
+/// Maximum length (bytes) of a Python class name: 256.
 pub const CLASS_LENGTH_MAX: usize = 256;
-/// Longueur maximale (octets) du message d'une erreur venue de la VM : 1 024.
+/// Maximum length (bytes) of the message of an error coming from the VM: 1,024.
 pub const ERROR_MESSAGE_LENGTH_MAX: usize = 1024;
-/// Longueur maximale (octets) de la trace d'une erreur venue de la VM : 8 192.
+/// Maximum length (bytes) of the trace of an error coming from the VM: 8,192.
 pub const TRACE_LENGTH_MAX: usize = 8192;
-/// Nombre maximal de composants et de paquets dans une VM : 256.
+/// Maximum number of components and packages in a VM: 256.
 pub const ELEMENTS_VM_MAX: usize = 256;
 
-/// Assainit un texte d'**une seule ligne** venu de la VM (`ErreurPont.class_name`, `.message`,
-/// `Log.component`, `point`, `class_name`, `EtatComposantDemande`...) : tout caractère de contrôle
-/// (catégories Unicode Cc et Cf : nul, saut de ligne, retour chariot, échappement, `DEL`, marques
-/// bidirectionnelles) est remplacé par une espace, puis le texte est tronqué à `max` octets au
-/// caractère entier, avec `…` en fin (compté dans `max`) quand il est coupé. Fonction pure, sans
-/// panique, quel que soit le texte ; `max` à 0 rend la chaîne vide.
+/// Sanitizes **single-line** text coming from the VM (`ErreurPont.class_name`, `.message`, `Log.component`, `point`, `class_name`,
+/// `EtatComposantDemande`...): every control character (Unicode categories Cc and Cf: null, line
+/// feed, carriage return, escape, `DEL`, bidirectional marks) is replaced by a
+/// space, then the text is truncated to `max` bytes at a whole-character
+/// boundary, with `…` appended (counted in `max`) when it is cut. Pure function,
+/// no panic, whatever the text; `max` at 0 returns the empty string.
 ///
 /// ```no_run
 /// use nos_compat::python_bridge::sanitize_line;
@@ -155,8 +155,8 @@ pub fn sanitize_line(text: &str, max: usize) -> String {
     sanitize(text, max, false)
 }
 
-/// Assainit une **trace** venue de la VM : comme [`sanitize_line`], mais le saut de ligne et la
-/// tabulation sont gardés.
+/// Sanitizes a **trace** coming from the VM: like
+/// [`sanitize_line`], but the line feed and the tab are kept.
 ///
 /// ```no_run
 /// use nos_compat::python_bridge::sanitize_trace;
@@ -197,7 +197,7 @@ fn sanitize(text: &str, max: usize, keep_lines: bool) -> String {
     outcome
 }
 
-/// Identifiant d'une VM : son nom (`vm-name`, ou le nom du paquet). Unique dans un pont.
+/// Identifier of a VM: its name (`vm-name`, or the package name). Unique within a bridge.
 ///
 /// ```
 /// use nos_compat::python_bridge::IdVm;
@@ -209,18 +209,18 @@ fn sanitize(text: &str, max: usize, keep_lines: bool) -> String {
 pub struct IdVm(String);
 
 impl IdVm {
-    /// Construit l'identifiant d'une VM. Fonction écrite.
+    /// Builds the identifier of a VM. Function written.
     pub fn new(name: &str) -> IdVm {
         IdVm(name.to_owned())
     }
 
-    /// Le nom de la VM. Fonction écrite.
+    /// The VM's name. Function written.
     pub fn name(&self) -> &str {
         &self.0
     }
 }
 
-/// Un composant Python à démarrer dans une VM (`NSO-PYAPI-VM-04`).
+/// A Python component to start in a VM (`NSO-PYAPI-VM-04`).
 ///
 /// ```
 /// use nos_compat::python_bridge::PythonComponent;
@@ -235,20 +235,20 @@ impl IdVm {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonComponent {
-    /// Paquet qui déclare le composant.
+    /// Package that declares the component.
     pub package: String,
-    /// Nom du composant dans le paquet (alphabet `A-Z a-z 0-9 _ - .`, 1 à
-    /// [`COMPONENT_NAME_LENGTH_MAX`] octets).
+    /// Name of the component in the package (alphabet `A-Z a-z 0-9 _ - .`, 1 to
+    /// [`COMPONENT_NAME_LENGTH_MAX`] bytes).
     pub component: String,
-    /// Classe, en notation pointée (`module.Classe` : identifiants Python séparés par des points, 1 à
-    /// [`CLASS_LENGTH_MAX`] octets).
+    /// Class, in dotted notation (`module.Classe`: Python identifiers separated by dots, 1 to
+    /// [`CLASS_LENGTH_MAX`] bytes).
     pub class_name: String,
-    /// Phase de démarrage (`start-phase`), si donnée.
+    /// Startup phase (`start-phase`), if given.
     pub startup_phase: Option<String>,
 }
 
-/// Description d'une VM à lancer : ce que `Loader::definitions_vm` rend et ce que le serveur remet
-/// à [`PythonBridge::launch_vm`]. Le chargeur ne dépend pas de la supervision.
+/// Description of a VM to launch: what `Loader::definitions_vm` returns and what the server hands over
+/// to [`PythonBridge::launch_vm`]. The loader does not depend on supervision.
 ///
 /// ```
 /// use nos_compat::meta_package::CallbackModel;
@@ -266,37 +266,37 @@ pub struct PythonComponent {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionVm {
-    /// Nom de la VM (`vm-name`, ou le nom du paquet). Alphabet `A-Z a-z 0-9 _ - .`, 1 à
-    /// [`VM_NAME_LENGTH_MAX`] octets, premier caractère lettre ou chiffre ; vérifié par `read_meta`
-    /// (`MetaInvalid`, élément `vm-name`) et par `launch_vm` (`VmStartup`). Il sert de nom de fichier
-    /// de socket : jamais de `/`.
+    /// Name of the VM (`vm-name`, or the package name). Alphabet
+    /// `A-Z a-z 0-9 _ - .`, 1 to [`VM_NAME_LENGTH_MAX`] bytes, first character a letter or
+    /// digit; checked by `read_meta` (`MetaInvalid`, item `vm-name`) and by `launch_vm`
+    /// (`VmStartup`). It serves as the socket file name: never `/`.
     pub name: String,
-    /// Les paquets qui tournent dans cette VM, triés (au plus [`ELEMENTS_VM_MAX`]).
+    /// The packages running in this VM, sorted (at most [`ELEMENTS_VM_MAX`]).
     pub packages: Vec<String>,
-    /// Chemin de modules (`PYTHONPATH`) : dossier `python/` de chaque paquet de la VM, puis ceux des
-    /// paquets requis qui en ont un (`NSO-PYAPI-VM-02`). Chaque entrée est un chemin **absolu** sans `:`
-    /// ni nul : une entrée qui contient `:` est refusée (`VmStartup`), car elle serait coupée en deux
-    /// par `PYTHONPATH`.
+    /// Module path (`PYTHONPATH`): the `python/` folder of each package in the VM, then
+    /// those of the required packages that have one (`NSO-PYAPI-VM-02`). Each entry is
+    /// an **absolute** path without `:` or null: an entry that contains
+    /// `:` is refused (`VmStartup`), because it would be split in two by `PYTHONPATH`.
     pub python_path: Vec<PathBuf>,
-    /// Modèle de rappel demandé. `Multiprocessing` est accepté mais la VM tourne en `Threading`, avec
-    /// un avertissement dans le journal (`NSO-PYAPI-VM-05`).
+    /// Requested callback model. `Multiprocessing` is accepted, but the VM runs in `Threading`, with
+    /// a warning in the log (`NSO-PYAPI-VM-05`).
     pub callback_model: CallbackModel,
-    /// Composants Python à démarrer, dans l'ordre où la VM doit les démarrer : le pont les range par
-    /// phase de démarrage puis par ordre de paquet et de fichier, et les rend dans `BonjourReponse`.
+    /// Python components to start, in the order the VM must start them: the bridge sorts them by
+    /// startup phase, then by package and file order, and returns them in `BonjourReponse`.
     pub components: Vec<PythonComponent>,
-    /// Remplace la commande de lancement par défaut (premier élément : le programme). Sert aux tests
-    /// de WP612T ; `None` en production.
+    /// Replaces the default launch command (first element: the program). Used for the
+    /// WP612T tests; `None` in production.
     pub command: Option<Vec<String>>,
 }
 
-/// Réglages du pont (délais, relance, limites). `Default` donne les valeurs du contrat ; chaque test
-/// fixe ses propres délais.
+/// Bridge settings (timeouts, restart, limits). `Default` gives the contract's values; each test
+/// sets its own timeouts.
 ///
-/// Défauts des quatre délais de NSO : connexion 10 s, nouvelle session 30 s, requête 120 s, action
-/// 240 s : valeurs **proposées**, à aligner sur compatibility target par l'observation (étiquette `interop`,
-/// cas S15 « quatre délais » de WP619T). Le tableau **RPC -> délai** (tous les RPC), la règle « quel
-/// délai l'emporte », la file d'attente du 9e rappel, le passage `Bonjour` -> `Ready` et la
-/// conséquence d'un `TimeoutExceeded` sont au § 6.4 de la proposition.
+/// NSO's four default timeouts: connection 10 s, new session 30 s, request 120 s, action
+/// 240 s: **proposed** values, to be aligned with compatibility target by observation (label `interop`,
+/// case S15 "four timeouts" of WP619T). The **RPC -> timeout** table (all RPCs), the rule "which
+/// timeout wins", the queue for the 9th callback, the `Bonjour` -> `Ready` transition and the
+/// consequence of a `TimeoutExceeded` are in § 6.4 of the proposal.
 ///
 /// ```
 /// use std::time::Duration;
@@ -308,61 +308,61 @@ pub struct DefinitionVm {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigBridge {
-    /// Répertoire d'état : le pont y crée son sous-répertoire `0700` (sockets) et le dossier courant
-    /// vide des VM. Doit être inscriptible, sinon `VmStartup` qui le nomme.
+    /// State directory: the bridge creates its subdirectory `0700` (sockets) and the empty
+    /// current folder of the VMs there. It must be writable, otherwise `VmStartup` names it.
     pub state_directory: PathBuf,
-    /// Programme Python par défaut (`python3`).
+    /// Default Python program (`python3`).
     pub program_python: String,
-    /// Version de NSO émulée, exposée à Python (`__nos_compat__`) ; défaut `6.1.21`.
+    /// NSO version emulated, exposed to Python (`__nos_compat__`); default `6.1.21`.
     pub emulated_ncs_version: String,
-    /// Attente maximale du `Bonjour` après le lancement (défaut 10 s ; `new-session`... voir plus bas).
+    /// Maximum wait for the `Bonjour` after launch (default 10 s; `new-session`... see below).
     pub connection_timeout: Duration,
-    /// Délai de `OuvrirSession` (défaut 30 s) : `new-session-timeout` de NSO. Voir la table du § 6.4.
+    /// `OuvrirSession` timeout (default 30 s): `new-session-timeout` of NSO. See the table in § 6.4.
     pub new_session_timeout: Duration,
-    /// Délai d'un appel de lecture, d'écriture ou d'un `create` (défaut 120 s) : `query-timeout`.
+    /// Timeout of a read, write or `create` call (default 120 s): `query-timeout`.
     pub request_timeout: Duration,
-    /// Délai d'une action (défaut 240 s) : `action-timeout`. Aucune action en J6.
+    /// Action timeout (default 240 s): `action-timeout`. No action in J6.
     pub action_timeout: Duration,
-    /// Attente de la fin d'une VM après `stop`, avant de tuer son groupe (défaut 1 s,
+    /// Wait for a VM to end after `stop`, before killing its group (default 1 s,
     /// `NSO-PYAPI-TIMEOUT-04`).
     pub stop_timeout: Duration,
-    /// Temps accordé à une VM, après le lancement, pour dire `Bonjour` puis ouvrir le flux `Rappels`
-    /// (passage `Startup` -> `Ready`), au total (défaut 20 s). Au-delà : la VM est tuée et relancée,
-    /// et compte pour un échec de démarrage. `connection_timeout` ne mesure que la première moitié
-    /// (lancement -> `Bonjour`) ; le reste (`Bonjour` -> flux) dure au plus ce délai moins le temps
-    /// déjà écoulé.
+    /// Time allowed to a VM, after launch, to say `Bonjour` and then open the `Rappels` stream
+    /// (`Startup` -> `Ready` transition), in total (default 20 s). Beyond that: the VM is killed and restarted,
+    /// and counts as a startup failure. `connection_timeout` only measures the first half
+    /// (launch -> `Bonjour`); the rest (`Bonjour` -> stream) lasts at most this timeout minus the
+    /// time already elapsed.
     pub flow_open_timeout: Duration,
-    /// Période de la surveillance du processus parent par la VM (`os.getppid()`), donnée à la VM par
-    /// `Bonjour` (défaut 1 s).
+    /// Period of the parent-process monitoring by the VM (`os.getppid()`), given to the VM by
+    /// `Bonjour` (default 1 s).
     pub period_monitoring_parent: Duration,
-    /// Première attente avant une relance (défaut 1 s).
+    /// First wait before a restart (default 1 s).
     pub waiting_relaunch_initial: Duration,
-    /// Plafond de l'attente de relance, qui double à chaque échec (défaut 60 s).
+    /// Cap on the restart wait, which doubles at each failure (default 60 s).
     pub waiting_relaunch_max: Duration,
-    /// Échecs de démarrage de suite avant le statut `InFailure` (défaut 5).
+    /// Consecutive startup failures before the status `InFailure` (default 5).
     pub failures_before_failed: u32,
-    /// Limite de mémoire par VM, en Mio (`None` : aucune). Défaut `None`.
+    /// Memory limit per VM, in MiB (`None`: none). Default `None`.
     pub max_memory_mib: Option<u64>,
-    /// Dossiers ajoutés **en tête** de `PYTHONPATH` : celui du paquet `ncs` de WP602, puis ceux de
-    /// `grpcio` et `protobuf` (y compris le dossier de `pip install --user`, que `python3 -s` ne
-    /// regarde pas). Chemins absolus, sans `:`. Défaut : vide (WP618 le remplit).
+    /// Folders added **at the head** of `PYTHONPATH`: that of the package `ncs` from WP602, then those of
+    /// `grpcio` and `protobuf` (including the folder of `pip install --user`, which `python3 -s` does not
+    /// check). Absolute paths, without `:`. Default: empty (WP618 fills it).
     pub python_bridge_paths: Vec<PathBuf>,
-    /// Rappels simultanés au plus par VM (défaut 8).
+    /// Simultaneous callbacks at most per VM (default 8).
     pub max_simultaneous_callbacks: u32,
-    /// Taille maximale d'un message gRPC (défaut [`MESSAGE_SIZE_MAX`]).
+    /// Maximum size of a gRPC message (default [`MESSAGE_SIZE_MAX`]).
     pub max_message_size: usize,
-    /// Taille maximale d'une ligne de journal en octets (défaut 8 Kio) ; le reste est tronqué et
-    /// marqué.
+    /// Maximum size of a log line in bytes (default 8 KiB); the rest is truncated and
+    /// marked.
     pub max_log_line_size: usize,
-    /// Lignes de journal acceptées par seconde et par VM (défaut 1 000) ; le surplus est compté et
-    /// jeté.
+    /// VM log lines accepted per second and per VM (default 1,000); the excess is counted and
+    /// discarded.
     pub max_log_throughput: u32,
 }
 
 impl ConfigBridge {
-    /// Dossier du pont : `<state_directory>/bridge` ([`BRIDGE_DIRECTORY_NAME`]). Les sockets (`<n>.sock`) y
-    /// sont, ainsi que le dossier courant vide des VM. Nom **fixé** : aucune autre configuration ne le
-    /// déplace. Fonction écrite.
+    /// Bridge folder: `<state_directory>/bridge` ([`BRIDGE_DIRECTORY_NAME`]). The sockets (`<n>.sock`) are there, as
+    /// is the empty current folder of the VMs. Name **fixed**: no
+    /// other configuration moves it. Function written.
     ///
     /// ```
     /// use nos_compat::python_bridge::ConfigBridge;
@@ -375,7 +375,7 @@ impl ConfigBridge {
 }
 
 impl Default for ConfigBridge {
-    /// Valeurs du contrat (voir la documentation du type). Fonction écrite.
+    /// Values of the contract (see the type's documentation). Function written.
     fn default() -> ConfigBridge {
         ConfigBridge {
             state_directory: PathBuf::from("nos-etat"),
@@ -401,7 +401,7 @@ impl Default for ConfigBridge {
     }
 }
 
-/// Statut d'une VM (`show python-vm status`, `NSO-PYAPI-VM-08`).
+/// Status of a VM (`show python-vm status`, `NSO-PYAPI-VM-08`).
 ///
 /// ```
 /// use nos_compat::python_bridge::VmStatus;
@@ -410,19 +410,19 @@ impl Default for ConfigBridge {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VmStatus {
-    /// Processus lancé, `Bonjour` pas encore reçu (ou relance en attente).
+    /// Process launched, `Bonjour` not yet received (or restart pending).
     Startup,
-    /// `Bonjour` reçu et flux `Rappels` ouvert.
+    /// `Bonjour` received and `Rappels` stream open.
     Ready,
-    /// Arrêtée sur demande.
+    /// Stopped on request.
     WasHalted,
-    /// Trop d'échecs de démarrage de suite : plus de relance automatique.
+    /// Too many consecutive startup failures: no more automatic restart.
     InFailure,
 }
 
 impl VmStatus {
-    /// Texte stable utilisé par `python state` : `startup`, `ready_flag`, `stopped`, `en-failure`.
-    /// Fonction écrite (table pure).
+    /// Stable text used by `python state`: `startup`, `ready_flag`, `stopped`, `en-failure`.
+    /// Function written (pure table).
     ///
     /// ```
     /// assert_eq!(nos_compat::python_bridge::VmStatus::Ready.text(), "prete");
@@ -437,23 +437,23 @@ impl VmStatus {
     }
 }
 
-/// Statut d'un composant dans une VM (`ComponentState`).
+/// Status of a component in a VM (`ComponentState`).
 ///
 /// ```
 /// assert_eq!(nos_compat::python_bridge::VmComponentStatus::Starts.text(), "actif");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VmComponentStatus {
-    /// `setup()` terminé sans erreur.
+    /// `setup()` finished without error.
     Starts,
-    /// `setup()` a levé une exception (`teardown()` a été appelé).
+    /// `setup()` raised an exception (`teardown()` was called).
     InFailure,
-    /// Arrêté (`teardown()` terminé).
+    /// Stopped (`teardown()` finished).
     Stopped,
 }
 
 impl VmComponentStatus {
-    /// Texte stable : `active`, `error`, `stopped`. Fonction écrite.
+    /// Stable text: `active`, `error`, `stopped`. Function written.
     pub fn text(self) -> &'static str {
         match self {
             VmComponentStatus::Starts => "actif",
@@ -463,7 +463,7 @@ impl VmComponentStatus {
     }
 }
 
-/// Dernière erreur d'une VM ou d'un composant : classe, message, trace (jamais de jeton).
+/// Last error of a VM or a component: class, message, trace (never a token).
 ///
 /// ```
 /// use nos_compat::python_bridge::VmError;
@@ -473,15 +473,15 @@ impl VmComponentStatus {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmError {
-    /// Classe de l'exception, ou type d'incident du pont (`VmDead`, `TimeoutExceeded`).
+    /// Class of the exception, or type of bridge incident (`VmDead`, `TimeoutExceeded`).
     pub class_name: String,
-    /// Message ou détail.
+    /// Message or detail.
     pub message: String,
-    /// Trace Python (peut être vide).
+    /// Python trace (may be empty).
     pub trace: String,
 }
 
-/// État d'un composant d'une VM, tel que la VM l'a signalé.
+/// State of a component in a VM, as the VM reported it.
 ///
 /// ```
 /// use nos_compat::python_bridge::{VmComponentState, VmComponentStatus};
@@ -497,19 +497,19 @@ pub struct VmError {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmComponentState {
-    /// Paquet.
+    /// Package.
     pub package: String,
-    /// Composant.
+    /// Component.
     pub component: String,
-    /// Classe Python.
+    /// Python class.
     pub class_name: String,
-    /// Statut.
+    /// Status.
     pub status: VmComponentStatus,
-    /// Erreur de `setup()`, si le composant est en échec.
+    /// Error of `setup()`, if the component has failed.
     pub error: Option<VmError>,
 }
 
-/// État d'une VM : tout ce que `python state` affiche. **Jamais** le jeton ni l'adresse de la socket.
+/// State of a VM: everything `python state` displays. **Never** the token or the socket address.
 ///
 /// ```
 /// use nos_compat::python_bridge::{VmState, IdVm, VmStatus};
@@ -526,22 +526,22 @@ pub struct VmComponentState {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmState {
-    /// Identifiant (nom) de la VM.
+    /// Identifier (name) of the VM.
     pub id: IdVm,
-    /// Paquets de la VM, triés.
+    /// Packages of the VM, sorted.
     pub packages: Vec<String>,
-    /// Statut.
+    /// Status.
     pub status: VmStatus,
-    /// Nombre de relances depuis `launch_vm`.
+    /// Number of restarts since `launch_vm`.
     pub relaunches: u32,
-    /// Dernière erreur de la VM (exception, mort, délai, protocole).
+    /// Last error of the VM (exception, death, timeout, protocol).
     pub last_error: Option<VmError>,
-    /// Composants et leur statut, dans l'ordre de `DefinitionVm::components`.
+    /// Components and their status, in the order of `DefinitionVm::components`.
     pub components: Vec<VmComponentState>,
 }
 
-/// Un point de service enregistré par une VM (`EnregistrerPoint`) : ce que WP618 lit pour
-/// l'enregistrer dans le registre de M7.
+/// A service point registered by a VM (`EnregistrerPoint`): what WP618 reads in order to
+/// register it in the M7 registry.
 ///
 /// ```
 /// use nos_compat::python_bridge::{IdVm, RecordedPoint};
@@ -557,43 +557,43 @@ pub struct VmState {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedPoint {
-    /// Nom du point de service.
+    /// Name of the service point.
     pub point: String,
-    /// VM qui le sert.
+    /// VM that serves it.
     pub vm: IdVm,
-    /// Classe Python enregistrée.
+    /// Registered Python class.
     pub class_name: String,
-    /// `pre_modification` enregistré.
+    /// `pre_modification` registered.
     pub pre_modification: bool,
-    /// `post_modification` enregistré.
+    /// `post_modification` registered.
     pub post_modification: bool,
 }
 
-/// Compteurs du pont, pour les métriques de WP618.
+/// Bridge counters, for the metrics of WP618.
 ///
 /// ```
 /// assert_eq!(nos_compat::python_bridge::BridgeCounters::default().relaunches, 0);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BridgeCounters {
-    /// Lancements de processus.
+    /// Process launches.
     pub launches: u64,
-    /// Relances après une panne.
+    /// Restarts after a failure.
     pub relaunches: u64,
-    /// Rappels envoyés aux VM.
+    /// Callbacks sent to the VMs.
     pub callbacks: u64,
-    /// Rappels terminés en erreur (exception, mort, délai, protocole).
+    /// Callbacks finished in error (exception, death, timeout, protocol).
     pub callbacks_in_error: u64,
-    /// Délais dépassés.
+    /// Timeouts exceeded.
     pub exceeded_timeouts: u64,
-    /// Somme des durées des rappels, en millisecondes.
+    /// Sum of callback durations, in milliseconds.
     pub callbacks_duration_ms: u64,
-    /// Lignes de journal de VM écartées par la limite de débit.
+    /// VM log lines discarded by the rate limit.
     pub lignes_journal_jetées: u64,
 }
 
-/// Politique de relance d'une VM : attente croissante et nombre d'échecs. Tout ce qui est pur est ici,
-/// pour être testé sans processus.
+/// Restart policy of a VM: increasing wait and number of failures. Everything pure is here,
+/// so it can be tested without a process.
 ///
 /// ```
 /// use std::time::Duration;
@@ -610,7 +610,7 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    /// Construit la politique. Fonction écrite.
+    /// Builds the policy. Function written.
     pub fn new(initial: Duration, cap: Duration, max_failures: u32) -> Supervisor {
         Supervisor {
             initial,
@@ -619,13 +619,13 @@ impl Supervisor {
         }
     }
 
-    /// Nombre d'échecs de suite avant `InFailure`. Fonction écrite.
+    /// Number of consecutive failures before `InFailure`. Function written.
     pub fn max_failures(&self) -> u32 {
         self.max_failures
     }
 
-    /// Attente avant la relance qui suit le `n`-ième échec de suite (`n` à partir de 1) : `initial`
-    /// doublée à chaque échec, plafonnée, sans débordement.
+    /// Wait before the restart that follows the `n`-th consecutive failure (`n` from 1): `initial`
+    /// doubled at each failure, capped, without overflow.
     ///
     /// ```no_run
     /// # use std::time::Duration;
@@ -648,8 +648,8 @@ impl Supervisor {
         waiting.min(self.cap)
     }
 
-    /// Le statut qui suit le `n`-ième échec de démarrage de suite : `InFailure` à partir de
-    /// `max_failures`, sinon `Startup` (relance en attente).
+    /// The status that follows the `n`-th consecutive startup failure: `InFailure` from
+    /// `max_failures`, otherwise `Startup` (restart pending).
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_compat::python_bridge::Supervisor) {
@@ -665,12 +665,12 @@ impl Supervisor {
     }
 }
 
-/// Le pont : lance, surveille, relance et arrête les VM Python, et dialogue avec elles par gRPC.
+/// The bridge: launches, monitors, restarts and stops the Python VMs, and talks to them over gRPC.
 ///
-/// Abandonner le `PythonBridge` (`Drop`) arrête toutes les VM de son groupe de processus : aucun
-/// processus orphelin, aucune demande pendante (chacune reçoit `BridgeStopped`). **Le `Drop` est écrit
-/// par WP612** (le squelette n'en a pas : un corps manquant y paniquerait) ; il tue les
-/// groupes de processus **avant** d'attendre les fils, sans attendre `stop_timeout`.
+/// Abandoning the `PythonBridge` (`Drop`) stops all VMs of its process group: no
+/// orphan process, no pending request (each one receives `BridgeStopped`). **The `Drop` is written
+/// by WP612** (the skeleton does not have it: a missing body would panic there); it kills the
+/// process groups **before** waiting for the children, without waiting for `stop_timeout`.
 ///
 /// ```no_run
 /// use nos_compat::python_bridge::{ConfigBridge, PythonBridge};
@@ -708,7 +708,7 @@ struct VmInternal {
     deadlines: Mutex<BTreeMap<u64, tokio::time::Instant>>,
     semaphore: Semaphore,
     version_denied: Mutex<Option<u32>>,
-    /// Cause de la mort en cours (faute de protocole, délai), publiée par le superviseur.
+    /// Cause of the current death (protocol fault, timeout), published by the supervisor.
     cause_death: Mutex<Option<VmError>>,
     log_limiter: Arc<Mutex<LogLimiter>>,
 }
@@ -724,20 +724,20 @@ mod proto {
 }
 
 impl PythonBridge {
-    /// Démarre le pont : crée le sous-répertoire [`BRIDGE_DIRECTORY_NAME`] du répertoire d'état en
-    /// `0700` (`DirBuilder`, `mode(0o700)`), supprime les sockets `*.sock` périmées
-    /// qu'il contient (restes d'un serveur tué par `SIGKILL`), vérifie la configuration (délais non
-    /// nuls, `max_memory_mib` au moins [`MIN_MEMORY_MIB`]) et ne lance aucune VM ni aucune socket
-    /// (une par VM, à `launch_vm`).
+    /// Starts the bridge: creates the subdirectory [`BRIDGE_DIRECTORY_NAME`] of the state directory in
+    /// `0700` (`DirBuilder`, `mode(0o700)`), deletes the stale sockets `*.sock`
+    /// it contains (leftovers of a server killed by `SIGKILL`), checks the configuration (timeouts
+    /// non-zero, `max_memory_mib` at least [`MIN_MEMORY_MIB`]) and launches no VM and no socket
+    /// (one per VM, at `launch_vm`).
     ///
-    /// Si le dossier existe déjà, il est **refusé** quand ses droits ne sont pas exactement `0700`,
-    /// quand son propriétaire n'est pas celui du processus du serveur (comparé à `/proc/self`), ou
-    /// quand c'est un lien symbolique ou autre chose qu'un dossier : aucun correctif silencieux.
+    /// If the directory already exists, it is **refused** when its permissions are not exactly `0700`,
+    /// when its owner is not the owner of the server process (compared with `/proc/self`), or
+    /// when it is a symbolic link or anything other than a directory: no silent fix.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `Io` (répertoire d'état absent ou non inscriptible : le message le nomme),
-    /// `InvalidBridgeDirectory` (droits, propriétaire, lien symbolique), `BridgeStopped` jamais.
+    /// `Io` (state directory absent or not writable: the message names it),
+    /// `InvalidBridgeDirectory` (permissions, owner, symbolic link), `BridgeStopped` never.
     ///
     /// ```no_run
     /// use nos_compat::python_bridge::{ConfigBridge, PythonBridge};
@@ -846,7 +846,7 @@ impl PythonBridge {
         })
     }
 
-    /// Les réglages du pont. Fonction écrite.
+    /// The bridge settings. Function written.
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_compat::python_bridge::PythonBridge) {
@@ -857,23 +857,23 @@ impl PythonBridge {
         &self.inner.config
     }
 
-    /// Lance une VM : jeton neuf, socket neuve, processus dans son propre groupe, puis **attend le
-    /// `Bonjour`** au plus `connection_timeout`. Rend l'identifiant quand la VM a dit `Bonjour` (elle peut
-    /// encore être `Startup` : le flux `Rappels` s'ouvre ensuite, au plus `flow_open_timeout` après
-    /// le lancement, sinon la VM est tuée et relancée ; `vms_state` le dit). Les relances suivantes sont
-    /// faites par le pont seul. Un `create` demandé pendant `Startup` **attend** (dans son propre
-    /// délai, § 6.4 de la proposition) ; si la VM passe `InFailure` ou `WasHalted` pendant l'attente, il rend
+    /// Launches a VM: fresh token, fresh socket, process in its own group, then **waits for the `Bonjour`**
+    /// at most `connection_timeout`. Returns the identifier when the VM has said `Bonjour` (it may still
+    /// be `Startup`: the `Rappels` stream then opens, at most `flow_open_timeout` after
+    /// the launch, otherwise the VM is killed and restarted; `vms_state` says so). The following restarts are
+    /// done by the bridge alone. A `create` requested during `Startup` **waits** (within its own
+    /// timeout, § 6.4 of the proposal); if the VM goes `InFailure` or `WasHalted` during the wait, it returns
     /// `VmDead`.
     ///
-    /// Le nom de la VM, les chemins de `PYTHONPATH` (pas de `:`) et `max_memory_mib` (au moins
-    /// [`MIN_MEMORY_MIB`]) sont contrôlés avant tout lancement.
+    /// The VM name, the paths of `PYTHONPATH` (no `:`) and `max_memory_mib` (at least
+    /// [`MIN_MEMORY_MIB`]) are checked before any launch.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `VmAlreadyLaunched`, `BridgeStopped`, `VmStartup` (nom invalide, entrée de `PYTHONPATH` contenant `:`,
-    /// commande introuvable, répertoire d'état inutilisable, pas de `Bonjour` dans le délai : le
-    /// processus est tué et rien ne reste), `ProtocolVersion` (version annoncée différente : la
-    /// réponse de `Bonjour` porte `CODE_ERREUR_VERSION_PROTOCOLE`, VM arrêtée, aucune donnée servie).
+    /// `VmAlreadyLaunched`, `BridgeStopped`, `VmStartup` (invalid name, entry of `PYTHONPATH` containing `:`,
+    /// command not found, unusable state directory, no `Bonjour` within the timeout: the
+    /// process is killed and nothing remains), `ProtocolVersion` (announced version different: the
+    /// reply of `Bonjour` carries `CODE_ERREUR_VERSION_PROTOCOLE`, VM stopped, no data served).
     ///
     /// ```no_run
     /// # use nos_compat::python_bridge::{DefinitionVm, PythonBridge};
@@ -969,13 +969,13 @@ impl PythonBridge {
         }
     }
 
-    /// Arrête une VM : `stop` sur le flux `Rappels`, attente de **la sortie volontaire** pendant au
-    /// plus `stop_timeout`, puis arrêt du **groupe** de processus (enfants compris) **avant** d'attendre
-    /// le fils (`wait`) : on ne se met jamais à attendre un fils sans avoir déjà tué son groupe, sinon
-    /// un petit-fils qui garde les tubes ouverts bloquerait l'attente. Socket supprimée. Les demandes en
-    /// cours reçoivent `VmDead`.
+    /// Stops a VM: `stop` on the `Rappels` stream, waits for **the voluntary exit** for at
+    /// most `stop_timeout`, then stops the **group** of processes (children included) **before** waiting
+    /// for the child (`wait`): one never waits for a child without having already killed its group, otherwise
+    /// a grandchild that keeps the pipes open would block the wait. Socket deleted. Pending requests
+    /// receive `VmDead`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `VmUnknown`, `BridgeStopped`.
     ///
@@ -992,8 +992,8 @@ impl PythonBridge {
             .ok_or_else(|| CompatError::VmUnknown {
                 vm: id.name().to_owned(),
             })?;
-        // Publier l'arrêt avant d'attendre un cycle de relance ou de tuer le processus : une tâche
-        // de fond déjà réveillée doit pouvoir abandonner son travail sans remettre la VM en marche.
+        // Publish the stop before waiting for a restart cycle or killing the process: a background task
+        // already woken must be able to abandon its work without restarting the VM.
         vm.stopped_voluntarily.store(true, Ordering::SeqCst);
         let _cycle = vm.cycle_process.lock().await;
         lock(&vm.state).status = VmStatus::WasHalted;
@@ -1014,7 +1014,7 @@ impl PythonBridge {
         Ok(())
     }
 
-    /// Arrête toutes les VM puis le pont ; les appels suivants rendent `BridgeStopped`.
+    /// Stops all VMs then the bridge; subsequent calls return `BridgeStopped`.
     ///
     /// ```no_run
     /// # async fn exemple(bridge: &nos_compat::python_bridge::PythonBridge) {
@@ -1034,8 +1034,8 @@ impl PythonBridge {
         }
     }
 
-    /// Photographie de l'état de toutes les VM, triée par nom (`NSO-PYAPI-VM-08`). Fonction rapide, sans
-    /// attente d'une VM.
+    /// Snapshot of the state of all VMs, sorted by name (`NSO-PYAPI-VM-08`). Fast function, without
+    /// waiting for a VM.
     ///
     /// ```no_run
     /// # fn exemple(bridge: &nos_compat::python_bridge::PythonBridge) {
@@ -1053,7 +1053,7 @@ impl PythonBridge {
         states
     }
 
-    /// Les points de service enregistrés par les VM, triés par nom de point.
+    /// The service points registered by the VMs, sorted by point name.
     ///
     /// ```no_run
     /// # fn exemple(bridge: &nos_compat::python_bridge::PythonBridge) {
@@ -1064,7 +1064,7 @@ impl PythonBridge {
         lock(&self.inner.points).values().cloned().collect()
     }
 
-    /// Les compteurs du pont (relances, rappels, délais).
+    /// The bridge counters (restarts, callbacks, timeouts).
     ///
     /// ```no_run
     /// # fn exemple(bridge: &nos_compat::python_bridge::PythonBridge) {
@@ -1080,27 +1080,27 @@ impl PythonBridge {
         counters
     }
 
-    /// Le rappel externe d'un point de service, utilisable comme `Arc<dyn ExternalServiceCallback>` et
-    /// enregistrable par `ServicePointRegistry::record_external_callback`. Choisit la VM qui a
-    /// enregistré `point` **à chaque appel** (une VM relancée est de nouveau servie). Pour un point
-    /// qu'aucune VM n'a enregistré, l'objet est rendu quand même : son `create` rend
-    /// `ExternalCallbackError::Absent` (`MissingCallback`), sans rien envoyer à une VM.
+    /// The external callback of a service point, usable as `Arc<dyn ExternalServiceCallback>` and
+    /// registrable by `ServicePointRegistry::record_external_callback`. Chooses the VM that
+    /// registered `point` **on each call** (a restarted VM is served again). For a point
+    /// that no VM has registered, the object is returned anyway: its `create` returns
+    /// `ExternalCallbackError::Absent` (`MissingCallback`), without sending anything to a VM.
     ///
-    /// **Déterminisme** : un point est servi par **une seule** VM (un second `EnregistrerPoint` du même
-    /// point par une autre VM est refusé) ; si l'état intermédiaire d'une relance en montrait deux, la
-    /// VM de nom le plus petit l'emporte. Le résultat de `callback_for` ne dépend donc jamais d'un ordre
-    /// d'arrivée.
+    /// **Determinism**: a point is served by **only one** VM (a second `EnregistrerPoint` of the same
+    /// point by another VM is refused); if the intermediate state of a restart showed two, the
+    /// VM with the smallest name wins. The result of `callback_for` thus never depends on an
+    /// arrival order.
     ///
-    /// Un `create` : le pont alloue un identifiant de demande et de transaction, envoie la demande sur
-    /// `Rappels` avec son délai et le `traceparent`, relaie les appels de la VM vers
-    /// `CallbackContext::access`, puis rend les propriétés ou une erreur typée. Jamais plus de
-    /// `max_simultaneous_callbacks` demandes en vol par VM ; la réponse est toujours rattachée à **sa**
-    /// demande. Un rappel de plus (le 9e quand 8 sont en cours) **attend son tour** dans une file d'attente
-    /// **bornée par son propre délai** (le délai court dès l'entrée dans `create`) ; s'il expire avant de
-    /// partir, il rend `TimeoutExceeded` avec l'appel `file-callbacks`, et rien n'est envoyé à la VM. Quel
-    /// délai l'emporte (`CallbackContext::timeout` ou `request_timeout`), le sort d'un `TimeoutExceeded` (la VM
-    /// est tuée, relancée, et les autres demandes en cours de cette VM échouent avec `VmDead`) : § 6.4
-    /// de la proposition.
+    /// A `create`: the bridge allocates a request and transaction identifier, sends the request on
+    /// `Rappels` with its timeout and the `traceparent`, relays the VM's calls to
+    /// `CallbackContext::access`, then returns the properties or a typed error. Never more than
+    /// `max_simultaneous_callbacks` requests in flight per VM; the reply is always attached to **its**
+    /// request. One callback too many (the 9th when 8 are in progress) **waits its turn** in a queue
+    /// **bounded by its own timeout** (the timeout starts on entry into `create`); if it expires before
+    /// leaving, it returns `TimeoutExceeded` with the call `file-callbacks`, and nothing is sent to the VM. Which
+    /// timeout prevails (`CallbackContext::timeout` or `request_timeout`), the outcome of a `TimeoutExceeded` (the VM
+    /// is killed, restarted, and the other pending requests of this VM fail with `VmDead`): § 6.4
+    /// of the proposal.
     ///
     /// ```no_run
     /// # use std::sync::Arc;
@@ -1178,7 +1178,7 @@ fn token() -> String {
             return b.iter().map(|x| format!("{x:02x}")).collect();
         }
     }
-    // Lancement refusé si l'aléa système manque ; cette valeur aléatoire ne sert pas de secret.
+    // Launch refused if system randomness is missing; this random value is not used as a secret.
     String::new()
 }
 fn new_traceparent() -> Option<String> {
@@ -1415,7 +1415,7 @@ async fn start_process(i: &Arc<Internal>, vm: &Arc<VmInternal>) -> Result<(), Co
             .unwrap_or_default();
         kill_group(child_pid);
         stop_process(i, vm, Duration::ZERO).await;
-        // Le démarrage a échoué : la VM n'est plus prête (Bonjour a pu réussir sans flux Rappels).
+        // The startup failed: the VM is no longer ready (the Hello handshake may have succeeded without the Callbacks stream).
         define_status_if_active(vm, VmStatus::Startup);
         Err(CompatError::VmStartup {
             vm: name,
@@ -1523,7 +1523,7 @@ fn kill_group(pid: u32) {
     }
 }
 
-/// Note la cause de la mort d'une VM tuée parce qu'un appel a dépassé son délai.
+/// Records the cause of death of a VM killed because a call exceeded its timeout.
 fn note_delay(vm: &VmInternal, timeout_ms: u32) {
     note_death_cause(
         vm,
@@ -1535,8 +1535,8 @@ fn note_delay(vm: &VmInternal, timeout_ms: u32) {
     );
 }
 
-/// Publie tout de suite la cause de la mort d'une VM et la garde pour le superviseur (qui ne la
-/// remplace pas par le code de sortie du processus).
+/// Publishes at once the cause of death of a VM and keeps it for the supervisor (which does not
+/// replace it with the process exit code).
 fn note_death_cause(vm: &VmInternal, error: VmError) {
     lock(&vm.state).last_error = Some(error.clone());
     *lock(&vm.cause_death) = Some(error);
@@ -1584,8 +1584,8 @@ async fn stop_process(i: &Arc<Internal>, vm: &Arc<VmInternal>, timeout: Duration
     kill_group(pid);
     let child = { lock(&vm.child).take() };
     if let Some(mut child) = child {
-        // Attente par sondage (jamais un `wait` bloquant sur un fil de l'exécuteur) ; le signal est
-        // renvoyé à chaque tour : un signal perdu ne doit pas bloquer l'arrêt.
+        // Polling wait (never a blocking `wait` on an executor thread); the signal is
+        // re-sent at each turn: a lost signal must not block the stop.
         for _ in 0..500 {
             if child.try_wait().map(|s| s.is_some()).unwrap_or(true) {
                 break;
@@ -1646,7 +1646,7 @@ fn launch_supervisor(i: Arc<Internal>, vm: Arc<VmInternal>) {
                         .unwrap_or_else(|| "sortie inconnue".into()),
                     trace: String::new(),
                 };
-                // La cause notée avant la mort (faute de protocole, délai) passe avant le code de sortie.
+                // The cause recorded before death (protocol fault, timeout) takes precedence over the exit code.
                 let cause = lock(&vm.cause_death).take();
                 lock(&vm.state).last_error = Some(cause.unwrap_or(error));
                 let pending = std::mem::take(&mut *lock(&vm.waiting));
@@ -1999,8 +1999,8 @@ impl proto::server_server::Server for GrpcBridge {
                 }
             }
             if !inner.stopped.load(Ordering::SeqCst) {
-                // Une faute de protocole est la cause de la mort ; une simple fin de flux laisse le
-                // superviseur dire pourquoi le processus est sorti (code, signal).
+                // A protocol fault is the cause of death; a plain end of stream leaves the
+                // supervisor to say why the process exited (code, signal).
                 if let Some(reason) = fault {
                     note_death_cause(
                         &vm,
@@ -2031,9 +2031,9 @@ impl proto::server_server::Server for GrpcBridge {
         if d.point.len() > 128 || d.class_name.len() > 256 {
             return Err(Status::resource_exhausted("champ trop long"));
         }
-        // Le contrat demande aussi que le point appartienne aux paquets de la VM, mais rien ne relie un
-        // nom de point de service à un paquet (ni le YANG ni `DefinitionVm`) : seule l'identité (jeton
-        // lié à la VM) et l'unicité du point sont contrôlées ici.
+        // The contract also requires that the point belongs to the VM's packages, but nothing links a
+        // service point name to a package (neither the YANG nor `DefinitionVm`): only the identity (token
+        // bound to the VM) and the uniqueness of the point are checked here.
         let name = self
             .vm
             .state

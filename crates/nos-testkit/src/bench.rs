@@ -1,9 +1,9 @@
-//! Objectifs de performance, mesures et détection de recul.
+//! Performance objectives, measurements and regression detection.
 //!
-//! Contrat de WP019. Les fichiers YAML (`bench/objectives.yaml`, résultats,
-//! `bench/scenarios/<profile>.yaml`) utilisent comme clés les noms des champs des types de ce
-//! module. Les mesures de J0 portent sur l'outillage (le simulateur) : elles ne disent rien
-//! des performances du produit.
+//! Contract of WP019. The YAML files (`bench/objectives.yaml`, results, `bench/scenarios/<profile>.yaml`) use
+//! as keys the field names of this module's types. The J0
+//! measurements concern the tooling (the simulator): they
+//! say nothing about the product's performance.
 
 use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
@@ -30,51 +30,51 @@ use crate::sim_netconf::{
 use crate::sim_store::Datastore;
 use crate::sim_store::SimulatedStore;
 
-/// Seuil de recul qui bloque la fusion : plus de 5 % de moins bien (`BRIEF-PERF-10`).
+/// Regression threshold that blocks the merge: more than 5 % worse (`BRIEF-PERF-10`).
 pub const REGRESSION_THRESHOLD: f64 = 0.05;
 
-/// Sens d'amélioration d'une mesure.
+/// Direction of improvement of a measure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeasureDirection {
-    /// Plus la valeur est petite, mieux c'est (durées, mémoire). YAML : `plus_petit_meilleur`.
+    /// The smaller the value, the better (durations, memory). YAML: `plus_petit_meilleur`.
     SmallerIsBetter,
-    /// Plus la valeur est grande, mieux c'est (débits). YAML : `plus_grand_meilleur`.
+    /// The larger the value, the better (throughputs). YAML: `plus_grand_meilleur`.
     LargerIsBetter,
 }
 
-/// Profil de mesure.
+/// Measurement profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Profile {
-    /// Petit profil, rapide (YAML : `small`).
+    /// Small, fast profile (YAML: `small`).
     Small,
-    /// Gros profil, pour les objectifs de taille (YAML : `bulk`).
+    /// Large profile, for size objectives (YAML: `bulk`).
     Big,
 }
 
-/// Un objectif de performance du brief.
+/// A performance objective from the brief.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Objective {
-    /// Identifiant (`BRIEF-PERF-n`).
+    /// Identifier (`BRIEF-PERF-n`).
     pub id: String,
     /// Description.
     pub description: String,
-    /// Identifiant de la mesure qui le vérifie.
+    /// Identifier of the measure that verifies it.
     pub measure: String,
-    /// Seuil à respecter.
+    /// Threshold to respect.
     pub threshold: f64,
-    /// Unité (`ms`, `Mio`, ...).
+    /// Unit (`ms`, `Mio`, ...).
     pub unit: String,
-    /// Sens d'amélioration.
+    /// Direction of improvement.
     pub direction: MeasureDirection,
-    /// Jalon où l'objectif devient obligatoire.
+    /// Milestone where the objective becomes mandatory.
     pub milestone: String,
 }
 
-/// Lit `bench/objectives.yaml` (clé `objectives`).
+/// Reads `bench/objectives.yaml` (key `objectives`).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`BenchError::Read`] ou [`BenchError::Yaml`].
+/// [`BenchError::Read`] or [`BenchError::Yaml`].
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -104,22 +104,22 @@ pub fn load_objectives(path: &Path) -> Result<Vec<Objective>, BenchError> {
         .collect()
 }
 
-/// Une mesure : plusieurs échantillons d'une même grandeur.
+/// A measure: several samples of the same quantity.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Measure {
-    /// Identifiant de la mesure, **unique** dans un fichier de résultats (c'est la clé de
-    /// `detect_regressions`, `objectives_state` et du tri de `write`).
+    /// Identifier of the measure, **unique** in a results file (it is the key of
+    /// `detect_regressions`, `objectives_state` and of the sort of `write`).
     pub id: String,
-    /// Unité.
+    /// Unit.
     pub unit: String,
-    /// Sens d'amélioration.
+    /// Direction of improvement.
     pub direction: MeasureDirection,
-    /// Valeurs mesurées.
+    /// Measured values.
     pub samples: Vec<f64>,
 }
 
 impl Measure {
-    /// Médiane des échantillons, ou `None` s'il n'y en a pas.
+    /// Median of the samples, or `None` if there are none.
     ///
     /// ```no_run
     /// use nos_testkit::bench::{Measure, MeasureDirection};
@@ -148,31 +148,31 @@ impl Measure {
     }
 }
 
-/// Résultats d'une campagne de mesures.
+/// Results of a measurement campaign.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeasureResults {
-    /// Profil mesuré.
+    /// Measured profile.
     pub profile: Profile,
-    /// Identifiant de la machine : fourni par `nos-bench` (option `--machine`, sinon la
-    /// variable `NOS_BENCH_MACHINE`, sinon le nom d'hôte lu dans `/etc/hostname`, sinon
-    /// `unknown_entry`). Deux résultats ne sont comparables que si ce texte est identique.
+    /// Machine identifier: provided by `nos-bench` (option `--machine`, otherwise the
+    /// variable `NOS_BENCH_MACHINE`, otherwise the host name read in `/etc/hostname`, otherwise
+    /// `unknown_entry`). Two results are comparable only if this text is identical.
     pub machine: String,
-    /// Commit mesuré : fourni par `nos-bench` (option `--commit`, sinon la sortie de
-    /// `git rev-parse HEAD`, sinon `unknown`). Informatif, jamais comparé.
+    /// Measured commit: provided by `nos-bench` (option `--commit`, otherwise the output of
+    /// `git rev-parse HEAD`, otherwise `unknown`). Informational, never compared.
     pub commit: String,
-    /// Mesures.
+    /// Measurements.
     pub measures: Vec<Measure>,
 }
 
 impl MeasureResults {
-    /// Lit un fichier de résultats YAML.
+    /// Reads a YAML results file.
     ///
-    /// Une mesure doit porter la clé `samples` (une liste, éventuellement vide) ; son
-    /// absence est une erreur qui nomme la mesure.
+    /// A measure must carry the key `samples` (a list, possibly empty); its
+    /// absence is an error that names the measure.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`BenchError::Read`] ou [`BenchError::Yaml`].
+    /// [`BenchError::Read`] or [`BenchError::Yaml`].
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -248,13 +248,13 @@ impl MeasureResults {
         })
     }
 
-    /// Écrit les résultats en YAML, mesures triées par `id`.
+    /// Writes the results in YAML, measurements sorted by `id`.
     ///
-    /// Le fichier est déterministe : aucune date, mêmes octets pour un même contenu.
+    /// The file is deterministic: no date, same bytes for the same content.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`BenchError::Write`] si le fichier ne peut pas être écrit.
+    /// [`BenchError::Write`] if the file cannot be written.
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -288,15 +288,15 @@ impl MeasureResults {
     }
 }
 
-/// Écart relatif entre une référence et une nouvelle valeur.
+/// Relative difference between a reference and a new value.
 ///
-/// Positif = moins bien. `(new_value - reference) / reference` pour `SmallerIsBetter`,
-/// `(reference - new_value) / reference` pour `LargerIsBetter`.
+/// Positive = worse. `(new_value - reference) / reference` for `SmallerIsBetter`,
+/// `(reference - new_value) / reference` for `LargerIsBetter`.
 ///
-/// Quand `reference` vaut 0, le quotient n'est pas défini : le résultat est `+infini` si la
-/// nouvelle valeur est moins bonne que 0, `0.0` si elle est égale, `-infini` si elle est
-/// meilleure. Un argument `NaN` donne `NaN`. Dans `detect_regressions`, un écart `NaN` n'est
-/// jamais un recul (la comparaison `> threshold` est fausse).
+/// When `reference` is 0, the quotient is not defined: the result is `+infini` if
+/// the new value is worse than 0, `0.0` if it is equal, `-infini` if it is
+/// better. An argument `NaN` gives `NaN`. In `detect_regressions`, a `NaN` difference is
+/// never a regression (the comparison `> threshold` is false).
 ///
 /// ```no_run
 /// use nos_testkit::bench::{relative_drift, MeasureDirection};
@@ -322,28 +322,28 @@ pub fn relative_drift(reference: f64, new_value: f64, direction: MeasureDirectio
     worst / reference
 }
 
-/// Un recul détecté.
+/// A regression detected.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Regression {
-    /// `id` de la mesure (identifiant unique de [`Measure`]).
+    /// `id` of the measurement (unique identifier of [`Measure`]).
     pub measure: String,
-    /// Médiane de la référence.
+    /// Median of the reference.
     pub reference: f64,
-    /// Médiane de la nouvelle campagne (`None` : mesure absente).
+    /// Median of the new campaign (`None`: measurement absent).
     pub new_value: Option<f64>,
-    /// Écart relatif (`None` : mesure absente).
+    /// Relative difference (`None`: measurement absent).
     pub relative_drift: Option<f64>,
 }
 
-/// Détecte les reculs de la nouvelle campagne par rapport à la référence.
+/// Detects regressions of the new campaign against the reference.
 ///
-/// Il y a recul si l'écart relatif des médianes est **strictement** supérieur au `threshold`
-/// (par exemple 0,05 pour 5 %). Une mesure de la référence absente du nouveau est un recul.
-/// Une mesure de la référence sans aucun échantillon n'a rien à comparer : elle est ignorée.
+/// There is a regression if the relative difference of the medians is **strictly** greater than the `threshold`
+/// (for example 0.05 for 5%). A measurement of the reference that is absent from the new one is a
+/// regression. A measurement of the reference without any sample has nothing to compare: it is ignored.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`BenchError::ReferenceIncompatible`] si le `profile` ou la `machine` diffèrent.
+/// [`BenchError::ReferenceIncompatible`] if the `profile` or the `machine` differ.
 ///
 /// ```no_run
 /// use nos_testkit::bench::{detect_regressions, MeasureResults};
@@ -404,12 +404,12 @@ pub fn detect_regressions(
     Ok(regressions)
 }
 
-/// Vérifie qu'une référence est comparable à une campagne du `profile` donné sur la `machine`
-/// donnée.
+/// Checks that a reference is comparable to a
+/// campaign of the given `profile` on the given `machine`.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`BenchError::ReferenceIncompatible`] si le profil ou la machine diffèrent.
+/// [`BenchError::ReferenceIncompatible`] if the profile or the machine differ.
 ///
 /// ```no_run
 /// use nos_testkit::bench::{verify_compatibility, Profile, MeasureResults};
@@ -442,35 +442,35 @@ pub fn verify_compatibility(
     Ok(())
 }
 
-/// Définition d'une mesure dans `bench/scenarios/<profile>.yaml`.
+/// Definition of a measurement in `bench/scenarios/<profile>.yaml`.
 ///
-/// Types connus en J0 et J8. Les paramètres texte de J8 sont validés lors du chargement et
-/// encodés en valeurs numériques réservées afin de préserver l'API publique de WP019.
+/// Types known at J0 and J8. The text parameters of J8 are validated at load time and
+/// encoded as reserved numeric values in order to preserve the public API of WP019.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeasureDefinition {
-    /// Identifiant de la mesure produite.
+    /// Identifier of the produced measurement.
     pub id: String,
-    /// Type de mesure (clé YAML `type`).
+    /// Measurement type (YAML key `type`).
     pub measure_type: String,
-    /// Paramètres du type (`count`, `lines`...).
+    /// Parameters of the type (`count`, `lines`...).
     pub parameters: BTreeMap<String, u64>,
-    /// Nombre de répétitions (nombre d'échantillons).
+    /// Number of repetitions (number of samples).
     pub repetitions: u32,
 }
 
-/// Scénario de mesures d'un profil.
+/// Scenario of measurements of a profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeasureScenario {
-    /// Mesures à exécuter (clé YAML `measures`).
+    /// Measurements to run (YAML key `measures`).
     pub measures: Vec<MeasureDefinition>,
 }
 
 impl MeasureScenario {
-    /// Lit un fichier `bench/scenarios/<profile>.yaml`.
+    /// Reads a `bench/scenarios/<profile>.yaml` file.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`BenchError::Read`] ou [`BenchError::Yaml`].
+    /// [`BenchError::Read`] or [`BenchError::Yaml`].
     ///
     /// ```no_run
     /// use std::path::Path;
@@ -536,15 +536,15 @@ impl MeasureScenario {
     }
 }
 
-/// Exécute les mesures d'un scénario pour un profil.
+/// Runs the measurements of a scenario for a profile.
 ///
-/// Chaque mesure fait une répétition de chauffe, non comptée, puis `repetitions` échantillons.
-/// Les types et les paramètres sont vérifiés avant la première mesure. Les résultats portent
-/// `machine = "unknown_entry"` et `commit = "unknown"` : c'est `nos-bench` qui les renseigne.
+/// Each measurement does one warm-up repetition, not counted, then `repetitions`
+/// samples. Types and parameters are checked before the first measurement.
+/// The results carry `machine = "unknown_entry"` and `commit = "unknown"`: it is `nos-bench` that fills them in.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`BenchError::Execution`] si une mesure échoue ou si son type est inconnu.
+/// [`BenchError::Execution`] if a measurement fails or if its type is unknown.
 ///
 /// ```no_run
 /// use nos_testkit::bench::{execute_measures, Profile, MeasureScenario};
@@ -580,7 +580,7 @@ pub async fn execute_measures(
         let mut samples = Vec::new();
         for rank in 0..=d.repetitions {
             let value = measure_once(d, kind).await?;
-            // Le rang 0 est la répétition de chauffe.
+            // Rank 0 is the warm-up repetition.
             if rank > 0 {
                 samples.push(value);
             }
@@ -721,30 +721,30 @@ fn compute_report(
     })
 }
 
-/// État d'un objectif après une campagne.
+/// State of an objective after a campaign.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ObjectiveState {
-    /// La valeur mesurée respecte le seuil.
+    /// The measured value meets the threshold.
     Reached {
-        /// Médiane mesurée.
+        /// Measured median.
         value: f64,
     },
-    /// La valeur mesurée ne respecte pas le seuil.
+    /// The measured value does not meet the threshold.
     NotReached {
-        /// Médiane mesurée.
+        /// Measured median.
         value: f64,
     },
-    /// Aucune mesure ne correspond à l'objectif.
+    /// No measurement matches the objective.
     NotMeasured,
 }
 
-/// État de chaque objectif d'après des résultats, dans l'ordre des objectifs.
+/// State of each objective from the results, in the order of the objectives.
 ///
-/// Sortie : paires (`Objective.measure`, état), c'est-à-dire l'identifiant **unique** de la
-/// mesure et non l'`id` `BRIEF-PERF-n` de l'objectif. La mesure d'un objectif est la
-/// [`Measure`] dont l'`id` (identifiant unique) vaut `Objective.measure` ; son état se juge sur la
-/// médiane : `Reached` si elle respecte `threshold` selon `Objective.direction` (égalité comprise),
-/// `NotReached` sinon, `NotMeasured` si la mesure est absente ou sans échantillon.
+/// Output: pairs (`Objective.measure`, state), that is, the **unique** identifier of the measurement
+/// and not the `id` `BRIEF-PERF-n` of the objective. The measurement of an objective is the [`Measure`]
+/// whose `id` (unique identifier) equals `Objective.measure`; its state is judged on the median: `Reached`
+/// if it meets `threshold` according to `Objective.direction` (equality included), `NotReached` otherwise, `NotMeasured` if the
+/// measurement is absent or has no sample.
 ///
 /// ```no_run
 /// use nos_testkit::bench::{objectives_state, Objective, MeasureResults};
@@ -783,59 +783,59 @@ pub fn objectives_state(
         .collect()
 }
 
-/// Erreur du module de mesures.
+/// Error of the measurements module.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BenchError {
-    /// Un fichier n'a pas pu être lu.
+    /// A file could not be read.
     #[error("lecture de {path:?} impossible : {reason}")]
     Read {
-        /// Le chemin concerné.
+        /// The path concerned.
         path: PathBuf,
         /// Cause.
         reason: String,
     },
-    /// Un fichier n'a pas pu être écrit.
+    /// A file could not be written.
     #[error("écriture de {path:?} impossible : {reason}")]
     Write {
-        /// Le chemin concerné.
+        /// The path concerned.
         path: PathBuf,
         /// Cause.
         reason: String,
     },
-    /// Le YAML est invalide.
+    /// The YAML is invalid.
     #[error("YAML invalide dans {path:?} : {message}")]
     Yaml {
-        /// Le fichier concerné.
+        /// The file concerned.
         path: PathBuf,
-        /// Message de l'analyseur YAML.
+        /// Message from the YAML parser.
         message: String,
     },
-    /// La référence n'est pas comparable (profil, machine ou unités différents).
+    /// The reference is not comparable (different profile, machine or units).
     #[error("référence incompatible : {reason}")]
     ReferenceIncompatible {
         /// Pourquoi.
         reason: String,
     },
-    /// Une mesure a échoué.
+    /// A measurement failed.
     #[error("mesure {measure} : {reason}")]
     Execution {
-        /// Identifiant de la mesure.
+        /// Measurement identifier.
         measure: String,
         /// Cause.
         reason: String,
     },
-    /// Un identifiant de mesure apparaît plusieurs fois dans le même fichier.
+    /// A measurement identifier appears several times in the same file.
     #[error("identifiant « {id} » en double dans {path:?}")]
     DuplicateIdentifier {
-        /// Le chemin du fichier concerné.
+        /// The path of the file concerned.
         path: PathBuf,
-        /// L'identifiant de mesure en double.
+        /// The duplicate measurement identifier.
         id: String,
     },
 }
 
 // ---------------------------------------------------------------------------------------------
-// Lecture et écriture YAML
+// YAML reading and writing
 // ---------------------------------------------------------------------------------------------
 
 fn yaml_error(path: &Path, message: String) -> BenchError {
@@ -952,7 +952,7 @@ fn direction_name(direction: MeasureDirection) -> &'static str {
     }
 }
 
-/// Texte YAML d'un scalaire : nu quand c'est possible, entre guillemets sinon.
+/// YAML text of a scalar: bare when possible, in quotes otherwise.
 fn scalar(s: &str) -> String {
     match yaml_serde::to_string(s) {
         Ok(t) if !t.trim_end().contains('\n') => t.trim_end().to_string(),
@@ -960,7 +960,7 @@ fn scalar(s: &str) -> String {
     }
 }
 
-/// Nombre YAML qui se relit à l'identique (représentation la plus courte).
+/// YAML number that reads back identically (shortest representation).
 fn floating(v: f64) -> String {
     if v.is_nan() {
         ".nan".to_string()
@@ -974,10 +974,10 @@ fn floating(v: f64) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Mesures de J0 sur le simulateur
+// J0 measurements on the simulator
 // ---------------------------------------------------------------------------------------------
 
-/// Genre de mesure, avec ses paramètres vérifiés.
+/// Kind of measurement, with its checked parameters.
 #[derive(Debug, Clone, Copy)]
 enum Kind {
     FleetStartup {
@@ -1050,10 +1050,10 @@ impl Kind {
     }
 }
 
-/// Appels de traitement chronométrés ensemble : la valeur d'un échantillon est la moyenne.
+/// Timed processing calls run together: the value of a sample is the average.
 const BATCH_PROCESSING: u32 = 20;
 
-/// Espace de noms de la configuration synthétique (`ConfigGenerator`).
+/// Namespace of the synthetic configuration (`ConfigGenerator`).
 const NS_SYNTHETIC: &str = "urn:nosopensource:testkit:synthetique";
 
 fn failure(d: &MeasureDefinition, reason: impl Into<String>) -> BenchError {
@@ -1114,7 +1114,7 @@ fn prepare_measure(d: &MeasureDefinition) -> Result<Kind, BenchError> {
     Ok(kind)
 }
 
-/// Convertit les paramètres texte autorisés en codes internes stables.
+/// Converts the allowed text parameters into stable internal codes.
 fn value_j8(key: &str, value: &Value) -> Option<u64> {
     if key == "file" {
         return match value.as_str()? {
@@ -1281,7 +1281,7 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
 
 fn prepare_report(d: &MeasureDefinition) -> Result<Kind, BenchError> {
     if d.measure_type == "rapport" {
-        // Les couples sont nommés dans le catalogue de mesures et restent vérifiables par id.
+        // The pairs are named in the measurement catalogue and remain verifiable by id.
         let number = d
             .parameters
             .get("numerateur")
@@ -1314,7 +1314,7 @@ fn positive_report(d: &MeasureDefinition) -> Result<usize, BenchError> {
     }
 }
 
-/// Les mesures de transport gardent leur charge assez petite pour une exécution locale prévisible.
+/// Transport measurements keep their payload small for predictable local execution.
 const LINES_TRANSPORT_MAX: usize = 1_000;
 const TRANSPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -1339,7 +1339,7 @@ fn template(lines: usize) -> ConfigSimulator {
         seed: 1,
     }
     .generate();
-    // Aucun secret : une clé publique autorisée vide, le banc ne se connecte jamais en SSH.
+    // No secret: an empty authorized public key; the bench never connects over SSH.
     let mut template = ConfigSimulator::new_value(
         "banc",
         Authentication::PublicKeys {
@@ -1390,7 +1390,7 @@ fn rpc_edit_config(mtu: u64) -> String {
     )
 }
 
-/// Envoie un `<rpc>` au processeur et vérifie que la réponse contient `expected`, sans erreur.
+/// Sends a `<rpc>` to the processor and checks that the response contains `expected`, without error.
 fn process(
     d: &MeasureDefinition,
     p: &NetconfProcessor,
@@ -1734,23 +1734,23 @@ async fn measure_netconf_transport(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Ligne de commande de `nos-bench`
+// Command line of `nos-bench`
 // ---------------------------------------------------------------------------------------------
 
-/// Rappel d'usage de `nos-bench`.
+/// Usage reminder for `nos-bench`.
 pub const USAGE: &str = "usage : nos-bench (--petit | --gros) [--scenarios <fichier>] [--sortie <fichier>] \
 [--reference <fichier>] [--machine <nom>] [--commit <sha>]";
 
-/// Options de `nos-bench`.
+/// Options of `nos-bench`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
-    /// Profil demandé (`--small` ou `--bulk`).
+    /// Requested profile (`--small` or `--bulk`).
     pub profile: Profile,
-    /// Fichier de scénario (`--scenarios`).
+    /// Scenario file (`--scenarios`).
     pub scenarios: Option<PathBuf>,
-    /// Fichier de sortie (`--output`).
+    /// Output file (`--output`).
     pub output: Option<PathBuf>,
-    /// Fichier de référence (`--reference`).
+    /// Reference file (`--reference`).
     pub reference: Option<PathBuf>,
     /// Machine (`--machine`).
     pub machine: Option<String>,
@@ -1758,12 +1758,12 @@ pub struct Options {
     pub commit: Option<String>,
 }
 
-/// Analyse les arguments de `nos-bench` (sans le nom du programme).
+/// Parses the arguments of `nos-bench` (without the program name).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Un message d'usage si le profil manque ou est donné deux fois, si une option est inconnue
-/// ou n'a pas de valeur.
+/// A usage message if the profile is missing or given
+/// twice, or if an option is unknown or has no value.
 ///
 /// ```no_run
 /// use nos_testkit::bench::parse_arguments;
@@ -1818,8 +1818,8 @@ fn not_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// Identifiant de la machine : l'option `--machine`, sinon la variable `NOS_BENCH_MACHINE`,
-/// sinon le nom d'hôte, sinon `unknown_entry`. Les valeurs vides sont ignorées.
+/// Machine identifier: the `--machine` option, otherwise the `NOS_BENCH_MACHINE` variable,
+/// otherwise the host name, otherwise `unknown_entry`. Empty values are ignored.
 ///
 /// ```no_run
 /// use nos_testkit::bench::choose_machine;
@@ -1838,7 +1838,7 @@ pub fn choose_machine(
         .to_string()
 }
 
-/// Commit courant (`git rev-parse HEAD` dans `folder`), ou `unknown`.
+/// Current commit (`git rev-parse HEAD` in `folder`), or `unknown`.
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -1858,8 +1858,8 @@ pub fn commit_current(folder: &Path) -> String {
         .unwrap_or_else(|| "inconnu".to_string())
 }
 
-/// Référence par défaut : `bench/results/j<N>/<profile>.yaml` sous `root`, avec le plus grand
-/// `N` (comparé comme un nombre : `j10` après `j9`) dont le fichier existe.
+/// Default reference: `bench/results/j<N>/<profile>.yaml` under `root`, with the largest `N`
+/// (compared as a number: `j10` after `j9`) whose file exists.
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -1882,14 +1882,14 @@ pub fn reference_default(root: &Path, profile: Profile) -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
-/// Résultat d'une exécution de `nos-bench`.
+/// Result of a run of `nos-bench`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandOutput {
-    /// Code de sortie : 0 aucun recul, 1 recul, 2 usage ou erreur, 3 référence incompatible.
+    /// Exit code: 0 no regression, 1 regression, 2 usage or error, 3 incompatible reference.
     pub code: u8,
-    /// Texte pour la sortie standard.
+    /// Text for standard output.
     pub standard: String,
-    /// Texte pour la sortie d'erreur.
+    /// Text for standard error.
     pub error: String,
 }
 
@@ -1903,13 +1903,13 @@ impl CommandOutput {
     }
 }
 
-/// Exécute `nos-bench` : mesure, écrit les résultats, compare à la référence.
+/// Runs `nos-bench`: measures, writes the results, compares them to the reference.
 ///
-/// Les chemins relatifs sont pris sous `root` (le dossier courant du binaire). Valeurs par
-/// défaut : scénario `bench/scenarios/<profile>.yaml`, sortie
-/// `bench/results/local/<profile>.yaml`, référence [`reference_default`], machine
-/// [`choose_machine`] (variable `NOS_BENCH_MACHINE` fournie par `variable_machine`, puis
-/// `/etc/hostname`).
+/// Relative paths are taken under `root` (the
+/// current folder of the binary). Default
+/// values: scenario `bench/scenarios/<profile>.yaml`, output `bench/results/local/<profile>.yaml`,
+/// reference [`reference_default`], machine [`choose_machine`] (variable `NOS_BENCH_MACHINE`
+/// provided by `variable_machine`, then `/etc/hostname`).
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -1974,8 +1974,8 @@ pub async fn launch_command(
         },
         None => None,
     };
-    // Une référence d'un autre profil, d'une autre machine ou avec des unités incompatibles
-    // est refusée avant de mesurer (rien n'est écrit).
+    // A reference from another profile, another machine or with incompatible
+    // units is refused before measuring (nothing is written).
     if let Some(r) = &reference {
         if let Err(e) = verify_compatibility(r, options.profile, &machine) {
             return CommandOutput::error(3, e.to_string());
@@ -2165,7 +2165,7 @@ fn verify_command(args: &[String], root: &Path) -> CommandOutput {
     }
 }
 
-/// Valide les scénarios J8 (schéma, types, identifiants, objectifs et secrets) avant exécution.
+/// Validates the J8 scenarios (schema, types, identifiers, objectives and secrets) before execution.
 pub fn verify_scenarios(paths: &[PathBuf]) -> Result<(), BenchError> {
     const MAX_FILE: u64 = 4_194_304;
     let mut bulk_contains = false;
@@ -2473,7 +2473,7 @@ mod tests {
         let written = d.join("bench/resultats/local/petit.yaml");
         assert_eq!(MeasureResults::do_load(&written)?.commit, "c");
 
-        // Référence fabriquée 10 fois meilleure : recul nommé, code 1.
+        // Fabricated reference 10 times better: named regression, code 1.
         let mut r = MeasureResults::do_load(&written)?;
         for m in &mut r.measures {
             for v in &mut m.samples {
@@ -2487,7 +2487,7 @@ mod tests {
         assert_eq!(output.code, 1, "{output:?}");
         assert!(output.error.contains("RECUL g"), "{output:?}");
 
-        // Référence beaucoup moins bonne : aucun recul.
+        // Much worse reference: no regression.
         for m in &mut r.measures {
             for v in &mut m.samples {
                 *v *= 1.0e4;
@@ -2498,7 +2498,7 @@ mod tests {
         assert_eq!(output.code, 0, "{output:?}");
         assert!(output.standard.contains("aucun recul"));
 
-        // Autre machine (variable d'environnement) : code 3.
+        // Other machine (environment variable): code 3.
         let other = args(&[
             "--petit",
             "--scenarios",
@@ -2606,7 +2606,7 @@ mod tests {
     fn commit_current_in_and_out_of_repository() -> Res {
         let out = folder("hors_depot")?;
         let sha = commit_current(&out);
-        // Hors dépôt : `unknown`. Dans un dépôt : 40 caractères hexadécimaux.
+        // Outside a repository: `unknown`. Inside a repository: 40 hexadecimal characters.
         assert!(
             sha == "inconnu" || (sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit())),
             "{sha}"
@@ -2712,7 +2712,7 @@ mod tests {
                 samples: vec![250.0],
             }],
         );
-        // Sans recul (255.0 <= 250.0 * 1.05 = 262.5)
+        // Without regression (255.0 <= 250.0 * 1.05 = 262.5)
         let new_ok = results(
             Profile::Small,
             "m",
@@ -2726,7 +2726,7 @@ mod tests {
         let regressions = detect_regressions(&ref_kio, &new_ok, REGRESSION_THRESHOLD)?;
         assert!(regressions.is_empty(), "pas de recul pour 255 vs 250 Kio");
 
-        // Avec recul (> 5%)
+        // With regression (> 5%)
         let new_regression = results(
             Profile::Small,
             "m",
@@ -2749,12 +2749,12 @@ mod tests {
     #[tokio::test]
     async fn units_different_refused_in_launch_command_nothing_written() -> Res {
         let d = folder("unites_diff_cmd")?;
-        // Scénario qui produit "ms" pour traitement_get_config
+        // Scenario that produces "ms" for processing_get_config
         std::fs::write(
             d.join("s.yaml"),
             "mesures:\n  - id: g\n    type: traitement_get_config\n    parametres:\n      lignes: 10\n    repetitions: 1\n",
         )?;
-        // Référence avec la même mesure "g" mais unité "s" au lieu de "ms"
+        // Reference with the same measurement "g" but unit "s" instead of "ms"
         let ref_file = d.join("ref.yaml");
         std::fs::write(
             &ref_file,

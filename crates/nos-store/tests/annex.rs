@@ -1,15 +1,15 @@
-//! Tests d'acceptation (WP325T) : annexes du magasin (`nos-store`), des octets opaques rangés sous
-//! une clé dans le **même** commit atomique que les configs (contrat WP302 §4.5 et §12 ; spec WP325T).
+//! Acceptance tests (WP325T): store annexes (`nos-store`), opaque bytes stored under a key in the
+//! **same** atomic commit as the configs (contract WP302 §4.5 and §12; spec WP325T).
 //!
-//! Écarts de forme avec la spec de WP325T, tous dus à des fichiers de J1 qu'on ne peut pas casser
-//! (`RecordedChange` est construit par des tests verrouillés et filtré par `match` exhaustif
-//! dans `nos-north`) :
+//! Shape deviations from the WP325T spec, all due to J1
+//! files that cannot be broken (`RecordedChange` is built by locked
+//! tests and filtered by exhaustive `match` in `nos-north`):
 //!
-//! - pas de variante `RecordedChange::Annex` ni de `device()` en `Option` : les annexes
-//!   d'un commit sont une liste à part (`RecordedAnnex`, `Store::commit_annexes`,
-//!   `encode_entry_with_annexes`, `AppliedState::apply_with_annexes`) ;
-//! - la clé d'annexe n'est pas limitée à `[A-Za-z0-9._-]` : le contrat WP302 range le texte d'une
-//!   `IdInstance` dans la clé ; règle fixée : 1 à 4096 octets UTF-8, sans caractère de contrôle.
+//! - no `RecordedChange::Annex` variant nor `device()` in `Option`: the annexes
+//!   of a commit are a separate list (`RecordedAnnex`, `Store::commit_annexes`,
+//!   `encode_entry_with_annexes`, `AppliedState::apply_with_annexes`);
+//! - the annex key is not limited to `[A-Za-z0-9._-]`: the WP302 contract stores the text of a
+//!   `IdInstance` in the key; fixed rule: 1 to 4096 UTF-8 bytes, without control characters.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -143,7 +143,7 @@ fn is_key_invalid(e: &StorageError) -> bool {
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Dossier temporaire unique, supprimé à la destruction.
+/// Unique temporary directory, deleted on destruction.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -166,8 +166,8 @@ impl Drop for Folder {
     }
 }
 
-/// Entrée de J1 : index 7, une fiche `r1` de deux octets (même entrée que `expected_record` de
-/// `tests/format.rs`).
+/// J1 entry: index 7, a `r1` record of two
+/// bytes (same entry as `expected_record` of `tests/format.rs`).
 fn entry_j1() -> LogEntry {
     LogEntry {
         index: 7,
@@ -184,9 +184,9 @@ fn entry_j1() -> LogEntry {
     }
 }
 
-/// Octets de l'entrée de J1 ci-dessus, calculés **avec le code de J1 avant WP325T** : version `1`
-/// (u16), longueur du corps (u32), corps, somme de contrôle CRC-32 (ajoutée par le test, la somme
-/// étant vérifiée par `format_checksum_of_vectors`).
+/// Bytes of the J1 entry above, computed **with the J1 code before
+/// WP325T**: version `1` (u16), body length (u32), body, CRC-32
+/// checksum (added by the test, the checksum being verified by `format_checksum_of_vectors`).
 fn bytes_j1() -> Vec<u8> {
     let hex_body = "0700000000000000\
                      0000000000000000\
@@ -215,7 +215,7 @@ fn bytes_j1() -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Écriture et lecture
+// Writing and reading
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-SERVICE-FASTMAP-02
@@ -385,7 +385,7 @@ fn annex_write_transaction_abandoned_writes_nothing() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Clés
+// Keys
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-7
@@ -437,7 +437,7 @@ fn annex_key_length_limits() {
         "commit",
     );
     assert!(is_key_invalid(&e), "{e:?}");
-    // la longueur se compte en octets : 2048 « é » font 4096 octets, 2049 en font 4098
+    // the length is counted in bytes: 2048 "é" make 4096 bytes, 2049 make 4098
     succeeded(validate_annex_key(&"é".repeat(2048)), "2048 é");
     let e = error(validate_annex_key(&"é".repeat(2049)), "2049 é");
     assert!(is_key_invalid(&e), "{e:?}");
@@ -493,7 +493,7 @@ fn annex_commit_number_of_last_write() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Équipements, fiches, durabilité
+// Devices, records, durability
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-ATOMIQUE-01
@@ -519,7 +519,7 @@ fn annex_absent_from_devices_and_records() {
 fn annex_persists_after_reopening() {
     let folder = Folder::new();
     let path = folder.0.join("magasin.redb");
-    // un fichier écrit avant la première annexe (comme un magasin de J2) s'ouvre sans migration
+    // a file written before the first annex (like a J2 store) opens without migration
     let n1 = {
         let m = succeeded(
             Store::open(&path, StoreOptions::default()),
@@ -559,8 +559,8 @@ fn annex_persists_after_reopening() {
 // exigence: BRIEF-TECH-8
 #[test]
 fn annex_change_device_is_none_for_annex() {
-    // une annexe n'est pas un changement d'équipement : le commit enregistré ne la range pas parmi
-    // ses `changes` (forme retenue, voir l'en-tête du fichier), elle est dans la liste à part
+    // an annex is not a device change: the recorded commit does not list it among
+    // its `changes` (retained form, see the file header), it is in the separate list
     let new = commit({
         let mut c = initial_values("pe1", "pe1");
         c.push(annex("k", b"v"));
@@ -586,7 +586,7 @@ fn annex_visible_in_commit_detail() {
     changes.push(annex("k", b"v"));
     let n = write(&m, changes);
     let schemas = ctx();
-    // le détail et le journal restent lisibles et ne comptent pas l'annexe parmi les équipements
+    // the details and the journal remain readable and do not count the annex among the devices
     let detail = succeeded(m.detail_commit(n, &schemas), "détail");
     let detail = detail.unwrap_or_else(|| panic!("détail absent"));
     assert_eq!(detail.changes.len(), 2);
@@ -594,7 +594,7 @@ fn annex_visible_in_commit_detail() {
     let log = succeeded(m.log(&LogFilter::default()), "journal");
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].devices, vec![id("pe1")]);
-    // l'annexe est lue dans la liste à part, à sa clé
+    // the annex is read in the separate list, at its key
     assert_eq!(
         succeeded(m.commit_annexes(n, &schemas), "annexes"),
         Some(vec![stored("k", Some(b"v"))])
@@ -613,7 +613,7 @@ fn annex_visible_in_commit_detail() {
 fn annex_log_round_trip_and_bytes_j1() {
     let schemas = ctx();
     let e = entry_j1();
-    // (a) sans annexe : exactement les octets de J1
+    // (a) without annex: exactly the J1 bytes
     let j1 = bytes_j1();
     assert_eq!(succeeded(encode_entry(&e), "encodage J1"), j1);
     assert_eq!(
@@ -623,7 +623,7 @@ fn annex_log_round_trip_and_bytes_j1() {
     let (reread_entry, annexes) = succeeded(decode_entry_with_annexes(&j1, &schemas), "décodage J1");
     assert_eq!(reread_entry, e);
     assert!(annexes.is_empty());
-    // (b) avec annexes : aller-retour exact, octets stables
+    // (b) with annexes: exact round trip, stable bytes
     let list = vec![
         stored("a", Some(&[1, 2])),
         stored("b", None),
@@ -638,7 +638,7 @@ fn annex_log_round_trip_and_bytes_j1() {
     let (reread_entry, annexes) = succeeded(decode_entry_with_annexes(&bytes, &schemas), "décodage");
     assert_eq!(reread_entry, e);
     assert_eq!(annexes, list);
-    // un lecteur de J1 refuse une entrée avec annexe
+    // a J1 reader rejects an entry with an annex
     let denial = error(decode_entry(&bytes, &schemas), "lecteur de J1");
     assert!(
         matches!(denial, StorageError::Corrupted { .. }),

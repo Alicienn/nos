@@ -1,4 +1,4 @@
-//! Propriétés de déterminisme, d'idempotence et d'atomicité de la réplication Raft.
+//! Properties of determinism, idempotence and atomicity of Raft replication.
 
 use std::{
     path::PathBuf,
@@ -209,8 +209,8 @@ proptest! {
                 prop_assert!(conflict);
             }
         }
-        // Correction de l'orchestrateur (2026-11-16) : `list_items` rend les clés triées lexicographiquement
-        // (contrat WP801) ; « aux-10 » vient avant « aux-2 ».
+        // Orchestrator fix (2026-11-16): `list_items` returns keys sorted lexicographically (WP801 contract);
+        // "aux-10" comes before "aux-2".
         expected_all.sort_by(|a, b| a.0.cmp(&b.0));
         let found_items: Vec<_> = store.list_items("file", "aux-", None).unwrap().into_iter().map(|(key, value)| (key, value.bytes)).collect();
         prop_assert_eq!(found_items, expected_all);

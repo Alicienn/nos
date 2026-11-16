@@ -1,31 +1,31 @@
-//! Détection des écarts en direct : les changements poussés par l'équipement (YANG-Push, gNMI)
-//! sont comparés, feuille par feuille, à la configuration attendue (copie gardée par M3).
+//! Live drift detection: changes pushed by the device (YANG-Push, gNMI)
+//! are compared, leaf by leaf, to the expected configuration (copy kept by M3).
 //!
-//! Contrat J7 (WP702, section 5). Corps réalisés par WP714.
+//! J7 contract (WP702, section 5). Bodies implemented by WP714.
 //!
-//! Le détecteur est une **machine à états pure** : il ne lit pas l'horloge (l'instant vient de
-//! chaque appel), n'ouvre aucune connexion et ne bloque jamais. Ses entrées sont les événements
-//! de `nos_connect::subscriptions` convertis en [`ChangeNotification`], les débuts et fins des
-//! transactions de l'orchestrateur, et le temps qui passe ([`DirectDriftDetector::deadline`]).
-//! Ses sorties sont des [`DriftEvent`] (écart confirmé, écart résolu, resynchronisation
-//! programmée). La comparaison complète de l'état est déléguée à un [`Resynchronizer`].
+//! The detector is a **pure state machine**: it does not read the clock (the instant comes from
+//! each call), opens no connection and never blocks. Its inputs are the events
+//! of `nos_connect::subscriptions` converted to [`ChangeNotification`], the starts and ends of
+//! orchestrator transactions, and the passage of time ([`DirectDriftDetector::deadline`]).
+//! Its outputs are [`DriftEvent`] (confirmed drift, resolved drift, scheduled resynchronization
+//! ). The full state comparison is delegated to a [`Resynchronizer`].
 //!
-//! Règles fixes :
+//! Fixed rules:
 //!
-//! 1. **Zéro faux écart dû à l'orchestrateur** : un changement sous un chemin d'une transaction
-//!    ouverte, ou fermée depuis moins de `grace_window`, est mis de côté ; à la fin de la fenêtre,
-//!    la **dernière** valeur observée de chaque chemin mis de côté est comparée à l'attendu (qui
-//!    contient alors le commit) : seuls les vrais écarts restent.
-//! 2. **Amortissement** : un écart n'est confirmé qu'après `damping` sans retour à la valeur
-//!    attendue ; un retour pendant ce délai n'émet rien.
-//! 3. **Idempotence** : un écart déjà signalé n'est pas resignalé tant qu'il n'est pas résolu.
-//! 4. **Données d'état ignorées** : un chemin `config false` n'est jamais un écart.
-//! 5. **Défauts** : une valeur observée égale au défaut du schéma d'une feuille absente de la
-//!    copie gardée n'est pas un écart (`with-defaults`, RFC 6243).
-//! 6. **Toute perte donne une resynchronisation** : trou de séquence, mise à jour incomplète,
-//!    perte de file, coupure, débordement des écarts en attente.
-//! 7. **Repli** : un équipement sans télémétrie poussée est suivi par sondage espacé
-//!    ([`ChangeSource::Poll`]), via le même [`Resynchronizer`].
+//! 1. **Zero false drift caused by the orchestrator**: a change under a path of a transaction
+//!    that is open, or closed for less than `grace_window`, is set aside; at the end of the window,
+//!    the **last** observed value of each set-aside path is compared to the expected value (which
+//!    then contains the commit): only true drifts remain.
+//! 2. **Damping**: a drift is only confirmed after `damping` without a return to the expected value;
+//!    a return within this delay emits nothing.
+//! 3. **Idempotence**: an already reported drift is not reported again until it is resolved.
+//! 4. **State data ignored**: a `config false` path is never a drift.
+//! 5. **Defaults**: an observed value equal to the schema default of a leaf absent from the
+//!    kept copy is not a drift (`with-defaults`, RFC 6243).
+//! 6. **Any loss triggers a resynchronization**: sequence gap, incomplete update,
+//!    queue loss, disconnection, overflow of pending drifts.
+//! 7. **Fallback**: a device without pushed telemetry is tracked by spaced polling
+//!    ([`ChangeSource::Poll`]), via the same [`Resynchronizer`].
 
 use std::collections::HashMap;
 use std::fmt;
@@ -41,8 +41,8 @@ use nos_store::engine::DeviceId;
 
 use crate::errors::DriftError;
 
-/// Ce que l'équipement offre pour être suivi, tel que lu à la connexion (capacités NETCONF,
-/// modules annoncés, `Capabilities` gNMI).
+/// What the device offers to be tracked, as read at connection (NETCONF capabilities,
+/// announced modules, `Capabilities` gNMI).
 ///
 /// ```
 /// use nos_devices::direct_drifts::TelemetryOffer;
@@ -51,10 +51,10 @@ use crate::errors::DriftError;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TelemetryOffer {
-    /// YANG-Push `on-change` (modules `ietf-subscribed-notifications`, `ietf-yang-push` avec la
-    /// fonction `on-change`, et `:interleave`).
+    /// YANG-Push `on-change` (modules `ietf-subscribed-notifications`, `ietf-yang-push` with the
+    /// function `on-change`, and `:interleave`).
     pub yang_push_on_change: bool,
-    /// YANG-Push périodique seulement.
+    /// Periodic YANG-Push only.
     pub yang_periodic_push: bool,
     /// gNMI `Subscribe` `ON_CHANGE`.
     pub gnmi_on_change: bool,
@@ -62,7 +62,7 @@ pub struct TelemetryOffer {
     pub gnmi_sample: bool,
 }
 
-/// Source des changements d'un équipement suivi.
+/// Source of changes for a tracked device.
 ///
 /// ```
 /// use nos_devices::direct_drifts::ChangeSource;
@@ -71,29 +71,29 @@ pub struct TelemetryOffer {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeSource {
-    /// YANG-Push `on-change` sur `running`.
+    /// YANG-Push `on-change` on `running`.
     YangPushOnChange,
-    /// YANG-Push périodique sur `running` (période en centisecondes).
+    /// Periodic YANG-Push on `running` (period in centiseconds).
     YangPushPeriodic {
-        /// Période, en centisecondes.
+        /// Period, in centiseconds.
         period_cs: u32,
     },
     /// gNMI `ON_CHANGE`.
     GnmiOnChange,
     /// gNMI `SAMPLE`.
     GnmiSample {
-        /// Intervalle.
+        /// Interval.
         interval: Duration,
     },
-    /// Repli : relecture complète programmée toutes les `period`.
+    /// Fallback: full re-read scheduled every `period`.
     Poll {
-        /// Période entre deux relectures.
+        /// Period between two re-reads.
         period: Duration,
     },
 }
 
-/// Choisit la source, dans cet ordre de préférence : YANG-Push `on-change`, gNMI `ON_CHANGE`,
-/// YANG-Push périodique, gNMI `SAMPLE`, sondage. Les périodes viennent de `settings`
+/// Chooses the source, in this order of preference: YANG-Push `on-change`, gNMI `ON_CHANGE`,
+/// periodic YANG-Push, gNMI `SAMPLE`, polling. The periods come from `settings`
 /// (`period_sample`, `period_poll`). Pure.
 ///
 /// ```no_run
@@ -122,26 +122,26 @@ pub fn choose_source(offer: &TelemetryOffer, settings: &DetectorSettings) -> Cha
     }
 }
 
-/// Contenu d'une notification de changement.
+/// Content of a change notification.
 #[derive(Clone)]
 pub enum ChangeContent {
-    /// Changements feuille à feuille (`push-change-update`, mises à jour gNMI).
+    /// Changes leaf by leaf (`push-change-update`, gNMI updates).
     Delta(Vec<ObservedChange>),
-    /// Vue complète de la sélection (`push-update`, état initial gNMI) : comparée à l'attendu
-    /// **sous la sélection seulement**.
+    /// Complete view of the selection (`push-update`, gNMI initial state): compared with the expected
+    /// **under the selection only**.
     Complete(DataTree),
-    /// La source signale une perte : resynchronisation complète.
+    /// The source reports a loss: full resynchronization.
     Resynchronize(ResynchronizationCause),
-    /// La source est perdue (abonnement terminé, refusé, coupure définitive) : le détecteur
-    /// passe l'équipement en sondage et programme une relecture.
+    /// The source is lost (subscription ended, refused, permanent cut): the detector
+    /// switches the device to polling and schedules a re-read.
     LostSource {
-        /// Raison courte, sans secret.
+        /// Short reason, without secret.
         reason: String,
     },
 }
 
 impl fmt::Debug for ChangeContent {
-    /// Sans valeurs : nombre de changements ou de nœuds.
+    /// Without values: number of changes or of nodes.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ChangeContent::Delta(c) => f.debug_tuple("Delta").field(&c.len()).finish(),
@@ -157,7 +157,7 @@ impl fmt::Debug for ChangeContent {
     }
 }
 
-/// Une entrée du détecteur.
+/// One input of the detector.
 ///
 /// ```no_run
 /// # fn exemple(n: &nos_devices::direct_drifts::ChangeNotification) {
@@ -166,15 +166,15 @@ impl fmt::Debug for ChangeContent {
 /// ```
 #[derive(Debug, Clone)]
 pub struct ChangeNotification {
-    /// Équipement.
+    /// Device.
     pub device: DeviceId,
-    /// Instant de réception (horloge de l'orchestrateur ; sert de « maintenant »).
+    /// Reception instant (orchestrator clock; used as "now").
     pub received: DateTime,
-    /// Contenu.
+    /// Content.
     pub content: ChangeContent,
 }
 
-/// Valeur attendue d'une feuille, lue dans la copie gardée.
+/// Expected value of a leaf, read from the guarded copy.
 ///
 /// ```
 /// use nos_devices::direct_drifts::ExpectedValue;
@@ -182,17 +182,17 @@ pub struct ChangeNotification {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub enum ExpectedValue {
-    /// La feuille n'existe pas et n'a pas de défaut.
+    /// The leaf does not exist and has no default.
     Absent,
-    /// Valeur explicite.
+    /// Explicit value.
     Explicit(DataValue),
-    /// Absente de la copie, mais le schéma donne ce défaut (une observation égale n'est pas un
-    /// écart).
+    /// Absent from the copy, but the schema gives this
+    /// default (an observation equal to it is not a drift).
     DefaultValue(DataValue),
 }
 
 impl fmt::Debug for ExpectedValue {
-    /// Sans la valeur (elle peut être secrète).
+    /// Without the value (it may be secret).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ExpectedValue::Absent => f.write_str("Absente"),
@@ -202,27 +202,27 @@ impl fmt::Debug for ExpectedValue {
     }
 }
 
-/// Accès à la configuration attendue (copie gardée par M3, schéma par M1). Implémenté par WP714
-/// sur `nos-store` ; les tests en donnent un en mémoire. Doit être rapide (pas de réseau) :
-/// une lecture d'empreinte de branche ou de feuille, jamais une copie complète de l'arbre
-/// (`BRIEF-PERF-8`).
+/// Access to the expected configuration (copy guarded by M3,
+/// schema by M1). Implemented by WP714 on `nos-store`; the tests provide
+/// one in memory. Must be fast (no network): a branch or leaf
+/// fingerprint read, never a full copy of the tree (`BRIEF-PERF-8`).
 pub trait ExpectedConfiguration: Send + Sync {
-    /// Valeur attendue de la feuille `path`.
+    /// Expected value of leaf `path`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`DriftError::ReadConfiguration`], [`DriftError::InvalidData`] (hors schéma).
+    /// [`DriftError::ReadConfiguration`], [`DriftError::InvalidData`] (out of schema).
     fn value_expected(
         &self,
         device: &DeviceId,
         path: &DataPath,
     ) -> Result<ExpectedValue, DriftError>;
 
-    /// `true` si `path` est de la configuration (`config true`) ; `false` pour l'état.
+    /// `true` if `path` is configuration (`config true`); `false` for state.
     fn is_configuration(&self, device: &DeviceId, path: &DataPath) -> bool;
 }
 
-/// Motif d'une relecture complète.
+/// Reason for a full re-read.
 ///
 /// ```
 /// use nos_devices::direct_drifts::ResynchronizationPattern;
@@ -230,27 +230,27 @@ pub trait ExpectedConfiguration: Send + Sync {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResynchronizationPattern {
-    /// Signalée par la source.
+    /// Reported by the source.
     Source(ResynchronizationCause),
-    /// Échéance du sondage de repli.
+    /// Deadline of the fallback polling.
     Poll,
-    /// Source perdue, passage en sondage.
+    /// Source lost, switch to polling.
     LostSource,
-    /// Trop d'écarts en attente pour cet équipement.
+    /// Too many pending drifts for this device.
     Overflow,
-    /// Demandée par l'appelant ([`DirectDriftDetector::resynchronize`]).
+    /// Requested by the caller ([`DirectDriftDetector::resynchronize`]).
     Requested,
 }
 
-/// Programme une comparaison complète de l'état **sans attendre** qu'elle
-/// soit faite. L'appelant rappelle [`DirectDriftDetector::resynchronization_terminated`] quand
-/// elle l'est. Deux demandes pour le même équipement avant la fin n'en font qu'une.
+/// Schedules a full comparison of the state **without waiting** for
+/// it to be done. The caller calls [`DirectDriftDetector::resynchronization_terminated`] again when it is. Two
+/// requests for the same device before it ends count as one.
 pub trait Resynchronizer: Send + Sync {
-    /// Programme la relecture.
+    /// Schedules the re-read.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`DriftError::Application`] (file pleine, programmeur arrêté).
+    /// [`DriftError::Application`] (queue full, scheduler stopped).
     fn schedule_at(
         &self,
         device: &DeviceId,
@@ -258,8 +258,8 @@ pub trait Resynchronizer: Send + Sync {
     ) -> Result<(), DriftError>;
 }
 
-/// Identifiant d'une transaction de l'orchestrateur, tel que donné par M4 (le détecteur ne
-/// dépend pas de `nos-txn`).
+/// Identifier of an orchestrator transaction, as given
+/// by M4 (the detector does not depend on `nos-txn`).
 ///
 /// ```
 /// use nos_devices::direct_drifts::LocalTransactionId;
@@ -268,28 +268,28 @@ pub trait Resynchronizer: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LocalTransactionId(pub u64);
 
-/// Un écart confirmé. `Debug` ne montre **pas** les valeurs (une valeur de configuration peut être
-/// un secret) : seulement leur présence.
+/// A confirmed drift. `Debug` does **not** show the values (a configuration value may be a
+/// secret): only their presence.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DirectDriftDetected {
-    /// Équipement.
+    /// Device.
     pub device: DeviceId,
-    /// Feuille (ou nœud supprimé).
+    /// Leaf (or deleted node).
     pub path: DataPath,
-    /// Valeur attendue (`None` : absente).
+    /// Expected value (`None`: absent).
     pub expected: Option<DataValue>,
-    /// Valeur observée (`None` : supprimée).
+    /// Observed value (`None`: deleted).
     pub observe: Option<DataValue>,
-    /// Première observation.
+    /// First observation.
     pub first_seen: DateTime,
-    /// Confirmation (fin de l'amortissement).
+    /// Confirmation (end of damping).
     pub confirmed: DateTime,
     /// Source.
     pub source: ChangeSource,
 }
 
 impl fmt::Debug for DirectDriftDetected {
-    /// Sans les valeurs.
+    /// Without the values.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EcartDirectDetecte")
             .field("equipement", &self.device)
@@ -303,35 +303,35 @@ impl fmt::Debug for DirectDriftDetected {
     }
 }
 
-/// Sortie du détecteur, dans l'ordre de production.
+/// Output of the detector, in order of production.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DriftEvent {
-    /// Écart confirmé (une seule fois par chemin tant qu'il n'est pas résolu).
+    /// Confirmed drift (once per path until it is resolved).
     Drift(DirectDriftDetected),
-    /// Un écart signalé a disparu (valeur revenue à l'attendu, ou relecture en phase).
+    /// A reported drift has disappeared (value back to expected, or re-read in phase).
     Resolved {
-        /// Équipement.
+        /// Device.
         device: DeviceId,
-        /// Chemin.
+        /// Path.
         path: DataPath,
         /// Instant.
         a: DateTime,
     },
-    /// Une relecture complète a été programmée.
+    /// A full re-read has been scheduled.
     ScheduledResynchronization {
-        /// Équipement.
+        /// Device.
         device: DeviceId,
-        /// Motif.
+        /// Reason.
         pattern: ResynchronizationPattern,
     },
 }
 
-/// Réglages du détecteur (`BRIEF-PERF-8` : tout est borné par équipement, rien ne dépend du
-/// nombre total d'équipements sauf `max_devices`). Les sous-budgets locaux sont également
-/// soumis à l'arbitre mémoire global J7 : 570 425 344 octets partagés entre toutes les connexions
-/// et tous les répartiteurs, abonnements, détecteurs et tables d'alarmes. Toute charge est
-/// réservée avant allocation ; au plafond global, le changement est abandonné, compté comme perte
-/// et déclenche une resynchronisation sans allocation supplémentaire.
+/// Detector settings (`BRIEF-PERF-8`: everything is bounded per device, nothing depends on the
+/// total number of devices except `max_devices`). The local sub-budgets are also subject to the
+/// global memory arbiter J7: 570 425 344 bytes shared among all connections and all
+/// dispatchers, subscriptions, detectors and alarm tables. Any load is reserved
+/// before allocation; at the global ceiling, the change is dropped, counted as a
+/// loss, and triggers a resynchronization without additional allocation.
 ///
 /// ```
 /// let r = nos_devices::direct_drifts::DetectorSettings::by_default();
@@ -339,33 +339,33 @@ pub enum DriftEvent {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DetectorSettings {
-    /// Amortissement avant confirmation (défaut 500 ms).
+    /// Damping before confirmation (default 500 ms).
     pub damping: Duration,
-    /// Fenêtre de grâce après la fin d'une transaction de l'orchestrateur (défaut 2 s).
+    /// Grace window after the end of an orchestrator transaction (default 2 s).
     pub grace_window: Duration,
-    /// Période du sondage de repli (défaut 300 s).
+    /// Period of the fallback polling (default 300 s).
     pub period_poll: Duration,
-    /// Intervalle d'échantillonnage gNMI ou période YANG-Push quand seule l'offre périodique
-    /// existe (défaut 60 s).
+    /// gNMI sampling interval or YANG-Push period when only the periodic offer
+    /// exists (default 60 s).
     pub period_sample: Duration,
-    /// Équipements suivis au plus (défaut 20 000).
+    /// Devices tracked at most (default 20 000).
     pub max_devices: usize,
-    /// Écarts en attente (amortissement ou fenêtre) par équipement ; au-delà : tout est oublié et
-    /// une relecture est programmée (défaut 1 024).
+    /// Pending drifts (damping or window) per device; beyond that: everything is forgotten and
+    /// a re-read is scheduled (default 1 024).
     pub pending_max: usize,
-    /// Octets de changements en attente par équipement (défaut 8 Mio).
+    /// Bytes of pending changes per device (default 8 MiB).
     pub max_wait_bytes: usize,
-    /// Écarts signalés non résolus gardés par équipement ; au-delà : relecture (défaut 4 096).
+    /// Unresolved reported drifts kept per device; beyond that: re-read (default 4 096).
     pub signaled_max: usize,
-    /// Octets des écarts signalés par équipement (défaut 16 Mio).
+    /// Bytes of reported drifts per device (default 16 MiB).
     pub signaled_max_bytes: usize,
-    /// Budget total d'octets des changements suivis par ce détecteur (défaut 128 Mio).
+    /// Total byte budget of the changes tracked by this detector (default 128 MiB).
     pub detector_max_bytes: usize,
 }
 
 impl DetectorSettings {
-    /// Durées 500 ms, 2 s, 300 s, 60 s ; 20 000 équipements ; 1 024 / 8 Mio en attente,
-    /// 4 096 / 16 Mio signalés par équipement, 128 Mio cumulés.
+    /// Durations 500 ms, 2 s, 300 s, 60 s; 20 000 devices; 1 024 / 8 MiB pending per device,
+    /// 4 096 / 16 MiB reported per device, 128 MiB cumulative.
     ///
     /// ```
     /// let r = nos_devices::direct_drifts::DetectorSettings::by_default();
@@ -386,9 +386,9 @@ impl DetectorSettings {
         }
     }
 
-    /// Refuse une période nulle, toute durée supérieure à 24 h et les réglages dont une échéance
-    /// composée déborde. Les échéances sont calculées avec `checked_add`; un dépassement rend
-    /// `InvalidSettings`, jamais une panique ni une échéance saturée implicite.
+    /// Rejects a zero period, any duration above 24 h, and settings whose composed deadline
+    /// overflows. Deadlines are computed with `checked_add`; an overflow returns
+    /// `InvalidSettings`, never a panic nor an implicitly saturated deadline.
     pub fn verify(&self) -> Result<(), DriftError> {
         let day = Duration::from_secs(24 * 60 * 60);
         let invalid = self.damping > day
@@ -434,9 +434,9 @@ impl Default for DetectorSettings {
     }
 }
 
-/// Détecteur d'écarts en direct pour tout un parc. `Send` ; méthodes en `&mut self` (un
-/// propriétaire ; pour paralléliser, l'appelant répartit les équipements entre plusieurs
-/// détecteurs).
+/// Live drift detector for a whole fleet. `Send`; methods
+/// in `&mut self` (one owner; to parallelize, the caller
+/// spreads the devices across several detectors).
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -484,7 +484,7 @@ struct DeviceState {
 }
 
 impl fmt::Debug for DirectDriftDetector {
-    /// Réglages seulement.
+    /// Settings only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DetecteurEcartsDirect")
             .field("reglages", &self.settings)
@@ -494,7 +494,7 @@ impl fmt::Debug for DirectDriftDetector {
 }
 
 impl DirectDriftDetector {
-    /// Détecteur vide.
+    /// Empty detector.
     pub fn new(
         settings: DetectorSettings,
         expected_value: Arc<dyn ExpectedConfiguration>,
@@ -509,13 +509,13 @@ impl DirectDriftDetector {
         }
     }
 
-    /// Commence à suivre un équipement avec cette source. Pour `Poll`, la première relecture
-    /// est due à la première [`DirectDriftDetector::deadline`] qui suit `period`.
+    /// Starts tracking a device with this source. For `Poll`, the first re-read is due at the first
+    /// [`DirectDriftDetector::deadline`] following `period`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `AlreadyTracked`, `LimitReached` (`max_devices`). (`Connection` et `AbsentCapability`
-    /// viennent de la mise en place de la source par l'appelant, qui les enveloppe.)
+    /// `AlreadyTracked`, `LimitReached` (`max_devices`). (`Connection` and `AbsentCapability`
+    /// come from the setup of the source by the caller, which wraps them.)
     pub fn start(
         &mut self,
         device: DeviceId,
@@ -556,10 +556,10 @@ impl DirectDriftDetector {
         Ok(())
     }
 
-    /// Arrête le suivi et libère tout l'état de l'équipement (écarts en attente, signalés,
-    /// fenêtres).
+    /// Stops tracking and frees all the state of the device
+    /// (pending drifts, reported drifts, windows).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `UnknownDevice`.
     pub fn stop(&mut self, device: &DeviceId) -> Result<(), DriftError> {
@@ -573,14 +573,14 @@ impl DirectDriftDetector {
         Ok(())
     }
 
-    /// Traite une notification ; `notification.received` sert de « maintenant » (les échéances
-    /// dépassées sont traitées d'abord).
+    /// Processes a notification; `notification.received` serves as "now"
+    /// (expired deadlines are processed first).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `UnknownDevice`, `InvalidData`, `ReadConfiguration` ; `Application` si la
-    /// relecture demandée n'a pas pu être programmée. En cas d'erreur, l'état du détecteur pour
-    /// cet équipement est inchangé.
+    /// `UnknownDevice`, `InvalidData`, `ReadConfiguration`; `Application` if the requested
+    /// re-read could not be scheduled. On error, the detector state for
+    /// this device is unchanged.
     pub fn process(
         &mut self,
         notification: ChangeNotification,
@@ -638,8 +638,8 @@ impl DirectDriftDetector {
         Ok(events)
     }
 
-    /// Fait passer le temps : confirme les écarts dont l'amortissement est fini, ferme les
-    /// fenêtres de grâce échues (comparaison ciblée), programme les sondages dus.
+    /// Lets time pass: confirms the drifts whose damping has ended, closes the expired grace
+    /// windows (targeted comparison), schedules the polls that are due.
     pub fn deadline(&mut self, now: DateTime) -> Vec<DriftEvent> {
         let ids: Vec<DeviceId> = self.devices.keys().cloned().collect();
         let mut results = Vec::new();
@@ -741,9 +741,9 @@ impl DirectDriftDetector {
         results
     }
 
-    /// Une transaction de l'orchestrateur commence sur ces chemins (sous-arbres) de l'équipement.
+    /// An orchestrator transaction starts on these paths (subtrees) of the device.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `UnknownDevice`.
     pub fn transaction_start(
@@ -763,9 +763,9 @@ impl DirectDriftDetector {
         Ok(())
     }
 
-    /// La transaction est finie (validée ou annulée) : la fenêtre de grâce commence.
+    /// The transaction is finished (committed or aborted): the grace window starts.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `UnknownDevice`.
     pub fn transaction_end(
@@ -803,10 +803,10 @@ impl DirectDriftDetector {
         Ok(())
     }
 
-    /// Programme une relecture complète de l'équipement (motif `Requested`) et oublie ses écarts
-    /// en attente.
+    /// Schedules a full re-read of the device (reason
+    /// `Requested`) and forgets its pending drifts.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `UnknownDevice`, `Application`.
     pub fn resynchronize(&mut self, device: &DeviceId) -> Result<(), DriftError> {
@@ -818,11 +818,11 @@ impl DirectDriftDetector {
         )
     }
 
-    /// La relecture complète est faite. `in_phase` : la copie gardée et l'équipement sont égaux
-    /// (alors chaque écart signalé devient `Resolved`) ; sinon les écarts signalés sont gardés (le
-    /// rapport complet vient de `drifts::verify_drifts`, pas du détecteur).
+    /// The full re-read is done. `in_phase`: the guarded copy and the device are equal (then each
+    /// reported drift becomes `Resolved`); otherwise the reported drifts are kept (the full report
+    /// comes from `drifts::verify_drifts`, not from the detector).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `UnknownDevice`.
     pub fn resynchronization_terminated(
@@ -854,12 +854,12 @@ impl DirectDriftDetector {
         Ok(results)
     }
 
-    /// Source courante de l'équipement (après un éventuel passage en sondage).
+    /// Current source of the device (after any switch to polling).
     pub fn source(&self, device: &DeviceId) -> Option<ChangeSource> {
         self.devices.get(device).map(|e| e.source)
     }
 
-    /// Nombre d'équipements suivis.
+    /// Number of tracked devices.
     pub fn tracked_count(&self) -> usize {
         self.devices.len()
     }

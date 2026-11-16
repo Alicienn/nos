@@ -1,8 +1,8 @@
-//! Conformité J2 : nœud de contexte de départ d'une évaluation XPath (`NSO-TEMPLATE-CONTEXT-01`).
+//! J2 conformance: starting context node of an XPath evaluation (`NSO-TEMPLATE-CONTEXT-01`).
 //!
-//! Le nœud de contexte de départ est celui qu'on donne à `XPathContext::new` (l'instance, ou le
-//! nœud donné à l'appel d'API) : `.`, `current()` et les chemins relatifs partent de lui. La racine
-//! distincte du contexte (`set-root-node`) relève du moteur de templates (J3), pas de cette crate.
+//! The starting context node is the one given to `XPathContext::new` (the instance, or the
+//! node given to the API call): `.`, `current()` and relative paths start from it. The root
+//! distinct from the context (`set-root-node`) belongs to the template engine (J3), not to this crate.
 
 use std::sync::Arc;
 
@@ -82,7 +82,7 @@ fn start_context_is_given_node() {
     let a = tree();
     for (name, vlan) in [("s1", "100"), ("s2", "200")] {
         let departure = instance(&a, name);
-        // Le nœud de contexte de départ est l'instance donnée à l'appel.
+        // The starting context node is the instance given to the call.
         assert_eq!(
             nodes(&a, &departure, "."),
             vec![departure.to_string()],
@@ -93,7 +93,7 @@ fn start_context_is_given_node() {
             vec![departure.to_string()],
             "current() désigne le nœud donné ({name})"
         );
-        // Un chemin relatif part de ce nœud : il lit les feuilles de cette instance, pas d'une autre.
+        // A relative path starts from this node: it reads the leaves of this instance, not those of another one.
         assert_eq!(chain(&a, &departure, "string(nom)"), name);
         assert_eq!(chain(&a, &departure, "string(vlan)"), vlan);
     }

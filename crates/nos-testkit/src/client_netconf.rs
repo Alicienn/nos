@@ -1,9 +1,9 @@
-//! Client NETCONF de test (SSH, RFC 6242 ; opérations de RFC 6241).
+//! Test NETCONF client (SSH, RFC 6242; operations of RFC 6241).
 //!
-//! Contrat de WP017. Ce client a **son propre**
-//! code de trames : il ne réutilise pas celui du simulateur, pour que l'un vérifie l'autre.
-//! Une `<rpc-error>` n'est **pas** une [`ClientError`] : elle est dans
-//! [`RpcResponse::errors`].
+//! Contract of WP017. This client has **its own**
+//! frame code: it does not reuse the one from the
+//! simulator, so that each checks the other. A `<rpc-error>`
+//! is **not** a [`ClientError`]: it is in [`RpcResponse::errors`].
 
 use std::fmt;
 use std::path::PathBuf;
@@ -21,17 +21,17 @@ use crate::sim_store::{
     Severity,
 };
 
-/// Fin de message de la base 1.0 (RFC 6242 §4.3).
+/// End-of-message for base 1.0 (RFC 6242 §4.3).
 const END_10: &[u8] = b"]]>]]>";
-/// Taille maximale d'un message reçu, en octets (protège la mémoire du client).
+/// Maximum size of a received message, in bytes (protects the client's memory).
 const MESSAGE_SIZE_MAX: usize = 256 * 1024 * 1024;
 
-/// Secret de connexion. `Debug` masque les valeurs (`"***"`).
+/// Connection secret. `Debug` masks the values (`"***"`).
 #[derive(Clone, PartialEq, Eq)]
 pub enum Secret {
-    /// Mot de passe.
+    /// Password.
     Password(String),
-    /// Chemin d'un fichier de clé privée.
+    /// Path of a private key file.
     PrivateKey(PathBuf),
 }
 
@@ -44,35 +44,35 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// Politique de vérification de la clé d'hôte du serveur.
+/// Host key verification policy of the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostKeyPolicy {
-    /// Accepte n'importe quelle clé (banc et simulateurs seulement).
+    /// Accepts any key (bench and simulators only).
     AcceptEverything,
-    /// N'accepte que la clé dont l'empreinte est `SHA256:<base64 without =>`.
+    /// Accepts only the key whose fingerprint is `SHA256:<base64 without =>`.
     Fingerprint(String),
 }
 
-/// Paramètres d'une connexion NETCONF.
+/// Parameters of a NETCONF connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionParameters {
-    /// Nom ou adresse de l'hôte.
+    /// Host name or address.
     pub host: String,
     /// Port TCP.
     pub port: u16,
-    /// Nom d'utilisateur.
+    /// User name.
     pub user: String,
-    /// Secret (jamais affiché).
+    /// Secret (never displayed).
     pub secret: Secret,
-    /// Vérification de la clé d'hôte.
+    /// Host key verification.
     pub host_key: HostKeyPolicy,
-    /// Délai maximal de connexion et de chaque échange.
+    /// Maximum timeout for the connection and for each exchange.
     pub timeout: Duration,
-    /// Versions de base annoncées dans le `<hello>`.
+    /// Base versions announced in the `<hello>`.
     pub versions: Vec<VersionBase>,
 }
 
-/// Options de `<edit-config>`. `Default` (dérivé) : `Merge` et `StopOnError`.
+/// Options of `<edit-config>`. `Default` (derived): `Merge` and `StopOnError`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OptionsEdition {
     /// `default-operation`.
@@ -81,37 +81,37 @@ pub struct OptionsEdition {
     pub option_error: ErrorOption,
 }
 
-/// Réponse à un RPC.
+/// Response to an RPC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcResponse {
-    /// `message-id` de la réponse.
+    /// `message-id` of the response.
     pub message_id: String,
-    /// `true` si et seulement si la réponse ne contient **aucune** `<rpc-error>` de sévérité
-    /// `error` : `<ok/>` seul, `<data>` seul, ou même une réponse vide (ni `<ok/>` ni
-    /// `<data>`, par exemple un `<rpc-reply>` à contenu propre à une opération) donnent
-    /// `true`. Une `<rpc-error>` de sévérité `warning` ne rend pas `ok` faux (elle reste
-    /// dans `errors`).
+    /// `true` if and only if the response contains **no** `<rpc-error>` of severity
+    /// `error`: `<ok/>` alone, `<data>` alone, or even an empty response (neither `<ok/>` nor
+    /// `<data>`, for example an `<rpc-reply>` with content specific to an operation) give
+    /// `true`. A `<rpc-error>` of severity `warning` does not make `ok` false (it stays in
+    /// `errors`).
     pub ok: bool,
-    /// Les `<rpc-error>` de la réponse (une erreur de protocole n'est pas une erreur du client).
+    /// The `<rpc-error>` of the response (a protocol error is not a client error).
     pub errors: Vec<RpcError>,
-    /// L'élément `<data>` d'un `get` ou `get-config`.
+    /// The `<data>` element of an `get` or `get-config`.
     pub data: Option<NodeXml>,
-    /// Le texte brut de la réponse, sans les trames.
+    /// The raw text of the response, without the frames.
     pub raw: String,
 }
 
-/// Point d'entrée du client.
+/// Entry point of the client.
 #[derive(Debug)]
 pub struct ClientNetconf;
 
 impl ClientNetconf {
-    /// Ouvre une session NETCONF : connexion SSH, sous-système `netconf`, échange des
-    /// `<hello>`, choix de la version de base (RFC 6242 §3, §4.1).
+    /// Opens a NETCONF session: SSH connection, subsystem `netconf`, exchange of
+    /// `<hello>`, choice of the base version (RFC 6242 §3, §4.1).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ClientError`] : connexion refusée, authentification refusée, clé d'hôte refusée,
-    /// `<hello>` invalide, délai dépassé.
+    /// [`ClientError`]: connection refused, authentication refused, host key refused,
+    /// `<hello>` invalid, timeout exceeded.
     ///
     /// ```no_run
     /// use std::time::Duration;
@@ -148,7 +148,7 @@ impl ClientNetconf {
     }
 }
 
-/// Session NETCONF ouverte. Les méthodes réseau sont `async`.
+/// NETCONF session opened. The network methods are `async`.
 pub struct SessionNetconf {
     handle: client::Handle<Handle>,
     channel: NetconfChannel,
@@ -162,7 +162,7 @@ pub struct SessionNetconf {
 }
 
 impl SessionNetconf {
-    /// Identifiant de session donné par le serveur dans son `<hello>`.
+    /// Session identifier given by the server in its `<hello>`.
     ///
     /// ```no_run
     /// # fn f(session: &nos_testkit::client_netconf::SessionNetconf) {
@@ -173,7 +173,7 @@ impl SessionNetconf {
         self.id
     }
 
-    /// Capacités annoncées par le serveur.
+    /// Capabilities announced by the server.
     ///
     /// ```no_run
     /// # fn f(session: &nos_testkit::client_netconf::SessionNetconf) {
@@ -187,7 +187,7 @@ impl SessionNetconf {
         &self.capabilities
     }
 
-    /// Version de base négociée.
+    /// Negotiated base version.
     ///
     /// ```no_run
     /// # fn f(session: &nos_testkit::client_netconf::SessionNetconf) {
@@ -198,13 +198,13 @@ impl SessionNetconf {
         self.version
     }
 
-    /// Envoie un RPC : `content` est placé dans `<rpc message-id="...">`, le `message-id` de
-    /// la réponse est vérifié.
+    /// Sends an RPC: `content` is placed in `<rpc message-id="...">`,
+    /// the `message-id` of the response is checked.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ClientError`] ; en particulier [`ClientError::MessageIdIncoherent`]. Une
-    /// `<rpc-error>` du serveur est dans `RpcResponse::errors`, pas ici.
+    /// [`ClientError`]; in particular [`ClientError::MessageIdIncoherent`]. A
+    /// `<rpc-error>` from the server is in `RpcResponse::errors`, not here.
     ///
     /// ```no_run
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
@@ -230,11 +230,11 @@ impl SessionNetconf {
         Ok(response)
     }
 
-    /// Envoie un message tel quel (trames ajoutées, rien d'autre) et renvoie la réponse brute.
+    /// Sends a message as is (frames added, nothing else) and returns the raw response.
     ///
-    /// Sert aux tests de messages invalides.
+    /// Used for invalid-message tests.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// [`ClientError::Frame`], [`ClientError::Timeout`], [`ClientError::ClosedSession`].
     ///
@@ -250,7 +250,7 @@ impl SessionNetconf {
         self.exchange(message, "réponse").await
     }
 
-    /// `<get-config>` (RFC 6241 §7.1) avec un filtre de sous-arbre facultatif (contenu de
+    /// `<get-config>` (RFC 6241 §7.1) with an optional subtree filter (content of
     /// `<filter type="subtree">`).
     ///
     /// ```no_run
@@ -275,7 +275,7 @@ impl SessionNetconf {
         self.rpc(&content).await
     }
 
-    /// `<edit-config>` (RFC 6241 §7.2) ; `config` est le contenu de `<config>`.
+    /// `<edit-config>` (RFC 6241 §7.2); `config` is the content of `<config>`.
     ///
     /// ```no_run
     /// use nos_testkit::client_netconf::OptionsEdition;
@@ -312,8 +312,8 @@ impl SessionNetconf {
         self.rpc(&content).await
     }
 
-    /// `<copy-config>` (RFC 6241 §7.3) ; `source` est le contenu de `<source>` (par exemple
-    /// `<running/>` ou `<config>...</config>`).
+    /// `<copy-config>` (RFC 6241 §7.3); `source` is the content of `<source>` (for example
+    /// `<running/>` or `<config>...</config>`).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::Datastore;
@@ -387,7 +387,7 @@ impl SessionNetconf {
         self.rpc(&content).await
     }
 
-    /// `<get>` (RFC 6241 §7.7) avec un filtre de sous-arbre facultatif.
+    /// `<get>` (RFC 6241 §7.7) with an optional subtree filter.
     ///
     /// ```no_run
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
@@ -430,7 +430,7 @@ impl SessionNetconf {
         self.rpc("<discard-changes/>").await
     }
 
-    /// `<kill-session>` (RFC 6241 §7.9) pour la session d'identifiant `id`.
+    /// `<kill-session>` (RFC 6241 §7.9) for session identifier `id`.
     ///
     /// ```no_run
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
@@ -445,7 +445,7 @@ impl SessionNetconf {
         self.rpc(&content).await
     }
 
-    /// `<close-session>` (RFC 6241 §7.8) puis fermeture de la connexion. Consomme la session.
+    /// `<close-session>` (RFC 6241 §7.8), then closes the connection. Consumes the session.
     ///
     /// ```no_run
     /// # async fn f(session: nos_testkit::client_netconf::SessionNetconf)
@@ -465,11 +465,11 @@ impl SessionNetconf {
         outcome
     }
 
-    /// Journal des messages échangés par cette session, **du point de vue du client** :
-    /// `Direction::Sent` = envoyé par le client, `Direction::Received` = reçu par le client. C'est
-    /// l'inverse de la vue « équipement » des journaux de simulateur ; l'action de scénario
-    /// `capture: log` inverse les sens pour écrire la vue **équipement**
-    /// (`Direction::Received` = reçu par l'équipement).
+    /// Log of the messages exchanged by this session, **from the client's point of view**:
+    /// `Direction::Sent` = sent by the client, `Direction::Received` = received by the client. This is the
+    /// opposite of the « device » view of the simulator logs; the scenario action
+    /// `capture: log` reverses the directions to write the **device** view
+    /// (`Direction::Received` = received by the device).
     ///
     /// ```no_run
     /// # fn f(session: &nos_testkit::client_netconf::SessionNetconf) {
@@ -481,74 +481,74 @@ impl SessionNetconf {
     }
 }
 
-/// Erreur du client (hors `<rpc-error>`).
+/// Client error (other than `<rpc-error>`).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ClientError {
-    /// La connexion TCP ou SSH a échoué.
+    /// The TCP or SSH connection failed.
     #[error("connexion à {host}:{port} impossible : {reason}")]
     Connection {
-        /// Hôte visé.
+        /// Target host.
         host: String,
-        /// Port visé.
+        /// Target port.
         port: u16,
         /// Cause.
         reason: String,
     },
-    /// L'authentification est refusée.
+    /// Authentication is denied.
     #[error("authentification refusée pour l'utilisateur {user}")]
     Authentication {
-        /// Nom d'utilisateur.
+        /// User name.
         user: String,
     },
-    /// La clé d'hôte du serveur ne correspond pas à l'empreinte attendue.
+    /// The server host key does not match the expected fingerprint.
     #[error("clé d'hôte refusée : attendue {expected_value}, reçue {received_entry}")]
     HostKeyRefused {
-        /// Empreinte attendue.
+        /// Expected fingerprint.
         expected_value: String,
-        /// Empreinte reçue.
+        /// Received fingerprint.
         received_entry: String,
     },
-    /// Le `<hello>` du serveur est invalide ou la négociation échoue.
+    /// The server's `<hello>` is invalid or the negotiation fails.
     #[error("<hello> : {reason}")]
     Hello {
         /// Cause.
         reason: String,
     },
-    /// Une trame est invalide.
+    /// A frame is invalid.
     #[error("trame invalide : {reason}")]
     Frame {
         /// Cause.
         reason: String,
     },
-    /// Le délai est dépassé.
+    /// The timeout is exceeded.
     #[error("délai dépassé pendant {operation} ({duration:?})")]
     Timeout {
-        /// Ce qui était en cours.
+        /// What was in progress.
         operation: String,
-        /// Durée attendue.
+        /// Expected duration.
         duration: Duration,
     },
-    /// La session a été fermée par le serveur.
+    /// The session was closed by the server.
     #[error("session fermée")]
     ClosedSession,
-    /// Une réponse n'est pas du XML valide.
+    /// A response is not valid XML.
     #[error("XML invalide : {0}")]
     Xml(#[from] XmlError),
-    /// Le `message-id` de la réponse n'est pas celui de la requête.
+    /// The `message-id` of the response is not that of the request.
     #[error("message-id incohérent : attendu {expected}, reçu {received}")]
     MessageIdIncoherent {
-        /// Identifiant envoyé.
+        /// Identifier sent.
         expected: String,
-        /// Identifiant reçu.
+        /// Identifier received.
         received: String,
     },
 }
 
 // ---------------------------------------------------------------------------------------
-// Trames (code propre au client, indépendant de celui du simulateur)
+// Frames (client-specific code, independent of the simulator's)
 // ---------------------------------------------------------------------------------------
 
-/// Encode un message avec les trames de la version donnée (RFC 6242 §4.2 et §4.3).
+/// Encodes a message with the frames of the given version (RFC 6242 §4.2 and §4.3).
 fn encoder(version: VersionBase, message: &str) -> Vec<u8> {
     match version {
         VersionBase::V1_0 => {
@@ -568,22 +568,22 @@ fn encoder(version: VersionBase, message: &str) -> Vec<u8> {
     }
 }
 
-/// Un message complet lu sur le canal.
+/// A complete message read from the channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReceivedMessage {
-    /// Texte du message, sans les trames.
+    /// Text of the message, without the frames.
     text: String,
-    /// Octets lus, trames comprises.
+    /// Bytes read, frames included.
     bytes: Vec<u8>,
 }
 
-/// Décodeur de trames du client : reçoit des morceaux d'octets de taille quelconque et rend
-/// les messages complets, un par un.
+/// Client frame decoder: receives byte chunks of any size and returns
+/// the complete messages, one by one.
 #[derive(Debug)]
 struct Decoder {
     version: VersionBase,
     buffer: Vec<u8>,
-    /// Début de la zone de `buffer` déjà balayée sans y trouver `]]>]]>` (base 1.0).
+    /// Start of the `buffer` area already scanned without finding `]]>]]>` (base 1.0).
     swept: usize,
 }
 
@@ -596,7 +596,7 @@ impl Decoder {
         }
     }
 
-    /// Change de version ; les octets déjà reçus sont conservés.
+    /// Changes version; bytes already received are kept.
     fn switch_to(&mut self, version: VersionBase) {
         self.version = version;
         self.swept = 0;
@@ -606,7 +606,7 @@ impl Decoder {
         self.buffer.extend_from_slice(bytes);
     }
 
-    /// Extrait le prochain message complet, s'il y en a un.
+    /// Extracts the next complete message, if there is one.
     fn next(&mut self) -> Result<Option<ReceivedMessage>, ClientError> {
         match self.version {
             VersionBase::V1_0 => self.next_10(),
@@ -638,7 +638,7 @@ impl Decoder {
         let mut position = 0usize;
         let mut body: Vec<u8> = Vec::new();
         loop {
-            // en-tête de bloc : « \n# », puis la taille et « \n », ou « #\n » pour la fin
+            // chunk header: "\n#", then the size and "\n", or "#\n" for the end
             if self.byte(position, b'\n')?.is_none() || self.byte(position + 1, b'#')?.is_none() {
                 return Ok(None);
             }
@@ -687,8 +687,8 @@ impl Decoder {
         }
     }
 
-    /// Contrôle l'octet à `position` : `Ok(Some(()))` s'il vaut `expected`, `Ok(None)` s'il
-    /// n'est pas encore arrivé, une erreur de trame sinon.
+    /// Checks the byte at `position`: `Ok(Some(()))` if it is `expected`, `Ok(None)` if it
+    /// has not arrived yet, a frame error otherwise.
     fn byte(&self, position: usize, expected: u8) -> Result<Option<()>, ClientError> {
         match self.buffer.get(position) {
             None => Ok(None),
@@ -709,10 +709,10 @@ fn utf8_text(bytes: &[u8]) -> Result<String, ClientError> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Canal NETCONF
+// NETCONF channel
 // ---------------------------------------------------------------------------------------
 
-/// Le sous-système `netconf` ouvert, avec son décodeur.
+/// The `netconf` subsystem opened, with its decoder.
 struct NetconfChannel {
     channel: russh::Channel<client::Msg>,
     decoder: Decoder,
@@ -726,7 +726,7 @@ impl NetconfChannel {
             .map_err(|_| ClientError::ClosedSession)
     }
 
-    /// Attend le prochain message complet.
+    /// Waits for the next complete message.
     async fn receive(&mut self) -> Result<ReceivedMessage, ClientError> {
         loop {
             if let Some(message) = self.decoder.next()? {
@@ -753,7 +753,7 @@ impl NetconfChannel {
     }
 }
 
-/// Gestionnaire SSH du client : vérifie la clé d'hôte et garde l'empreinte reçue.
+/// Client SSH handler: checks the host key and keeps the received fingerprint.
 struct Handle {
     policy: HostKeyPolicy,
     received_entry: Arc<Mutex<Option<String>>>,
@@ -783,7 +783,7 @@ impl client::Handler for Handle {
     }
 }
 
-/// `true` si la politique accepte l'empreinte reçue (`SHA256:<base64>`, `=` final toléré).
+/// `true` if the policy accepts the received fingerprint (`SHA256:<base64>`, `=` final tolerated).
 fn fingerprint_accepted(policy: &HostKeyPolicy, received_entry: &str) -> bool {
     match policy {
         HostKeyPolicy::AcceptEverything => true,
@@ -793,7 +793,7 @@ fn fingerprint_accepted(policy: &HostKeyPolicy, received_entry: &str) -> bool {
     }
 }
 
-/// Établit la session : SSH, authentification, sous-système, `<hello>`.
+/// Establishes the session: SSH, authentication, subsystem, `<hello>`.
 async fn establish(parameters: ConnectionParameters) -> Result<SessionNetconf, ClientError> {
     let start = Instant::now();
     let received_entry = Arc::new(Mutex::new(None));
@@ -823,7 +823,7 @@ async fn establish(parameters: ConnectionParameters) -> Result<SessionNetconf, C
         decoder: Decoder::new(),
     };
 
-    // RFC 6241 §8.1 : chaque pair envoie son <hello> sans attendre l'autre.
+    // RFC 6241 §8.1: each peer sends its <hello> without waiting for the other.
     let hello_client = build_hello(&parameters.versions);
     let client_bytes = encoder(VersionBase::V1_0, &hello_client);
     channel.send(&client_bytes).await?;
@@ -900,8 +900,8 @@ fn ssh_error(parameters: &ConnectionParameters, e: &russh::Error) -> ClientError
     }
 }
 
-/// Erreur de `client::connect` : clé d'hôte refusée si l'empreinte reçue ne correspond pas à
-/// celle qui était attendue, sinon connexion impossible.
+/// `client::connect` error: host key denied if the received fingerprint does not match
+/// the expected one, otherwise connection impossible.
 fn connection_error(
     parameters: &ConnectionParameters,
     received_entry: Option<&str>,
@@ -919,10 +919,10 @@ fn connection_error(
 }
 
 // ---------------------------------------------------------------------------------------
-// <hello> et réponses
+// <hello> and replies
 // ---------------------------------------------------------------------------------------
 
-/// Le `<hello>` du client : les capacités de base des versions demandées.
+/// The client's `<hello>`: the base capabilities of the requested versions.
 fn build_hello(versions: &[VersionBase]) -> String {
     let mut capabilities = NodeXml::element(Some(NS_NETCONF_BASE), "capabilities");
     for version in versions {
@@ -935,7 +935,7 @@ fn build_hello(versions: &[VersionBase]) -> String {
         .serialize()
 }
 
-/// Ce que le client retient du `<hello>` du serveur.
+/// What the client keeps from the server's `<hello>`.
 #[derive(Debug, PartialEq, Eq)]
 struct HelloServer {
     session_id: u32,
@@ -948,7 +948,7 @@ fn hello_error(reason: &str) -> ClientError {
     }
 }
 
-/// Lit le `<hello>` du serveur (RFC 6241 §8.1) : `<session-id>` obligatoire.
+/// Reads the server's `<hello>` (RFC 6241 §8.1): `<session-id>` mandatory.
 fn read_hello(xml: &str) -> Result<HelloServer, ClientError> {
     let hello = NodeXml::parse(xml).map_err(|e| ClientError::Hello {
         reason: e.to_string(),
@@ -978,7 +978,7 @@ fn read_hello(xml: &str) -> Result<HelloServer, ClientError> {
     })
 }
 
-/// Version la plus haute annoncée par les deux côtés (RFC 6242 §4.1).
+/// Highest version announced by both sides (RFC 6242 §4.1).
 fn choose_version(
     requested_items: &[VersionBase],
     capabilities: &[String],
@@ -1002,7 +1002,7 @@ fn xml_filter(filter: Option<&str>) -> String {
     })
 }
 
-/// Analyse un `<rpc-reply>`.
+/// Parses a `<rpc-reply>`.
 fn read_response(raw: &str) -> Result<RpcResponse, ClientError> {
     let root = NodeXml::parse(raw)?;
     if root.name != "rpc-reply" {
@@ -1033,7 +1033,7 @@ fn read_response(raw: &str) -> Result<RpcResponse, ClientError> {
 }
 
 impl SessionNetconf {
-    /// Envoie un message (trames ajoutées) et attend le message suivant, dans le délai.
+    /// Sends a message (frames added) and waits for the next message, within the timeout.
     async fn exchange(&mut self, message: &str, operation: &str) -> Result<String, ClientError> {
         let timeout = self.timeout;
         match tokio::time::timeout(timeout, self.exchange_without_timeout(message)).await {

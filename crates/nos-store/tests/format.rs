@@ -1,19 +1,19 @@
-//! Tests d'acceptation (WP116T) : format sur disque de `nos_store::format` (version 1).
+//! Acceptance tests (WP116T): on-disk format of `nos_store::format` (version 1).
 //!
-//! Les tests suivent le contrat accepté (`contrats/nos-store/store.md`, §4 : format octet par octet).
-//! Le module YANG est inventé pour ces tests.
+//! The tests follow the accepted contract (`contrats/nos-store/store.md`, §4: byte-by-byte
+//! format). The YANG module is invented for these tests.
 //!
-//! Là où la spec WP116T et le contrat divergent, le test suit le contrat :
-//! - le contrat n'expose pas d'ajout direct d'une entrée au journal d'un `Store` ; l'ajout d'une
-//!   entrée reçue (chemin prévu pour Raft) est `AppliedState::apply`, qui rend `Corrupted` pour
-//!   un index différent de `last + 1` (trou, rejeu ou index 0), l'état restant inchangé ;
-//! - le premier index vaut 1 ; `Store::last_commit` rend `None` (et non 0) pour un journal vide ;
-//! - le contrat n'a pas de variante « index inattendu » ni de variante « version inconnue » séparée
-//!   de `UnknownFormat { found_entry, expected_value }`.
+//! Where the WP116T spec and the contract diverge, the test follows the contract:
+//! - the contract does not expose a direct addition of an entry to the log of a `Store`;
+//!   adding a received entry (path planned for Raft) is `AppliedState::apply`, which returns `Corrupted` for an
+//!   index different from `last + 1` (gap, replay or index 0), the state remaining unchanged;
+//! - the first index is 1; `Store::last_commit` returns `None` (and not 0) for an empty log;
+//! - the contract has no "unexpected index" variant,
+//!   nor a separate "unknown version" variant from `UnknownFormat { found_entry, expected_value }`.
 //!
-//! Non couvert ici (le contrat n'offre pas de moyen de l'observer par l'API publique) : la valeur
-//! `L = u32::MAX` acceptée (il faudrait écrire 4 Gio), l'état « à rouvrir » après une erreur
-//! d'entrée-sortie (il faut une injection de panne), la version de format de la table `meta`.
+//! Not covered here (the contract offers no way to observe it through the public API): the
+//! accepted `L = u32::MAX` value (it would require writing 4 GiB), the "to reopen" state after an
+//! I/O error (requires fault injection), the format version of the `meta` table.
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -85,7 +85,7 @@ fn ctx() -> Arc<YangContext> {
     }))
 }
 
-/// Contexte d'empreinte différente de `ctx()`.
+/// Context with a fingerprint different from `ctx()`.
 fn ctx_other() -> Arc<YangContext> {
     static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| {
@@ -101,7 +101,7 @@ fn ctx_other() -> Arc<YangContext> {
     }))
 }
 
-/// Fournisseur qui ne connaît aucun schéma.
+/// Provider that knows no schema.
 struct NoneValue;
 
 impl SchemasProvider for NoneValue {
@@ -132,8 +132,8 @@ fn empty() -> DataTree {
     DataTree::new(ctx())
 }
 
-/// Arbre avec conteneur à présence, liste à clé, leaf-list `ordered-by user`, leaf-list système,
-/// feuille `empty`.
+/// Tree with a presence container, a keyed list, leaf-list `ordered-by user`, system leaf-list,
+/// leaf `empty`.
 fn tree_rich() -> DataTree {
     tree(&[
         ("/t-store:systeme/nom-hote", Some("r1")),
@@ -186,7 +186,7 @@ fn entry(index: u64, changes: Vec<RecordedChange>) -> LogEntry {
     }
 }
 
-/// Entrée avec une fiche et une config, ordre d'application fixé.
+/// Entry with a record and a config, application order fixed.
 fn rich_entry() -> LogEntry {
     entry(
         3,
@@ -225,8 +225,8 @@ fn push_text(v: &mut Vec<u8>, t: &str) {
     v.extend_from_slice(t.as_bytes());
 }
 
-/// Octets attendus d'une entrée ne contenant qu'un changement `Record` (contrat §4.2, §4.3), avec la
-/// position des champs utiles aux tests de corruption.
+/// Expected bytes of an entry containing only a `Record` change (contract §4.2,
+/// §4.3), with the position of the useful fields for the corruption tests.
 struct Expected {
     bytes: Vec<u8>,
     offset_term: usize,
@@ -241,20 +241,20 @@ fn expected_record() -> Expected {
     let mut body = Vec::new();
     push_u64(&mut body, 7); // index
     let offset_term = 6 + body.len();
-    push_u64(&mut body, 0); // terme
+    push_u64(&mut body, 0); // term
     let offset_author = 6 + body.len() + 4;
-    push_text(&mut body, "ann"); // auteur
+    push_text(&mut body, "ann"); // author
     push_text(&mut body, "m"); // message
-    push_u64(&mut body, 1000); // horodatage
-    push_u32(&mut body, 1); // equipements : un élément
+    push_u64(&mut body, 1000); // timestamp
+    push_u32(&mut body, 1); // devices: one item
     let offset_device_header = 6 + body.len() + 4;
     push_text(&mut body, "r1");
-    push_u32(&mut body, 1); // changements : un élément
+    push_u32(&mut body, 1); // changes: one item
     let offset_tag = 6 + body.len();
-    body.push(0x02); // Fiche
+    body.push(0x02); // Record
     push_text(&mut body, "r1");
     let offset_option = 6 + body.len();
-    body.push(1); // fiche présente
+    body.push(1); // record present
     let offset_record_length = 6 + body.len();
     push_u32(&mut body, 2);
     body.extend_from_slice(&[9, 8]);
@@ -300,7 +300,7 @@ fn format_exact_bytes_version_1() {
     let expected = expected_record();
     let bytes = encoder(&expected_record_entry());
     assert_eq!(bytes, expected.bytes);
-    // L'encadrement se vérifie aussi champ par champ.
+    // The framing is also checked field by field.
     let n = bytes.len();
     assert_eq!(
         u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]) as usize,
@@ -310,7 +310,7 @@ fn format_exact_bytes_version_1() {
         u32::from_le_bytes([bytes[n - 4], bytes[n - 3], bytes[n - 2], bytes[n - 1]]),
         checksum_control(&bytes[..n - 4])
     );
-    // Et le décodage rend l'entrée d'origine.
+    // And decoding returns the original entry.
     assert_eq!(
         succeeded(decoder(&bytes), "décodage"),
         expected_record_entry()
@@ -322,8 +322,8 @@ fn format_exact_bytes_version_1() {
 fn format_deterministic_encoding() {
     let e = rich_entry();
     assert_eq!(encoder(&e), encoder(&e));
-    // Deux arbres égaux construits dans un ordre d'insertion différent (enfants d'un conteneur,
-    // entrées d'une liste `ordered-by system`, leaf-list système).
+    // Two equal trees built in a different insertion order (children of a container,
+    // entries of a `ordered-by system` list, system leaf-list).
     let x = tree(&[
         ("/t-store:systeme/actif", Some("true")),
         ("/t-store:systeme/nom-hote", Some("r1")),
@@ -353,7 +353,7 @@ fn format_deterministic_encoding() {
 // exigence: BRIEF-TECH-8
 #[test]
 fn format_significant_order_written_as_is() {
-    // L'ordre des changements d'une entrée est écrit tel quel (M5) : octets différents.
+    // The order of an entry's changes is written as is (M5): different bytes.
     let ab = entry(
         1,
         vec![
@@ -372,7 +372,7 @@ fn format_significant_order_written_as_is() {
     assert_ne!(oab, oba);
     assert_eq!(succeeded(decoder(&oab), "décodage ab"), ab);
     assert_eq!(succeeded(decoder(&oba), "décodage ba"), ba);
-    // L'ordre d'une leaf-list `ordered-by user` est conservé par l'encodage d'un arbre.
+    // The order of a `ordered-by user` leaf-list is kept by the encoding of a tree.
     let ab = tree(&[
         ("/t-store:interface[nom='e']/groupes[.='a']", None),
         ("/t-store:interface[nom='e']/groupes[.='b']", None),
@@ -397,9 +397,9 @@ fn format_round_trip() {
     let bytes = encoder(&e);
     let decoded = succeeded(decoder(&bytes), "décodage");
     assert_eq!(decoded, e);
-    // Décoder puis ré-encoder redonne les mêmes octets (M5).
+    // Decoding then re-encoding gives the same bytes (M5).
     assert_eq!(encoder(&decoded), bytes);
-    // Les changements sont rendus dans l'ordre d'écriture.
+    // The changes are returned in write order.
     assert_eq!(decoded.commit.changes.len(), 3);
     assert_eq!(decoded.commit.changes[0].device(), &id("r2"));
     assert_eq!(decoded.commit.changes[1].device(), &id("r1"));
@@ -413,7 +413,7 @@ fn format_tree_round_trip() {
     let b = succeeded(decode_tree(&bytes, &ctx()), "décodage");
     assert!(a == b, "l'arbre relu doit être égal à l'arbre écrit");
     assert_eq!(succeeded(encode_tree(&b), "ré-encodage"), bytes);
-    // Arbre vide.
+    // Empty tree.
     let empty_bytes = succeeded(encode_tree(&empty()), "encodage de l'arbre vide");
     assert!(
         succeeded(
@@ -443,7 +443,7 @@ fn format_config_round_trip_and_bytes() {
     let a = tree_rich();
     let fingerprint = ctx().fingerprint();
     let bytes = succeeded(encoder_config(CommitNumber(42), fingerprint, &a), "encodage");
-    // Encadrement (§4.2) et début du corps (§4.7) : version u64, étiquette, 32 octets d'empreinte.
+    // Framing (§4.2) and start of body (§4.7): version u64, tag, 32 bytes of fingerprint.
     assert_eq!(&bytes[0..2], &VERSION_FORMAT.to_le_bytes());
     let n = bytes.len();
     assert_eq!(
@@ -460,12 +460,12 @@ fn format_config_round_trip_and_bytes() {
         u32::from_le_bytes([bytes[n - 4], bytes[n - 3], bytes[n - 2], bytes[n - 1]]),
         checksum_control(&bytes[..n - 4])
     );
-    // Aller-retour.
+    // Round trip.
     let config = succeeded(decoder_config(&id("r1"), &bytes, &ctx()), "décodage");
     assert_eq!(config.version, CommitNumber(42));
     assert_eq!(config.fingerprint_schema, fingerprint);
     assert!(config.tree == a);
-    // Schéma d'empreinte différente.
+    // Different schema fingerprint.
     let e = error(
         decoder_config(&id("r1"), &bytes, &ctx_other()),
         "autre schéma",
@@ -482,11 +482,11 @@ fn format_config_round_trip_and_bytes() {
         }
         other => panic!("SchemaIncompatible attendu, obtenu : {other:?}"),
     }
-    // Un octet altéré est détecté.
+    // A corrupted byte is detected.
     let mut damaged = bytes.clone();
     damaged[20] ^= 0x01;
     assert!(decoder_config(&id("r1"), &damaged, &ctx()).is_err());
-    // Préfixes stricts refusés.
+    // Strict prefixes refused.
     for n in 0..bytes.len() {
         assert!(
             decoder_config(&id("r1"), &bytes[..n], &ctx()).is_err(),
@@ -508,7 +508,7 @@ fn format_version_header() {
 fn format_version_unknown() {
     let bytes = encoder(&rich_entry());
     let unknown_entry = VERSION_FORMAT + 1;
-    // Version remplacée, somme de contrôle périmée : la version est contrôlée avant le CRC (§4.2).
+    // Version replaced, stale checksum: the version is checked before the CRC (§4.2).
     let mut v = bytes.clone();
     v[0..2].copy_from_slice(&unknown_entry.to_le_bytes());
     for attempt in [v.clone(), {
@@ -524,7 +524,7 @@ fn format_version_unknown() {
             other => panic!("FormatInconnu attendu, obtenu : {other:?}"),
         }
     }
-    // La version est aussi contrôlée avant la longueur (ordre des contrôles du contrat).
+    // The version is also checked before the length (order of the contract checks).
     let mut truncated = v;
     truncated.truncate(truncated.len() - 3);
     assert!(matches!(
@@ -545,11 +545,11 @@ fn format_truncated_bytes() {
             "résumé du préfixe de {n} octets"
         );
     }
-    // Octets en trop : refusés aussi (la longueur doit coller exactement).
+    // Extra bytes: also refused (the length must match exactly).
     let mut more = bytes.clone();
     more.push(0);
     assert!(is_corrupted(&error(decoder(&more), "octet en trop")));
-    // Moins de 10 octets : `Corrupted`, même avec une version inconnue.
+    // Fewer than 10 bytes: `Corrupted`, even with an unknown version.
     let e = error(decoder(&[0xFF; 9]), "9 octets");
     assert!(is_corrupted(&e), "obtenu : {e:?}");
 }
@@ -572,38 +572,38 @@ fn format_byte_altered_detected() {
 #[test]
 fn format_incoherent_fields_refused() {
     let a = expected_record();
-    // terme différent de 0 (J1).
+    // term different from 0 (J1).
     let mut o = a.bytes.clone();
     o[a.offset_term] = 1;
     redo_crc(&mut o);
     assert!(is_corrupted(&error(decoder(&o), "terme 1")));
-    // Liste des équipements de l'en-tête différente de celle des changements.
+    // Header device list different from that of the changes.
     let mut o = a.bytes.clone();
     o[a.offset_device_header + 1] = b'2';
     redo_crc(&mut o);
     assert!(is_corrupted(&error(decoder(&o), "en-tête incohérent")));
-    // Balise de changement inconnue.
+    // Unknown change tag.
     let mut o = a.bytes.clone();
     o[a.offset_tag] = 0x03;
     redo_crc(&mut o);
     assert!(is_corrupted(&error(decoder(&o), "balise inconnue")));
-    // `option` qui ne vaut ni 0 ni 1.
+    // `option` that is neither 0 nor 1.
     let mut o = a.bytes.clone();
     o[a.offset_option] = 2;
     redo_crc(&mut o);
     assert!(is_corrupted(&error(decoder(&o), "option invalide")));
-    // Texte qui n'est pas de l'UTF-8.
+    // Text that is not UTF-8.
     let mut o = a.bytes.clone();
     o[a.offset_author] = 0xFF;
     redo_crc(&mut o);
     assert!(is_corrupted(&error(decoder(&o), "UTF-8 invalide")));
-    // Longueur de champ supérieure aux octets restants : refusée sans allocation.
+    // Field length greater than the remaining bytes: refused without allocation.
     let mut o = a.bytes.clone();
     o[a.offset_record_length..a.offset_record_length + 4]
         .copy_from_slice(&u32::MAX.to_le_bytes());
     redo_crc(&mut o);
     assert!(is_corrupted(&error(decoder(&o), "longueur démesurée")));
-    // Le résumé contrôle l'encadrement et le CRC.
+    // The summary checks the framing and the CRC.
     let mut o = a.bytes.clone();
     let n = o.len();
     o[n - 1] ^= 0xFF;
@@ -632,11 +632,11 @@ fn format_label_unknown_fingerprint_refused() {
 // exigence: BRIEF-TECH-8
 #[test]
 fn format_encoder_rejects_incoherent_entry() {
-    // terme différent de 0.
+    // term different from 0.
     let mut e = expected_record_entry();
     e.term = 1;
     assert!(is_corrupted(&error(encode_entry(&e), "terme 1")));
-    // Empreinte écrite différente de celle de la différence.
+    // Written fingerprint different from that of the difference.
     let mut e = entry(
         1,
         vec![RecordedChange::Config {
@@ -651,7 +651,7 @@ fn format_encoder_rejects_incoherent_entry() {
         "empreinte incohérente"
     )));
     e.commit.changes.clear();
-    // Une entrée sans changement est valide (un commit vide est enregistré).
+    // An entry without change is valid (an empty commit is recorded).
     let bytes = encoder(&e);
     assert_eq!(succeeded(decoder(&bytes), "décodage"), e);
 }
@@ -668,7 +668,7 @@ fn format_schema_absent() {
         StorageError::SchemaAbsent { fingerprint } => assert_eq!(fingerprint, ctx().fingerprint()),
         other => panic!("SchemaAbsent attendu, obtenu : {other:?}"),
     }
-    // Une entrée de fiches seules n'a pas besoin de schéma.
+    // An entry of records only needs no schema.
     let bytes = encoder(&expected_record_entry());
     assert_eq!(
         succeeded(decode_entry(&bytes, &NoneValue), "décodage"),
@@ -692,14 +692,14 @@ fn format_summary_without_schema() {
     assert_eq!(summary.author, "ann");
     assert_eq!(summary.message, "m");
     assert_eq!(summary.timestamp, Timestamp(1000));
-    // Équipements touchés : triés par octets, sans doublon.
+    // Touched devices: sorted by bytes, without duplicates.
     assert_eq!(summary.devices, vec![id("r1"), id("r2")]);
 }
 
 // exigence: BRIEF-TECH-8
 #[test]
 fn format_index_first_is_one() {
-    // Première écriture validée dans une base neuve : commit 1.
+    // First write validated in a new database: commit 1.
     let m = succeeded(Store::in_memory(), "magasin en mémoire");
     assert_eq!(succeeded(m.last_commit(), "dernier_commit"), None);
     let number_value = succeeded(
@@ -719,7 +719,7 @@ fn format_index_first_is_one() {
         succeeded(m.last_commit(), "dernier_commit"),
         Some(CommitNumber(1))
     );
-    // Le rejeu commence à 1 : l'index 0 est refusé, l'index 1 accepté.
+    // The replay starts at 1: index 0 is refused, index 1 accepted.
     let mut state = AppliedState::empty();
     assert_eq!(state.last_index(), 0);
     let e = error(
@@ -754,7 +754,7 @@ fn format_index_with_gap_refused() {
         ),
         "index 1",
     );
-    // Index `last + 2` : refusé, état inchangé.
+    // Index `last + 2`: refused, state unchanged.
     let gap = entry(
         3,
         vec![
@@ -767,7 +767,7 @@ fn format_index_with_gap_refused() {
     assert_eq!(state.last_index(), 1);
     assert_eq!(state.records().len(), 1);
     assert_eq!(state.records().get(&id("r1")), Some(&vec![1u8]));
-    // L'entrée attendue est toujours acceptée ensuite.
+    // The expected entry is still accepted afterwards.
     succeeded(
         state.apply(
             &entry(2, vec![record_saved("r2", Some(vec![2]))]),
@@ -796,7 +796,7 @@ fn format_index_replayed_refused() {
         ),
         "index 2",
     );
-    // L'entrée d'index `last` de nouveau, avec un contenu différent : refusée, état inchangé.
+    // Index entry `last` again, with different content: refused, state unchanged.
     let e = error(
         state.apply(
             &entry(2, vec![record_saved("r2", Some(vec![99]))]),
@@ -805,7 +805,7 @@ fn format_index_replayed_refused() {
         "index rejoué",
     );
     assert!(is_corrupted(&e), "obtenu : {e:?}");
-    // Un index plus ancien aussi.
+    // An older index too.
     let e = error(
         state.apply(
             &entry(1, vec![record_saved("r1", Some(vec![99]))]),
@@ -855,7 +855,7 @@ fn sequence(
     }]
 }
 
-/// Rejoue `commits` (numérotés à partir de 1) dans un état vide, en passant par les octets.
+/// Replays `commits` (numbered from 1) into an empty state, going through the bytes.
 fn replay(commits: &[NewCommit]) -> AppliedState {
     let mut state = AppliedState::empty();
     for (i, c) in commits.iter().enumerate() {
@@ -927,21 +927,21 @@ fn format_replay_equal_state() {
     let state = replay(&commits);
     compare(&state, &m, &["r1".to_owned(), "r2".to_owned()]);
     assert_eq!(state.last_index(), 5);
-    // Le magasin vérifie lui-même S1.
+    // The store checks S1 itself.
     succeeded(
         m.rebuild_from_log(&ctx()),
         "reconstruction depuis le journal",
     );
-    // Rejeu d'un préfixe : l'état au commit 3.
+    // Prefix replay: the state at commit 3.
     let etat3 = replay(&commits[..3]);
     assert_eq!(etat3.last_index(), 3);
     let r1_3 = etat3.configs().get(&id("r1"));
     assert!(r1_3.is_some_and(|c| c.tree == r1b && c.version == CommitNumber(3)));
 }
 
-// --- propriétés -------------------------------------------------------------------------------
+// --- properties -------------------------------------------------------------------------------
 
-/// Interface : nom, mtu, boucle, groupes, étiquettes.
+/// Interface: name, mtu, loopback, groups, labels.
 type SpecInterface = (String, Option<u16>, bool, Vec<String>, Vec<String>);
 
 #[derive(Debug, Clone)]
@@ -1056,7 +1056,7 @@ fn change_recorded(c: &Child) -> RecordedChange {
     }
 }
 
-/// Opération d'écriture sur un équipement : (équipement, nouvelle config).
+/// Write operation on a device: (device, new config).
 fn operation() -> impl Strategy<Value = (usize, Spec)> {
     (0usize..3, spec())
 }
@@ -1084,16 +1084,16 @@ proptest! {
             },
         };
         let bytes = encoder(&e);
-        // Encodage stable.
+        // Stable encoding.
         prop_assert_eq!(&bytes, &encoder(&e));
-        // Aller-retour.
+        // Round trip.
         let reread_entry = decoder(&bytes);
         prop_assert!(reread_entry.is_ok(), "décodage : {:?}", reread_entry);
         let reread_entry = reread_entry.unwrap_or_else(|_| unreachable!());
         prop_assert_eq!(&reread_entry, &e);
-        // Décoder puis ré-encoder redonne les mêmes octets (M5).
+        // Decoding then re-encoding yields the same bytes (M5).
         prop_assert_eq!(&encoder(&reread_entry), &bytes);
-        // Le résumé est lisible sans schéma.
+        // The summary is readable without a schema.
         let summary = decode_summary(&bytes);
         prop_assert!(summary.is_ok());
         let summary = summary.unwrap_or_else(|_| unreachable!());
@@ -1157,8 +1157,8 @@ proptest! {
 // exigence: BRIEF-TEST-2, BRIEF-TECH-8
 #[test]
 fn prop_format_round_trip_tree() {
-    // Aller-retour de l'arbre seul, sur un échantillon fixe de formes (la propriété générale sur les
-    // entrées est `prop_format_aller_retour`).
+    // Round trip of the tree alone, over a fixed sample of shapes (the general property over
+    // inputs is `prop_format_aller_retour`).
     let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig {
         cases: 64,
         failure_persistence: None,

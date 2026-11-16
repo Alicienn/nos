@@ -1,4 +1,4 @@
-//! Tests verrouillés de la flotte J8 : démarrage sans connexion, budgets, sélection et rapports.
+//! Locked tests for the J8 fleet: startup without connection, budgets, selection and reports.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

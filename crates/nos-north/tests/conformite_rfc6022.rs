@@ -1,11 +1,11 @@
-//! Tests de conformité verrouillés (WP422T) : RFC 6022 (surveillance NETCONF, `ietf-netconf-monitoring`),
-//! par la porte NETCONF (`OperationsNetconf` et serveur SSH).
+//! Locked conformance tests (WP422T): RFC 6022 (NETCONF monitoring, `ietf-netconf-monitoring`),
+//! through the NETCONF listener (`OperationsNetconf` and SSH server).
 //!
-//! Banc en mémoire : `Core` de test, registre de sessions réel du contexte (`SessionRegistry`), client
-//! SSH de `nos-testkit` pour la liste des capacités échangées à l'ouverture. Modèles YANG d'exemple
-//! écrits par le projet.
+//! In-memory bench: `Core` test, real session registry of the context (`SessionRegistry`), SSH
+//! client of `nos-testkit` for the list of capabilities exchanged at opening. Sample YANG models
+//! written by the project.
 
-// exigence-na: RFC6022-5-MUST-1 verrous partiels (`partial-lock`) non annoncés en J4 : la liste des verrous partiels n'existe pas
+// exigence-na: RFC6022-5-MUST-1 partial locks (`partial-lock`) not announced in J4: the list of partial locks does not exist
 
 #[cfg(test)]
 mod tests {
@@ -60,11 +60,11 @@ mod tests {
 
     const PASSWORD: &str = "mdp-test-wp422t";
 
-    // ------------------------------------------------------------------ modèles YANG d'exemple (écrits par le projet)
+    // ------------------------------------------------------------------ sample YANG models (written by the project)
 
-    /// Module du « serveur » : container, leaf à `default` et à plage, leaf-list et list `ordered-by user`,
-    /// clé composée, `identityref`, `union`, `anyxml`, `must` avec `error-app-tag`, nœuds `config false`,
-    /// RPC avec et sans entrée ou sortie.
+    /// Server module: container, leaf with `default` and range, leaf-list and list `ordered-by user`,
+    /// composite key, `identityref`, `union`, `anyxml`, `must` with `error-app-tag`, nodes `config false`,
+    /// RPC with and without input or output.
     const EXAMPLE_YANG: &str = r#"module ex {
   yang-version 1.1;
   namespace "urn:nos:ex422";
@@ -157,7 +157,7 @@ mod tests {
 }
 "#;
 
-    /// Deuxième module : `augment` (préfixe de module au changement de module) et identité d'un autre
+    /// Second module: `augment` (module prefix at module change) and identity from another
     /// module (RFC 7951 §6.8).
     const EXAMPLE_AUG_YANG: &str = r#"module ex-aug {
   yang-version 1.1;
@@ -172,7 +172,7 @@ mod tests {
 }
 "#;
 
-    /// Module de déviation (RFC 8525 §4, RFC 7895 §2.2) : il ne désigne pas le module dévié lui-même.
+    /// Deviation module (RFC 8525 §4, RFC 7895 §2.2): it does not designate the deviated module itself.
     const EXAMPLE_DEV_YANG: &str = r#"module ex-dev {
   yang-version 1.1;
   namespace "urn:nos:ex422-dev";
@@ -185,7 +185,7 @@ mod tests {
 }
 "#;
 
-    /// Mini-modèle `ncs` : les équipements sont montés sous `devices/device/config`.
+    /// Mini model `ncs`: devices are mounted under `devices/device/config`.
     const NCS_YANG: &str = r#"module ncs {
   yang-version 1.1;
   namespace "urn:nos:ncs422";
@@ -201,7 +201,7 @@ mod tests {
 }
 "#;
 
-    /// Schéma d'un équipement.
+    /// Schema of a device.
     const DEVICE_YANG: &str = r#"module eq {
   yang-version 1.1;
   namespace "urn:nos:eq422";
@@ -260,7 +260,7 @@ mod tests {
         })
     }
 
-    // ------------------------------------------------------------------ aides : arbres de données
+    // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
         DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
@@ -278,7 +278,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
-    /// Contenu initial de `running` du serveur.
+    /// Initial content of `running` on the server.
     fn populate_server(a: &mut DataTree) {
         set(a, "/ex:top/nom", "coeur");
         create_node(a, "/ex:top/tags[.='rouge']");
@@ -318,7 +318,7 @@ mod tests {
         set(a, "/eq:interfaces/interface[name='eth0']/mtu", "1500");
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
     type Res<T> = Result<T, NorthError>;
 
@@ -365,14 +365,14 @@ mod tests {
         vec![("session-id".to_owned(), session.to_string())]
     }
 
-    /// La configuration d'un datastore : arbre du serveur et copie de chaque équipement.
+    /// Datastore configuration: server tree and copy of each device.
     #[derive(Clone)]
     struct Set {
         server: DataTree,
         devices: BTreeMap<DeviceId, DataTree>,
     }
 
-    /// Un commit confirmé en attente.
+    /// A pending confirmed commit.
     struct Confirmation {
         persist: Option<String>,
         deadline: u64,
@@ -381,14 +381,14 @@ mod tests {
         prior: Set,
     }
 
-    /// Un plan préparé par la porte (ce que `apply_plan` doit retrouver).
+    /// A plan prepared by the listener (what `apply_plan` must find again).
     struct Prepare {
         fingerprint: PlanFingerprint,
         desired: Set,
         from_candidate: bool,
     }
 
-    /// Un commit appliqué (ce que `apply_plan` a reçu).
+    /// An applied commit (what `apply_plan` received).
     #[derive(Clone)]
     struct Applied {
         message: String,
@@ -417,7 +417,7 @@ mod tests {
         candidate: Set,
         version_running: u64,
         base_candidate: u64,
-        /// Session qui a modifié `candidate` depuis la dernière synchronisation.
+        /// Session that modified `candidate` since the last sync.
         candidate_modified_by: Option<u32>,
         state: DataTree,
         locks: BTreeMap<&'static str, NorthboundLock>,
@@ -432,7 +432,7 @@ mod tests {
         history_log: Vec<CommitSummary>,
     }
 
-    /// Un commit de plus dans l'historique (numéro = version de `running`).
+    /// One more commit in the history (number = version of `running`).
     fn note_commit(state: &mut CoreState, author: &str, message: &str) {
         let number_value = state.version_running;
         state.history_log.push(CommitSummary {
@@ -449,7 +449,7 @@ mod tests {
         state: Mutex<CoreState>,
     }
 
-    /// Extrait du `path` de `tree` (ancêtres compris). `None` : le nœud n'existe pas.
+    /// Extract of the `path` of `tree` (ancestors included). `None`: the node does not exist.
     fn extract_path(tree: &DataTree, path: &DataPath) -> Option<DataTree> {
         if path.is_root() {
             return Some(tree.clone());
@@ -478,8 +478,8 @@ mod tests {
         has_entries.then_some(extracted)
     }
 
-    /// Validation complète (`must`, plages) ; `All` parce que `full_form` ajoute les défauts
-    /// `config false` de l'arbre.
+    /// Full validation (`must`, ranges); `All` because `full_form` adds the defaults
+    /// `config false` of the tree.
     fn options_validation() -> OptionsValidationComplete {
         OptionsValidationComplete {
             scope: Scope::All,
@@ -500,7 +500,7 @@ mod tests {
         Ok(())
     }
 
-    /// Applique des modifications à un jeu (sans valider).
+    /// Applies changes to a set (without validating).
     fn apply_modifications(set: &mut Set, modifications: Vec<NorthboundModification>) -> Res<()> {
         for m in modifications {
             let tree = match &m.device {
@@ -542,8 +542,8 @@ mod tests {
             .map_err(|e| NorthError::Transaction(Box::new(e)))
     }
 
-    /// Les écritures sont refusées si une **autre** session tient le verrou de `running` (et de
-    /// `candidate` si `candidate_also`).
+    /// Writes are refused if **another** session holds the lock on `running` (and of
+    /// `candidate` if `candidate_also`).
     fn verify_write(state: &CoreState, identity: &Identity, candidate_also: bool) -> Res<()> {
         let mut names = vec!["running"];
         if candidate_also {
@@ -628,13 +628,13 @@ mod tests {
             self.state.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        // ---- ce que les tests inspectent ou provoquent, hors du trait
+        // ---- what the tests inspect or trigger, outside the trait
 
         fn lock(&self, datastore: Datastore) -> Option<NorthboundLock> {
             self.acquire_lock().locks.get(datastore.name()).cloned()
         }
 
-        // ---- écriture
+        // ---- write
 
         fn prepare_set(
             state: &mut CoreState,
@@ -854,7 +854,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ le trait Coeur
+    // ------------------------------------------------------------------ the Coeur trait
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
@@ -1213,7 +1213,7 @@ mod tests {
         }
     }
 
-    /// Authentificateur de test : un seul mot de passe pour tous les noms.
+    /// Test authenticator: a single password for all names.
     struct TestAuthenticator;
 
     impl Authenticator for TestAuthenticator {
@@ -1257,10 +1257,10 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ lecture du XML des réponses
+    // ------------------------------------------------------------------ reading XML of the responses
 
-    /// Un élément XML lu : nom local, espace de noms résolu, attributs (espace, nom local, valeur), texte
-    /// direct et enfants.
+    /// An XML element read: local name, resolved namespace, attributes (space, local name, value), direct text
+    /// and children.
     #[derive(Clone, Default)]
     struct Node {
         name: String,
@@ -1295,12 +1295,12 @@ mod tests {
             self.text.trim().to_owned()
         }
 
-        /// Texte de l'enfant `name`.
+        /// Text of child `name`.
         fn text_of(&self, name: &str) -> Option<String> {
             self.child(name).map(Node::net_text)
         }
 
-        /// Tous les descendants (profondeur d'abord) de nom local `name`.
+        /// All descendants (depth first) with local name `name`.
         fn descendants(&self, name: &str) -> Vec<&Node> {
             let mut found_all = Vec::new();
             for e in &self.children {
@@ -1373,7 +1373,7 @@ mod tests {
         String::new()
     }
 
-    /// Fin (`>`) de la balise qui commence à `remains[0]`, hors guillemets.
+    /// End (`>`) of the tag starting at `remains[0]`, outside quotes.
     fn end_of_tag(remains: &str) -> Option<usize> {
         let mut quote: Option<char> = None;
         for (i, c) in remains.char_indices() {
@@ -1388,7 +1388,7 @@ mod tests {
         None
     }
 
-    /// Lit les attributs d'une balise : `(name qualifié, value)`.
+    /// Reads the attributes of a tag: `(name qualifié, value)`.
     fn read_attributes(mut s: &str) -> Result<Vec<(String, String)>, String> {
         let mut attrs = Vec::new();
         loop {
@@ -1415,7 +1415,7 @@ mod tests {
         }
     }
 
-    /// Un lecteur XML minimal (les réponses du serveur sont du XML bien formé).
+    /// A minimal XML reader (server responses are well-formed XML).
     fn parse_xml(text: &str) -> Result<Node, String> {
         let mut stack: Vec<Node> = Vec::new();
         let mut scopes: Vec<Vec<(String, String)>> = Vec::new();
@@ -1514,7 +1514,7 @@ mod tests {
         root.ok_or_else(|| "aucun élément".to_owned())
     }
 
-    /// Une réponse du serveur lue.
+    /// A server response read.
     struct Rep {
         raw: String,
         root: Node,
@@ -1557,13 +1557,13 @@ mod tests {
         );
     }
 
-    /// Le `<data>` de la réponse, ou échec du test.
+    /// The `<data>` of the response, or test failure.
     fn data_of(r: &Rep) -> &Node {
         r.data()
             .unwrap_or_else(|| panic!("<data> attendu : {}", r.raw))
     }
 
-    // ------------------------------------------------------------------ le banc
+    // ------------------------------------------------------------------ the bench
 
     struct Bench {
         core: Arc<TestCore>,
@@ -1606,7 +1606,7 @@ mod tests {
             }
         }
 
-        /// Une session fabriquée (hors registre) : numéro `id`.
+        /// A fabricated session (outside the registry): number `id`.
         fn session(&self, id: u32, name: &str) -> InfoSession {
             InfoSession {
                 id,
@@ -1623,7 +1623,7 @@ mod tests {
             }
         }
 
-        /// Une session ouverte dans le registre du contexte.
+        /// A session opened in the context registry.
         fn session_registry(&self, name: &str) -> InfoSession {
             let identity =
                 Identity::new_value(name, Method::Password, test_address(), Listener::Netconf);
@@ -1634,7 +1634,7 @@ mod tests {
                 .info
         }
 
-        /// Envoie `<rpc>` avec `content` et lit la réponse.
+        /// Sends `<rpc>` with `content` and reads the response.
         async fn rpc(&self, session: &InfoSession, content: &str) -> Rep {
             let id = MESSAGES.fetch_add(1, Ordering::SeqCst);
             let message = format!("<rpc xmlns=\"{NS_BASE}\" message-id=\"{id}\">{content}</rpc>");
@@ -1650,7 +1650,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ constructeurs de requêtes
+    // ------------------------------------------------------------------ request builders
 
     fn get_monitoring(sub_tree: &str) -> String {
         format!(
@@ -1658,7 +1658,7 @@ mod tests {
         )
     }
 
-    // ------------------------------------------------------------------ le banc SSH
+    // ------------------------------------------------------------------ the SSH bench
 
     struct SshBench {
         bench: Bench,
@@ -1764,9 +1764,9 @@ mod tests {
         Rep::from_text(&r.raw)
     }
 
-    // ------------------------------------------------------------------ inventaire des exigences
+    // ------------------------------------------------------------------ requirements inventory
 
-    /// Identifiants `MUST` du fichier d'exigences de la RFC.
+    /// Identifiers `MUST` of the RFC requirements file.
     fn must_rfc(number_value: &str) -> Vec<String> {
         let path = format!(
             "{}/../../connaissances/exigences/rfc/RFC{number_value}.md",
@@ -1787,7 +1787,7 @@ mod tests {
         ids
     }
 
-    /// Identifiants cités dans le fichier de test par les commentaires de citation.
+    /// Identifiers cited in the test file by the citation comments.
     fn file_quotes(name: &str) -> BTreeSet<String> {
         let path = format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"));
         let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path} : {e}"));
@@ -1812,7 +1812,7 @@ mod tests {
         cites
     }
 
-    /// Chaque `MUST` de la RFC est cité par un test ou classé `exigence-na`.
+    /// Each `MUST` of the RFC is cited by a test or classified `exigence-na`.
     fn require_inventory(number_value: &str) {
         let cites = file_quotes(&format!("conformite_rfc{number_value}.rs"));
         let missing_list: Vec<String> = must_rfc(number_value)
@@ -1824,7 +1824,7 @@ mod tests {
 
     // ================================================================== RFC 6022
 
-    /// Les paires (identifiant, version) du `get` de `/netconf-state/schemas`.
+    /// Pairs (identifier, version) of the `get` of `/netconf-state/schemas`.
     fn schemas_announced(r: &Rep) -> Vec<(String, String)> {
         data_of(r)
             .descendants("schema")
@@ -1862,7 +1862,7 @@ mod tests {
     async fn rfc6022_2_must_1() {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
-        // Le module est implémenté : `get` de /netconf-state répond, avec son espace de noms.
+        // The module is implemented: `get` of /netconf-state responds, with its namespace.
         let r = bench.rpc(&a, &get_monitoring("")).await;
         assert!(r.errors().is_empty(), "{}", r.raw);
         let state = data_of(&r)
@@ -1870,7 +1870,7 @@ mod tests {
             .unwrap_or_else(|| panic!("netconf-state attendu : {}", r.raw));
         assert_eq!(state.space, NS_MONITORING, "{}", r.raw);
         assert!(state.child("schemas").is_some(), "{}", r.raw);
-        // Le module est servi par get-schema.
+        // The module is served by get-schema.
         let r = bench
             .rpc(
                 &a,
@@ -1883,7 +1883,7 @@ mod tests {
             "{}",
             r.raw
         );
-        // Et annoncé à l'ouverture de session.
+        // And announced at session opening.
         assert!(
             capabilities_announced("x")
                 .iter()
@@ -1906,7 +1906,7 @@ mod tests {
             .map(|c| c.net_text())
             .collect();
         assert!(!list.is_empty(), "{}", r.raw);
-        // Toutes les capacités échangées à l'ouverture figurent dans la liste.
+        // All capabilities exchanged at opening appear in the list.
         for c in &hello {
             assert!(
                 list.iter().any(|l| l == c),
@@ -1922,7 +1922,7 @@ mod tests {
         let r = bench.rpc(&a, &get_monitoring("<schemas/>")).await;
         assert!(r.errors().is_empty(), "{}", r.raw);
         let schemas = schemas_announced(&r);
-        // Chaque module du schéma du serveur est rapporté avec sa révision.
+        // Each module of the server schema is reported with its revision.
         for m in bench.core.schema_server().modules() {
             let version = m.revision.clone().unwrap_or_default();
             assert!(
@@ -1931,10 +1931,10 @@ mod tests {
                 m.name
             );
         }
-        // Chaque version séparément, sans doublon.
+        // Each version separately, without duplicate.
         let uniques: BTreeSet<&(String, String)> = schemas.iter().collect();
         assert_eq!(uniques.len(), schemas.len(), "{schemas:?}");
-        // Chaque entrée dit son format et son espace de noms.
+        // Each entry states its format and its namespace.
         for s in data_of(&r).descendants("schema") {
             assert_eq!(s.text_of("format").as_deref(), Some("yang"), "{}", r.raw);
             assert!(s.child("namespace").is_some(), "{}", r.raw);
@@ -1956,14 +1956,14 @@ mod tests {
             "toutes les sessions : {}",
             r.raw
         );
-        // La session courante est dans la liste, avec son utilisateur.
+        // The current session is in the list, with its user.
         let sessions = data_of(&r).descendants("session");
         let current_entry = sessions
             .iter()
             .find(|s| s.text_of("session-id").as_deref() == Some(a.id.to_string().as_str()))
             .unwrap_or_else(|| panic!("session courante absente : {}", r.raw));
         assert_eq!(current_entry.text_of("username").as_deref(), Some("alice"));
-        // Une session fermée quitte la liste.
+        // A closed session leaves the list.
         bench.context.sessions.close(b.id);
         let r = bench.rpc(&a, &get_monitoring("<sessions/>")).await;
         assert_eq!(
@@ -2018,14 +2018,14 @@ mod tests {
             .collect();
         let schemas = schemas_announced(&r);
         assert!(!schemas.is_empty(), "{}", r.raw);
-        // L'identifiant d'un schéma de module du serveur est le nom du module YANG.
+        // The identifier of a server module schema is the YANG module name.
         for name in &names {
             assert!(
                 schemas.iter().any(|(id, _)| id == name),
                 "{name} absent : {schemas:?}"
             );
         }
-        // Et cet identifiant sert à `get-schema`.
+        // And this identifier is used for `get-schema`.
         let r = bench.rpc(&a, &get_schema("ex", None, Some("yang"))).await;
         assert_eq!(data_of(&r).text, EXAMPLE_YANG, "{}", r.raw);
     }
@@ -2042,7 +2042,7 @@ mod tests {
         let data = data_of(&r);
         assert_eq!(data.space, NS_MONITORING, "{}", r.raw);
         assert_eq!(data.text, EXAMPLE_YANG, "le texte du module : {}", r.raw);
-        // Un autre format que yang est refusé.
+        // A format other than yang is refused.
         let r = bench.rpc(&a, &get_schema("ex", None, Some("xsd"))).await;
         wait_error(&r, &["invalid-value"]);
     }
@@ -2052,7 +2052,7 @@ mod tests {
     async fn rfc6022_5_must_6() {
         let bench = Bench::new();
         let netconf = bench.session_registry("alice");
-        // Une session de la CLI passe par le même registre : elle figure aussi dans la liste.
+        // A CLI session goes through the same registry: it also appears in the list.
         let cli = bench
             .context
             .sessions

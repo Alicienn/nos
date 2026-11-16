@@ -1,4 +1,4 @@
-//! Portes d'entrée : RESTCONF, serveur NETCONF, JSON-RPC, CLI interactive, NACM, TLS.
+//! Listeners: RESTCONF, NETCONF server, JSON-RPC, interactive CLI, NACM, TLS.
 
 pub mod cli_interactive;
 pub mod commands;

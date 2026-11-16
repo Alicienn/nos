@@ -1,11 +1,11 @@
-//! Tests d'acceptation verrouillés de l'analyse des templates (WP313T) : arbre rendu, instructions,
-//! attributs, macros développées, erreurs avec position exacte (contrat WP302 §3).
+//! Locked acceptance tests of template analysis (WP313T): rendered tree, instructions,
+//! attributes, expanded macros, errors with exact position (WP302 contract §3).
 //!
-//! Tous les templates de ces tests sont inventés pour le projet (noms, valeurs et formes). Les six
-//! fichiers de `fixtures/templates/` servent aussi de corpus de départ au fuzzing (WP321).
+//! All templates in these tests are invented for the project (names, values and shapes). The six
+//! files of `fixtures/templates/` also serve as the starting corpus for fuzzing (WP321).
 //!
-//! Les positions sont écrites à la main : les sources sont des listes de lignes (`doc(&[...])`), si bien
-//! que la ligne d'un élément est son rang dans la liste, à partir de 1. La colonne compte des caractères.
+//! Positions are written by hand: the sources are lists of lines (`doc(&[...])`), so the line of an element
+//! is its rank in the list, starting at 1. The column counts characters.
 
 use nos_services::errors::{TemplateError, TemplateLimit, PositionTemplate};
 use nos_services::template::{
@@ -14,14 +14,14 @@ use nos_services::template::{
 };
 use proptest::prelude::*;
 
-/// Espace de noms de la racine d'un template.
+/// Namespace of a template's root.
 const NS: &str = "http://tail-f.com/ns/config/1.0";
-/// Balise ouvrante de la racine, seule sur la première ligne des sources de test.
+/// Opening tag of the root, alone on the first line of the test sources.
 const ROOT: &str = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0">"#;
-/// Balise fermante de la racine.
+/// Closing tag of the root.
 const END: &str = "</config-template>";
 
-/// Corpus de départ : (nom, source, point de service).
+/// Starting corpus: (name, source, service point).
 const CORPUS: [(&str, &str, &str); 6] = [
     (
         "service_simple",
@@ -56,32 +56,32 @@ const CORPUS: [(&str, &str, &str); 6] = [
 ];
 
 // ---------------------------------------------------------------------------------------------
-// Aides (aucune ne contient d'assertion)
+// Helpers (none contains an assertion)
 // ---------------------------------------------------------------------------------------------
 
-/// Position dans le fichier `t.xml`.
+/// Position in the file `t.xml`.
 fn pos(line: u32, column: u32) -> PositionTemplate {
     PositionTemplate::new_value("t.xml", line, column)
 }
 
-/// Assemble des lignes en un document (un saut de ligne après chaque ligne).
+/// Joins lines into a document (a newline after each line).
 fn doc(lines: &[&str]) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
     text
 }
 
-/// Analyse un document sous le nom `t.xml`.
+/// Parses a document under the name `t.xml`.
 fn parse(source: &str) -> Result<Template, TemplateError> {
     Template::parse("t.xml", source)
 }
 
-/// Segment statique.
+/// Static segment.
 fn stat(text: &str) -> ValueSegment {
     ValueSegment::Static(text.to_owned())
 }
 
-/// Segment expression, avec la position de son `{`.
+/// Expression segment, with the position of its `{`.
 fn expr(text: &str, line: u32, column: u32) -> ValueSegment {
     ValueSegment::Expression {
         text: text.to_owned(),
@@ -89,7 +89,7 @@ fn expr(text: &str, line: u32, column: u32) -> ValueSegment {
     }
 }
 
-/// Expression d'instruction, avec la position de son `{`.
+/// Instruction expression, with the position of its `{`.
 fn exprt(text: &str, line: u32, column: u32) -> ExpressionTemplate {
     ExpressionTemplate {
         text: text.to_owned(),
@@ -97,7 +97,7 @@ fn exprt(text: &str, line: u32, column: u32) -> ExpressionTemplate {
     }
 }
 
-/// Enfants d'un élément (liste vide pour un autre nœud).
+/// Children of an element (empty list for any other node).
 fn children(node: &NodeTemplate) -> &[NodeTemplate] {
     match node {
         NodeTemplate::Element { children, .. } => children,
@@ -105,7 +105,7 @@ fn children(node: &NodeTemplate) -> &[NodeTemplate] {
     }
 }
 
-/// Nom local d'un élément.
+/// Local name of an element.
 fn element_name(node: &NodeTemplate) -> Option<&str> {
     match node {
         NodeTemplate::Element { name, .. } => Some(name),
@@ -113,7 +113,7 @@ fn element_name(node: &NodeTemplate) -> Option<&str> {
     }
 }
 
-/// Espace de noms effectif d'un élément.
+/// Effective namespace of an element.
 fn space(node: &NodeTemplate) -> Option<&str> {
     match node {
         NodeTemplate::Element { namespace, .. } => Some(namespace),
@@ -121,7 +121,7 @@ fn space(node: &NodeTemplate) -> Option<&str> {
     }
 }
 
-/// Position d'un élément.
+/// Position of an element.
 fn position_element(node: &NodeTemplate) -> Option<&PositionTemplate> {
     match node {
         NodeTemplate::Element { position, .. } => Some(position),
@@ -129,7 +129,7 @@ fn position_element(node: &NodeTemplate) -> Option<&PositionTemplate> {
     }
 }
 
-/// Attributs de traitement d'un élément.
+/// Processing attributes of an element.
 fn attributes(node: &NodeTemplate) -> Option<&TemplateAttributes> {
     match node {
         NodeTemplate::Element { attributes, .. } => Some(attributes),
@@ -137,7 +137,7 @@ fn attributes(node: &NodeTemplate) -> Option<&TemplateAttributes> {
     }
 }
 
-/// Instruction portée par un nœud.
+/// Instruction carried by a node.
 fn instruction(node: &NodeTemplate) -> Option<&InstructionTemplate> {
     match node {
         NodeTemplate::Instruction(i) => Some(i),
@@ -145,7 +145,7 @@ fn instruction(node: &NodeTemplate) -> Option<&InstructionTemplate> {
     }
 }
 
-/// Segments du texte d'une feuille (premier enfant `Text`), vide sinon.
+/// Segments of a leaf's text (first child `Text`), empty otherwise.
 fn segments_of(leaf: &NodeTemplate) -> Vec<ValueSegment> {
     match children(leaf).first() {
         Some(NodeTemplate::Text { segments, .. }) => segments.clone(),
@@ -153,7 +153,7 @@ fn segments_of(leaf: &NodeTemplate) -> Vec<ValueSegment> {
     }
 }
 
-/// Forme sans position : le texte statique tel quel, l'expression entre accolades.
+/// Position-less form: the static text as is, the expression between braces.
 fn form(segments: &[ValueSegment]) -> Vec<String> {
     segments
         .iter()
@@ -164,7 +164,7 @@ fn form(segments: &[ValueSegment]) -> Vec<String> {
         .collect()
 }
 
-/// Longueur (en caractères) de chaque ligne d'un texte ; `\r\n`, `\n` et `\r` sont chacun un seul saut.
+/// Length (in characters) of each line of a text; `\r\n`, `\n` and `\r` are each a single newline.
 fn line_lengths(text: &str) -> Vec<usize> {
     let mut lengths = vec![0usize];
     let mut after_report = false;
@@ -186,14 +186,14 @@ fn line_lengths(text: &str) -> Vec<usize> {
     lengths
 }
 
-/// Vrai si la position tombe dans le texte (une colonne de plus que la ligne est permise : fin de ligne).
+/// True if the position falls within the text (one column past the end of the line is allowed: end of line).
 fn position_within_bounds(p: &PositionTemplate, lengths: &[usize]) -> bool {
     let line = p.line as usize;
     let column = p.column as usize;
     (1..=lengths.len()).contains(&line) && (1..=lengths[line - 1] + 1).contains(&column)
 }
 
-/// Vrai si la position de l'erreur (et, pour une erreur de macro, celle de sa source) est dans le texte.
+/// True if the error's position (and, for a macro error, that of its source) is within the text.
 fn error_within_bounds(e: &TemplateError, lengths: &[usize]) -> bool {
     match e {
         TemplateError::InMacro { call, source } => {
@@ -204,7 +204,7 @@ fn error_within_bounds(e: &TemplateError, lengths: &[usize]) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Racine, point de service, type de rappel
+// Root, service point, callback type
 // ---------------------------------------------------------------------------------------------
 
 // exigence: NSO-TEMPLATE-STRUCTURE-01, NSO-TEMPLATE-STRUCTURE-07
@@ -414,7 +414,7 @@ fn cbtype_unknown_refused() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Valeurs et expressions
+// Values and expressions
 // ---------------------------------------------------------------------------------------------
 
 // exigence: NSO-TEMPLATE-VALEUR-02, NSO-TEMPLATE-VALEUR-03
@@ -435,7 +435,7 @@ fn brace_substitutions() {
     ]);
     let t = parse(&source).expect("template valide");
     let line = children(t.root());
-    // tunnel, a, b, c, d, e, f : sept éléments
+    // tunnel, a, b, c, d, e, f: seven elements
     assert_eq!(line.len(), 7);
     let text = children(&line[0]);
     assert_eq!(text.len(), 1);
@@ -590,7 +590,7 @@ fn instruction_in_text_refused() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Attributs
+// Attributes
 // ---------------------------------------------------------------------------------------------
 
 // exigence: NSO-TEMPLATE-OPERATION-01, NSO-TEMPLATE-STRUCTURE-03
@@ -1667,7 +1667,7 @@ fn error_in_macro_quotes_call() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Erreurs de lecture, positions, dépendances
+// Read errors, positions, dependencies
 // ---------------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TECH-4
@@ -1956,10 +1956,10 @@ fn fixtures_of_corpus_parse() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Propriétés
+// Properties
 // ---------------------------------------------------------------------------------------------
 
-/// Fragments de XML et d'instructions NSO, valides ou non, pour les documents au hasard.
+/// Fragments of XML and NSO instructions, valid or not, for the random documents.
 const FRAGMENTS: [&str; 30] = [
     "<a>",
     "</a>",
@@ -1993,7 +1993,7 @@ const FRAGMENTS: [&str; 30] = [
     " tags=\"nocreate\" ",
 ];
 
-/// Un fragment : tiré de la liste, ou texte quelconque court.
+/// One fragment: drawn from the list, or any short text.
 fn chunk() -> impl Strategy<Value = String> {
     prop_oneof![
         proptest::sample::select(FRAGMENTS.to_vec()).prop_map(str::to_owned),
@@ -2001,7 +2001,7 @@ fn chunk() -> impl Strategy<Value = String> {
     ]
 }
 
-/// Morceaux de templates valides, assemblés au hasard (la macro `M` est définie en tête).
+/// Pieces of valid templates, assembled at random (the macro `M` is defined at the top).
 const VALID: [&str; 9] = [
     "<n1>{/x}</n1>",
     "<n2>t-{$v}-u</n2>",

@@ -1,25 +1,25 @@
-//! Règles de sécurité qui bloquent un plan dangereux (J7 ; contrat WP701 §4, corps WP717).
+//! Security rules that block a dangerous plan (J7; WP701 contract §4, WP717 body).
 //!
-//! Les règles sont **déclaratives** (motifs de chemins et conditions, jamais de code) et sont
-//! évaluées sur le **plan réel** ([`PlanTransaction`] : les `Plan` de chaque équipement), jamais
-//! sur la demande de l'utilisateur (`BRIEF-SIG-1`, `BRIEF-PRUD-2`, `BRIEF-PRUD-3`).
+//! The rules are **declarative** (path patterns and conditions, never code) and are
+//! evaluated on the **real plan** ([`PlanTransaction`]: the `Plan` of each device), never on the user's
+//! request (`BRIEF-SIG-1`, `BRIEF-PRUD-2`, `BRIEF-PRUD-3`).
 //!
-//! # Lignes du plan
+//! # Plan lines
 //!
-//! Les lignes d'un équipement sont `plan.difference.changes()`, dans l'ordre, numérotées à
-//! partir de 0. Une ligne qui crée ou supprime un sous-arbre couvre **tout** ce sous-arbre.
+//! The lines of a device are `plan.difference.changes()`, in order, numbered from 0. A line that creates or
+//! deletes a subtree covers **all** of that subtree.
 //!
-//! # Motifs
+//! # Patterns
 //!
-//! Forme texte d'un `DataPath` (`/module:node/list[key='v']/leaf`), avec `*` (une étape
-//! ou une valeur de clé quelconque), `**` (zéro ou plusieurs étapes) et `$variable` (valeur de clé
-//! liée par le contexte, par exemple `$management`). Le module d'une étape est facultatif.
+//! Text form of a `DataPath` (`/module:node/list[key='v']/leaf`), with `*` (one step or any key value), `**` (zero or
+//! more steps) and `$variable` (key value bound by the context, for example `$management`). The module
+//! of a step is optional.
 //!
-//! # Évaluation
+//! # Evaluation
 //!
-//! Pure : aucune entrée-sortie, aucune horloge, aucun hasard. Un verdict par règle, dans l'ordre
-//! du jeu ; issue globale = la plus grave. Ajouter une règle ne transforme jamais un `Blocked` en
-//! `Authorized`. Les explications citent des chemins, **jamais une valeur**.
+//! Pure: no I/O, no clock, no randomness. One verdict per rule, in rule-set order;
+//! global outcome = the most severe. Adding a rule never turns a `Blocked` into a `Authorized`.
+//! Explanations cite paths, **never a value**.
 //!
 //! ```
 //! use nos_txn::rules::{global_outcome, Issue, RuleVerdict};
@@ -41,22 +41,22 @@ use crate::errors::RuleError;
 use crate::plan::PlanFingerprint;
 use crate::transaction::PlanTransaction;
 
-/// Droit NACM demandé par défaut pour déroger à une règle.
+/// Default NACM right requested to waive a rule.
 pub const PERMISSION_WAIVER: &str = "nos:derogation";
 
-/// Nombre maximal de règles dans un jeu.
+/// Maximum number of rules in a rule set.
 pub const RULES_MAX: usize = 1000;
 
-/// Nombre maximal d'étapes d'un motif.
+/// Maximum number of steps in a pattern.
 pub const PATTERN_STEPS_MAX: usize = 64;
 
-/// Taille maximale du texte d'un motif (octets).
+/// Maximum size of a pattern text (bytes).
 pub const PATTERN_TEXT_MAX: usize = 4096;
 
-/// Taille maximale d'une justification de dérogation (octets).
+/// Maximum size of a waiver justification (bytes).
 pub const JUSTIFICATION_MAX: usize = 4096;
 
-/// Variable liée à l'interface de management de chaque équipement.
+/// Variable bound to the management interface of each device.
 pub const VARIABLE_MANAGEMENT: &str = "management";
 
 fn invalid_rule(rule: &str, reason: &str) -> RuleError {
@@ -346,14 +346,14 @@ fn captured_variables(pattern: &PathPattern, path: &str) -> Option<BTreeMap<Stri
     Some(vars)
 }
 
-/// Contrôle des droits (NACM). Implémenté par le serveur au-dessus du moteur NACM de `nos-north`
-/// (WP710) ; `nos-txn` ne dépend pas de `nos-north`.
+/// Access rights control (NACM). Implemented by the server on top of the NACM engine of `nos-north`
+/// (WP710); `nos-txn` does not depend on `nos-north`.
 pub trait PermissionControl: Send + Sync {
-    /// `true` si `actor` a le droit nommé `permission` (par exemple [`PERMISSION_WAIVER`]).
+    /// `true` if `actor` has the named right `permission` (for example [`PERMISSION_WAIVER`]).
     fn authorized(&self, actor: &ActorIdentity, permission: &str) -> bool;
 }
 
-/// Motif de chemin compilé.
+/// Compiled path pattern.
 ///
 /// ```no_run
 /// use nos_txn::rules::PathPattern;
@@ -369,13 +369,13 @@ pub struct PathPattern {
 }
 
 impl PathPattern {
-    /// Analyse un motif.
+    /// Parses a pattern.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`RuleError::InvalidExpression`] (`rule` vide : c'est l'appelant qui la remplit) :
-    /// texte vide, non absolu, plus de [`PATTERN_STEPS_MAX`] étapes ou de [`PATTERN_TEXT_MAX`]
-    /// octets, prédicat mal fermé, variable sans nom.
+    /// [`RuleError::InvalidExpression`] (`rule` empty: the caller fills it in):
+    /// empty text, not absolute, more than [`PATTERN_STEPS_MAX`] steps or [`PATTERN_TEXT_MAX`]
+    /// bytes, badly closed predicate, unnamed variable.
     pub fn parse(text: &str) -> Result<PathPattern, RuleError> {
         let invalid = |reason: &str| RuleError::InvalidExpression {
             rule: String::new(),
@@ -399,12 +399,12 @@ impl PathPattern {
         })
     }
 
-    /// Texte d'origine.
+    /// Original text.
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// `true` si `path` (forme texte d'un `DataPath`) correspond, avec `variables`.
+    /// `true` if `path` (text form of a `DataPath`) matches, with `variables`.
     pub fn corresponds(&self, path: &str, variables: &BTreeMap<String, Vec<String>>) -> bool {
         if path.len() > PATTERN_TEXT_MAX {
             return false;
@@ -469,76 +469,76 @@ impl PathPattern {
     }
 }
 
-/// Genre d'une ligne du plan.
+/// Kind of a plan line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OperationKind {
-    /// Création d'un nœud ou d'un sous-arbre.
+    /// Creation of a node or a subtree.
     Creation,
-    /// Changement de valeur ou déplacement.
+    /// Value change or move.
     Modification,
-    /// Suppression d'un nœud ou d'un sous-arbre.
+    /// Deletion of a node or a subtree.
     Deletion,
 }
 
-/// Condition d'une règle.
+/// Condition of a rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConditionRule {
-    /// Une ligne touche un nœud qui correspond au motif, avec une de ces opérations.
+    /// A line touches a node that matches the pattern, with one of these operations.
     Touch {
-        /// Nœuds protégés.
+        /// Protected nodes.
         pattern: PathPattern,
-        /// Opérations interdites.
+        /// Forbidden operations.
         operations: Vec<OperationKind>,
     },
-    /// Une ligne donne à une feuille qui correspond au motif l'une de ces valeurs (texte canonique).
+    /// A line gives a leaf matching the pattern one of these values (canonical text).
     ForbiddenValue {
-        /// Feuilles visées.
+        /// Targeted leaves.
         pattern: PathPattern,
-        /// Valeurs interdites.
+        /// Forbidden values.
         values: Vec<String>,
     },
-    /// Nœuds supprimés / nœuds de la config de base d'un équipement > `percentage_max`.
+    /// Deleted nodes / nodes of a device's base config > `percentage_max`.
     MassDeletion {
-        /// Seuil (1 à 100).
+        /// Threshold (1 to 100).
         percentage_max: u8,
     },
-    /// Plus de `max_devices` équipements touchés en commit direct (sans vagues).
+    /// More than `max_devices` devices touched in direct commit (without waves).
     FleetWithoutWaves {
-        /// Seuil.
+        /// Threshold.
         max_devices: usize,
     },
 }
 
-/// Gravité d'une règle violée.
+/// Severity of a violated rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SeverityLevel {
-    /// Avertissement : le plan passe.
+    /// Warning: the plan passes.
     Warn,
-    /// Blocage : rien n'est envoyé, sauf dérogation.
+    /// Block: nothing is sent, unless waived.
     Blocked,
 }
 
-/// Une règle compilée.
+/// A compiled rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecurityRule {
-    /// Nom unique (`[a-z0-9-]`, 1 à 64).
+    /// Unique name (`[a-z0-9-]`, 1 to 64).
     pub name: String,
-    /// Description pour l'opérateur.
+    /// Description for the operator.
     pub description: String,
-    /// Gravité.
+    /// Severity.
     pub severity: SeverityLevel,
     /// Condition.
     pub condition: ConditionRule,
-    /// Droit qui exempte l'acteur de cette règle (par exemple pour l'AAA).
+    /// Right that exempts the actor from this rule (for example for AAA).
     pub permission_exemption: Option<String>,
-    /// Droit demandé pour déroger.
+    /// Right required to waive.
     pub permission_waiver: String,
 }
 
 impl SecurityRule {
-    /// Évalue la règle sur le plan réel. Pure.
+    /// Evaluates the rule on the real plan. Pure.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `InvalidExpression`, `AbsentContext`.
     ///
@@ -710,56 +710,56 @@ impl SecurityRule {
     }
 }
 
-/// Définition textuelle d'une règle (produite par le lecteur `nos-server` du schéma YAML version
-/// 1). `nos-txn` ne dépend pas de `serde` et ne parse pas le fichier lui-même.
+/// Textual definition of a rule (produced by the reader `nos-server` of the YAML schema, version
+/// 1). `nos-txn` does not depend on `serde` and does not parse the file itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleDefinition {
-    /// Nom.
+    /// Name.
     pub name: String,
     /// Description.
     pub description: String,
-    /// Gravité.
+    /// Severity.
     pub severity: SeverityLevel,
-    /// Genre de condition : `toucher`, `value-interdite`, `deletion-massive`,
+    /// Condition kind: `toucher`, `value-interdite`, `deletion-massive`,
     /// `fleet-without-waves`.
     pub kind: String,
-    /// Motif (texte), pour `toucher` et `value-interdite`.
+    /// Pattern (text), for `toucher` and `value-interdite`.
     pub pattern: Option<String>,
-    /// Opérations (`creation`, `modification`, `deletion`) pour `toucher`.
+    /// Operations (`creation`, `modification`, `deletion`) for `toucher`.
     pub operations: Vec<String>,
-    /// Valeurs pour `value-interdite`.
+    /// Values for `value-interdite`.
     pub values: Vec<String>,
-    /// Seuil pour `deletion-massive` (pourcentage) et `fleet-without-waves` (équipements).
+    /// Threshold for `deletion-massive` (percentage) and `fleet-without-waves` (devices).
     pub threshold: Option<u64>,
-    /// Droit d'exemption.
+    /// Exemption right.
     pub permission_exemption: Option<String>,
-    /// Droit de dérogation (`None` : [`PERMISSION_WAIVER`]).
+    /// Waiver right (`None`: [`PERMISSION_WAIVER`]).
     pub permission_waiver: Option<String>,
 }
 
-/// Mode de déploiement du plan évalué.
+/// Deployment mode of the evaluated plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeploymentMode {
-    /// Commit direct sur tous les équipements.
+    /// Direct commit to all devices.
     CommitDirect,
-    /// Déploiement par vagues.
+    /// Wave-based deployment.
     Waves,
 }
 
-/// Contexte d'un équipement pour les règles.
+/// Context of a device for the rules.
 #[derive(Clone, Default)]
 pub struct DeviceContext {
-    /// Famille (`sros`, `junos`, `eos`…), pour choisir les motifs par marque.
+    /// Family (`sros`, `junos`, `eos`…), to choose patterns per vendor.
     pub family: String,
-    /// Nombre de nœuds de la config de base.
+    /// Number of nodes in the base config.
     pub base_size: usize,
-    /// Interfaces de management déclarées (valeurs de `$management`).
+    /// Declared management interfaces (values of `$management`).
     pub interfaces_management: Vec<String>,
-    /// Adresse de contact de l'équipement (déduction de `$management`).
+    /// Contact address of the device (deduction of `$management`).
     pub contact_address: Option<IpAddr>,
-    /// Config de base (déduction de `$management`).
+    /// Base config (deduction of `$management`).
     pub config_base: Option<DataTree>,
-    /// Autres variables (par exemple `$orchestrateur`).
+    /// Other variables (for example `$orchestrateur`).
     pub variables: BTreeMap<String, Vec<String>>,
 }
 
@@ -779,15 +779,15 @@ impl std::fmt::Debug for DeviceContext {
     }
 }
 
-/// Contexte d'évaluation.
+/// Evaluation context.
 pub struct RuleContext<'a> {
-    /// Acteur (exemptions).
+    /// Actor (exemptions).
     pub actor: Option<&'a ActorIdentity>,
-    /// Droits (exemptions, dérogations).
+    /// Rights (exemptions, waivers).
     pub permissions: Option<&'a dyn PermissionControl>,
-    /// Mode de déploiement.
+    /// Deployment mode.
     pub mode: DeploymentMode,
-    /// Contexte par équipement ; chaque équipement du plan doit y être.
+    /// Per-device context; each device of the plan must be there.
     pub devices: BTreeMap<DeviceId, DeviceContext>,
 }
 
@@ -801,44 +801,44 @@ impl std::fmt::Debug for RuleContext<'_> {
     }
 }
 
-/// Issue d'un verdict.
+/// Outcome of a verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Issue {
-    /// Rien à redire.
+    /// Nothing to report.
     Authorized,
-    /// Le plan passe avec un avertissement (ou un blocage dérogé).
+    /// The plan passes with a warning (or a waived block).
     Warn,
-    /// Rien n'est envoyé.
+    /// Nothing is sent.
     Blocked,
 }
 
-/// Une violation : où, jamais quelle valeur.
+/// A violation: where, never which value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Violation {
-    /// Équipement (`None` pour une règle de flotte).
+    /// Device (`None` for a fleet rule).
     pub device: Option<DeviceId>,
-    /// Indice de la ligne du plan de l'équipement.
+    /// Index of the device's plan line.
     pub line_index: Option<usize>,
-    /// Chemin touché (texte).
+    /// Touched path (text).
     pub path: Option<String>,
-    /// Explication (sans valeur).
+    /// Explanation (without value).
     pub explanation: String,
 }
 
-/// Verdict d'une règle. Violations triées (équipement, indice, chemin).
+/// Verdict of a rule. Violations sorted (device, index, path).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleVerdict {
-    /// Règle.
+    /// Rule.
     pub rule: String,
     /// Issue.
     pub issue: Issue,
     /// Violations.
     pub violations: Vec<Violation>,
-    /// Dérogation retenue (alors `issue` vaut `Warn`).
+    /// Retained waiver (then `issue` equals `Warn`).
     pub waiver: Option<Waiver>,
 }
 
-/// La plus grave des issues ; `Authorized` pour une liste vide.
+/// The most severe of the outcomes; `Authorized` for an empty list.
 ///
 /// ```
 /// use nos_txn::rules::{global_outcome, Issue};
@@ -852,7 +852,7 @@ pub fn global_outcome(verdicts: &[RuleVerdict]) -> Issue {
         .unwrap_or(Issue::Authorized)
 }
 
-/// Noms des règles dont l'issue est `Blocked`, dans l'ordre.
+/// Names of the rules whose outcome is `Blocked`, in order.
 ///
 /// ```
 /// assert!(nos_txn::rules::blocking_rules(&[]).is_empty());
@@ -865,20 +865,20 @@ pub fn blocking_rules(verdicts: &[RuleVerdict]) -> Vec<String> {
         .collect()
 }
 
-/// Dérogation à une règle, liée au plan exact.
+/// Waiver of a rule, bound to the exact plan.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Waiver {
-    /// Règle visée.
+    /// Targeted rule.
     pub rule: String,
-    /// Qui déroge.
+    /// Who waives.
     pub actor: ActorIdentity,
-    /// Auteur du plan, distinct de `actor` ; les deux identités sont auditées.
+    /// Author of the plan, distinct from `actor`; both identities are audited.
     pub author_plan: ActorIdentity,
     /// Pourquoi.
     pub justification: String,
-    /// Empreinte du plan visé (`PlanTransaction::fingerprint`).
+    /// Fingerprint of the targeted plan (`PlanTransaction::fingerprint`).
     pub fingerprint_plan: PlanFingerprint,
-    /// Quand.
+    /// When.
     pub timestamp: Timestamp,
 }
 
@@ -895,11 +895,11 @@ impl std::fmt::Debug for Waiver {
 }
 
 impl Waiver {
-    /// Construit une dérogation après contrôle de la justification (non vide sans espaces, au plus
-    /// [`JUSTIFICATION_MAX`] octets, aucun caractère de contrôle sauf `\n`) et vérification que
-    /// l'acteur diffère de l'auteur du plan.
+    /// Builds a waiver after checking the justification (non-empty without spaces, at most
+    /// [`JUSTIFICATION_MAX`] bytes, no control character except `\n`) and checking that the actor
+    /// differs from the author of the plan.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `JustificationAbsent`.
     pub fn new_value(
@@ -926,7 +926,7 @@ impl Waiver {
         })
     }
 
-    /// Événement d'audit de genre `Waiver` (justification masquée).
+    /// Audit event of kind `Waiver` (justification masked).
     pub fn audit_event(&self) -> AuditEvent {
         use nos_store::audit::{EventKind, EntryListener};
         let actor = ActorIdentity::new_value(&self.actor.user, EntryListener::Internal)
@@ -940,17 +940,17 @@ impl Waiver {
     }
 }
 
-/// Jeu de règles compilé (valeur immuable).
+/// Compiled rule set (immutable value).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleSet {
-    /// Règles, dans l'ordre d'évaluation.
+    /// Rules, in evaluation order.
     pub rules: Vec<SecurityRule>,
-    /// Motifs de déduction de `$management` (avec une variable `$interface`).
+    /// Deduction patterns of `$management` (with a variable `$interface`).
     pub management_address_patterns: Vec<PathPattern>,
 }
 
 impl RuleSet {
-    /// Jeu vide.
+    /// Empty set.
     pub fn empty() -> RuleSet {
         RuleSet {
             rules: Vec::new(),
@@ -958,9 +958,9 @@ impl RuleSet {
         }
     }
 
-    /// Règles fournies d'office : `management-intouchable`, `route-management`, `aaa-protege`,
-    /// `deletion-massive` (30 %), `fleet-without-waves` (50 équipements), avec les motifs de
-    /// Nokia SR OS, Juniper Junos et Arista EOS (modèles natifs) et OpenConfig.
+    /// Rules provided by default: `management-intouchable`, `route-management`, `aaa-protege`,
+    /// `deletion-massive` (30%), `fleet-without-waves` (50 devices), with the patterns of
+    /// Nokia SR OS, Juniper Junos and Arista EOS (native models) and OpenConfig.
     pub fn standard() -> RuleSet {
         let defs = vec![
             def_touch("management-intouchable", "/**/interface[name='mgmt']/**"),
@@ -994,9 +994,9 @@ impl RuleSet {
         Self::compile(defs).unwrap_or_else(|_| Self::empty())
     }
 
-    /// Compile des définitions : tout ou rien.
+    /// Compiles definitions: all or nothing.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `InvalidExpression`, `DuplicateRule`, `TooManyRules`.
     pub fn compile(definitions: Vec<RuleDefinition>) -> Result<RuleSet, RuleError> {
@@ -1095,9 +1095,9 @@ impl RuleSet {
         })
     }
 
-    /// Un verdict par règle, dans l'ordre du jeu. Pure.
+    /// One verdict per rule, in set order. Pure.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
     /// `InvalidExpression`, `AbsentContext`.
     ///
@@ -1183,12 +1183,12 @@ impl RuleSet {
         Ok(verdicts)
     }
 
-    /// Comme [`RuleSet::evaluate`], en retenant les dérogations valides (règle existante, même
-    /// empreinte de plan, droit de dérogation de l'acteur) : un `Blocked` dérogé devient `Warn`.
+    /// As [`RuleSet::evaluate`], retaining valid waivers (existing rule, same plan fingerprint, actor's waiver
+    /// right): a waived `Blocked` becomes `Warn`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Celles d'`evaluate`, `UnknownRule`, `InvalidWaiver`, `InsufficientPermissions`.
+    /// Those of `evaluate`, `UnknownRule`, `InvalidWaiver`, `InsufficientPermissions`.
     pub fn evaluate_with_waivers(
         &self,
         plan: &PlanTransaction,
@@ -1240,21 +1240,21 @@ impl RuleSet {
     }
 }
 
-/// Jeu actif, remplacé d'un coup ; un remplacement invalide garde l'ancien jeu.
+/// Active set, replaced at once; an invalid replacement keeps the old set.
 #[derive(Debug)]
 pub struct RuleRegistry {
     active: RwLock<Arc<RuleSet>>,
 }
 
 impl RuleRegistry {
-    /// Registre avec ce jeu actif.
+    /// Registry with this active set.
     pub fn new(set: RuleSet) -> RuleRegistry {
         RuleRegistry {
             active: RwLock::new(Arc::new(set)),
         }
     }
 
-    /// Le jeu actif (instantané).
+    /// The active set (snapshot).
     pub fn active(&self) -> Arc<RuleSet> {
         match self.active.read() {
             Ok(g) => Arc::clone(&g),
@@ -1262,11 +1262,11 @@ impl RuleRegistry {
         }
     }
 
-    /// Compile puis remplace ; erreur : l'ancien jeu reste actif.
+    /// Compiles then replaces; on error the old set stays active.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Celles de [`RuleSet::compile`].
+    /// Those of [`RuleSet::compile`].
     pub fn replace(&self, _definitions: Vec<RuleDefinition>) -> Result<(), RuleError> {
         let set = RuleSet::compile(_definitions)?;
         match self.active.write() {

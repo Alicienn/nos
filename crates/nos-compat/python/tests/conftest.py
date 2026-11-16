@@ -28,7 +28,7 @@ from pathlib import Path
 import grpc
 import pytest
 
-# Le paquet `ncs` est dans `crates/nos-compat/python` (dossier parent de `tests`).
+# The package `ncs` is in `crates/nos-compat/python` (parent folder of `tests`).
 _PYTHON_ROOT = str(Path(__file__).resolve().parent.parent)
 if _PYTHON_ROOT not in sys.path:
     sys.path.insert(0, _PYTHON_ROOT)
@@ -40,7 +40,7 @@ from ncs._proto import pont_python_pb2 as problem  # noqa: E402
 _SERVICE = "nos.pont.v1.Serveur"
 _TOKEN_METADATA = "nos-jeton"
 
-# Appels qui doivent citer l'identifiant d'une transaction ouverte.
+# Calls that must cite the identifier of an open transaction.
 _TRANSACTION_CALLS = frozenset(
     ["CloseTransaction", "Read", "Write", "Create", "Delete", "Exists", "ListKeys", "Schema",
      "ApplyTemplate", "Validate", "Apply", "Abandon"]
@@ -116,7 +116,7 @@ class FauxServeur(object):
     def __init__(self, folder):
         self.folder = folder
         self.path = os.path.join(folder, "p.sock")
-        # `NOS_PONT_ADRESSE` : le chemin de la socket Unix (sans prefixe).
+        # `NOS_PONT_ADRESSE`: the path of the Unix socket (without prefix).
         self.address = self.path
         self.jeton = secrets.token_hex(32)  # 64 caracteres hexadecimaux, comme le vrai jeton
         self.vm = "vm-test"
@@ -149,7 +149,7 @@ class FauxServeur(object):
         if self._server.add_insecure_port("unix:" + self.path) == 0:
             raise RuntimeError("le faux serveur n'a pas pu ouvrir sa socket Unix")
 
-    # ------------------------------------------------------------------ cycle de vie
+    # ------------------------------------------------------------------ life cycle
 
     def start(self):
         self._server.start()
@@ -160,7 +160,7 @@ class FauxServeur(object):
         self._callback_queue.put(None)
         self._server.stop(0).wait(5)
 
-    # ------------------------------------------------------------------ interface de test
+    # ------------------------------------------------------------------ test interface
 
     @property
     def sessions_open(self):
@@ -327,7 +327,7 @@ class FauxServeur(object):
         response.error.message = message
         return response
 
-    # -- sessions et transactions
+    # -- sessions and transactions
 
     def _rpc_Hello(self, request, context):
         response = problem.BonjourReponse(version_protocole=1, emulated_ncs_version="6.1.21")
@@ -372,7 +372,7 @@ class FauxServeur(object):
         self._abandonnees.add(identifiant)
         return problem.AbandonnerReponse()
 
-    # -- donnees
+    # -- data
 
     def _exists(self, path):
         return path in self.data or any(
@@ -435,7 +435,7 @@ class FauxServeur(object):
         self.commits += 1
         return problem.AppliquerReponse()
 
-    # ------------------------------------------------------------------ flux Rappels
+    # ------------------------------------------------------------------ Callbacks flow
 
     def _flow(self, iterateur, context):
         valid, _ = self._valid_token(context)
@@ -494,7 +494,7 @@ def _reset_bridge():
     try:
         pont.reset()
     except NotImplementedError:
-        # Squelette de WP602 : rien a remettre a zero ; le test echouera sur le vrai appel.
+        # WP602 stub: nothing to reset; the test will fail on the real call.
         pass
 
 
