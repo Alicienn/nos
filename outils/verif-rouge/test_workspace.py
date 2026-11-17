@@ -18,6 +18,12 @@ ALLOWED = {
     "openraft", "tracing", "tracing-subscriber", "opentelemetry", "prometheus", "thiserror", "anyhow", "serde",
     "serde_json", "yaml_serde", "sha2", "aes-gcm", "argon2", "x509-parser", "rcgen", "tar", "flate2", "gix",
     "proptest", "criterion", "hyper", "opentelemetry-otlp", "tracing-opentelemetry",
+    # Human exception to the brief (DECISIONS.md, 2026-11-11): TLS of tokio and HTTP server of hyper 1.x.
+    "tokio-rustls", "hyper-util",
+    # Human decision of 2026-11-17 (DECISIONS.md): regex, tower, rustls-pki-types, tokio-stream, opentelemetry_sdk.
+    "regex", "tower", "rustls-pki-types", "tokio-stream", "opentelemetry_sdk",
+    # Human decision of 2026-11-17 (DECISIONS.md): HTTP bodies of the RESTCONF client (WP1101).
+    "bytes", "http-body-util",
 }
 TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 
@@ -128,9 +134,13 @@ def test_test_tools():
         benches = crate(c).get("bench", [])
         assert benches and all(b.get("harness") is False for b in benches), c
     nextest = read(".config/nextest.toml")["profile"]
-    # Exact filter (see the comments of .config/nextest.toml): excludes the banc_* binaries, and the criterion bench
-    # of nos-store that makes the filter valid as long as no banc_*.rs file exists.
-    assert nextest["default"]["default-filter"] == r"not binary_id(/::banc_[^:]*$|^nos-store::bench\/stockage$/)"
+    # Exact filter (see the comments of .config/nextest.toml): excludes the banc_* binaries, the criterion bench
+    # of nos-store that makes the filter valid as long as no banc_*.rs file exists (renamed "storage" in J9), and
+    # the 414 s archive test moved to the banc profile (DECISIONS.md, 2026-11-15).
+    assert nextest["default"]["default-filter"] == (
+        r"not (binary_id(/::banc_[^:]*$|^nos-store::bench\/(stockage|storage)$/)"
+        r" | test(=loader::tests::archive_limit_files_loaded_and_measured))"
+    )
     assert nextest["banc"]["default-filter"] == "all()"
     fuzz = read("fuzz/Cargo.toml")
     assert fuzz["package"]["metadata"]["cargo-fuzz"] is True
@@ -164,7 +174,9 @@ def test_security():
     for d in ("argon2", "x509-parser"):
         assert d in dep_table("nos-north")
     for c in CRATES:
-        assert "rcgen" not in dep_table(c), c
+        # nos-testkit is a test crate: rcgen in its [dependencies] is allowed (DECISIONS.md, 2026-11-17).
+        if c != "nos-testkit":
+            assert "rcgen" not in dep_table(c), c
         assert "rcgen" not in dep_table(c, "build-dependencies"), c
     assert "rcgen" in dep_table("nos-north", "dev-dependencies")
 
