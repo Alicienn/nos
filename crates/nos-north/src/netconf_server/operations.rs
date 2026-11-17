@@ -1878,7 +1878,7 @@ impl std::fmt::Debug for OperationsNetconf {
 }
 
 impl RpcProcessing for OperationsNetconf {
-    /// Parses the `<rpc>` ([`parse_rpc`]), calls the [`Core`](crate::tls::Coeur) with the identity
+    /// Parses the `<rpc>` ([`parse_rpc`]), calls the [`Core`](crate::tls::Core) with the identity
     /// of the session, writes the `<rpc-reply>`. Body: WP416.
     fn process_rpc<'a>(&'a self, rpc: &'a [u8], session: &'a InfoSession) -> FutureRpc<'a> {
         Box::pin(async move {

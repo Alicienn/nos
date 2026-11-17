@@ -15,7 +15,7 @@
 //! # What M1 does and does not do
 //!
 //! M1 **reads** the extensions and checks their form at `compile()` (extension defined, argument
-//! present or absent according to the definition: [`YangError::InvalidExtension`](crate::erreurs::ErreurYang::ExtensionInvalide)). It interprets only
+//! present or absent according to the definition: [`YangError::InvalidExtension`]). It interprets only
 //! `servicepoint`; any other extension is only listed, with no effect on the
 //! schema or on the context fingerprint.
 //!
@@ -328,7 +328,7 @@ impl<'c> NodeSchema<'c> {
 
 impl YangContext {
     /// All schema nodes that carry the extension (`module` = module that defines it, `name` =
-    /// local name), **in ascending order of [`SchemaNodeId::rank`](crate::contexte::IdNoeudSchema::rang)**
+    /// local name), **in ascending order of [`SchemaNodeId::rank`](crate::context::SchemaNodeId::rank)**
     /// (document order, deterministic). Empty if no node carries it, or if the module is
     /// unknown (never an error).
     ///

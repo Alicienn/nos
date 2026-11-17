@@ -16,7 +16,7 @@
 //! # Chaining
 //!
 //! `fingerprint(N) = SHA-256("nos-audit-v1" | fingerprint(N-1) | bytes of entry N without its two
-//! fingerprint fields)`, with `fingerprint(0) =` [`Empreinte::ZERO`]. The encoding of an entry is
+//! fingerprint fields)`, with `fingerprint(0) =` [`Fingerprint::ZERO`]. The encoding of an entry is
 //! deterministic ([`AuditEntry::fingerprint_expected`]).
 //!
 //! # Masking

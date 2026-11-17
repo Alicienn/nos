@@ -15,7 +15,7 @@
 //!     name: "ex-types".to_owned(),
 //!     revision: Some("2024-01-10".to_owned()),
 //! };
-//! assert_eq!(e.to_string(), "module YANG introuvable : ex-types@2024-01-10");
+//! assert_eq!(e.to_string(), "YANG module not found: ex-types@2024-01-10");
 //! ```
 
 use std::path::PathBuf;
@@ -206,7 +206,7 @@ pub enum YangError {
 /// ```
 /// use nos_yang::errors::ExtensionReason;
 ///
-/// assert_eq!(ExtensionReason::NotDefined.to_string(), "extension non définie");
+/// assert_eq!(ExtensionReason::NotDefined.to_string(), "undefined extension");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExtensionReason {
