@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Seuils de couverture et de mutation par crate (WP020).
+"""Per-crate coverage and mutation thresholds (WP020).
 
-Usage :
+Usage:
   seuils.py couverture <llvm-cov.json> [--config <project.yaml>]
   seuils.py mutation <outcomes.json> [--config <project.yaml>]
   seuils.py seuil <couverture|mutation> <crate> [--config <project.yaml>]
-Option commune : --racine <dossier> (racine du dépôt, défaut : dossier courant). Seuls les fichiers
-`crates/<crate>/src/**` et `crates/<crate>/python/ncs/**` **sous cette racine** comptent ; le reste est ignoré.
+Common option: --racine <folder> (repository root, default: current folder). Only the files
+`crates/<crate>/src/**` and `crates/<crate>/python/ncs/**` **under this root** count; everything else is ignored.
 
-Les seuils viennent de la section `seuils` de agentwork/config/project.yaml (lue avec agentwork/awlib/config.py),
-jamais du code. Bibliothèque standard seulement.
+The thresholds come from the `seuils` section of agentwork/config/project.yaml (read with agentwork/awlib/config.py),
+never from the code. Standard library only.
 
-Codes de sortie : 0 chaque crate atteint son seuil ; 1 au moins une crate est sous son seuil (elle est nommée) ;
-2 entrée illisible (fichier absent, JSON cassé, configuration incomplète, usage).
+Exit codes: 0 every crate reaches its threshold; 1 at least one crate is below its threshold (it is named);
+2 unreadable input (missing file, broken JSON, incomplete configuration, usage).
 
-Une crate sans ligne mesurable (couverture) ou sans mutant viable (mutation) est « non mesurée » : pas d'échec.
+A crate with no measurable line (coverage) or no viable mutant (mutation) is "not measured": not a failure.
 """
 
 from __future__ import annotations
@@ -27,32 +27,32 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-ICI = os.path.dirname(os.path.abspath(__file__))
-DEPOT = os.path.abspath(os.path.join(ICI, "..", ".."))
-CONFIG_PAR_DEFAUT = os.path.join(DEPOT, "agentwork", "config", "project.yaml")
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+DEFAULT_CONFIG = os.path.join(REPO_ROOT, "agentwork", "config", "project.yaml")
 
-# Fichiers de sécurité et de réplication, jugés au seuil de mutation du cœur (CATALOGUE / WP020).
-# Un motif se termine par « / » pour désigner un dossier entier.
-FICHIERS_SENSIBLES = (
+# Security and replication files, judged at the core mutation threshold (CATALOGUE / WP020).
+# A pattern ending in "/" designates a whole folder.
+SENSITIVE_FILES = (
     "nos-north/src/tls.rs",
     "nos-north/src/nacm.rs",
-    "nos-north/src/utilisateurs.rs",
-    "nos-devices/src/identifiants.rs",
+    "nos-north/src/users.rs",
+    "nos-devices/src/identifiers.rs",
     "nos-store/src/replication/",
 )
 
-RE_FICHIER_CRATE = re.compile(r"^crates/([^/]+)/(src/.*|python/ncs/.*)$")
+RE_CRATE_FILE = re.compile(r"^crates/([^/]+)/(src/.*|python/ncs/.*)$")
 
 
-class ErreurEntree(Exception):
-    """Entrée ou configuration illisible (code 2)."""
+class InputError(Exception):
+    """Unreadable input or configuration (exit code 2)."""
 
 
 # --------------------------------------------------------------------------- configuration
 
 
-def _charger_awlib():
-    sys.path.insert(0, os.path.join(DEPOT, "agentwork"))
+def _load_awlib():
+    sys.path.insert(0, os.path.join(REPO_ROOT, "agentwork"))
     try:
         from awlib import config as awconfig  # type: ignore
     finally:
@@ -60,44 +60,44 @@ def _charger_awlib():
     return awconfig
 
 
-def charger_seuils(chemin: str) -> Dict[str, Any]:
-    """Section `seuils` de project.yaml, vérifiée."""
-    if not os.path.isfile(chemin):
-        raise ErreurEntree(f"configuration absente : {chemin}")
+def load_thresholds(path: str) -> Dict[str, Any]:
+    """The `seuils` section of project.yaml, validated."""
+    if not os.path.isfile(path):
+        raise InputError(f"configuration missing: {path}")
     try:
-        cfg = _charger_awlib().load_project_config(Path(chemin))
+        cfg = _load_awlib().load_project_config(Path(path))
     except (OSError, ValueError) as e:
-        raise ErreurEntree(f"configuration illisible : {chemin} ({e})") from e
+        raise InputError(f"configuration unreadable: {path} ({e})") from e
     s = cfg.get("seuils")
     if not isinstance(s, dict):
-        raise ErreurEntree(f"section `seuils` absente de {chemin}")
-    sortie: Dict[str, Any] = {}
-    coeur = s.get("crates_coeur")
-    if not isinstance(coeur, list) or not coeur:
-        raise ErreurEntree("seuils.crates_coeur doit être une liste non vide")
-    sortie["crates_coeur"] = [str(c) for c in coeur]
-    for cle in ("mutation_coeur", "mutation_autres", "couverture_lignes_coeur", "couverture_lignes_autres"):
-        v = s.get(cle)
+        raise InputError(f"section `seuils` missing from {path}")
+    result: Dict[str, Any] = {}
+    core = s.get("crates_coeur")
+    if not isinstance(core, list) or not core:
+        raise InputError("seuils.crates_coeur must be a non-empty list")
+    result["crates_coeur"] = [str(c) for c in core]
+    for key in ("mutation_coeur", "mutation_autres", "couverture_lignes_coeur", "couverture_lignes_autres"):
+        v = s.get(key)
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1:
-            raise ErreurEntree(f"seuils.{cle} doit être un nombre entre 0 et 1")
-        sortie[cle] = Fraction(str(v))
-    return sortie
+            raise InputError(f"seuils.{key} must be a number between 0 and 1")
+        result[key] = Fraction(str(v))
+    return result
 
 
-def seuil_de(seuils: Dict[str, Any], genre: str, crate: str) -> Fraction:
-    coeur = crate in seuils["crates_coeur"]
-    if genre == "couverture":
-        return seuils["couverture_lignes_coeur" if coeur else "couverture_lignes_autres"]
-    return seuils["mutation_coeur" if coeur else "mutation_autres"]
+def threshold_for(thresholds: Dict[str, Any], kind: str, crate: str) -> Fraction:
+    core = crate in thresholds["crates_coeur"]
+    if kind == "couverture":
+        return thresholds["couverture_lignes_coeur" if core else "couverture_lignes_autres"]
+    return thresholds["mutation_coeur" if core else "mutation_autres"]
 
 
 # --------------------------------------------------------------------------- attribution
 
 
-def relatif(chemin: str, racine: str) -> Optional[str]:
-    """Chemin relatif à la racine du dépôt, ou None si le fichier est hors dépôt (`~/.cargo/...`, `/rustc/...`)."""
-    p = chemin.replace("\\", "/")
-    r = racine.replace("\\", "/").rstrip("/")
+def relative_path(path: str, root: str) -> Optional[str]:
+    """Path relative to the repository root, or None if the file is outside the repository (`~/.cargo/...`, `/rustc/...`)."""
+    p = path.replace("\\", "/")
+    r = root.replace("\\", "/").rstrip("/")
     if p.startswith("/") or re.match(r"^[A-Za-z]:/", p):
         if not p.startswith(r + "/"):
             return None
@@ -107,190 +107,190 @@ def relatif(chemin: str, racine: str) -> Optional[str]:
     return None if p.startswith("../") or "/../" in p else p
 
 
-def crate_du_fichier(chemin: str) -> Optional[str]:
-    """Crate d'un chemin **relatif à la racine du dépôt** (ancré : `crates/<crate>/src/...`)."""
-    m = RE_FICHIER_CRATE.match(chemin)
+def crate_of_file(path: str) -> Optional[str]:
+    """Crate of a path **relative to the repository root** (anchored: `crates/<crate>/src/...`)."""
+    m = RE_CRATE_FILE.match(path)
     return m.group(1) if m else None
 
 
-def groupe_sensible(chemin: str) -> Optional[str]:
-    """Nom du groupe sensible auquel appartient le fichier, ou None."""
-    p = chemin
-    for motif in FICHIERS_SENSIBLES:
-        if motif.endswith("/"):
-            if p.startswith(f"crates/{motif}"):
-                return motif.rstrip("/") + "/**"
-        elif p == f"crates/{motif}":
-            return motif
+def sensitive_group(path: str) -> Optional[str]:
+    """Name of the sensitive group the file belongs to, or None."""
+    p = path
+    for pattern in SENSITIVE_FILES:
+        if pattern.endswith("/"):
+            if p.startswith(f"crates/{pattern}"):
+                return pattern.rstrip("/") + "/**"
+        elif p == f"crates/{pattern}":
+            return pattern
     return None
 
 
-# --------------------------------------------------------------------------- lecture des entrées
+# --------------------------------------------------------------------------- reading the inputs
 
 
-def _lire_json(chemin: str) -> Any:
+def _read_json(path: str) -> Any:
     try:
-        with open(chemin, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
     except OSError as e:
-        raise ErreurEntree(f"fichier illisible : {chemin} ({e.strerror or e})") from e
+        raise InputError(f"file unreadable: {path} ({e.strerror or e})") from e
     except ValueError as e:
-        raise ErreurEntree(f"JSON invalide : {chemin} ({e})") from e
+        raise InputError(f"invalid JSON: {path} ({e})") from e
 
 
-def lire_couverture(chemin: str, racine: str) -> Tuple[List[Tuple[str, int, int]], int]:
-    """Liste (fichier, lignes, lignes couvertes) du JSON de `cargo llvm-cov --json --summary-only`."""
-    doc = _lire_json(chemin)
+def read_coverage(path: str, root: str) -> Tuple[List[Tuple[str, int, int]], int]:
+    """List of (file, lines, covered lines) from the JSON of `cargo llvm-cov --json --summary-only`."""
+    doc = _read_json(path)
     if not isinstance(doc, dict) or not isinstance(doc.get("data"), list):
-        raise ErreurEntree(f"{chemin} n'est pas un export llvm-cov (clé `data` absente)")
-    sortie: List[Tuple[str, int, int]] = []
-    ecartes = 0
-    for bloc in doc["data"]:
-        fichiers = bloc.get("files") if isinstance(bloc, dict) else None
-        if not isinstance(fichiers, list):
-            raise ErreurEntree(f"{chemin} : bloc `data` sans liste `files`")
-        for f in fichiers:
+        raise InputError(f"{path} is not an llvm-cov export (key `data` missing)")
+    result: List[Tuple[str, int, int]] = []
+    discarded = 0
+    for block in doc["data"]:
+        files = block.get("files") if isinstance(block, dict) else None
+        if not isinstance(files, list):
+            raise InputError(f"{path}: `data` block without a `files` list")
+        for f in files:
             try:
-                lignes = f["summary"]["lines"]
-                rel = relatif(str(f["filename"]), racine)
+                lines = f["summary"]["lines"]
+                rel = relative_path(str(f["filename"]), root)
                 if rel is not None:
-                    sortie.append((rel, int(lignes["count"]), int(lignes["covered"])))
+                    result.append((rel, int(lines["count"]), int(lines["covered"])))
                 else:
-                    ecartes += 1
+                    discarded += 1
             except (KeyError, TypeError, ValueError) as e:
-                raise ErreurEntree(f"{chemin} : fichier sans résumé de lignes ({e})") from e
-    return sortie, ecartes
+                raise InputError(f"{path}: file without a line summary ({e})") from e
+    return result, discarded
 
 
-def lire_mutants(chemin: str, racine: str) -> Tuple[List[Tuple[str, str]], int]:
-    """Liste (fichier, résumé) des mutants de `outcomes.json` de cargo-mutants (le scénario `Baseline` est ignoré)."""
-    doc = _lire_json(chemin)
+def read_mutants(path: str, root: str) -> Tuple[List[Tuple[str, str]], int]:
+    """List of (file, summary) of the mutants in a cargo-mutants `outcomes.json` (the `Baseline` scenario is ignored)."""
+    doc = _read_json(path)
     if not isinstance(doc, dict) or not isinstance(doc.get("outcomes"), list):
-        raise ErreurEntree(f"{chemin} n'est pas un `outcomes.json` de cargo-mutants (clé `outcomes` absente)")
-    sortie: List[Tuple[str, str]] = []
-    ecartes = 0
+        raise InputError(f"{path} is not a cargo-mutants `outcomes.json` (key `outcomes` missing)")
+    result: List[Tuple[str, str]] = []
+    discarded = 0
     for o in doc["outcomes"]:
         if not isinstance(o, dict):
-            raise ErreurEntree(f"{chemin} : résultat de mutant illisible")
+            raise InputError(f"{path}: unreadable mutant result")
         scenario = o.get("scenario")
         if not isinstance(scenario, dict) or "Mutant" not in scenario:
             continue  # Baseline
         mutant = scenario["Mutant"]
         if not isinstance(mutant, dict) or "file" not in mutant:
-            raise ErreurEntree(f"{chemin} : mutant sans fichier")
-        rel = relatif(str(mutant["file"]), racine)
+            raise InputError(f"{path}: mutant without a file")
+        rel = relative_path(str(mutant["file"]), root)
         if rel is not None:
-            sortie.append((rel, str(o.get("summary", ""))))
+            result.append((rel, str(o.get("summary", ""))))
         else:
-            ecartes += 1
-    return sortie, ecartes
+            discarded += 1
+    return result, discarded
 
 
-# --------------------------------------------------------------------------- calculs
+# --------------------------------------------------------------------------- computations
 
 
-Ligne = Tuple[str, int, int, Fraction]  # nom, valeur, total, seuil ; total 0 = non mesuré
+Row = Tuple[str, int, int, Fraction]  # name, value, total, threshold; total 0 = not measured
 
 
-def calculer_couverture(entrees: List[Tuple[str, int, int]], seuils: Dict[str, Any]) -> List[Ligne]:
-    par_crate: Dict[str, List[int]] = {}
-    for fichier, total, couvert in entrees:
-        crate = crate_du_fichier(fichier)
+def compute_coverage(entries: List[Tuple[str, int, int]], thresholds: Dict[str, Any]) -> List[Row]:
+    per_crate: Dict[str, List[int]] = {}
+    for file, total, covered in entries:
+        crate = crate_of_file(file)
         if crate is None:
             continue
-        acc = par_crate.setdefault(crate, [0, 0])
-        acc[0] += couvert
+        acc = per_crate.setdefault(crate, [0, 0])
+        acc[0] += covered
         acc[1] += total
     return [
-        (crate, c, t, seuil_de(seuils, "couverture", crate)) for crate, (c, t) in sorted(par_crate.items())
+        (crate, c, t, threshold_for(thresholds, "couverture", crate)) for crate, (c, t) in sorted(per_crate.items())
     ]
 
 
-def mutants_tues(resume: str) -> Optional[bool]:
-    """Vrai si tué (délai compris), faux si manqué, None si non viable ou inconnu."""
-    if resume in ("CaughtMutant", "Timeout"):
+def mutant_killed(summary: str) -> Optional[bool]:
+    """True if killed (timeouts included), False if missed, None if unviable or unknown."""
+    if summary in ("CaughtMutant", "Timeout"):
         return True
-    if resume == "MissedMutant":
+    if summary == "MissedMutant":
         return False
     return None
 
 
-def calculer_mutation(entrees: List[Tuple[str, str]], seuils: Dict[str, Any]) -> List[Ligne]:
+def compute_mutation(entries: List[Tuple[str, str]], thresholds: Dict[str, Any]) -> List[Row]:
     crates: Dict[str, List[int]] = {}
-    sensibles: Dict[str, List[int]] = {}
-    for fichier, resume in entrees:
-        tue = mutants_tues(resume)
-        if tue is None:
+    sensitive: Dict[str, List[int]] = {}
+    for file, summary in entries:
+        killed = mutant_killed(summary)
+        if killed is None:
             continue
-        crate = crate_du_fichier(fichier)
+        crate = crate_of_file(file)
         if crate is None:
             continue
         acc = crates.setdefault(crate, [0, 0])
         acc[1] += 1
-        acc[0] += 1 if tue else 0
-        groupe = groupe_sensible(fichier)
-        if groupe is not None:
-            g = sensibles.setdefault(groupe, [0, 0])
+        acc[0] += 1 if killed else 0
+        group = sensitive_group(file)
+        if group is not None:
+            g = sensitive.setdefault(group, [0, 0])
             g[1] += 1
-            g[0] += 1 if tue else 0
-    lignes = [(c, v[0], v[1], seuil_de(seuils, "mutation", c)) for c, v in sorted(crates.items())]
-    lignes += [(g, v[0], v[1], seuils["mutation_coeur"]) for g, v in sorted(sensibles.items())]
-    return lignes
+            g[0] += 1 if killed else 0
+    rows = [(c, v[0], v[1], threshold_for(thresholds, "mutation", c)) for c, v in sorted(crates.items())]
+    rows += [(g, v[0], v[1], thresholds["mutation_coeur"]) for g, v in sorted(sensitive.items())]
+    return rows
 
 
-def controler_attribution(gardes: int, ecartes: int, lignes: List[Ligne], racine: str) -> None:
-    """Refuse (code 2) une entrée qui contient des fichiers dont aucun n'est attribué à une crate sous `crates/`.
+def check_attribution(kept: int, discarded: int, rows: List[Row], root: str) -> None:
+    """Reject (code 2) an input that contains files none of which is attributed to a crate under `crates/`.
 
-    Sans aucun fichier ni mutant, le résultat reste « non mesurée » ; avec des fichiers tous écartés (hors racine,
-    mauvais `--racine`, lien symbolique) ou hors `crates/<crate>/src`, « OK » serait une fausse assurance."""
-    total = gardes + ecartes
-    if total > 0 and not lignes:
-        raise ErreurEntree(
-            f"{total} fichier(s) ou mutant(s) lus, {ecartes} écarté(s) hors de la racine {racine}, "
-            f"aucun n'est attribué à une crate (crates/<crate>/src ou python/ncs) : vérifier --racine ou les chemins"
+    With no file and no mutant at all, the result stays "not measured"; with files that were all discarded (outside
+    the root, wrong `--racine`, symbolic link) or outside `crates/<crate>/src`, "OK" would be a false assurance."""
+    total = kept + discarded
+    if total > 0 and not rows:
+        raise InputError(
+            f"{total} file(s) or mutant(s) read, {discarded} discarded outside the root {root}, "
+            f"none is attributed to a crate (crates/<crate>/src or python/ncs): check --racine or the paths"
         )
 
 
-def avertir_mutants(entrees: List[Tuple[str, str]]) -> None:
-    """Avertit (sortie d'erreur) des mutants dont le résumé n'est ni tué, ni manqué, ni non viable : ils sont ignorés."""
-    inconnus: Dict[str, List[str]] = {}
-    for fichier, resume in entrees:
-        if resume not in ("CaughtMutant", "Timeout", "MissedMutant", "Unviable"):
-            inconnus.setdefault(resume or "(vide)", []).append(fichier)
-    for resume, fichiers in sorted(inconnus.items()):
-        exemples = ", ".join(sorted(set(fichiers))[:3])
+def warn_mutants(entries: List[Tuple[str, str]]) -> None:
+    """Warn (on the error output) about mutants whose summary is neither killed, missed nor unviable: they are ignored."""
+    unknown: Dict[str, List[str]] = {}
+    for file, summary in entries:
+        if summary not in ("CaughtMutant", "Timeout", "MissedMutant", "Unviable"):
+            unknown.setdefault(summary or "(empty)", []).append(file)
+    for summary, files in sorted(unknown.items()):
+        examples = ", ".join(sorted(set(files))[:3])
         print(
-            f"AVERTISSEMENT : {len(fichiers)} mutant(s) au résumé `{resume}` ignoré(s) du calcul (exemples : {exemples})",
+            f"WARNING: {len(files)} mutant(s) with summary `{summary}` ignored in the computation (examples: {examples})",
             file=sys.stderr,
         )
 
 
-def _crates_vues_sans_mutant_viable(entrees: List[Tuple[str, str]], seuils: Dict[str, Any]) -> List[Ligne]:
-    vues = {crate_du_fichier(f) for f, _ in entrees} - {None}
-    return [(c, 0, 0, seuil_de(seuils, "mutation", c)) for c in sorted(vues)]  # type: ignore[arg-type]
+def _crates_seen_without_viable_mutant(entries: List[Tuple[str, str]], thresholds: Dict[str, Any]) -> List[Row]:
+    seen = {crate_of_file(f) for f, _ in entries} - {None}
+    return [(c, 0, 0, threshold_for(thresholds, "mutation", c)) for c in sorted(seen)]  # type: ignore[arg-type]
 
 
 def _pct(x: Fraction) -> str:
     return f"{float(x) * 100:.1f} %"
 
 
-def afficher(genre: str, lignes: List[Ligne]) -> List[str]:
-    """Imprime le tableau ; renvoie les noms des lignes sous leur seuil."""
-    unite = "lignes" if genre == "couverture" else "mutants"
-    print(f"{'crate / groupe':<34} {unite:>15} {'taux':>9} {'seuil':>9}  état")
-    fautives: List[str] = []
-    for nom, v, t, seuil in lignes:
+def display(kind: str, rows: List[Row]) -> List[str]:
+    """Print the table; return the names of the rows below their threshold."""
+    unit = "lines" if kind == "couverture" else "mutants"
+    print(f"{'crate / group':<34} {unit:>15} {'rate':>9} {'threshold':>9}  status")
+    failing: List[str] = []
+    for name, v, t, threshold in rows:
         if t == 0:
-            print(f"{nom:<34} {'0 / 0':>15} {'-':>9} {_pct(seuil):>9}  non mesurée")
+            print(f"{name:<34} {'0 / 0':>15} {'-':>9} {_pct(threshold):>9}  not measured")
             continue
-        ok = Fraction(v, t) >= seuil
+        ok = Fraction(v, t) >= threshold
         if not ok:
-            fautives.append(nom)
-        print(f"{nom:<34} {f'{v} / {t}':>15} {_pct(Fraction(v, t)):>9} {_pct(seuil):>9}  {'ok' if ok else 'SOUS LE SEUIL'}")
-    return fautives
+            failing.append(name)
+        print(f"{name:<34} {f'{v} / {t}':>15} {_pct(Fraction(v, t)):>9} {_pct(threshold):>9}  {'ok' if ok else 'BELOW THRESHOLD'}")
+    return failing
 
 
-# --------------------------------------------------------------------------- ligne de commande
+# --------------------------------------------------------------------------- command line
 
 
 def _usage() -> int:
@@ -300,50 +300,50 @@ def _usage() -> int:
 
 def main(argv: List[str]) -> int:
     args = list(argv)
-    config = CONFIG_PAR_DEFAUT
+    config = DEFAULT_CONFIG
     if "--config" in args:
         i = args.index("--config")
         if i + 1 >= len(args):
             return _usage()
         config = args[i + 1]
         del args[i : i + 2]
-    racine = os.getcwd()
+    root = os.getcwd()
     if "--racine" in args:
         i = args.index("--racine")
         if i + 1 >= len(args):
             return _usage()
-        racine = args[i + 1]
+        root = args[i + 1]
         del args[i : i + 2]
     if not args:
         return _usage()
-    commande, reste = args[0], args[1:]
+    command, rest = args[0], args[1:]
     try:
-        seuils = charger_seuils(config)
-        if commande == "seuil" and len(reste) == 2 and reste[0] in ("couverture", "mutation"):
-            print(f"{float(seuil_de(seuils, reste[0], reste[1]) * 100):g}")
+        thresholds = load_thresholds(config)
+        if command == "seuil" and len(rest) == 2 and rest[0] in ("couverture", "mutation"):
+            print(f"{float(threshold_for(thresholds, rest[0], rest[1]) * 100):g}")
             return 0
-        if commande == "couverture" and len(reste) == 1:
-            entrees_c, ecartes = lire_couverture(reste[0], racine)
-            lignes = calculer_couverture(entrees_c, seuils)
-            controler_attribution(len(entrees_c), ecartes, lignes, racine)
-        elif commande == "mutation" and len(reste) == 1:
-            entrees, ecartes = lire_mutants(reste[0], racine)
-            avertir_mutants(entrees)
-            lignes = calculer_mutation(entrees, seuils)
-            deja = {n for n, _, _, _ in lignes}
-            controler_attribution(len(entrees), ecartes, lignes + _crates_vues_sans_mutant_viable(entrees, seuils), racine)
-            lignes += [x for x in _crates_vues_sans_mutant_viable(entrees, seuils) if x[0] not in deja]
-            lignes.sort(key=lambda x: (x[0].count("/") > 0, x[0]))
+        if command == "couverture" and len(rest) == 1:
+            coverage_entries, discarded = read_coverage(rest[0], root)
+            rows = compute_coverage(coverage_entries, thresholds)
+            check_attribution(len(coverage_entries), discarded, rows, root)
+        elif command == "mutation" and len(rest) == 1:
+            entries, discarded = read_mutants(rest[0], root)
+            warn_mutants(entries)
+            rows = compute_mutation(entries, thresholds)
+            already = {n for n, _, _, _ in rows}
+            check_attribution(len(entries), discarded, rows + _crates_seen_without_viable_mutant(entries, thresholds), root)
+            rows += [x for x in _crates_seen_without_viable_mutant(entries, thresholds) if x[0] not in already]
+            rows.sort(key=lambda x: (x[0].count("/") > 0, x[0]))
         else:
             return _usage()
-    except ErreurEntree as e:
-        print(f"seuils.py : {e}", file=sys.stderr)
+    except InputError as e:
+        print(f"seuils.py: {e}", file=sys.stderr)
         return 2
-    fautives = afficher(commande, lignes)
-    if fautives:
-        print(f"ECHEC : sous le seuil : {', '.join(fautives)}")
+    failing = display(command, rows)
+    if failing:
+        print(f"FAILURE: below threshold: {', '.join(failing)}")
         return 1
-    print("OK : tous les seuils sont atteints.")
+    print("OK: all thresholds are met.")
     return 0
 
 
