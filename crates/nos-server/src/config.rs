@@ -448,31 +448,31 @@ fn lsa_find_secret_key(value: &yaml_serde::Value) -> Option<String> {
 pub fn parse_lsa_section(value: &yaml_serde::Value) -> Result<LsaConfig> {
     if let Some(name) = lsa_find_secret_key(value) {
         bail!(
-            "lsa : la clé « {name} » est interdite : aucun secret dans la configuration (les identifiants des nœuds du bas vivent dans l'inventaire)"
+            "lsa: the key '{name}' is forbidden: no secret in the configuration (the credentials of the lower nodes live in the inventory)"
         );
     }
-    let raw: LsaYaml = yaml_serde::from_value(value.clone()).context("lsa : section invalide")?;
+    let raw: LsaYaml = yaml_serde::from_value(value.clone()).context("lsa: invalid section")?;
     let role = match raw.role.as_str() {
         "top" => LsaRole::Top,
         "lower" => LsaRole::Lower,
-        _ => bail!("lsa.role doit valoir top ou lower"),
+        _ => bail!("lsa.role must be top or lower"),
     };
     match (role, &raw.map) {
-        (LsaRole::Top, None) => bail!("lsa.map est obligatoire avec le rôle top"),
+        (LsaRole::Top, None) => bail!("lsa.map is required with the top role"),
         (LsaRole::Top, Some(path)) if path.as_os_str().is_empty() => {
-            bail!("lsa.map ne peut pas être vide")
+            bail!("lsa.map must not be empty")
         }
-        (LsaRole::Lower, Some(_)) => bail!("lsa.map est interdit avec le rôle lower"),
+        (LsaRole::Lower, Some(_)) => bail!("lsa.map is not allowed with the lower role"),
         _ => {}
     }
     if !(1..=600).contains(&raw.connect_timeout_s) {
-        bail!("lsa.connect_timeout_s doit être compris entre 1 et 600");
+        bail!("lsa.connect_timeout_s must be between 1 and 600");
     }
     if !(1..=3600).contains(&raw.request_timeout_s) {
-        bail!("lsa.request_timeout_s doit être compris entre 1 et 3600");
+        bail!("lsa.request_timeout_s must be between 1 and 3600");
     }
     if !(10..=60_000).contains(&raw.poll_interval_ms) {
-        bail!("lsa.poll_interval_ms doit être compris entre 10 et 60000");
+        bail!("lsa.poll_interval_ms must be between 10 and 60000");
     }
     Ok(LsaConfig {
         role,
@@ -1902,7 +1902,7 @@ mod lsa_config_tests {
         ] {
             assert!(
                 parse_lsa_section(&section(text)).is_err(),
-                "section acceptée à tort : {text}"
+                "section wrongly accepted: {text}"
             );
         }
     }
@@ -1913,7 +1913,7 @@ mod lsa_config_tests {
         let error = parse_lsa_section(&section(
             "role: top\nmap: lsa.yaml\nlower:\n  password: hunter2-secret-value\n",
         ))
-        .expect_err("un secret doit être refusé");
+        .expect_err("a secret must be refused");
         let text = format!("{error:#}");
         assert!(text.contains("password"));
         assert!(!text.contains("hunter2"));
@@ -1926,7 +1926,7 @@ mod lsa_config_tests {
             "Password",
         ] {
             let document = section(&format!("role: top\nmap: lsa.yaml\n{key}: x\n"));
-            assert!(parse_lsa_section(&document).is_err(), "clé {key} acceptée");
+            assert!(parse_lsa_section(&document).is_err(), "key {key} accepted");
         }
     }
 
@@ -1934,10 +1934,10 @@ mod lsa_config_tests {
     #[test]
     fn lsa_wiring_config_absent_section_leaves_the_document_unchanged() {
         let document: DocumentJ4 =
-            yaml_serde::from_str("version: 1\n").expect("document sans section lsa");
+            yaml_serde::from_str("version: 1\n").expect("document without lsa section");
         assert!(document.lsa.is_none());
         let document: DocumentJ4 =
-            yaml_serde::from_str("version: 1\nlsa:\n  role: lower\n").expect("document avec lsa");
+            yaml_serde::from_str("version: 1\nlsa:\n  role: lower\n").expect("document with lsa");
         assert!(document.lsa.is_some());
     }
 }

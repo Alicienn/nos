@@ -312,7 +312,7 @@ pub(crate) fn require_ssh_host_key(device: &Device) -> Result<(), TxnError> {
 fn native_plan_text(guarantee: Guarantee, steps: &[NativeStep], warnings: &[String]) -> String {
     let mut text = format!("{EXTERNAL_LOAD_PREFIX}{}\n", guarantee.report_label());
     if guarantee == Guarantee::BestEffort {
-        text.push_str("avertissement : aucun retour arrière possible (best-effort)\n");
+        text.push_str("warning: no rollback possible (best-effort)\n");
     }
     for step in steps {
         text.push_str(step.display_text());
@@ -580,7 +580,7 @@ impl Drop for ExternalBook {
                 transaction_id = %self.transaction,
                 equipement = %device,
                 effet = "incertain",
-                "participant externe laissé dans un état incertain"
+                "external participant left in an uncertain state"
             );
         }
         if work.is_empty() {
@@ -589,7 +589,7 @@ impl Drop for ExternalBook {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             tracing::error!(
                 transaction_id = %self.transaction,
-                "transaction annulée sans exécuteur : participants externes non défaits"
+                "transaction aborted without an executor: external participants not undone"
             );
             return;
         };
@@ -837,7 +837,7 @@ pub(crate) async fn rollback_externals(book: &ExternalBook, timeout: Duration) -
                     tracing::warn!(
                         transaction_id = %book.transaction,
                         equipement = %prepared.device,
-                        "abandon du participant externe en échec"
+                        "giving up on the failed external participant"
                     );
                 }
             }

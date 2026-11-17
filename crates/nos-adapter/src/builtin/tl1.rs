@@ -3189,6 +3189,36 @@ mod rx {
     const MAX_COMPILED_BYTES: usize = 1 << 20;
     const MAX_NEST: u32 = 16;
 
+    /// Refuses a quantifier applied to a quantifier (`a**`, `a+*`); a single `?` after a
+    /// quantifier (lazy form) is allowed.
+    fn stacked_quantifier(pattern: &str) -> bool {
+        let (mut escaped, mut in_class, mut state) = (false, false, 0u8);
+        for c in pattern.chars() {
+            if escaped {
+                escaped = false;
+                state = 0;
+                continue;
+            }
+            match c {
+                '\\' => {
+                    escaped = true;
+                    state = 0;
+                }
+                '[' if !in_class => in_class = true,
+                ']' if in_class => in_class = false,
+                '*' | '+' | '?' if !in_class => {
+                    state = match (state, c) {
+                        (0, _) => 1,
+                        (1, '?') => 2,
+                        _ => return true,
+                    };
+                }
+                _ => state = 0,
+            }
+        }
+        false
+    }
+
     /// A compiled expression.
     #[derive(Debug, Clone)]
     pub struct Regex {
@@ -3200,6 +3230,9 @@ mod rx {
         pub fn new(pattern: &str) -> Result<Regex, String> {
             if pattern.chars().count() > MAX_PATTERN {
                 return Err("expression too long".to_owned());
+            }
+            if stacked_quantifier(pattern) {
+                return Err("repetition applied to a repetition".to_owned());
             }
             regex::RegexBuilder::new(pattern)
                 .size_limit(MAX_COMPILED_BYTES)
