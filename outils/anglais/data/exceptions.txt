@@ -1,0 +1,4 @@
+# Mots français autorisés à rester dans le périmètre analysé par `detect-french`.
+# Format : <glob_chemin>:<mot>  # raison
+*:exigence  # mot-clé de traçabilité conservé par le contrat (lignes `exigence:` et `exigence-na:` des commentaires)
+*:ex  # préfixe de module et de chemin XPath d'exemple (`ex:interface`) : abréviation d'« example », pas un mot français
