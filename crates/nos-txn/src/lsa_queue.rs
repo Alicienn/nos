@@ -582,7 +582,7 @@ impl LsaQueueHandle {
 /// }
 ///
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let store = Arc::new(Store::en_memoire()?);
+/// let store = Arc::new(Store::in_memory()?);
 /// let _queue = LsaQueue::open(store, LsaSettings::default(), Arc::new(NoopAlarm))?;
 /// # Ok(()) }
 /// ```
