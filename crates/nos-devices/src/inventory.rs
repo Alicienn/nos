@@ -78,7 +78,7 @@
 //!     "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
 //! )?;
 //! inventory.add(r1, &["nokia-sros".to_owned()], "alice", Timestamp(1_700_000_000_000))?;
-//! assert_eq!(inventaire.lister()?.len(), 1);
+//! assert_eq!(inventory.list_entries()?.len(), 1);
 //! # Ok(()) }
 //! ```
 

@@ -18,7 +18,7 @@
 //! let e = StorageError::UnknownFormat { found_entry: 7, expected_value: 1 };
 //! assert_eq!(
 //!     e.to_string(),
-//!     "format de stockage inconnu : version 7 trouvée, version 1 attendue"
+//!     "unknown storage format: found version 7, expected version 1"
 //! );
 //! ```
 
@@ -80,7 +80,7 @@ fn paths_text(paths: &[DataPath]) -> String {
 /// use nos_store::engine::CommitNumber;
 ///
 /// let e = StorageError::UnknownCommit { number_value: CommitNumber(42) };
-/// assert_eq!(e.to_string(), "le commit 42 n'existe pas dans le journal");
+/// assert_eq!(e.to_string(), "commit 42 does not exist in the log");
 /// ```
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -371,7 +371,7 @@ pub enum StorageError {
 /// use nos_store::errors::AuditError;
 ///
 /// let e = AuditError::AlteredChain { index: 7, reason: "empreinte différente".to_owned() };
-/// assert_eq!(e.to_string(), "chaîne d'audit altérée à l'entrée 7");
+/// assert_eq!(e.to_string(), "audit chain altered at entry 7");
 /// ```
 #[derive(Error)]
 pub enum AuditError {
@@ -493,7 +493,7 @@ impl std::fmt::Debug for AuditError {
 /// use nos_store::errors::GitError;
 ///
 /// let e = GitError::Locked { path: PathBuf::from("depot/.git/index.lock") };
-/// assert_eq!(e.to_string(), "dépôt Git verrouillé");
+/// assert_eq!(e.to_string(), "Git repository locked");
 /// ```
 #[derive(Clone, PartialEq, Eq, Error)]
 pub enum GitError {
