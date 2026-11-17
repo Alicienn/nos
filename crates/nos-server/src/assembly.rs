@@ -301,6 +301,7 @@ impl ServerCore {
                 }
             }
         }
+        self.add_service_data(&mut tree, false)?;
         Ok(tree)
     }
 
@@ -624,6 +625,7 @@ impl nos_north::tls::Core for ServerCore {
                                     }
                                 }
                             }
+                            self.add_service_data(&mut tree, true)?;
                             return Ok(Some(tree));
                         }
                     }
@@ -4887,9 +4889,18 @@ impl Server {
                     message: describe_failure(&e),
                 })?
         } else {
-            cycle
-                .compute(&entry)
-                .map_err(|e| NorthError::Service(Box::new(e)))?
+            cycle.compute(&entry).map_err(|e| match e {
+                // A device the template names has no schema because it was never synchronized: say
+                // so, instead of the opaque error the northbound layer would make of it.
+                nos_services::errors::ServiceError::AbsentDeviceSchema { device } => {
+                    let message = format!(
+                        "device '{device}' has never been synchronized: run sync-from first"
+                    );
+                    tracing::warn!(%device, "service commit refused: device never synchronized");
+                    lsa_denial(nos_north::errors::ErrorLabel::OperationFailed, &message)
+                }
+                other => NorthError::Service(Box::new(other)),
+            })?
         };
         Ok((plan, None, schema, freshness, guard))
     }

@@ -124,6 +124,36 @@ impl ServerCore {
         .map_err(|e| NorthError::Data(Box::new(e)))
     }
 
+    /// Adds the service instances (running, or the service candidate when `candidate` is set and
+    /// one exists) to a read of the server tree, so that `get-config` and `get` serve them with their
+    /// keys and leaves, as the commit of a service wrote them.
+    pub(super) fn add_service_data(
+        &self,
+        tree: &mut DataTree,
+        candidate: bool,
+    ) -> Result<(), NorthError> {
+        let pending = if candidate {
+            self.service_candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        } else {
+            None
+        };
+        let services = match pending {
+            Some(tree) => tree,
+            None => self.running_service_tree()?,
+        };
+        for root in services.roots() {
+            let path = root.path();
+            if let Some(sub_tree) = services.sub_tree(&path) {
+                tree.graft(&path, sub_tree)
+                    .map_err(|e| NorthError::Data(Box::new(e)))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Records an edit of service roots in the service candidate (started from the running data).
     pub(super) fn edit_service_candidate(
         &self,

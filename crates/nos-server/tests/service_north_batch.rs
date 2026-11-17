@@ -118,6 +118,7 @@ impl Authenticator for NoAuthentication {
 }
 
 struct Bench {
+    core: Arc<ServerCore>,
     ops: OperationsNetconf,
     session: InfoSession,
     simulator: SimulatorHandle,
@@ -291,6 +292,7 @@ async fn bench() -> Bench {
         rpc_in_error: 0,
     };
     Bench {
+        core,
         ops: OperationsNetconf::new_items(context),
         session,
         simulator,
@@ -393,4 +395,91 @@ async fn snb_a_failing_instance_applies_nothing_of_the_commit() {
     assert_ok(&bench.rpc("<commit/>").await);
     let first = bench.running();
     assert!(first.contains("v100"), "{first}");
+}
+
+const READ_FILTER: &str =
+    "<filter type=\"subtree\"><vlan-rfs xmlns=\"urn:example:rfs-vlan\"/></filter>";
+
+/// The content of the `<data>` of a reply, as the top node receives it from `get-config`.
+fn data_of(reply: &str) -> String {
+    let start = reply.find("<data").map(|i| &reply[i..]).unwrap_or(reply);
+    let inner_start = start.find('>').map(|i| i + 1).unwrap_or(0);
+    let end = start.rfind("</data>").unwrap_or(start.len());
+    start[inner_start..end].to_owned()
+}
+
+// exigence: NSO-HA-LSA-03
+#[tokio::test]
+async fn snb_a_committed_instance_is_served_by_get_config_and_get() {
+    let bench = bench().await;
+    // Before any instance: nothing to serve, and no bare list element without its key.
+    let empty = bench
+        .rpc(&format!(
+            "<get-config><source><running/></source>{READ_FILTER}</get-config>"
+        ))
+        .await;
+    assert!(!empty.contains("<vlan-rfs"), "{empty}");
+
+    assert_ok(&bench.edit(&vlan_rfs_on("v100", 100, "r1", "1/1/1")).await);
+    assert_ok(&bench.rpc("<commit/>").await);
+    for request in [
+        format!("<get-config><source><running/></source>{READ_FILTER}</get-config>"),
+        format!("<get>{READ_FILTER}</get>"),
+    ] {
+        let reply = bench.rpc(&request).await;
+        for expected in [
+            ">v100</name>",
+            ">100</vlan-id>",
+            ">r1</device>",
+            ">1/1/1</port>",
+        ] {
+            assert!(reply.contains(expected), "{expected} in {reply}");
+        }
+    }
+}
+
+// exigence: NSO-HA-LSA-03
+#[tokio::test]
+async fn snb_the_reply_of_a_lower_node_with_an_instance_decodes_as_the_top_node_does() {
+    use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+    let bench = bench().await;
+    assert_ok(&bench.edit(&vlan_rfs_on("v100", 100, "r1", "1/1/1")).await);
+    assert_ok(&bench.rpc("<commit/>").await);
+    let reply = bench
+        .rpc(&format!(
+            "<get-config><source><running/></source>{READ_FILTER}</get-config>"
+        ))
+        .await;
+    // What `sync-from` does with the answer of a lower node: decode it against the service models
+    // with their keys (an entry without key is refused, the error seen on the J10 bench).
+    let document = format!("<data xmlns=\"{BASE_NS}\">{}</data>", data_of(&reply));
+    let tree = decoder_xml(
+        &bench.core.schema_server(),
+        document.as_bytes(),
+        &DecodingOptions::default(),
+    )
+    .unwrap_or_else(|e| {
+        panic!(
+            "the top node cannot decode the lower reply: {e:?}
+{reply}"
+        )
+    });
+    assert!(
+        tree.size() >= 4,
+        "instance with its keys and leaves: {}",
+        tree.size()
+    );
+}
+
+// exigence: NSO-HA-LSA-03
+#[tokio::test]
+async fn snb_a_service_on_a_device_never_synchronized_says_so() {
+    let bench = bench().await;
+    // `r3` is not in the inventory: it has no schema, as a device that was never synchronized.
+    assert_ok(&bench.edit(&vlan_rfs_on("v300", 300, "r3", "1/1/1")).await);
+    let reply = bench.rpc("<commit/>").await;
+    assert!(
+        reply.contains("device &apos;r3&apos; has never been synchronized: run sync-from first"),
+        "{reply}"
+    );
 }
