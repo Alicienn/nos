@@ -1,5 +1,5 @@
-// Sous-module d'un module existant (ex-types) que ce module n'inclut pas : un autre module
-// qui l'inclut doit être refusé pour cette seule raison (même version YANG, 1, partout).
+// Submodule of an existing module (ex-types) that this module does not include: another module
+// that includes it must be rejected for this reason alone (same YANG version, 1, everywhere).
 submodule ex-orphelin {
   yang-version 1;
   belongs-to ex-types {

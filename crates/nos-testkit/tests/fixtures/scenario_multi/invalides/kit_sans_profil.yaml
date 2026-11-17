@@ -1,6 +1,6 @@
 version: 1
 name: kit_sans_profil
-description: "Étape kit sans profile"
+description: "kit step without profile"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:

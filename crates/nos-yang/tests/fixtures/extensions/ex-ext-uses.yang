@@ -25,14 +25,14 @@ module ex-ext-uses {
     }
   }
 
-  // Extension écrite sous "uses" : portée par chaque nœud de premier niveau ajouté.
+  // Extension written under "uses": scoped to each first-level node added.
   container r1 {
     uses g2 {
       def:marque "du-uses";
     }
   }
 
-  // Extension écrite sous "refine" : portée par le nœud raffiné seulement.
+  // Extension written under "refine": scoped to the refined node only.
   container r2 {
     uses g2 {
       refine "l" {
@@ -41,14 +41,14 @@ module ex-ext-uses {
     }
   }
 
-  // Deux "uses" imbriqués : du plus proche du nœud au plus éloigné.
+  // Two nested "uses": from the closest to the node to the farthest.
   container r3 {
     uses g3 {
       def:marque "externe";
     }
   }
 
-  // "augment" écrit dans un "uses" : classe "augment", après celle du "uses".
+  // "augment" written inside a "uses": class "augment", after that of the "uses".
   container r4 {
     uses g2 {
       def:marque "du-uses";

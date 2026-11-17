@@ -1,6 +1,6 @@
 [package]
 name = "nos-txn"
-description = "Transactions multi-équipements : plan, application, verrous, commit confirmé, waves"
+description = "Multi-device transactions: plan, apply, locks, confirmed commit, waves"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

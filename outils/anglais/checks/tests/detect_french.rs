@@ -209,3 +209,48 @@ fn nc_detect_french_suggestion_comes_from_lexicon() {
     );
     assert!(stdout(&output).contains("device"));
 }
+
+// exigence: BRIEF-PROD-9
+#[test]
+fn nc_detect_french_include_and_recursive_glob() {
+    let dir = project();
+    write_file(dir.path(), "a/notes.md", "bonjour le monde\n");
+    write_file(dir.path(), "a/data.yaml", "texte: bonjour le monde\n");
+    write_file(dir.path(), "b/data.yaml", "texte: bonjour le monde\n");
+    let output = run(
+        &[
+            "detect-french",
+            "--scope",
+            "text",
+            "--include",
+            "a",
+            "--exclude",
+            "**/*.md",
+        ],
+        dir.path(),
+    );
+    let text = stdout(&output);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text.contains("a/data.yaml"));
+    assert!(!text.contains("notes.md"));
+    assert!(!text.contains("b/data.yaml"));
+}
+
+// exigence: BRIEF-PROD-9
+#[test]
+fn nc_detect_french_exception_wildcard_word() {
+    let dir = project();
+    write_file(dir.path(), "out/run.log", "bonjour le monde\n");
+    write_file(dir.path(), "exceptions.txt", "out/**:*  # generated\n");
+    let output = run(
+        &[
+            "detect-french",
+            "--scope",
+            "text",
+            "--exceptions",
+            "exceptions.txt",
+        ],
+        dir.path(),
+    );
+    assert!(output.status.success() && stdout(&output).is_empty());
+}

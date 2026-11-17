@@ -1,6 +1,6 @@
 version: 1
 name: gnmi_get_sans_chemin
-description: "Get sans aucun path"
+description: "Get without any path"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:

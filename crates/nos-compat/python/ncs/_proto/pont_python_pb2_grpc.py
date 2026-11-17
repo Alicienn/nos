@@ -27,7 +27,7 @@ if _version_not_supported:
 
 class ServerStub:
     """---------------------------------------------------------------------------------------------
-    Service : 20 RPC (le flux Rappels et 19 appels unaires)
+    Service: 20 RPCs (the Rappels stream and 19 unary calls)
     ---------------------------------------------------------------------------------------------
 
     """
@@ -142,20 +142,20 @@ class ServerStub:
 
 class ServerServicer:
     """---------------------------------------------------------------------------------------------
-    Service : 20 RPC (le flux Rappels et 19 appels unaires)
+    Service: 20 RPCs (the Rappels stream and 19 unary calls)
     ---------------------------------------------------------------------------------------------
 
     """
 
     def Hello(self, request, context):
-        """La VM s'annonce.
+        """The VM announces itself.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def Callbacks(self, request_iterator, context):
-        """Flux bidirectionnel : demandes du serveur, réponses de la VM. Le premier message de la VM est
+        """Bidirectional stream: requests of the server, replies of the VM. The first message of the VM is
         OuvertureFlux.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -383,7 +383,7 @@ def add_ServerServicer_to_server(servicer, server):
  # This class is part of an EXPERIMENTAL API.
 class Server:
     """---------------------------------------------------------------------------------------------
-    Service : 20 RPC (le flux Rappels et 19 appels unaires)
+    Service: 20 RPCs (the Rappels stream and 19 unary calls)
     ---------------------------------------------------------------------------------------------
 
     """

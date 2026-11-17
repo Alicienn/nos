@@ -1,6 +1,6 @@
 [package]
 name = "nos-yang"
-description = "Lecture des modèles YANG (libyang 3 via yang3), cachée derrière le contrat de M1"
+description = "Reading of the YANG models (libyang 3 via yang3), hidden behind the M1 contract"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -3,8 +3,8 @@ module ex-types {
   namespace "urn:exemple:types";
   prefix et;
 
-  organization "Modules d'exemple inventés pour les tests de nos-yang";
-  description "Types et identités de test (contenu inventé).";
+  organization "Example modules invented for the nos-yang tests";
+  description "Test types and identities (invented content).";
 
   revision 2024-01-10 {
     description "Ajoute l'identité ethernet-rapide.";
@@ -15,7 +15,7 @@ module ex-types {
       length "1..64";
       pattern '[a-zA-Z][a-zA-Z0-9_-]*';
     }
-    description "Nom court commençant par une lettre.";
+    description "Short name starting with a letter.";
   }
 
   typedef pourcentage {

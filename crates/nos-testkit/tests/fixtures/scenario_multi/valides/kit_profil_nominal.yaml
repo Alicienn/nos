@@ -1,6 +1,6 @@
 version: 1
 name: kit_profil_nominal
-description: "Étape kit : audit partiel (KIT-01 et KIT-02) d'un profile nominal inventé"
+description: "kit step: partial audit (KIT-01 and KIT-02) of an invented nominal profile"
 exigences: [BRIEF-TEST-4, BRIEF-PROD-4]
 cibles:
   eq:

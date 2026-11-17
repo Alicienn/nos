@@ -1,6 +1,6 @@
 version: 1
 name: gnmi_deux_sous_commandes
-description: "Une étape gnmi porte deux sous-commands"
+description: "A gnmi step carries two subcommands"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:

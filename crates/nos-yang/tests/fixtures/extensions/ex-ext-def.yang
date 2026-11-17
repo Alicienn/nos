@@ -3,24 +3,24 @@ module ex-ext-def {
   namespace "urn:nos-test:ext-def";
   prefix def;
 
-  description "Définitions d'extensions pour les tests (contenu inventé).";
+  description "Extension definitions for the tests (invented content).";
 
   extension marque {
     argument texte;
-    description "Extension avec argument.";
+    description "Extension with an argument.";
   }
 
   extension etiquette {
-    description "Extension sans argument.";
+    description "Extension without an argument.";
   }
 
   extension detail {
     argument valeur;
-    description "Seconde extension avec argument.";
+    description "Second extension with an argument.";
   }
 
   extension bloc {
     argument nom;
-    description "Extension dont l'usage porte des sous-instructions.";
+    description "Extension whose usage carries sub-statements.";
   }
 }

@@ -3,7 +3,7 @@ module ex-option {
   namespace "urn:exemple:option";
   prefix opt;
 
-  description "Module de test avec une fonctionnalité (contenu inventé).";
+  description "Test module with a feature (invented content).";
 
   revision 2024-03-01 {
     description "Révision de test.";

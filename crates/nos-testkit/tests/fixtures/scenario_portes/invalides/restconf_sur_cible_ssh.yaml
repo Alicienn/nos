@@ -1,6 +1,6 @@
 version: 1
 name: restconf_sur_cible_ssh
-description: Étape restconf sur une cible de type ssh
+description: restconf step on an ssh target
 exigences: [BRIEF-TEST-4]
 cibles:
   nos:

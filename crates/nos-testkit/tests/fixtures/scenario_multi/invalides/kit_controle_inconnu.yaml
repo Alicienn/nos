@@ -1,6 +1,6 @@
 version: 1
 name: kit_controle_inconnu
-description: "Contrôle du kit inconnu"
+description: "Unknown kit check"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:

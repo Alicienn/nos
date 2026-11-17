@@ -1,6 +1,6 @@
 version: 1
 name: mot_de_passe_litteral_ssh
-description: Mot de passe littéral sur une cible ssh
+description: Literal password on an ssh target
 exigences: [BRIEF-SEC-5]
 cibles:
   nos:

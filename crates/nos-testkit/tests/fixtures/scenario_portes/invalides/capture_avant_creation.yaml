@@ -1,6 +1,6 @@
 version: 1
 name: capture_avant_creation
-description: Capture lue avant l'étape qui l'écrit
+description: Capture read before the step that writes it
 exigences: [BRIEF-TEST-4]
 cibles:
   nos:

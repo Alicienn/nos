@@ -3,7 +3,7 @@ module ex-ext-tiers {
   namespace "urn:nos-test:ext-tiers";
   prefix tie;
 
-  description "Module d'un tiers : extensions que le projet n'interprète pas (inventé).";
+  description "Third-party module: extensions that the project does not interpret (invented).";
 
   extension audit {
     argument niveau;

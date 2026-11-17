@@ -1,6 +1,6 @@
 version: 1
 name: egal_xml_absent
-description: Le fichier du résultat attendu n'existe pas (défaut sémantique)
+description: The expected-result file does not exist (semantic defect)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:

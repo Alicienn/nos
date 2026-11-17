@@ -1,6 +1,6 @@
 version: 1
 name: portes_retenir_et_sessions
-description: Deux sessions nommées, variable retenue puis utilisée, corps XML
+description: Two named sessions, retained variable then used, XML body
 exigences: [NSO-NB-JSONRPC-03, NSO-NB-JSONRPC-02]
 cibles:
   nos:

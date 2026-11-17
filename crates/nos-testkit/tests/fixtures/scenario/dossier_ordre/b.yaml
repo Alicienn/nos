@@ -1,6 +1,6 @@
 version: 1
 name: aa_b
-description: Second fichier par ordre alphabétique, premier par nom de scénario
+description: Second file in alphabetical order, first by scenario name
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:
