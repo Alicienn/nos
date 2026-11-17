@@ -87,6 +87,16 @@ impl Credentials {
         self.secrets.insert(key.into(), SecretBytes::new(value));
     }
 
+    /// Rebuilds an independent copy (used by the gRPC client to replay `Connect` after a
+    /// `NOT_CONNECTED` answer). Deliberately crate-private: `Credentials` is not `Clone`.
+    pub(crate) fn duplicate(&self) -> Credentials {
+        let mut copy = Credentials::with_username(self.username.clone());
+        for (key, value) in &self.secrets {
+            copy.insert_secret(key.clone(), value.as_bytes().to_vec());
+        }
+        copy
+    }
+
     /// Returns the resolved username.
     pub fn username(&self) -> &str {
         &self.username
@@ -161,10 +171,24 @@ impl CredentialRefs {
     /// ```
     pub fn resolve(
         &self,
-        _env: &dyn Fn(&str) -> Option<String>,
+        env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Credentials, AdapterError> {
-        Err(AdapterError::NotSupported {
-            operation: "WP1104: CredentialRefs::resolve".to_owned(),
-        })
+        let read = |variable: &str| -> Result<String, AdapterError> {
+            match env(variable) {
+                Some(value) if !value.is_empty() => Ok(value),
+                _ => Err(AdapterError::MissingCredentialVar {
+                    variable: variable.to_owned(),
+                }),
+            }
+        };
+        let username = match &self.username_var {
+            Some(variable) => read(variable)?,
+            None => String::new(),
+        };
+        let mut credentials = Credentials::with_username(username);
+        for (key, variable) in &self.secret_vars {
+            credentials.insert_secret(key.clone(), read(variable)?.into_bytes());
+        }
+        Ok(credentials)
     }
 }

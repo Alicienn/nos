@@ -50,6 +50,18 @@ pub const MAX_FINGERPRINT_BYTES: usize = 256;
 /// Maximum UTF-8 byte length of `Notification.payload_json`.
 pub const MAX_NOTIFICATION_PAYLOAD_BYTES: usize = 64 * 1024;
 
+/// Maximum UTF-8 byte length of `Capabilities.native_plan_language`.
+pub const MAX_NATIVE_LANGUAGE_BYTES: usize = 32;
+
+/// Maximum UTF-8 byte length of an opaque token (`Prepare` token, revert token).
+pub const MAX_TOKEN_BYTES: usize = 4096;
+
+/// Maximum number of steps accepted in `PrepareResponse.plan`.
+pub const MAX_PLAN_STEPS: usize = 100_000;
+
+/// Maximum number of entries accepted in `PrepareResponse.warnings`.
+pub const MAX_WARNINGS: usize = 1_000;
+
 /// Maximum Unix socket path length in bytes (Linux `sun_path` limit minus NUL terminator).
 pub const MAX_SOCKET_PATH_BYTES: usize = 107;
 
@@ -114,6 +126,33 @@ pub const RPC_DEADLINES: RpcDeadlines = RpcDeadlines {
     ping: Duration::from_secs(5),
 };
 
+/// Returns `true` for Unicode format characters (general category `Cf`): zero-width characters,
+/// bidirectional overrides, byte-order marks, tag characters, etc.
+fn is_format_char(ch: char) -> bool {
+    matches!(u32::from(ch),
+        0x00AD
+        | 0x0600..=0x0605
+        | 0x061C
+        | 0x06DD
+        | 0x070F
+        | 0x0890..=0x0891
+        | 0x08E2
+        | 0x180E
+        | 0x200B..=0x200F
+        | 0x202A..=0x202E
+        | 0x2060..=0x2064
+        | 0x2066..=0x206F
+        | 0xFEFF
+        | 0xFFF9..=0xFFFB
+        | 0x110BD
+        | 0x110CD
+        | 0x13430..=0x1343F
+        | 0x1BCA0..=0x1BCA3
+        | 0x1D173..=0x1D17A
+        | 0xE0001
+        | 0xE0020..=0xE007F)
+}
+
 /// Sanitizes untrusted text received from an adapter before logging, displaying, or storing it.
 ///
 /// Replaces Unicode control/format characters (`Cc` and `Cf`) with `' '` (optionally preserving
@@ -134,7 +173,7 @@ pub fn sanitize_text(input: &str, max_bytes: usize, preserve_newlines: bool) -> 
     for ch in input.chars() {
         let mapped = if preserve_newlines && (ch == '\n' || ch == '\t') {
             ch
-        } else if ch.is_control() {
+        } else if ch.is_control() || is_format_char(ch) {
             ' '
         } else {
             ch
