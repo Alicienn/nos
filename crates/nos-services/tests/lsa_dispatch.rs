@@ -8,7 +8,7 @@
 //!   configuration of the device `lower-N`;
 //! - `vlan-cfs.xml` writes under `/devices/device[name={$LOWER_NODE}]/config/vlan-rfs`;
 //! - `lsa-two-nodes.yaml` places `edge-*` devices on `lower-1` and `core-*` devices on `lower-2`.
-//! - `tailf-ncs` is a minimal invented stub that only defines the `servicepoint` extension.
+//! - `nos-services-stub` is a minimal invented stub that only defines the `servicepoint` extension.
 //!
 //! The lower instance key is the one derived by `LsaDispatcher::derive_lower_instance_key`.
 //!
@@ -46,7 +46,7 @@ use nos_services::template::evaluation::SchemasProvider;
 use nos_store::engine::DeviceId;
 use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
-const NCS_STUB: &str = include_str!("fixtures/lsa/ncs-stub.yang");
+const SERVICES_STUB: &str = include_str!("fixtures/lsa/nos-services-stub.yang");
 const CFS_MODEL: &str = include_str!("fixtures/lsa/example-cfs-vlan.yang");
 const RFS_MODEL: &str = include_str!("fixtures/lsa/example-rfs-vlan.yang");
 const TEMPLATE_XML: &str = include_str!("fixtures/lsa/vlan-cfs.xml");
@@ -181,7 +181,7 @@ impl Bench {
             schemas: Arc::new(LowerSchemas {
                 schema: compile(&[RFS_MODEL]),
             }),
-            top_schema: compile(&[NCS_STUB, CFS_MODEL]),
+            top_schema: compile(&[SERVICES_STUB, CFS_MODEL]),
         }
     }
 
