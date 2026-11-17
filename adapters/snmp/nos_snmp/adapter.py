@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import asyncio
 import json
 import os
 import secrets
+import socket
 import sys
 import time
 from collections import OrderedDict
@@ -27,7 +29,7 @@ from nos_adapter import (
     RollbackStrategy,
     ValidationFailed,
 )
-from nos_snmp import reader, writer
+from nos_snmp import reader, traps, usm, writer
 from nos_snmp.config import SETTINGS_SCHEMA, SnmpSettings, parse_credentials, parse_settings
 from nos_snmp.mapping import MapFile, YangLoader, list_models, load_model
 from nos_snmp.snmp_client import SnmpSession, open_session
@@ -35,6 +37,7 @@ from nos_snmp.snmp_client import SnmpSession, open_session
 ADAPTER_VERSION = "0.1.0"
 MAX_PREPARED = 1024
 MAX_REVERTED = 4096
+MAX_TRAP_COMMUNITY_BYTES = 255
 SIGNATURE = FingerprintKind.DEVICE_SIGNATURE
 CONFIG_HASH = FingerprintKind.HASH_OF_CONFIG
 
@@ -70,6 +73,7 @@ class SnmpAdapter(Adapter):
         self._devices: dict[str, _Device] = {}
         self._prepared: OrderedDict[tuple[str, str], tuple[str, writer.SetPlan]] = OrderedDict()
         self._reverted: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self._traps = traps.TrapHub()
 
     def _device(self, device: str) -> _Device:
         found = self._devices.get(device)
@@ -110,9 +114,18 @@ class SnmpAdapter(Adapter):
         if not isinstance(port, int) or not 0 < port < 65536:
             raise ValidationFailed("the device port must be between 1 and 65535")
         models = self._load_models(parsed.models)
+        listen = self._check_trap_settings(parsed)
         session = await open_session(address, port, parsed, secrets)
         try:
             await session.check_reachable()
+        except BaseException:
+            await session.close()
+            raise
+        try:
+            if listen:
+                self._traps.register(await self._trap_device(device, address, parsed, secrets, credentials, models), parsed.trap_listen)
+            else:
+                self._traps.unregister(device)
         except BaseException:
             await session.close()
             raise
@@ -126,8 +139,53 @@ class SnmpAdapter(Adapter):
         """Close the session of `device`."""
         found = self._devices.pop(device, None)
         self._forget(device)
+        self._traps.unregister(device)
         if found is not None:
             await found.session.close()
+
+    @staticmethod
+    def _check_trap_settings(settings: SnmpSettings) -> bool:
+        """Validate the trap settings before any packet is sent; True when a listener is wanted."""
+        traps.parse_sources(settings.trap_sources)
+        traps.parse_kinds(settings.trap_kinds)
+        if not settings.trap_listen:
+            return False
+        traps.parse_listen(settings.trap_listen)
+        return True
+
+    @staticmethod
+    async def _trap_device(
+        device: str, address: str, settings: SnmpSettings, secrets_: Any, credentials: Credentials, models: list[MapFile]
+    ) -> traps.TrapDevice:
+        """What the trap listener needs to know about `device`."""
+        sources = traps.parse_sources(settings.trap_sources)
+        if not sources:
+            try:
+                found = await asyncio.get_running_loop().getaddrinfo(address, None, family=socket.AF_INET, type=socket.SOCK_DGRAM)
+            except (OSError, UnicodeError):
+                found = []
+            sources = {item[4][0] for item in found}
+        community = credentials.secret("trap_community")
+        if community is not None and len(community) > MAX_TRAP_COMMUNITY_BYTES:
+            raise ValidationFailed("the trap community is too long")
+        security = usm.build_security(secrets_, settings) if settings.version == "v3" else None
+        return traps.TrapDevice(
+            name=device,
+            sources=sources,
+            models=models,
+            kinds=traps.parse_kinds(settings.trap_kinds),
+            config_changes=settings.config_change_traps,
+            community=bytes(community) if community else None,
+            security=security,
+        )
+
+    def trap_address(self, device: str) -> tuple[str, int] | None:
+        """The `(host, port)` where the traps of `device` are received, or `None` (diagnostics)."""
+        return self._traps.address(device)
+
+    def trap_counters(self) -> dict[str, int]:
+        """The counters of the trap listeners (diagnostics)."""
+        return dict(self._traps.counters)
 
     def _forget(self, device: str) -> None:
         """Drop the plans prepared for `device`."""
@@ -220,5 +278,5 @@ class SnmpAdapter(Adapter):
         raise NotSupported("actions are not supported by the SNMP adapter")
 
     def notifications(self, devices: list[str]) -> AsyncIterator[Notification]:
-        """Traps and informs."""
-        raise NotSupported("traps and informs are not available yet")
+        """Traps and informs of the devices that have a `trap_listen`; the stream ends with their last listener."""
+        return self._traps.stream(devices)
