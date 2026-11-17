@@ -1094,6 +1094,7 @@ impl SessionCli {
                     false,
                 )
             }
+            Ok(CliCommand::Back(steps)) => self.rollback_configuration(steps.0).await,
             Ok(CliCommand::Show { .. }) => self.display(line).await,
             Ok(CliCommand::Empty) => (String::new(), false),
             Ok(_) => ("Commande non prise en charge.\r\n".to_owned(), false),
@@ -1622,6 +1623,67 @@ impl SessionCli {
             .await;
         output.push_str(&sequence);
         (output, close)
+    }
+
+    /// `rollback configuration <n>`: `n` counts commits back from the most recent one
+    /// (`1` = the commit before the latest state). The configuration of that commit is loaded
+    /// into the candidate; `commit` then applies it.
+    async fn rollback_configuration(&self, steps: u64) -> (String, bool) {
+        let Ok(count) = usize::try_from(steps) else {
+            return (
+                "Erreur : numéro de commit invalide
+"
+                .to_owned(),
+                false,
+            );
+        };
+        let core = &self.listeners_context.core;
+        let log = match core
+            .history_log(&self.info.identity, count.saturating_add(1))
+            .await
+        {
+            Ok(log) => log,
+            Err(e) => {
+                return (
+                    format!(
+                        "Erreur : {}
+",
+                        rendered_error(&e)
+                    ),
+                    false,
+                );
+            }
+        };
+        let Some(commit) = log.get(count) else {
+            return (
+                "Erreur : pas assez de commits dans l'historique
+"
+                .to_owned(),
+                false,
+            );
+        };
+        let target = commit.number_value;
+        match core.rollback_candidate(&self.info.identity, target).await {
+            Ok(()) => {
+                self.candidate_modified
+                    .store(true, std::sync::atomic::Ordering::Release);
+                (
+                    format!(
+                        "Retour arrière vers le commit {target} préparé ; commit pour l'appliquer.
+"
+                    ),
+                    false,
+                )
+            }
+            Err(e) => (
+                format!(
+                    "Erreur : {}
+",
+                    rendered_error(&e)
+                ),
+                false,
+            ),
+        }
     }
 
     async fn commit_candidate(

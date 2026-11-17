@@ -1415,6 +1415,45 @@ impl nos_north::tls::Core for ServerCore {
         })
     }
 
+    fn rollback_candidate(
+        &self,
+        identity: &nos_north::tls::Identity,
+        target: CommitNumber,
+    ) -> nos_north::tls::FutureCore<'_, ()> {
+        let identity = identity.clone();
+        Box::pin(async move {
+            self.keep_cluster_write()?;
+            let _cycle = self.candidate_cycle.lock().await;
+            self.verify_candidate_lock(&identity)?;
+            let prepared = self
+                .server
+                .store
+                .prepare_return(
+                    target,
+                    &nos_store::returned::ReturnScope::All,
+                    &*self.server,
+                )
+                .map_err(|e| NorthError::Storage(Box::new(e)))?;
+            {
+                let mut candidates = self
+                    .candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for rollback in prepared.devices {
+                    candidates.insert(
+                        rollback.device,
+                        CandidateState {
+                            base: Some(rollback.current_version),
+                            tree: rollback.target,
+                        },
+                    );
+                }
+            }
+            self.invalidate_candidate_plans();
+            Ok(())
+        })
+    }
+
     fn authorize(
         &self,
         _identity: &nos_north::tls::Identity,
