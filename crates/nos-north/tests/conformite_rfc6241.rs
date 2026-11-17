@@ -3536,13 +3536,15 @@ mod tests {
         let capabilities = capabilities_of_hello().await;
         assert!(!capabilities.is_empty());
         // No duplicate capability name, no project-specific capability outside its namespace:
-        // in J4 all are the IETF's.
+        // in J4 all were the IETF's; since J10 the project announces its own modules (nos-lsa)
+        // under the project namespace `urn:nos:params:`.
         let uniques: BTreeSet<&String> = capabilities.iter().collect();
         assert_eq!(uniques.len(), capabilities.len(), "{capabilities:?}");
         for c in &capabilities {
             assert!(
                 c.starts_with("urn:ietf:params:netconf:")
-                    || c.starts_with("urn:ietf:params:xml:ns:yang:"),
+                    || c.starts_with("urn:ietf:params:xml:ns:yang:")
+                    || c.starts_with("urn:nos:params:"),
                 "{c} : capacité hors des espaces de l'IETF et du projet"
             );
         }
