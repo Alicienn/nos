@@ -6,3 +6,5 @@ profiles:
     level: communautaire
   nokia-sros:
     level: communautaire
+  nos-lower:
+    level: communautaire

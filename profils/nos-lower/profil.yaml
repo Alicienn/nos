@@ -1,0 +1,25 @@
+name: nos-lower
+brand: nos
+model: lower-node
+family: nos
+software_versions: ["0.1"]
+support_level: simulateur
+recognition:
+  - "urn:nos:params:xml:ns:yang:nos-lsa*"
+transport:
+  type: netconf
+  port: 830
+modules:
+  source: get-schema
+  departure: ["example-rfs-*"]
+  exclude: ["tailf-*", "nos-*", "ietf-*"]
+target_datastore: candidate
+acquire_lock: true
+validate_before_commit: true
+read_filters:
+  - '<vlan-service xmlns="urn:example:rfs-vlan"/>'
+write_strategy:
+  type: candidate-commit
+  confirmed_commit:
+    timeout_s: 120
+    persist: false
