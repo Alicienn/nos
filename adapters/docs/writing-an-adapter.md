@@ -644,10 +644,9 @@ These are real limits of the current release. Plan around them.
   device is closed as already copied. If it differs, or cannot be read, the device is left
   `ToResolve` with its marker open and nothing is guessed. It does not recognize a device that
   already holds the new target, because that target fingerprint is not recorded.
-- **The built-in `cli` and `tl1` adapters over SSH need the host key fingerprint.** In the current
-  server wiring the profile does not pass one, so these two adapters only connect through the server
-  with Telnet (`cli`, with `allow_telnet`) or plain TCP (`tl1`), or through a process adapter. This
-  is being tracked; check the release notes before relying on SSH here.
+- **The built-in `cli` and `tl1` adapters over SSH need the host key fingerprint.** The server
+  passes the fingerprint recorded in the device inventory (the one NETCONF uses; record it with
+  `ssh fetch-host-keys`). Without a matching fingerprint the adapter refuses the SSH connection.
 - In the built-in adapters a prepared plan and its revert record live in the memory of the adapter
   only. If NOS restarts the adapter between `prepare` and `commit`, the commit fails and nothing is
   applied. A process adapter that keeps plans in memory, like the example in this guide, behaves the

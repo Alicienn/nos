@@ -114,7 +114,8 @@ accident, and you should know the risk:
   after the commit NOS reads the configuration back and compares it with what it wrote. This
   limit protects secrets from appearing in the store, but it means a write-only secret needs a
   different design (see [writing-an-adapter.md](writing-an-adapter.md), section 14).
-- The built-in `cli` and `tl1` adapters over SSH need the host key fingerprint, which the server
-  profile path does not pass in this release.
+- The built-in `cli` and `tl1` adapters over SSH need the host key fingerprint. The server passes the
+  one recorded in the device inventory (the same one NETCONF uses); a device without a recorded
+  fingerprint, or with a wrong one, is refused, because an unknown host key is never trusted.
 - Notification and log texts are sanitized, but the content of a notification payload that is valid
   for the model is stored as it is. Do not put secrets in notifications.

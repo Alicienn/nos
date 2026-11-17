@@ -5306,6 +5306,13 @@ struct AdapterDevice {
     schema: Arc<YangContext>,
 }
 
+/// The host key fingerprint the inventory holds for a device, in the OpenSSH `SHA256:...` form that
+/// NETCONF sessions also use. `None` when the device has none: the built-in adapters then refuse SSH.
+fn host_fingerprint_of(device: &Device) -> Option<String> {
+    let fingerprint = device.fingerprint_host.trim();
+    (!fingerprint.is_empty()).then(|| fingerprint.to_owned())
+}
+
 /// The adapter settings of a profile, if its transport is `adapter`.
 fn adapter_settings(profile: &DeviceProfile) -> Option<&ProfileAdapterSettings> {
     profile
@@ -5696,7 +5703,7 @@ impl Server {
                 address: eq.host.clone(),
                 port: settings.port.unwrap_or(eq.port),
                 settings_json: settings.settings.to_string(),
-                host_fingerprint: None,
+                host_fingerprint: host_fingerprint_of(eq),
             },
             refs: CredentialRefs::new(username_var, secret_vars),
             schema,
@@ -6177,6 +6184,27 @@ pub fn open_control_socket(path: &Path) -> Result<tokio::net::UnixListener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adapter_target_gets_host_fingerprint_of_device() {
+        let mut device = Device::new(
+            "olt1",
+            "192.0.2.10",
+            "cli-profile",
+            nos_devices::inventory::CredentialsSource::Environment {
+                user: "U".to_owned(),
+                password: "P".to_owned(),
+            },
+            "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
+        )
+        .expect("device");
+        assert_eq!(
+            host_fingerprint_of(&device).as_deref(),
+            Some("SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ")
+        );
+        device.fingerprint_host = String::new();
+        assert_eq!(host_fingerprint_of(&device), None);
+    }
 
     #[test]
     fn assembly_write_points_guarded_by_node() {
