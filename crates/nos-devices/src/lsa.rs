@@ -10,9 +10,11 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use nos_store::engine::DeviceId;
+use regex::Regex;
+use serde::Deserialize;
 use thiserror::Error;
 
 use crate::inventory::Device;
@@ -470,9 +472,9 @@ pub enum LsaError {
 // ---------------------------------------------------------------------------------------------
 // Private helpers: error constructors, glob matching, file reading and the `lsa.yaml` reader.
 //
-// The map uses a deliberately small YAML subset (block mappings, block lists, `[]`, plain and
-// quoted scalars, comments). Anchors, aliases, tags, multi-line scalars and flow collections other
-// than `[]` are refused. No new dependency is needed and no value is ever echoed in an error.
+// The map is read by `yaml_serde` into typed structures (unknown and duplicate keys are refused).
+// Secret-bearing keys are rejected first, by a scan of the text, and parser messages are never
+// echoed: no value ever appears in an error.
 // ---------------------------------------------------------------------------------------------
 
 /// Keys that may never appear in a map (compared case-insensitively).
@@ -496,20 +498,6 @@ fn invalid_map(field: &str, reason: &str) -> LsaError {
     LsaError::InvalidMap {
         field: field.to_owned(),
         reason: reason.to_owned(),
-    }
-}
-
-/// Key names are echoed in errors only when they look like plain identifiers.
-fn printable_key(key: &str) -> String {
-    let plain = key.len() <= 64
-        && !key.is_empty()
-        && key
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if plain {
-        key.to_owned()
-    } else {
-        "<key>".to_owned()
     }
 }
 
@@ -562,331 +550,112 @@ fn read_map_file(path: &Path) -> Result<String, LsaError> {
     String::from_utf8(bytes).map_err(|_| invalid_map("lsa.yaml", "file is not valid UTF-8"))
 }
 
-/// One significant line of the document.
-#[derive(Debug)]
-struct Line {
-    number: usize,
-    indent: usize,
-    /// `true` when the line starts a list item (`- ...`).
-    item: bool,
-    /// Column where the content after `- ` starts (equals `indent` for non-items).
-    col: usize,
-    key: Option<String>,
-    /// Raw text after the key (or the whole scalar for key-less lines).
-    value: String,
+/// A `lsa.yaml` document as read by `yaml_serde`: unknown keys and duplicate keys are refused.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMap {
+    lower_nodes: Option<Vec<RawNode>>,
 }
 
-/// Interpreted right-hand side of a key or list item.
-enum Value {
-    Empty,
-    EmptyList,
-    Scalar(String),
-}
-
-/// Parses a quoted scalar starting at `text` (first character is the quote) and returns the
-/// decoded text with the unread remainder.
-fn parse_quoted(text: &str, number: usize) -> Result<(String, &str), LsaError> {
-    let bad = || invalid_map(&format!("line {number}"), "malformed quoted string");
-    let mut chars = text.char_indices();
-    let quote = match chars.next() {
-        Some((_, q @ ('"' | '\''))) => q,
-        _ => return Err(bad()),
-    };
-    let mut out = String::new();
-    while let Some((index, c)) = chars.next() {
-        if c == quote {
-            if quote == '\'' && text.get(index + 1..).is_some_and(|r| r.starts_with('\'')) {
-                out.push('\'');
-                chars.next();
-                continue;
-            }
-            return Ok((out, text.get(index + 1..).unwrap_or("")));
-        }
-        if c == '\\' && quote == '"' {
-            match chars.next() {
-                Some((_, e @ ('\\' | '"'))) => out.push(e),
-                _ => return Err(bad()),
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    Err(bad())
-}
-
-/// Splits `rest` into an optional mapping key and the raw value text.
-fn split_key(rest: &str, number: usize) -> Result<(Option<String>, String), LsaError> {
-    if rest.starts_with('"') || rest.starts_with('\'') {
-        let (text, after) = parse_quoted(rest, number)?;
-        let after = after.trim_start();
-        if let Some(value) = after.strip_prefix(':')
-            && (value.is_empty() || value.starts_with(' '))
-        {
-            return Ok((Some(text), value.trim().to_owned()));
-        }
-        return Ok((None, rest.to_owned()));
-    }
-    let bytes = rest.as_bytes();
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte == b':' && bytes.get(index + 1).is_none_or(|next| *next == b' ') {
-            let key = rest.get(..index).unwrap_or("").trim_end();
-            if key.is_empty() {
-                return Err(invalid_map(&format!("line {number}"), "empty key"));
-            }
-            let value = rest.get(index + 1..).unwrap_or("").trim();
-            return Ok((Some(key.to_owned()), value.to_owned()));
-        }
-    }
-    Ok((None, rest.to_owned()))
-}
-
-/// Cuts the document into significant lines and rejects secret-bearing keys wherever they are.
-fn tokenize(yaml: &str) -> Result<Vec<Line>, LsaError> {
-    let mut lines = Vec::new();
-    for (index, raw) in yaml.lines().enumerate() {
-        let number = index + 1;
-        let stripped = raw.trim_start_matches(' ');
-        let indent = raw.len() - stripped.len();
-        if stripped.starts_with('\t') {
-            return Err(invalid_map(
-                &format!("line {number}"),
-                "tabs are not allowed for indentation",
-            ));
-        }
-        let content = stripped.trim_end();
-        if content.is_empty() || content.starts_with('#') {
-            continue;
-        }
-        if indent == 0 && (content == "---" || content == "...") {
-            continue;
-        }
-        let (item, col, rest) = if content == "-" {
-            (true, indent + 2, "")
-        } else if let Some(after) = content.strip_prefix("- ") {
-            let inner = after.trim_start_matches(' ');
-            (true, indent + 2 + (after.len() - inner.len()), inner)
-        } else {
-            (false, indent, content)
-        };
-        let (key, value) = split_key(rest, number)?;
-        if let Some(name) = &key {
-            let lowered = name.to_ascii_lowercase();
-            if SECRET_KEYS.contains(&lowered.as_str()) {
-                return Err(LsaError::ForbiddenSecretKey { key: lowered });
-            }
-        }
-        lines.push(Line {
-            number,
-            indent,
-            item,
-            col,
-            key,
-            value,
-        });
-    }
-    Ok(lines)
-}
-
-/// Interprets a raw value: empty, `[]` or a scalar (plain or quoted, optional trailing comment).
-fn read_value(raw: &str, number: usize) -> Result<Value, LsaError> {
-    let text = raw.trim();
-    let field = format!("line {number}");
-    if text.is_empty() || text.starts_with('#') {
-        return Ok(Value::Empty);
-    }
-    if text.starts_with('"') || text.starts_with('\'') {
-        let (decoded, after) = parse_quoted(text, number)?;
-        let after = after.trim();
-        if !after.is_empty() && !after.starts_with('#') {
-            return Err(invalid_map(&field, "unexpected text after quoted string"));
-        }
-        return Ok(Value::Scalar(decoded));
-    }
-    let plain = match text.find(" #") {
-        Some(cut) => text.get(..cut).unwrap_or("").trim_end(),
-        None => text,
-    };
-    if plain == "[]" {
-        return Ok(Value::EmptyList);
-    }
-    if plain == "~" || plain == "null" {
-        return Ok(Value::Empty);
-    }
-    let first = plain.chars().next().unwrap_or(' ');
-    if "[{&*!|>%@`".contains(first) || plain.starts_with("- ") || plain.starts_with("? ") {
-        return Err(invalid_map(
-            &field,
-            "unsupported YAML construct (use a plain or quoted scalar)",
-        ));
-    }
-    Ok(Value::Scalar(plain.to_owned()))
-}
-
-/// Reads a mandatory non-empty scalar.
-fn read_scalar(line: &Line, field: &str) -> Result<String, LsaError> {
-    match read_value(&line.value, line.number)? {
-        Value::Scalar(text) if !text.is_empty() => Ok(text),
-        _ => Err(invalid_map(field, "expected a non-empty value")),
-    }
-}
-
-/// Forward-only reader over the significant lines.
-struct Cursor<'a> {
-    lines: &'a [Line],
-    pos: usize,
-}
-
-impl<'a> Cursor<'a> {
-    fn peek(&self) -> Option<&'a Line> {
-        self.lines.get(self.pos)
-    }
-
-    fn take(&mut self) -> Option<&'a Line> {
-        let line = self.lines.get(self.pos);
-        self.pos += 1;
-        line
-    }
-
-    /// Collects the list items of a block sequence owned by a key at column `key_col`.
-    fn items(
-        &mut self,
-        key_col: usize,
-        field: &str,
-        limit: usize,
-    ) -> Result<Vec<&'a Line>, LsaError> {
-        let mut items: Vec<&'a Line> = Vec::new();
-        let mut indent = None;
-        while let Some(line) = self.peek() {
-            if !line.item || line.indent < key_col {
-                break;
-            }
-            if *indent.get_or_insert(line.indent) != line.indent {
-                return Err(invalid_map(field, "inconsistent list indentation"));
-            }
-            if items.len() >= limit {
-                return Err(invalid_map(field, "too many entries"));
-            }
-            items.push(line);
-            self.pos += 1;
-        }
-        Ok(items)
-    }
-}
-
-/// Fields collected while reading one node.
-#[derive(Default)]
+/// One lower node of the document; the required fields are checked after reading so that the
+/// errors name the field.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawNode {
     name: Option<String>,
     device: Option<String>,
     address: Option<String>,
     cluster: Option<String>,
     service_models: Option<Vec<String>>,
-    rules: Option<Vec<DeviceRule>>,
+    devices: Option<Vec<RawRule>>,
 }
 
-fn set_once<T>(slot: &mut Option<T>, value: T, field: &str) -> Result<(), LsaError> {
-    if slot.is_some() {
-        return Err(invalid_map(field, "duplicate key"));
-    }
-    *slot = Some(value);
-    Ok(())
+/// One placement rule: exactly one of the three keys.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRule {
+    exact: Option<String>,
+    prefix: Option<String>,
+    pattern: Option<String>,
 }
 
-fn read_entry(
-    raw: &mut RawNode,
-    line: &Line,
-    cursor: &mut Cursor<'_>,
-    col: usize,
-) -> Result<(), LsaError> {
-    let key = line
-        .key
-        .as_deref()
-        .ok_or_else(|| invalid_map(&format!("line {}", line.number), "expected 'key: value'"))?;
-    match key {
-        "name" => set_once(&mut raw.name, read_scalar(line, "name")?, "name"),
-        "device" => set_once(&mut raw.device, read_scalar(line, "device")?, "device"),
-        "address" => set_once(&mut raw.address, read_scalar(line, "address")?, "address"),
-        "cluster" => set_once(&mut raw.cluster, read_scalar(line, "cluster")?, "cluster"),
-        "service_models" => {
-            let mut models = Vec::new();
-            match read_value(&line.value, line.number)? {
-                Value::EmptyList => {}
-                Value::Empty => {
-                    for item in cursor.items(col, "service_models", MAX_RULES_PER_NODE)? {
-                        if item.key.is_some() {
-                            return Err(invalid_map(
-                                "service_models",
-                                "expected a list of scalars",
-                            ));
-                        }
-                        models.push(read_scalar(item, "service_models")?);
-                    }
-                }
-                Value::Scalar(_) => {
-                    return Err(invalid_map("service_models", "expected a list"));
-                }
-            }
-            set_once(&mut raw.service_models, models, "service_models")
-        }
-        "devices" => {
-            let mut rules = Vec::new();
-            match read_value(&line.value, line.number)? {
-                Value::EmptyList => {}
-                Value::Empty => {
-                    for item in cursor.items(col, "devices", MAX_RULES_PER_NODE)? {
-                        rules.push(read_rule(item)?);
-                    }
-                }
-                Value::Scalar(_) => return Err(invalid_map("devices", "expected a list of rules")),
-            }
-            set_once(&mut raw.rules, rules, "devices")
-        }
-        other => Err(invalid_map(&printable_key(other), "unknown key")),
+/// Rejects a secret-bearing key wherever it is written, before any value is parsed, so that no
+/// parser error can echo the value.
+fn reject_secret_keys(yaml: &str) -> Result<(), LsaError> {
+    static SECRET_KEY: OnceLock<Regex> = OnceLock::new();
+    let secret_key = SECRET_KEY.get_or_init(|| {
+        let names = SECRET_KEYS.join("|");
+        Regex::new(&format!(
+            r#"(?mi)^[ \t-]*["']?({names})["']?[ \t]*:(?:[ \t]|$)"#
+        ))
+        .unwrap_or_else(|_| unreachable!("the secret key pattern is a constant"))
+    });
+    match secret_key.captures(yaml).and_then(|found| found.get(1)) {
+        Some(key) => Err(LsaError::ForbiddenSecretKey {
+            key: key.as_str().to_ascii_lowercase(),
+        }),
+        None => Ok(()),
     }
 }
 
-fn read_rule(item: &Line) -> Result<DeviceRule, LsaError> {
-    let kind = item
-        .key
-        .as_deref()
-        .ok_or_else(|| invalid_map("devices", "expected 'exact', 'prefix' or 'pattern'"))?;
-    match kind {
-        "exact" => Ok(DeviceRule::Exact(read_scalar(item, "devices.exact")?)),
-        "prefix" => Ok(DeviceRule::Prefix(read_scalar(item, "devices.prefix")?)),
-        "pattern" => Ok(DeviceRule::Pattern(read_scalar(item, "devices.pattern")?)),
-        other => Err(invalid_map(&printable_key(other), "unknown rule kind")),
+/// A non-empty scalar field.
+fn required_text(value: Option<String>, field: &str) -> Result<String, LsaError> {
+    match value {
+        None => Err(invalid_map(field, "missing required field")),
+        Some(text) if text.is_empty() => Err(invalid_map(field, "expected a non-empty value")),
+        Some(text) => Ok(text),
     }
 }
 
-/// Reads one `- name: ...` node and the entries that follow at the same column.
-fn read_node(cursor: &mut Cursor<'_>) -> Result<LowerNodeEntry, LsaError> {
-    let Some(first) = cursor.take() else {
-        return Err(invalid_map("lower_nodes", "expected a list entry"));
-    };
-    let col = first.col;
-    let mut raw = RawNode::default();
-    let mut line = first;
-    loop {
-        read_entry(&mut raw, line, cursor, col)?;
-        match cursor.peek() {
-            Some(next) if !next.item && next.indent == col => {
-                line = next;
-                cursor.pos += 1;
-            }
-            _ => break,
-        }
+fn optional_text(value: Option<String>, field: &str) -> Result<Option<String>, LsaError> {
+    value
+        .map(|text| required_text(Some(text), field))
+        .transpose()
+}
+
+fn read_rule(item: RawRule) -> Result<DeviceRule, LsaError> {
+    match (item.exact, item.prefix, item.pattern) {
+        (Some(text), None, None) => Ok(DeviceRule::Exact(required_text(
+            Some(text),
+            "devices.exact",
+        )?)),
+        (None, Some(text), None) => Ok(DeviceRule::Prefix(required_text(
+            Some(text),
+            "devices.prefix",
+        )?)),
+        (None, None, Some(text)) => Ok(DeviceRule::Pattern(required_text(
+            Some(text),
+            "devices.pattern",
+        )?)),
+        _ => Err(invalid_map(
+            "devices",
+            "expected exactly one of 'exact', 'prefix' or 'pattern'",
+        )),
     }
-    let name = raw
-        .name
-        .ok_or_else(|| invalid_map("name", "missing required field"))?;
+}
+
+fn read_node(raw: RawNode) -> Result<LowerNodeEntry, LsaError> {
+    let name = required_text(raw.name, "name")?;
     let id = LowerNodeId::new(&name)?;
-    let cluster = raw
-        .cluster
-        .ok_or_else(|| invalid_map("cluster", "missing required field"))?;
-    let rules = raw
-        .rules
+    let cluster = required_text(raw.cluster, "cluster")?;
+    let raw_rules = raw
+        .devices
         .ok_or_else(|| invalid_map("devices", "missing required field"))?;
-    let inventory_device = match raw.device {
+    if raw_rules.len() > MAX_RULES_PER_NODE {
+        return Err(invalid_map("devices", "too many entries"));
+    }
+    let rules = raw_rules
+        .into_iter()
+        .map(read_rule)
+        .collect::<Result<Vec<_>, _>>()?;
+    let service_models = raw.service_models.unwrap_or_default();
+    if service_models.len() > MAX_RULES_PER_NODE {
+        return Err(invalid_map("service_models", "too many entries"));
+    }
+    if service_models.iter().any(String::is_empty) {
+        return Err(invalid_map("service_models", "expected a non-empty value"));
+    }
+    let inventory_device = match optional_text(raw.device, "device")? {
         Some(text) => DeviceId::new(&text)
             .map_err(|_| invalid_map("device", "not a valid inventory device identifier"))?,
         None => id.to_device_id()?,
@@ -894,10 +663,10 @@ fn read_node(cursor: &mut Cursor<'_>) -> Result<LowerNodeEntry, LsaError> {
     Ok(LowerNodeEntry {
         id,
         inventory_device,
-        address: raw.address,
+        address: optional_text(raw.address, "address")?,
         cluster,
         rules,
-        service_models: raw.service_models.unwrap_or_default(),
+        service_models,
     })
 }
 
@@ -909,62 +678,32 @@ fn parse_map(yaml: &str) -> Result<Vec<LowerNodeEntry>, LsaError> {
             "document is larger than the allowed size",
         ));
     }
-    let lines = tokenize(yaml)?;
-    let mut cursor = Cursor {
-        lines: &lines,
-        pos: 0,
-    };
-    let mut nodes: Option<Vec<LowerNodeEntry>> = None;
-    while let Some(line) = cursor.peek() {
-        let key = match (&line.key, line.item, line.indent) {
-            (Some(key), false, 0) => key,
-            _ => {
-                return Err(invalid_map(
-                    &format!("line {}", line.number),
-                    "expected a top-level key",
-                ));
-            }
-        };
-        if key != "lower_nodes" {
-            return Err(invalid_map(&printable_key(key), "unknown key"));
-        }
-        if nodes.is_some() {
-            return Err(invalid_map("lower_nodes", "duplicate key"));
-        }
-        cursor.pos += 1;
-        let mut entries: Vec<LowerNodeEntry> = Vec::new();
-        match read_value(&line.value, line.number)? {
-            Value::EmptyList => {}
-            Value::Scalar(_) => return Err(invalid_map("lower_nodes", "expected a list")),
-            Value::Empty => {
-                let mut seen: HashSet<String> = HashSet::new();
-                let mut base = None;
-                while let Some(next) = cursor.peek() {
-                    if !next.item && next.indent == 0 {
-                        break;
-                    }
-                    if !next.item || *base.get_or_insert(next.indent) != next.indent {
-                        return Err(invalid_map(
-                            &format!("line {}", next.number),
-                            "expected a lower node list entry",
-                        ));
-                    }
-                    if entries.len() >= MAX_LOWER_NODES {
-                        return Err(invalid_map("lower_nodes", "too many lower nodes"));
-                    }
-                    let entry = read_node(&mut cursor)?;
-                    if !seen.insert(entry.id.as_str().to_owned()) {
-                        return Err(LsaError::DuplicateLowerNode {
-                            lower_node: entry.id.as_str().to_owned(),
-                        });
-                    }
-                    entries.push(entry);
-                }
-            }
-        }
-        nodes = Some(entries);
+    reject_secret_keys(yaml)?;
+    // The parser message is not echoed: it could quote a value. Only the line is reported.
+    let document: RawMap = yaml_serde::from_str(yaml).map_err(|error| {
+        let place = error
+            .location()
+            .map_or_else(|| "document".to_owned(), |at| format!("line {}", at.line()));
+        invalid_map(&place, "not a valid lower node map")
+    })?;
+    let raw_nodes = document
+        .lower_nodes
+        .ok_or_else(|| invalid_map("lower_nodes", "missing required field"))?;
+    if raw_nodes.len() > MAX_LOWER_NODES {
+        return Err(invalid_map("lower_nodes", "too many lower nodes"));
     }
-    nodes.ok_or_else(|| invalid_map("lower_nodes", "missing required field"))
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut entries = Vec::with_capacity(raw_nodes.len());
+    for raw in raw_nodes {
+        let entry = read_node(raw)?;
+        if !seen.insert(entry.id.as_str().to_owned()) {
+            return Err(LsaError::DuplicateLowerNode {
+                lower_node: entry.id.as_str().to_owned(),
+            });
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
 }
 
 #[cfg(test)]
