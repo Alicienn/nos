@@ -125,7 +125,7 @@ COMMANDS: Dict[str, List[Command]] = {
         ("fuzz-court", "command", "fuzz/fuzz_targets", _literal("fuzz/fuzz_targets"), "run"),
         ("python", "command", "python3 -m coverage run (Python coverage)", r"python3 -m coverage run", "run"),
         ("python", "command", "python3 outils/verif-rouge/mutation_python.py (mutmut)", _literal("python3 outils/verif-rouge/mutation_python.py"), "run"),
-        ("outils", "command", "python3 -m pytest -q outils banc/scripts", _literal("python3 -m pytest -q outils banc/scripts"), "run"),
+        ("outils", "command", "python3 -m pytest -q outils testbed/scripts", _literal("python3 -m pytest -q outils testbed/scripts"), "run"),
         ("outils", "command", "python3 outils/juridique/verifier_proprete.py", _literal("python3 outils/juridique/verifier_proprete.py"), "run"),
         ("outils", "command", "python3 outils/hooks/verifier_settings.py", _literal("python3 outils/hooks/verifier_settings.py"), "run"),
         (
@@ -174,15 +174,15 @@ COMMANDS: Dict[str, List[Command]] = {
         (
             "banc",
             "command",
-            "banc/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace",
-            _literal("banc/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace"),
+            "testbed/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace",
+            _literal("testbed/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace"),
             "run",
         ),
         (
             "banc",
             "command",
-            "banc/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout",
-            _literal("banc/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout"),
+            "testbed/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout",
+            _literal("testbed/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout"),
             "run",
         ),
     ],

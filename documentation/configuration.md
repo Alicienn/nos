@@ -3,7 +3,7 @@
 The daemon (`nos-server servir`) reads a YAML file. One-shot commands are tuned with options and environment
 variables.
 
-Complete files serve as examples in `banc/config/`: `j4.yaml` (entry points), `j6.yaml` (packages and Python),
+Complete files serve as examples in `testbed/config/`: `j4.yaml` (entry points), `j6.yaml` (packages and Python),
 `j7.yaml` (operations), `j8.yaml` (cluster and commit queue), `j10-top.yaml`, `j10-lower-1.yaml` and
 `j10-lower-2.yaml` (layered architecture).
 
@@ -126,7 +126,7 @@ See [Services and packages](services-and-packages.md).
 
 The sections `nacm`, `audit`, `alarms`, `git`, `rules` and `waves` are read and validated when the daemon
 starts. An unknown key, or a value out of range, stops the start with a message that names the section and the
-key (never the value). Reference example: `banc/config/j7.yaml`. The functions are described in
+key (never the value). Reference example: `testbed/config/j7.yaml`. The functions are described in
 [Operations](operations.md).
 
 | Section | Keys | Effect |

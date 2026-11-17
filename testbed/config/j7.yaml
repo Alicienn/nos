@@ -1,0 +1,52 @@
+# J7 reference configuration. Private keys are supplied outside the repository.
+version: 1
+listeners:
+  restconf:
+    address: 127.0.0.1
+    port: 18888
+    certificate: ${NOS_J4_DOSSIER}/serveur.pem
+    key: ${NOS_J4_DOSSIER}/serveur.cle
+    jsonrpc_session_timeout_s: 1800
+    client_certificate: non
+  netconf:
+    address: 127.0.0.1
+    port: 1830
+    host_key: ${NOS_J4_DOSSIER}/hote.cle
+  cli:
+    address: 127.0.0.1
+    port: 12024
+    host_key: ${NOS_J4_DOSSIER}/hote.cle
+    nom_hote: nos
+limits:
+  max_size_mib: 16
+  sessions_max: 1000
+  jsonrpc_requests_per_session: 10000
+authentication:
+  cache_duration_s: 300
+metrics:
+  address: 127.0.0.1:19464
+  tls: false
+nacm:
+  enable_nacm: true
+  fichier_regles: ./testbed/config/nacm-j7.yaml
+  session_recuperation_locale: false
+audit:
+  consigner_valeurs: true
+  page_max: 1000
+  quota_octets: 67108864
+alarms:
+  historique_max: 32
+  deduplication_s: 60
+direct_drifts:
+  source_preferee: yang-push
+  sondage_repli_s: 30
+git:
+  depot: ./nos-config-git
+  branche: main
+  intervalle_flush_ms: 1000
+rules:
+  fichier: ./testbed/config/regles-j7.yaml
+  actives: true
+waves:
+  strategie: canari
+  rollback_automatique: true

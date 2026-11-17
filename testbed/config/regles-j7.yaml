@@ -1,0 +1,10 @@
+# J7 reference rule file, added to the standard rules. See documentation/operations.md.
+version: 1
+regles:
+  - nom: vlan-1-reserve
+    description: VLAN 1 is reserved
+    gravite: bloque
+    condition:
+      type: toucher
+      motif: "/*:vlans/vlan[vlan-id='1']/**"
+      operations: [creation, modification, suppression]

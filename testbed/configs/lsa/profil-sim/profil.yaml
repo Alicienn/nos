@@ -1,0 +1,21 @@
+name: j10-sim
+brand: nos
+model: nos-sim
+family: nos
+software_versions: ["0.1"]
+support_level: simulateur
+recognition:
+  - "urn:example:device-vlan*"
+transport:
+  type: netconf
+  port: 830
+modules:
+  source: get-schema
+  departure: ["example-device-vlan"]
+target_datastore: candidate
+acquire_lock: true
+validate_before_commit: true
+read_filters:
+  - "<vlans xmlns=\"urn:example:device-vlan\"/>"
+write_strategy:
+  type: candidate-commit

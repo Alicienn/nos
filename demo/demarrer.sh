@@ -16,7 +16,7 @@ done
 "$racine/demo/arreter.sh" >/dev/null 2>&1 || true
 rm -rf "$dossier"
 mkdir -p "$dossier"; chmod 700 "$dossier"
-"$racine/banc/scripts/certificats-j4.sh" "$dossier"
+"$racine/testbed/scripts/certificats-j4.sh" "$dossier"
 mkdir -p "$dossier/data" "$dossier/cache" "$dossier/profils"
 cp -R "$racine/profils/." "$dossier/profils/"
 mkdir -p "$dossier/profils/demo-routeur"

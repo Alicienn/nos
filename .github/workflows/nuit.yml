@@ -160,21 +160,21 @@ jobs:
       - name: Construction des binaires et de l'image nos-sim:local
         run: |
           cargo build --release -p nos-testkit
-          banc/scripts/construire-images.sh
+          testbed/scripts/construire-images.sh
       - name: Tests du profile banc (équipements simulés)
         env:
           NOS_SIM_UTILISATEUR: ${{ secrets.NOS_SIM_UTILISATEUR }}
           NOS_SIM_MOT_DE_PASSE: ${{ secrets.NOS_SIM_MOT_DE_PASSE }}
         run: |
           export PATH="$PWD/target/release:$PATH"
-          banc/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace
+          testbed/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace
       - name: Scénarios de bout en bout sur le banc
         env:
           NOS_SIM_UTILISATEUR: ${{ secrets.NOS_SIM_UTILISATEUR }}
           NOS_SIM_MOT_DE_PASSE: ${{ secrets.NOS_SIM_MOT_DE_PASSE }}
         run: |
           export PATH="$PWD/target/release:$PATH"
-          banc/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout
+          testbed/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:

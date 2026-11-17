@@ -1,0 +1,49 @@
+# J10 bench, lower node 2 (role lower): serves the nos-lsa module and its own service package.
+# No cluster section (a Raft cluster needs three members); the cluster name expected by the
+# top node for this node is nos-j10-lower-2 (see lsa.yaml).
+# The simulator credentials are read from the environment by the server when it connects.
+version: 1
+listeners:
+  restconf:
+    address: 0.0.0.0
+    port: 8888
+    certificate: ${NOS_J10_TLS}/serveur.pem
+    key: ${NOS_J10_TLS}/serveur.cle
+    jsonrpc_session_timeout_s: 1800
+    client_certificate: non
+  netconf:
+    address: 0.0.0.0
+    port: 830
+    host_key: ${NOS_J10_TLS}/hote.cle
+  cli:
+    address: 0.0.0.0
+    port: 2024
+    host_key: ${NOS_J10_TLS}/hote.cle
+    nom_hote: nos-low-2
+limits:
+  max_size_mib: 16
+  sessions_max: 200
+  jsonrpc_requests_per_session: 10000
+authentication:
+  cache_duration_s: 300
+metrics:
+  address: 127.0.0.1:9464
+  tls: false
+profiles: /opt/nos/profils
+cache_schemas: /var/lib/nos/cache
+compat:
+  package_paths:
+    - /opt/nos/paquets
+  state_directory: /var/lib/nos/compat
+  emulated_ncs_version: "6.1.21"
+  ned_id_profiles: {}
+commit_queue:
+  activated_by_default: false
+  retry_delay_s: 5
+  parallelism: 8
+  default_mode: atomique
+  default_error_option: continuer
+server:
+  control_socket: /var/lib/nos/controle.sock
+lsa:
+  role: lower

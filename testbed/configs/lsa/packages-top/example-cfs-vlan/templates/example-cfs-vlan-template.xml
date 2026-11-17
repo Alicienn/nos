@@ -1,0 +1,24 @@
+<!-- Bench template written by the NOS project (WP1019). Invented content: the top node writes
+     the lower service model under the lower node device. The variables LOWER_NODE, LOWER_DEVICES and
+     LOWER_INSTANCE_KEY are bound by the LSA dispatcher (contract WP1001, section 4). -->
+<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="vlan-cfs-p1">
+  <devices xmlns="http://tail-f.com/ns/ncs">
+    <device>
+      <name>{$LOWER_NODE}</name>
+      <config>
+        <vlan-rfs xmlns="urn:example:rfs-vlan">
+          <name>{$LOWER_INSTANCE_KEY}</name>
+          <vlan-id>{vlan-id}</vlan-id>
+          <?foreach {endpoint}?>
+          <?if {contains(concat(',', $LOWER_DEVICES, ','), concat(',', device, ','))}?>
+          <member>
+            <device>{device}</device>
+            <port>{port}</port>
+          </member>
+          <?end?>
+          <?end?>
+        </vlan-rfs>
+      </config>
+    </device>
+  </devices>
+</config-template>

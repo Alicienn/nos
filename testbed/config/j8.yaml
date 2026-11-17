@@ -1,0 +1,57 @@
+version: 1
+listeners:
+  restconf:
+    address: 127.0.0.1
+    port: 8888
+    certificate: ${NOS_J4_DOSSIER}/serveur.pem
+    key: ${NOS_J4_DOSSIER}/serveur.cle
+    jsonrpc_session_timeout_s: 1800
+    client_certificate: non
+  netconf:
+    address: 127.0.0.1
+    port: 830
+    host_key: ${NOS_J4_DOSSIER}/hote.cle
+  cli:
+    address: 127.0.0.1
+    port: 2024
+    host_key: ${NOS_J4_DOSSIER}/hote.cle
+    nom_hote: nos
+limits:
+  max_size_mib: 16
+  sessions_max: 1000
+  jsonrpc_requests_per_session: 10000
+authentication:
+  cache_duration_s: 300
+metrics:
+  address: 127.0.0.1:9464
+  tls: true
+cluster:
+  name: nos-grappe
+  node_id: 1
+  address: 127.0.0.1:4570
+  pairs:
+    - {id: 2, address: "127.0.0.1:4571"}
+    - {id: 3, address: "127.0.0.1:4572"}
+  create: true
+  certificate: ${NOS_J4_DOSSIER}/serveur.pem
+  key: ${NOS_J4_DOSSIER}/serveur.cle
+  authority: ${NOS_J4_DOSSIER}/ca.pem
+  timeouts:
+    heartbeat_ms: 500
+    election_min_ms: 1500
+    election_max_ms: 3000
+    write_s: 10
+commit_queue:
+  activated_by_default: false
+  retry_delay_s: 30
+  parallelism: 16
+  default_mode: atomique
+  default_error_option: continuer
+fleet:
+  max_memory_mib: 512
+  max_connections: 256
+  max_parallelism: 64
+update:
+  restart_command: ""
+server:
+  control_socket: ${NOS_J4_DOSSIER}/controle.sock

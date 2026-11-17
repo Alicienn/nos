@@ -28,7 +28,7 @@ COPY --from=construction /src/target/release/nos-sim /usr/local/bin/nos-sim
 COPY profils /opt/nos-demo/profils
 COPY demo/profils/demo-routeur/profil.yaml /opt/nos-demo/demo-routeur/profil.yaml
 COPY demo/yang/demo-routeur.yang /opt/nos-demo/demo-routeur.yang
-COPY banc/scripts/certificats-j4.sh /opt/nos-demo/certificats-j4.sh
+COPY testbed/scripts/certificats-j4.sh /opt/nos-demo/certificats-j4.sh
 COPY demo/conteneur/demarrer-conteneur.sh /usr/local/bin/demarrer-conteneur.sh
 
 EXPOSE 2024 8888 830

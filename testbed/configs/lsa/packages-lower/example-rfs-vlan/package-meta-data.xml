@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Bench package written by the NOS project (WP1019). Invented content: the resource-facing
+     service of a lower node. Only the element names and the namespace of the metadata are reused. -->
+<ncs-package xmlns="http://tail-f.com/ns/ncs-packages">
+  <name>example-rfs-vlan</name>
+  <package-version>1.0</package-version>
+  <description>Invented resource-facing VLAN service of a lower node (J10 bench).</description>
+  <ncs-min-version>6.1</ncs-min-version>
+</ncs-package>

@@ -1,0 +1,19 @@
+module example-cfs-vlan {
+  yang-version 1.1;
+  namespace "urn:example:cfs-vlan";
+  prefix cfs;
+  import nos-services-stub { prefix nss; }
+  description "Invented customer-facing service model of the top node (J10 bench).";
+
+  list vlan-cfs {
+    key "name";
+    nss:servicepoint "vlan-cfs-p1";
+    leaf name { type string; }
+    leaf vlan-id { type uint32; }
+    list endpoint {
+      key "device";
+      leaf device { type string; }
+      leaf port { type string; }
+    }
+  }
+}

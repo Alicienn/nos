@@ -3,8 +3,8 @@
 This page covers the functions of milestones J7 (operations) and J8 (scale).
 
 > **State.** The J7 functions are integrated and tested locally; their validation on the testbed is still to be
-> done. Milestone J8 is in progress. Configuration examples come from `banc/config/j7.yaml` and
-> `banc/config/j8.yaml`. The rule files that `j7.yaml` names (`nacm-j7.yaml`, `regles-j7.yaml`) are not in the
+> done. Milestone J8 is in progress. Configuration examples come from `testbed/config/j7.yaml` and
+> `testbed/config/j8.yaml`. The rule files that `j7.yaml` names (`nacm-j7.yaml`, `regles-j7.yaml`) are not in the
 > repository (`regles-j7.yaml` is now provided). The daemon reads the sections `nacm`, `audit`, `alarms`, `git`
 > and `rules` at start-up (see [Configuration](configuration.md#operations-sections-j7)). The `waves` and
 > `direct_drifts` sections are accepted and not read: no server command launches a wave deployment, and the
@@ -113,7 +113,7 @@ a file to them. A blocked plan is refused before any message is sent to a device
 
 ```yaml
 rules:
-  fichier: ./banc/config/regles-j7.yaml   # optional
+  fichier: ./testbed/config/regles-j7.yaml   # optional
   actives: true                           # false: no rule is checked
 ```
 

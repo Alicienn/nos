@@ -195,7 +195,7 @@ async fn bench() -> Bench {
 
     // The packages: loader (J6) and service engine, then the schema served by the gates.
     let packages =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../banc/configs/lsa/packages-lower");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testbed/configs/lsa/packages-lower");
     let loader = Arc::new(Loader::new(ConfigLoader {
         state_directory: folder.join("state"),
         ..ConfigLoader::default()
@@ -527,7 +527,7 @@ async fn top_bench() -> Bench {
     };
     let server = Arc::new(Server::open(&configuration).unwrap_or_else(|e| panic!("server: {e}")));
     let packages =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../banc/configs/lsa/packages-top");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testbed/configs/lsa/packages-top");
     let loader = Arc::new(Loader::new(ConfigLoader {
         state_directory: folder.join("state"),
         ..ConfigLoader::default()

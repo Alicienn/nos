@@ -1,0 +1,18 @@
+# J10 placement map: which lower node serves which device.
+# Cluster names are all different: the top stage would be named nos-j10-top, the lower stages
+# are named below (NSO-HA-LSA-05, NSO-HA-LSA-06).
+lower_nodes:
+  - name: nos-low-1
+    address: 172.31.252.3
+    cluster: nos-j10-lower-1
+    service_models:
+      - "example-rfs-*"
+    devices:
+      - prefix: "sim-a"
+  - name: nos-low-2
+    address: 172.31.252.4
+    cluster: nos-j10-lower-2
+    service_models:
+      - "example-rfs-*"
+    devices:
+      - prefix: "sim-b"
