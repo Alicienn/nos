@@ -98,15 +98,15 @@ pub fn check_startup(
 /// Reads the text of the map, refusing a file above the documented size before reading it.
 fn read_map_text(path: &Path) -> Result<String> {
     let metadata = std::fs::metadata(path)
-        .with_context(|| format!("lsa.map : lecture impossible de {}", path.display()))?;
+        .with_context(|| format!("lsa.map: cannot read {}", path.display()))?;
     if metadata.len() > MAX_MAP_YAML_BYTES as u64 {
         bail!(
-            "lsa.map : {} dépasse {MAX_MAP_YAML_BYTES} octets",
+            "lsa.map: {} exceeds {MAX_MAP_YAML_BYTES} bytes",
             path.display()
         );
     }
     std::fs::read_to_string(path)
-        .with_context(|| format!("lsa.map : lecture impossible de {}", path.display()))
+        .with_context(|| format!("lsa.map: cannot read {}", path.display()))
 }
 
 /// Settings of the two-stage queue: the commit-queue section of the server for the policies, the
@@ -119,13 +119,13 @@ pub fn lsa_settings(config: &LsaConfig, queue: &CommitQueueJ8) -> Result<LsaSett
     let default_mode = match queue.default_mode.as_str() {
         "atomique" => Mode::Atomic,
         "non-atomique" => Mode::NotAtomic,
-        _ => bail!("file_commits.default_mode inconnu pour la file à deux étages"),
+        _ => bail!("unknown file_commits.default_mode for the two-stage queue"),
     };
     let default_error_option = match queue.default_error_option.as_str() {
         "continuer" => ErrorOption::Continue,
         "retour" => ErrorOption::Rollback,
         "arret" => ErrorOption::Stop,
-        _ => bail!("file_commits.default_error_option inconnu pour la file à deux étages"),
+        _ => bail!("unknown file_commits.default_error_option for the two-stage queue"),
     };
     Ok(LsaSettings {
         default_mode,
@@ -739,12 +739,12 @@ impl TopWiring {
         top_cluster: Option<&str>,
     ) -> Result<Arc<Self>> {
         if config.role != LsaRole::Top {
-            bail!("lsa : le rôle lower n'a pas de câblage du haut");
+            bail!("lsa: the lower role has no top wiring");
         }
         let map_path = config
             .map
             .clone()
-            .context("lsa.map est obligatoire avec le rôle top")?;
+            .context("lsa.map is required with the top role")?;
         let map = LowerNodeMap::from_yaml(&read_map_text(&map_path)?)
             .with_context(|| format!("lsa.map : carte {} invalide", map_path.display()))?;
         let inventory = targets
@@ -773,7 +773,7 @@ impl TopWiring {
         let map = Arc::new(ReloadableLowerNodeMap::new(map));
         let client = Arc::new(NetconfLowerClient::new(Arc::clone(&map), targets, config));
         let queue = LsaQueue::open(Arc::clone(&store), settings, Arc::new(LogAlarms))
-            .context("lsa : ouverture de la file à deux étages")?;
+            .context("lsa: opening the two-stage queue")?;
         Ok(Arc::new(Self {
             config: config.clone(),
             map_path,
@@ -890,7 +890,7 @@ impl TopWiring {
         *slot = Some(
             self.queue
                 .start(client)
-                .context("lsa : démarrage de la file à deux étages")?,
+                .context("lsa: starting the two-stage queue")?,
         );
         drop(slot);
         match self.queue.recover(&*self.client).await {

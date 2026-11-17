@@ -3238,6 +3238,7 @@ dependencies = [
  "nos-yang",
  "proptest",
  "prost 0.13.5",
+ "regex",
  "russh",
  "serde",
  "serde_json",
@@ -3291,6 +3292,7 @@ dependencies = [
  "prost 0.13.5",
  "quick-xml",
  "rcgen",
+ "regex",
  "russh",
  "rustls",
  "rustls-pki-types",
@@ -3336,10 +3338,13 @@ dependencies = [
  "nos-testkit",
  "nos-yang",
  "proptest",
+ "regex",
+ "serde",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -3418,6 +3423,7 @@ dependencies = [
  "nos-yang",
  "proptest",
  "quick-xml",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

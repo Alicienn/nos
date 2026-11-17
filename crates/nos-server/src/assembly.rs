@@ -3022,7 +3022,7 @@ impl Server {
                 Arc::clone(&store),
                 nos_devices::alarms::AlarmSettings::by_default(),
             )
-            .map_err(|_| anyhow::anyhow!("ouverture de la table d'alarmes J7 impossible"))?,
+            .map_err(|_| anyhow::anyhow!("cannot open the J7 alarm table"))?,
         );
         let profiles = load_server_profiles_with_levels(
             &configuration.profiles,
@@ -3141,11 +3141,11 @@ impl Server {
         let service_filter_xml = match filter {
             nos_connect::netconf_client::Filter::Subtree(bytes) => String::from_utf8(bytes)
                 .map_err(|_| NorthError::Usage {
-                    message: "le filtre de lecture du profil n'est pas de l'UTF-8".to_owned(),
+                    message: "the profile read filter is not UTF-8".to_owned(),
                 })?,
             nos_connect::netconf_client::Filter::XPath(_) => {
                 return Err(NorthError::Usage {
-                    message: "un filtre XPath ne convient pas à la synchronisation LSA".to_owned(),
+                    message: "an XPath filter does not suit LSA synchronization".to_owned(),
                 });
             }
         };

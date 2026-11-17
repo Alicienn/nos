@@ -48,5 +48,5 @@ manquements (vide = conforme).
 
 ## État
 
-Le kit, l'adaptateur d'exemple et le banc de test fonctionnent. Le kit de conformité, SNMP et REST sont
-des squelettes (`NotImplementedError("WP11xx")`) : le paquet qui les réalise est indiqué dans chaque corps.
+Le kit, l'adaptateur d'exemple, le banc de test, le kit de conformité et les adaptateurs SNMP et REST
+sont terminés et testés.

@@ -354,11 +354,11 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
                 j4.j8.cluster.as_ref().map(|cluster| cluster.name.as_str()),
             )?;
             base.attach_lsa_top(Arc::clone(&top));
-            tracing::info!(nodes = top.map().nodes().len(), "LSA : rôle top actif");
+            tracing::info!(nodes = top.map().nodes().len(), "LSA: top role active");
             Some(top)
         }
         Some(_) => {
-            tracing::info!("LSA : rôle lower, extension nos-lsa servie par le cœur");
+            tracing::info!("LSA: lower role, nos-lsa extension served by the core");
             None
         }
         None => None,
@@ -533,8 +533,8 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
                 if let Some(top) = &lsa_top {
                     // An invalid map is refused and the old one stays active.
                     match top.reload() {
-                        Ok(nodes) => tracing::info!(nodes, "carte LSA rechargée par SIGHUP"),
-                        Err(error) => tracing::warn!(error = %error, "rechargement de la carte LSA refusé ; ancienne carte conservée"),
+                        Ok(nodes) => tracing::info!(nodes, "LSA map reloaded by SIGHUP"),
+                        Err(error) => tracing::warn!(error = %error, "LSA map reload refused; previous map kept"),
                     }
                 }
                 if j4.compat.is_some() {
