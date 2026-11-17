@@ -13,7 +13,7 @@ Les six programmes de `nos-server` et `nos-testkit`. Seul `nos-conformite` chang
 |---|---|---|---|---|
 | `nos-bench` | `nos-bench` | `bench/README.md:28` | identique | |
 | `nos-compare` | `nos-compare` | `crates/nos-testkit/CLAUDE.md:25` | identique | |
-| `nos-conformite` | `nos-conformance` | `crates/nos-testkit/CLAUDE.md:27` | à appliquer | |
+| `nos-conformite` | `nos-conformance` | `crates/nos-testkit/CLAUDE.md:27` | à appliquer | ok |
 | `nos-scenario` | `nos-scenario` | `crates/nos-testkit/CLAUDE.md:24` | identique | |
 | `nos-server` | `nos-server` | `banc/scripts/serveur-j4.sh:19` | identique | |
 | `nos-sim` | `nos-sim` | `banc/README.md:52` | identique | |
@@ -215,59 +215,59 @@ Toutes les variables `NOS_*` qui contiennent encore un mot français. Les variab
 |---|---|---|---|---|
 | `NOS_AUTRE` | `NOS_OTHER` | `crates/nos-testkit/tests/scenario.rs:1197` | à appliquer | |
 | `NOS_BAC_NETTOYAGE_ENFANT` | `NOS_SANDBOX_CLEANUP_CHILD` | `crates/nos-services/tests/sandbox.rs:423` | à appliquer | |
-| `NOS_BANC_ASKPASS_SECRET` | `NOS_BENCH_ASKPASS_SECRET` | `banc/scripts/commun.sh:109` | à appliquer | |
-| `NOS_BANC_EOS_AUTORITE` | `NOS_BENCH_EOS_AUTHORITY` | `crates/nos-connect/tests/banc_eos.rs:12` | à appliquer | |
-| `NOS_BANC_EOS_CLI` | `NOS_BENCH_EOS_CLI` | `crates/nos-connect/tests/banc_eos.rs:15` | à appliquer | |
-| `NOS_BANC_EOS_EMPREINTE` | `NOS_BENCH_EOS_FINGERPRINT` | `crates/nos-connect/tests/banc_eos.rs:11` | à appliquer | |
-| `NOS_BANC_EOS_HOTE` | `NOS_BENCH_EOS_HOST` | `crates/nos-connect/tests/banc_eos.rs:8` | à appliquer | |
-| `NOS_BANC_EOS_IMAGE` | `NOS_BENCH_EOS_IMAGE` | `banc/scripts/j5/demarrer.sh:20` | à appliquer | |
-| `NOS_BANC_EOS_INTERFACE_ACCES` | `NOS_BENCH_EOS_ACCESS_INTERFACE` | `crates/nos-connect/tests/banc_eos.rs:13` | à appliquer | |
-| `NOS_BANC_EOS_INTERFACE_L3` | `NOS_BENCH_EOS_INTERFACE_L3` | `crates/nos-connect/tests/banc_eos.rs:13` | à appliquer | |
-| `NOS_BANC_EOS_MOT_DE_PASSE` | `NOS_BENCH_EOS_PASSWORD` | `banc/scripts/j5/demarrer.sh:20` | à appliquer | |
-| `NOS_BANC_EOS_NOM_TLS` | `NOS_BENCH_EOS_TLS_NAME` | `crates/nos-connect/tests/banc_eos.rs:10` | à appliquer | |
-| `NOS_BANC_EOS_PORT` | `NOS_BENCH_EOS_PORT` | `crates/nos-connect/tests/banc_eos.rs:9` | à appliquer | |
-| `NOS_BANC_EOS_UTILISATEUR` | `NOS_BENCH_EOS_USER` | `banc/scripts/j5/demarrer.sh:20` | à appliquer | |
-| `NOS_BANC_DELAI` | `NOS_BENCH_TIMEOUT` | `banc/README.md:37` | à appliquer | |
-| `NOS_BANC_DELAI_SROS` | `NOS_BENCH_SROS_TIMEOUT` | `banc/README.md:37` | à appliquer | |
-| `NOS_BANC_J5_ASKPASS` | `NOS_BENCH_J5_ASKPASS` | `banc/scripts/j5/verifier.sh:21` | à appliquer | |
-| `NOS_BANC_J5_EOS_GNMI_PORT` | `NOS_BENCH_J5_EOS_GNMI_PORT` | `banc/scripts/j5/env.sh:18` | à appliquer | |
-| `NOS_BANC_J5_EOS_HOTE` | `NOS_BENCH_J5_EOS_HOST` | `banc/scripts/j5/env.sh:17` | à appliquer | |
-| `NOS_BANC_J5_DELAI` | `NOS_BENCH_J5_TIMEOUT` | `banc/scripts/j5/verifier.sh:7` | à appliquer | |
-| `NOS_BANC_J5_GNMI_CA` | `NOS_BENCH_J5_GNMI_CA` | `banc/scripts/j5/env.sh:21` | à appliquer | |
-| `NOS_BANC_J5_NETOPEER2_HOTE` | `NOS_BENCH_J5_NETOPEER2_HOST` | `banc/scripts/j5/env.sh:19` | à appliquer | |
-| `NOS_BANC_J5_NETOPEER2_PORT` | `NOS_BENCH_J5_NETOPEER2_PORT` | `banc/scripts/j5/env.sh:20` | à appliquer | |
-| `NOS_BANC_J5_NSO_HOTE` | `NOS_BENCH_J5_NSO_HOST` | `banc/scripts/j5/env.sh:12` | à appliquer | |
-| `NOS_BANC_J5_SROS_HOTE` | `NOS_BENCH_J5_SROS_HOST` | `banc/scripts/j5/env.sh:13` | à appliquer | |
-| `NOS_BANC_J5_SROS_PORT` | `NOS_BENCH_J5_SROS_PORT` | `banc/scripts/j5/env.sh:14` | à appliquer | |
-| `NOS_BANC_J5_JUNOS_HOTE` | `NOS_BENCH_J5_JUNOS_HOST` | `banc/scripts/j5/env.sh:15` | à appliquer | |
-| `NOS_BANC_J5_JUNOS_PORT` | `NOS_BENCH_J5_JUNOS_PORT` | `banc/scripts/j5/env.sh:16` | à appliquer | |
-| `NOS_BANC_NETOPEER2_HOTE` | `NOS_BENCH_NETOPEER2_HOST` | `banc/scripts/env.sh:16` | à appliquer | |
-| `NOS_BANC_NETOPEER2_IMAGE` | `NOS_BENCH_NETOPEER2_IMAGE` | `banc/README.md:35` | à appliquer | |
-| `NOS_BANC_NETOPEER2_MOT_DE_PASSE` | `NOS_BENCH_NETOPEER2_PASSWORD` | `banc/README.md:34` | à appliquer | |
-| `NOS_BANC_NETOPEER2_PORT` | `NOS_BENCH_NETOPEER2_PORT` | `banc/scripts/env.sh:17` | à appliquer | |
-| `NOS_BANC_NETOPEER2_UTILISATEUR` | `NOS_BENCH_NETOPEER2_USER` | `banc/README.md:34` | à appliquer | |
-| `NOS_BANC_NOS_SERVER_IMAGE` | `NOS_BENCH_NOS_SERVER_IMAGE` | `banc/topologies/j8.clab.yml:13` | à appliquer | |
-| `NOS_BANC_NOS_SIM_HOTE` | `NOS_BENCH_NOS_SIM_HOST` | `banc/scripts/env.sh:19` | à appliquer | |
-| `NOS_BANC_NOS_SIM_PORT` | `NOS_BENCH_NOS_SIM_PORT` | `banc/scripts/env.sh:20` | à appliquer | |
-| `NOS_BANC_SIM_IMAGE` | `NOS_BENCH_SIM_IMAGE` | `banc/topologies/j8-sim.clab.yml:10` | à appliquer | |
-| `NOS_BANC_SROS` | `NOS_BENCH_SROS` | `banc/README.md:31` | à appliquer | |
-| `NOS_BANC_SROS_EMPREINTE` | `NOS_BENCH_SROS_FINGERPRINT` | `crates/nos-connect/tests/banc_sros.rs:6` | à appliquer | |
-| `NOS_BANC_SROS_HOTE` | `NOS_BENCH_SROS_HOST` | `banc/scripts/env.sh:14` | à appliquer | |
-| `NOS_BANC_SROS_IMAGE` | `NOS_BENCH_SROS_IMAGE` | `banc/README.md:31` | à appliquer | |
-| `NOS_BANC_SROS_KNOWN_HOSTS` | `NOS_BENCH_SROS_KNOWN_HOSTS` | `crates/nos-connect/tests/banc_sros.rs:7` | à appliquer | |
-| `NOS_BANC_SROS_LICENCE` | `NOS_BENCH_SROS_LICENSE` | `banc/README.md:32` | à appliquer | |
-| `NOS_BANC_SROS_MOT_DE_PASSE` | `NOS_BENCH_SROS_PASSWORD` | `banc/README.md:33` | à appliquer | |
-| `NOS_BANC_SROS_PORT` | `NOS_BENCH_SROS_PORT` | `banc/scripts/env.sh:15` | à appliquer | |
-| `NOS_BANC_SROS_UTILISATEUR` | `NOS_BENCH_SROS_USER` | `banc/README.md:33` | à appliquer | |
-| `NOS_BANC_JUNOS_COMMANDE_HORS_BANDE` | `NOS_BENCH_JUNOS_OUT_OF_BAND_COMMAND` | `crates/nos-connect/tests/banc_junos.rs:7` | à appliquer | |
-| `NOS_BANC_JUNOS_COMMANDE_NETTOYAGE` | `NOS_BENCH_JUNOS_CLEANUP_COMMAND` | `crates/nos-connect/tests/banc_junos.rs:7` | à appliquer | |
-| `NOS_BANC_JUNOS_EMPREINTE` | `NOS_BENCH_JUNOS_FINGERPRINT` | `crates/nos-connect/tests/banc_junos.rs:6` | à appliquer | |
-| `NOS_BANC_JUNOS_HOTE` | `NOS_BENCH_JUNOS_HOST` | `crates/nos-connect/tests/banc_junos.rs:4` | à appliquer | |
-| `NOS_BANC_JUNOS_IMAGE` | `NOS_BENCH_JUNOS_IMAGE` | `banc/scripts/j5/demarrer.sh:19` | à appliquer | |
-| `NOS_BANC_JUNOS_KNOWN_HOSTS` | `NOS_BENCH_JUNOS_KNOWN_HOSTS` | `crates/nos-connect/tests/banc_junos.rs:6` | à appliquer | |
-| `NOS_BANC_JUNOS_MOT_DE_PASSE` | `NOS_BENCH_JUNOS_PASSWORD` | `banc/scripts/j5/demarrer.sh:19` | à appliquer | |
-| `NOS_BANC_JUNOS_PORT` | `NOS_BENCH_JUNOS_PORT` | `crates/nos-connect/tests/banc_junos.rs:4` | à appliquer | |
-| `NOS_BANC_JUNOS_UTILISATEUR` | `NOS_BENCH_JUNOS_USER` | `banc/scripts/j5/demarrer.sh:19` | à appliquer | |
+| `NOS_BANC_ASKPASS_SECRET` | `NOS_BENCH_ASKPASS_SECRET` | `banc/scripts/commun.sh:109` | à appliquer | ok |
+| `NOS_BANC_EOS_AUTORITE` | `NOS_BENCH_EOS_AUTHORITY` | `crates/nos-connect/tests/banc_eos.rs:12` | à appliquer | ok |
+| `NOS_BANC_EOS_CLI` | `NOS_BENCH_EOS_CLI` | `crates/nos-connect/tests/banc_eos.rs:15` | à appliquer | ok |
+| `NOS_BANC_EOS_EMPREINTE` | `NOS_BENCH_EOS_FINGERPRINT` | `crates/nos-connect/tests/banc_eos.rs:11` | à appliquer | ok |
+| `NOS_BANC_EOS_HOTE` | `NOS_BENCH_EOS_HOST` | `crates/nos-connect/tests/banc_eos.rs:8` | à appliquer | ok |
+| `NOS_BANC_EOS_IMAGE` | `NOS_BENCH_EOS_IMAGE` | `banc/scripts/j5/demarrer.sh:20` | à appliquer | ok |
+| `NOS_BANC_EOS_INTERFACE_ACCES` | `NOS_BENCH_EOS_ACCESS_INTERFACE` | `crates/nos-connect/tests/banc_eos.rs:13` | à appliquer | ok |
+| `NOS_BANC_EOS_INTERFACE_L3` | `NOS_BENCH_EOS_INTERFACE_L3` | `crates/nos-connect/tests/banc_eos.rs:13` | à appliquer | ok |
+| `NOS_BANC_EOS_MOT_DE_PASSE` | `NOS_BENCH_EOS_PASSWORD` | `banc/scripts/j5/demarrer.sh:20` | à appliquer | ok |
+| `NOS_BANC_EOS_NOM_TLS` | `NOS_BENCH_EOS_TLS_NAME` | `crates/nos-connect/tests/banc_eos.rs:10` | à appliquer | ok |
+| `NOS_BANC_EOS_PORT` | `NOS_BENCH_EOS_PORT` | `crates/nos-connect/tests/banc_eos.rs:9` | à appliquer | ok |
+| `NOS_BANC_EOS_UTILISATEUR` | `NOS_BENCH_EOS_USER` | `banc/scripts/j5/demarrer.sh:20` | à appliquer | ok |
+| `NOS_BANC_DELAI` | `NOS_BENCH_TIMEOUT` | `banc/README.md:37` | à appliquer | ok |
+| `NOS_BANC_DELAI_SROS` | `NOS_BENCH_SROS_TIMEOUT` | `banc/README.md:37` | à appliquer | ok |
+| `NOS_BANC_J5_ASKPASS` | `NOS_BENCH_J5_ASKPASS` | `banc/scripts/j5/verifier.sh:21` | à appliquer | ok |
+| `NOS_BANC_J5_EOS_GNMI_PORT` | `NOS_BENCH_J5_EOS_GNMI_PORT` | `banc/scripts/j5/env.sh:18` | à appliquer | ok |
+| `NOS_BANC_J5_EOS_HOTE` | `NOS_BENCH_J5_EOS_HOST` | `banc/scripts/j5/env.sh:17` | à appliquer | ok |
+| `NOS_BANC_J5_DELAI` | `NOS_BENCH_J5_TIMEOUT` | `banc/scripts/j5/verifier.sh:7` | à appliquer | ok |
+| `NOS_BANC_J5_GNMI_CA` | `NOS_BENCH_J5_GNMI_CA` | `banc/scripts/j5/env.sh:21` | à appliquer | ok |
+| `NOS_BANC_J5_NETOPEER2_HOTE` | `NOS_BENCH_J5_NETOPEER2_HOST` | `banc/scripts/j5/env.sh:19` | à appliquer | ok |
+| `NOS_BANC_J5_NETOPEER2_PORT` | `NOS_BENCH_J5_NETOPEER2_PORT` | `banc/scripts/j5/env.sh:20` | à appliquer | ok |
+| `NOS_BANC_J5_NSO_HOTE` | `NOS_BENCH_J5_NSO_HOST` | `banc/scripts/j5/env.sh:12` | à appliquer | ok |
+| `NOS_BANC_J5_SROS_HOTE` | `NOS_BENCH_J5_SROS_HOST` | `banc/scripts/j5/env.sh:13` | à appliquer | ok |
+| `NOS_BANC_J5_SROS_PORT` | `NOS_BENCH_J5_SROS_PORT` | `banc/scripts/j5/env.sh:14` | à appliquer | ok |
+| `NOS_BANC_J5_JUNOS_HOTE` | `NOS_BENCH_J5_JUNOS_HOST` | `banc/scripts/j5/env.sh:15` | à appliquer | ok |
+| `NOS_BANC_J5_JUNOS_PORT` | `NOS_BENCH_J5_JUNOS_PORT` | `banc/scripts/j5/env.sh:16` | à appliquer | ok |
+| `NOS_BANC_NETOPEER2_HOTE` | `NOS_BENCH_NETOPEER2_HOST` | `banc/scripts/env.sh:16` | à appliquer | ok |
+| `NOS_BANC_NETOPEER2_IMAGE` | `NOS_BENCH_NETOPEER2_IMAGE` | `banc/README.md:35` | à appliquer | ok |
+| `NOS_BANC_NETOPEER2_MOT_DE_PASSE` | `NOS_BENCH_NETOPEER2_PASSWORD` | `banc/README.md:34` | à appliquer | ok |
+| `NOS_BANC_NETOPEER2_PORT` | `NOS_BENCH_NETOPEER2_PORT` | `banc/scripts/env.sh:17` | à appliquer | ok |
+| `NOS_BANC_NETOPEER2_UTILISATEUR` | `NOS_BENCH_NETOPEER2_USER` | `banc/README.md:34` | à appliquer | ok |
+| `NOS_BANC_NOS_SERVER_IMAGE` | `NOS_BENCH_NOS_SERVER_IMAGE` | `banc/topologies/j8.clab.yml:13` | à appliquer | ok |
+| `NOS_BANC_NOS_SIM_HOTE` | `NOS_BENCH_NOS_SIM_HOST` | `banc/scripts/env.sh:19` | à appliquer | ok |
+| `NOS_BANC_NOS_SIM_PORT` | `NOS_BENCH_NOS_SIM_PORT` | `banc/scripts/env.sh:20` | à appliquer | ok |
+| `NOS_BANC_SIM_IMAGE` | `NOS_BENCH_SIM_IMAGE` | `banc/topologies/j8-sim.clab.yml:10` | à appliquer | ok |
+| `NOS_BANC_SROS` | `NOS_BENCH_SROS` | `banc/README.md:31` | à appliquer | ok |
+| `NOS_BANC_SROS_EMPREINTE` | `NOS_BENCH_SROS_FINGERPRINT` | `crates/nos-connect/tests/banc_sros.rs:6` | à appliquer | ok |
+| `NOS_BANC_SROS_HOTE` | `NOS_BENCH_SROS_HOST` | `banc/scripts/env.sh:14` | à appliquer | ok |
+| `NOS_BANC_SROS_IMAGE` | `NOS_BENCH_SROS_IMAGE` | `banc/README.md:31` | à appliquer | ok |
+| `NOS_BANC_SROS_KNOWN_HOSTS` | `NOS_BENCH_SROS_KNOWN_HOSTS` | `crates/nos-connect/tests/banc_sros.rs:7` | à appliquer | ok |
+| `NOS_BANC_SROS_LICENCE` | `NOS_BENCH_SROS_LICENSE` | `banc/README.md:32` | à appliquer | ok |
+| `NOS_BANC_SROS_MOT_DE_PASSE` | `NOS_BENCH_SROS_PASSWORD` | `banc/README.md:33` | à appliquer | ok |
+| `NOS_BANC_SROS_PORT` | `NOS_BENCH_SROS_PORT` | `banc/scripts/env.sh:15` | à appliquer | ok |
+| `NOS_BANC_SROS_UTILISATEUR` | `NOS_BENCH_SROS_USER` | `banc/README.md:33` | à appliquer | ok |
+| `NOS_BANC_JUNOS_COMMANDE_HORS_BANDE` | `NOS_BENCH_JUNOS_OUT_OF_BAND_COMMAND` | `crates/nos-connect/tests/banc_junos.rs:7` | à appliquer | ok |
+| `NOS_BANC_JUNOS_COMMANDE_NETTOYAGE` | `NOS_BENCH_JUNOS_CLEANUP_COMMAND` | `crates/nos-connect/tests/banc_junos.rs:7` | à appliquer | ok |
+| `NOS_BANC_JUNOS_EMPREINTE` | `NOS_BENCH_JUNOS_FINGERPRINT` | `crates/nos-connect/tests/banc_junos.rs:6` | à appliquer | ok |
+| `NOS_BANC_JUNOS_HOTE` | `NOS_BENCH_JUNOS_HOST` | `crates/nos-connect/tests/banc_junos.rs:4` | à appliquer | ok |
+| `NOS_BANC_JUNOS_IMAGE` | `NOS_BENCH_JUNOS_IMAGE` | `banc/scripts/j5/demarrer.sh:19` | à appliquer | ok |
+| `NOS_BANC_JUNOS_KNOWN_HOSTS` | `NOS_BENCH_JUNOS_KNOWN_HOSTS` | `crates/nos-connect/tests/banc_junos.rs:6` | à appliquer | ok |
+| `NOS_BANC_JUNOS_MOT_DE_PASSE` | `NOS_BENCH_JUNOS_PASSWORD` | `banc/scripts/j5/demarrer.sh:19` | à appliquer | ok |
+| `NOS_BANC_JUNOS_PORT` | `NOS_BENCH_JUNOS_PORT` | `crates/nos-connect/tests/banc_junos.rs:4` | à appliquer | ok |
+| `NOS_BANC_JUNOS_UTILISATEUR` | `NOS_BENCH_JUNOS_USER` | `banc/scripts/j5/demarrer.sh:19` | à appliquer | ok |
 | `NOS_BENCH_NOS_MOT_DE_PASSE` | `NOS_BENCH_NOS_PASSWORD` | `bench/scenarios/j8/README.md:19` | à appliquer | |
 | `NOS_BENCH_NOS_UTILISATEUR` | `NOS_BENCH_NOS_USER` | `bench/scenarios/j8/README.md:19` | à appliquer | |
 | `NOS_CACHE_SCHEMAS` | `NOS_SCHEMA_CACHE` | `banc/scripts/serveur-j4.sh:88` | à appliquer | |
@@ -484,7 +484,7 @@ Scripts de la démo, du banc et du déploiement, profils, socket de contrôle. L
 |---|---|---|---|---|
 | `RAPPORT.md` | `report.md` | `demo/RAPPORT.md:1` | à vérifier | |
 | `arreter.sh` | `stop.sh` | `banc/scripts/arreter.sh:1` | à appliquer | |
-| `banc` | `testbed` | `banc:1` | à appliquer | |
+| `banc` | `testbed` | `banc:1` | à appliquer | ok |
 | `catalogue.yaml` | `catalog.yaml` | `profils/openconfig/catalogue.yaml:1` | à appliquer | |
 | `commun.sh` | `common.sh` | `banc/scripts/commun.sh:1` | à appliquer | |
 | `conteneur` | `container` | `demo/conteneur:1` | à appliquer | |

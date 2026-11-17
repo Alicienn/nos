@@ -1144,7 +1144,7 @@ couvrent	cover
 cow	cow	same
 cp	cp	same
 cpu	cpu	same
-cr	report	
+cr	report	same
 crate	crate	same
 crates	crates	same
 crc	crc	same
@@ -1566,12 +1566,12 @@ donne	gives
 donnee	data	
 donnees	data	
 donnent	give	
-dont	whose	
+dont	whose	same
 dossier	folder	
 dossiers	folders	
 double	double	same
 doublee	doubled	
-doubles	doubled	
+doubles	doubled	same
 doublon	duplicate	
 doublons	duplicates	
 doublure	test_double	
@@ -1925,7 +1925,7 @@ evictable	evictable	same
 eviction	eviction	same
 evince	evicts	
 evoque	mentions	
-evt	event	
+evt	event	same
 ex	example	
 exact	exact	same
 exacte	exact	
@@ -2768,7 +2768,7 @@ jokers	wildcards
 jouer	play	
 jouet	toy	
 jour	update	
-journal	log	
+journal	log	same
 journalise	logged	
 journalisee	logged	
 journaliser	log	
@@ -3152,7 +3152,7 @@ millis	millis	same
 millisecondes	milliseconds	
 min	min	same
 mineure	minor	
-mini	min	
+mini	min	same
 minima	minima	same
 minimal	minimal	same
 minimale	minimal	
@@ -3416,7 +3416,7 @@ nth	nth	same
 ntp	ntp	same
 nu	bare	
 nue	bare	
-nul	null	
+nul	null	same
 null	null	same
 nulle	null	
 nuls	null	
@@ -3688,7 +3688,7 @@ payload	payload	same
 pb	problem	
 pc	percent	same
 pcre	pcre	same
-pct	percent	
+pct	percent	same
 pe	pe	same
 peek	peek	same
 peekable	peekable	same
@@ -4702,7 +4702,7 @@ scoped	scoped	same
 script	script	same
 scripte	scripted	
 sdk	sdk	same
-se	-	
+se	-	same
 search	search	same
 searchdir	searchdir	same
 searchdirs	searchdirs	same
@@ -5159,7 +5159,7 @@ tbs	tbs	same
 tc	tc	same
 tcp	tcp	same
 td	td	same
-tel	as	
+tel	as	same
 telecharger	download	
 telemetrie	telemetry	
 telemetry	telemetry	same
