@@ -234,14 +234,7 @@ fn rust_files(a: &Args) -> Result<Vec<PathBuf>, (i32, String)> {
         for ent in walkdir::WalkDir::new(&p)
             .follow_links(false)
             .into_iter()
-            .filter_entry(|e| {
-                let n = e.file_name().to_string_lossy();
-                !e.file_type().is_dir()
-                    || !matches!(
-                        n.as_ref(),
-                        "target" | ".git" | "outils" | "agentwork" | "connaissances"
-                    )
-            })
+            .filter_entry(|e| !skipped_dir(e))
         {
             let ent = ent.map_err(|e| (4, e.to_string()))?;
             if ent.file_type().is_file() && ent.path().extension().is_some_and(|x| x == "rs") {
@@ -494,14 +487,7 @@ fn inventory(a: &Args) -> Result<i32, (i32, String)> {
         for r in roots {
             for en in walkdir::WalkDir::new(root_path(a, &r))
                 .into_iter()
-                .filter_entry(|e| {
-                    let n = e.file_name().to_string_lossy();
-                    !e.file_type().is_dir()
-                        || !matches!(
-                            n.as_ref(),
-                            "target" | ".git" | "outils" | "agentwork" | "connaissances"
-                        )
-                })
+                .filter_entry(|e| !skipped_dir(e))
             {
                 let en = en.map_err(|e| (4, e.to_string()))?;
                 let p = en.path();
@@ -784,14 +770,7 @@ fn apply(a: &Args) -> Result<i32, (i32, String)> {
                 // References in source, manifests and data files are planned before any write.
                 for entry in walkdir::WalkDir::new(&a.root)
                     .into_iter()
-                    .filter_entry(|e| {
-                        let n = e.file_name().to_string_lossy();
-                        !e.file_type().is_dir()
-                            || !matches!(
-                                n.as_ref(),
-                                "target" | ".git" | "outils" | "agentwork" | "connaissances"
-                            )
-                    })
+                    .filter_entry(|e| !skipped_dir(e))
                 {
                     let entry = entry.map_err(|e| (4, e.to_string()))?;
                     if !entry.file_type().is_file() {
@@ -1741,4 +1720,18 @@ fn rewrite_data_line(
         }
     }
     (line.into(), String::new(), false)
+}
+
+/// Directories never scanned: build output, git data, tool and spec folders, and every hidden directory
+/// ( holds other checkouts). The scan root itself is never skipped.
+fn skipped_dir(e: &walkdir::DirEntry) -> bool {
+    if !e.file_type().is_dir() || e.depth() == 0 {
+        return false;
+    }
+    let n = e.file_name().to_string_lossy();
+    n.starts_with('.')
+        || matches!(
+            n.as_ref(),
+            "target" | "outils" | "agentwork" | "connaissances"
+        )
 }

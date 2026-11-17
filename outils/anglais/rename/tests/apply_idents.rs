@@ -291,3 +291,21 @@ fn nr_apply_exits_3_and_restores_everything_when_a_changed_file_does_not_parse()
         "failed apply was not atomic"
     );
 }
+
+// exigence: BRIEF-PROD-9
+#[test]
+fn nr_apply_skips_claude_git_target_and_hidden_directories() {
+    let fixture = copy_fixture("mini");
+    let broken = "fn f() { let loop = 1; creer_equipement(); }\n";
+    let mut paths = Vec::new();
+    for dir in [".claude/worktrees/x", ".git/x", "target/x", ".cache/x"] {
+        let path = fixture.path().join(dir).join("a.rs");
+        write(&path, broken);
+        paths.push(path);
+    }
+    let output = apply(fixture.path(), "creer_equipement\tcreate_device\tfn\n", &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    for path in paths {
+        assert_eq!(fs::read_to_string(path).expect("read"), broken);
+    }
+}
