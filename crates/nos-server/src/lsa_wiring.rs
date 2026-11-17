@@ -335,6 +335,43 @@ fn parse_device_results(reply: &str) -> Vec<LowerDeviceActionResult> {
 }
 
 /// Control characters replaced by spaces and the text cut on a character boundary.
+/// A node with nothing to return for a filter answers by repeating the filter: an empty element
+/// of each selected root, without its keys. For a list that is not valid data (the decoder refuses
+/// an entry without keys), and it means "no entry". When the whole content of `<data>` is such empty
+/// elements, the content is dropped; anything else is returned as it came.
+fn drop_filter_echo(reply: &[u8]) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(reply) else {
+        return reply.to_vec();
+    };
+    let Some(open_end) = text.find("<data").and_then(|start| {
+        text.get(start..)
+            .and_then(|rest| rest.find('>'))
+            .map(|end| start + end + 1)
+    }) else {
+        return reply.to_vec();
+    };
+    let Some(close) = text.rfind("</data>") else {
+        return reply.to_vec();
+    };
+    let Some(inner) = text.get(open_end..close) else {
+        return reply.to_vec();
+    };
+    let only_empty_elements = !inner.trim().is_empty()
+        && !inner.contains("</")
+        && inner
+            .split('>')
+            .filter(|piece| !piece.trim().is_empty())
+            .all(|piece| piece.trim_start().starts_with('<') && piece.ends_with('/'));
+    if !only_empty_elements {
+        return reply.to_vec();
+    }
+    let (head, tail) = (text.get(..open_end), text.get(close..));
+    match (head, tail) {
+        (Some(head), Some(tail)) => format!("{head}{tail}").into_bytes(),
+        _ => reply.to_vec(),
+    }
+}
+
 fn sanitize(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
@@ -586,7 +623,8 @@ impl NetconfLowerClient {
         let filter = Filter::Subtree(filter_xml.as_bytes().to_vec());
         let outcome = self
             .timed(session.get_config(IdDatastore::Running, Some(&filter)))
-            .await;
+            .await
+            .map(|reply| drop_filter_echo(&reply));
         Self::finish(session).await;
         outcome
     }
@@ -708,6 +746,8 @@ pub struct TopWiring {
     map: Arc<ReloadableLowerNodeMap>,
     top_cluster: Option<String>,
     client: Arc<NetconfLowerClient>,
+    /// What the queue talks to: the NETCONF client, unless an embedder or a test supplies another.
+    queue_client: Arc<dyn LowerQueueClient>,
     queue: LsaQueue,
     sync: LsaSync,
     handle: tokio::sync::Mutex<Option<LsaQueueHandle>>,
@@ -737,6 +777,24 @@ impl TopWiring {
         store: Arc<Store>,
         settings: LsaSettings,
         top_cluster: Option<&str>,
+    ) -> Result<Arc<Self>> {
+        Self::open_with_queue_client(config, targets, store, settings, top_cluster, None)
+    }
+
+    /// Like [`TopWiring::open`], with another client for the two-stage queue (submissions, status
+    /// polls and rollbacks of the lower items). `None` uses the NETCONF client. The synchronization
+    /// and the `device` actions keep using the NETCONF client.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`TopWiring::open`].
+    pub fn open_with_queue_client(
+        config: &LsaConfig,
+        targets: Arc<dyn LowerTargets>,
+        store: Arc<Store>,
+        settings: LsaSettings,
+        top_cluster: Option<&str>,
+        queue_client: Option<Arc<dyn LowerQueueClient>>,
     ) -> Result<Arc<Self>> {
         if config.role != LsaRole::Top {
             bail!("lsa: the lower role has no top wiring");
@@ -779,6 +837,7 @@ impl TopWiring {
             map_path,
             map,
             top_cluster: top_cluster.map(str::to_owned),
+            queue_client: queue_client.unwrap_or_else(|| Arc::clone(&client) as _),
             client,
             queue,
             sync: LsaSync::new(store),
@@ -872,7 +931,19 @@ impl TopWiring {
         plan: LowerNodePlan,
         options: LsaOptions,
     ) -> Result<LsaDepositResult, LsaError> {
-        self.queue.deposit(&*self.client, plan, options).await
+        self.queue.deposit(&*self.queue_client, plan, options).await
+    }
+
+    /// Rolls back a completed element: each lower node that finished it is asked, through the
+    /// `queue-item-rollback` of the `nos-lsa` module, to undo its own item. Returns the number of the
+    /// new element that records the rollback.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`LsaQueue::rollback_completed`]: unknown element, element still active, or
+    /// rollback refused by some lower nodes (all of them are named).
+    pub async fn rollback(&self, id: IdElement) -> Result<IdElement, LsaError> {
+        self.queue.rollback_completed(&*self.queue_client, id).await
     }
 
     /// Starts the scheduler of the queue and reconciles the elements left by a previous run. Safe
@@ -886,14 +957,14 @@ impl TopWiring {
         if slot.is_some() {
             return Ok(());
         }
-        let client: Arc<dyn LowerQueueClient> = Arc::clone(&self.client) as _;
+        let client = Arc::clone(&self.queue_client);
         *slot = Some(
             self.queue
                 .start(client)
                 .context("lsa: starting the two-stage queue")?,
         );
         drop(slot);
-        match self.queue.recover(&*self.client).await {
+        match self.queue.recover(&*self.queue_client).await {
             Ok(report) => tracing::info!(?report, "LSA queue reconciled after startup"),
             Err(error) => tracing::warn!(%error, "LSA queue reconciliation failed"),
         }
@@ -1015,6 +1086,21 @@ fn render_compare(report: &DeepCompareReport) -> ActionText {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lsa_wiring_filter_echo_is_dropped_only_when_nothing_else_is_there() {
+        let echo = b"<data xmlns=\"urn:x\"><vlan-rfs xmlns=\"urn:example:rfs-vlan\"/></data>";
+        assert_eq!(
+            super::drop_filter_echo(echo),
+            b"<data xmlns=\"urn:x\"></data>"
+        );
+        let real = b"<data xmlns=\"urn:x\"><vlan-rfs xmlns=\"u\"><name>a</name></vlan-rfs></data>";
+        assert_eq!(super::drop_filter_echo(real), real);
+        let mixed = b"<data><a/><b><c>1</c></b></data>";
+        assert_eq!(super::drop_filter_echo(mixed), mixed);
+        let empty = b"<data/>";
+        assert_eq!(super::drop_filter_echo(empty), empty);
+    }
+
     use super::*;
     use nos_devices::inventory::CredentialsSource;
     use std::sync::atomic::{AtomicU32, Ordering};

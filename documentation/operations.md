@@ -5,9 +5,10 @@ This page covers the functions of milestones J7 (operations) and J8 (scale).
 > **State.** The J7 functions are integrated and tested locally; their validation on the testbed is still to be
 > done. Milestone J8 is in progress. Configuration examples come from `banc/config/j7.yaml` and
 > `banc/config/j8.yaml`. The rule files that `j7.yaml` names (`nacm-j7.yaml`, `regles-j7.yaml`) are not in the
-> repository. In the current assembly of the daemon, only the `nacm` section of J7 is read from the
-> configuration (see [Configuration](configuration.md#operations-sections-j7)); the other J7 modules are
-> libraries whose wiring and tuning are not described as available here.
+> repository (`regles-j7.yaml` is now provided). The daemon reads the sections `nacm`, `audit`, `alarms`, `git`
+> and `rules` at start-up (see [Configuration](configuration.md#operations-sections-j7)). The `waves` and
+> `direct_drifts` sections are accepted and not read: no server command launches a wave deployment, and the
+> daemon does not start the drift detection from the configuration.
 
 ## Access rights (NACM, RFC 8341)
 
@@ -38,8 +39,18 @@ the identity. A refusal is counted by the metric `nos_nacm_refus_total`. The NAC
 
 ## Audit log
 
-The server opens an audit log that keeps who did what, when, and through which entry point. Code:
+The server opens an audit log that keeps who did what, when, and through which entry point. Every commit is
+written together with its audit line: if the audit fails, the commit is refused. Code:
 `crates/nos-store/src/audit.rs`. The metric `nos_audit_retard_secondes` follows its delay.
+
+```yaml
+audit:
+  consigner_valeurs: true     # false: no value of the touched leaves is kept
+  page_max: 1000              # largest page of a listing (1 to 1000)
+  quota_octets: 67108864      # size limit of the audit attachments; reached: writes are refused
+```
+
+Values of sensitive leaves are always masked. The chain of the log is checked with `AuditLog::verify_chain`.
 
 ## History
 
@@ -54,13 +65,32 @@ nos-server retour 12             # restore
 
 ## Configuration in Git
 
-The module exports the configuration to a Git repository, one commit per change. The metric
-`nos_git_retard_commits` counts the commits not yet written. Code: `crates/nos-store/src/git_export.rs`.
+The module exports the configuration to a local Git repository, one commit per change. The `git` section
+enables it:
+
+```yaml
+git:
+  depot: ./nos-config-git       # required; created when missing
+  branche: nos-config           # default nos-config
+  intervalle_flush_ms: 1000     # how often the daemon looks for new commits (10 to 60000)
+```
+
+At start-up the export catches up with the commits already in the store, then follows the new ones. One file per
+device is written under `equipements/`. Sensitive values are masked; a leaf that cannot be masked stops the
+export of that commit. Service instances are not exported yet. The export never pushes: it has no network
+operation. The metric `nos_git_retard_commits` counts the commits not yet written. Code:
+`crates/nos-store/src/git_export.rs`.
 
 ## Alarms
 
 Alarms follow the alarm model compatible with the one of NSO. They are recorded on disk and survive a restart.
 Code: `crates/nos-devices/src/alarms.rs`. The metric `nos_alarmes_actives` counts the active alarms.
+
+```yaml
+alarms:
+  historique_max: 32          # changes kept per alarm (1 to 32)
+  deduplication_s: 60         # accepted and ignored: a warning is logged at start-up
+```
 
 ## Live drift detection
 
@@ -77,12 +107,45 @@ A pattern follows the shape of a path (`/module:node/list[key='v']/leaf`), with 
 (zero or more steps) and `$variable` (a value bound by the context, such as `$management`). Code:
 `crates/nos-txn/src/rules.rs`.
 
+The `rules` section turns the rules on. The standard rules (management interface, default route, AAA, mass
+deletion above 30 %, more than 50 devices without waves) are always part of the set; `fichier` adds the rules of
+a file to them. A blocked plan is refused before any message is sent to a device, and the refusal names the rules.
+
+```yaml
+rules:
+  fichier: ./banc/config/regles-j7.yaml   # optional
+  actives: true                           # false: no rule is checked
+```
+
+The file is a UTF-8 document of 1 MiB at most:
+
+```yaml
+version: 1
+regles:
+  - nom: no-vlan-1                 # a-z, 0-9 and '-'; unique, also against the standard rules
+    description: VLAN 1 is reserved
+    gravite: bloque                # avertit | bloque
+    condition:                     # type: toucher | valeur_interdite | suppression_massive | flotte_sans_vagues
+      type: toucher
+      motif: "/*:vlans/vlan[vlan-id='1']/**"
+      operations: [creation, modification, suppression]
+    droit_exemption: nos:exemption # optional
+    droit_derogation: nos:derogation # optional
+```
+
+`toucher` takes `motif` and `operations`; `valeur_interdite` takes `motif` and `valeurs`;
+`suppression_massive` takes `seuil` (percent, 1 to 100); `flotte_sans_vagues` takes `seuil` (devices). Any other
+key is refused.
+
 ## Wave deployments
 
 A deployment is cut into waves. Each wave is a transaction applied as a confirmed commit, then checked. It is
 confirmed only if the health checks pass. No wave starts before the previous one is confirmed. On failure, the
 current wave is cancelled, then the waves already confirmed are undone, from the most recent to the oldest. Code:
 `crates/nos-txn/src/waves.rs`.
+
+The `waves` section (`strategie`, `rollback_automatique`) is accepted and ignored for now: the daemon has no
+command that launches a wave deployment, so nothing reads the default policy. A warning is logged at start-up.
 
 ## Monitoring
 

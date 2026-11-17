@@ -200,10 +200,9 @@ const SNMP_MODEL: &str = r#"module nos-snmp-example {
     leaf example-host-name { type string; }
     leaf example-location { type string; }
   }
-  // The hub validates the payload of an alarm as a data document (see tests/events.rs), so the
-  // payload of the mapped trap is modelled here as a state container of the same name.
-  container example-link-change {
-    config false;
+  // As in the shipped example model: the mapped trap is a YANG notification, and the hub checks
+  // its payload against this definition.
+  notification example-link-change {
     leaf example-if-name { type string; }
     leaf example-if-admin { type string; }
   }
