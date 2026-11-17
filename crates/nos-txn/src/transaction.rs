@@ -2911,6 +2911,45 @@ pub async fn resume_transactions<C: Connector>(
                     continue;
                 }
             };
+            // A device managed by an adapter has no NETCONF session: read it through its participant
+            // and never guess (J11 contract, section 8.2.3).
+            if let Some(participant) = ctx
+                .participants
+                .as_ref()
+                .and_then(|registry| registry.participant_for(&t.device))
+            {
+                let mut keys = std::collections::BTreeSet::new();
+                keys.insert(t.device.clone());
+                let _guard = match ctx
+                    .locks
+                    .acquire(&keys, id, ctx.settings.lock_timeout)
+                    .await
+                {
+                    Ok(g) => g,
+                    Err(_) => {
+                        results.push((t.device, IssueResumption::ToResolve));
+                        continue;
+                    }
+                };
+                if external_device_is_unchanged(ctx.store, &*participant, &t.device, &schema).await
+                {
+                    let no = ctx
+                        .store
+                        .validate_commit(NewCommit {
+                            author: author.to_owned(),
+                            message: closure_device_message(id, &t.device, &reason),
+                            timestamp: ctx.clock.now(),
+                            changes: Vec::new(),
+                        })
+                        .map_err(TxnError::Storage)?;
+                    closures.push(no);
+                    results.push((t.device, IssueResumption::AlreadyCopied));
+                } else {
+                    // Differs, unreadable or no reference: the marker stays open (`sync-from` or acknowledgement).
+                    results.push((t.device, IssueResumption::ToResolve));
+                }
+                continue;
+            }
             let settings = match ctx.provider.settings(&eq) {
                 Ok(r) => r,
                 Err(_) => {
@@ -3035,6 +3074,36 @@ pub async fn resume_transactions<C: Connector>(
         });
     }
     Ok(report)
+}
+
+/// Reads an adapter device back through its participant and tells whether it still equals the
+/// stored state. Fingerprint first (compared with the `adapter/fingerprint/<device>` annex), the
+/// whole configuration (compared with the stored copy) when the adapter has no fingerprint.
+/// Any error, missing reference or difference answers `false`: the device is never written and
+/// never guessed to be fine.
+async fn external_device_is_unchanged(
+    store: &Store,
+    participant: &dyn crate::participant::ExternalParticipant,
+    device: &DeviceId,
+    schema: &Arc<YangContext>,
+) -> bool {
+    match participant.read_fingerprint().await {
+        Ok(Some(live)) => {
+            let key = format!("adapter/fingerprint/{device}");
+            matches!(store.read_annex(&key), Ok(Some(stored)) if stored == live.as_bytes())
+        }
+        Ok(None) => {
+            let Ok(Some(live)) = participant.read_config(schema).await else {
+                return false;
+            };
+            let Ok(Some(copy)) = store.read_config(device, schema) else {
+                return false;
+            };
+            nos_devices::drifts::compare(&copy.tree, &live, nos_data::defaults::DefaultMode::Reduce)
+                .is_ok_and(|difference| difference.is_empty())
+        }
+        Err(_) => false,
+    }
 }
 
 fn token_resumption(
@@ -3868,5 +3937,171 @@ mod tests {
             Transaction::new_value().schedule(&ctx, &OptionsTransaction::new_items("alice", "")),
             Err(TxnError::EmptyTransaction)
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests_external_resumption {
+    use super::*;
+    use crate::errors::ExternalTxnError;
+    use crate::participant::{
+        CommitExternal, ExternalParticipant, Guarantee, ParticipantFuture, PreparedExternal,
+    };
+    use nos_data::diff::Difference;
+    use nos_data::tree::DataTree;
+    use nos_store::engine::DeviceChange;
+    use nos_yang::context::ContextBuilder;
+
+    /// Participant that only answers the two read calls; every write call is refused.
+    struct ReadOnly {
+        device: DeviceId,
+        fingerprint: Result<Option<String>, ExternalTxnError>,
+        config: Option<DataTree>,
+    }
+
+    fn refused(device: &DeviceId) -> ExternalTxnError {
+        ExternalTxnError::ExternalOutOfSync {
+            device: device.clone(),
+            reason: "write call".into(),
+        }
+    }
+
+    impl ExternalParticipant for ReadOnly {
+        fn device(&self) -> &DeviceId {
+            &self.device
+        }
+        fn guarantee(&self) -> Guarantee {
+            Guarantee::TwoPhase
+        }
+        fn check_in_sync(&self) -> ParticipantFuture<'_, Result<bool, ExternalTxnError>> {
+            Box::pin(async { Err(refused(&self.device)) })
+        }
+        fn prepare<'a>(
+            &'a self,
+            _tx_id: IdTransaction,
+            _desired: &'a DataTree,
+            _diff: &'a Difference,
+            _dry_run: bool,
+        ) -> ParticipantFuture<'a, Result<PreparedExternal, ExternalTxnError>> {
+            Box::pin(async { Err(refused(&self.device)) })
+        }
+        fn commit<'a>(
+            &'a self,
+            _tx_id: IdTransaction,
+            _prepared: &'a PreparedExternal,
+        ) -> ParticipantFuture<'a, Result<CommitExternal, ExternalTxnError>> {
+            Box::pin(async { Err(refused(&self.device)) })
+        }
+        fn abort<'a>(
+            &'a self,
+            _tx_id: IdTransaction,
+            _prepared: &'a PreparedExternal,
+        ) -> ParticipantFuture<'a, Result<(), ExternalTxnError>> {
+            Box::pin(async { Err(refused(&self.device)) })
+        }
+        fn revert<'a>(
+            &'a self,
+            _tx_id: IdTransaction,
+            _committed: &'a CommitExternal,
+        ) -> ParticipantFuture<'a, Result<(), ExternalTxnError>> {
+            Box::pin(async { Err(refused(&self.device)) })
+        }
+        fn read_config<'a>(
+            &'a self,
+            _schema: &'a Arc<YangContext>,
+        ) -> ParticipantFuture<'a, Result<Option<DataTree>, ExternalTxnError>> {
+            Box::pin(async { Ok(self.config.clone()) })
+        }
+        fn read_fingerprint(
+            &self,
+        ) -> ParticipantFuture<'_, Result<Option<String>, ExternalTxnError>> {
+            Box::pin(async { self.fingerprint.clone() })
+        }
+    }
+
+    fn store_with_annex(device: &DeviceId, annex: &str) -> Store {
+        let store = Store::in_memory().unwrap();
+        let mut tx = store.writing().unwrap();
+        tx.add(DeviceChange::Annex {
+            key: format!("adapter/fingerprint/{device}"),
+            bytes: Some(annex.as_bytes().to_vec()),
+        })
+        .unwrap();
+        tx.validate("alice".to_owned(), "annex".to_owned(), Timestamp(1))
+            .unwrap();
+        store
+    }
+
+    fn participant(
+        device: &DeviceId,
+        fingerprint: Result<Option<String>, ExternalTxnError>,
+    ) -> ReadOnly {
+        ReadOnly {
+            device: device.clone(),
+            fingerprint,
+            config: None,
+        }
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-09
+    #[tokio::test]
+    async fn external_device_is_resolved_only_when_its_fingerprint_equals_the_stored_one() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let device = DeviceId::new("ext").unwrap();
+        let store = store_with_annex(&device, "abc");
+        let same = participant(&device, Ok(Some("abc".into())));
+        assert!(external_device_is_unchanged(&store, &same, &device, &schema).await);
+        let other = participant(&device, Ok(Some("abd".into())));
+        assert!(!external_device_is_unchanged(&store, &other, &device, &schema).await);
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-09
+    #[tokio::test]
+    async fn external_device_is_never_guessed_without_reference_or_on_error() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let device = DeviceId::new("ext").unwrap();
+        // No stored annex: a fingerprint alone proves nothing.
+        let empty = Store::in_memory().unwrap();
+        let fingerprint = participant(&device, Ok(Some("abc".into())));
+        assert!(!external_device_is_unchanged(&empty, &fingerprint, &device, &schema).await);
+        // Read failure.
+        let store = store_with_annex(&device, "abc");
+        let failing = participant(&device, Err(refused(&device)));
+        assert!(!external_device_is_unchanged(&store, &failing, &device, &schema).await);
+        // No fingerprint and no readable configuration.
+        let blind = participant(&device, Ok(None));
+        assert!(!external_device_is_unchanged(&store, &blind, &device, &schema).await);
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-09
+    #[tokio::test]
+    async fn external_device_without_fingerprint_is_compared_with_the_stored_copy() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let device = DeviceId::new("ext").unwrap();
+        let store = Store::in_memory().unwrap();
+        let mut tx = store.writing().unwrap();
+        tx.add(DeviceChange::Record {
+            device: device.clone(),
+            record: Some(b"record".to_vec()),
+        })
+        .unwrap();
+        tx.add(DeviceChange::Config {
+            device: device.clone(),
+            base: None,
+            difference: nos_data::diff::diff(
+                &DataTree::new(Arc::clone(&schema)),
+                &DataTree::new(Arc::clone(&schema)),
+            )
+            .unwrap(),
+        })
+        .unwrap();
+        tx.validate("alice".to_owned(), "copy".to_owned(), Timestamp(1))
+            .unwrap();
+        let live = ReadOnly {
+            device: device.clone(),
+            fingerprint: Ok(None),
+            config: Some(DataTree::new(Arc::clone(&schema))),
+        };
+        assert!(external_device_is_unchanged(&store, &live, &device, &schema).await);
     }
 }
