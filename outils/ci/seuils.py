@@ -198,9 +198,9 @@ def compute_coverage(entries: List[Tuple[str, int, int]], thresholds: Dict[str, 
         crate = crate_of_file(file)
         if crate is None:
             continue
-        acc = per_crate.setdefault(crate, [0, 0])
-        acc[0] += covered
-        acc[1] += total
+        counts = per_crate.setdefault(crate, [0, 0])
+        counts[0] += covered
+        counts[1] += total
     return [
         (crate, c, t, threshold_for(thresholds, "couverture", crate)) for crate, (c, t) in sorted(per_crate.items())
     ]
@@ -225,9 +225,9 @@ def compute_mutation(entries: List[Tuple[str, str]], thresholds: Dict[str, Any])
         crate = crate_of_file(file)
         if crate is None:
             continue
-        acc = crates.setdefault(crate, [0, 0])
-        acc[1] += 1
-        acc[0] += 1 if killed else 0
+        counts = crates.setdefault(crate, [0, 0])
+        counts[1] += 1
+        counts[0] += 1 if killed else 0
         group = sensitive_group(file)
         if group is not None:
             g = sensitive.setdefault(group, [0, 0])
@@ -343,7 +343,7 @@ def main(argv: List[str]) -> int:
     if failing:
         print(f"FAILURE: below threshold: {', '.join(failing)}")
         return 1
-    print("OK: all thresholds are met.")
+    print("OK: every crate reaches its threshold.")
     return 0
 
 

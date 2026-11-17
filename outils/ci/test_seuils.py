@@ -159,7 +159,7 @@ def test_mutation_crate_without_viable_mutant_not_measured(tmp_path, capsys):
 # exigence: BRIEF-TEST-7
 def test_mutation_security_file_at_core_threshold(tmp_path, capsys):
     # nos-north is an "other" crate (70 %): 75 % passes for the crate, but tls.rs must reach 80 %.
-    f = mutants(tmp_path, batch("crates/nos-north/src/tls.rs", killed=75, missed=25) + batch("crates/nos-north/src/autre.rs", killed=100))
+    f = mutants(tmp_path, batch("crates/nos-north/src/tls.rs", killed=75, missed=25) + batch("crates/nos-north/src/other.rs", killed=100))
     code, out, _ = run(capsys, "mutation", f)
     assert code == 1
     assert "nos-north/src/tls.rs" in out.split("FAILURE")[1]
@@ -169,7 +169,7 @@ def test_mutation_security_file_at_core_threshold(tmp_path, capsys):
 
 # exigence: BRIEF-TEST-7
 def test_mutation_replication_at_core_threshold(tmp_path, capsys):
-    f = mutants(tmp_path, batch("crates/nos-store/src/replication/raft.rs", killed=79, missed=21) + batch("crates/nos-store/src/autre.rs", killed=100))
+    f = mutants(tmp_path, batch("crates/nos-store/src/replication/raft.rs", killed=79, missed=21) + batch("crates/nos-store/src/other.rs", killed=100))
     code, out, _ = run(capsys, "mutation", f)
     assert code == 1
     assert "nos-store/src/replication/**" in out.split("FAILURE")[1]
@@ -242,19 +242,19 @@ def test_threshold_prints_the_crate_percentage(capsys):
 
 
 # exigence: BRIEF-TEST-7
-@pytest.mark.parametrize("genre", ["couverture", "mutation"])
-def test_unreadable_input(tmp_path, capsys, genre):
-    code, _, err = run(capsys, genre, str(tmp_path / "missing.json"))
+@pytest.mark.parametrize("kind", ["couverture", "mutation"])
+def test_unreadable_input(tmp_path, capsys, kind):
+    code, _, err = run(capsys, kind, str(tmp_path / "missing.json"))
     assert code == 2 and "unreadable" in err
 
     broken = tmp_path / "broken.json"
     broken.write_text("{ not json", encoding="utf-8")
-    code, _, err = run(capsys, genre, str(broken))
+    code, _, err = run(capsys, kind, str(broken))
     assert code == 2 and "invalid JSON" in err
 
     other = tmp_path / "other.json"
     other.write_text("[]", encoding="utf-8")
-    code, _, _ = run(capsys, genre, str(other))
+    code, _, _ = run(capsys, kind, str(other))
     assert code == 2
 
 
@@ -274,7 +274,7 @@ def test_configuration_unreadable_or_incomplete(tmp_path, capsys):
 def test_usage(capsys):
     code, _, _ = run(capsys)
     assert code == 2
-    code, _, _ = run(capsys, "inconnu", "x.json")
+    code, _, _ = run(capsys, "unknown", "x.json")
     assert code == 2
     code, _, _ = run(capsys, "couverture")
     assert code == 2
@@ -292,7 +292,7 @@ def test_coverage_ignores_files_outside_the_repository(tmp_path, capsys):
     doc["data"][0]["files"] += [
         {"filename": "/home/ci/.cargo/registry/src/index/crates/nos-data/src/lib.rs", "summary": {"lines": {"count": 1000, "covered": 0}}},
         {"filename": "/work/other-repo/crates/nos-data/src/lib.rs", "summary": {"lines": {"count": 1000, "covered": 0}}},
-        {"filename": "/work/depot/../x/crates/nos-data/src/lib.rs", "summary": {"lines": {"count": 1000, "covered": 0}}},
+        {"filename": "/work/repo/../x/crates/nos-data/src/lib.rs", "summary": {"lines": {"count": 1000, "covered": 0}}},
     ]
     open(f, "w", encoding="utf-8").write(json.dumps(doc))
     code, out, _ = run(capsys, "couverture", f)
