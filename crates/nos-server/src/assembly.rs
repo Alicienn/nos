@@ -5357,20 +5357,6 @@ mod tests {
     use nos_txn::tracked::{IdTransaction, start_message};
     use std::path::PathBuf;
 
-    const MODULE_NOKIA_CONF: &str = r#"module nokia-conf {
-        yang-version 1.1;
-        namespace "urn:nokia.com:sros:ns:yang:sr:conf";
-        prefix conf;
-        revision 2025-10-01;
-        container configure {
-            container system {
-                leaf name {
-                    type string;
-                }
-            }
-        }
-    }"#;
-
     const MODULE_NCS_ACTIONS: &str = r#"module ncs {
         yang-version 1.1;
         namespace "urn:ncs";
@@ -5853,36 +5839,18 @@ mod tests {
         password: &str,
         with_confirmed_commit: bool,
     ) -> nos_testkit::sim_netconf::SimulatorHandle {
-        let mut config_sim = if with_confirmed_commit {
-            ConfigSimulator::new_j2(
-                "sim-wp127-j2",
-                Authentication::Password {
-                    user: user.to_owned(),
-                    password: password.to_owned(),
-                },
-            )
+        let name = if with_confirmed_commit {
+            "sim-wp127-j2"
         } else {
-            ConfigSimulator::new_value(
-                "sim-wp127",
-                Authentication::Password {
-                    user: user.to_owned(),
-                    password: password.to_owned(),
-                },
-            )
+            "sim-wp127"
         };
-        config_sim.capabilities_additional = vec![
-            "urn:nokia.com:sros:ns:yang:sr:conf?module=nokia-conf&revision=2025-10-01".to_owned(),
-        ];
-        config_sim.modules = vec![ModuleYang {
-            name: "nokia-conf".to_owned(),
-            revision: "2025-10-01".to_owned(),
-            namespace_names: "urn:nokia.com:sros:ns:yang:sr:conf".to_owned(),
-            text: MODULE_NOKIA_CONF.to_owned(),
-        }];
-        let xml_init = r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>sr-initial</name></system></configure></data>"#;
-        config_sim.config_initial = Some(Arc::new(
-            NodeXml::parse(xml_init).expect("xml initial valide"),
-        ));
+        let mut config_sim = nos_testkit::sim_sros::config_sros(name, user, password);
+        if !with_confirmed_commit {
+            config_sim.with_confirmed_commit = false;
+            config_sim.confirmed_commit_version =
+                nos_testkit::sim_netconf::ConfirmedCommitVersion::NoneEntry;
+            config_sim.with_validate = false;
+        }
         Simulator::start(config_sim)
             .await
             .expect("simulateur démarré")
@@ -5960,7 +5928,10 @@ mod tests {
         .expect("permissions de clé restreintes");
         let schema_server = Arc::new(
             ContextBuilder::new()
-                .add_module_text(MODULE_NOKIA_CONF, nos_yang::context::FormatSource::Yang)
+                .add_module_text(
+                    nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST,
+                    nos_yang::context::FormatSource::Yang,
+                )
                 .expect("module de configuration ajouté")
                 .add_module_text(MODULE_NCS_ACTIONS, nos_yang::context::FormatSource::Yang)
                 .expect("module d'action NCS ajouté")
@@ -5972,14 +5943,17 @@ mod tests {
             Arc::clone(&schema_server),
             HashMap::from([(
                 ("nokia-conf".to_owned(), Some("2025-10-01".to_owned())),
-                MODULE_NOKIA_CONF.to_owned(),
+                nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST.to_owned(),
             )]),
         ));
         let source_module =
             nos_north::tls::Core::source_module(&*core, "nokia-conf", Some("2025-10-01"))
                 .await
                 .expect("texte YANG connu rendu");
-        assert_eq!(source_module, MODULE_NOKIA_CONF);
+        assert_eq!(
+            source_module,
+            nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST
+        );
         let core_contract: Arc<dyn nos_north::tls::Core> = core.clone();
         let authenticator: Arc<dyn nos_north::tls::Authenticator> = Arc::new(authenticator);
         let context = Arc::new(nos_north::tls::ListenersContext::new(
@@ -7335,7 +7309,8 @@ mod tests {
         // A new revision of `nokia-conf` is dropped into the cache and into the
         // registered capabilities of r1: the in-memory context and the `<id>.xml` file (written with the
         // old capabilities) must be invalidated in favor of the new compiled schema.
-        let module_v2 = MODULE_NOKIA_CONF.replace("revision 2025-10-01;", "revision 2025-11-01;");
+        let module_v2 = nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST
+            .replace("revision 2025-10-01;", "revision 2025-11-01;");
         std::fs::write(
             config.cache_schemas.join("nokia-conf@2025-11-01.yang"),
             module_v2,
@@ -8478,7 +8453,10 @@ mod tests {
         let server = Arc::new(Server::open(&configuration).expect("serveur de test ouvert"));
         let schema_server = Arc::new(
             ContextBuilder::new()
-                .add_module_text(MODULE_NOKIA_CONF, nos_yang::context::FormatSource::Yang)
+                .add_module_text(
+                    nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST,
+                    nos_yang::context::FormatSource::Yang,
+                )
                 .expect("module ajouté")
                 .compile()
                 .expect("schéma compilé"),
