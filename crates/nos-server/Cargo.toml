@@ -20,6 +20,7 @@ nos-connect = { path = "../nos-connect" }
 nos-services = { path = "../nos-services" }
 nos-north = { path = "../nos-north" }
 nos-compat = { path = "../nos-compat" }
+nos-adapter = { path = "../nos-adapter" }
 anyhow.workspace = true
 tokio.workspace = true
 tracing.workspace = true

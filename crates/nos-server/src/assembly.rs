@@ -7,12 +7,22 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
+use nos_adapter::backend::{AdapterBackend, ConnectionTarget};
+use nos_adapter::credentials::CredentialRefs;
+use nos_adapter::errors::AdapterError;
+use nos_adapter::events::{AlarmSink, EventSink, HubConfig, NotificationHub, ResyncSink};
+use nos_adapter::package::AdapterCatalog;
+use nos_adapter::registry::AdapterRegistry;
+use nos_adapter::supervisor::{AdapterSupervisor, SupervisorConfig};
 use nos_compat::loader::load_folder_tolerant;
 use nos_compat::ncs_models::NcsModelSource;
 use nos_connect::netconf_client::{Connector, DeviceSession, NetconfConnector};
-use nos_connect::profile::{DeviceProfile, ModelSource, ProfileRegistry};
+use nos_connect::profile::{
+    DeviceProfile, ModelSource, ProfileAdapterSettings, ProfileRegistry, ProfileTransport,
+};
 use nos_connect::schemas::CacheSchemas;
 use nos_data::tree::DataTree;
 use nos_data::xpath::{Expression, Prefixes, XPathContext};
@@ -151,7 +161,7 @@ fn current_traceparent() -> Option<String> {
     })
 }
 
-use crate::config::Configuration;
+use crate::config::{AdaptersConfig, Configuration};
 
 /// J4 facade over the J1-J3 assembly. It keeps the same store, inventory, transaction
 /// engine and schema registry as the local commands.
@@ -1536,6 +1546,13 @@ impl Engine for AuthorEngine<'_> {
         Engine::verify_drifts(self.server, id)
     }
 
+    fn drift_detail(
+        &self,
+        id: &DeviceId,
+    ) -> impl std::future::Future<Output = Option<String>> + Send {
+        Engine::drift_detail(self.server, id)
+    }
+
     fn read_config(
         &self,
         id: &DeviceId,
@@ -1678,6 +1695,8 @@ impl Server {
                     "{id} : adresse, profil et identifiants sont obligatoires pour un nouvel équipement"
                 )));
             };
+            self.check_adapter_profile(&id, &profile)
+                .map_err(NorthError::Device)?;
             let mut device = Device::new(
                 id.as_str(),
                 &address,
@@ -1695,6 +1714,10 @@ impl Server {
             return Ok(format!(
                 "{id} : ajouté (commit {number_value}) ; étape suivante : devices device {id} ssh fetch-host-keys\n"
             ));
+        }
+        if let Some(profile) = &record.profile {
+            self.check_adapter_profile(&id, profile)
+                .map_err(NorthError::Device)?;
         }
         let modification = DeviceModification {
             host: record.address,
@@ -1731,6 +1754,16 @@ impl Server {
             .obtain(id)
             .map_err(error)?
             .ok_or_else(|| error(DeviceError::UnknownDevice { id: id.clone() }))?;
+        if self
+            .profiles
+            .obtain(&device.profile)
+            .and_then(adapter_settings)
+            .is_some()
+        {
+            return Err(device_cli_error(format!(
+                "{id}: a device managed through an adapter has no SSH host key"
+            )));
+        }
         let mut target = SshTarget::new_value(
             &device.host,
             "nos-empreinte",
@@ -1808,7 +1841,8 @@ pub struct Server {
     data: PathBuf,
     store: Arc<Store>,
     audit_log: nos_store::audit::AuditLog,
-    table_alarms: nos_devices::alarms::AlarmTable,
+    table_alarms: Arc<nos_devices::alarms::AlarmTable>,
+    adapters: Option<AdaptersRuntime>,
     profiles: ProfileRegistry,
     cache: CacheSchemas,
     schemas: Mutex<SchemasState>,
@@ -1960,11 +1994,13 @@ impl Server {
             nos_store::audit::ConfigAudit::default(),
         )
         .context("ouverture du journal d'audit J7")?;
-        let table_alarms = nos_devices::alarms::AlarmTable::open(
-            Arc::clone(&store),
-            nos_devices::alarms::AlarmSettings::by_default(),
-        )
-        .map_err(|_| anyhow::anyhow!("ouverture de la table d'alarmes J7 impossible"))?;
+        let table_alarms = Arc::new(
+            nos_devices::alarms::AlarmTable::open(
+                Arc::clone(&store),
+                nos_devices::alarms::AlarmSettings::by_default(),
+            )
+            .map_err(|_| anyhow::anyhow!("ouverture de la table d'alarmes J7 impossible"))?,
+        );
         let profiles = load_server_profiles_with_levels(
             &configuration.profiles,
             admit_community_profiles,
@@ -1990,11 +2026,19 @@ impl Server {
         } else {
             Vec::new()
         };
+        let adapters = configuration
+            .adapters
+            .as_ref()
+            .map(|section| {
+                AdaptersRuntime::open(section, Arc::clone(&store), Arc::clone(&table_alarms))
+            })
+            .transpose()?;
         Ok(Self {
             data: configuration.data.clone(),
             store,
             audit_log,
             table_alarms,
+            adapters,
             profiles,
             cache,
             schemas: Mutex::new(SchemasState::default()),
@@ -2140,6 +2184,24 @@ impl Server {
         eq: &Device,
         profile: &DeviceProfile,
     ) -> Result<Arc<YangContext>, Box<DeviceError>> {
+        if let Some(settings) = adapter_settings(profile) {
+            // The models of an adapter device come from its package, not from a NETCONF hello.
+            let adapter = self
+                .adapter_of(eq, profile)?
+                .ok_or_else(|| Box::new(DeviceError::UnknownDevice { id: eq.id.clone() }))?;
+            let canonical = {
+                let mut state = self.lock_schemas();
+                Arc::clone(
+                    state
+                        .by_fingerprint
+                        .entry(adapter.schema.fingerprint())
+                        .or_insert_with(|| Arc::clone(&adapter.schema)),
+                )
+            };
+            tracing::trace!(package = %settings.package, "models of an adapter device");
+            self.publish_service_schema(&eq.id, &canonical);
+            return Ok(canonical);
+        }
         if eq.capabilities.is_empty() {
             self.lock_schemas().by_device.remove(&eq.id);
             return Err(Box::new(DeviceError::UnknownCapabilities {
@@ -2247,6 +2309,11 @@ impl Server {
         author: &str,
     ) -> Result<Arc<YangContext>, NorthError> {
         let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        if adapter_settings(profile).is_some() {
+            return self
+                .obtain_or_rebuild_schema(&eq, profile)
+                .map_err(NorthError::Device);
+        }
         let target = Inventory::ssh_target(&eq).map_err(|e| NorthError::Device(Box::new(e)))?;
         let connector = NetconfConnector::per_profile(profile.clone());
         let mut session = connector.open(&target, None).await.map_err(|e| {
@@ -2290,6 +2357,9 @@ impl Server {
         author: &str,
     ) -> Result<SyncReport, NorthError> {
         let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        if let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? {
+            return self.sync_from_adapter(&eq, adapter, author).await;
+        }
         let target = Inventory::ssh_target(&eq).map_err(|e| NorthError::Device(Box::new(e)))?;
         let connector = NetconfConnector::per_profile(profile.clone());
         let mut session = connector.open(&target, None).await.map_err(|e| {
@@ -2390,6 +2460,9 @@ impl Server {
 
     async fn verify_internal_drifts(&self, id: &DeviceId) -> Result<DriftReport, NorthError> {
         let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        if let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? {
+            return self.verify_adapter_drifts(&eq, adapter).await;
+        }
 
         let schema = match self.obtain_or_rebuild_schema(&eq, profile) {
             Ok(s) => s,
@@ -2447,6 +2520,13 @@ impl Server {
         target: ModificationTarget,
     ) -> Result<Plan, NorthError> {
         let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        if adapter_settings(profile).is_some() {
+            return Err(NorthError::Usage {
+                message: format!(
+                    "{id}: a device managed through an adapter is changed with the transaction commands"
+                ),
+            });
+        }
         let settings = eq
             .offline_settings(profile)
             .map_err(|e| NorthError::Device(Box::new(e)))?;
@@ -2468,6 +2548,14 @@ impl Server {
         let (eq, profile) = self
             .device_and_profile(&plan.device)
             .map_err(NorthError::Device)?;
+        if adapter_settings(profile).is_some() {
+            return Err(NorthError::Usage {
+                message: format!(
+                    "{}: a device managed through an adapter is changed with the transaction commands",
+                    plan.device
+                ),
+            });
+        }
         let settings = eq
             .offline_settings(profile)
             .map_err(|e| NorthError::Device(Box::new(e)))?;
@@ -4546,11 +4634,13 @@ impl Engine for Server {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        std::future::ready(
-            Inventory::on(&self.store)
+        let outcome = match self.check_adapter_profile(&device.id, &device.profile) {
+            Err(error) => Err(NorthError::Device(error)),
+            Ok(()) => Inventory::on(&self.store)
                 .add(device, &profiles, author, now())
                 .map_err(|e| NorthError::Device(Box::new(e))),
-        )
+        };
+        std::future::ready(outcome)
     }
 
     fn remove_device(
@@ -4648,6 +4738,13 @@ impl Engine for Server {
         self.verify_internal_drifts(id)
     }
 
+    fn drift_detail(
+        &self,
+        id: &DeviceId,
+    ) -> impl std::future::Future<Output = Option<String>> + Send {
+        self.adapter_drift_detail(id)
+    }
+
     fn read_config(
         &self,
         id: &DeviceId,
@@ -4732,6 +4829,9 @@ impl DeviceProvider for Server {
                     .collect(),
             }))
         })?;
+        if adapter_settings(profile).is_some() {
+            return Ok(adapter_effective_settings(profile));
+        }
         device
             .offline_settings(profile)
             .map_err(|e| nos_txn::errors::TxnError::Device(Box::new(e)))
@@ -4796,7 +4896,12 @@ impl TransactionsEngine for Server {
         if let Some(key) = key.as_ref() {
             context = context.with_master_key(key);
         }
-        let mut transaction = Transaction::new_value();
+        let ids: Vec<DeviceId> = targets.iter().map(|(id, _)| id.clone()).collect();
+        if let Some(participants) = self.adapter_participants(&ids).await? {
+            context = context.with_participants(participants);
+        }
+        let mut transaction =
+            Transaction::new_value().avec_allow_best_effort(self.adapters_allow_best_effort());
         for (id, target) in targets {
             transaction
                 .modify(id, target)
@@ -4835,6 +4940,14 @@ impl TransactionsEngine for Server {
         let key = optional_master_key()?;
         if let Some(key) = key.as_ref() {
             context = context.with_master_key(key);
+        }
+        let ids: Vec<DeviceId> = plan
+            .devices
+            .iter()
+            .map(|device| device.plan.device.clone())
+            .collect();
+        if let Some(participants) = self.adapter_participants(&ids).await? {
+            context = context.with_participants(participants);
         }
         let options = OptionsTransaction {
             author: author.to_owned(),
@@ -5139,6 +5252,781 @@ impl TransactionsEngine for Server {
             })
             .map_err(|e| NorthError::Storage(Box::new(e)));
         std::future::ready(outcome)
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Adapters (J11): packages, supervised processes, notifications, metrics
+// ------------------------------------------------------------------------------------------------
+
+/// What the server keeps for adapter devices. It exists only when the configuration has an
+/// `adapters` section; without it, nothing here runs and nothing is created on disk.
+struct AdaptersRuntime {
+    shared: Arc<AdaptersShared>,
+    /// Keeps the metrics provider alive as long as the server (the registry holds it weakly).
+    _measures: Arc<crate::observability::AdapterMeasureSource>,
+}
+
+/// State shared by the adapter operations and the notification sinks. Dropping it (with the
+/// server) drops the supervisor, which stops every adapter process.
+struct AdaptersShared {
+    config: AdaptersConfig,
+    catalog: AdapterCatalog,
+    store: Arc<Store>,
+    alarms: Arc<nos_devices::alarms::AlarmTable>,
+    /// Started on first use: no process, socket or directory exists before a device needs one.
+    registry: tokio::sync::OnceCell<Arc<AdapterRegistry>>,
+    hub: NotificationHub,
+    schemas: Mutex<BTreeMap<String, Arc<YangContext>>>,
+    streams: tokio::sync::Mutex<BTreeMap<String, AttachedStream>>,
+    counters: Mutex<BTreeMap<String, PackageCounters>>,
+}
+
+/// Notification stream attached for one package: the adapter instance and the devices it covers.
+struct AttachedStream {
+    backend: usize,
+    devices: BTreeSet<DeviceId>,
+}
+
+/// Counters that must not go back when a process or a stream is replaced.
+#[derive(Default)]
+struct PackageCounters {
+    lost_streams: u64,
+    dropped_closed: u64,
+    restarts_base: u64,
+    restarts_seen: u64,
+}
+
+/// Everything needed to talk to the adapter of one device.
+struct AdapterDevice {
+    shared: Arc<AdaptersShared>,
+    package: String,
+    target: ConnectionTarget,
+    refs: CredentialRefs,
+    schema: Arc<YangContext>,
+}
+
+/// The adapter settings of a profile, if its transport is `adapter`.
+fn adapter_settings(profile: &DeviceProfile) -> Option<&ProfileAdapterSettings> {
+    profile
+        .extensions
+        .transports
+        .iter()
+        .find_map(|transport| match transport {
+            ProfileTransport::Adapter(settings) => Some(settings),
+            _ => None,
+        })
+}
+
+/// Transaction settings of an adapter device: the adapter owns the write sequence, so only the
+/// comparison rules of the profile matter.
+fn adapter_effective_settings(profile: &DeviceProfile) -> nos_connect::profile::EffectiveSettings {
+    nos_connect::profile::EffectiveSettings {
+        target: profile.target_datastore,
+        acquire_lock: false,
+        validate: false,
+        deletion: profile.deletion,
+        default_operation: profile.default_operation,
+        defaults_mode: profile
+            .defaults_mode
+            .unwrap_or(nos_data::defaults::DefaultMode::Explicit),
+        read_filters: profile.read_filters.clone(),
+    }
+}
+
+/// Error shown to the operator for a failed adapter call. No credential value can be in it.
+fn adapter_north_error(id: &DeviceId, error: &AdapterError) -> NorthError {
+    match error {
+        AdapterError::MissingCredentialVar { variable } => {
+            NorthError::Device(Box::new(DeviceError::AbsentCredentials {
+                device: id.clone(),
+                variable: variable.clone(),
+            }))
+        }
+        other => NorthError::Device(Box::new(DeviceError::from_connection(
+            id.clone(),
+            nos_connect::errors::ConnectionError::DeniedOperation {
+                reason: other.to_string(),
+            },
+        ))),
+    }
+}
+
+/// `true` for the failures that mean "the adapter or the device cannot be reached".
+fn adapter_connection_lost(error: &AdapterError) -> bool {
+    matches!(
+        error,
+        AdapterError::Unavailable { .. }
+            | AdapterError::StartFailed { .. }
+            | AdapterError::Timeout { .. }
+            | AdapterError::Unreachable { .. }
+            | AdapterError::NotConnected { .. }
+    )
+}
+
+fn adapter_alarm_key(device: &DeviceId, identity: &str) -> nos_devices::alarms::AlarmKey {
+    nos_devices::alarms::AlarmKey {
+        device: device.clone(),
+        managed_object: nos_devices::alarms::ManagedObject::Text(device.as_str().to_owned()),
+        alarm_type: nos_devices::alarms::AlarmType::Other(identity.to_owned()),
+        specific_problem: String::new(),
+    }
+}
+
+/// Alarms raised by the adapters themselves (`NotificationKind::Alarm`).
+struct AdapterAlarmSink {
+    table: Arc<nos_devices::alarms::AlarmTable>,
+}
+
+impl AlarmSink for AdapterAlarmSink {
+    fn raise_alarm(
+        &self,
+        device: &DeviceId,
+        severity: nos_devices::alarms::AlarmSeverity,
+        source_text: &str,
+        _payload_json: &str,
+    ) {
+        let key = adapter_alarm_key(device, "nos-adapter-alarm");
+        let time = nos_connect::notifications::DateTime::now();
+        let outcome = if severity == nos_devices::alarms::AlarmSeverity::Erased {
+            self.table.erase(&key, time, source_text).map(|_| ())
+        } else {
+            self.table
+                .raise(nos_devices::alarms::AlarmSignal {
+                    key,
+                    severity,
+                    text: source_text.to_owned(),
+                    event_time: time,
+                })
+                .map(|_| ())
+        };
+        if outcome.is_err() {
+            tracing::warn!(device = %device, "an adapter alarm was refused by the alarm table");
+        }
+    }
+}
+
+/// Events and state changes: only their kind is journaled (the payload may hold configuration).
+struct AdapterEventSink;
+
+impl EventSink for AdapterEventSink {
+    fn emit_event(&self, device: &DeviceId, kind: &str, payload_json: &str) {
+        tracing::debug!(
+            device = %device,
+            kind,
+            payload_bytes = payload_json.len(),
+            "adapter notification"
+        );
+    }
+}
+
+/// An adapter asked for a resynchronization (configuration changed, or notifications were lost):
+/// the operator is told through a warning alarm until the next `sync-from`.
+struct AdapterResyncSink {
+    table: Arc<nos_devices::alarms::AlarmTable>,
+}
+
+impl ResyncSink for AdapterResyncSink {
+    fn request_resync(&self, device: &DeviceId) {
+        let signal = nos_devices::alarms::AlarmSignal {
+            key: adapter_alarm_key(device, "nos-adapter-resync"),
+            severity: nos_devices::alarms::AlarmSeverity::Warning,
+            text: "the adapter asked for a resynchronization check; run check-sync".to_owned(),
+            event_time: nos_connect::notifications::DateTime::now(),
+        };
+        if self.table.raise(signal).is_err() {
+            tracing::warn!(device = %device, "the resynchronization alarm was refused");
+        }
+    }
+}
+
+impl AdaptersRuntime {
+    fn open(
+        config: &AdaptersConfig,
+        store: Arc<Store>,
+        alarms: Arc<nos_devices::alarms::AlarmTable>,
+    ) -> Result<Self> {
+        let catalog = AdapterCatalog::scan(&config.directory)
+            .map_err(|error| anyhow::anyhow!("adapters.directory: {error}"))?;
+        let hub = NotificationHub::new(
+            HubConfig::default(),
+            Arc::new(AdapterAlarmSink {
+                table: Arc::clone(&alarms),
+            }),
+            Arc::new(AdapterEventSink),
+            Arc::new(AdapterResyncSink {
+                table: Arc::clone(&alarms),
+            }),
+        );
+        let shared = Arc::new(AdaptersShared {
+            config: config.clone(),
+            catalog,
+            store,
+            alarms,
+            registry: tokio::sync::OnceCell::new(),
+            hub,
+            schemas: Mutex::new(BTreeMap::new()),
+            streams: tokio::sync::Mutex::new(BTreeMap::new()),
+            counters: Mutex::new(BTreeMap::new()),
+        });
+        let weak = Arc::downgrade(&shared);
+        let measures: Arc<crate::observability::AdapterMeasureSource> = Arc::new(move || {
+            weak.upgrade()
+                .map(|shared| shared.measures())
+                .unwrap_or_default()
+        });
+        crate::observability::register_adapter_measures(&measures);
+        Ok(Self {
+            shared,
+            _measures: measures,
+        })
+    }
+}
+
+impl AdaptersShared {
+    fn supervisor_config(&self) -> SupervisorConfig {
+        let section = &self.config;
+        let defaults = nos_adapter::protocol::RpcDeadlines::default();
+        let pick =
+            |seconds: Option<u64>, default: Duration| seconds.map_or(default, Duration::from_secs);
+        let wanted = &section.rpc_deadlines;
+        SupervisorConfig {
+            state_directory: section.state_directory.clone(),
+            startup_timeout: Duration::from_secs(section.startup_timeout_s),
+            health_interval: Duration::from_secs(section.health_interval_s),
+            restart_initial: Duration::from_secs(section.restart.initial_s),
+            restart_max: Duration::from_secs(section.restart.max_s),
+            max_start_failures: section.restart.start_failures,
+            max_message_bytes: section.max_message_bytes,
+            rpc_deadlines: nos_adapter::protocol::RpcDeadlines {
+                describe: pick(wanted.describe_s, defaults.describe),
+                connect: pick(wanted.connect_s, defaults.connect),
+                disconnect: pick(wanted.disconnect_s, defaults.disconnect),
+                get_config: pick(wanted.get_config_s, defaults.get_config),
+                get_state: pick(wanted.get_state_s, defaults.get_state),
+                prepare: pick(wanted.prepare_s, defaults.prepare),
+                commit: pick(wanted.commit_s, defaults.commit),
+                abort: pick(wanted.abort_s, defaults.abort),
+                revert: pick(wanted.revert_s, defaults.revert),
+                fingerprint: pick(wanted.fingerprint_s, defaults.fingerprint),
+                action: pick(wanted.action_s, defaults.action),
+                notifications_open: pick(wanted.notifications_open_s, defaults.notifications_open),
+                ping: pick(wanted.ping_s, defaults.ping),
+            },
+            ..SupervisorConfig::default()
+        }
+    }
+
+    /// The registry, with its supervisor, created on first use.
+    async fn registry(&self) -> Result<Arc<AdapterRegistry>, AdapterError> {
+        self.registry
+            .get_or_try_init(|| async {
+                let config = self.supervisor_config();
+                std::fs::create_dir_all(&config.state_directory).map_err(|error| {
+                    AdapterError::Io {
+                        path: config.state_directory.clone(),
+                        message: error.to_string(),
+                    }
+                })?;
+                let supervisor = AdapterSupervisor::start(self.catalog.clone(), config).await?;
+                Ok(Arc::new(AdapterRegistry::new(
+                    Arc::new(supervisor),
+                    Arc::clone(&self.store),
+                )))
+            })
+            .await
+            .map(Arc::clone)
+    }
+
+    /// The YANG context of a package: all the modules of its `yang/` directory.
+    fn schema_of(&self, package: &str) -> Result<Arc<YangContext>, String> {
+        let mut cache = self.schemas.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(schema) = cache.get(package) {
+            return Ok(Arc::clone(schema));
+        }
+        let found = self
+            .catalog
+            .get(package)
+            .ok_or_else(|| format!("unknown adapter package {package}"))?;
+        let mut builder = ContextBuilder::new();
+        for file in &found.yang_modules {
+            let text = std::fs::read_to_string(file).map_err(|error| {
+                format!(
+                    "adapter package {package}: cannot read a model ({})",
+                    error.kind()
+                )
+            })?;
+            builder = builder
+                .add_module_text(&text, nos_yang::context::FormatSource::Yang)
+                .map_err(|error| format!("adapter package {package}: invalid model: {error}"))?;
+        }
+        let schema = Arc::new(
+            builder
+                .compile()
+                .map_err(|error| format!("adapter package {package}: invalid models: {error}"))?,
+        );
+        cache.insert(package.to_owned(), Arc::clone(&schema));
+        Ok(schema)
+    }
+
+    /// Counters for the metrics; the totals never go back.
+    fn measures(&self) -> Vec<crate::observability::AdapterMeasure> {
+        let status = self
+            .registry
+            .get()
+            .map(|registry| registry.status())
+            .unwrap_or_default();
+        let hub = self.hub.status();
+        let mut counters = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
+        self.catalog
+            .names()
+            .into_iter()
+            .map(|name| {
+                let current = status
+                    .iter()
+                    .find(|report| report.name == name)
+                    .map_or(0, |report| u64::from(report.restarts));
+                let live_dropped = hub
+                    .streams
+                    .iter()
+                    .find(|stream| stream.adapter == name)
+                    .map_or(0, |stream| stream.dropped);
+                let entry = counters.entry(name.to_owned()).or_default();
+                if current < entry.restarts_seen {
+                    entry.restarts_base = entry.restarts_base.saturating_add(entry.restarts_seen);
+                }
+                entry.restarts_seen = current;
+                crate::observability::AdapterMeasure {
+                    adapter: name.to_owned(),
+                    restarts: entry.restarts_base.saturating_add(current),
+                    lost_streams: entry.lost_streams,
+                    dropped_notifications: entry.dropped_closed.saturating_add(live_dropped),
+                }
+            })
+            .collect()
+    }
+}
+
+impl Server {
+    /// Allows `best-effort` adapters in transactions (`adapters.allow_best_effort`).
+    fn adapters_allow_best_effort(&self) -> bool {
+        self.adapters
+            .as_ref()
+            .is_some_and(|runtime| runtime.shared.config.allow_best_effort)
+    }
+
+    /// The adapter section and package a profile needs, or the reason the device is refused.
+    fn adapters_for(
+        &self,
+        device: &DeviceId,
+        profile: &str,
+        settings: &ProfileAdapterSettings,
+    ) -> Result<&Arc<AdaptersShared>, Box<DeviceError>> {
+        let refuse = |reason: String| {
+            Box::new(DeviceError::IncompatibleProfile {
+                device: device.clone(),
+                reason,
+            })
+        };
+        let package = &settings.package;
+        let Some(runtime) = &self.adapters else {
+            return Err(refuse(format!(
+                "profile {profile} uses the adapter package {package}, but the configuration has no `adapters` section"
+            )));
+        };
+        let Some(found) = runtime.shared.catalog.get(package) else {
+            return Err(refuse(format!(
+                "profile {profile} uses the unknown adapter package {package}"
+            )));
+        };
+        nos_adapter::package::validate_settings(
+            package,
+            &found.manifest.settings_schema,
+            &settings.settings,
+        )
+        .map_err(|error| refuse(error.to_string()))?;
+        Ok(&runtime.shared)
+    }
+
+    /// Refuses a device whose profile needs an adapter package the server does not have.
+    fn check_adapter_profile(
+        &self,
+        device: &DeviceId,
+        profile: &str,
+    ) -> Result<(), Box<DeviceError>> {
+        let Some(found) = self.profiles.obtain(profile) else {
+            return Ok(());
+        };
+        if let Some(settings) = adapter_settings(found) {
+            self.adapters_for(device, profile, settings)?;
+        }
+        Ok(())
+    }
+
+    /// The adapter side of a device, or `None` for a device of another transport. No network.
+    fn adapter_of(
+        &self,
+        eq: &Device,
+        profile: &DeviceProfile,
+    ) -> Result<Option<AdapterDevice>, Box<DeviceError>> {
+        let Some(settings) = adapter_settings(profile) else {
+            return Ok(None);
+        };
+        let shared = Arc::clone(self.adapters_for(&eq.id, &profile.name, settings)?);
+        let schema = shared.schema_of(&settings.package).map_err(|reason| {
+            Box::new(DeviceError::IncompatibleProfile {
+                device: eq.id.clone(),
+                reason,
+            })
+        })?;
+        let mut username_var = None;
+        let mut secret_vars = BTreeMap::new();
+        for (name, variable) in &settings.credential_refs {
+            if matches!(name.as_str(), "user" | "username") {
+                username_var = Some(variable.clone());
+            } else {
+                secret_vars.insert(name.clone(), variable.clone());
+            }
+        }
+        Ok(Some(AdapterDevice {
+            shared,
+            package: settings.package.clone(),
+            target: ConnectionTarget {
+                device: eq.id.to_string(),
+                address: eq.host.clone(),
+                port: settings.port.unwrap_or(eq.port),
+                settings_json: settings.settings.to_string(),
+                host_fingerprint: None,
+            },
+            refs: CredentialRefs::new(username_var, secret_vars),
+            schema,
+        }))
+    }
+
+    /// The devices of the inventory that run through `package`.
+    fn adapter_device_ids(&self, package: &str) -> BTreeSet<DeviceId> {
+        let devices = match Inventory::on(&self.store).list_entries() {
+            Ok(devices) => devices,
+            Err(error) => {
+                tracing::warn!(error = %error, "cannot list the devices of an adapter package");
+                return BTreeSet::new();
+            }
+        };
+        devices
+            .into_iter()
+            .filter(|device| {
+                self.profiles
+                    .obtain(&device.profile)
+                    .and_then(adapter_settings)
+                    .is_some_and(|settings| settings.package == package)
+            })
+            .map(|device| device.id)
+            .collect()
+    }
+
+    /// Alarm `connection-failure` for a device the adapter cannot reach, cleared on success.
+    fn adapter_connection_alarm(&self, shared: &AdaptersShared, id: &DeviceId, lost: Option<&str>) {
+        let key =
+            nos_devices::alarms::device_key(id, nos_devices::alarms::AlarmType::LostConnection);
+        let time = nos_connect::notifications::DateTime::now();
+        let outcome = match lost {
+            Some(text) => shared
+                .alarms
+                .raise(nos_devices::alarms::AlarmSignal {
+                    key,
+                    severity: nos_devices::alarms::AlarmSeverity::Major,
+                    text: text.to_owned(),
+                    event_time: time,
+                })
+                .map(|_| ()),
+            None => shared
+                .alarms
+                .erase(&key, time, "the adapter answers again")
+                .map(|_| ()),
+        };
+        if outcome.is_err() {
+            tracing::warn!(device = %id, "the connection alarm was refused by the alarm table");
+        }
+    }
+
+    /// Turns a failed adapter call into the operator error, raising the connection alarm when
+    /// the adapter could not be reached.
+    fn adapter_failed(
+        &self,
+        adapter: &AdapterDevice,
+        id: &DeviceId,
+        error: AdapterError,
+    ) -> NorthError {
+        if adapter_connection_lost(&error) {
+            self.adapter_connection_alarm(&adapter.shared, id, Some(&error.to_string()));
+        }
+        adapter_north_error(id, &error)
+    }
+
+    /// The connected backend of a device (the adapter process is started on first use).
+    async fn adapter_backend(
+        &self,
+        adapter: &AdapterDevice,
+        id: &DeviceId,
+    ) -> Result<Arc<dyn AdapterBackend>, NorthError> {
+        let connected = async {
+            let registry = adapter.shared.registry().await?;
+            registry
+                .connected_backend(&adapter.package, id, &adapter.target, &adapter.refs)
+                .await
+        };
+        match connected.await {
+            Ok(backend) => {
+                self.adapter_connection_alarm(&adapter.shared, id, None);
+                self.attach_adapter_stream(adapter, &backend).await;
+                Ok(backend)
+            }
+            Err(error) => Err(self.adapter_failed(adapter, id, error)),
+        }
+    }
+
+    /// Opens (or reopens, after an adapter restart or a new device) the notification stream.
+    async fn attach_adapter_stream(
+        &self,
+        adapter: &AdapterDevice,
+        backend: &Arc<dyn AdapterBackend>,
+    ) {
+        let shared = &adapter.shared;
+        let identity = Arc::as_ptr(backend).cast::<()>() as usize;
+        let devices = self.adapter_device_ids(&adapter.package);
+        let mut streams = shared.streams.lock().await;
+        let replaced = match streams.get(&adapter.package) {
+            Some(known) if known.backend == identity && known.devices == devices => return,
+            Some(known) => Some(known.backend != identity),
+            None => None,
+        };
+        let notifies = match backend.describe().await {
+            Ok(capabilities) => capabilities.notifications,
+            Err(error) => {
+                tracing::warn!(adapter = %adapter.package, %error, "cannot read the adapter capabilities");
+                return;
+            }
+        };
+        streams.insert(
+            adapter.package.clone(),
+            AttachedStream {
+                backend: identity,
+                devices: devices.clone(),
+            },
+        );
+        if !notifies {
+            return;
+        }
+        {
+            let status = shared.hub.status();
+            let mut counters = shared
+                .counters
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let entry = counters.entry(adapter.package.clone()).or_default();
+            if let Some(stream) = status
+                .streams
+                .iter()
+                .find(|stream| stream.adapter == adapter.package)
+            {
+                entry.dropped_closed = entry.dropped_closed.saturating_add(stream.dropped);
+            }
+            if replaced == Some(true) {
+                entry.lost_streams = entry.lost_streams.saturating_add(1);
+            }
+        }
+        if let Err(error) = shared
+            .hub
+            .attach(
+                &adapter.package,
+                Arc::clone(backend),
+                devices.into_iter().collect(),
+                Arc::clone(&adapter.schema),
+            )
+            .await
+        {
+            tracing::warn!(adapter = %adapter.package, %error, "cannot open the notification stream");
+        }
+    }
+
+    /// `sync-from` of an adapter device: the adapter is asked for its configuration and
+    /// fingerprint, both are stored in one commit.
+    async fn sync_from_adapter(
+        &self,
+        eq: &Device,
+        adapter: AdapterDevice,
+        author: &str,
+    ) -> Result<SyncReport, NorthError> {
+        let started = std::time::Instant::now();
+        let backend = self.adapter_backend(&adapter, &eq.id).await?;
+        let storage = |e| NorthError::Storage(Box::new(e));
+        let before = self
+            .store
+            .read_config(&eq.id, &adapter.schema)
+            .map_err(storage)?
+            .map(|stored| stored.tree);
+        let report = nos_adapter::sync::sync_from(
+            &*backend,
+            &eq.id,
+            &adapter.schema,
+            &self.store,
+            author,
+            now(),
+            false,
+        )
+        .await
+        .map_err(|error| self.adapter_failed(&adapter, &eq.id, error))?;
+        let after = self
+            .store
+            .read_config(&eq.id, &adapter.schema)
+            .map_err(storage)?
+            .map(|stored| stored.tree)
+            .unwrap_or_else(|| DataTree::new(Arc::clone(&adapter.schema)));
+        let kept = before.unwrap_or_else(|| DataTree::new(Arc::clone(&adapter.schema)));
+        let changes = nos_data::diff::diff(&kept, &after)
+            .map_err(|e| NorthError::Data(Box::new(e)))?
+            .summary();
+        tracing::info!(
+            device = %eq.id,
+            version = ?report.version,
+            size = after.size(),
+            duration_ms = started.elapsed().as_millis() as u64,
+            "sync-from finished (adapter)"
+        );
+        match nos_txn::tracked::close_transactions_unfinished(
+            &self.store,
+            &eq.id,
+            author,
+            now(),
+            &format!("sync-from {}", eq.id),
+        ) {
+            Ok(closed) => {
+                if !closed.is_empty() {
+                    self.lock_schemas()
+                        .recent_closures
+                        .insert(eq.id.clone(), closed);
+                }
+            }
+            Err(error) => {
+                tracing::error!(device = %eq.id, error = %error, "cannot close the unfinished transactions after sync-from");
+            }
+        }
+        Ok(SyncReport {
+            version: report.version,
+            unchanged: report.unchanged,
+            changes,
+            size: after.size(),
+            duration: started.elapsed(),
+            capabilities: Vec::new(),
+        })
+    }
+
+    /// Drift of an adapter device: the stored copy against the configuration the adapter reports.
+    /// A device that was never synchronized is not contacted.
+    async fn verify_adapter_drifts(
+        &self,
+        eq: &Device,
+        adapter: AdapterDevice,
+    ) -> Result<DriftReport, NorthError> {
+        let stored = self
+            .store
+            .read_config(&eq.id, &adapter.schema)
+            .map_err(|e| NorthError::Storage(Box::new(e)))?;
+        if stored.is_none() {
+            return Ok(DriftReport {
+                state: nos_devices::drifts::SyncState::NeverSynced,
+                difference: nos_data::diff::Difference::empty(Arc::clone(&adapter.schema)),
+                version_reference: None,
+            });
+        }
+        let backend = self.adapter_backend(&adapter, &eq.id).await?;
+        nos_adapter::sync::compare_config(&*backend, &eq.id, &adapter.schema, &self.store)
+            .await
+            .map_err(|error| self.adapter_failed(&adapter, &eq.id, error))
+    }
+
+    /// Text added to `check-sync` when an adapter device is out of sync: the fingerprint the
+    /// device reports and the one stored by the last `sync-from` or transaction.
+    async fn adapter_drift_detail(&self, id: &DeviceId) -> Option<String> {
+        let (eq, profile) = self.device_and_profile(id).ok()?;
+        let adapter = self.adapter_of(&eq, profile).ok()??;
+        let backend = self.adapter_backend(&adapter, id).await.ok()?;
+        let report = nos_adapter::sync::check_sync(
+            &*backend,
+            id,
+            &adapter.schema,
+            &self.store,
+            false,
+            false,
+        )
+        .await
+        .ok()?;
+        match (
+            report.status,
+            report.received_signature,
+            report.expected_signature,
+        ) {
+            (nos_adapter::sync::CheckSyncStatus::OutOfSync, Some(received), Some(expected)) => {
+                Some(format!(
+                    "fingerprint received {received}, expected {expected}"
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// Builds the participants of the adapter devices of a transaction. The registry returned is
+    /// handed to `nos-txn`; `None` when no device of the transaction uses an adapter (the
+    /// transaction then follows exactly the NETCONF path).
+    async fn adapter_participants(
+        &self,
+        ids: &[DeviceId],
+    ) -> Result<Option<Arc<dyn nos_txn::participant::ParticipantRegistry>>, NorthError> {
+        let mut view = None;
+        for id in ids {
+            let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+            let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? else {
+                continue;
+            };
+            let registry = match adapter.shared.registry().await {
+                Ok(registry) => registry,
+                Err(error) => return Err(self.adapter_failed(&adapter, id, error)),
+            };
+            match registry
+                .participant_for_device(
+                    &adapter.package,
+                    id.clone(),
+                    adapter.target.clone(),
+                    Arc::clone(&adapter.schema),
+                    adapter.refs.clone(),
+                )
+                .await
+            {
+                Ok(_) => {
+                    self.adapter_connection_alarm(&adapter.shared, id, None);
+                    view = Some(registry.txn_registry());
+                }
+                Err(error) => return Err(self.adapter_failed(&adapter, id, error)),
+            }
+        }
+        Ok(view)
+    }
+
+    /// Stops every adapter process now and waits until they are gone. Dropping the server does
+    /// the same without waiting.
+    pub async fn shutdown_adapters(&self) {
+        let Some(runtime) = &self.adapters else {
+            return;
+        };
+        let shared = &runtime.shared;
+        let attached: Vec<String> = shared.streams.lock().await.keys().cloned().collect();
+        for package in attached {
+            shared.hub.detach(&package).await;
+        }
+        shared.streams.lock().await.clear();
+        if let Some(registry) = shared.registry.get() {
+            registry.stop_all().await;
+        }
     }
 }
 

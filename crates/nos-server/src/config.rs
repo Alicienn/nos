@@ -347,6 +347,8 @@ struct DocumentJ4 {
     update: YamlUpdate,
     #[serde(default)]
     server: YamlServer,
+    #[serde(default)]
+    adapters: Option<AdaptersYaml>,
 }
 
 #[derive(serde::Deserialize)]
@@ -950,6 +952,10 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         .unwrap_or(cache_default_setting(&mut |name| env::var_os(name))?);
     verify_cache_outside_repository(&base.cache_schemas)?;
     base.transactions = ServerSettings::default();
+    base.adapters = raw
+        .adapters
+        .map(|section| adapters_checked(section, &base.data))
+        .transpose()?;
     Ok(ConfigurationJ4 {
         base,
         restconf,
@@ -1119,6 +1125,223 @@ pub struct Configuration {
     pub packages: Option<PathBuf>,
     /// Declarative stand-in file loaded at startup.
     pub substitute: Option<PathBuf>,
+    /// Section `adapters`: external southbound adapter packages. `None`: no adapter at all.
+    pub adapters: Option<AdaptersConfig>,
+}
+
+/// Section `adapters` of the configuration (J11): where the adapter packages are, how their
+/// processes are supervised. No secret is ever stored here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdaptersConfig {
+    /// Directory holding one sub-directory per adapter package.
+    pub directory: PathBuf,
+    /// Directory where the supervisor creates its private socket directory.
+    pub state_directory: PathBuf,
+    /// Maximum wait, in seconds, for an adapter to answer its first `Describe`.
+    pub startup_timeout_s: u64,
+    /// Interval, in seconds, between two health checks of a running adapter.
+    pub health_interval_s: u64,
+    /// Restart policy of a lost adapter process.
+    pub restart: AdaptersRestart,
+    /// Optional per-call deadlines, in seconds.
+    pub rpc_deadlines: AdaptersRpcDeadlines,
+    /// Maximum size of one message exchanged with an adapter, in bytes.
+    pub max_message_bytes: usize,
+    /// Allows devices whose adapter cannot undo a change (`best-effort` guarantee) in transactions.
+    pub allow_best_effort: bool,
+}
+
+/// Restart policy of the adapter processes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdaptersRestart {
+    /// First delay before a restart, in seconds.
+    pub initial_s: u64,
+    /// Longest delay before a restart, in seconds.
+    pub max_s: u64,
+    /// Consecutive failed starts before the adapter is given up.
+    pub start_failures: u32,
+}
+
+/// Per-call deadlines of the adapter protocol, in seconds (`None`: protocol default).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AdaptersRpcDeadlines {
+    /// `Describe`.
+    pub describe_s: Option<u64>,
+    /// `Connect`.
+    pub connect_s: Option<u64>,
+    /// `Disconnect`.
+    pub disconnect_s: Option<u64>,
+    /// `GetConfig`.
+    pub get_config_s: Option<u64>,
+    /// `GetState`.
+    pub get_state_s: Option<u64>,
+    /// `Prepare`.
+    pub prepare_s: Option<u64>,
+    /// `Commit`.
+    pub commit_s: Option<u64>,
+    /// `Abort`.
+    pub abort_s: Option<u64>,
+    /// `Revert`.
+    pub revert_s: Option<u64>,
+    /// `Fingerprint`.
+    pub fingerprint_s: Option<u64>,
+    /// `Action`.
+    pub action_s: Option<u64>,
+    /// Opening of the notification stream.
+    pub notifications_open_s: Option<u64>,
+    /// `Ping`.
+    pub ping_s: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdaptersYaml {
+    directory: PathBuf,
+    #[serde(default)]
+    state_directory: Option<PathBuf>,
+    #[serde(default = "adapters_startup_default")]
+    startup_timeout_s: u64,
+    #[serde(default = "adapters_health_default")]
+    health_interval_s: u64,
+    #[serde(default)]
+    restart: AdaptersRestartYaml,
+    #[serde(default)]
+    rpc_deadlines: AdaptersDeadlinesYaml,
+    #[serde(default = "adapters_message_default")]
+    max_message_bytes: usize,
+    #[serde(default)]
+    allow_best_effort: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct AdaptersRestartYaml {
+    initial_s: u64,
+    max_s: u64,
+    start_failures: u32,
+}
+
+impl Default for AdaptersRestartYaml {
+    fn default() -> Self {
+        Self {
+            initial_s: 1,
+            max_s: 60,
+            start_failures: 5,
+        }
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct AdaptersDeadlinesYaml {
+    describe_s: Option<u64>,
+    connect_s: Option<u64>,
+    disconnect_s: Option<u64>,
+    get_config_s: Option<u64>,
+    get_state_s: Option<u64>,
+    prepare_s: Option<u64>,
+    commit_s: Option<u64>,
+    abort_s: Option<u64>,
+    revert_s: Option<u64>,
+    fingerprint_s: Option<u64>,
+    action_s: Option<u64>,
+    notifications_open_s: Option<u64>,
+    ping_s: Option<u64>,
+}
+
+fn adapters_startup_default() -> u64 {
+    30
+}
+
+fn adapters_health_default() -> u64 {
+    10
+}
+
+fn adapters_message_default() -> usize {
+    ADAPTERS_MESSAGE_MAX
+}
+
+/// Largest message size accepted for an adapter exchange (same bound as the protocol).
+const ADAPTERS_MESSAGE_MAX: usize = 16 * 1024 * 1024;
+/// Largest delay accepted in the `adapters` section, in seconds (one day).
+const ADAPTERS_SECONDS_MAX: u64 = 86_400;
+
+/// Checks the bounds of the `adapters` section and resolves the state directory.
+fn adapters_checked(raw: AdaptersYaml, data: &Path) -> Result<AdaptersConfig> {
+    let seconds = |name: &str, value: u64| -> Result<()> {
+        if value == 0 || value > ADAPTERS_SECONDS_MAX {
+            bail!("adapters.{name} must be between 1 and {ADAPTERS_SECONDS_MAX}");
+        }
+        Ok(())
+    };
+    seconds("startup_timeout_s", raw.startup_timeout_s)?;
+    seconds("health_interval_s", raw.health_interval_s)?;
+    seconds("restart.initial_s", raw.restart.initial_s)?;
+    seconds("restart.max_s", raw.restart.max_s)?;
+    if raw.restart.max_s < raw.restart.initial_s {
+        bail!("adapters.restart.max_s must not be lower than restart.initial_s");
+    }
+    if raw.restart.start_failures == 0 || raw.restart.start_failures > 1000 {
+        bail!("adapters.restart.start_failures must be between 1 and 1000");
+    }
+    if raw.max_message_bytes == 0 || raw.max_message_bytes > ADAPTERS_MESSAGE_MAX {
+        bail!("adapters.max_message_bytes must be between 1 and {ADAPTERS_MESSAGE_MAX}");
+    }
+    let d = raw.rpc_deadlines;
+    let deadlines = [
+        ("describe_s", d.describe_s),
+        ("connect_s", d.connect_s),
+        ("disconnect_s", d.disconnect_s),
+        ("get_config_s", d.get_config_s),
+        ("get_state_s", d.get_state_s),
+        ("prepare_s", d.prepare_s),
+        ("commit_s", d.commit_s),
+        ("abort_s", d.abort_s),
+        ("revert_s", d.revert_s),
+        ("fingerprint_s", d.fingerprint_s),
+        ("action_s", d.action_s),
+        ("notifications_open_s", d.notifications_open_s),
+        ("ping_s", d.ping_s),
+    ];
+    for (name, value) in deadlines {
+        if let Some(value) = value {
+            seconds(&format!("rpc_deadlines.{name}"), value)?;
+        }
+    }
+    if raw.directory.as_os_str().is_empty() {
+        bail!("adapters.directory must not be empty");
+    }
+    let state_directory = raw
+        .state_directory
+        .unwrap_or_else(|| data.join("adapters-state"));
+    Ok(AdaptersConfig {
+        directory: raw.directory,
+        state_directory,
+        startup_timeout_s: raw.startup_timeout_s,
+        health_interval_s: raw.health_interval_s,
+        restart: AdaptersRestart {
+            initial_s: raw.restart.initial_s,
+            max_s: raw.restart.max_s,
+            start_failures: raw.restart.start_failures,
+        },
+        rpc_deadlines: AdaptersRpcDeadlines {
+            describe_s: d.describe_s,
+            connect_s: d.connect_s,
+            disconnect_s: d.disconnect_s,
+            get_config_s: d.get_config_s,
+            get_state_s: d.get_state_s,
+            prepare_s: d.prepare_s,
+            commit_s: d.commit_s,
+            abort_s: d.abort_s,
+            revert_s: d.revert_s,
+            fingerprint_s: d.fingerprint_s,
+            action_s: d.action_s,
+            notifications_open_s: d.notifications_open_s,
+            ping_s: d.ping_s,
+        },
+        max_message_bytes: raw.max_message_bytes,
+        allow_best_effort: raw.allow_best_effort,
+    })
 }
 
 /// J2 settings resolved with priority option, environment variable, default.
@@ -1160,6 +1383,7 @@ impl Default for Configuration {
             file_metrics: None,
             packages: None,
             substitute: None,
+            adapters: None,
         }
     }
 }
@@ -1359,6 +1583,7 @@ where
         file_metrics,
         packages: None,
         substitute: find_substitute_example(),
+        adapters: None,
     })
 }
 
