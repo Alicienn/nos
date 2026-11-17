@@ -15,6 +15,8 @@ use nos_server::{assembly::Server, config, observability};
 
 struct LeaderTasksServer {
     server: Arc<Server>,
+    /// Two-stage LSA queue of a top node: its scheduler runs on the Raft leader only.
+    lsa: Option<Arc<nos_server::lsa_wiring::TopWiring>>,
 }
 
 impl nos_server::cluster::LeaderTasks for LeaderTasksServer {
@@ -45,11 +47,22 @@ impl nos_server::cluster::LeaderTasks for LeaderTasksServer {
         _term: u64,
     ) -> Pin<Box<dyn Future<Output = Result<(), nos_server::cluster::TaskErrorCategory>> + Send + '_>>
     {
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            if let Some(lsa) = &self.lsa {
+                lsa.start_queue()
+                    .await
+                    .map_err(|_| nos_server::cluster::TaskErrorCategory::Startup)?;
+            }
+            Ok(())
+        })
     }
 
     fn stop(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(async {})
+        Box::pin(async move {
+            if let Some(lsa) = &self.lsa {
+                lsa.stop_queue().await;
+            }
+        })
     }
 }
 
@@ -327,6 +340,29 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         j4.admit_community_profiles,
         &j4.profile_support_levels,
     )?);
+    // LSA: a top node mounts its lower nodes and runs the two-stage queue; a lower node only serves
+    // `nos-lsa` (already part of its core). Without the `lsa:` section nothing is built.
+    let lsa_top = match j4.lsa.as_ref() {
+        Some(lsa) if lsa.role == config::LsaRole::Top => {
+            let settings = nos_server::lsa_wiring::lsa_settings(lsa, &j4.j8.commit_queue)?;
+            let targets: Arc<dyn nos_server::lsa_wiring::LowerTargets> = base.clone();
+            let top = nos_server::lsa_wiring::TopWiring::open(
+                lsa,
+                targets,
+                base.shared_store(),
+                settings,
+                j4.j8.cluster.as_ref().map(|cluster| cluster.name.as_str()),
+            )?;
+            base.attach_lsa_top(Arc::clone(&top));
+            tracing::info!(nodes = top.map().nodes().len(), "LSA : rôle top actif");
+            Some(top)
+        }
+        Some(_) => {
+            tracing::info!("LSA : rôle lower, extension nos-lsa servie par le cœur");
+            None
+        }
+        None => None,
+    };
     let cluster_node = if let Some(cluster) = &j4.j8.cluster {
         let authority = read_pem_j8(&cluster.authority)?;
         let certificate = read_pem_j8(&cluster.certificate)?;
@@ -371,6 +407,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
                 base.shared_store(),
                 Arc::new(LeaderTasksServer {
                     server: Arc::clone(&base),
+                    lsa: lsa_top.clone(),
                 }),
                 Arc::new(ClusterServerAlarms),
             )
@@ -378,6 +415,10 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         ))
     } else {
         base.resume_at_startup().await?;
+        // Without a cluster this node is its own leader: the queue starts at once.
+        if let Some(top) = &lsa_top {
+            top.start_queue().await?;
+        }
         None
     };
     if let Some(node) = &cluster_node {
@@ -489,6 +530,13 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             _ = signal_interrupt.recv() => break,
             _ = signal_terminate.recv() => break,
             _ = signal_hangup.recv() => {
+                if let Some(top) = &lsa_top {
+                    // An invalid map is refused and the old one stays active.
+                    match top.reload() {
+                        Ok(nodes) => tracing::info!(nodes, "carte LSA rechargée par SIGHUP"),
+                        Err(error) => tracing::warn!(error = %error, "rechargement de la carte LSA refusé ; ancienne carte conservée"),
+                    }
+                }
                 if j4.compat.is_some() {
                     use nos_north::commands::PackagesEngine;
                     match base.reload_packages(false).await {
@@ -521,6 +569,11 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     }
     if let Some(bridge) = python_bridge {
         bridge.stop().await;
+    }
+    // Stop the LSA scheduler after its in-flight calls, then cut the link to the server.
+    if let Some(top) = lsa_top {
+        top.stop_queue().await;
+        base.detach_lsa_top();
     }
     if let Some(node) = cluster_node {
         Arc::try_unwrap(node)
