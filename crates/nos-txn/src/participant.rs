@@ -10,11 +10,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nos_connect::profile::EffectiveSettings;
-use nos_data::diff::{Difference, diff};
+use nos_data::diff::{ChangeKind, Difference, diff};
 use nos_data::tree::DataTree;
 use nos_devices::inventory::Device;
 use nos_store::engine::{ConfigStored, DeviceChange, DeviceId};
 use nos_yang::context::YangContext;
+use nos_yang::schema::{NodeKind, NodeSchema};
 use sha2::{Digest, Sha256};
 
 use crate::errors::{ExternalTxnError, TxnError};
@@ -703,6 +704,31 @@ pub(crate) async fn prepare_externals(
     .await
 }
 
+/// `true` for a leaf the model marks as sensitive: its type is a `crypt-hash` (RFC 7317) or it
+/// carries the extension `nacm:default-deny-all`. Such a leaf is written but never read back by
+/// most devices.
+fn is_sensitive_leaf(node: &NodeSchema<'_>) -> bool {
+    node.kind() == NodeKind::Leaf
+        && (node
+            .leaf_type()
+            .and_then(|leaf_type| leaf_type.typedef_name())
+            .is_some_and(|name| name.ends_with("crypt-hash"))
+            || node.extension("nacm", "default-deny-all").is_some())
+}
+
+/// `true` when the read-back differs from the wanted tree only by sensitive leaves that the
+/// device did not show (a write-only secret). Any other difference, and a sensitive leaf that
+/// came back with another value, is a real difference.
+fn only_unread_secrets(drift: &Difference, schema: &YangContext) -> bool {
+    drift.changes().iter().all(|change| {
+        matches!(change.kind, ChangeKind::Deleted { .. })
+            && change
+                .path
+                .resolve(schema)
+                .is_ok_and(|(_, node)| is_sensitive_leaf(&node))
+    })
+}
+
 async fn read_back(
     line: &ExternalLine,
     commit: &CommitExternal,
@@ -725,7 +751,8 @@ async fn read_back(
                 tree,
                 line.plan.plan.defaults_mode,
             );
-            if !drift.is_ok_and(|d| d.is_empty()) {
+            // A sensitive leaf that the device never shows is not a difference (as in NSO).
+            if !drift.is_ok_and(|d| only_unread_secrets(&d, &line.schema)) {
                 return Err(failed(
                     "the configuration read back differs from the requested one",
                 ));
