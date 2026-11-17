@@ -4627,6 +4627,36 @@ impl Server {
         .map_err(|e| nos_services::errors::ServiceError::Data(Box::new(e)))
     }
 
+    /// Adds the kept copy of a device to the configurations of a service cycle, with its version for
+    /// the freshness check. `Ok(true)` when the device has a stored configuration; a device that has
+    /// none is added with an empty configuration (`Ok(false)`).
+    fn load_service_device(
+        &self,
+        name: &str,
+        configs: &mut DevicesState,
+        freshness: &mut ServiceFreshness,
+    ) -> Result<bool, NorthError> {
+        let id = DeviceId::new(name).map_err(|e| NorthError::Usage {
+            message: e.to_string(),
+        })?;
+        let (record, profile) = self.device_and_profile(&id).map_err(NorthError::Device)?;
+        let schema_device = self
+            .obtain_or_rebuild_schema(&record, profile)
+            .map_err(NorthError::Device)?;
+        let stored = self
+            .store
+            .read_config(&id, &schema_device)
+            .map_err(|e| NorthError::Storage(Box::new(e)))?;
+        if let Some(config) = stored {
+            freshness.copies.insert(name.to_owned(), config.version);
+            configs.insert(name.to_owned(), config.tree);
+            Ok(true)
+        } else {
+            configs.insert(name.to_owned(), DataTree::new(schema_device));
+            Ok(false)
+        }
+    }
+
     /// The schema in which a service request is read: the one of its service point.
     fn request_schema(
         &self,
@@ -4839,23 +4869,7 @@ impl Server {
         }
         let mut freshness = ServiceFreshness::default();
         for name in device_names {
-            let id = DeviceId::new(&name).map_err(|e| NorthError::Usage {
-                message: e.to_string(),
-            })?;
-            let (record, profile) = self.device_and_profile(&id).map_err(NorthError::Device)?;
-            let schema_device = self
-                .obtain_or_rebuild_schema(&record, profile)
-                .map_err(NorthError::Device)?;
-            let stored = self
-                .store
-                .read_config(&id, &schema_device)
-                .map_err(|e| NorthError::Storage(Box::new(e)))?;
-            if let Some(config) = stored {
-                freshness.copies.insert(name.clone(), config.version);
-                configs.insert(name, config.tree);
-            } else {
-                configs.insert(name, DataTree::new(schema_device));
-            }
+            self.load_service_device(&name, &mut configs, &mut freshness)?;
         }
         for operation in &operations {
             let instance = operation.instance();
@@ -4874,34 +4888,62 @@ impl Server {
                     .map_err(|e| NorthError::Storage(Box::new(e)))?,
             );
         }
-        let entry = CycleEntry {
-            data: &data,
-            configs: &configs,
-            memory: &memory,
-            operations: &operations,
-        };
-        let plan = if let Some(top) = &lsa_top {
-            // Top node: every template is evaluated once per lower node (placement of the devices of
-            // the service), and the FASTMAP memory, undo and inverse are the usual ones.
-            top.dispatcher()
-                .plan_cycle(&self.services_registry, &entry, &lsa_targets)
-                .map_err(|e| NorthError::Usage {
-                    message: describe_failure(&e),
+        // A create does not say which devices its template will write, so the first pass may run on
+        // an empty configuration for a device that already holds some: the plan would then delete
+        // whatever is on it. The devices the plan touched are therefore loaded from their kept copy
+        // (the last synchronized state) and the cycle runs again, until it touches nothing new. A
+        // service then only adds what it brings, and removes only what its memory says it created.
+        let mut plan = None;
+        for _ in 0..8 {
+            let entry = CycleEntry {
+                data: &data,
+                configs: &configs,
+                memory: &memory,
+                operations: &operations,
+            };
+            let computed = if let Some(top) = &lsa_top {
+                // Top node: every template is evaluated once per lower node (placement of the
+                // devices of the service), and the FASTMAP memory, undo and inverse are the usual ones.
+                top.dispatcher()
+                    .plan_cycle(&self.services_registry, &entry, &lsa_targets)
+                    .map_err(|e| NorthError::Usage {
+                        message: describe_failure(&e),
+                    })?
+            } else {
+                cycle.compute(&entry).map_err(|e| match e {
+                    // A device the template names has no schema because it was never synchronized:
+                    // say so, instead of the opaque error the northbound layer would make of it.
+                    nos_services::errors::ServiceError::AbsentDeviceSchema { device } => {
+                        let message = format!(
+                            "device '{device}' has never been synchronized: run sync-from first"
+                        );
+                        tracing::warn!(%device, "service commit refused: device never synchronized");
+                        lsa_denial(nos_north::errors::ErrorLabel::OperationFailed, &message)
+                    }
+                    other => NorthError::Service(Box::new(other)),
                 })?
-        } else {
-            cycle.compute(&entry).map_err(|e| match e {
-                // A device the template names has no schema because it was never synchronized: say
-                // so, instead of the opaque error the northbound layer would make of it.
-                nos_services::errors::ServiceError::AbsentDeviceSchema { device } => {
-                    let message = format!(
-                        "device '{device}' has never been synchronized: run sync-from first"
-                    );
-                    tracing::warn!(%device, "service commit refused: device never synchronized");
-                    lsa_denial(nos_north::errors::ErrorLabel::OperationFailed, &message)
-                }
-                other => NorthError::Service(Box::new(other)),
-            })?
-        };
+            };
+            let missing = computed
+                .touched_devices()
+                .into_iter()
+                .filter(|name| !configs.contains_key(name))
+                .collect::<Vec<_>>();
+            let mut loaded = false;
+            for name in missing {
+                // A device without kept copy stays as it is: the cycle then reports it as before.
+                loaded |= matches!(
+                    self.load_service_device(&name, &mut configs, &mut freshness),
+                    Ok(true)
+                );
+            }
+            plan = Some(computed);
+            if !loaded {
+                break;
+            }
+        }
+        let plan = plan.ok_or_else(|| NorthError::Usage {
+            message: "le cycle de service n'a produit aucun plan".to_owned(),
+        })?;
         Ok((plan, None, schema, freshness, guard))
     }
 

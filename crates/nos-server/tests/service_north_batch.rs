@@ -156,9 +156,9 @@ async fn start_sim(name: &str, refuse_poison: bool) -> SimulatorHandle {
     // The simulator must know that `vlan-id` is the key of the list, or it merges every `vlan` entry
     // of one `edit-config` into a single one.
     sim.schema = LightSchema::from_yaml(
-        "listes:
-  - chemin: /{urn:example:device-vlan}vlans/{urn:example:device-vlan}vlan
-    cles: [vlan-id]
+        "lists:
+  - path: /{urn:example:device-vlan}vlans/{urn:example:device-vlan}vlan
+    keys: [vlan-id]
 ",
     )
     .unwrap_or_else(|e| panic!("light schema: {e}"));
@@ -473,5 +473,71 @@ async fn snb_a_service_on_a_device_never_synchronized_says_so() {
     assert!(
         reply.contains("device &apos;r3&apos; has never been synchronized: run sync-from first"),
         "{reply}"
+    );
+}
+
+// exigence: NSO-TXN-ATOMIQUE-01
+#[tokio::test]
+async fn snb_a_second_instance_on_the_same_device_keeps_the_first_and_a_delete_keeps_the_other() {
+    let bench = bench().await;
+    assert_ok(&bench.edit(&vlan_rfs_on("v100", 100, "r1", "1/1/1")).await);
+    assert_ok(&bench.rpc("<commit/>").await);
+    assert_ok(&bench.edit(&vlan_rfs_on("v200", 200, "r1", "1/1/2")).await);
+    assert_ok(&bench.rpc("<commit/>").await);
+    let running = bench.running();
+    assert!(
+        running.contains("v100") && running.contains("v200"),
+        "a service only adds what it brings: {running}"
+    );
+    // A delete removes what the instance created, and nothing else.
+    assert_ok(
+        &bench
+            .edit(&format!(
+                "<vlan-rfs xmlns=\"urn:example:rfs-vlan\" xmlns:nc=\"{BASE_NS}\" nc:operation=\"delete\"><name>v200</name></vlan-rfs>"
+            ))
+            .await,
+    );
+    assert_ok(&bench.rpc("<commit/>").await);
+    let running = bench.running();
+    assert!(
+        running.contains("v100") && !running.contains("v200"),
+        "the delete leaves the other instance: {running}"
+    );
+    // A modification of v100 does not touch what is not its own either.
+    assert_ok(&bench.edit(&vlan_rfs_on("v300", 300, "r1", "1/1/3")).await);
+    assert_ok(&bench.edit(&vlan_rfs_on("v100", 101, "r1", "1/1/1")).await);
+    assert_ok(&bench.rpc("<commit/>").await);
+    let running = bench.running();
+    assert!(
+        running.contains("v300")
+            && running.contains("Some(\"101\")")
+            && !running.contains("Some(\"100\")"),
+        "{running}"
+    );
+}
+
+// exigence: NSO-TXN-ATOMIQUE-01
+#[tokio::test]
+async fn snb_two_instances_on_the_same_device_are_one_edit_of_that_device() {
+    let bench = bench().await;
+    assert_ok(&bench.edit(&vlan_rfs_on("v100", 100, "r1", "1/1/1")).await);
+    assert_ok(&bench.edit(&vlan_rfs_on("v200", 200, "r1", "1/1/2")).await);
+    assert_ok(&bench.rpc("<commit/>").await);
+    let running = bench.running();
+    assert!(
+        running.contains("v100") && running.contains("v200"),
+        "{running}"
+    );
+    let edits: Vec<String> = bench
+        .simulator
+        .log()
+        .into_iter()
+        .filter(|message| message.xml.contains("<edit-config"))
+        .map(|message| message.xml)
+        .collect();
+    assert_eq!(edits.len(), 1, "one edit-config for the commit: {edits:?}");
+    assert!(
+        edits[0].contains("v100") && edits[0].contains("v200"),
+        "both instances travel together: {edits:?}"
     );
 }
