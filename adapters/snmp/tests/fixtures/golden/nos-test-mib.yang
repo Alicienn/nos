@@ -1,0 +1,368 @@
+module nos-test-mib {
+  yang-version 1.1;
+  namespace "urn:nos:snmp:nos-test-mib";
+  prefix nostest;
+
+  import ietf-inet-types {
+    prefix inet;
+  }
+
+  import ietf-yang-types {
+    prefix yang;
+  }
+
+  import nos-snmp-map {
+    prefix snmpmap;
+  }
+
+  import nos-test-types-mib {
+    prefix nostesttypes;
+  }
+
+  description
+    "Invented test module with scalars, tables and a notification.";
+
+  revision 2026-11-17 {
+    description
+      "Converted from NOS-TEST-MIB.";
+  }
+
+  container nos-test-system {
+    leaf nos-test-sys-name {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.1";
+      snmpmap:smi-type "NosTestName";
+      snmpmap:access "read-write";
+      type nostesttypes:nos-test-name;
+    }
+
+    leaf nos-test-sys-descr {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.2";
+      snmpmap:smi-type "DisplayString";
+      snmpmap:access "read-write";
+      type string {
+        length "0..255";
+      }
+    }
+
+    leaf nos-test-sys-enabled {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.3";
+      snmpmap:smi-type "TruthValue";
+      snmpmap:access "read-write";
+      type boolean;
+    }
+
+    leaf nos-test-sys-uptime {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.4";
+      snmpmap:smi-type "TimeTicks";
+      snmpmap:access "read-only";
+      config false;
+      type yang:timeticks;
+    }
+
+    leaf nos-test-sys-address {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.5";
+      snmpmap:smi-type "IpAddress";
+      snmpmap:access "read-only";
+      config false;
+      type inet:ipv4-address;
+    }
+
+    leaf nos-test-sys-object-id {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.6";
+      snmpmap:smi-type "OBJECT IDENTIFIER";
+      snmpmap:access "read-only";
+      config false;
+      type yang:object-identifier;
+    }
+
+    leaf nos-test-sys-load {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.7";
+      snmpmap:smi-type "Gauge32";
+      snmpmap:access "read-only";
+      config false;
+      type yang:gauge32;
+    }
+
+    leaf nos-test-sys-retries {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.8";
+      snmpmap:smi-type "Unsigned32";
+      snmpmap:access "read-write";
+      type uint32;
+    }
+
+    leaf nos-test-sys-vlan {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.9";
+      snmpmap:smi-type "Integer32";
+      snmpmap:access "read-write";
+      type int32 {
+        range "1..4094";
+      }
+    }
+
+    leaf nos-test-sys-mode {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.10";
+      snmpmap:smi-type "INTEGER";
+      snmpmap:access "read-write";
+      type enumeration {
+        enum auto {
+          value 1;
+        }
+        enum manual {
+          value 2;
+        }
+      }
+    }
+
+    leaf nos-test-sys-options {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.11";
+      snmpmap:smi-type "BITS";
+      snmpmap:access "read-write";
+      type bits {
+        bit alpha {
+          position 0;
+        }
+        bit beta {
+          position 1;
+        }
+        bit gamma {
+          position 3;
+        }
+      }
+    }
+
+    leaf nos-test-sys-percent {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.12";
+      snmpmap:smi-type "NosTestPercent";
+      snmpmap:access "read-write";
+      type nostesttypes:nos-test-percent;
+    }
+
+    leaf nos-test-sys-flags {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.13";
+      snmpmap:smi-type "NosTestFlags";
+      snmpmap:access "read-write";
+      type nostesttypes:nos-test-flags;
+    }
+
+    leaf nos-test-sys-rx-packets {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.14";
+      snmpmap:smi-type "Counter32";
+      snmpmap:access "read-only";
+      config false;
+      type yang:counter32;
+    }
+
+    leaf nos-test-sys-rx-bytes {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.15";
+      snmpmap:smi-type "Counter64";
+      snmpmap:access "read-only";
+      config false;
+      type yang:counter64;
+    }
+
+    leaf nos-test-sys-password {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.16";
+      snmpmap:smi-type "OCTET STRING";
+      snmpmap:access "read-write";
+      snmpmap:sensitive "true";
+      type string {
+        length "0..32";
+      }
+    }
+
+    leaf nos-test-sys-http-port {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.17";
+      snmpmap:smi-type "Unsigned32";
+      snmpmap:access "read-write";
+      type uint32 {
+        range "1..65535";
+      }
+    }
+
+    leaf nos-test-sys-http-port-2 {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.18";
+      snmpmap:smi-type "Unsigned32";
+      snmpmap:access "read-write";
+      type uint32 {
+        range "1..65535";
+      }
+    }
+
+    leaf nos-test-sys-state {
+      snmpmap:oid "1.3.6.1.3.99998.1.1.19";
+      snmpmap:smi-type "NosTestState";
+      snmpmap:access "read-only";
+      config false;
+      type nostesttypes:nos-test-state;
+    }
+  }
+
+  container nos-test-ports {
+    list nos-test-port-entry {
+      snmpmap:oid "1.3.6.1.3.99998.1.2.1.1";
+      snmpmap:rowstatus "1.3.6.1.3.99998.1.2.1.1.7";
+      key "nos-test-port-index";
+
+      leaf nos-test-port-index {
+        snmpmap:oid "1.3.6.1.3.99998.1.2.1.1.1";
+        snmpmap:smi-type "Integer32";
+        type int32 {
+          range "1..65535";
+        }
+      }
+
+      leaf nos-test-port-name {
+        snmpmap:oid "1.3.6.1.3.99998.1.2.1.1.2";
+        snmpmap:smi-type "NosTestName";
+        snmpmap:access "read-create";
+        type nostesttypes:nos-test-name;
+      }
+
+      leaf nos-test-port-state {
+        snmpmap:oid "1.3.6.1.3.99998.1.2.1.1.3";
+        snmpmap:smi-type "NosTestState";
+        snmpmap:access "read-only";
+        config false;
+        type nostesttypes:nos-test-state;
+      }
+
+      leaf nos-test-port-mtu {
+        snmpmap:oid "1.3.6.1.3.99998.1.2.1.1.4";
+        snmpmap:smi-type "Integer32";
+        snmpmap:access "read-create";
+        type int32 {
+          range "68..9216";
+        }
+      }
+
+      leaf nos-test-port-rx-octets {
+        snmpmap:oid "1.3.6.1.3.99998.1.2.1.1.5";
+        snmpmap:smi-type "Counter64";
+        snmpmap:access "read-only";
+        config false;
+        type yang:counter64;
+      }
+
+      leaf nos-test-port-speed {
+        snmpmap:oid "1.3.6.1.3.99998.1.2.1.1.6";
+        snmpmap:smi-type "Gauge32";
+        snmpmap:access "read-only";
+        config false;
+        type yang:gauge32;
+      }
+
+      leaf nos-test-port-row-status {
+        snmpmap:oid "1.3.6.1.3.99998.1.2.1.1.7";
+        snmpmap:smi-type "RowStatus";
+        snmpmap:access "read-create";
+        type enumeration {
+          enum active {
+            value 1;
+          }
+          enum notInService {
+            value 2;
+          }
+          enum notReady {
+            value 3;
+          }
+          enum createAndGo {
+            value 4;
+          }
+          enum createAndWait {
+            value 5;
+          }
+          enum destroy {
+            value 6;
+          }
+        }
+      }
+    }
+  }
+
+  container nos-test-addresses {
+    list nos-test-addr-entry {
+      snmpmap:oid "1.3.6.1.3.99998.1.3.1.1";
+      snmpmap:rowstatus "1.3.6.1.3.99998.1.3.1.1.4";
+      key "nos-test-addr-port-index nos-test-addr-value";
+
+      leaf nos-test-addr-port-index {
+        snmpmap:oid "1.3.6.1.3.99998.1.3.1.1.1";
+        snmpmap:smi-type "Integer32";
+        type int32 {
+          range "1..65535";
+        }
+      }
+
+      leaf nos-test-addr-value {
+        snmpmap:oid "1.3.6.1.3.99998.1.3.1.1.2";
+        snmpmap:smi-type "IpAddress";
+        type inet:ipv4-address;
+      }
+
+      leaf nos-test-addr-prefix-length {
+        snmpmap:oid "1.3.6.1.3.99998.1.3.1.1.3";
+        snmpmap:smi-type "Unsigned32";
+        snmpmap:access "read-create";
+        type uint32 {
+          range "0..32";
+        }
+      }
+
+      leaf nos-test-addr-row-status {
+        snmpmap:oid "1.3.6.1.3.99998.1.3.1.1.4";
+        snmpmap:smi-type "RowStatus";
+        snmpmap:access "read-create";
+        type enumeration {
+          enum active {
+            value 1;
+          }
+          enum notInService {
+            value 2;
+          }
+          enum notReady {
+            value 3;
+          }
+          enum createAndGo {
+            value 4;
+          }
+          enum createAndWait {
+            value 5;
+          }
+          enum destroy {
+            value 6;
+          }
+        }
+      }
+    }
+  }
+
+  augment "/nostest:nos-test-ports/nostest:nos-test-port-entry" {
+    snmpmap:oid "1.3.6.1.3.99998.1.2.2.1";
+
+    leaf nos-test-port-in-errors {
+      snmpmap:oid "1.3.6.1.3.99998.1.2.2.1.1";
+      snmpmap:smi-type "Counter32";
+      snmpmap:access "read-only";
+      config false;
+      type yang:counter32;
+    }
+
+    leaf nos-test-port-out-errors {
+      snmpmap:oid "1.3.6.1.3.99998.1.2.2.1.2";
+      snmpmap:smi-type "Counter32";
+      snmpmap:access "read-only";
+      config false;
+      type yang:counter32;
+    }
+  }
+
+  notification nos-test-port-change {
+    snmpmap:oid "1.3.6.1.3.99998.2.1";
+    leaf nos-test-port-name {
+      type nostesttypes:nos-test-name;
+    }
+    leaf nos-test-port-state {
+      type nostesttypes:nos-test-state;
+    }
+  }
+}

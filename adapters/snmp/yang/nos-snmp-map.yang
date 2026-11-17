@@ -31,4 +31,9 @@ module nos-snmp-map {
     argument value;
     description "true when the value is a secret and must never be read back or logged.";
   }
+
+  extension display-hint {
+    argument value;
+    description "DISPLAY-HINT of the textual convention the typedef comes from.";
+  }
 }
