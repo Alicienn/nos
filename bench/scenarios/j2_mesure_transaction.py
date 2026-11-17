@@ -159,7 +159,7 @@ def mesure(count: int, env_base: dict[str, str], simulator: pathlib.Path) -> dic
         "verrouiller: true\nvalider_avant_commit: true\n"
         f"filtres_lecture: ['<configure xmlns=\"{NS}\"/>']\n"
     )
-    # Ces identifiants sont des valeurs fixes réservées au simulateur local, pas des secrets.
+    # These credentials are fixed values reserved for the local simulator, not secrets.
     server_env = {**env_base, "NOS_SIM_UTILISATEUR": "bench", "NOS_SIM_MOT_DE_PASSE": "local-only",
                   "NOS_CLE_MAITRESSE": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}
     common = ["--donnees", str(data), "--profils", str(profiles), "--cache-schemas", str(cache)]
@@ -230,7 +230,7 @@ def main() -> None:
     shutil.rmtree(WORK, ignore_errors=True)
     WORK.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "CARGO_BUILD_JOBS": "3"}
-    # Clé constante de test pour ce banc local, sans valeur ni usage de production.
+    # Constant test key for this local testbed, with no production value or use.
     server_env = {**env, "NOS_CLE_MAITRESSE": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}
     run(["cargo", "build", "--release", "-p", "nos-server", "-p", "nos-testkit"],
         env=server_env, timeout=1800)

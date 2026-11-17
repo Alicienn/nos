@@ -1,8 +1,8 @@
-//! Simulateur CLI sur SSH/Telnet en mémoire (oracle indépendant pour `WP1125` / `WP1126`).
+//! In-memory CLI simulator over SSH/Telnet (independent oracle for `WP1125` / `WP1126`).
 //!
-//! Contrat WP1101 (§ 9) ; l'implémentation complète est livrée dans WP1125.
+//! WP1101 contract (section 9); the full implementation is delivered in WP1125.
 //!
-//! Ce module ne dépend jamais de `nos-connect` ni de `nos-adapter` (`BRIEF-TECH-13`).
+//! This module never depends on `nos-connect` or `nos-adapter` (`BRIEF-TECH-13`).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -10,82 +10,82 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-/// Erreur produite par le simulateur CLI.
+/// Error produced by the CLI simulator.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ErreurSimulateur {
-    /// Échec d'écoute SSH/TCP ou d'authentification configurée.
-    #[error("erreur du simulateur CLI : {raison}")]
-    Reseau {
-        /// Détail assaini.
-        raison: String,
+pub enum SimulatorError {
+    /// SSH/TCP listen failure or configured authentication failure.
+    #[error("CLI simulator error: {reason}")]
+    Network {
+        /// Sanitized detail.
+        reason: String,
     },
 
-    /// Squelette de contrat non encore implémenté (livré par WP1125).
-    #[error("simulateur CLI non implémenté ({operation}) : livré par WP1125")]
+    /// Contract skeleton not yet implemented (delivered by WP1125).
+    #[error("CLI simulator not implemented ({operation}): delivered by WP1125")]
     NotSupported {
-        /// Opération invoquée.
+        /// Operation invoked.
         operation: String,
     },
 }
 
-/// Protocole de transport exposé par le simulateur CLI.
+/// Transport protocol exposed by the CLI simulator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ModeTransportSimCli {
-    /// Serveur SSH interactif (shell).
+pub enum SimCliTransportMode {
+    /// Interactive SSH server (shell).
     #[default]
     Ssh,
-    /// Serveur Telnet brut (RFC 854, négociation IAC).
+    /// Raw Telnet server (RFC 854, IAC negotiation).
     Telnet,
 }
 
-/// Panne injectable à la demande dans le simulateur CLI.
+/// Failure that can be injected on demand into the CLI simulator.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PanneSimulee {
-    /// L'équipement ne répond plus à la prochaine commande.
+pub enum SimulatedFailure {
+    /// The device stops answering the next command.
     Silence {
-        /// Durée du mutisme avant coupure éventuelle.
-        duree: Duration,
+        /// Duration of the silence before a possible cut.
+        duration: Duration,
     },
-    /// Retourne une réponse d'erreur CLI (ex. `% Invalid input`).
-    ErreurCommande {
-        /// Message d'erreur retourné à l'appelant.
+    /// Returns a CLI error response (e.g. `% Invalid input`).
+    CommandError {
+        /// Error message returned to the caller.
         message: String,
     },
-    /// Coupe brutalement la session après `apres_octets` octets.
-    CoupureBrutale {
-        /// Nombre d'octets émis avant coupure.
-        apres_octets: usize,
+    /// Abruptly cuts the session after `after_bytes` bytes.
+    AbruptCut {
+        /// Number of bytes sent before the cut.
+        after_bytes: usize,
     },
-    /// Émet des séquences binaires ou ANSI parasites.
-    BruitAnsi,
+    /// Emits stray binary or ANSI sequences.
+    AnsiNoise,
 }
 
-/// Paramètres de démarrage d'un simulateur CLI.
+/// Startup parameters of a CLI simulator.
 #[derive(Debug, Clone)]
-pub struct ConfigSimCli {
-    /// Nom logique de l'équipement simulé.
-    pub nom: String,
-    /// Transport exposé (SSH par défaut, ou Telnet explicite).
-    pub mode: ModeTransportSimCli,
-    /// Chaîne d'invite affichée (`router#`).
+pub struct SimCliConfig {
+    /// Logical name of the simulated device.
+    pub name: String,
+    /// Exposed transport (SSH by default, or explicit Telnet).
+    pub mode: SimCliTransportMode,
+    /// Displayed prompt string (`router#`).
     pub prompt: String,
-    /// Invite de pagination optionnelle (`--More--`).
+    /// Optional pagination prompt (`--More--`).
     pub pagination_prompt: Option<String>,
-    /// Nombre maximal de lignes avant pagination si activée.
+    /// Maximum number of lines before pagination, if enabled.
     pub page_size: Option<usize>,
-    /// Jeu de sorties initiales `commande -> texte`.
+    /// Initial output set `command -> text`.
     pub show_outputs: BTreeMap<String, String>,
-    /// Utilisateur autorisé.
+    /// Authorized user.
     pub username: String,
-    /// Mot de passe autorisé (pour SSH/Telnet de test).
+    /// Authorized password (for test SSH/Telnet).
     pub password: String,
 }
 
-impl Default for ConfigSimCli {
+impl Default for SimCliConfig {
     fn default() -> Self {
         Self {
-            nom: "sim-cli-1".to_owned(),
-            mode: ModeTransportSimCli::Ssh,
+            name: "sim-cli-1".to_owned(),
+            mode: SimCliTransportMode::Ssh,
             prompt: "router#".to_owned(),
             pagination_prompt: None,
             page_size: None,
@@ -96,49 +96,49 @@ impl Default for ConfigSimCli {
     }
 }
 
-/// Poignée d'administration d'un simulateur CLI en cours d'exécution.
+/// Administration handle of a running CLI simulator.
 #[derive(Debug)]
-pub struct HandleSimCli {
+pub struct SimCliHandle {
     addr: SocketAddr,
     host_key_fingerprint: String,
 }
 
-impl HandleSimCli {
-    /// Adresse TCP locale d'écoute du simulateur CLI.
-    pub fn adresse(&self) -> SocketAddr {
+impl SimCliHandle {
+    /// Local TCP listen address of the CLI simulator.
+    pub fn address(&self) -> SocketAddr {
         self.addr
     }
 
-    /// Empreinte OpenSSH (`SHA256:...`) de la clé d'hôte en mode SSH, ou chaîne vide en Telnet.
-    pub fn empreinte_cle_hote(&self) -> &str {
+    /// OpenSSH fingerprint (`SHA256:...`) of the host key in SSH mode, or an empty string in Telnet.
+    pub fn host_key_fingerprint(&self) -> &str {
         &self.host_key_fingerprint
     }
 
-    /// Retourne les lignes CLI effectivement reçues sur la session.
-    pub async fn journal(&self) -> Vec<String> {
+    /// Returns the CLI lines actually received on the session.
+    pub async fn log(&self) -> Vec<String> {
         Vec::new()
     }
 
-    /// Retourne la configuration courante conservée par le simulateur.
+    /// Returns the current configuration kept by the simulator.
     pub async fn config(&self) -> Vec<String> {
         Vec::new()
     }
 
-    /// Injecte une panne pour la prochaine commande reçue.
-    pub async fn injecter(&self, _panne: PanneSimulee) {}
+    /// Injects a failure for the next command received.
+    pub async fn inject(&self, _failure: SimulatedFailure) {}
 
-    /// Arrête proprement le simulateur CLI.
-    pub async fn arreter(self) {}
+    /// Cleanly stops the CLI simulator.
+    pub async fn stop(self) {}
 }
 
-/// Point d'entrée de démarrage du simulateur CLI (implémenté par WP1125).
+/// Startup entry point of the CLI simulator (implemented by WP1125).
 #[derive(Debug, Default)]
 pub struct SimCli;
 
 impl SimCli {
-    /// Démarre un simulateur CLI écoutant sur `127.0.0.1:0`.
-    pub async fn start(_config: ConfigSimCli) -> Result<HandleSimCli, ErreurSimulateur> {
-        Err(ErreurSimulateur::NotSupported {
+    /// Starts a CLI simulator listening on `127.0.0.1:0`.
+    pub async fn start(_config: SimCliConfig) -> Result<SimCliHandle, SimulatorError> {
+        Err(SimulatorError::NotSupported {
             operation: "SimCli::start".to_owned(),
         })
     }

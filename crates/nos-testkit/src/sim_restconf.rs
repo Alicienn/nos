@@ -1,8 +1,8 @@
-//! Simulateur RESTCONF TLS en mémoire (oracle indépendant pour `WP1119` / `WP1120`).
+//! In-memory TLS RESTCONF simulator (independent oracle for `WP1119` / `WP1120`).
 //!
-//! Contrat WP1101 (§ 9) ; l'implémentation complète est livrée dans WP1119.
+//! WP1101 contract (section 9); the full implementation is delivered in WP1119.
 //!
-//! Ce module ne dépend jamais de `nos-connect` ni de `nos-adapter` (`BRIEF-TECH-13`).
+//! This module never depends on `nos-connect` or `nos-adapter` (`BRIEF-TECH-13`).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -11,84 +11,84 @@ use std::time::Duration;
 use serde_json::Value;
 use thiserror::Error;
 
-/// Erreur produite par le simulateur RESTCONF.
+/// Error produced by the RESTCONF simulator.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ErreurSimulateur {
-    /// Échec d'écoute réseau ou de génération TLS.
-    #[error("erreur réseau/TLS du simulateur RESTCONF : {raison}")]
-    Reseau {
-        /// Détail assaini.
-        raison: String,
+pub enum SimulatorError {
+    /// Network listen failure or TLS generation failure.
+    #[error("RESTCONF simulator network/TLS error: {reason}")]
+    Network {
+        /// Sanitized detail.
+        reason: String,
     },
 
-    /// État ou configuration JSON invalide.
-    #[error("donnée simulateur RESTCONF invalide : {raison}")]
-    Donnees {
-        /// Détail de validation.
-        raison: String,
+    /// Invalid JSON state or configuration.
+    #[error("invalid RESTCONF simulator data: {reason}")]
+    InvalidData {
+        /// Validation detail.
+        reason: String,
     },
 
-    /// Squelette de contrat non encore implémenté (livré par WP1119).
-    #[error("simulateur RESTCONF non implémenté ({operation}) : livré par WP1119")]
+    /// Contract skeleton not yet implemented (delivered by WP1119).
+    #[error("RESTCONF simulator not implemented ({operation}): delivered by WP1119")]
     NotSupported {
-        /// Opération invoquée.
+        /// Operation invoked.
         operation: String,
     },
 }
 
-/// Panne HTTP/TLS ou RESTCONF injectable à la demande dans le simulateur.
+/// HTTP/TLS or RESTCONF failure that can be injected on demand into the simulator.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PanneSimulee {
-    /// Retourne un statut HTTP fixe (`412`, `429`, `500`, `503`...).
+pub enum SimulatedFailure {
+    /// Returns a fixed HTTP status (`412`, `429`, `500`, `503`...).
     HttpStatus {
-        /// Code HTTP à renvoyer.
+        /// HTTP code to return.
         status: u16,
-        /// Corps JSON éventuel.
+        /// Optional JSON body.
         body: Option<String>,
     },
-    /// Ajoute une latence avant la réponse.
-    Delai {
-        /// Durée du délai injecté.
-        duree: Duration,
+    /// Adds latency before the response.
+    Delay {
+        /// Duration of the injected delay.
+        duration: Duration,
     },
-    /// Coupe la connexion TCP sans envoyer de réponse HTTP.
-    CoupureConnexion,
-    /// Envoie un corps JSON malformé.
-    JsonInvalide,
+    /// Cuts the TCP connection without sending an HTTP response.
+    ConnectionCut,
+    /// Sends a malformed JSON body.
+    InvalidJson,
 }
 
-/// Entrée du journal des requêtes HTTP reçues par le simulateur RESTCONF.
+/// Entry of the log of HTTP requests received by the RESTCONF simulator.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RequeteRestconfJournal {
-    /// Méthode HTTP (`GET`, `PUT`, `POST`, `PATCH`, `DELETE`).
+pub struct RestconfLogEntry {
+    /// HTTP method (`GET`, `PUT`, `POST`, `PATCH`, `DELETE`).
     pub method: String,
-    /// Chemin complet et requête reçus.
+    /// Full path and query received.
     pub path: String,
-    /// Corps brut (sans en-tête `Authorization`).
+    /// Raw body (without the `Authorization` header).
     pub body: String,
 }
 
-/// Paramètres de démarrage d'un simulateur RESTCONF.
+/// Startup parameters of a RESTCONF simulator.
 #[derive(Debug, Clone)]
-pub struct ConfigSimRestconf {
-    /// Nom logique de l'équipement simulé.
-    pub nom: String,
-    /// Racine RESTCONF exposée via `/.well-known/host-meta` (`/restconf` par défaut).
+pub struct SimRestconfConfig {
+    /// Logical name of the simulated device.
+    pub name: String,
+    /// RESTCONF root exposed through `/.well-known/host-meta` (`/restconf` by default).
     pub root_path: String,
-    /// Arbre JSON initial du magasin de configuration.
+    /// Initial JSON tree of the configuration store.
     pub initial_data: Value,
-    /// Identifiants autorisés (`utilisateur -> mot_de_passe`) si Basic Auth activée.
+    /// Authorized credentials (`user -> password`) if Basic Auth is enabled.
     pub basic_users: BTreeMap<String, String>,
-    /// Jetons Bearer acceptés.
+    /// Accepted Bearer tokens.
     pub bearer_tokens: Vec<String>,
-    /// Exige un certificat client mTLS valide.
+    /// Requires a valid mTLS client certificate.
     pub require_mtls: bool,
 }
 
-impl Default for ConfigSimRestconf {
+impl Default for SimRestconfConfig {
     fn default() -> Self {
         Self {
-            nom: "sim-restconf-1".to_owned(),
+            name: "sim-restconf-1".to_owned(),
             root_path: "/restconf".to_owned(),
             initial_data: Value::Object(serde_json::Map::new()),
             basic_users: BTreeMap::new(),
@@ -98,57 +98,57 @@ impl Default for ConfigSimRestconf {
     }
 }
 
-/// Poignée d'administration d'un simulateur RESTCONF en cours d'exécution.
+/// Administration handle of a running RESTCONF simulator.
 #[derive(Debug)]
-pub struct HandleSimRestconf {
+pub struct SimRestconfHandle {
     addr: SocketAddr,
     ca_pem: Vec<u8>,
     fingerprint: String,
 }
 
-impl HandleSimRestconf {
-    /// Adresse TCP locale d'écoute.
-    pub fn adresse(&self) -> SocketAddr {
+impl SimRestconfHandle {
+    /// Local TCP listen address.
+    pub fn address(&self) -> SocketAddr {
         self.addr
     }
 
-    /// Certificat CA au format PEM permettant au client testé de valider le serveur.
+    /// CA certificate in PEM format letting the tested client validate the server.
     pub fn ca_pem(&self) -> &[u8] {
         &self.ca_pem
     }
 
-    /// Empreinte SHA-256 hexadécimale du certificat serveur.
+    /// Hexadecimal SHA-256 fingerprint of the server certificate.
     pub fn fingerprint_sha256(&self) -> &str {
         &self.fingerprint
     }
 
-    /// Retourne une copie du journal des requêtes HTTP reçues (secrets expurgés).
-    pub async fn journal(&self) -> Vec<RequeteRestconfJournal> {
+    /// Returns a copy of the log of HTTP requests received (secrets redacted).
+    pub async fn log(&self) -> Vec<RestconfLogEntry> {
         Vec::new()
     }
 
-    /// Modifie la configuration serveur hors-bande et fait tourner l'`ETag` courant.
-    pub async fn change_out_of_band(&self, _new_data: Value) -> Result<String, ErreurSimulateur> {
-        Err(ErreurSimulateur::NotSupported {
+    /// Changes the server configuration out of band and rotates the current `ETag`.
+    pub async fn change_out_of_band(&self, _new_data: Value) -> Result<String, SimulatorError> {
+        Err(SimulatorError::NotSupported {
             operation: "change_out_of_band".to_owned(),
         })
     }
 
-    /// Injecte une panne qui s'appliquera à la prochaine requête reçue.
-    pub async fn injecter(&self, _panne: PanneSimulee) {}
+    /// Injects a failure that applies to the next request received.
+    pub async fn inject(&self, _failure: SimulatedFailure) {}
 
-    /// Arrête proprement le serveur RESTCONF simulé.
-    pub async fn arreter(self) {}
+    /// Cleanly stops the simulated RESTCONF server.
+    pub async fn stop(self) {}
 }
 
-/// Point d'entrée de démarrage du simulateur RESTCONF (implémenté par WP1119).
+/// Startup entry point of the RESTCONF simulator (implemented by WP1119).
 #[derive(Debug, Default)]
 pub struct SimRestconf;
 
 impl SimRestconf {
-    /// Démarre un simulateur RESTCONF TLS écoutant sur `127.0.0.1:0`.
-    pub async fn start(_config: ConfigSimRestconf) -> Result<HandleSimRestconf, ErreurSimulateur> {
-        Err(ErreurSimulateur::NotSupported {
+    /// Starts a TLS RESTCONF simulator listening on `127.0.0.1:0`.
+    pub async fn start(_config: SimRestconfConfig) -> Result<SimRestconfHandle, SimulatorError> {
+        Err(SimulatorError::NotSupported {
             operation: "SimRestconf::start".to_owned(),
         })
     }

@@ -1,4 +1,4 @@
-//! Compile le protocole gRPC du pont Python.
+//! Compiles the gRPC protocol of the Python bridge.
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=proto/pont_python.proto");

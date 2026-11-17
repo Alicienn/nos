@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use nos_store::moteur::IdEquipement;
-use nos_txn::participant::{ExternalParticipant, RegistreParticipants};
-use nos_yang::contexte::ContexteYang;
+use nos_store::engine::DeviceId;
+use nos_txn::participant::{ExternalParticipant, ParticipantRegistry};
+use nos_yang::context::YangContext;
 
 use crate::backend::{AdapterBackend, ConnectionTarget};
 use crate::credentials::CredentialRefs;
@@ -39,9 +39,9 @@ impl AdapterRegistry {
     pub async fn participant_for_device(
         &self,
         _package: &str,
-        _device: IdEquipement,
+        _device: DeviceId,
         _target: ConnectionTarget,
-        _schema: Arc<ContexteYang>,
+        _schema: Arc<YangContext>,
         _credential_refs: CredentialRefs,
     ) -> Result<Arc<dyn ExternalParticipant>, AdapterError> {
         Err(AdapterError::NotSupported {
@@ -49,8 +49,8 @@ impl AdapterRegistry {
         })
     }
 
-    /// Returns a [`RegistreParticipants`] view for `nos-txn` transactions.
-    pub fn txn_registry(&self) -> Arc<dyn RegistreParticipants> {
+    /// Returns a [`ParticipantRegistry`] view for `nos-txn` transactions.
+    pub fn txn_registry(&self) -> Arc<dyn ParticipantRegistry> {
         Arc::new(nos_txn::participant::InMemoryParticipantRegistry::new())
     }
 }

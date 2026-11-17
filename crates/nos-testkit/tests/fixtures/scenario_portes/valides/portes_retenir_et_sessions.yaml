@@ -1,5 +1,5 @@
 version: 1
-nom: portes_retenir_et_sessions
+name: portes_retenir_et_sessions
 description: Deux sessions nommées, variable retenue puis utilisée, corps XML
 exigences: [NSO-NB-JSONRPC-03, NSO-NB-JSONRPC-02]
 cibles:
@@ -7,39 +7,39 @@ cibles:
     type: http
     hote: 127.0.0.1
     port: 8888
-    utilisateur: admin
+    user: admin
     mot_de_passe: "${NOS_MOT_DE_PASSE}"
-    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
   routeur_cli:
     type: ssh
     hote: 127.0.0.1
     port: 2024
-    utilisateur: admin
+    user: admin
     mot_de_passe: "${NOS_MOT_DE_PASSE}"
-    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-etapes:
-  - nom: connexion_a
-    cible: nos
+    fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+steps:
+  - name: connexion_a
+    target: nos
     jsonrpc: {methode: login, parametres: {user: admin, passwd: "${NOS_MOT_DE_PASSE}"}}
-  - nom: connexion_b
-    cible: nos
+  - name: connexion_b
+    target: nos
     session: autre
     jsonrpc: {methode: login, parametres: {user: admin, passwd: "${NOS_MOT_DE_PASSE}"}}
-  - nom: garder
-    cible: nos
+  - name: garder
+    target: nos
     session: autre
     jsonrpc: {methode: new_trans, parametres: {db: candidate}}
     retenir: {AUTRE_TH: "resultat.th"}
-  - nom: utiliser
-    cible: nos
+  - name: utiliser
+    target: nos
     session: autre
     jsonrpc: {methode: commit, parametres: {th: "${AUTRE_TH}"}}
-    attendu: {resultat_contient: {th_recu: t-42}}
-  - nom: xml
-    cible: nos
+    expected: {resultat_contient: {th_recu: t-42}}
+  - name: xml
+    target: nos
     restconf:
       methode: POST
-      chemin: /restconf/data
+      path: /restconf/data
       en_tetes: {Content-Type: application/yang-data+xml}
       corps: {xml: '<top xmlns="urn:ex"><name>R1</name></top>'}
-    attendu: {statut: 201, egal_xml: ../fichiers/attendu.xml}
+    expected: {status: 201, egal_xml: ../fichiers/attendu.xml}

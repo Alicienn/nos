@@ -1,6 +1,6 @@
 [package]
 name = "nos-adapter"
-description = "Adaptateurs sud multi-protocoles (gRPC nos.adapter.v1, supervision, intégration transactionnelle, adaptateurs intégrés)"
+description = "Multi-protocol southbound adapters (gRPC nos.adapter.v1, supervision, transactional integration, built-in adapters)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

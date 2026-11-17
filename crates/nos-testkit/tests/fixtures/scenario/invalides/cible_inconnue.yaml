@@ -1,11 +1,11 @@
 version: 1
-nom: cible_inconnue
+name: cible_inconnue
 description: Une étape vise une cible qui n'est pas déclarée (défaut sémantique)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:
     type: simulateur
-etapes:
-  - nom: ouvrir
-    cible: fantome
+steps:
+  - name: ouvrir
+    target: fantome
     connecter: {}

@@ -1,136 +1,136 @@
-//! Tests d'acceptation verrouillés (WP110T) : interrogation du schéma et des types.
+//! Locked acceptance tests (WP110T): querying the schema and the types.
 //!
-//! Contexte commun : `ex-reseau`, `ex-augment` et `ex-option` (avec `chiffrement`), compilés
-//! depuis les modules inventés de `tests/fixtures/contexte/`.
+//! Common context: `example-network`, `example-augment` and `example-option` (with `encryption`), compiled
+//! from the modules invented in `tests/fixtures/context/`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, Identite};
-use nos_yang::erreurs::ErreurYang;
-use nos_yang::schema::{Borne, GenreNoeud, GenreType, Motif, NoeudSchema, Plage, ValeurCanonique};
+use nos_yang::context::{ContextBuilder, Identity, YangContext};
+use nos_yang::errors::YangError;
+use nos_yang::schema::{Bound, CanonicalValue, NodeKind, NodeSchema, Pattern, Range, TypeKind};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/contexte")
 }
 
-fn construire() -> ContexteYang {
-    let r = ConstructeurContexte::nouveau()
-        .chemin_recherche(&fixtures())
-        .charger_module("ex-reseau", None)
-        .and_then(|c| c.charger_module("ex-augment", None))
-        .and_then(|c| c.charger_module("ex-option", None))
-        .map(|c| c.activer_fonctionnalites("ex-option", &["chiffrement"]))
-        .and_then(|c| c.compiler());
+fn build() -> YangContext {
+    let r = ContextBuilder::new()
+        .search_path(&fixtures())
+        .load_module("ex-reseau", None)
+        .and_then(|c| c.load_module("ex-augment", None))
+        .and_then(|c| c.load_module("ex-option", None))
+        .map(|c| c.activate_features("ex-option", &["chiffrement"]))
+        .and_then(|c| c.compile());
     match r {
         Ok(c) => c,
         Err(e) => panic!("compilation du contexte commun impossible : {e}"),
     }
 }
 
-fn ctx() -> &'static ContexteYang {
-    static CTX: OnceLock<ContexteYang> = OnceLock::new();
-    CTX.get_or_init(construire)
+fn ctx() -> &'static YangContext {
+    static CTX: OnceLock<YangContext> = OnceLock::new();
+    CTX.get_or_init(build)
 }
 
-fn n(chemin: &str) -> NoeudSchema<'static> {
-    match ctx().noeud(chemin) {
+fn n(path: &str) -> NodeSchema<'static> {
+    match ctx().node(path) {
         Ok(x) => x,
-        Err(e) => panic!("nœud {chemin} introuvable : {e}"),
+        Err(e) => panic!("nœud {path} introuvable : {e}"),
     }
 }
 
-fn iface(nom: &str) -> NoeudSchema<'static> {
-    n(&format!("/ex-reseau:reseau/interface/{nom}"))
+fn iface(name: &str) -> NodeSchema<'static> {
+    n(&format!("/ex-reseau:reseau/interface/{name}"))
 }
 
-fn res(nom: &str) -> NoeudSchema<'static> {
-    n(&format!("/ex-reseau:reseau/{nom}"))
+fn res(name: &str) -> NodeSchema<'static> {
+    n(&format!("/ex-reseau:reseau/{name}"))
 }
 
-fn enfant_nomme<'c>(parent: NoeudSchema<'c>, nom: &str) -> NoeudSchema<'c> {
-    match parent.enfants().into_iter().find(|e| e.nom() == nom) {
+fn named_child<'c>(parent: NodeSchema<'c>, name: &str) -> NodeSchema<'c> {
+    match parent.children().into_iter().find(|e| e.name() == name) {
         Some(e) => e,
-        None => panic!("enfant {nom} absent de {}", parent.nom()),
+        None => panic!("enfant {name} absent de {}", parent.name()),
     }
 }
 
-fn noms(v: &[NoeudSchema<'_>]) -> Vec<String> {
-    v.iter().map(|x| x.nom().to_owned()).collect()
+fn names(v: &[NodeSchema<'_>]) -> Vec<String> {
+    v.iter().map(|x| x.name().to_owned()).collect()
 }
 
-fn type_de(x: NoeudSchema<'static>) -> nos_yang::schema::TypeFeuille<'static> {
-    match x.type_feuille() {
+fn type_of(x: NodeSchema<'static>) -> nos_yang::schema::LeafType<'static> {
+    match x.leaf_type() {
         Some(t) => t,
-        None => panic!("{} n'a pas de type", x.nom()),
+        None => panic!("{} n'a pas de type", x.name()),
     }
 }
 
-fn canon(x: NoeudSchema<'static>, texte: &str) -> ValeurCanonique {
-    match x.canoniser(texte) {
+fn canonical(x: NodeSchema<'static>, text: &str) -> CanonicalValue {
+    match x.canonize(text) {
         Ok(v) => v,
-        Err(e) => panic!("« {texte} » refusé pour {} : {e}", x.nom()),
+        Err(e) => panic!("« {text} » refusé pour {} : {e}", x.name()),
     }
 }
 
-fn accepte(x: NoeudSchema<'static>, texte: &str, attendu: &str) {
+fn accepted(x: NodeSchema<'static>, text: &str, expected: &str) {
     assert_eq!(
-        canon(x, texte).texte,
-        attendu,
-        "valeur {texte:?} pour {}",
-        x.nom()
+        canonical(x, text).text,
+        expected,
+        "valeur {text:?} pour {}",
+        x.name()
     );
 }
 
-fn refuse(x: NoeudSchema<'static>, texte: &str) {
-    match x.canoniser(texte) {
-        Err(ErreurYang::ValeurInvalide {
-            chemin,
-            valeur,
-            raison,
+fn refused(x: NodeSchema<'static>, text: &str) {
+    match x.canonize(text) {
+        Err(YangError::InvalidValue {
+            path,
+            value,
+            reason,
         }) => {
-            assert_eq!(chemin, x.chemin_schema());
-            assert_eq!(valeur, texte);
-            assert!(!raison.is_empty());
+            assert_eq!(path, x.schema_path());
+            assert_eq!(value, text);
+            assert!(!reason.is_empty());
         }
-        autre => panic!(
-            "ValeurInvalide attendue pour {texte:?} sur {}, reçu {autre:?}",
-            x.nom()
+        other => panic!(
+            "ValeurInvalide attendue pour {text:?} sur {}, reçu {other:?}",
+            x.name()
         ),
     }
 }
 
-fn parcourir(x: NoeudSchema<'static>, v: &mut Vec<NoeudSchema<'static>>) {
+fn browse(x: NodeSchema<'static>, v: &mut Vec<NodeSchema<'static>>) {
     v.push(x);
-    for e in x.enfants() {
-        parcourir(e, v);
+    for e in x.children() {
+        browse(e, v);
     }
 }
 
-fn tous() -> Vec<NoeudSchema<'static>> {
+fn all() -> Vec<NodeSchema<'static>> {
     let mut v = Vec::new();
-    for r in ctx().racines() {
-        parcourir(r, &mut v);
+    for r in ctx().roots() {
+        browse(r, &mut v);
     }
-    parcourir(n("/ex-reseau:redemarrer"), &mut v);
-    parcourir(n("/ex-reseau:alerte"), &mut v);
+    browse(n("/ex-reseau:redemarrer"), &mut v);
+    browse(n("/ex-reseau:alerte"), &mut v);
     v
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn s01_noeud_par_chemin() {
+fn s01_node_by_path() {
     let mtu = n("/ex-reseau:reseau/interface/mtu");
-    assert_eq!(mtu.nom(), "mtu");
+    assert_eq!(mtu.name(), "mtu");
     assert_eq!(mtu.module(), "ex-reseau");
-    assert_eq!(mtu.espace_de_noms(), "urn:exemple:reseau");
-    assert_eq!(mtu.genre(), GenreNoeud::Feuille);
-    assert!(mtu.est_config());
-    assert_eq!(mtu.chemin_schema(), "/ex-reseau:reseau/interface/mtu");
+    assert_eq!(mtu.namespace(), "urn:exemple:reseau");
+    assert_eq!(mtu.kind(), NodeKind::Leaf);
+    assert!(mtu.is_config());
+    assert_eq!(mtu.schema_path(), "/ex-reseau:reseau/interface/mtu");
     assert_eq!(mtu.parent(), Some(n("/ex-reseau:reseau/interface")));
     assert_eq!(n("/ex-reseau:reseau").parent(), None);
-    // Un préfixe redondant est toléré en entrée.
+    // A redundant prefix is tolerated on input.
     assert_eq!(
         n("/ex-reseau:reseau/ex-reseau:interface/ex-reseau:mtu"),
         mtu
@@ -140,8 +140,8 @@ fn s01_noeud_par_chemin() {
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn s02_chemin_invalide() {
-    for mauvais in [
+fn s02_invalid_path() {
+    for bad in [
         "reseau/interface",
         "/reseau",
         "",
@@ -156,12 +156,12 @@ fn s02_chemin_invalide() {
         "/ex-reseau:reseau/ interface",
         "/ex-reseau:1reseau",
     ] {
-        match ctx().noeud(mauvais) {
-            Err(ErreurYang::CheminSchemaInvalide { chemin, raison }) => {
-                assert_eq!(chemin, mauvais);
-                assert!(!raison.is_empty());
+        match ctx().node(bad) {
+            Err(YangError::InvalidSchemaPath { path, reason }) => {
+                assert_eq!(path, bad);
+                assert!(!reason.is_empty());
             }
-            autre => panic!("CheminSchemaInvalide attendue pour {mauvais:?}, reçu {autre:?}"),
+            other => panic!("CheminSchemaInvalide attendue pour {bad:?}, reçu {other:?}"),
         }
     }
     for absent in [
@@ -172,9 +172,9 @@ fn s02_chemin_invalide() {
         "/ex-reseau:reseau/interface/acces",
     ] {
         assert_eq!(
-            ctx().noeud(absent).unwrap_err(),
-            ErreurYang::NoeudIntrouvable {
-                chemin: absent.to_owned()
+            ctx().node(absent).unwrap_err(),
+            YangError::NodeMissing {
+                path: absent.to_owned()
             }
         );
     }
@@ -182,134 +182,131 @@ fn s02_chemin_invalide() {
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn s03_prefixe_requis_apres_changement_de_module() {
-    let sans = "/ex-reseau:reseau/interface/cout";
+fn s03_prefix_required_after_module_change() {
+    let without = "/ex-reseau:reseau/interface/cout";
     assert_eq!(
-        ctx().noeud(sans).unwrap_err(),
-        ErreurYang::NoeudIntrouvable {
-            chemin: sans.to_owned()
+        ctx().node(without).unwrap_err(),
+        YangError::NodeMissing {
+            path: without.to_owned()
         }
     );
-    let cout = n("/ex-reseau:reseau/interface/ex-augment:cout");
-    assert_eq!(cout.module(), "ex-augment");
+    let cost = n("/ex-reseau:reseau/interface/ex-augment:cout");
+    assert_eq!(cost.module(), "ex-augment");
     assert_eq!(
-        cout.chemin_schema(),
+        cost.schema_path(),
         "/ex-reseau:reseau/interface/ex-augment:cout"
     );
     let interface = n("/ex-reseau:reseau/interface");
-    assert_eq!(interface.enfant(Some("ex-augment"), "cout"), Some(cout));
-    assert_eq!(interface.enfant(None, "cout"), None);
-    assert_eq!(interface.enfant(None, "mtu"), Some(iface("mtu")));
+    assert_eq!(interface.child(Some("ex-augment"), "cout"), Some(cost));
+    assert_eq!(interface.child(None, "cout"), None);
+    assert_eq!(interface.child(None, "mtu"), Some(iface("mtu")));
     assert_eq!(
-        interface.enfant(Some("ex-reseau"), "mtu"),
+        interface.child(Some("ex-reseau"), "mtu"),
         Some(iface("mtu"))
     );
-    assert_eq!(interface.enfant(Some("ex-augment"), "mtu"), None);
-    assert_eq!(interface.enfant(None, "absent"), None);
-    // Les choix ne sont jamais rendus, leurs enfants de données oui.
-    assert_eq!(interface.enfant(None, "mode"), None);
-    assert_eq!(interface.enfant(None, "vlan"), Some(iface("vlan")));
+    assert_eq!(interface.child(Some("ex-augment"), "mtu"), None);
+    assert_eq!(interface.child(None, "absent"), None);
+    // Choices are never returned; their data children are.
+    assert_eq!(interface.child(None, "mode"), None);
+    assert_eq!(interface.child(None, "vlan"), Some(iface("vlan")));
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn s04_genres() {
-    use GenreNoeud::*;
-    assert_eq!(
-        n("/ex-reseau:reseau").genre(),
-        Conteneur { presence: false }
-    );
-    assert_eq!(res("surveillance").genre(), Conteneur { presence: true });
-    assert_eq!(res("interface").genre(), Liste);
-    assert_eq!(res("groupes").genre(), ListeFeuilles);
-    let mode = enfant_nomme(res("interface"), "mode");
-    assert_eq!(mode.genre(), Choix);
-    assert_eq!(enfant_nomme(mode, "acces").genre(), Cas);
-    assert_eq!(enfant_nomme(mode, "tronc").genre(), Cas);
-    assert_eq!(n("/ex-reseau:redemarrer").genre(), Rpc);
-    assert_eq!(n("/ex-reseau:redemarrer/input").genre(), Entree);
-    assert_eq!(n("/ex-reseau:redemarrer/output").genre(), Sortie);
-    assert_eq!(n("/ex-reseau:redemarrer/input").nom(), "input");
-    assert_eq!(n("/ex-reseau:alerte").genre(), Notification);
-    assert_eq!(iface("reinitialiser").genre(), Action);
-    assert_eq!(res("extra").genre(), Anydata);
-    let media = enfant_nomme(n("/ex-reseau:reseau"), "media");
+fn s04_kinds() {
+    use NodeKind::*;
+    assert_eq!(n("/ex-reseau:reseau").kind(), Container { presence: false });
+    assert_eq!(res("surveillance").kind(), Container { presence: true });
+    assert_eq!(res("interface").kind(), List);
+    assert_eq!(res("groupes").kind(), LeavesList);
+    let mode = named_child(res("interface"), "mode");
+    assert_eq!(mode.kind(), Choice);
+    assert_eq!(named_child(mode, "acces").kind(), Case);
+    assert_eq!(named_child(mode, "tronc").kind(), Case);
+    assert_eq!(n("/ex-reseau:redemarrer").kind(), Rpc);
+    assert_eq!(n("/ex-reseau:redemarrer/input").kind(), Entry);
+    assert_eq!(n("/ex-reseau:redemarrer/output").kind(), Output);
+    assert_eq!(n("/ex-reseau:redemarrer/input").name(), "input");
+    assert_eq!(n("/ex-reseau:alerte").kind(), Notification);
+    assert_eq!(iface("reset").kind(), Action);
+    assert_eq!(res("extra").kind(), Anydata);
+    let media = named_child(n("/ex-reseau:reseau"), "media");
     assert_eq!(media.parent(), Some(n("/ex-reseau:reseau")));
-    assert_eq!(iface("nom").genre(), Feuille);
-    assert_eq!(iface("vlans").genre(), ListeFeuilles);
+    assert_eq!(iface("nom").kind(), Leaf);
+    assert_eq!(iface("vlans").kind(), LeavesList);
     assert_eq!(
-        n("/ex-reseau:journal").genre(),
-        Conteneur { presence: false }
+        n("/ex-reseau:journal").kind(),
+        Container { presence: false }
     );
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn s05_config_heritee() {
-    assert!(!res("etat").est_config());
-    assert!(!n("/ex-reseau:reseau/etat/compteur").est_config());
-    assert!(n("/ex-reseau:reseau").est_config());
-    assert!(res("interface").est_config());
-    assert!(iface("nom").est_config());
-    let mode = enfant_nomme(res("interface"), "mode");
-    assert!(mode.est_config());
-    assert!(enfant_nomme(mode, "acces").est_config());
+fn s05_config_inherited() {
+    assert!(!res("etat").is_config());
+    assert!(!n("/ex-reseau:reseau/etat/compteur").is_config());
+    assert!(n("/ex-reseau:reseau").is_config());
+    assert!(res("interface").is_config());
+    assert!(iface("nom").is_config());
+    let mode = named_child(res("interface"), "mode");
+    assert!(mode.is_config());
+    assert!(named_child(mode, "acces").is_config());
     for rpc in [
         "/ex-reseau:redemarrer",
         "/ex-reseau:redemarrer/input",
         "/ex-reseau:redemarrer/output",
         "/ex-reseau:alerte",
     ] {
-        assert!(!n(rpc).est_config(), "{rpc}");
+        assert!(!n(rpc).is_config(), "{rpc}");
     }
-    assert!(!iface("reinitialiser").est_config());
+    assert!(!iface("reset").is_config());
 }
 
 // exigence: RFC7950-7.8.2-MUST-1, RFC7950-7.8.2-MUST-3
 #[test]
-fn s06_cles_dans_l_ordre_de_key() {
-    let voisin = res("voisin");
-    assert_eq!(noms(&voisin.cles()), ["adresse", "vrf"]);
-    // Les feuilles sont définies dans l'ordre inverse.
-    let enfants = noms(&voisin.enfants());
-    assert_eq!(enfants, ["vrf", "adresse"]);
-    assert_eq!(noms(&res("interface").cles()), ["nom"]);
-    assert_eq!(noms(&res("regle").cles()), ["seq"]);
-    assert!(n("/ex-reseau:reseau/voisin/adresse").est_cle());
-    assert!(n("/ex-reseau:reseau/voisin/vrf").est_cle());
-    assert!(iface("nom").est_cle());
-    assert!(!iface("mtu").est_cle());
-    assert!(!res("voisin").est_cle());
-    assert!(iface("mtu").cles().is_empty());
-    assert!(n("/ex-reseau:reseau").cles().is_empty());
+fn s06_keys_in_key_order() {
+    let neighbor = res("voisin");
+    assert_eq!(names(&neighbor.keys()), ["adresse", "vrf"]);
+    // Leaves are defined in reverse order.
+    let children = names(&neighbor.children());
+    assert_eq!(children, ["vrf", "adresse"]);
+    assert_eq!(names(&res("interface").keys()), ["nom"]);
+    assert_eq!(names(&res("regle").keys()), ["seq"]);
+    assert!(n("/ex-reseau:reseau/voisin/adresse").is_key());
+    assert!(n("/ex-reseau:reseau/voisin/vrf").is_key());
+    assert!(iface("nom").is_key());
+    assert!(!iface("mtu").is_key());
+    assert!(!res("voisin").is_key());
+    assert!(iface("mtu").keys().is_empty());
+    assert!(n("/ex-reseau:reseau").keys().is_empty());
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn s07_ordre_utilisateur() {
-    assert!(res("regle").ordonne_par_utilisateur());
-    assert!(res("groupes").ordonne_par_utilisateur());
-    assert!(res("serveurs").ordonne_par_utilisateur());
-    assert!(!res("interface").ordonne_par_utilisateur());
-    assert!(!iface("vlans").ordonne_par_utilisateur());
-    assert!(!res("voisin").ordonne_par_utilisateur());
-    assert!(!iface("mtu").ordonne_par_utilisateur());
-    assert!(!n("/ex-reseau:reseau").ordonne_par_utilisateur());
+fn s07_user_order() {
+    assert!(res("regle").ordered_by_user());
+    assert!(res("groupes").ordered_by_user());
+    assert!(res("serveurs").ordered_by_user());
+    assert!(!res("interface").ordered_by_user());
+    assert!(!iface("vlans").ordered_by_user());
+    assert!(!res("voisin").ordered_by_user());
+    assert!(!iface("mtu").ordered_by_user());
+    assert!(!n("/ex-reseau:reseau").ordered_by_user());
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn s08_enfants_ordre_du_schema() {
+fn s08_children_schema_order() {
     let interface = n("/ex-reseau:reseau/interface");
-    let donnees = interface.enfants_donnees();
-    let du_fichier: Vec<String> = donnees
+    let data = interface.children_data();
+    let file: Vec<String> = data
         .iter()
         .filter(|e| e.module() == "ex-reseau")
-        .map(|e| e.nom().to_owned())
+        .map(|e| e.name().to_owned())
         .collect();
-    // Les actions viennent après les nœuds de données du même groupe.
+    // Actions come after the data nodes of the same group.
     assert_eq!(
-        du_fichier,
+        file,
         [
             "nom",
             "description",
@@ -326,16 +323,16 @@ fn s08_enfants_ordre_du_schema() {
             "role",
             "vlan",
             "vlans",
-            "reinitialiser",
+            "reset",
         ]
     );
-    // L'enfant ajouté par un autre module vient après ceux du module du parent.
-    let tous_noms = noms(&donnees);
-    assert_eq!(tous_noms.last().map(String::as_str), Some("cout"));
-    assert_eq!(tous_noms.len(), du_fichier.len() + 1);
-    // Enfants de reseau, dans l'ordre du fichier.
+    // The child added by another module comes after those of the parent's module.
+    let names_all = names(&data);
+    assert_eq!(names_all.last().map(String::as_str), Some("cout"));
+    assert_eq!(names_all.len(), file.len() + 1);
+    // Children of reseau, in file order.
     assert_eq!(
-        noms(&n("/ex-reseau:reseau").enfants_donnees()),
+        names(&n("/ex-reseau:reseau").children_data()),
         [
             "interface",
             "groupes",
@@ -354,54 +351,54 @@ fn s08_enfants_ordre_du_schema() {
             "trace",
         ]
     );
-    // `trace` vient d'un augment du sous-module (même module) : après les nœuds du texte principal.
+    // `trace` comes from an augment of the submodule (same module): after the nodes of the main text.
     assert_eq!(n("/ex-reseau:reseau/trace").module(), "ex-reseau");
-    // Une feuille n'a pas d'enfants ; rpc : input puis output.
-    assert!(iface("mtu").enfants().is_empty());
+    // A leaf has no children; rpc: input then output.
+    assert!(iface("mtu").children().is_empty());
     assert_eq!(
-        noms(&n("/ex-reseau:redemarrer").enfants()),
+        names(&n("/ex-reseau:redemarrer").children()),
         ["input", "output"]
     );
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn s09_choix_transparents() {
+fn s09_transparent_choices() {
     let interface = n("/ex-reseau:reseau/interface");
-    let donnees = noms(&interface.enfants_donnees());
-    assert!(donnees.contains(&"vlan".to_owned()));
-    assert!(donnees.contains(&"vlans".to_owned()));
+    let data = names(&interface.children_data());
+    assert!(data.contains(&"vlan".to_owned()));
+    assert!(data.contains(&"vlans".to_owned()));
     for cache in ["mode", "acces", "tronc"] {
-        assert!(!donnees.contains(&cache.to_owned()), "{cache} visible");
+        assert!(!data.contains(&cache.to_owned()), "{cache} visible");
     }
-    let enfants = noms(&interface.enfants());
-    assert!(enfants.contains(&"mode".to_owned()));
-    assert!(!enfants.contains(&"vlan".to_owned()));
-    let mode = enfant_nomme(interface, "mode");
-    let acces = enfant_nomme(mode, "acces");
-    assert_eq!(noms(&mode.enfants()), ["acces", "tronc"]);
+    let children = names(&interface.children());
+    assert!(children.contains(&"mode".to_owned()));
+    assert!(!children.contains(&"vlan".to_owned()));
+    let mode = named_child(interface, "mode");
+    let access = named_child(mode, "acces");
+    assert_eq!(names(&mode.children()), ["acces", "tronc"]);
     let vlan = iface("vlan");
-    assert_eq!(vlan.choix_parent(), Some((mode, acces)));
-    assert_eq!(acces.choix_parent(), Some((mode, acces)));
-    assert_eq!(iface("mtu").choix_parent(), None);
-    assert_eq!(vlan.parent(), Some(acces));
-    assert_eq!(vlan.parent_donnees(), Some(interface));
-    assert_eq!(acces.parent(), Some(mode));
-    assert_eq!(acces.parent_donnees(), Some(interface));
+    assert_eq!(vlan.parent_choice(), Some((mode, access)));
+    assert_eq!(access.parent_choice(), Some((mode, access)));
+    assert_eq!(iface("mtu").parent_choice(), None);
+    assert_eq!(vlan.parent(), Some(access));
+    assert_eq!(vlan.parent_data(), Some(interface));
+    assert_eq!(access.parent(), Some(mode));
+    assert_eq!(access.parent_data(), Some(interface));
     assert_eq!(mode.parent(), Some(interface));
-    assert_eq!(mode.chemin_schema(), "/ex-reseau:reseau/interface");
-    assert_eq!(acces.chemin_schema(), "/ex-reseau:reseau/interface");
-    let tronc = enfant_nomme(mode, "tronc");
-    assert_eq!(iface("vlans").choix_parent(), Some((mode, tronc)));
+    assert_eq!(mode.schema_path(), "/ex-reseau:reseau/interface");
+    assert_eq!(access.schema_path(), "/ex-reseau:reseau/interface");
+    let trunk = named_child(mode, "tronc");
+    assert_eq!(iface("vlans").parent_choice(), Some((mode, trunk)));
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn s10_aller_retour_chemins() {
-    let tous = tous();
-    assert_eq!(tous.len(), 59, "nombre de nœuds du parcours complet");
-    let chemins: BTreeSet<String> = tous.iter().map(|x| x.chemin_schema()).collect();
-    for attendu in [
+fn s10_round_trip_paths() {
+    let all = all();
+    assert_eq!(all.len(), 59, "nombre de nœuds du parcours complet");
+    let paths: BTreeSet<String> = all.iter().map(|x| x.schema_path()).collect();
+    for expected in [
         "/ex-reseau:reseau/interface/mtu",
         "/ex-reseau:reseau/interface/ex-augment:cout",
         "/ex-reseau:journal/niveau",
@@ -410,133 +407,136 @@ fn s10_aller_retour_chemins() {
         "/ex-reseau:alerte/message",
         "/ex-reseau:reseau/etat/compteur",
     ] {
-        assert!(chemins.contains(attendu), "{attendu} non atteint");
+        assert!(paths.contains(expected), "{expected} non atteint");
     }
-    // Le rang suit le parcours en profondeur, préfixe, des modules implémentés (modules triés,
-    // données puis rpc puis notifications) : il vaut l'indice dans ce parcours.
-    for (i, x) in tous.iter().enumerate() {
-        assert_eq!(x.id().rang() as usize, i, "{}", x.chemin_schema());
+    // The rank follows the depth-first, prefix-order traversal of the implemented modules (modules sorted,
+    // data then rpc then notifications): it equals the index in that traversal.
+    for (i, x) in all.iter().enumerate() {
+        assert_eq!(x.id().rank() as usize, i, "{}", x.schema_path());
     }
-    let mut vus = BTreeSet::new();
-    for x in &tous {
-        if matches!(x.genre(), GenreNoeud::Choix | GenreNoeud::Cas) {
+    let mut seen_items = BTreeSet::new();
+    for x in &all {
+        if matches!(x.kind(), NodeKind::Choice | NodeKind::Case) {
             continue;
         }
-        let relu = ctx().noeud(&x.chemin_schema());
-        assert_eq!(relu.map(|r| r.id()), Ok(x.id()), "{}", x.chemin_schema());
+        let reread = ctx().node(&x.schema_path());
+        assert_eq!(reread.map(|r| r.id()), Ok(x.id()), "{}", x.schema_path());
         assert!(
-            vus.insert(x.id()),
+            seen_items.insert(x.id()),
             "identifiant en double pour {}",
-            x.chemin_schema()
+            x.schema_path()
         );
     }
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn s11_identifiants() {
-    for x in tous() {
-        assert_eq!(ctx().noeud_par_id(x.id()), Some(x), "{}", x.chemin_schema());
+fn s11_credentials() {
+    for x in all() {
+        assert_eq!(ctx().node_by_id(x.id()), Some(x), "{}", x.schema_path());
     }
-    // Même jeu de modules (même empreinte) compilé à part : un identifiant y désigne le même nœud.
-    let autre = construire();
-    assert_eq!(autre.empreinte(), ctx().empreinte());
-    for x in tous() {
-        let relu = autre.noeud_par_id(x.id());
+    // Same module set (same fingerprint) compiled separately: an identifier designates the same node in both.
+    let other = build();
+    assert_eq!(other.fingerprint(), ctx().fingerprint());
+    for x in all() {
+        let reread = other.node_by_id(x.id());
         assert_eq!(
-            relu.map(|r| r.chemin_schema()),
-            Some(x.chemin_schema()),
+            reread.map(|r| r.schema_path()),
+            Some(x.schema_path()),
             "{}",
-            x.chemin_schema()
+            x.schema_path()
         );
     }
-    // Contexte d'une autre empreinte, plus petit : les identifiants hors de son étendue sont refusés.
-    let petit = ConstructeurContexte::nouveau()
-        .ajouter_fichier(&fixtures().join("ex-yin@2024-03-01.yang"))
-        .and_then(|c| c.compiler());
-    let petit = match petit {
+    // Context with another fingerprint, smaller: identifiers outside its scope are rejected.
+    let small = ContextBuilder::new()
+        .add_file(&fixtures().join("ex-yin@2024-03-01.yang"))
+        .and_then(|c| c.compile());
+    let small = match small {
         Ok(c) => c,
         Err(e) => panic!("{e}"),
     };
-    assert_ne!(petit.empreinte(), ctx().empreinte());
-    let acceptes = tous()
+    assert_ne!(small.fingerprint(), ctx().fingerprint());
+    let accepted_items = all()
         .iter()
-        .filter(|x| petit.noeud_par_id(x.id()).is_some())
+        .filter(|x| small.node_by_id(x.id()).is_some())
         .count();
-    assert!(acceptes <= 3, "{acceptes} identifiants étrangers acceptés");
-    assert!(acceptes < tous().len());
+    assert!(
+        accepted_items <= 3,
+        "{accepted_items} identifiants étrangers acceptés"
+    );
+    assert!(accepted_items < all().len());
 }
 
 // exigence: RFC7950-9.2.4-MUST-1, RFC7950-9.2.4-MUST-2
 #[test]
-fn s12_entiers() {
-    let mtu = type_de(iface("mtu"));
-    assert_eq!(mtu.genre(), GenreType::Uint16);
-    assert_eq!(mtu.plages(), [Plage::entiers(68, 9216)]);
-    assert_eq!(mtu.nom_typedef(), None);
-    let compteur = type_de(n("/ex-reseau:reseau/etat/compteur"));
-    assert_eq!(compteur.genre(), GenreType::Uint64);
-    assert!(compteur.plages().is_empty());
-    assert_eq!(type_de(res("decalage")).genre(), GenreType::Int8);
-    assert!(type_de(res("decalage")).plages().is_empty());
-    assert_eq!(type_de(res("actif")).genre(), GenreType::Booleen);
-    assert_eq!(type_de(iface("vlan")).genre(), GenreType::Uint16);
-    assert!(res("interface").type_feuille().is_none());
+fn s12_integers() {
+    let mtu = type_of(iface("mtu"));
+    assert_eq!(mtu.kind(), TypeKind::Uint16);
+    assert_eq!(mtu.ranges(), [Range::integers(68, 9216)]);
+    assert_eq!(mtu.typedef_name(), None);
+    let counter = type_of(n("/ex-reseau:reseau/etat/compteur"));
+    assert_eq!(counter.kind(), TypeKind::Uint64);
+    assert!(counter.ranges().is_empty());
+    assert_eq!(type_of(res("decalage")).kind(), TypeKind::Int8);
+    assert!(type_of(res("decalage")).ranges().is_empty());
+    assert_eq!(type_of(res("actif")).kind(), TypeKind::Boolean);
+    assert_eq!(type_of(iface("vlan")).kind(), TypeKind::Uint16);
+    assert!(res("interface").leaf_type().is_none());
 }
 
 // exigence: RFC7950-9.3.4-MUST-1
 #[test]
 fn s13_decimal64() {
-    let poids = type_de(iface("poids"));
-    assert_eq!(poids.genre(), GenreType::Decimal64 { chiffres: 2 });
+    let weight = type_of(iface("poids"));
+    assert_eq!(weight.kind(), TypeKind::Decimal64 { digits: 2 });
     assert_eq!(
-        poids.plages(),
-        [Plage {
-            min: Borne::Decimal {
-                mantisse: 0,
-                chiffres: 2
+        weight.ranges(),
+        [Range {
+            min: Bound::Decimal {
+                mantissa: 0,
+                digits: 2
             },
-            max: Borne::Decimal {
-                mantisse: 1_000_000,
-                chiffres: 2
+            max: Bound::Decimal {
+                mantissa: 1_000_000,
+                digits: 2
             },
         }]
     );
-    assert_eq!(poids.nom_typedef().as_deref(), Some("ex-types:debit"));
+    assert_eq!(weight.typedef_name().as_deref(), Some("ex-types:debit"));
 }
 
 // exigence: RFC7950-9.4.4-MUST-2, RFC7950-9.4.4-MUST-3
 #[test]
-fn s14_chaine() {
-    let nom = type_de(iface("nom"));
-    assert_eq!(nom.genre(), GenreType::Chaine);
-    assert_eq!(nom.longueurs(), [Plage::entiers(1, 64)]);
+fn s14_chain() {
+    let name = type_of(iface("nom"));
+    assert_eq!(name.kind(), TypeKind::Chain);
+    assert_eq!(name.lengths(), [Range::integers(1, 64)]);
     assert_eq!(
-        nom.motifs(),
-        [Motif {
+        name.patterns(),
+        [Pattern {
             expression: "[a-zA-Z][a-zA-Z0-9_-]*".to_owned(),
             inverse: false
         }]
     );
-    assert_eq!(nom.nom_typedef().as_deref(), Some("ex-types:nom-court"));
-    let description = type_de(iface("description"));
-    assert_eq!(description.longueurs(), [Plage::entiers(0, 80)]);
-    assert!(description.motifs().is_empty());
-    assert_eq!(description.nom_typedef(), None);
-    assert!(type_de(iface("mtu")).longueurs().is_empty());
+    assert_eq!(name.typedef_name().as_deref(), Some("ex-types:nom-court"));
+    let description = type_of(iface("description"));
+    assert_eq!(description.lengths(), [Range::integers(0, 80)]);
+    assert!(description.patterns().is_empty());
+    assert_eq!(description.typedef_name(), None);
+    assert!(type_of(iface("mtu")).lengths().is_empty());
 }
 
 // exigence: RFC7950-9.6.4.2-MUST-1, RFC7950-9.6.4.2-MUST-2
 #[test]
 fn s15_enumeration() {
-    let etat = type_de(iface("etat"));
-    assert_eq!(etat.genre(), GenreType::Enumeration);
+    let state = type_of(iface("etat"));
+    assert_eq!(state.kind(), TypeKind::Enumeration);
     assert_eq!(
-        etat.enumerations(),
+        state.enumerations(),
         [("active".to_owned(), 1), ("inactive".to_owned(), 2)]
     );
-    assert_eq!(etat.nom_typedef().as_deref(), Some("ex-types:etat-admin"));
-    let action = type_de(n("/ex-reseau:reseau/regle/action"));
+    assert_eq!(state.typedef_name().as_deref(), Some("ex-types:etat-admin"));
+    let action = type_of(n("/ex-reseau:reseau/regle/action"));
     assert_eq!(
         action.enumerations(),
         [
@@ -545,25 +545,25 @@ fn s15_enumeration() {
             ("journaliser".to_owned(), 2)
         ]
     );
-    assert!(type_de(iface("mtu")).enumerations().is_empty());
+    assert!(type_of(iface("mtu")).enumerations().is_empty());
 }
 
 // exigence: RFC7950-9.7.4.2-MUST-1, RFC7950-9.7.4.2-MUST-2
 #[test]
 fn s16_bits() {
-    let drapeaux = type_de(iface("drapeaux"));
-    assert_eq!(drapeaux.genre(), GenreType::Bits);
+    let flags = type_of(iface("drapeaux"));
+    assert_eq!(flags.kind(), TypeKind::Bits);
     assert_eq!(
-        drapeaux.bits(),
+        flags.bits(),
         [
             ("a".to_owned(), 0),
             ("b".to_owned(), 1),
             ("c".to_owned(), 5)
         ]
     );
-    // Bits déclarés dans un autre ordre que leurs positions : triés par position.
+    // Bits declared in an order other than their positions: sorted by position.
     assert_eq!(
-        type_de(res("options")).bits(),
+        type_of(res("options")).bits(),
         [
             ("zeta".to_owned(), 0),
             ("mu".to_owned(), 2),
@@ -575,144 +575,144 @@ fn s16_bits() {
 // exigence: RFC7950-9.12-MUST-1
 #[test]
 fn s17_union() {
-    let vitesse = type_de(iface("vitesse"));
-    assert_eq!(vitesse.genre(), GenreType::Union);
-    let genres: Vec<GenreType> = vitesse.membres_union().iter().map(|m| m.genre()).collect();
-    assert_eq!(genres, [GenreType::Uint32, GenreType::Enumeration]);
+    let speed = type_of(iface("vitesse"));
+    assert_eq!(speed.kind(), TypeKind::Union);
+    let kinds: Vec<TypeKind> = speed.union_members().iter().map(|m| m.kind()).collect();
+    assert_eq!(kinds, [TypeKind::Uint32, TypeKind::Enumeration]);
     assert_eq!(
-        vitesse.membres_union()[1].enumerations(),
+        speed.union_members()[1].enumerations(),
         [("auto".to_owned(), 0)]
     );
-    let repere = type_de(res("repere")).membres_union();
-    assert_eq!(repere.len(), 2);
-    assert_eq!(repere[0].genre(), GenreType::Uint8);
-    assert_eq!(repere[0].plages(), [Plage::entiers(0, 9)]);
-    assert_eq!(repere[1].genre(), GenreType::Chaine);
-    assert!(type_de(iface("mtu")).membres_union().is_empty());
+    let marker = type_of(res("repere")).union_members();
+    assert_eq!(marker.len(), 2);
+    assert_eq!(marker[0].kind(), TypeKind::Uint8);
+    assert_eq!(marker[0].ranges(), [Range::integers(0, 9)]);
+    assert_eq!(marker[1].kind(), TypeKind::Chain);
+    assert!(type_of(iface("mtu")).union_members().is_empty());
 }
 
 // exigence: RFC7950-9.9.2-MUST-1, RFC7950-9.9.2-MUST-2
 #[test]
 fn s18_leafref() {
-    let principale = type_de(iface("principale"));
-    assert_eq!(principale.genre(), GenreType::Leafref);
+    let principal = type_of(iface("principale"));
+    assert_eq!(principal.kind(), TypeKind::Leafref);
     assert_eq!(
-        principale.chemin_leafref().as_deref(),
+        principal.leafref_path().as_deref(),
         Some("../../interface/nom")
     );
-    let cible = principale.cible_leafref().expect("cible");
-    assert_eq!(cible, iface("nom"));
-    assert_eq!(cible.chemin_schema(), "/ex-reseau:reseau/interface/nom");
-    assert!(principale.exige_instance());
-    let mtu = type_de(iface("mtu"));
-    assert_eq!(mtu.chemin_leafref(), None);
-    assert_eq!(mtu.cible_leafref(), None);
-    assert!(!mtu.exige_instance());
+    let target = principal.leafref_target().expect("cible");
+    assert_eq!(target, iface("nom"));
+    assert_eq!(target.schema_path(), "/ex-reseau:reseau/interface/nom");
+    assert!(principal.requires_instance());
+    let mtu = type_of(iface("mtu"));
+    assert_eq!(mtu.leafref_path(), None);
+    assert_eq!(mtu.leafref_target(), None);
+    assert!(!mtu.requires_instance());
 }
 
 // exigence: RFC7950-7.18.2-MUST-1, RFC7950-9.10.2-MUST-1, RFC7950-9.10.2-MUST-2
 #[test]
 fn s19_identityref() {
-    let genre = type_de(iface("genre"));
-    assert_eq!(genre.genre(), GenreType::Identityref);
-    let base = Identite::nouvelle("ex-types", "type-interface");
-    assert_eq!(genre.bases_identityref(), std::slice::from_ref(&base));
+    let kind = type_of(iface("genre"));
+    assert_eq!(kind.kind(), TypeKind::Identityref);
+    let base = Identity::new_value("ex-types", "type-interface");
+    assert_eq!(kind.bases_identityref(), std::slice::from_ref(&base));
     assert_eq!(
-        ctx().identites_derivees(&base),
+        ctx().identities_derived(&base),
         [
-            Identite::nouvelle("ex-types", "boucle"),
-            Identite::nouvelle("ex-types", "ethernet"),
-            Identite::nouvelle("ex-types", "ethernet-rapide"),
+            Identity::new_value("ex-types", "boucle"),
+            Identity::new_value("ex-types", "ethernet"),
+            Identity::new_value("ex-types", "ethernet-rapide"),
         ]
     );
     assert_eq!(
-        ctx().identites_derivees(&Identite::nouvelle("ex-types", "ethernet")),
-        [Identite::nouvelle("ex-types", "ethernet-rapide")]
+        ctx().identities_derived(&Identity::new_value("ex-types", "ethernet")),
+        [Identity::new_value("ex-types", "ethernet-rapide")]
     );
     assert!(
         ctx()
-            .identites_derivees(&Identite::nouvelle("ex-types", "ethernet-rapide"))
+            .identities_derived(&Identity::new_value("ex-types", "ethernet-rapide"))
             .is_empty()
     );
     assert!(
         ctx()
-            .identites_derivees(&Identite::nouvelle("ex-types", "inconnue"))
+            .identities_derived(&Identity::new_value("ex-types", "inconnue"))
             .is_empty()
     );
     assert_eq!(
-        ctx().identite("ex-types", "ethernet"),
-        Some(Identite::nouvelle("ex-types", "ethernet"))
+        ctx().identity("ex-types", "ethernet"),
+        Some(Identity::new_value("ex-types", "ethernet"))
     );
-    assert_eq!(ctx().identite("ex-types", "absente"), None);
-    assert_eq!(ctx().identite("absent", "ethernet"), None);
+    assert_eq!(ctx().identity("ex-types", "absente"), None);
+    assert_eq!(ctx().identity("absent", "ethernet"), None);
     assert_eq!(base.to_string(), "ex-types:type-interface");
-    assert!(type_de(iface("mtu")).bases_identityref().is_empty());
+    assert!(type_of(iface("mtu")).bases_identityref().is_empty());
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn s20_vide_binaire_instance() {
-    assert_eq!(type_de(iface("boucle-locale")).genre(), GenreType::Vide);
-    assert_eq!(type_de(iface("cle-publique")).genre(), GenreType::Binaire);
+fn s20_empty_binary_instance() {
+    assert_eq!(type_of(iface("boucle-locale")).kind(), TypeKind::Empty);
+    assert_eq!(type_of(iface("cle-publique")).kind(), TypeKind::Binary);
     assert_eq!(
-        type_de(iface("id-local")).genre(),
-        GenreType::InstanceIdentifier
+        type_of(iface("id-local")).kind(),
+        TypeKind::InstanceIdentifier
     );
-    assert!(type_de(iface("id-local")).exige_instance());
+    assert!(type_of(iface("id-local")).requires_instance());
 }
 
 // exigence: RFC7950-7.3.4-MUST-1, RFC7950-7.6.1-MUST-3, RFC7950-7.7.2-MUST-3
 #[test]
-fn s21_defauts_effectifs() {
-    assert_eq!(iface("mtu").defauts(), ["1500"]);
-    // Défaut seulement dans le typedef.
-    assert_eq!(iface("etat").defauts(), ["active"]);
-    // Feuille obligatoire : le défaut du typedef n'est pas donné.
-    assert!(n("/ex-reseau:reseau/surveillance/etat-requis").obligatoire());
+fn s21_effective_defaults() {
+    assert_eq!(iface("mtu").defaults(), ["1500"]);
+    // Default only in the typedef.
+    assert_eq!(iface("etat").defaults(), ["active"]);
+    // Mandatory leaf: the typedef's default is not given.
+    assert!(n("/ex-reseau:reseau/surveillance/etat-requis").mandatory());
     assert_eq!(
-        n("/ex-reseau:reseau/surveillance/etat-requis").defauts(),
+        n("/ex-reseau:reseau/surveillance/etat-requis").defaults(),
         Vec::<String>::new()
     );
     assert_eq!(
-        n("/ex-reseau:reseau/regle/action").defauts(),
+        n("/ex-reseau:reseau/regle/action").defaults(),
         Vec::<String>::new()
     );
-    // Plusieurs défauts : ordre des énoncés (pas l'ordre alphabétique).
-    assert_eq!(res("serveurs").defauts(), ["198.51.100.9", "198.51.100.1"]);
-    assert_eq!(iface("description").defauts(), Vec::<String>::new());
-    assert_eq!(iface("vlan").defauts(), ["1"]);
-    assert_eq!(iface("vlans").defauts(), Vec::<String>::new());
-    assert_eq!(iface("poids").defauts(), Vec::<String>::new());
-    assert_eq!(res("interface").defauts(), Vec::<String>::new());
+    // Several defaults: order of the statements (not alphabetical order).
+    assert_eq!(res("serveurs").defaults(), ["198.51.100.9", "198.51.100.1"]);
+    assert_eq!(iface("description").defaults(), Vec::<String>::new());
+    assert_eq!(iface("vlan").defaults(), ["1"]);
+    assert_eq!(iface("vlans").defaults(), Vec::<String>::new());
+    assert_eq!(iface("poids").defaults(), Vec::<String>::new());
+    assert_eq!(res("interface").defaults(), Vec::<String>::new());
     assert_eq!(
-        enfant_nomme(res("interface"), "mode").defauts(),
+        named_child(res("interface"), "mode").defaults(),
         Vec::<String>::new()
     );
 }
 
 // exigence: RFC7950-7.9.3-MUST-1, RFC7950-7.9.3-MUST-2, RFC7950-7.9.4-MUST-1
 #[test]
-fn s22_choix() {
-    let mode = enfant_nomme(res("interface"), "mode");
-    let acces = enfant_nomme(mode, "acces");
-    assert_eq!(mode.cas_par_defaut(), Some(acces));
-    assert_eq!(mode.cas_par_defaut().map(|c| c.nom()), Some("acces"));
-    let media = enfant_nomme(n("/ex-reseau:reseau"), "media");
-    assert_eq!(media.genre(), GenreNoeud::Choix);
-    assert!(media.obligatoire());
-    assert_eq!(media.cas_par_defaut(), None);
-    assert!(!mode.obligatoire());
-    assert_eq!(noms(&media.enfants()), ["cuivre", "fibre"]);
-    assert_eq!(iface("mtu").cas_par_defaut(), None);
+fn s22_choice() {
+    let mode = named_child(res("interface"), "mode");
+    let access = named_child(mode, "acces");
+    assert_eq!(mode.case_default_value(), Some(access));
+    assert_eq!(mode.case_default_value().map(|c| c.name()), Some("acces"));
+    let media = named_child(n("/ex-reseau:reseau"), "media");
+    assert_eq!(media.kind(), NodeKind::Choice);
+    assert!(media.mandatory());
+    assert_eq!(media.case_default_value(), None);
+    assert!(!mode.mandatory());
+    assert_eq!(names(&media.children()), ["cuivre", "fibre"]);
+    assert_eq!(iface("mtu").case_default_value(), None);
 }
 
 // exigence: RFC7950-7.6.5-MUST-3, RFC7950-7.7.5-MUST-1, BRIEF-TEST-3
 #[test]
-fn s23_obligatoire_min_max() {
-    assert!(n("/ex-reseau:reseau/regle/action").obligatoire());
-    assert!(n("/ex-reseau:reseau/surveillance/seuil").obligatoire());
-    assert!(!iface("mtu").obligatoire());
-    assert!(!res("surveillance").obligatoire());
+fn s23_mandatory_min_max() {
+    assert!(n("/ex-reseau:reseau/regle/action").mandatory());
+    assert!(n("/ex-reseau:reseau/surveillance/seuil").mandatory());
+    assert!(!iface("mtu").mandatory());
+    assert!(!res("surveillance").mandatory());
     assert_eq!(res("groupes").max_elements(), Some(8));
     assert_eq!(res("groupes").min_elements(), 0);
     assert_eq!(iface("vlans").max_elements(), None);
@@ -725,210 +725,210 @@ fn s23_obligatoire_min_max() {
 
 // exigence: RFC7950-9.1-MUST-2, RFC7950-9.3.2-MUST-1
 #[test]
-fn s24_canoniser_entiers_decimaux_booleens() {
+fn s24_canonize_integers_decimal_booleans() {
     let mtu = iface("mtu");
-    let v = canon(mtu, "+1500");
+    let v = canonical(mtu, "+1500");
     assert_eq!(
         v,
-        ValeurCanonique {
-            texte: "1500".to_owned(),
-            genre: GenreType::Uint16,
-            membre_union: None
+        CanonicalValue {
+            text: "1500".to_owned(),
+            kind: TypeKind::Uint16,
+            union_member: None
         }
     );
-    accepte(mtu, "0068", "68");
-    accepte(mtu, "9216", "9216");
-    accepte(mtu, "68", "68");
-    for mauvais in [
+    accepted(mtu, "0068", "68");
+    accepted(mtu, "9216", "9216");
+    accepted(mtu, "68", "68");
+    for bad in [
         "9217", "67", "0x10", "", "-1", " 1500", "1500 ", "1_5", "1.5", "abc", "70000",
     ] {
-        refuse(mtu, mauvais);
+        refused(mtu, bad);
     }
-    let poids = iface("poids");
-    let v = canon(poids, "1.50");
-    assert_eq!(v.texte, "1.5");
-    assert_eq!(v.genre, GenreType::Decimal64 { chiffres: 2 });
-    accepte(poids, "7", "7.0");
-    accepte(poids, "0", "0.0");
-    accepte(poids, "-0.0", "0.0");
-    accepte(poids, "+7.25", "7.25");
-    accepte(poids, "10000", "10000.0");
-    accepte(poids, "007.100", "7.1");
-    accepte(poids, "007.50", "7.5");
-    accepte(poids, "1.500", "1.5");
-    accepte(poids, "1.20", "1.2");
-    accepte(poids, "12.340", "12.34");
-    accepte(poids, "-0", "0.0");
-    accepte(poids, "+1.5", "1.5");
-    accepte(poids, "00.5", "0.5");
-    for mauvais in [
+    let weight = iface("poids");
+    let v = canonical(weight, "1.50");
+    assert_eq!(v.text, "1.5");
+    assert_eq!(v.kind, TypeKind::Decimal64 { digits: 2 });
+    accepted(weight, "7", "7.0");
+    accepted(weight, "0", "0.0");
+    accepted(weight, "-0.0", "0.0");
+    accepted(weight, "+7.25", "7.25");
+    accepted(weight, "10000", "10000.0");
+    accepted(weight, "007.100", "7.1");
+    accepted(weight, "007.50", "7.5");
+    accepted(weight, "1.500", "1.5");
+    accepted(weight, "1.20", "1.2");
+    accepted(weight, "12.340", "12.34");
+    accepted(weight, "-0", "0.0");
+    accepted(weight, "+1.5", "1.5");
+    accepted(weight, "00.5", "0.5");
+    for bad in [
         "1.234", "10000.01", "-1", ".5", "5.", "1,5", "", "abc", "1e3", "NaN", " 1.5", "1.2345",
     ] {
-        refuse(poids, mauvais);
+        refused(weight, bad);
     }
-    let decalage = res("decalage");
-    accepte(decalage, "-128", "-128");
-    accepte(decalage, "127", "127");
-    accepte(decalage, "-0", "0");
-    accepte(decalage, "+5", "5");
-    refuse(decalage, "128");
-    refuse(decalage, "-129");
-    let compteur = n("/ex-reseau:reseau/etat/compteur");
-    accepte(compteur, "18446744073709551615", "18446744073709551615");
-    refuse(compteur, "18446744073709551616");
-    refuse(compteur, "-1");
-    let actif = res("actif");
-    accepte(actif, "true", "true");
-    accepte(actif, "false", "false");
-    assert_eq!(canon(actif, "true").genre, GenreType::Booleen);
-    for mauvais in ["True", "1", "0", "", "oui", " true"] {
-        refuse(actif, mauvais);
+    let offset = res("decalage");
+    accepted(offset, "-128", "-128");
+    accepted(offset, "127", "127");
+    accepted(offset, "-0", "0");
+    accepted(offset, "+5", "5");
+    refused(offset, "128");
+    refused(offset, "-129");
+    let counter = n("/ex-reseau:reseau/etat/compteur");
+    accepted(counter, "18446744073709551615", "18446744073709551615");
+    refused(counter, "18446744073709551616");
+    refused(counter, "-1");
+    let active = res("actif");
+    accepted(active, "true", "true");
+    accepted(active, "false", "false");
+    assert_eq!(canonical(active, "true").kind, TypeKind::Boolean);
+    for bad in ["True", "1", "0", "", "oui", " true"] {
+        refused(active, bad);
     }
-    // Un nœud qui n'est pas une feuille refuse toute valeur.
-    refuse(res("interface"), "x");
+    // A node that is not a leaf rejects every value.
+    refused(res("interface"), "x");
 }
 
 // exigence: RFC7950-9.4.4-MUST-1
 #[test]
-fn s25_canoniser_chaines_enum_bits() {
+fn s25_canonize_strings_enum_bits() {
     let description = iface("description");
-    let quatre_vingts = "é".repeat(80);
-    assert_eq!(quatre_vingts.len(), 160);
-    accepte(description, &quatre_vingts, &quatre_vingts);
-    refuse(description, &"é".repeat(81));
-    accepte(description, "", "");
-    refuse(description, "a\0b");
-    accepte(description, "  espaces  ", "  espaces  ");
-    let nom = iface("nom");
-    accepte(nom, "eth_0-a", "eth_0-a");
-    accepte(nom, &"a".repeat(64), &"a".repeat(64));
-    refuse(nom, &"a".repeat(65));
-    refuse(nom, "");
-    refuse(nom, "0eth");
-    refuse(nom, "eth 0");
+    let eighty = "é".repeat(80);
+    assert_eq!(eighty.len(), 160);
+    accepted(description, &eighty, &eighty);
+    refused(description, &"é".repeat(81));
+    accepted(description, "", "");
+    refused(description, "a\0b");
+    accepted(description, "  espaces  ", "  espaces  ");
+    let name = iface("nom");
+    accepted(name, "eth_0-a", "eth_0-a");
+    accepted(name, &"a".repeat(64), &"a".repeat(64));
+    refused(name, &"a".repeat(65));
+    refused(name, "");
+    refused(name, "0eth");
+    refused(name, "eth 0");
 
-    let etat = iface("etat");
-    accepte(etat, "active", "active");
-    accepte(etat, "inactive", "inactive");
-    assert_eq!(canon(etat, "active").genre, GenreType::Enumeration);
-    refuse(etat, "Active");
-    refuse(etat, "1");
-    refuse(etat, "");
+    let state = iface("etat");
+    accepted(state, "active", "active");
+    accepted(state, "inactive", "inactive");
+    assert_eq!(canonical(state, "active").kind, TypeKind::Enumeration);
+    refused(state, "Active");
+    refused(state, "1");
+    refused(state, "");
 
-    let drapeaux = iface("drapeaux");
-    accepte(drapeaux, "c a", "a c");
-    accepte(drapeaux, "c b a", "a b c");
-    accepte(drapeaux, "a", "a");
-    accepte(drapeaux, "", "");
-    refuse(drapeaux, "d");
-    refuse(drapeaux, "a a");
-    refuse(drapeaux, "a d");
-    assert_eq!(canon(drapeaux, "b").genre, GenreType::Bits);
-    // Tri par position, pas par nom ni dans l'ordre de la valeur.
-    accepte(res("options"), "alpha zeta mu", "zeta mu alpha");
-    accepte(res("options"), "mu alpha", "mu alpha");
+    let flags = iface("drapeaux");
+    accepted(flags, "c a", "a c");
+    accepted(flags, "c b a", "a b c");
+    accepted(flags, "a", "a");
+    accepted(flags, "", "");
+    refused(flags, "d");
+    refused(flags, "a a");
+    refused(flags, "a d");
+    assert_eq!(canonical(flags, "b").kind, TypeKind::Bits);
+    // Sorted by position, not by name nor in value order.
+    accepted(res("options"), "alpha zeta mu", "zeta mu alpha");
+    accepted(res("options"), "mu alpha", "mu alpha");
 }
 
 // exigence: RFC7950-9.10.3-MUST-1, RFC7950-9.12-MUST-1
 #[test]
-fn s26_canoniser_union_identityref() {
-    let vitesse = iface("vitesse");
-    let v = canon(vitesse, "100");
-    assert_eq!(v.texte, "100");
-    assert_eq!(v.genre, GenreType::Uint32);
-    assert_eq!(v.membre_union, Some(0));
-    let v = canon(vitesse, "auto");
-    assert_eq!(v.texte, "auto");
-    assert_eq!(v.genre, GenreType::Enumeration);
-    assert_eq!(v.membre_union, Some(1));
-    for mauvais in ["-1", "4294967296", "Auto", "", "autre"] {
-        refuse(vitesse, mauvais);
+fn s26_canonize_union_identityref() {
+    let speed = iface("vitesse");
+    let v = canonical(speed, "100");
+    assert_eq!(v.text, "100");
+    assert_eq!(v.kind, TypeKind::Uint32);
+    assert_eq!(v.union_member, Some(0));
+    let v = canonical(speed, "auto");
+    assert_eq!(v.text, "auto");
+    assert_eq!(v.kind, TypeKind::Enumeration);
+    assert_eq!(v.union_member, Some(1));
+    for bad in ["-1", "4294967296", "Auto", "", "autre"] {
+        refused(speed, bad);
     }
-    // Union à membres qui se recouvrent : le premier qui accepte gagne.
-    let repere = res("repere");
-    let v = canon(repere, "007");
-    assert_eq!(v.texte, "7");
-    assert_eq!(v.genre, GenreType::Uint8);
-    assert_eq!(v.membre_union, Some(0));
-    let v = canon(repere, "70");
-    assert_eq!(v.texte, "70");
-    assert_eq!(v.genre, GenreType::Chaine);
-    assert_eq!(v.membre_union, Some(1));
-    refuse(repere, "");
-    refuse(repere, "abcdef");
-    assert_eq!(canon(iface("mtu"), "1500").membre_union, None);
+    // Union with overlapping members: the first one that accepts wins.
+    let marker = res("repere");
+    let v = canonical(marker, "007");
+    assert_eq!(v.text, "7");
+    assert_eq!(v.kind, TypeKind::Uint8);
+    assert_eq!(v.union_member, Some(0));
+    let v = canonical(marker, "70");
+    assert_eq!(v.text, "70");
+    assert_eq!(v.kind, TypeKind::Chain);
+    assert_eq!(v.union_member, Some(1));
+    refused(marker, "");
+    refused(marker, "abcdef");
+    assert_eq!(canonical(iface("mtu"), "1500").union_member, None);
 
-    let genre = iface("genre");
-    let v = canon(genre, "ex-types:ethernet-rapide");
-    assert_eq!(v.texte, "ex-types:ethernet-rapide");
-    assert_eq!(v.genre, GenreType::Identityref);
-    accepte(genre, "ex-types:ethernet", "ex-types:ethernet");
-    accepte(genre, "ex-types:boucle", "ex-types:boucle");
-    refuse(genre, "ex-types:type-interface");
-    refuse(genre, "ex-inconnu:x");
-    refuse(genre, "ex-types:inconnue");
-    refuse(genre, "ethernet");
-    refuse(genre, "");
+    let kind = iface("genre");
+    let v = canonical(kind, "ex-types:ethernet-rapide");
+    assert_eq!(v.text, "ex-types:ethernet-rapide");
+    assert_eq!(v.kind, TypeKind::Identityref);
+    accepted(kind, "ex-types:ethernet", "ex-types:ethernet");
+    accepted(kind, "ex-types:boucle", "ex-types:boucle");
+    refused(kind, "ex-types:type-interface");
+    refused(kind, "ex-inconnu:x");
+    refused(kind, "ex-types:inconnue");
+    refused(kind, "ethernet");
+    refused(kind, "");
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn s27_canoniser_leafref_vide_binaire() {
-    let principale = iface("principale");
-    let v = canon(principale, "eth0");
-    assert_eq!(v.texte, "eth0");
-    assert_eq!(v.genre, GenreType::Chaine);
-    assert_eq!(v.membre_union, None);
-    refuse(principale, "0eth");
-    refuse(principale, "");
-    refuse(principale, &"a".repeat(65));
+fn s27_canonize_leafref_empty_binary() {
+    let principal = iface("principale");
+    let v = canonical(principal, "eth0");
+    assert_eq!(v.text, "eth0");
+    assert_eq!(v.kind, TypeKind::Chain);
+    assert_eq!(v.union_member, None);
+    refused(principal, "0eth");
+    refused(principal, "");
+    refused(principal, &"a".repeat(65));
 
-    let boucle = iface("boucle-locale");
-    let v = canon(boucle, "");
-    assert_eq!(v.texte, "");
-    assert_eq!(v.genre, GenreType::Vide);
-    refuse(boucle, "x");
+    let iteration = iface("boucle-locale");
+    let v = canonical(iteration, "");
+    assert_eq!(v.text, "");
+    assert_eq!(v.kind, TypeKind::Empty);
+    refused(iteration, "x");
 
-    let cle = iface("cle-publique");
-    let v = canon(cle, "AAEC");
-    assert_eq!(v.texte, "AAEC");
-    assert_eq!(v.genre, GenreType::Binaire);
-    accepte(cle, "AA EC", "AAEC");
-    accepte(cle, "AAE=", "AAE=");
-    accepte(cle, "", "");
-    refuse(cle, "***");
-    refuse(cle, "AAE");
+    let key = iface("cle-publique");
+    let v = canonical(key, "AAEC");
+    assert_eq!(v.text, "AAEC");
+    assert_eq!(v.kind, TypeKind::Binary);
+    accepted(key, "AA EC", "AAEC");
+    accepted(key, "AAE=", "AAE=");
+    accepted(key, "", "");
+    refused(key, "***");
+    refused(key, "AAE");
 
     let id_local = iface("id-local");
-    let valide = "/ex-reseau:reseau/interface[nom='eth0']/mtu";
-    let v = canon(id_local, valide);
-    assert_eq!(v.texte, valide);
-    assert_eq!(v.genre, GenreType::InstanceIdentifier);
-    refuse(id_local, "/ex-reseau:absent");
-    refuse(id_local, "pas un chemin");
+    let valid = "/ex-reseau:reseau/interface[nom='eth0']/mtu";
+    let v = canonical(id_local, valid);
+    assert_eq!(v.text, valid);
+    assert_eq!(v.kind, TypeKind::InstanceIdentifier);
+    refused(id_local, "/ex-reseau:absent");
+    refused(id_local, "pas un chemin");
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn s28_when_et_racines() {
+fn s28_when_and_roots() {
     assert!(iface("role").a_condition_when());
     assert!(!iface("mtu").a_condition_when());
     assert!(!iface("etat").a_condition_when());
-    let racines = ctx().racines();
-    let chemins: BTreeSet<String> = racines.iter().map(|r| r.chemin_schema()).collect();
+    let roots = ctx().roots();
+    let paths: BTreeSet<String> = roots.iter().map(|r| r.schema_path()).collect();
     assert_eq!(
-        chemins,
+        paths,
         BTreeSet::from([
             "/ex-option:securite".to_owned(),
             "/ex-reseau:journal".to_owned(),
             "/ex-reseau:reseau".to_owned(),
         ])
     );
-    assert_eq!(racines.len(), 3);
-    // Tri par nom de module.
-    assert_eq!(racines[0].module(), "ex-option");
-    for r in &racines {
-        assert!(r.genre().est_noeud_de_donnees());
+    assert_eq!(roots.len(), 3);
+    // Sorted by module name.
+    assert_eq!(roots[0].module(), "ex-option");
+    for r in &roots {
+        assert!(r.kind().is_data_node());
         assert!(r.module() != "ex-types");
         assert_eq!(r.parent(), None);
     }

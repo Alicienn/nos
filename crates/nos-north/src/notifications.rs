@@ -1,806 +1,801 @@
-//! Flux de notifications nord, rejeu borné et abonnements isolés (WP703).
+//! North notification stream, bounded replay and isolated subscriptions (WP703).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, RwLock};
 
-pub use crate::erreurs::ErreurFluxNord;
+pub use crate::errors::NorthFlowError;
 
-/// Limite maximale par défaut du tampon de rejeu, en événements.
-pub const EVENEMENTS_REJEU_MAX: usize = 10_000;
-/// Limite maximale par défaut de la charge utile d'un événement, en octets.
-pub const TAILLE_EVENEMENT_MAX: usize = 1024 * 1024;
-/// Limite maximale de la notification complète encodée.
-pub const TAILLE_NOTIFICATION_COMPLETE_MAX: usize = 1024 * 1024;
-/// Borne totale du tampon de rejeu, indépendante du nombre d'abonnés.
-pub const TAILLE_TAMPON_REJEU_MAX: usize = 64 * 1024 * 1024;
-/// Limite stricte de charge utile mise en attente par abonné, avant copie.
-pub const TAILLE_FILE_ABONNE_MAX: usize = 2 * 1024 * 1024;
-/// Budget strict agrégé de charge utile de toutes les files d'abonnés.
-pub const TAILLE_FILES_ABONNES_MAX: usize = 64 * 1024 * 1024;
-/// Borne maximale de tous les délais de souscription, en secondes.
-pub const DELAI_SOUSCRIPTION_MAX_SECONDES: u64 = 7 * 24 * 60 * 60;
+/// Default maximum limit of the replay buffer, in events.
+pub const REPLAY_EVENTS_MAX: usize = 10_000;
+/// Default maximum limit of the event payload, in bytes.
+pub const EVENT_SIZE_MAX: usize = 1024 * 1024;
+/// Maximum limit of the complete encoded notification.
+pub const COMPLETE_NOTIFICATION_SIZE_MAX: usize = 1024 * 1024;
+/// Total bound of the replay buffer, independent of the number of subscribers.
+pub const REPLAY_BUFFER_SIZE_MAX: usize = 64 * 1024 * 1024;
+/// Strict limit of payload queued per subscriber, before copying.
+pub const SUBSCRIBER_QUEUE_SIZE_MAX: usize = 2 * 1024 * 1024;
+/// Aggregate strict payload budget of all subscriber queues.
+pub const SUBSCRIBER_QUEUES_SIZE_MAX: usize = 64 * 1024 * 1024;
+/// Maximum bound of all subscription delays, in seconds.
+pub const SUBSCRIPTION_MAX_SECONDS: u64 = 7 * 24 * 60 * 60;
 
-/// Instant UTC d'un événement nord, en nanosecondes depuis l'époque Unix.
+/// UTC instant of a northbound event, in nanoseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DateHeureNord(pub i64);
+pub struct NorthboundDateTime(pub i64);
 
-/// Valide les charges des files avant copie/allocation et renvoie les nouveaux compteurs.
-pub fn verifier_budget_file_abonne(
-    octets_abonne: usize,
-    octets_globaux: usize,
-    taille_evenement: usize,
-) -> Result<(usize, usize), ErreurFluxNord> {
-    let nouvel_abonne = octets_abonne
-        .checked_add(taille_evenement)
-        .ok_or(ErreurFluxNord::TamponPlein)?;
-    let nouveau_global = octets_globaux
-        .checked_add(taille_evenement)
-        .ok_or(ErreurFluxNord::TamponPlein)?;
-    if nouvel_abonne > TAILLE_FILE_ABONNE_MAX || nouveau_global > TAILLE_FILES_ABONNES_MAX {
-        return Err(ErreurFluxNord::TamponPlein);
+/// Validates the queue payloads before copy/allocation and returns the new counters.
+pub fn verify_subscriber_queue_budget(
+    subscriber_bytes: usize,
+    global_bytes: usize,
+    event_size: usize,
+) -> Result<(usize, usize), NorthFlowError> {
+    let new_subscriber = subscriber_bytes
+        .checked_add(event_size)
+        .ok_or(NorthFlowError::FullBuffer)?;
+    let new_global = global_bytes
+        .checked_add(event_size)
+        .ok_or(NorthFlowError::FullBuffer)?;
+    if new_subscriber > SUBSCRIBER_QUEUE_SIZE_MAX || new_global > SUBSCRIBER_QUEUES_SIZE_MAX {
+        return Err(NorthFlowError::FullBuffer);
     }
-    Ok((nouvel_abonne, nouveau_global))
+    Ok((new_subscriber, new_global))
 }
 
-/// Notification nord sérialisable sans dépendance directe à `nos-connect`.
+/// Northbound notification, serializable without direct dependency on `nos-connect`.
 #[derive(Clone, PartialEq, Eq)]
-pub struct NotificationNord {
-    /// Flux d'origine.
-    pub flux: String,
-    /// Nom du module YANG propriétaire de l'événement.
+pub struct NorthboundNotification {
+    /// Origin stream.
+    pub flow: String,
+    /// Name of the YANG module that owns the event.
     pub module: String,
-    /// Heure d'origine.
-    pub heure_evenement: DateHeureNord,
-    /// Espace de noms de l'élément.
-    pub espace_noms: Option<String>,
-    /// Nom de l'élément.
-    pub nom: String,
-    /// Charge XML bornée avant décodage et diffusion.
-    pub contenu: Vec<u8>,
-    /// Format logique de la charge utile déjà sérialisée selon le schéma YANG.
-    pub encodage: EncodageNotificationNord,
+    /// Origin time.
+    pub event_time: NorthboundDateTime,
+    /// Namespace of the element.
+    pub namespace_names: Option<String>,
+    /// Name of the element.
+    pub name: String,
+    /// XML payload bounded before decoding and dissemination.
+    pub content: Vec<u8>,
+    /// Logical format of the payload already serialized according to the YANG schema.
+    pub encoding: NorthboundNotificationEncoding,
 }
 
-/// Encodage demandé ou livré par un protocole de souscription.
+/// Encoding requested or delivered by a subscription protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EncodageNotificationNord {
-    /// XML selon le schéma de notification NETCONF.
+pub enum NorthboundNotificationEncoding {
+    /// XML according to the NETCONF notification schema.
     Xml,
-    /// JSON selon le nom de module et le schéma de notification.
+    /// JSON according to the module name and notification schema.
     Json,
 }
 
-/// Filtre de sélection transportable sans interprétation shell.
+/// Selection filter, transportable without shell interpretation.
 #[derive(Clone, PartialEq, Eq)]
-pub enum FiltreNotificationNord {
-    /// Filtre de sous-arbre XML, limité à 16 Kio.
-    SousArbreXml(Vec<u8>),
-    /// Expression XPath déjà bornée à 16 Kio.
+pub enum NorthNotificationFilter {
+    /// XML subtree filter, limited to 16 KiB.
+    XmlSubtree(Vec<u8>),
+    /// XPath expression already bounded to 16 KiB.
     XPath(String),
-    /// Aucun filtre applicatif.
-    Aucun,
+    /// No application filter.
+    NoneValue,
 }
 
-impl std::fmt::Debug for FiltreNotificationNord {
+impl std::fmt::Debug for NorthNotificationFilter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("FiltreNotificationNord([expurgé])")
     }
 }
 
-/// Requête commune aux souscriptions NETCONF et RESTCONF.
+/// Request common to NETCONF and RESTCONF subscriptions.
 #[derive(Clone, PartialEq, Eq)]
-pub struct DemandeSouscriptionNord {
-    /// Flux public ciblé, `NETCONF` par défaut pour RFC 5277.
-    pub flux: FluxEvenementsNord,
-    /// Filtre de contenu.
-    pub filtre: FiltreNotificationNord,
-    /// Curseur temporel fourni par `start-time` (RFC 8639) ou `startTime` (RFC 5277).
-    pub depuis: Option<DateHeureNord>,
-    /// Fin temporelle; RFC 8639 exclut les événements à cette borne.
-    pub jusqua: Option<DateHeureNord>,
-    /// Encodage de sortie.
-    pub encodage: EncodageNotificationNord,
-    /// Capacité de la file de sortie, entre 1 et 10 000.
-    pub capacite_file: usize,
-    /// Protocole et opérations de cycle de vie.
-    pub protocole: ProtocoleSouscriptionNord,
+pub struct NorthboundSubscribeRequest {
+    /// Targeted public stream, `NETCONF` by default for RFC 5277.
+    pub flow: NorthEventsFlow,
+    /// Content filter.
+    pub filter: NorthNotificationFilter,
+    /// Time cursor provided by `start-time` (RFC 8639) or `startTime` (RFC 5277).
+    pub since: Option<NorthboundDateTime>,
+    /// Time end; RFC 8639 excludes events at this bound.
+    pub up_to: Option<NorthboundDateTime>,
+    /// Output encoding.
+    pub encoding: NorthboundNotificationEncoding,
+    /// Output queue capacity, between 1 and 10 000.
+    pub capability_queue: usize,
+    /// Protocol and lifecycle operations.
+    pub protocole: NorthSubscriptionProtocol,
 }
 
-impl std::fmt::Debug for DemandeSouscriptionNord {
+impl std::fmt::Debug for NorthboundSubscribeRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DemandeSouscriptionNord")
             .field("flux", &"[expurgé]")
             .field("filtre", &"[expurgé]")
             .field("dates", &"[expurgées]")
-            .field("encodage", &self.encodage)
-            .field("capacite_file", &self.capacite_file)
+            .field("encodage", &self.encoding)
+            .field("capacite_file", &self.capability_queue)
             .field("protocole", &self.protocole)
             .finish()
     }
 }
 
-/// Événement observable sur un flux de souscription.
+/// Observable event on a subscription stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EvenementLivraisonNord {
-    /// Événement métier après filtrage NACM et encodage demandé.
-    Notification(EvenementNord),
-    /// Fin immédiate du rejeu, après la réponse positive de création.
-    RejeuTermine,
-    /// `stop-time` atteint; l'abonnement est ensuite terminé.
-    NotificationTerminee,
-    /// Changement d'état RFC 8639, non filtrable ni supprimable par le filtre métier.
-    EtatChangement(EtatSouscriptionNord),
+pub enum NorthDeliveryEvent {
+    /// Business event after NACM filtering and requested encoding.
+    Notification(NorthEvent),
+    /// Immediate end of the replay, after the positive creation reply.
+    ReplayTerminated,
+    /// `stop-time` reached; the subscription is then terminated.
+    TerminatedNotification,
+    /// RFC 8639 state change, neither filterable nor removable by the business filter.
+    ChangeState(NorthSubscriptionState),
 }
 
-/// Bilan d'une publication, y compris les événements filtrés ou les abonnements résiliés.
+/// Outcome of a publication, including filtered events or terminated subscriptions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ResultatPublicationNord {
-    /// Notifications mises en file après autorisation NACM.
-    pub mises_en_file: usize,
-    /// Destinataires exclus par le filtre métier.
-    pub filtrees: usize,
-    /// Abonnements arrêtés après perte d'autorisation.
-    pub terminees: usize,
+pub struct NorthboundPublicationResult {
+    /// Notifications queued after NACM authorization.
+    pub queued_updates: usize,
+    /// Recipients excluded by the business filter.
+    pub filtered_ones: usize,
+    /// Subscriptions stopped after loss of authorization.
+    pub terminated_items: usize,
 }
 
-/// État de vie envoyé aux clients RFC 8639.
+/// Lifecycle state sent to RFC 8639 clients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EtatSouscriptionNord {
-    /// Abonnement créé.
-    Demarree,
-    /// Filtre ou intervalle modifié.
-    Modifiee,
-    /// Abonnement arrêté par le serveur.
-    Terminee,
+pub enum NorthSubscriptionState {
+    /// Subscription created.
+    Started,
+    /// Filter or interval modified.
+    Altered,
+    /// Subscription stopped by the server.
+    Terminated,
 }
 
-/// Variante de protocole pour une demande de création ou de modification.
+/// Protocol variant for a creation or modification request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProtocoleSouscriptionNord {
-    /// `create-subscription` RFC 5277; une seule souscription par session.
+pub enum NorthSubscriptionProtocol {
+    /// `create-subscription` RFC 5277; only one subscription per session.
     Netconf5277,
-    /// `establish-subscription` ou `modify-subscription` RFC 8639.
+    /// `establish-subscription` or `modify-subscription` RFC 8639.
     Netconf8639,
-    /// RESTCONF SSE; exige l'identité commune authentifiée sur TLS.
+    /// RESTCONF SSE; requires the common identity authenticated over TLS.
     RestconfSse,
 }
 
-impl std::fmt::Debug for NotificationNord {
-    /// Ne révèle pas le corps de la notification.
+impl std::fmt::Debug for NorthboundNotification {
+    /// Does not reveal the notification body.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NotificationNord")
             .field("metadonnees", &"[expurgées]")
             .field("heure_evenement", &"[expurgée]")
-            .field("taille", &self.contenu.len())
+            .field("taille", &self.content.len())
             .finish()
     }
 }
 
-/// Flux publié par le serveur nord.
+/// Stream published by the northbound server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FluxEvenementsNord {
-    /// Flux standard des notifications NETCONF.
+pub enum NorthEventsFlow {
+    /// Standard NETCONF notifications stream.
     Netconf,
-    /// Flux des alarmes du serveur.
-    Alarmes,
-    /// Flux des entrées d'audit autorisées.
+    /// Server alarms stream.
+    Alarms,
+    /// Stream of authorized audit entries.
     Audit,
 }
 
-/// Événement nord avec identifiant stable pour la reprise SSE.
+/// Northbound event with a stable identifier for SSE resumption.
 #[derive(Clone, PartialEq, Eq)]
-pub struct EvenementNord {
-    /// Identifiant strictement croissant dans le flux.
+pub struct NorthEvent {
+    /// Strictly increasing identifier in the stream.
     pub id: u64,
-    /// Nom du flux.
-    pub flux: FluxEvenementsNord,
-    /// Horodatage UTC de l'événement.
-    pub heure: DateHeureNord,
-    /// Notification XML à filtrer individuellement par NACM.
-    pub notification: NotificationNord,
+    /// Stream name.
+    pub flow: NorthEventsFlow,
+    /// UTC timestamp of the event.
+    pub time: NorthboundDateTime,
+    /// XML notification to be filtered individually by NACM.
+    pub notification: NorthboundNotification,
 }
 
-/// Résultat d'un rejeu, avec éventuelle révision du curseur RFC 8639.
+/// Outcome of a replay, with possible revision of the RFC 8639 cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResultatRejeuNord {
-    /// Événements de la fenêtre protocolaire demandée.
-    pub evenements: Vec<EvenementNord>,
-    /// Borne effective annoncée dans `replay-start-time-revision` si le départ a été purgé.
-    pub replay_start_time_revision: Option<DateHeureNord>,
+pub struct NorthboundReplayResult {
+    /// Events of the requested protocol window.
+    pub events: Vec<NorthEvent>,
+    /// Effective bound announced in `replay-start-time-revision` if the start has been purged.
+    pub replay_start_time_revision: Option<NorthboundDateTime>,
 }
 
-impl std::fmt::Debug for EvenementNord {
+impl std::fmt::Debug for NorthEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EvenementNord")
             .field("identifiant", &"[expurgé]")
-            .field("flux", &self.flux)
+            .field("flux", &self.flow)
             .field("heure", &"[expurgée]")
             .field("notification", &self.notification)
             .finish()
     }
 }
 
-/// Identité authentifiée et figée d'un client nord.
+/// Authenticated and frozen identity of a northbound client.
 #[derive(Clone, PartialEq, Eq)]
-pub struct SessionNord {
-    /// Identifiant de session opaque.
-    pub identifiant: String,
-    /// Session NACM capturée au début de la requête.
+pub struct NorthboundSession {
+    /// Opaque session identifier.
+    pub identifier: String,
+    /// NACM session captured at the start of the request.
     pub nacm: crate::nacm::SessionNacm,
-    /// Transport chiffré ou socket local de récupération.
-    pub transport_securise: bool,
+    /// Encrypted transport or local recovery socket.
+    pub transport_secured: bool,
 }
 
-impl std::fmt::Debug for SessionNord {
+impl std::fmt::Debug for NorthboundSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionNord")
             .field("identifiant", &"[expurgé]")
             .field("nacm", &self.nacm)
-            .field("transport_securise", &self.transport_securise)
+            .field("transport_securise", &self.transport_secured)
             .finish()
     }
 }
 
-/// Identifiant opaque d'abonnement nord.
+/// Opaque northbound subscription identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct IdentifiantAbonnement(pub u64);
+pub struct SubscriptionIdentifier(pub u64);
 
-/// Abonnement détenu par une session nord.
+/// Subscription held by a northbound session.
 #[derive(Clone, PartialEq, Eq)]
-pub struct AbonnementNord {
-    /// Identifiant attribué par le gestionnaire.
-    pub identifiant: IdentifiantAbonnement,
-    /// Session propriétaire.
+pub struct NorthboundSubscription {
+    /// Identifier assigned by the manager.
+    pub identifier: SubscriptionIdentifier,
+    /// Owning session.
     pub session: String,
-    /// Filtre retenu.
-    pub filtre: DemandeSouscriptionNord,
+    /// Retained filter.
+    pub filter: NorthboundSubscribeRequest,
 }
 
-impl std::fmt::Debug for AbonnementNord {
+impl std::fmt::Debug for NorthboundSubscription {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AbonnementNord")
-            .field("identifiant", &self.identifiant)
+            .field("identifiant", &self.identifier)
             .field("session", &"[expurgée]")
             .field("demande", &"[expurgée]")
             .finish()
     }
 }
 
-/// Tampon FIFO de rejeu borné en nombre d'événements et en octets.
+/// FIFO replay buffer bounded by number of events and by bytes.
 #[derive(Debug, Clone)]
-pub struct TamponRejeuNord {
-    capacite: usize,
-    octets_max: usize,
-    octets: usize,
-    /// Dernier instant purgé, utilisable comme watermark de révision RFC 8639.
-    age: Option<DateHeureNord>,
-    evenements: VecDeque<EvenementNord>,
+pub struct NorthboundReplayBuffer {
+    capability: usize,
+    max_bytes: usize,
+    bytes: usize,
+    /// Last purged instant, usable as the RFC 8639 revision watermark.
+    age: Option<NorthboundDateTime>,
+    events: VecDeque<NorthEvent>,
 }
 
-impl TamponRejeuNord {
-    /// Crée un tampon avec bornes validées avant toute réservation.
-    pub fn nouveau(capacite: usize, octets_max: usize) -> Result<Self, ErreurFluxNord> {
-        if capacite == 0
-            || capacite > EVENEMENTS_REJEU_MAX
-            || octets_max == 0
-            || octets_max > TAILLE_TAMPON_REJEU_MAX
+impl NorthboundReplayBuffer {
+    /// Creates a buffer with bounds validated before any reservation.
+    pub fn new(capability: usize, max_bytes: usize) -> Result<Self, NorthFlowError> {
+        if capability == 0
+            || capability > REPLAY_EVENTS_MAX
+            || max_bytes == 0
+            || max_bytes > REPLAY_BUFFER_SIZE_MAX
         {
-            return Err(ErreurFluxNord::CapaciteAbsente);
+            return Err(NorthFlowError::AbsentCapability);
         }
         Ok(Self {
-            capacite,
-            octets_max,
-            octets: 0,
+            capability,
+            max_bytes,
+            bytes: 0,
             age: None,
-            evenements: VecDeque::new(),
+            events: VecDeque::new(),
         })
     }
 
-    /// Ajoute un événement; les entrées les plus anciennes sont purgées avant dépassement.
-    pub fn ajouter(&mut self, evenement: EvenementNord) -> Result<(), ErreurFluxNord> {
-        let taille = evenement.notification.contenu.len();
-        if taille > TAILLE_EVENEMENT_MAX || taille > self.octets_max {
-            return Err(ErreurFluxNord::TamponPlein);
+    /// Adds an event; the oldest entries are purged before overflow.
+    pub fn add(&mut self, event: NorthEvent) -> Result<(), NorthFlowError> {
+        let size = event.notification.content.len();
+        if size > EVENT_SIZE_MAX || size > self.max_bytes {
+            return Err(NorthFlowError::FullBuffer);
         }
-        if self
-            .evenements
-            .back()
-            .is_some_and(|dernier| evenement.id <= dernier.id)
-        {
-            return Err(ErreurFluxNord::Encodage);
+        if self.events.back().is_some_and(|last| event.id <= last.id) {
+            return Err(NorthFlowError::Encoding);
         }
-        while self.evenements.len() >= self.capacite
-            || self.octets.saturating_add(taille) > self.octets_max
+        while self.events.len() >= self.capability
+            || self.bytes.saturating_add(size) > self.max_bytes
         {
-            if let Some(ancien) = self.evenements.pop_front() {
-                self.age = Some(ancien.heure);
-                self.octets = self
-                    .octets
-                    .saturating_sub(ancien.notification.contenu.len());
+            if let Some(old) = self.events.pop_front() {
+                self.age = Some(old.time);
+                self.bytes = self.bytes.saturating_sub(old.notification.content.len());
             } else {
-                return Err(ErreurFluxNord::TamponPlein);
+                return Err(NorthFlowError::FullBuffer);
             }
         }
-        self.octets += taille;
-        self.evenements.push_back(evenement);
+        self.bytes += size;
+        self.events.push_back(event);
         Ok(())
     }
 
-    /// Renvoie les événements à partir de l'instant inclus (RFC 5277 / RESTCONF SSE).
-    /// RFC 8639 doit utiliser `rejouer` pour ses bornes strictes.
-    pub fn depuis(&self, depuis: DateHeureNord) -> Result<Vec<EvenementNord>, ErreurFluxNord> {
-        if self.evenements.front().is_some_and(|e| depuis < e.heure) {
-            return Err(ErreurFluxNord::RejeuNonDisponible);
+    /// Returns the events from the instant, inclusive (RFC 5277 / RESTCONF SSE).
+    /// RFC 8639 must use `replay` for its strict bounds.
+    pub fn since(&self, since: NorthboundDateTime) -> Result<Vec<NorthEvent>, NorthFlowError> {
+        if self.events.front().is_some_and(|e| since < e.time) {
+            return Err(NorthFlowError::ReplayUnavailable);
         }
         Ok(self
-            .evenements
+            .events
             .iter()
-            .filter(|e| e.heure >= depuis)
+            .filter(|e| e.time >= since)
             .cloned()
             .collect())
     }
 
-    /// Sélectionne une fenêtre selon le protocole, avec bornes strictes RFC 8639.
-    pub fn fenetre(
+    /// Selects a window according to the protocol, with RFC 8639 strict bounds.
+    pub fn window(
         &self,
-        protocole: ProtocoleSouscriptionNord,
-        depuis: Option<DateHeureNord>,
-        jusqua: Option<DateHeureNord>,
-    ) -> Result<Vec<EvenementNord>, ErreurFluxNord> {
-        Ok(self.rejouer(protocole, depuis, jusqua)?.evenements)
+        protocole: NorthSubscriptionProtocol,
+        since: Option<NorthboundDateTime>,
+        up_to: Option<NorthboundDateTime>,
+    ) -> Result<Vec<NorthEvent>, NorthFlowError> {
+        Ok(self.replay(protocole, since, up_to)?.events)
     }
 
-    /// Rejoue une fenêtre et fournit la révision RFC 8639 si le départ demandé a été purgé.
-    pub fn rejouer(
+    /// Replays a window and provides the RFC 8639 revision if the requested start has been purged.
+    pub fn replay(
         &self,
-        protocole: ProtocoleSouscriptionNord,
-        depuis: Option<DateHeureNord>,
-        jusqua: Option<DateHeureNord>,
-    ) -> Result<ResultatRejeuNord, ErreurFluxNord> {
-        if let (Some(debut), Some(fin)) = (depuis, jusqua)
-            && fin <= debut
+        protocole: NorthSubscriptionProtocol,
+        since: Option<NorthboundDateTime>,
+        up_to: Option<NorthboundDateTime>,
+    ) -> Result<NorthboundReplayResult, NorthFlowError> {
+        if let (Some(start), Some(end)) = (since, up_to)
+            && end <= start
         {
-            return Err(ErreurFluxNord::DemandeInvalide);
+            return Err(NorthFlowError::InvalidRequest);
         }
         let mut revision = None;
-        let debut_effectif = if let Some(debut) = depuis {
-            if let Some(plus_ancien) = self.evenements.front() {
-                if debut < plus_ancien.heure {
-                    if protocole == ProtocoleSouscriptionNord::Netconf8639 {
+        let effective_start = if let Some(start) = since {
+            if let Some(plus_ancien) = self.events.front() {
+                if start < plus_ancien.time {
+                    if protocole == NorthSubscriptionProtocol::Netconf8639 {
                         let Some(watermark) = self.age else {
-                            return Err(ErreurFluxNord::RejeuNonDisponible);
+                            return Err(NorthFlowError::ReplayUnavailable);
                         };
                         revision = Some(watermark);
                         revision
                     } else {
-                        return Err(ErreurFluxNord::RejeuNonDisponible);
+                        return Err(NorthFlowError::ReplayUnavailable);
                     }
                 } else {
-                    Some(debut)
+                    Some(start)
                 }
             } else {
-                return Err(ErreurFluxNord::RejeuNonDisponible);
+                return Err(NorthFlowError::ReplayUnavailable);
             }
         } else {
             None
         };
-        let strict = protocole == ProtocoleSouscriptionNord::Netconf8639;
-        let evenements = self
-            .evenements
+        let strict = protocole == NorthSubscriptionProtocol::Netconf8639;
+        let events = self
+            .events
             .iter()
-            .filter(|evenement| {
-                let apres_debut = debut_effectif.is_none_or(|debut| {
+            .filter(|event| {
+                let after_start = effective_start.is_none_or(|start| {
                     if strict {
-                        evenement.heure > debut_effectif.unwrap_or(debut)
+                        event.time > effective_start.unwrap_or(start)
                     } else {
-                        evenement.heure >= debut
+                        event.time >= start
                     }
                 });
-                let avant_fin = jusqua.is_none_or(|fin| evenement.heure < fin);
-                apres_debut && avant_fin
+                let before_end = up_to.is_none_or(|end| event.time < end);
+                after_start && before_end
             })
             .cloned()
             .collect();
-        Ok(ResultatRejeuNord {
-            evenements,
+        Ok(NorthboundReplayResult {
+            events,
             replay_start_time_revision: revision,
         })
     }
 
-    /// Nombre d'événements actuellement conservés.
+    /// Number of events currently retained.
     pub fn len(&self) -> usize {
-        self.evenements.len()
+        self.events.len()
     }
 
-    /// Indique si le tampon ne contient aucun événement.
+    /// Indicates whether the buffer contains no event.
     pub fn is_empty(&self) -> bool {
-        self.evenements.is_empty()
+        self.events.is_empty()
     }
 }
 
-/// Gestionnaire des abonnements nord, avec files bornées par session.
+/// Manager of northbound subscriptions, with bounded queues per session.
 #[derive(Debug)]
-pub struct GestionnaireSouscriptionsNord {
-    prochain: u64,
-    abonnements: Vec<AbonneInterne>,
-    tampon: Mutex<TamponRejeuNord>,
-    octets_reserves: AtomicUsize,
-    moteur_nacm: Option<Arc<RwLock<crate::nacm::MoteurNacm>>>,
+pub struct NorthSubscriptionManager {
+    next: u64,
+    subscriptions: Vec<InternalSubscriber>,
+    buffer: Mutex<NorthboundReplayBuffer>,
+    reserved_bytes: AtomicUsize,
+    engine_nacm: Option<Arc<RwLock<crate::nacm::NacmEngine>>>,
 }
 
 #[derive(Debug)]
-struct AbonneInterne {
-    abonnement: AbonnementNord,
-    session: SessionNord,
-    emetteur: Mutex<Option<SyncSender<EvenementLivraisonNord>>>,
+struct InternalSubscriber {
+    subscription: NorthboundSubscription,
+    session: NorthboundSession,
+    emitter: Mutex<Option<SyncSender<NorthDeliveryEvent>>>,
     reserve: usize,
 }
 
-impl Default for GestionnaireSouscriptionsNord {
+impl Default for NorthSubscriptionManager {
     fn default() -> Self {
-        match moteur_nacm_defaut() {
-            Ok(moteur) => Self::avec_moteur_nacm(Arc::new(RwLock::new(moteur))),
-            Err(_) => Self::nouveau(None),
+        match engine_nacm_default() {
+            Ok(engine) => Self::with_nacm_engine(Arc::new(RwLock::new(engine))),
+            Err(_) => Self::new(None),
         }
     }
 }
 
-impl GestionnaireSouscriptionsNord {
-    fn nouveau(moteur_nacm: Option<Arc<RwLock<crate::nacm::MoteurNacm>>>) -> Self {
+impl NorthSubscriptionManager {
+    fn new(engine_nacm: Option<Arc<RwLock<crate::nacm::NacmEngine>>>) -> Self {
         Self {
-            prochain: 0,
-            abonnements: Vec::new(),
-            tampon: Mutex::new(TamponRejeuNord {
-                capacite: EVENEMENTS_REJEU_MAX,
-                octets_max: TAILLE_TAMPON_REJEU_MAX,
-                octets: 0,
+            next: 0,
+            subscriptions: Vec::new(),
+            buffer: Mutex::new(NorthboundReplayBuffer {
+                capability: REPLAY_EVENTS_MAX,
+                max_bytes: REPLAY_BUFFER_SIZE_MAX,
+                bytes: 0,
                 age: None,
-                evenements: VecDeque::new(),
+                events: VecDeque::new(),
             }),
-            octets_reserves: AtomicUsize::new(0),
-            moteur_nacm,
+            reserved_bytes: AtomicUsize::new(0),
+            engine_nacm,
         }
     }
 
-    /// Construit le gestionnaire avec le moteur NACM partagé avec le rechargement des règles.
-    pub(crate) fn avec_moteur_nacm(moteur: Arc<RwLock<crate::nacm::MoteurNacm>>) -> Self {
-        Self::nouveau(Some(moteur))
+    /// Builds the manager with the NACM engine shared with rule reloading.
+    pub(crate) fn with_nacm_engine(engine: Arc<RwLock<crate::nacm::NacmEngine>>) -> Self {
+        Self::new(Some(engine))
     }
 
-    /// Prochain identifiant monotone, ou `None` si l'espace d'identifiants est épuisé.
-    pub fn prochain_identifiant(&self) -> Option<IdentifiantAbonnement> {
-        self.prochain.checked_add(1).map(IdentifiantAbonnement)
+    /// Next monotonic identifier, or `None` if the identifier space is exhausted.
+    pub fn next_identifier(&self) -> Option<SubscriptionIdentifier> {
+        self.next.checked_add(1).map(SubscriptionIdentifier)
     }
 
-    /// Crée un abonnement authentifié; l'identité doit utiliser TLS/SSH ou la récupération locale.
-    pub fn abonner(
+    /// Creates an authenticated subscription; the identity must use TLS/SSH or local recovery.
+    pub fn subscribe(
         &mut self,
-        session: SessionNord,
-        demande: DemandeSouscriptionNord,
-    ) -> Result<(AbonnementNord, Receiver<EvenementLivraisonNord>), ErreurFluxNord> {
-        verifier_demande(&session, &demande)?;
+        session: NorthboundSession,
+        request: NorthboundSubscribeRequest,
+    ) -> Result<(NorthboundSubscription, Receiver<NorthDeliveryEvent>), NorthFlowError> {
+        verify_request(&session, &request)?;
         let mut index = 0;
-        while index < self.abonnements.len() {
-            let termine = self.abonnements[index]
-                .emetteur
+        while index < self.subscriptions.len() {
+            let terminated = self.subscriptions[index]
+                .emitter
                 .lock()
-                .is_ok_and(|emetteur| emetteur.is_none());
-            if termine {
-                self.abonnements.remove(index);
+                .is_ok_and(|emitter| emitter.is_none());
+            if terminated {
+                self.subscriptions.remove(index);
             } else {
                 index += 1;
             }
         }
-        if self.abonnements.iter().any(|a| {
-            a.session.identifiant == session.identifiant
-                && demande.protocole == ProtocoleSouscriptionNord::Netconf5277
+        if self.subscriptions.iter().any(|a| {
+            a.session.identifier == session.identifier
+                && request.protocole == NorthSubscriptionProtocol::Netconf5277
         }) {
-            return Err(ErreurFluxNord::DemandeInvalide);
+            return Err(NorthFlowError::InvalidRequest);
         }
-        let capacite = demande
-            .capacite_file
-            .min(TAILLE_FILE_ABONNE_MAX / TAILLE_NOTIFICATION_COMPLETE_MAX);
-        let reserve_unitaire = capacite
-            .checked_mul(TAILLE_NOTIFICATION_COMPLETE_MAX)
-            .ok_or(ErreurFluxNord::TamponPlein)?;
-        let reserve_totale = self
-            .octets_reserves
+        let capability = request
+            .capability_queue
+            .min(SUBSCRIBER_QUEUE_SIZE_MAX / COMPLETE_NOTIFICATION_SIZE_MAX);
+        let reserved_unit = capability
+            .checked_mul(COMPLETE_NOTIFICATION_SIZE_MAX)
+            .ok_or(NorthFlowError::FullBuffer)?;
+        let reserved_total = self
+            .reserved_bytes
             .load(Ordering::Acquire)
-            .checked_add(reserve_unitaire)
-            .ok_or(ErreurFluxNord::TamponPlein)?;
-        if reserve_totale > TAILLE_FILES_ABONNES_MAX {
-            return Err(ErreurFluxNord::TamponPlein);
+            .checked_add(reserved_unit)
+            .ok_or(NorthFlowError::FullBuffer)?;
+        if reserved_total > SUBSCRIBER_QUEUES_SIZE_MAX {
+            return Err(NorthFlowError::FullBuffer);
         }
-        let identifiant = self
-            .prochain
+        let identifier = self
+            .next
             .checked_add(1)
-            .ok_or(ErreurFluxNord::CapaciteAbsente)?;
-        let (emetteur, recepteur) = sync_channel(capacite);
-        let abonnement = AbonnementNord {
-            identifiant: IdentifiantAbonnement(identifiant),
-            session: session.identifiant.clone(),
-            filtre: demande.clone(),
+            .ok_or(NorthFlowError::AbsentCapability)?;
+        let (emitter, receiver) = sync_channel(capability);
+        let subscription = NorthboundSubscription {
+            identifier: SubscriptionIdentifier(identifier),
+            session: session.identifier.clone(),
+            filter: request.clone(),
         };
-        if let Some(debut) = demande.depuis {
-            let tampon = self
-                .tampon
+        if let Some(start) = request.since {
+            let buffer = self
+                .buffer
                 .lock()
-                .map_err(|_| ErreurFluxNord::Indisponible)?;
-            let evenements = if tampon.is_empty()
-                && demande.protocole == ProtocoleSouscriptionNord::RestconfSse
+                .map_err(|_| NorthFlowError::Unavailable)?;
+            let events = if buffer.is_empty()
+                && request.protocole == NorthSubscriptionProtocol::RestconfSse
             {
                 Vec::new()
             } else {
-                tampon
-                    .rejouer(demande.protocole, Some(debut), demande.jusqua)?
-                    .evenements
+                buffer
+                    .replay(request.protocole, Some(start), request.up_to)?
+                    .events
             };
-            drop(tampon);
-            for evenement in evenements {
-                if !filtre_correspond(&demande.filtre, &evenement.notification) {
+            drop(buffer);
+            for event in events {
+                if !filter_matches(&request.filter, &event.notification) {
                     continue;
                 }
-                emetteur
-                    .try_send(EvenementLivraisonNord::Notification(evenement))
-                    .map_err(|_| ErreurFluxNord::TamponPlein)?;
+                emitter
+                    .try_send(NorthDeliveryEvent::Notification(event))
+                    .map_err(|_| NorthFlowError::FullBuffer)?;
             }
-            if demande.protocole != ProtocoleSouscriptionNord::RestconfSse {
-                emetteur
-                    .try_send(EvenementLivraisonNord::RejeuTermine)
-                    .map_err(|_| ErreurFluxNord::TamponPlein)?;
+            if request.protocole != NorthSubscriptionProtocol::RestconfSse {
+                emitter
+                    .try_send(NorthDeliveryEvent::ReplayTerminated)
+                    .map_err(|_| NorthFlowError::FullBuffer)?;
             }
         }
-        self.prochain = identifiant;
-        self.octets_reserves
-            .store(reserve_totale, Ordering::Release);
-        self.abonnements.push(AbonneInterne {
-            abonnement: abonnement.clone(),
+        self.next = identifier;
+        self.reserved_bytes.store(reserved_total, Ordering::Release);
+        self.subscriptions.push(InternalSubscriber {
+            subscription: subscription.clone(),
             session,
-            emetteur: Mutex::new(Some(emetteur)),
-            reserve: reserve_unitaire,
+            emitter: Mutex::new(Some(emitter)),
+            reserve: reserved_unit,
         });
-        Ok((abonnement, recepteur))
+        Ok((subscription, receiver))
     }
 
-    /// Publie un événement avec filtrage NACM individuel et bilan explicite, sans perte silencieuse.
-    pub fn publier(
+    /// Publishes an event with individual NACM filtering and an explicit outcome, without silent loss.
+    pub fn publish(
         &self,
-        evenement: EvenementNord,
-    ) -> Result<ResultatPublicationNord, ErreurFluxNord> {
-        verifier_notification(&evenement)?;
-        if evenement.notification.flux != nom_flux(evenement.flux) {
-            return Err(ErreurFluxNord::FluxInconnu);
+        event: NorthEvent,
+    ) -> Result<NorthboundPublicationResult, NorthFlowError> {
+        verify_notification(&event)?;
+        if event.notification.flow != flow_name(event.flow) {
+            return Err(NorthFlowError::UnknownFlow);
         }
-        self.tampon
+        self.buffer
             .lock()
-            .map_err(|_| ErreurFluxNord::Indisponible)?
-            .ajouter(evenement.clone())?;
-        let Some(moteur) = &self.moteur_nacm else {
-            return Err(ErreurFluxNord::AccesRefuse);
+            .map_err(|_| NorthFlowError::Unavailable)?
+            .add(event.clone())?;
+        let Some(engine) = &self.engine_nacm else {
+            return Err(NorthFlowError::AccessDenied);
         };
-        let Ok(moteur) = moteur.read() else {
-            return Err(ErreurFluxNord::AccesRefuse);
+        let Ok(engine) = engine.read() else {
+            return Err(NorthFlowError::AccessDenied);
         };
-        let mut bilan = ResultatPublicationNord::default();
-        for abonne in &self.abonnements {
-            if abonne.abonnement.filtre.flux != evenement.flux {
+        let mut summary = NorthboundPublicationResult::default();
+        for subscriber in &self.subscriptions {
+            if subscriber.subscription.filter.flow != event.flow {
                 continue;
             }
-            if !filtre_correspond(&abonne.abonnement.filtre.filtre, &evenement.notification) {
-                bilan.filtrees = bilan.filtrees.saturating_add(1);
+            if !filter_matches(&subscriber.subscription.filter.filter, &event.notification) {
+                summary.filtered_ones = summary.filtered_ones.saturating_add(1);
                 continue;
             }
             if !matches!(
-                moteur.autoriser_notification(&abonne.session.nacm, &evenement.notification),
-                Ok(crate::nacm::DecisionNacm::Permis)
+                engine.authorize_notification(&subscriber.session.nacm, &event.notification),
+                Ok(crate::nacm::DecisionNacm::Permitted)
             ) {
-                bilan.terminees = bilan.terminees.saturating_add(1);
-                if let Ok(mut canal) = abonne.emetteur.lock()
-                    && let Some(emetteur) = canal.take()
+                summary.terminated_items = summary.terminated_items.saturating_add(1);
+                if let Ok(mut channel) = subscriber.emitter.lock()
+                    && let Some(emitter) = channel.take()
                 {
-                    let _ = emetteur.try_send(EvenementLivraisonNord::EtatChangement(
-                        EtatSouscriptionNord::Terminee,
+                    let _ = emitter.try_send(NorthDeliveryEvent::ChangeState(
+                        NorthSubscriptionState::Terminated,
                     ));
-                    self.octets_reserves
-                        .fetch_sub(abonne.reserve, Ordering::AcqRel);
+                    self.reserved_bytes
+                        .fetch_sub(subscriber.reserve, Ordering::AcqRel);
                 }
                 continue;
             }
-            let livraison = EvenementLivraisonNord::Notification(evenement.clone());
-            let Ok(mut canal) = abonne.emetteur.lock() else {
-                bilan.terminees = bilan.terminees.saturating_add(1);
+            let delivery = NorthDeliveryEvent::Notification(event.clone());
+            let Ok(mut channel) = subscriber.emitter.lock() else {
+                summary.terminated_items = summary.terminated_items.saturating_add(1);
                 continue;
             };
-            let Some(emetteur) = canal.as_ref() else {
+            let Some(emitter) = channel.as_ref() else {
                 continue;
             };
-            match emetteur.try_send(livraison) {
-                Ok(()) => bilan.mises_en_file = bilan.mises_en_file.saturating_add(1),
+            match emitter.try_send(delivery) {
+                Ok(()) => summary.queued_updates = summary.queued_updates.saturating_add(1),
                 Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-                    bilan.terminees = bilan.terminees.saturating_add(1);
-                    canal.take();
-                    self.octets_reserves
-                        .fetch_sub(abonne.reserve, Ordering::AcqRel);
+                    summary.terminated_items = summary.terminated_items.saturating_add(1);
+                    channel.take();
+                    self.reserved_bytes
+                        .fetch_sub(subscriber.reserve, Ordering::AcqRel);
                 }
             }
         }
-        Ok(bilan)
+        Ok(summary)
     }
 
-    /// Supprime l'abonnement appartenant à la session authentifiée.
-    pub fn supprimer(
+    /// Deletes the subscription belonging to the authenticated session.
+    pub fn delete(
         &mut self,
-        identifiant: IdentifiantAbonnement,
-        session: SessionNord,
-    ) -> Result<(), ErreurFluxNord> {
+        identifier: SubscriptionIdentifier,
+        session: NorthboundSession,
+    ) -> Result<(), NorthFlowError> {
         let Some(index) = self
-            .abonnements
+            .subscriptions
             .iter()
-            .position(|a| a.abonnement.identifiant == identifiant)
+            .position(|a| a.subscription.identifier == identifier)
         else {
-            return Err(ErreurFluxNord::AbonnementInconnu);
+            return Err(NorthFlowError::UnknownSubscription);
         };
-        if self.abonnements[index].session.identifiant != session.identifiant {
-            return Err(ErreurFluxNord::AccesRefuse);
+        if self.subscriptions[index].session.identifier != session.identifier {
+            return Err(NorthFlowError::AccessDenied);
         }
-        let abonne = self.abonnements.remove(index);
-        if let Ok(mut emetteur) = abonne.emetteur.lock()
-            && emetteur.take().is_some()
+        let subscriber = self.subscriptions.remove(index);
+        if let Ok(mut emitter) = subscriber.emitter.lock()
+            && emitter.take().is_some()
         {
-            self.octets_reserves
-                .fetch_sub(abonne.reserve, Ordering::AcqRel);
+            self.reserved_bytes
+                .fetch_sub(subscriber.reserve, Ordering::AcqRel);
         }
         Ok(())
     }
 
-    /// Modifie une souscription RFC 8639; aucun événement filtré ne précède la réponse RPC.
-    pub fn modifier(
+    /// Modifies an RFC 8639 subscription; no filtered event precedes the RPC reply.
+    pub fn modify(
         &mut self,
-        identifiant: IdentifiantAbonnement,
-        session: &SessionNord,
-        filtre: DemandeSouscriptionNord,
-    ) -> Result<AbonnementNord, ErreurFluxNord> {
-        verifier_demande(session, &filtre)?;
-        let Some(abonne) = self
-            .abonnements
+        identifier: SubscriptionIdentifier,
+        session: &NorthboundSession,
+        filter: NorthboundSubscribeRequest,
+    ) -> Result<NorthboundSubscription, NorthFlowError> {
+        verify_request(session, &filter)?;
+        let Some(subscriber) = self
+            .subscriptions
             .iter_mut()
-            .find(|a| a.abonnement.identifiant == identifiant)
+            .find(|a| a.subscription.identifier == identifier)
         else {
-            return Err(ErreurFluxNord::AbonnementInconnu);
+            return Err(NorthFlowError::UnknownSubscription);
         };
-        if abonne.session.identifiant != session.identifiant {
-            return Err(ErreurFluxNord::AccesRefuse);
+        if subscriber.session.identifier != session.identifier {
+            return Err(NorthFlowError::AccessDenied);
         }
-        if filtre.protocole != ProtocoleSouscriptionNord::Netconf8639 {
-            return Err(ErreurFluxNord::DemandeInvalide);
+        if filter.protocole != NorthSubscriptionProtocol::Netconf8639 {
+            return Err(NorthFlowError::InvalidRequest);
         }
-        let evenement = EvenementLivraisonNord::EtatChangement(EtatSouscriptionNord::Modifiee);
-        if abonne
-            .emetteur
+        let event = NorthDeliveryEvent::ChangeState(NorthSubscriptionState::Altered);
+        if subscriber
+            .emitter
             .lock()
             .ok()
-            .and_then(|emetteur| emetteur.as_ref()?.try_send(evenement).ok())
+            .and_then(|emitter| emitter.as_ref()?.try_send(event).ok())
             .is_none()
         {
-            return Err(ErreurFluxNord::TamponPlein);
+            return Err(NorthFlowError::FullBuffer);
         }
-        abonne.abonnement.filtre = filtre;
-        Ok(abonne.abonnement.clone())
+        subscriber.subscription.filter = filter;
+        Ok(subscriber.subscription.clone())
     }
 
-    /// Termine une souscription; aucun événement ne suit le retour positif.
-    pub fn terminer(
+    /// Terminates a subscription; no event follows the positive return.
+    pub fn terminate(
         &mut self,
-        identifiant: IdentifiantAbonnement,
-        session: &SessionNord,
-    ) -> Result<(), ErreurFluxNord> {
-        self.supprimer(identifiant, session.clone())
+        identifier: SubscriptionIdentifier,
+        session: &NorthboundSession,
+    ) -> Result<(), NorthFlowError> {
+        self.delete(identifier, session.clone())
     }
 
-    /// Résilie une souscription par action administrative avec marqueur d'état.
-    pub fn tuer(&mut self, identifiant: IdentifiantAbonnement) -> Result<(), ErreurFluxNord> {
+    /// Terminates a subscription through an administrative action, with a state marker.
+    pub fn kill(&mut self, identifier: SubscriptionIdentifier) -> Result<(), NorthFlowError> {
         let Some(index) = self
-            .abonnements
+            .subscriptions
             .iter()
-            .position(|a| a.abonnement.identifiant == identifiant)
+            .position(|a| a.subscription.identifier == identifier)
         else {
-            return Err(ErreurFluxNord::AbonnementInconnu);
+            return Err(NorthFlowError::UnknownSubscription);
         };
-        let abonne = self.abonnements.remove(index);
-        if let Ok(mut emetteur) = abonne.emetteur.lock()
-            && let Some(emetteur) = emetteur.take()
+        let subscriber = self.subscriptions.remove(index);
+        if let Ok(mut emitter) = subscriber.emitter.lock()
+            && let Some(emitter) = emitter.take()
         {
-            let _ = emetteur.try_send(EvenementLivraisonNord::EtatChangement(
-                EtatSouscriptionNord::Terminee,
+            let _ = emitter.try_send(NorthDeliveryEvent::ChangeState(
+                NorthSubscriptionState::Terminated,
             ));
-            self.octets_reserves
-                .fetch_sub(abonne.reserve, Ordering::AcqRel);
+            self.reserved_bytes
+                .fetch_sub(subscriber.reserve, Ordering::AcqRel);
         }
         Ok(())
     }
 }
 
-fn verifier_demande(
-    session: &SessionNord,
-    demande: &DemandeSouscriptionNord,
-) -> Result<(), ErreurFluxNord> {
-    if session.identifiant.is_empty()
-        || session.identifiant.len() > 16 * 1024
-        || session.nacm.utilisateur.len() > 16 * 1024
-        || demande.capacite_file == 0
-        || demande.capacite_file > 4096
-        || demande
-            .depuis
-            .zip(demande.jusqua)
-            .is_some_and(|(debut, fin)| fin <= debut)
+fn verify_request(
+    session: &NorthboundSession,
+    request: &NorthboundSubscribeRequest,
+) -> Result<(), NorthFlowError> {
+    if session.identifier.is_empty()
+        || session.identifier.len() > 16 * 1024
+        || session.nacm.user.len() > 16 * 1024
+        || request.capability_queue == 0
+        || request.capability_queue > 4096
+        || request
+            .since
+            .zip(request.up_to)
+            .is_some_and(|(start, end)| end <= start)
     {
-        return Err(ErreurFluxNord::DemandeInvalide);
+        return Err(NorthFlowError::InvalidRequest);
     }
-    if demande.protocole == ProtocoleSouscriptionNord::RestconfSse && !session.transport_securise {
-        return Err(ErreurFluxNord::AccesRefuse);
+    if request.protocole == NorthSubscriptionProtocol::RestconfSse && !session.transport_secured {
+        return Err(NorthFlowError::AccessDenied);
     }
-    match &demande.filtre {
-        FiltreNotificationNord::SousArbreXml(v) if v.len() > 16 * 1024 => {
-            Err(ErreurFluxNord::DemandeInvalide)
+    match &request.filter {
+        NorthNotificationFilter::XmlSubtree(v) if v.len() > 16 * 1024 => {
+            Err(NorthFlowError::InvalidRequest)
         }
-        FiltreNotificationNord::XPath(v) if v.len() > 16 * 1024 => {
-            Err(ErreurFluxNord::DemandeInvalide)
+        NorthNotificationFilter::XPath(v) if v.len() > 16 * 1024 => {
+            Err(NorthFlowError::InvalidRequest)
         }
         _ => Ok(()),
     }
 }
 
-fn verifier_notification(evenement: &EvenementNord) -> Result<(), ErreurFluxNord> {
-    let n = &evenement.notification;
-    if n.contenu.is_empty()
-        || n.contenu.len() > TAILLE_NOTIFICATION_COMPLETE_MAX
-        || n.flux.len() > 256
+fn verify_notification(event: &NorthEvent) -> Result<(), NorthFlowError> {
+    let n = &event.notification;
+    if n.content.is_empty()
+        || n.content.len() > COMPLETE_NOTIFICATION_SIZE_MAX
+        || n.flow.len() > 256
         || n.module.len() > 16 * 1024
-        || n.nom.len() > 16 * 1024
-        || n.espace_noms.as_ref().is_some_and(|v| v.len() > 16 * 1024)
+        || n.name.len() > 16 * 1024
+        || n.namespace_names
+            .as_ref()
+            .is_some_and(|v| v.len() > 16 * 1024)
     {
-        return Err(ErreurFluxNord::TamponPlein);
+        return Err(NorthFlowError::FullBuffer);
     }
     Ok(())
 }
 
-fn nom_flux(flux: FluxEvenementsNord) -> &'static str {
-    match flux {
-        FluxEvenementsNord::Netconf => "NETCONF",
-        FluxEvenementsNord::Alarmes => "alarmes",
-        FluxEvenementsNord::Audit => "audit",
+fn flow_name(flow: NorthEventsFlow) -> &'static str {
+    match flow {
+        NorthEventsFlow::Netconf => "NETCONF",
+        NorthEventsFlow::Alarms => "alarmes",
+        NorthEventsFlow::Audit => "audit",
     }
 }
 
-fn filtre_correspond(filtre: &FiltreNotificationNord, notification: &NotificationNord) -> bool {
-    match filtre {
-        FiltreNotificationNord::Aucun => true,
-        FiltreNotificationNord::SousArbreXml(v) => std::str::from_utf8(&notification.contenu)
+fn filter_matches(filter: &NorthNotificationFilter, notification: &NorthboundNotification) -> bool {
+    match filter {
+        NorthNotificationFilter::NoneValue => true,
+        NorthNotificationFilter::XmlSubtree(v) => std::str::from_utf8(&notification.content)
             .ok()
             .zip(std::str::from_utf8(v).ok())
-            .is_some_and(|(contenu, motif)| contenu.contains(motif.trim())),
-        FiltreNotificationNord::XPath(v) => {
-            let cible = v.rsplit('/').find(|s| !s.is_empty()).unwrap_or(v);
-            std::str::from_utf8(&notification.contenu)
+            .is_some_and(|(content, pattern)| content.contains(pattern.trim())),
+        NorthNotificationFilter::XPath(v) => {
+            let target = v.rsplit('/').find(|s| !s.is_empty()).unwrap_or(v);
+            std::str::from_utf8(&notification.content)
                 .ok()
-                .is_some_and(|c| c.contains(cible))
+                .is_some_and(|c| c.contains(target))
         }
     }
 }
 
-fn moteur_nacm_defaut() -> Result<crate::nacm::MoteurNacm, crate::nacm::ErreurNacm> {
-    crate::nacm::MoteurNacm::charger(
-        crate::nacm::ReglesEnVigueur {
+fn engine_nacm_default() -> Result<crate::nacm::NacmEngine, crate::nacm::NacmError> {
+    crate::nacm::NacmEngine::do_load(
+        crate::nacm::RulesInForce {
             generation: 1,
-            actif: false,
-            configuration_operationnelle: true,
-            groupes_externes_actifs: false,
-            exec_defaut: crate::nacm::DecisionNacm::Refuse,
-            lecture_defaut: crate::nacm::DecisionNacm::Refuse,
-            ecriture_defaut: crate::nacm::DecisionNacm::Refuse,
-            listes: Vec::new(),
+            active: false,
+            operational_configuration: true,
+            active_external_groups: false,
+            exec_default: crate::nacm::DecisionNacm::Refused,
+            reading_default: crate::nacm::DecisionNacm::Refused,
+            default_write: crate::nacm::DecisionNacm::Refused,
+            lists: Vec::new(),
         },
         None,
     )
@@ -809,376 +804,375 @@ fn moteur_nacm_defaut() -> Result<crate::nacm::MoteurNacm, crate::nacm::ErreurNa
 #[cfg(test)]
 mod tests {
     use super::{
-        DateHeureNord, EVENEMENTS_REJEU_MAX, EncodageNotificationNord, ErreurFluxNord,
-        EvenementNord, FluxEvenementsNord, GestionnaireSouscriptionsNord, NotificationNord,
-        ProtocoleSouscriptionNord, TAILLE_FILE_ABONNE_MAX, TAILLE_FILES_ABONNES_MAX,
-        TAILLE_TAMPON_REJEU_MAX, TamponRejeuNord, moteur_nacm_defaut, verifier_budget_file_abonne,
+        NorthEvent, NorthEventsFlow, NorthFlowError, NorthSubscriptionManager,
+        NorthSubscriptionProtocol, NorthboundDateTime, NorthboundNotification,
+        NorthboundNotificationEncoding, NorthboundReplayBuffer, REPLAY_BUFFER_SIZE_MAX,
+        REPLAY_EVENTS_MAX, SUBSCRIBER_QUEUE_SIZE_MAX, SUBSCRIBER_QUEUES_SIZE_MAX,
+        engine_nacm_default, verify_subscriber_queue_budget,
     };
     use std::sync::{Arc, RwLock};
 
-    fn evenement(id: u64, heure: i64) -> EvenementNord {
-        EvenementNord {
+    fn event(id: u64, time: i64) -> NorthEvent {
+        NorthEvent {
             id,
-            flux: FluxEvenementsNord::Netconf,
-            heure: DateHeureNord(heure),
-            notification: NotificationNord {
-                flux: "NETCONF".to_owned(),
+            flow: NorthEventsFlow::Netconf,
+            time: NorthboundDateTime(time),
+            notification: NorthboundNotification {
+                flow: "NETCONF".to_owned(),
                 module: "test".to_owned(),
-                heure_evenement: DateHeureNord(heure),
-                espace_noms: None,
-                nom: "event".to_owned(),
-                contenu: vec![b'x'],
-                encodage: EncodageNotificationNord::Xml,
+                event_time: NorthboundDateTime(time),
+                namespace_names: None,
+                name: "event".to_owned(),
+                content: vec![b'x'],
+                encoding: NorthboundNotificationEncoding::Xml,
             },
         }
     }
 
-    fn session_test() -> super::SessionNord {
-        super::SessionNord {
-            identifiant: "session-test".to_owned(),
-            nacm: crate::nacm::SessionNacm::authentifiee("operateur-test".to_owned(), Vec::new()),
-            transport_securise: true,
+    fn session_test() -> super::NorthboundSession {
+        super::NorthboundSession {
+            identifier: "session-test".to_owned(),
+            nacm: crate::nacm::SessionNacm::authenticated("operateur-test".to_owned(), Vec::new()),
+            transport_secured: true,
         }
     }
 
-    fn demande_test(protocole: ProtocoleSouscriptionNord) -> super::DemandeSouscriptionNord {
-        super::DemandeSouscriptionNord {
-            flux: FluxEvenementsNord::Netconf,
-            filtre: super::FiltreNotificationNord::Aucun,
-            depuis: None,
-            jusqua: None,
-            encodage: EncodageNotificationNord::Xml,
-            capacite_file: 1,
+    fn request_test(protocole: NorthSubscriptionProtocol) -> super::NorthboundSubscribeRequest {
+        super::NorthboundSubscribeRequest {
+            flow: NorthEventsFlow::Netconf,
+            filter: super::NorthNotificationFilter::NoneValue,
+            since: None,
+            up_to: None,
+            encoding: NorthboundNotificationEncoding::Xml,
+            capability_queue: 1,
             protocole,
         }
     }
 
     #[test]
-    fn tampon_refuse_une_capacite_nulle() {
+    fn buffer_refuses_null_capacity() {
         assert!(matches!(
-            TamponRejeuNord::nouveau(0, 32),
-            Err(ErreurFluxNord::CapaciteAbsente)
+            NorthboundReplayBuffer::new(0, 32),
+            Err(NorthFlowError::AbsentCapability)
         ));
     }
 
     #[test]
-    fn fenetre_rfc8639_exclut_exactement_ses_deux_bornes() {
-        let mut tampon = TamponRejeuNord::nouveau(4, 16).expect("la capacité du test est valide");
+    fn window_rfc8639_excludes_exactly_both_bounds() {
+        let mut buffer =
+            NorthboundReplayBuffer::new(4, 16).expect("la capacité du test est valide");
         for id in 1..=3 {
-            tampon
-                .ajouter(evenement(id, id as i64))
+            buffer
+                .add(event(id, id as i64))
                 .expect("l'événement tient dans le tampon");
         }
-        let resultat = tampon
-            .rejouer(
-                ProtocoleSouscriptionNord::Netconf8639,
-                Some(DateHeureNord(1)),
-                Some(DateHeureNord(3)),
+        let outcome = buffer
+            .replay(
+                NorthSubscriptionProtocol::Netconf8639,
+                Some(NorthboundDateTime(1)),
+                Some(NorthboundDateTime(3)),
             )
             .expect("la fenêtre temporelle est valide");
-        assert_eq!(resultat.evenements.len(), 1);
-        assert_eq!(resultat.evenements[0].heure, DateHeureNord(2));
-        assert_eq!(resultat.replay_start_time_revision, None);
+        assert_eq!(outcome.events.len(), 1);
+        assert_eq!(outcome.events[0].time, NorthboundDateTime(2));
+        assert_eq!(outcome.replay_start_time_revision, None);
     }
 
     #[test]
-    fn rejeu_rfc8639_revise_un_depart_purge_et_repond_avec_watermark() {
-        let mut tampon = TamponRejeuNord::nouveau(2, 16).expect("la capacité du test est valide");
-        tampon.ajouter(evenement(1, 1)).expect("l'événement tient");
-        tampon.ajouter(evenement(2, 2)).expect("l'événement tient");
-        tampon.ajouter(evenement(3, 3)).expect("l'événement tient");
-        let resultat = tampon
-            .rejouer(
-                ProtocoleSouscriptionNord::Netconf8639,
-                Some(DateHeureNord(0)),
+    fn replay_rfc8639_revises_purged_start_and_responds_with_watermark() {
+        let mut buffer =
+            NorthboundReplayBuffer::new(2, 16).expect("la capacité du test est valide");
+        buffer.add(event(1, 1)).expect("l'événement tient");
+        buffer.add(event(2, 2)).expect("l'événement tient");
+        buffer.add(event(3, 3)).expect("l'événement tient");
+        let outcome = buffer
+            .replay(
+                NorthSubscriptionProtocol::Netconf8639,
+                Some(NorthboundDateTime(0)),
                 None,
             )
             .expect("un départ purgé est révisé si l'historique reste disponible");
-        assert_eq!(resultat.replay_start_time_revision, Some(DateHeureNord(1)));
-        assert_eq!(resultat.evenements.len(), 2);
-        assert_eq!(resultat.evenements[0].heure, DateHeureNord(2));
-        assert_eq!(resultat.evenements[1].heure, DateHeureNord(3));
+        assert_eq!(
+            outcome.replay_start_time_revision,
+            Some(NorthboundDateTime(1))
+        );
+        assert_eq!(outcome.events.len(), 2);
+        assert_eq!(outcome.events[0].time, NorthboundDateTime(2));
+        assert_eq!(outcome.events[1].time, NorthboundDateTime(3));
     }
 
     #[test]
-    fn rejeu_rfc8639_sans_watermark_est_refuse_explicitement() {
-        let mut tampon = TamponRejeuNord::nouveau(2, 16).expect("la capacité du test est valide");
-        tampon.ajouter(evenement(1, 1)).expect("l'événement tient");
+    fn replay_rfc8639_without_watermark_is_explicitly_refused() {
+        let mut buffer =
+            NorthboundReplayBuffer::new(2, 16).expect("la capacité du test est valide");
+        buffer.add(event(1, 1)).expect("l'événement tient");
         assert!(matches!(
-            tampon.rejouer(
-                ProtocoleSouscriptionNord::Netconf8639,
-                Some(DateHeureNord(0)),
+            buffer.replay(
+                NorthSubscriptionProtocol::Netconf8639,
+                Some(NorthboundDateTime(0)),
                 None,
             ),
-            Err(ErreurFluxNord::RejeuNonDisponible)
+            Err(NorthFlowError::ReplayUnavailable)
         ));
     }
 
     #[test]
-    fn budget_abonne_est_refuse_avant_depassement_de_la_borne_octets() {
+    fn budget_subscriber_is_refused_before_bytes_bound_excess() {
         assert!(matches!(
-            verifier_budget_file_abonne(TAILLE_FILE_ABONNE_MAX, 0, 1),
-            Err(ErreurFluxNord::TamponPlein)
+            verify_subscriber_queue_budget(SUBSCRIBER_QUEUE_SIZE_MAX, 0, 1),
+            Err(NorthFlowError::FullBuffer)
         ));
         assert!(matches!(
-            verifier_budget_file_abonne(0, TAILLE_FILES_ABONNES_MAX, 1),
-            Err(ErreurFluxNord::TamponPlein)
+            verify_subscriber_queue_budget(0, SUBSCRIBER_QUEUES_SIZE_MAX, 1),
+            Err(NorthFlowError::FullBuffer)
         ));
-        assert_eq!(verifier_budget_file_abonne(10, 20, 30), Ok((40, 50)));
+        assert_eq!(verify_subscriber_queue_budget(10, 20, 30), Ok((40, 50)));
     }
 
     #[test]
-    fn mesure_rejeu_a_la_capacite_maximale() {
-        let mut tampon = TamponRejeuNord::nouveau(EVENEMENTS_REJEU_MAX, TAILLE_TAMPON_REJEU_MAX)
+    fn measure_replay_at_maximum_capacity() {
+        let mut buffer = NorthboundReplayBuffer::new(REPLAY_EVENTS_MAX, REPLAY_BUFFER_SIZE_MAX)
             .expect("les plafonds du contrat sont valides");
-        for id in 1..=EVENEMENTS_REJEU_MAX as u64 {
-            let mut event = evenement(id, id as i64);
-            event.notification.contenu = (0..6_710)
-                .map(|indice| ((indice + id as usize) % 251) as u8)
+        for id in 1..=REPLAY_EVENTS_MAX as u64 {
+            let mut event = event(id, id as i64);
+            event.notification.content = (0..6_710)
+                .map(|index_value| ((index_value + id as usize) % 251) as u8)
                 .collect();
-            tampon
-                .ajouter(event)
+            buffer
+                .add(event)
                 .expect("chaque événement tient dans le tampon maximal");
         }
-        let debut = std::time::Instant::now();
-        let resultat = tampon
-            .rejouer(
-                ProtocoleSouscriptionNord::RestconfSse,
-                Some(DateHeureNord(1)),
+        let start = std::time::Instant::now();
+        let outcome = buffer
+            .replay(
+                NorthSubscriptionProtocol::RestconfSse,
+                Some(NorthboundDateTime(1)),
                 None,
             )
             .expect("le rejeu RESTCONF inclusif est disponible");
-        let duree = debut.elapsed();
-        assert_eq!(resultat.evenements.len(), EVENEMENTS_REJEU_MAX);
-        println!("rejeu-{}-evenements: {:?}", EVENEMENTS_REJEU_MAX, duree);
+        let duration = start.elapsed();
+        assert_eq!(outcome.events.len(), REPLAY_EVENTS_MAX);
+        println!("rejeu-{}-events: {:?}", REPLAY_EVENTS_MAX, duration);
     }
 
     // exigence: BRIEF-PERF-8
     #[test]
-    fn saturation_du_tampon_evince_les_evenements_les_plus_anciens() {
-        let mut tampon = TamponRejeuNord::nouveau(2, 16).expect("la capacité est valide");
-        assert!(tampon.ajouter(evenement(1, 10)).is_ok());
-        assert!(tampon.ajouter(evenement(2, 20)).is_ok());
-        assert!(tampon.ajouter(evenement(3, 30)).is_ok());
-        let ids = tampon
-            .depuis(DateHeureNord(20))
-            .map(|liste| liste.into_iter().map(|e| e.id).collect::<Vec<_>>());
+    fn buffer_saturation_evicts_oldest_events() {
+        let mut buffer = NorthboundReplayBuffer::new(2, 16).expect("la capacité est valide");
+        assert!(buffer.add(event(1, 10)).is_ok());
+        assert!(buffer.add(event(2, 20)).is_ok());
+        assert!(buffer.add(event(3, 30)).is_ok());
+        let ids = buffer
+            .since(NorthboundDateTime(20))
+            .map(|list| list.into_iter().map(|e| e.id).collect::<Vec<_>>());
         assert_eq!(ids, Ok(vec![2, 3]));
     }
 
     // exigence: RFC8341-3.4.5-MUST-3
     #[test]
-    fn publication_livre_levenement_sur_la_file_de_labonne() {
-        let moteur = moteur_nacm_defaut().expect("la configuration par défaut est valide");
-        let mut gestionnaire =
-            GestionnaireSouscriptionsNord::avec_moteur_nacm(Arc::new(RwLock::new(moteur)));
-        let session = super::SessionNord {
-            identifiant: "session-locale-test".to_owned(),
-            nacm: crate::nacm::SessionNacm::authentifiee("operateur-test".to_owned(), Vec::new()),
-            transport_securise: true,
+    fn publication_delivers_event_to_subscriber_queue() {
+        let engine = engine_nacm_default().expect("la configuration par défaut est valide");
+        let mut manager = NorthSubscriptionManager::with_nacm_engine(Arc::new(RwLock::new(engine)));
+        let session = super::NorthboundSession {
+            identifier: "session-locale-test".to_owned(),
+            nacm: crate::nacm::SessionNacm::authenticated("operateur-test".to_owned(), Vec::new()),
+            transport_secured: true,
         };
-        let demande = super::DemandeSouscriptionNord {
-            flux: FluxEvenementsNord::Netconf,
-            filtre: super::FiltreNotificationNord::Aucun,
-            depuis: None,
-            jusqua: None,
-            encodage: EncodageNotificationNord::Xml,
-            capacite_file: 1,
-            protocole: ProtocoleSouscriptionNord::Netconf8639,
+        let request = super::NorthboundSubscribeRequest {
+            flow: NorthEventsFlow::Netconf,
+            filter: super::NorthNotificationFilter::NoneValue,
+            since: None,
+            up_to: None,
+            encoding: NorthboundNotificationEncoding::Xml,
+            capability_queue: 1,
+            protocole: NorthSubscriptionProtocol::Netconf8639,
         };
-        let abonnement = gestionnaire.abonner(session, demande);
-        assert!(abonnement.is_ok());
-        if let Ok((_, recepteur)) = abonnement {
-            let resultat = gestionnaire.publier(evenement(1, 10));
-            assert!(resultat.is_ok_and(|bilan| bilan.mises_en_file == 1));
+        let subscription = manager.subscribe(session, request);
+        assert!(subscription.is_ok());
+        if let Ok((_, receiver)) = subscription {
+            let outcome = manager.publish(event(1, 10));
+            assert!(outcome.is_ok_and(|summary| summary.queued_updates == 1));
             assert!(matches!(
-                recepteur.try_recv(),
-                Ok(super::EvenementLivraisonNord::Notification(_))
+                receiver.try_recv(),
+                Ok(super::NorthDeliveryEvent::Notification(_))
             ));
         }
     }
 
     // exigence: BRIEF-TEST-3
     #[test]
-    fn demandes_et_sessions_nexposent_pas_les_identifiants_en_debug() {
+    fn requests_and_sessions_do_not_expose_credentials_in_debug() {
         let session = session_test();
-        let demande = demande_test(ProtocoleSouscriptionNord::Netconf8639);
-        let abonnement = super::AbonnementNord {
-            identifiant: super::IdentifiantAbonnement(4),
-            session: session.identifiant.clone(),
-            filtre: demande.clone(),
+        let request = request_test(NorthSubscriptionProtocol::Netconf8639);
+        let subscription = super::NorthboundSubscription {
+            identifier: super::SubscriptionIdentifier(4),
+            session: session.identifier.clone(),
+            filter: request.clone(),
         };
-        assert!(!format!("{session:?}{demande:?}{abonnement:?}").contains("session-test"));
+        assert!(!format!("{session:?}{request:?}{subscription:?}").contains("session-test"));
     }
 
     // exigence: BRIEF-TEST-3
     #[test]
-    fn tampon_refuse_les_evenements_trop_grands_et_les_identifiants_repetes() {
-        let mut tampon = TamponRejeuNord::nouveau(2, 16).expect("la capacité est valide");
-        let mut trop_grand = evenement(1, 1);
-        trop_grand.notification.contenu = vec![b'x'; 17];
-        assert_eq!(tampon.ajouter(trop_grand), Err(ErreurFluxNord::TamponPlein));
-        assert!(tampon.ajouter(evenement(2, 2)).is_ok());
+    fn buffer_refuses_too_large_events_and_repeated_identifiers() {
+        let mut buffer = NorthboundReplayBuffer::new(2, 16).expect("la capacité est valide");
+        let mut too_big = event(1, 1);
+        too_big.notification.content = vec![b'x'; 17];
+        assert_eq!(buffer.add(too_big), Err(NorthFlowError::FullBuffer));
+        assert!(buffer.add(event(2, 2)).is_ok());
+        assert_eq!(buffer.add(event(2, 3)), Err(NorthFlowError::Encoding));
         assert_eq!(
-            tampon.ajouter(evenement(2, 3)),
-            Err(ErreurFluxNord::Encodage)
-        );
-        assert_eq!(
-            tampon.depuis(DateHeureNord(1)),
-            Err(ErreurFluxNord::RejeuNonDisponible)
+            buffer.since(NorthboundDateTime(1)),
+            Err(NorthFlowError::ReplayUnavailable)
         );
     }
 
     // exigence: RFC5277-3.4-MUST-1
     #[test]
-    fn rejeu_refuse_une_fenetre_invalide_et_un_depart_purge_hors_rfc8639() {
-        let mut tampon = TamponRejeuNord::nouveau(1, 16).expect("la capacité est valide");
-        assert!(tampon.ajouter(evenement(1, 10)).is_ok());
-        assert!(tampon.ajouter(evenement(2, 20)).is_ok());
+    fn replay_refuses_invalid_window_and_purged_start_outside_rfc8639() {
+        let mut buffer = NorthboundReplayBuffer::new(1, 16).expect("la capacité est valide");
+        assert!(buffer.add(event(1, 10)).is_ok());
+        assert!(buffer.add(event(2, 20)).is_ok());
         assert_eq!(
-            tampon.rejouer(
-                ProtocoleSouscriptionNord::RestconfSse,
-                Some(DateHeureNord(30)),
-                Some(DateHeureNord(20)),
+            buffer.replay(
+                NorthSubscriptionProtocol::RestconfSse,
+                Some(NorthboundDateTime(30)),
+                Some(NorthboundDateTime(20)),
             ),
-            Err(ErreurFluxNord::DemandeInvalide)
+            Err(NorthFlowError::InvalidRequest)
         );
         assert_eq!(
-            tampon.rejouer(
-                ProtocoleSouscriptionNord::Netconf5277,
-                Some(DateHeureNord(10)),
+            buffer.replay(
+                NorthSubscriptionProtocol::Netconf5277,
+                Some(NorthboundDateTime(10)),
                 None,
             ),
-            Err(ErreurFluxNord::RejeuNonDisponible)
+            Err(NorthFlowError::ReplayUnavailable)
         );
     }
 
     // exigence: RFC8639-2.4.4-MUST-1
     #[test]
-    fn cycle_de_vie_verifie_proprietaire_et_emet_les_marqueurs() {
-        let mut gestionnaire = GestionnaireSouscriptionsNord::default();
-        let (abonnement, recepteur) = gestionnaire
-            .abonner(
+    fn cycle_life_verified_owner_and_emits_markers() {
+        let mut manager = NorthSubscriptionManager::default();
+        let (subscription, receiver) = manager
+            .subscribe(
                 session_test(),
-                demande_test(ProtocoleSouscriptionNord::Netconf8639),
+                request_test(NorthSubscriptionProtocol::Netconf8639),
             )
             .expect("la demande est valide");
         assert_eq!(
-            gestionnaire.supprimer(abonnement.identifiant, session_test()),
+            manager.delete(subscription.identifier, session_test()),
             Ok(())
         );
         assert_eq!(
-            recepteur.try_recv(),
+            receiver.try_recv(),
             Err(std::sync::mpsc::TryRecvError::Disconnected)
         );
 
-        let (autre, rx) = gestionnaire
-            .abonner(
+        let (other, rx) = manager
+            .subscribe(
                 session_test(),
-                demande_test(ProtocoleSouscriptionNord::Netconf8639),
+                request_test(NorthSubscriptionProtocol::Netconf8639),
             )
             .expect("un nouvel abonnement est permis");
-        let mauvais_proprietaire = super::SessionNord {
-            identifiant: "autre-session".to_owned(),
+        let bad_owner = super::NorthboundSession {
+            identifier: "autre-session".to_owned(),
             ..session_test()
         };
         assert_eq!(
-            gestionnaire.supprimer(autre.identifiant, mauvais_proprietaire.clone()),
-            Err(ErreurFluxNord::AccesRefuse)
+            manager.delete(other.identifier, bad_owner.clone()),
+            Err(NorthFlowError::AccessDenied)
         );
-        let mut nouvelle_demande = demande_test(ProtocoleSouscriptionNord::Netconf8639);
-        nouvelle_demande.filtre = super::FiltreNotificationNord::XPath("/x".to_owned());
+        let mut new_request = request_test(NorthSubscriptionProtocol::Netconf8639);
+        new_request.filter = super::NorthNotificationFilter::XPath("/x".to_owned());
         assert!(
-            gestionnaire
-                .modifier(autre.identifiant, &session_test(), nouvelle_demande)
+            manager
+                .modify(other.identifier, &session_test(), new_request)
                 .is_ok()
         );
         assert!(matches!(
             rx.try_recv(),
-            Ok(super::EvenementLivraisonNord::EtatChangement(
-                super::EtatSouscriptionNord::Modifiee
+            Ok(super::NorthDeliveryEvent::ChangeState(
+                super::NorthSubscriptionState::Altered
             ))
         ));
-        assert_eq!(gestionnaire.tuer(autre.identifiant), Ok(()));
+        assert_eq!(manager.kill(other.identifier), Ok(()));
         assert!(matches!(
             rx.try_recv(),
-            Ok(super::EvenementLivraisonNord::EtatChangement(
-                super::EtatSouscriptionNord::Terminee
+            Ok(super::NorthDeliveryEvent::ChangeState(
+                super::NorthSubscriptionState::Terminated
             ))
         ));
     }
 
     // exigence: RFC8639-2.6-MUST-1
     #[test]
-    fn publication_applique_filtre_flux_et_respecte_les_files_bornees() {
-        let mut gestionnaire = GestionnaireSouscriptionsNord::default();
-        let mut demande = demande_test(ProtocoleSouscriptionNord::Netconf8639);
-        demande.filtre = super::FiltreNotificationNord::XPath("/x".to_owned());
-        let (_, recepteur) = gestionnaire
-            .abonner(session_test(), demande)
+    fn publication_applies_flow_filter_and_respects_bounded_queues() {
+        let mut manager = NorthSubscriptionManager::default();
+        let mut request = request_test(NorthSubscriptionProtocol::Netconf8639);
+        request.filter = super::NorthNotificationFilter::XPath("/x".to_owned());
+        let (_, receiver) = manager
+            .subscribe(session_test(), request)
             .expect("la demande est valide");
-        let premier = gestionnaire.publier(evenement(1, 1));
-        assert!(premier.is_ok_and(|b| b.mises_en_file == 1));
-        let second = gestionnaire.publier(evenement(2, 2));
-        assert!(second.is_ok_and(|b| b.terminees == 1));
+        let first = manager.publish(event(1, 1));
+        assert!(first.is_ok_and(|b| b.queued_updates == 1));
+        let second = manager.publish(event(2, 2));
+        assert!(second.is_ok_and(|b| b.terminated_items == 1));
         assert!(matches!(
-            recepteur.try_recv(),
-            Ok(super::EvenementLivraisonNord::Notification(_))
+            receiver.try_recv(),
+            Ok(super::NorthDeliveryEvent::Notification(_))
         ));
-        let mut mauvais_flux = evenement(3, 3);
-        mauvais_flux.notification.flux = "audit".to_owned();
-        assert_eq!(
-            gestionnaire.publier(mauvais_flux),
-            Err(ErreurFluxNord::FluxInconnu)
-        );
+        let mut bad_flow = event(3, 3);
+        bad_flow.notification.flow = "audit".to_owned();
+        assert_eq!(manager.publish(bad_flow), Err(NorthFlowError::UnknownFlow));
     }
 
     // exigence: RFC8341-3.4.5-MUST-3
     #[test]
-    fn retrait_du_droit_nacm_termine_labonnement_avant_la_notification_suivante() {
-        let moteur_initial = moteur_nacm_defaut().expect("le moteur de départ est valide");
-        let moteur_partage = Arc::new(RwLock::new(moteur_initial));
-        let mut gestionnaire =
-            GestionnaireSouscriptionsNord::avec_moteur_nacm(Arc::clone(&moteur_partage));
-        let (_, recepteur) = gestionnaire
-            .abonner(
+    fn removal_nacm_permission_terminates_subscription_before_next_notification() {
+        let engine_initial = engine_nacm_default().expect("le moteur de départ est valide");
+        let engine_shared = Arc::new(RwLock::new(engine_initial));
+        let mut manager = NorthSubscriptionManager::with_nacm_engine(Arc::clone(&engine_shared));
+        let (_, receiver) = manager
+            .subscribe(
                 session_test(),
-                demande_test(ProtocoleSouscriptionNord::Netconf8639),
+                request_test(NorthSubscriptionProtocol::Netconf8639),
             )
             .expect("la souscription est valide");
-        assert!(gestionnaire.publier(evenement(1, 1)).is_ok());
+        assert!(manager.publish(event(1, 1)).is_ok());
         assert!(matches!(
-            recepteur.try_recv(),
-            Ok(super::EvenementLivraisonNord::Notification(_))
+            receiver.try_recv(),
+            Ok(super::NorthDeliveryEvent::Notification(_))
         ));
 
-        let moteur_refus = crate::nacm::MoteurNacm::charger(
-            crate::nacm::ReglesEnVigueur {
+        let engine_denial = crate::nacm::NacmEngine::do_load(
+            crate::nacm::RulesInForce {
                 generation: 2,
-                actif: true,
-                configuration_operationnelle: true,
-                groupes_externes_actifs: false,
-                exec_defaut: crate::nacm::DecisionNacm::Refuse,
-                lecture_defaut: crate::nacm::DecisionNacm::Refuse,
-                ecriture_defaut: crate::nacm::DecisionNacm::Refuse,
-                listes: Vec::new(),
+                active: true,
+                operational_configuration: true,
+                active_external_groups: false,
+                exec_default: crate::nacm::DecisionNacm::Refused,
+                reading_default: crate::nacm::DecisionNacm::Refused,
+                default_write: crate::nacm::DecisionNacm::Refused,
+                lists: Vec::new(),
             },
             None,
         )
         .expect("le moteur mis à jour est valide");
-        if let Ok(mut moteur) = moteur_partage.write() {
-            *moteur = moteur_refus;
+        if let Ok(mut engine) = engine_shared.write() {
+            *engine = engine_denial;
         }
-        let resultat = gestionnaire.publier(evenement(2, 2));
-        assert!(resultat.is_ok_and(|bilan| bilan.terminees == 1));
+        let outcome = manager.publish(event(2, 2));
+        assert!(outcome.is_ok_and(|summary| summary.terminated_items == 1));
         assert_eq!(
-            recepteur.try_recv(),
-            Ok(super::EvenementLivraisonNord::EtatChangement(
-                super::EtatSouscriptionNord::Terminee
+            receiver.try_recv(),
+            Ok(super::NorthDeliveryEvent::ChangeState(
+                super::NorthSubscriptionState::Terminated
             ))
         );
         assert_eq!(
-            recepteur.try_recv(),
+            receiver.try_recv(),
             Err(std::sync::mpsc::TryRecvError::Disconnected)
         );
     }

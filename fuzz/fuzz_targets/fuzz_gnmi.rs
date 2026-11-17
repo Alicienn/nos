@@ -4,10 +4,10 @@ use std::sync::{Arc, OnceLock};
 
 use libfuzzer_sys::fuzz_target;
 use nos_connect::gnmi::{
-    CheminGnmi, ElementCheminGnmi, GenreMessageGnmi, MessageGnmi, MiseAJourGnmi, NotificationGnmi,
-    OrigineGnmi, PrefixeGnmi, ValeurGnmi, decoder_message_gnmi, notifications_vers_arbre,
+    GnmiPath, GnmiPathItem, GnmiMessageKind, MessageGnmi, GnmiUpdate, NotificationGnmi,
+    GnmiOrigin, GnmiPrefix, GnmiValue, decoder_message_gnmi, notifications_to_tree,
 };
-use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource};
 
 const SCHEMA: &str = r#"module fuzz_gnmi {
   yang-version 1.1;
@@ -33,84 +33,84 @@ const SCHEMA: &str = r#"module fuzz_gnmi {
   }
 }"#;
 
-static CONTEXTE: OnceLock<Option<Arc<nos_yang::contexte::ContexteYang>>> = OnceLock::new();
+static CONTEXT: OnceLock<Option<Arc<nos_yang::context::YangContext>>> = OnceLock::new();
 
-// Messages protobuf valides et JSON_IETF imbriqués, conservés dans le fichier pour amorcer la
-// couverture même lorsque le corpus de l'appelant est vide.
-const GRAINES_PROTOBUF: &[(&[u8], GenreMessageGnmi)] = &[
-    (&[], GenreMessageGnmi::ReponseCapacites),
-    (&[], GenreMessageGnmi::ReponseLecture),
+// Valid protobuf messages and nested JSON_IETF, kept in the file to seed
+// coverage even when the caller's corpus is empty.
+const SEEDS_PROTOBUF: &[(&[u8], GnmiMessageKind)] = &[
+    (&[], GnmiMessageKind::CapacitiesResponse),
+    (&[], GnmiMessageKind::ReadResponse),
 ];
-const GRAINES_JSON_IETF: &[&[u8]] = &[
+const SEEDS_JSON_IETF: &[&[u8]] = &[
     br#"{"hostname":"routeur","enabled":true}"#,
     br#"{"config":{"hostname":"edge-1","domain-name":"example.net"},"interface":[{"name":"Ethernet1","config":{"name":"Ethernet1","enabled":true,"mtu":1500}}]}"#,
 ];
 
-fn contexte() -> Option<&'static Arc<nos_yang::contexte::ContexteYang>> {
-    CONTEXTE
+fn context() -> Option<&'static Arc<nos_yang::context::YangContext>> {
+    CONTEXT
         .get_or_init(|| {
-            ConstructeurContexte::nouveau()
-                .ajouter_module_texte(SCHEMA, FormatSource::Yang)
-                .and_then(ConstructeurContexte::compiler)
+            ContextBuilder::new()
+                .add_module_text(SCHEMA, FormatSource::Yang)
+                .and_then(ContextBuilder::compile)
                 .map(Arc::new)
                 .ok()
         })
         .as_ref()
 }
 
-fn decoder_protobuf(octets: &[u8], genre: GenreMessageGnmi) {
-    let Ok(message) = decoder_message_gnmi(octets, genre) else {
+fn decoder_protobuf(bytes: &[u8], kind: GnmiMessageKind) {
+    let Ok(message) = decoder_message_gnmi(bytes, kind) else {
         return;
     };
-    if let MessageGnmi::ReponseLecture(notifications) = message
-        && let Some(contexte) = contexte()
+    if let MessageGnmi::ReadResponse(notifications) = message
+        && let Some(context) = context()
     {
-        let _ = notifications_vers_arbre(contexte, &notifications);
+        let _ = notifications_to_tree(context, &notifications);
     }
 }
 
-fn decoder_json_ietf(octets: &[u8]) {
-    let Some(contexte) = contexte() else {
+fn decoder_json_ietf(bytes: &[u8]) {
+    let Some(context) = context() else {
         return;
     };
-    let chemin = CheminGnmi {
-        origine: OrigineGnmi::Native,
-        elements: vec![ElementCheminGnmi::nouveau("system")],
+    let path = GnmiPath {
+        origin: GnmiOrigin::Native,
+        elements: vec![GnmiPathItem::new("system")],
     };
     let notification = NotificationGnmi {
-        prefixe: PrefixeGnmi::default(),
-        mises_a_jour: vec![MiseAJourGnmi {
-            chemin,
-            valeur: ValeurGnmi::JsonIetf(octets.to_vec()),
+        path_prefix: GnmiPrefix::default(),
+        updates: vec![GnmiUpdate {
+            path,
+            value: GnmiValue::JsonIetf(bytes.to_vec()),
         }],
         ..NotificationGnmi::default()
     };
-    let _ = notifications_vers_arbre(contexte, &[notification]);
+    let _ = notifications_to_tree(context, &[notification]);
 }
 
 fuzz_target!(|data: &[u8]| {
-    for (octets, genre) in GRAINES_PROTOBUF {
-        decoder_protobuf(octets, *genre);
+    for (bytes, kind) in SEEDS_PROTOBUF {
+        decoder_protobuf(bytes, *kind);
     }
 
-    if let Some((&mode, reste)) = data.split_first() {
-        let genres = [
-            GenreMessageGnmi::ReponseCapacites,
-            GenreMessageGnmi::RequeteLecture,
-            GenreMessageGnmi::ReponseLecture,
-            GenreMessageGnmi::RequeteEcriture,
-            GenreMessageGnmi::ReponseEcriture,
+    if let Some((&mode, remains)) = data.split_first() {
+        let kinds = [
+            GnmiMessageKind::CapacitiesResponse,
+            GnmiMessageKind::ReadRequest,
+            GnmiMessageKind::ReadResponse,
+            GnmiMessageKind::WriteRequest,
+            GnmiMessageKind::WriteResponse,
         ];
         if mode & 1 == 0 {
-            decoder_protobuf(reste, genres[usize::from(mode) % genres.len()]);
+            decoder_protobuf(remains, kinds[usize::from(mode) % kinds.len()]);
         } else {
-            decoder_json_ietf(reste);
+            decoder_json_ietf(remains);
         }
     } else {
         decoder_json_ietf(data);
     }
 
-    for graine in GRAINES_JSON_IETF {
-        decoder_json_ietf(graine);
+    for seed in SEEDS_JSON_IETF {
+        decoder_json_ietf(seed);
     }
 });

@@ -7,10 +7,10 @@ serveur par gRPC (BRIEF-PROD-1) ; elle demande Python 3.10 ou plus.
 Contrat de WP602 ; ce fichier est possede ensuite par WP615 (qui garde `__nos_compat__`).
 """
 
-# Version de l'API du projet ("api") et version de NSO emulee ("ncs").
+# API version of the project ("api") and emulated NSO version ("ncs").
 __nos_compat__ = {"api": "1", "ncs": "6.1.21"}
 
-# Constantes de haut niveau (faits d'interoperabilite) lues par le code client : `ncs.RUNNING`...
+# High-level constants (interoperability facts) read by client code: `ncs.RUNNING`...
 CANDIDATE = 1
 RUNNING = 2
 STARTUP = 3

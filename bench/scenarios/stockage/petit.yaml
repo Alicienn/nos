@@ -1,15 +1,15 @@
-# Référence J2 à chaque fusion. Le banc Criterion reste la source des mesures brutes.
-profil: stockage-petit
+# J2 reference at every merge. The Criterion bench remains the source of the raw measurements.
+profile: stockage-petit
 graine: 218
 moteurs: [redb, rocksdb]
 mesures:
   - id: S1_commit_petit
     type: ecriture_durable
-    parametres: { equipements: 1, feuilles: 5, commits: 1000 }
+    parametres: { devices: 1, feuilles: 5, commits: 1000 }
     repetitions: 10
   - id: S2_synchronisation_grosse
     type: ecriture_durable
-    parametres: { equipements: 100, lignes_par_equipement: 50000 }
+    parametres: { devices: 100, lignes_par_equipement: 50000 }
     repetitions: 10
   - id: S3_lecture_historique
     type: lecture_version
@@ -25,7 +25,7 @@ mesures:
     repetitions: 10
   - id: S6_espace_disque
     type: taille_stockage
-    parametres: { grosses_versions: 100, petites_versions: 10000, octets: 64, valeurs: pseudo_aleatoires_splitmix64, graines: [218, 219], construction: une_fois_hors_chronometrage, critere: lectures_taille_disque }
+    parametres: { grosses_versions: 100, petites_versions: 10000, bytes: 64, valeurs: pseudo_aleatoires_splitmix64, graines: [218, 219], construction: une_fois_hors_chronometrage, critere: lectures_taille_disque }
     repetitions: 10
   - id: S7_memoire_maximale
     type: memoire_maximale

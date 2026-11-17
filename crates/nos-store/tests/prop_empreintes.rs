@@ -1,20 +1,20 @@
-//! Propriétés (WP212T, `proptest`) : empreintes de branche et `branches_differentes` de `nos-store`.
+//! Properties (WP212T, `proptest`): branch fingerprints and `branches_different` of `nos-store`.
 //!
-//! Un petit modèle en mémoire (`Contenu` : interfaces, étiquettes, règles) sert à construire des
-//! arbres du module de test `ex-st` dans des ordres d'insertion variés. Chaque propriété tourne
-//! sur 256 cas ; l'empreinte de 256 bits ne donne pas de collision en test.
+//! A small in-memory model (`Content`: interfaces, labels, rules) is used to build
+//! trees of the test module `example-st` in varied insertion orders. Each property runs
+//! on 256 cases; the 256-bit fingerprint gives no collision in tests.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
 use nos_data::diff::diff;
-use nos_store::empreintes::{EmpreinteBranche, branches_differentes, empreinte_arbre};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_store::fingerprints::{BranchFingerprint, branches_different, fingerprint_tree};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
-const EX_ST: &str = r#"
+const EXAMPLE_ST: &str = r#"
 module ex-st {
   yang-version 1.1; namespace "urn:nos:test:ex-st"; prefix st;
   container conf {
@@ -34,43 +34,43 @@ module ex-st {
 }
 "#;
 
-fn reussi<T, E: std::fmt::Debug>(r: Result<T, E>, quoi: &str) -> T {
+fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
     match r {
         Ok(v) => v,
-        Err(e) => panic!("{quoi} : {e:?}"),
+        Err(e) => panic!("{what} : {e:?}"),
     }
 }
 
-fn ctx() -> Arc<ContexteYang> {
-    static C: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn ctx() -> Arc<YangContext> {
+    static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| {
-        let b = reussi(
-            ConstructeurContexte::nouveau().ajouter_module_texte(EX_ST, FormatSource::Yang),
+        let b = succeeded(
+            ContextBuilder::new().add_module_text(EXAMPLE_ST, FormatSource::Yang),
             "module de test",
         );
-        Arc::new(reussi(b.compiler(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
     }))
 }
 
-fn ch(texte: &str) -> CheminDonnees {
-    reussi(CheminDonnees::analyser(texte), texte)
+fn cur_path(text: &str) -> DataPath {
+    succeeded(DataPath::parse(text), text)
 }
 
-fn racine(a: &ArbreDonnees) -> Option<EmpreinteBranche> {
-    empreinte_arbre(a, &CheminDonnees::racine())
+fn root(a: &DataTree) -> Option<BranchFingerprint> {
+    fingerprint_tree(a, &DataPath::root())
 }
 
-/// Contenu d'une config de test.
+/// Content of a test config.
 #[derive(Debug, Clone, PartialEq)]
-struct Contenu {
+struct Content {
     /// Interface -> (description, mtu).
     interfaces: BTreeMap<String, (Option<String>, Option<u16>)>,
     tags: BTreeSet<String>,
-    /// Règles, dans l'ordre de l'utilisateur (liste `ordered-by user`).
-    regles: Vec<String>,
+    /// Rules, in the user's order (list `ordered-by user`).
+    rules: Vec<String>,
 }
 
-fn contenu() -> impl Strategy<Value = Contenu> {
+fn content() -> impl Strategy<Value = Content> {
     (
         prop::collection::btree_map(
             "[a-d]",
@@ -80,123 +80,123 @@ fn contenu() -> impl Strategy<Value = Contenu> {
         prop::collection::btree_set("[a-c]", 0..3),
         prop::collection::vec("[a-c]", 0..4),
     )
-        .prop_map(|(interfaces, tags, regles)| {
-            let mut vues = BTreeSet::new();
-            let regles = regles
+        .prop_map(|(interfaces, tags, rules)| {
+            let mut views = BTreeSet::new();
+            let rules = rules
                 .into_iter()
-                .filter(|r| vues.insert(r.clone()))
+                .filter(|r| views.insert(r.clone()))
                 .collect();
-            Contenu {
+            Content {
                 interfaces,
                 tags,
-                regles,
+                rules,
             }
         })
 }
 
-/// Une modification d'un contenu.
+/// A modification of a content.
 #[derive(Debug, Clone)]
 struct Mutation {
-    genre: u8,
-    nom: String,
-    valeur: String,
+    kind: u8,
+    name: String,
+    value: String,
 }
 
 fn mutation() -> impl Strategy<Value = Mutation> {
-    (0u8..6, "[a-d]", "[a-c]{1,2}").prop_map(|(genre, nom, valeur)| Mutation { genre, nom, valeur })
+    (0u8..6, "[a-d]", "[a-c]{1,2}").prop_map(|(kind, name, value)| Mutation { kind, name, value })
 }
 
-fn muter(c: &Contenu, m: &Mutation) -> Contenu {
+fn mutate(c: &Content, m: &Mutation) -> Content {
     let mut r = c.clone();
-    match m.genre {
-        0 => r.interfaces.entry(m.nom.clone()).or_default().0 = Some(m.valeur.clone()),
-        1 => r.interfaces.entry(m.nom.clone()).or_default().1 = Some(m.valeur.len() as u16 + 10),
+    match m.kind {
+        0 => r.interfaces.entry(m.name.clone()).or_default().0 = Some(m.value.clone()),
+        1 => r.interfaces.entry(m.name.clone()).or_default().1 = Some(m.value.len() as u16 + 10),
         2 => {
-            r.interfaces.remove(&m.nom);
+            r.interfaces.remove(&m.name);
         }
         3 => {
-            r.tags.insert(m.valeur.clone());
+            r.tags.insert(m.value.clone());
         }
         4 => {
-            r.tags.remove(&m.valeur);
+            r.tags.remove(&m.value);
         }
-        _ => r.regles.reverse(),
+        _ => r.rules.reverse(),
     }
     r
 }
 
-fn melange(graine: u64, texte: &str) -> u64 {
-    let mut h = graine ^ 0x9e37_79b9_7f4a_7c15;
-    for b in texte.bytes() {
+fn mix(seed: u64, text: &str) -> u64 {
+    let mut h = seed ^ 0x9e37_79b9_7f4a_7c15;
+    for b in text.bytes() {
         h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
         h ^= h >> 29;
     }
     h
 }
 
-/// Construit l'arbre d'un contenu ; `graine` change l'ordre d'insertion (interfaces, feuilles,
-/// étiquettes, place des règles), jamais le contenu.
-fn construire(c: &Contenu, graine: u64) -> ArbreDonnees {
-    let mut a = ArbreDonnees::nouveau(ctx());
-    let regles = |a: &mut ArbreDonnees| {
-        for r in &c.regles {
-            reussi(
-                a.creer(&ch(&format!("/ex-st:conf/regle[id='{r}']"))),
+/// Builds the tree of a content; `seed` changes the insertion order (interfaces, leaves,
+/// labels, placement of rules), never the content.
+fn build(c: &Content, seed: u64) -> DataTree {
+    let mut a = DataTree::new(ctx());
+    let rules = |a: &mut DataTree| {
+        for r in &c.rules {
+            succeeded(
+                a.create(&cur_path(&format!("/ex-st:conf/regle[id='{r}']"))),
                 "règle",
             );
         }
     };
-    if graine & 2 == 0 {
-        regles(&mut a);
+    if seed & 2 == 0 {
+        rules(&mut a);
     }
-    let mut noms: Vec<&String> = c.interfaces.keys().collect();
-    noms.sort_by_key(|nom| melange(graine, nom));
-    for nom in noms {
-        let (description, mtu) = &c.interfaces[nom];
-        let base = format!("/ex-st:conf/interface[name='{nom}']");
-        reussi(a.creer(&ch(&base)), "interface");
-        let mut feuilles: Vec<(String, String)> = Vec::new();
+    let mut names: Vec<&String> = c.interfaces.keys().collect();
+    names.sort_by_key(|name| mix(seed, name));
+    for name in names {
+        let (description, mtu) = &c.interfaces[name];
+        let base = format!("/ex-st:conf/interface[name='{name}']");
+        succeeded(a.create(&cur_path(&base)), "interface");
+        let mut leaves: Vec<(String, String)> = Vec::new();
         if let Some(d) = description {
-            feuilles.push((format!("{base}/description"), d.clone()));
+            leaves.push((format!("{base}/description"), d.clone()));
         }
         if let Some(m) = mtu {
-            feuilles.push((format!("{base}/mtu"), m.to_string()));
+            leaves.push((format!("{base}/mtu"), m.to_string()));
         }
-        if graine & 1 == 1 {
-            feuilles.reverse();
+        if seed & 1 == 1 {
+            leaves.reverse();
         }
-        for (chemin, valeur) in feuilles {
-            reussi(a.definir_texte(&ch(&chemin), &valeur), &chemin);
+        for (path, value) in leaves {
+            succeeded(a.define_text(&cur_path(&path), &value), &path);
         }
     }
     let mut tags: Vec<&String> = c.tags.iter().collect();
-    tags.sort_by_key(|t| melange(graine, t));
+    tags.sort_by_key(|t| mix(seed, t));
     for t in tags {
-        reussi(
-            a.definir_texte(&ch(&format!("/ex-st:conf/tag[.='{t}']")), t),
+        succeeded(
+            a.define_text(&cur_path(&format!("/ex-st:conf/tag[.='{t}']")), t),
             "tag",
         );
     }
-    if graine & 2 == 2 {
-        regles(&mut a);
+    if seed & 2 == 2 {
+        rules(&mut a);
     }
     a
 }
 
-/// Chemins de tous les nœuds de l'arbre (la racine en plus).
-fn chemins(a: &ArbreDonnees) -> Vec<CheminDonnees> {
-    let mut v = vec![CheminDonnees::racine()];
-    v.extend(a.parcourir().map(|(c, _)| c));
+/// Paths of all nodes of the tree (the root included).
+fn paths(a: &DataTree) -> Vec<DataPath> {
+    let mut v = vec![DataPath::root()];
+    v.extend(a.browse().map(|(c, _)| c));
     v
 }
 
-/// Deuxième contenu d'une paire : indépendant, identique, ou légèrement modifié.
-fn paire() -> impl Strategy<Value = (Contenu, Contenu)> {
-    (contenu(), contenu(), 0u8..3, mutation()).prop_map(|(a, autre, mode, m)| {
+/// Second content of a pair: independent, identical, or slightly modified.
+fn pair() -> impl Strategy<Value = (Content, Content)> {
+    (content(), content(), 0u8..3, mutation()).prop_map(|(a, other, mode, m)| {
         let b = match mode {
-            0 => autre,
+            0 => other,
             1 => a.clone(),
-            _ => muter(&a, &m),
+            _ => mutate(&a, &m),
         };
         (a, b)
     })
@@ -211,103 +211,103 @@ proptest! {
 
     // exigence: BRIEF-TEST-2
     #[test]
-    fn prop_meme_contenu_meme_empreinte(c in contenu(), g1 in any::<u64>(), g2 in any::<u64>()) {
-        let a = construire(&c, g1);
-        let b = construire(&c, g2);
-        prop_assert_eq!(chemins(&a), chemins(&b));
-        for chemin in chemins(&a) {
-            let ea = empreinte_arbre(&a, &chemin);
-            prop_assert!(ea.is_some(), "pas d'empreinte à {}", chemin);
-            prop_assert_eq!(ea, empreinte_arbre(&b, &chemin), "à {}", chemin);
+    fn prop_meme_contenu_meme_empreinte(c in content(), g1 in any::<u64>(), g2 in any::<u64>()) {
+        let a = build(&c, g1);
+        let b = build(&c, g2);
+        prop_assert_eq!(paths(&a), paths(&b));
+        for path in paths(&a) {
+            let ea = fingerprint_tree(&a, &path);
+            prop_assert!(ea.is_some(), "pas d'empreinte à {}", path);
+            prop_assert_eq!(ea, fingerprint_tree(&b, &path), "à {}", path);
         }
-        prop_assert_eq!(racine(&a), racine(&b));
+        prop_assert_eq!(root(&a), root(&b));
     }
 
     // exigence: BRIEF-TEST-2
     #[test]
     fn prop_contenu_different_empreinte_differente(
-        (ca, cb) in paire(),
+        (ca, cb) in pair(),
         g1 in any::<u64>(),
         g2 in any::<u64>(),
     ) {
-        let a = construire(&ca, g1);
-        let b = construire(&cb, g2);
-        let d = reussi(diff(&a, &b), "différence");
-        // Égales si et seulement si la différence est vide.
-        prop_assert_eq!(racine(&a) == racine(&b), d.est_vide());
-        prop_assert!(racine(&a).is_some() && racine(&b).is_some());
-        // Et un contenu égal donne les mêmes empreintes partout.
-        if d.est_vide() {
-            for chemin in chemins(&a) {
-                prop_assert_eq!(empreinte_arbre(&a, &chemin), empreinte_arbre(&b, &chemin));
+        let a = build(&ca, g1);
+        let b = build(&cb, g2);
+        let d = succeeded(diff(&a, &b), "différence");
+        // Equal if and only if the diff is empty.
+        prop_assert_eq!(root(&a) == root(&b), d.is_empty());
+        prop_assert!(root(&a).is_some() && root(&b).is_some());
+        // And an equal content gives the same fingerprints everywhere.
+        if d.is_empty() {
+            for path in paths(&a) {
+                prop_assert_eq!(fingerprint_tree(&a, &path), fingerprint_tree(&b, &path));
             }
         }
-        prop_assert_eq!(ca == cb, d.est_vide());
+        prop_assert_eq!(ca == cb, d.is_empty());
     }
 
     // exigence: BRIEF-TEST-2
     #[test]
     fn prop_branches_differentes_egal_diff(
-        (ca, cb) in paire(),
+        (ca, cb) in pair(),
         g1 in any::<u64>(),
         g2 in any::<u64>(),
     ) {
-        let a = construire(&ca, g1);
-        let b = construire(&cb, g2);
-        let attendu = reussi(diff(&a, &b), "différence").chemins_touches();
-        let lu = reussi(
-            branches_differentes(&a, &b, &CheminDonnees::racine()),
-            "branches_differentes",
+        let a = build(&ca, g1);
+        let b = build(&cb, g2);
+        let expected = succeeded(diff(&a, &b), "différence").touched_paths();
+        let lu = succeeded(
+            branches_different(&a, &b, &DataPath::root()),
+            "branches_different",
         );
         prop_assert!(lu.windows(2).all(|w| w[0] < w[1]), "pas trié : {:?}", lu);
-        prop_assert_eq!(lu, attendu);
+        prop_assert_eq!(lu, expected);
     }
 
     // exigence: BRIEF-TEST-2
     #[test]
     fn prop_racine_change_ssi_diff_non_vide(
-        c in contenu(),
+        c in content(),
         m in mutation(),
         g1 in any::<u64>(),
         g2 in any::<u64>(),
     ) {
-        let a = construire(&c, g1);
-        let modifie = muter(&c, &m);
-        let b = construire(&modifie, g2);
-        let d = reussi(diff(&a, &b), "différence");
-        prop_assert_eq!(racine(&a) != racine(&b), !d.est_vide());
-        // Une modification qui ne change pas le contenu laisse la racine telle quelle.
-        prop_assert_eq!(c == modifie, racine(&a) == racine(&b));
+        let a = build(&c, g1);
+        let modified = mutate(&c, &m);
+        let b = build(&modified, g2);
+        let d = succeeded(diff(&a, &b), "différence");
+        prop_assert_eq!(root(&a) != root(&b), !d.is_empty());
+        // A modification that does not change the content leaves the root as is.
+        prop_assert_eq!(c == modified, root(&a) == root(&b));
     }
 
     // exigence: BRIEF-TEST-2
     #[test]
     fn prop_changement_local_ne_change_pas_les_freres(
-        mut c in contenu(),
+        mut c in content(),
         g1 in any::<u64>(),
         g2 in any::<u64>(),
-        nouvelle in "[x-z]{1,2}",
+        new_value in "[x-z]{1,2}",
     ) {
-        // Une interface « k » avec une description ; on change cette description.
+        // An interface "k" with a description; we change this description.
         c.interfaces.insert("k".to_owned(), (Some("d".to_owned()), Some(7)));
         let mut c2 = c.clone();
-        c2.interfaces.insert("k".to_owned(), (Some(nouvelle), Some(7)));
-        let a = construire(&c, g1);
-        let b = construire(&c2, g2);
-        let modifie = ch("/ex-st:conf/interface[name='k']/description");
-        for chemin in chemins(&a) {
-            let ea = empreinte_arbre(&a, &chemin);
-            let eb = empreinte_arbre(&b, &chemin);
-            prop_assert!(ea.is_some() && eb.is_some(), "absente à {}", chemin);
-            if chemin.est_prefixe_de(&modifie) {
-                // Le nœud modifié, ses ancêtres et la racine changent.
-                prop_assert_ne!(ea, eb, "{} aurait dû changer", chemin);
-            } else if modifie.est_prefixe_de(&chemin) {
-                // Descendants du nœud modifié : une feuille n'en a pas.
-                prop_assert!(false, "descendant inattendu {}", chemin);
+        c2.interfaces.insert("k".to_owned(), (Some(new_value), Some(7)));
+        let a = build(&c, g1);
+        let b = build(&c2, g2);
+        let modified = cur_path("/ex-st:conf/interface[name='k']/description");
+        for path in paths(&a) {
+            let ea = fingerprint_tree(&a, &path);
+            let eb = fingerprint_tree(&b, &path);
+            prop_assert!(ea.is_some() && eb.is_some(), "absente à {}", path);
+            if path.is_prefix_of(&modified) {
+                // The modified node, its ancestors and the root change.
+                prop_assert_ne!(ea, eb, "{} aurait dû changer", path);
+            } else if modified.is_prefix_of(&path) {
+                // Descendants of the modified node: a leaf has none.
+                prop_assert!(false, "descendant inattendu {}", path);
             } else {
-                // Toute autre branche : inchangée.
-                prop_assert_eq!(ea, eb, "{} n'aurait pas dû changer", chemin);
+                // Any other branch: unchanged.
+                prop_assert_eq!(ea, eb, "{} n'aurait pas dû changer", path);
             }
         }
     }

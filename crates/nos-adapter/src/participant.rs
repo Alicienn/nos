@@ -2,15 +2,15 @@
 
 use std::sync::Arc;
 
-use nos_data::arbre::ArbreDonnees;
 use nos_data::diff::Difference;
-use nos_store::moteur::IdEquipement;
-use nos_txn::erreurs::ExternalTxnError;
+use nos_data::tree::DataTree;
+use nos_store::engine::DeviceId;
+use nos_txn::errors::ExternalTxnError;
 use nos_txn::participant::{
     CommitExternal, ExternalParticipant, Guarantee, ParticipantFuture, PreparedExternal,
 };
-use nos_txn::suivi::IdTransaction;
-use nos_yang::contexte::ContexteYang;
+use nos_txn::tracked::IdTransaction;
+use nos_yang::context::YangContext;
 
 use crate::backend::{AdapterBackend, Capabilities, ConnectionTarget};
 use crate::credentials::CredentialRefs;
@@ -49,10 +49,10 @@ pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// Transaction participant wrapping an [`AdapterBackend`] for one device.
 pub struct AdapterParticipant {
     _backend: Arc<dyn AdapterBackend>,
-    device: IdEquipement,
+    device: DeviceId,
     _target: ConnectionTarget,
     _capabilities: Capabilities,
-    _schema: Arc<ContexteYang>,
+    _schema: Arc<YangContext>,
     _credential_refs: CredentialRefs,
     _env: EnvLookup,
 }
@@ -61,10 +61,10 @@ impl AdapterParticipant {
     /// Creates a new [`AdapterParticipant`] for `device`.
     pub fn new(
         backend: Arc<dyn AdapterBackend>,
-        device: IdEquipement,
+        device: DeviceId,
         target: ConnectionTarget,
         capabilities: Capabilities,
-        schema: Arc<ContexteYang>,
+        schema: Arc<YangContext>,
         credential_refs: CredentialRefs,
         env: EnvLookup,
     ) -> Self {
@@ -81,7 +81,7 @@ impl AdapterParticipant {
 }
 
 impl ExternalParticipant for AdapterParticipant {
-    fn device(&self) -> &IdEquipement {
+    fn device(&self) -> &DeviceId {
         &self.device
     }
 
@@ -101,7 +101,7 @@ impl ExternalParticipant for AdapterParticipant {
     fn prepare<'a>(
         &'a self,
         _tx_id: IdTransaction,
-        _desired: &'a ArbreDonnees,
+        _desired: &'a DataTree,
         _diff: &'a Difference,
         _dry_run: bool,
     ) -> ParticipantFuture<'a, Result<PreparedExternal, ExternalTxnError>> {
@@ -122,7 +122,7 @@ impl ExternalParticipant for AdapterParticipant {
             Err(ExternalTxnError::ExternalCommitFailed {
                 device: self.device.clone(),
                 reason: "WP1108: commit stub".to_owned(),
-                effect: nos_txn::erreurs::EffetSurEquipement::Inchange,
+                effect: nos_txn::errors::EffectOnDevice::Unchanged,
             })
         })
     }
@@ -149,7 +149,7 @@ impl ExternalParticipant for AdapterParticipant {
             Err(ExternalTxnError::ExternalRevertFailed {
                 device: self.device.clone(),
                 reason: "WP1108: revert stub".to_owned(),
-                effect: nos_txn::erreurs::EffetSurEquipement::Inchange,
+                effect: nos_txn::errors::EffectOnDevice::Unchanged,
             })
         })
     }

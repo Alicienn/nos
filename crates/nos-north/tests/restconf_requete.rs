@@ -1,65 +1,65 @@
-//! Tests d'acceptation verrouillés (WP413T) : paramètres de requête RESTCONF de `nos-north`
+//! Locked acceptance tests (WP413T): RESTCONF request parameters of `nos-north`
 //! (`content`, `depth`, `fields`, `exclude`, `insert`, `point`, `with-defaults`, RFC 8040 §4.8, §5.1,
 //! RFC 6243).
 //!
-//! Écrits contre le contrat FINAL de WP402 (`restconf/requete.rs`, `restconf/donnees.rs`,
-//! `restconf/decouverte.rs`, proposition § 3). Deux niveaux, comme le dit le paquet :
+//! Written against the FINAL contract of WP402 (`restconf/request.rs`, `restconf/data.rs`,
+//! `restconf/discovery.rs`, proposal § 3). Two levels, as the package says:
 //!
-//! - les cas d'**analyse** appellent `requete::analyser` seule (fonction pure) ;
-//! - les cas d'**effet** passent par `donnees::traiter`, avec un cœur **en mémoire** (`CoeurFaux`) qui
-//!   garde une configuration (`ArbreDonnees`) et un arbre d'état, applique les éditions des écritures
-//!   (`preparer_plan` puis `appliquer_plan`, sans `candidate`) et rend le résultat tel quel. Aucun
-//!   routeur, aucun réseau, aucun disque. Modèle YANG d'exemple écrit par le projet (`ex-req`).
+//! - the **parsing** cases call `request::parse` alone (pure function);
+//! - the **effect** cases go through `data::process`, with an **in-memory** core (`FalseCore`) that
+//!   keeps a configuration (`DataTree`) and a state tree, applies the edits of the writes
+//!   (`prepare_plan` then `apply_plan`, without `candidate`) and returns the result as is. No
+//!   router, no network, no disk. Example YANG model written by the project (`example-req`).
 //!
-//! Écarts entre le texte du paquet et le contrat écrit (le contrat fait foi ; détails dans le rapport) :
+//! Differences between the package text and the written contract (the contract prevails; details in the report):
 //!
-//! - `capacites()` et `capacite_defaults()` de `requete.rs` n'existent pas dans le contrat : la liste des
-//!   capacités est `decouverte::capacites_restconf()` ; comme elle est déjà écrite (donc verte seule),
-//!   les tests de capacités vérifient aussi que chaque paramètre annoncé est **accepté** par `analyser`
-//!   (`RFC8040-4.8.9-MUST-9`, `NSO-NB-RCPARAM-09`) ;
-//! - la doc de `analyser` dit « `exclude` et `fields` ensemble : permis » mais le paquet (Q-36) et
-//!   `NSO-NB-RCERREUR-02` exigent une erreur : les tests exigent l'erreur ;
-//! - `analyser` n'a pas de schéma : un nœud de `fields` absent du schéma (Q-32) ne peut être refusé que
-//!   par `traiter` ; il est donc testé par `traiter` ;
-//! - les insertions (Q-40 à Q-47) vérifient l'analyse **et** l'effet (écriture, WP414).
+//! - `capabilities()` and `capacite_defaults()` of `request.rs` do not exist in the contract: the list of
+//!   capabilities is `discovery::capabilities_restconf()`; as it is already written (hence green alone),
+//!   the capability tests also verify that each announced parameter is **accepted** by `parse`
+//!   (`RFC8040-4.8.9-MUST-9`, `NSO-NB-RCPARAM-09`);
+//! - the documentation of `parse` says "`exclude` and `fields` together: allowed" but the package (Q-36) and
+//!   `NSO-NB-RCERREUR-02` require an error: the tests require the error;
+//! - `parse` has no schema: a node of `fields` absent from the schema (Q-32) can only be refused
+//!   by `process`; it is therefore tested by `process`;
+//! - the insertions (Q-40 to Q-47) verify the parsing **and** the effect (write, WP414).
 
 #[cfg(test)]
 mod tests {
     use std::net::IpAddr;
     use std::sync::{Arc, Mutex, MutexGuard};
 
-    use nos_data::arbre::{ArbreDonnees, IdDatastore};
-    use nos_data::chemin::CheminDonnees;
-    use nos_data::codec_json::ArbreOperation;
-    use nos_data::defauts::ModeDefauts;
+    use nos_data::codec_json::OperationTree;
+    use nos_data::defaults::DefaultMode;
     use nos_data::diff::Difference;
-    use nos_data::fusion::{Edition, OperationParDefaut, appliquer_edition};
-    use nos_north::erreurs::{ErreurNord, SituationHttp, statut_http};
-    use nos_north::restconf::decouverte::capacites_restconf;
-    use nos_north::restconf::donnees::{ReponseRestconf, RequeteRestconf, traiter};
-    use nos_north::restconf::requete::{
-        Contenu, ElementChamps, GenreCible, MethodeHttp, ParametresRequete, PositionInsertion,
-        analyser,
+    use nos_data::merge::{DefaultOperation, Edition, apply_edition};
+    use nos_data::path::DataPath;
+    use nos_data::tree::{DataTree, IdDatastore};
+    use nos_north::errors::{NorthError, SituationHttp, status_http};
+    use nos_north::restconf::data::{RestconfRequest, RestconfResponse, process};
+    use nos_north::restconf::discovery::capabilities_restconf;
+    use nos_north::restconf::request::{
+        Content, FieldItem, HttpMethod, PositionInsertion, RequestParameters, TargetKind, parse,
     };
     use nos_north::tls::{
-        ActionAcces, Authentificateur, CibleNord, Coeur, ContextePortes, Datastore,
-        EtatConfirmationNord, FuturCoeur, Identite, LimitesPortes, Methode, ModificationNord,
-        OptionsCommitNord, PlanNord, Porte, ResultatCommitNord, VerrouNord, VersionLue,
+        AccessAction, Authenticator, Core, Datastore, FutureCore, Identity, Listener,
+        ListenerLimits, ListenersContext, Method, NorthCommitOptions, NorthConfirmationState,
+        NorthPlan, NorthboundCommitResult, NorthboundLock, NorthboundModification,
+        NorthboundTarget, ReadVersion,
     };
-    use nos_store::historique::ResumeCommit;
-    use nos_store::moteur::{IdEquipement, NumeroCommit};
-    use nos_txn::plan::{CibleModification, EmpreintePlan, Plan};
-    use nos_txn::suivi::IdTransaction;
-    use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+    use nos_store::engine::{CommitNumber, DeviceId};
+    use nos_store::history_log::CommitSummary;
+    use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint};
+    use nos_txn::tracked::IdTransaction;
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use proptest::prelude::{ProptestConfig, prop_assert, proptest};
     use serde_json::Value;
 
-    // ------------------------------------------------------------------ modèle d'exemple
+    // ------------------------------------------------------------------ example model
 
-    /// Modèle écrit pour ces tests : leaf à `default` (écrite et jamais écrite), leaf `config false`
-    /// (avec et sans `default`), container `config false`, list `ordered-by user`, list
-    /// `ordered-by system`, leaf-list `ordered-by user`, containers imbriqués sur 4 niveaux.
-    const MODELE: &str = r#"
+    /// Model written for these tests: leaf with `default` (written and never written), leaf `config false`
+    /// (with and without `default`), container `config false`, list `ordered-by user`, list
+    /// `ordered-by system`, leaf-list `ordered-by user`, nested containers over 4 levels.
+    const MODEL: &str = r#"
 module ex-req {
   yang-version 1.1;
   namespace "urn:nos:test:requete";
@@ -93,29 +93,29 @@ module ex-req {
 
     const JSON: &str = "application/yang-data+json";
     const XML: &str = "application/yang-data+xml";
-    const NS_DEFAUT_XML: &str = "urn:ietf:params:xml:ns:netconf:default:1.0";
-    const ATTRIBUT_DEFAUT_JSON: &str = "ietf-netconf-with-defaults:default";
+    const NS_DEFAULT_XML: &str = "urn:ietf:params:xml:ns:netconf:default:1.0";
+    const DEFAULT_ATTRIBUTE_JSON: &str = "ietf-netconf-with-defaults:default";
 
-    fn schema() -> Arc<ContexteYang> {
-        let b = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(MODELE, FormatSource::Yang)
+    fn schema() -> Arc<YangContext> {
+        let b = ContextBuilder::new()
+            .add_module_text(MODEL, FormatSource::Yang)
             .expect("module ex-req");
-        Arc::new(b.compiler().expect("compilation du schéma de test"))
+        Arc::new(b.compile().expect("compilation du schéma de test"))
     }
 
-    fn ch(texte: &str) -> CheminDonnees {
-        CheminDonnees::analyser(texte).expect("chemin de test")
+    fn cur_path(text: &str) -> DataPath {
+        DataPath::parse(text).expect("chemin de test")
     }
 
-    fn txt(a: &mut ArbreDonnees, chemin: &str, valeur: &str) {
-        a.definir_texte(&ch(chemin), valeur).expect(chemin);
+    fn txt(a: &mut DataTree, path: &str, value: &str) {
+        a.define_text(&cur_path(path), value).expect(path);
     }
 
-    /// Configuration et état de départ. `mtu` est écrite **à sa valeur par défaut** ; `delai` n'est
-    /// jamais écrite ; `etat` (config false, défaut `up`) est présente dans l'état à sa valeur par
-    /// défaut.
-    fn donnees_initiales(schema: &Arc<ContexteYang>) -> (ArbreDonnees, ArbreDonnees) {
-        let mut c = ArbreDonnees::nouveau(Arc::clone(schema));
+    /// Starting configuration and state. `mtu` is written **at its
+    /// default value**; `timeout` is never written; `state` (config false,
+    /// default `up`) is present in the state at its default value.
+    fn data_initial(schema: &Arc<YangContext>) -> (DataTree, DataTree) {
+        let mut c = DataTree::new(Arc::clone(schema));
         txt(&mut c, "/ex-req:top/name", "r1");
         txt(&mut c, "/ex-req:top/mtu", "1500");
         txt(&mut c, "/ex-req:top/descr", "d");
@@ -125,620 +125,618 @@ module ex-req {
         txt(&mut c, "/ex-req:top/item[name='a']/val", "1");
         txt(&mut c, "/ex-req:top/item[name='b']/val", "2");
         txt(&mut c, "/ex-req:top/item[name='d']/val", "4");
-        c.creer(&ch("/ex-req:top/sys[name='s1']")).expect("sys");
-        c.creer(&ch("/ex-req:top/tag[.='x']")).expect("tag x");
-        c.creer(&ch("/ex-req:top/tag[.='y']")).expect("tag y");
-        let mut e = ArbreDonnees::nouveau(Arc::clone(schema));
+        c.create(&cur_path("/ex-req:top/sys[name='s1']"))
+            .expect("sys");
+        c.create(&cur_path("/ex-req:top/tag[.='x']"))
+            .expect("tag x");
+        c.create(&cur_path("/ex-req:top/tag[.='y']"))
+            .expect("tag y");
+        let mut e = DataTree::new(Arc::clone(schema));
         txt(&mut e, "/ex-req:top/etat", "up");
         txt(&mut e, "/ex-req:top/compteur", "5");
         txt(&mut e, "/ex-req:top/stats/rx", "7");
         (c, e)
     }
 
-    /// Noms des entrées de `item`, dans l'ordre de l'arbre.
-    fn noms_items(a: &ArbreDonnees) -> Vec<String> {
-        let Some(top) = a.obtenir(&ch("/ex-req:top")) else {
+    /// Names of the entries of `item`, in tree order.
+    fn item_names(a: &DataTree) -> Vec<String> {
+        let Some(top) = a.obtain(&cur_path("/ex-req:top")) else {
             return Vec::new();
         };
-        top.enfants()
+        top.children()
             .iter()
-            .filter(|e| e.nom() == "item")
+            .filter(|e| e.name() == "item")
             .filter_map(|e| {
-                e.enfants()
+                e.children()
                     .iter()
-                    .find(|c| c.nom() == "name")
-                    .and_then(|c| c.valeur().map(|v| v.canonique()))
+                    .find(|c| c.name() == "name")
+                    .and_then(|c| c.value().map(|v| v.canonical_form()))
             })
             .collect()
     }
 
-    /// Valeurs de la liste de feuilles `tag`, dans l'ordre de l'arbre.
-    fn valeurs_tags(a: &ArbreDonnees) -> Vec<String> {
-        let Some(top) = a.obtenir(&ch("/ex-req:top")) else {
+    /// Values of the leaf-list `tag`, in tree order.
+    fn tags_values(a: &DataTree) -> Vec<String> {
+        let Some(top) = a.obtain(&cur_path("/ex-req:top")) else {
             return Vec::new();
         };
-        top.enfants()
+        top.children()
             .iter()
-            .filter(|e| e.nom() == "tag")
-            .filter_map(|e| e.valeur().map(|v| v.canonique()))
+            .filter(|e| e.name() == "tag")
+            .filter_map(|e| e.value().map(|v| v.canonical_form()))
             .collect()
     }
 
-    // ------------------------------------------------------------------ cœur en mémoire
+    // ------------------------------------------------------------------ in-memory core
 
-    struct EtatFaux {
-        config: ArbreDonnees,
-        etat: ArbreDonnees,
-        attente: Option<ArbreDonnees>,
+    struct FakeState {
+        config: DataTree,
+        state: DataTree,
+        waiting: Option<DataTree>,
     }
 
-    struct CoeurFaux {
-        schema: Arc<ContexteYang>,
-        etat: Mutex<EtatFaux>,
+    struct FalseCore {
+        schema: Arc<YangContext>,
+        state: Mutex<FakeState>,
     }
 
-    fn inutilise<T>() -> FuturCoeur<'static, T> {
+    fn unused<T>() -> FutureCore<'static, T> {
         Box::pin(async {
-            Err(ErreurNord::Usage {
+            Err(NorthError::Usage {
                 message: "non utilisé par ces tests".to_owned(),
             })
         })
     }
 
-    fn extraire_cible(arbre: &ArbreDonnees, cible: &CibleNord) -> Option<ArbreDonnees> {
-        match cible {
-            CibleNord::Equipement { .. } => None,
-            CibleNord::Serveur(c) => {
-                if c.est_racine() {
-                    Some(arbre.clone())
+    fn extract_target(tree: &DataTree, target: &NorthboundTarget) -> Option<DataTree> {
+        match target {
+            NorthboundTarget::Device { .. } => None,
+            NorthboundTarget::Server(c) => {
+                if c.is_root() {
+                    Some(tree.clone())
                 } else {
-                    arbre
-                        .obtenir(c)
-                        .map(|_| arbre.extraire(std::slice::from_ref(c)))
+                    tree.obtain(c)
+                        .map(|_| tree.extract(std::slice::from_ref(c)))
                 }
             }
         }
     }
 
-    impl CoeurFaux {
-        fn nouveau() -> CoeurFaux {
+    impl FalseCore {
+        fn new() -> FalseCore {
             let schema = schema();
-            let (config, etat) = donnees_initiales(&schema);
-            CoeurFaux {
+            let (config, state) = data_initial(&schema);
+            FalseCore {
                 schema,
-                etat: Mutex::new(EtatFaux {
+                state: Mutex::new(FakeState {
                     config,
-                    etat,
-                    attente: None,
+                    state,
+                    waiting: None,
                 }),
             }
         }
 
-        fn verrou(&self) -> MutexGuard<'_, EtatFaux> {
-            self.etat.lock().expect("verrou du cœur de test")
+        fn lock(&self) -> MutexGuard<'_, FakeState> {
+            self.state.lock().expect("verrou du cœur de test")
         }
 
-        fn config(&self) -> ArbreDonnees {
-            self.verrou().config.clone()
+        fn config(&self) -> DataTree {
+            self.lock().config.clone()
         }
 
-        fn preparer(&self, modifications: &[ModificationNord]) -> Result<PlanNord, ErreurNord> {
-            let mut etat = self.verrou();
-            let mut copie = etat.config.clone();
+        fn prepare(
+            &self,
+            modifications: &[NorthboundModification],
+        ) -> Result<NorthPlan, NorthError> {
+            let mut state = self.lock();
+            let mut copy = state.config.clone();
             for m in modifications {
-                match &m.cible {
-                    CibleModification::Edition(e) => {
-                        appliquer_edition(&mut copie, e, OperationParDefaut::Fusion)
-                            .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+                match &m.target {
+                    ModificationTarget::Edition(e) => {
+                        apply_edition(&mut copy, e, DefaultOperation::Merge)
+                            .map_err(|e| NorthError::Data(Box::new(e)))?;
                     }
-                    CibleModification::Voulue(b) => copie = b.clone(),
+                    ModificationTarget::Wanted(b) => copy = b.clone(),
                 }
             }
-            etat.attente = Some(copie.clone());
-            let empreinte = EmpreintePlan::depuis_octets([0; 32]);
+            state.waiting = Some(copy.clone());
+            let fingerprint = PlanFingerprint::from_bytes([0; 32]);
             let plan = Plan {
-                id: IdTransaction::nouveau(),
-                equipement: IdEquipement::nouveau("serveur").expect("identifiant"),
-                version_base: NumeroCommit(1),
-                cible: IdDatastore::Running,
-                difference: Difference::vide(Arc::clone(&self.schema)),
-                voulue: copie,
-                edition_envoyee: Edition::nouvelle(Arc::clone(&self.schema)),
-                charge: Vec::new(),
-                etapes: Vec::new(),
-                empreinte,
-                operation_defaut: OperationParDefaut::Fusion,
-                empreinte_schema: self.schema.empreinte(),
-                mode_defauts: ModeDefauts::Explicite,
+                id: IdTransaction::new(),
+                device: DeviceId::new("serveur").expect("identifiant"),
+                version_base: CommitNumber(1),
+                target: IdDatastore::Running,
+                difference: Difference::empty(Arc::clone(&self.schema)),
+                desired: copy,
+                revision_sent: Edition::new_value(Arc::clone(&self.schema)),
+                load: Vec::new(),
+                steps: Vec::new(),
+                fingerprint,
+                default_operation: DefaultOperation::Merge,
+                fingerprint_schema: self.schema.fingerprint(),
+                defaults_mode: DefaultMode::Explicit,
             };
-            Ok(PlanNord {
+            Ok(NorthPlan {
                 plan,
-                empreinte,
-                equipements: Vec::new(),
-                vide: false,
+                fingerprint,
+                devices: Vec::new(),
+                empty: false,
             })
         }
     }
 
-    impl Coeur for CoeurFaux {
-        fn schema_serveur(&self) -> Arc<ContexteYang> {
+    impl Core for FalseCore {
+        fn schema_server(&self) -> Arc<YangContext> {
             Arc::clone(&self.schema)
         }
 
-        fn schema_equipement(&self, _id: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
-            inutilise()
+        fn schema_device(&self, _id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
+            unused()
         }
 
-        fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
+        fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
             Box::pin(async { Ok(Vec::new()) })
         }
 
-        fn lire_config(
+        fn read_config(
             &self,
-            _identite: &Identite,
+            _identity: &Identity,
             _datastore: Datastore,
-            cible: &CibleNord,
-            _version: VersionLue,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            let r = extraire_cible(&self.verrou().config, cible);
+            target: &NorthboundTarget,
+            _version: ReadVersion,
+        ) -> FutureCore<'_, Option<DataTree>> {
+            let r = extract_target(&self.lock().config, target);
             Box::pin(async move { Ok(r) })
         }
 
-        fn lire_etat(
+        fn read_state(
             &self,
-            _identite: &Identite,
-            cible: &CibleNord,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            let r = extraire_cible(&self.verrou().etat, cible);
+            _identity: &Identity,
+            target: &NorthboundTarget,
+        ) -> FutureCore<'_, Option<DataTree>> {
+            let r = extract_target(&self.lock().state, target);
             Box::pin(async move { Ok(r) })
         }
 
-        fn preparer_plan(
+        fn prepare_plan(
             &self,
-            _identite: &Identite,
-            modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, PlanNord> {
-            let r = self.preparer(&modifications);
+            _identity: &Identity,
+            modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, NorthPlan> {
+            let r = self.prepare(&modifications);
             Box::pin(async move { r })
         }
 
-        fn preparer_plan_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, PlanNord> {
-            inutilise()
+        fn prepare_candidate_plan(&self, _identity: &Identity) -> FutureCore<'_, NorthPlan> {
+            unused()
         }
 
-        fn appliquer_plan(
+        fn apply_plan(
             &self,
-            _identite: &Identite,
-            plan: &PlanNord,
-            _options: &OptionsCommitNord,
-        ) -> FuturCoeur<'_, ResultatCommitNord> {
-            let mut etat = self.verrou();
-            if let Some(a) = etat.attente.take() {
-                etat.config = a;
+            _identity: &Identity,
+            plan: &NorthPlan,
+            _options: &NorthCommitOptions,
+        ) -> FutureCore<'_, NorthboundCommitResult> {
+            let mut state = self.lock();
+            if let Some(a) = state.waiting.take() {
+                state.config = a;
             }
-            let r = ResultatCommitNord {
+            let r = NorthboundCommitResult {
                 transaction: plan.plan.id,
                 version: None,
-                plan_texte: None,
+                plan_text: None,
             };
             Box::pin(async move { Ok(r) })
         }
 
-        fn modifier_candidate(
+        fn modify_candidate(
             &self,
-            _identite: &Identite,
-            _modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, ()> {
-            inutilise()
+            _identity: &Identity,
+            _modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, ()> {
+            unused()
         }
 
-        fn valider(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
+        fn validate(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
             Box::pin(async { Ok(()) })
         }
 
-        fn annuler_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, ()> {
-            inutilise()
+        fn cancel_candidate(&self, _identity: &Identity) -> FutureCore<'_, ()> {
+            unused()
         }
 
-        fn poser_verrou(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
-            inutilise()
+        fn set_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
+            unused()
         }
 
-        fn liberer_verrou(
-            &self,
-            _identite: &Identite,
-            _datastore: Datastore,
-        ) -> FuturCoeur<'_, ()> {
-            inutilise()
+        fn release_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
+            unused()
         }
 
-        fn session_terminee(&self, _session: u32) -> FuturCoeur<'_, ()> {
+        fn session_terminated(&self, _session: u32) -> FutureCore<'_, ()> {
             Box::pin(async { Ok(()) })
         }
 
-        fn tenant_verrou(&self, _datastore: Datastore) -> FuturCoeur<'_, Option<VerrouNord>> {
+        fn holding_lock(&self, _datastore: Datastore) -> FutureCore<'_, Option<NorthboundLock>> {
             Box::pin(async { Ok(None) })
         }
 
-        fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
+        fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
             Box::pin(async { Ok(None) })
         }
 
-        fn confirmer(&self, _identite: &Identite, _persist_id: Option<&str>) -> FuturCoeur<'_, ()> {
-            inutilise()
+        fn confirm(&self, _identity: &Identity, _persist_id: Option<&str>) -> FutureCore<'_, ()> {
+            unused()
         }
 
-        fn annuler_confirmation(
+        fn cancel_confirmation(
             &self,
-            _identite: &Identite,
+            _identity: &Identity,
             _persist_id: Option<&str>,
-        ) -> FuturCoeur<'_, ()> {
-            inutilise()
+        ) -> FutureCore<'_, ()> {
+            unused()
         }
 
-        fn executer_operation(
+        fn execute_operation(
             &self,
-            _identite: &Identite,
-            _equipement: Option<&IdEquipement>,
-            _entree: ArbreOperation,
-        ) -> FuturCoeur<'_, Option<ArbreOperation>> {
-            inutilise()
+            _identity: &Identity,
+            _device: Option<&DeviceId>,
+            _entry: OperationTree,
+        ) -> FutureCore<'_, Option<OperationTree>> {
+            unused()
         }
 
-        fn source_module(&self, _nom: &str, _revision: Option<&str>) -> FuturCoeur<'_, String> {
-            inutilise()
+        fn source_module(&self, _name: &str, _revision: Option<&str>) -> FutureCore<'_, String> {
+            unused()
         }
 
-        fn historique(
+        fn history_log(
             &self,
-            _identite: &Identite,
-            _limite: usize,
-        ) -> FuturCoeur<'_, Vec<ResumeCommit>> {
+            _identity: &Identity,
+            _limit: usize,
+        ) -> FutureCore<'_, Vec<CommitSummary>> {
             Box::pin(async { Ok(Vec::new()) })
         }
 
-        fn autoriser(
+        fn authorize(
             &self,
-            _identite: &Identite,
-            _action: ActionAcces,
-            _cible: &CibleNord,
-        ) -> Result<(), ErreurNord> {
+            _identity: &Identity,
+            _action: AccessAction,
+            _target: &NorthboundTarget,
+        ) -> Result<(), NorthError> {
             Ok(())
         }
     }
 
-    struct AuthFausse;
+    struct FalseAuth;
 
-    fn refus_auth() -> ErreurNord {
-        ErreurNord::Usage {
+    fn auth_denial() -> NorthError {
+        NorthError::Usage {
             message: "authentification non utilisée par ces tests".to_owned(),
         }
     }
 
-    impl Authentificateur for AuthFausse {
-        fn verifier_mot_de_passe(
+    impl Authenticator for FalseAuth {
+        fn verify_password(
             &self,
-            _nom: &str,
-            _mot_de_passe: &str,
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(refus_auth())
+            _name: &str,
+            _password: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(auth_denial())
         }
 
-        fn verifier_cle_publique(
+        fn verify_public_key(
             &self,
-            _nom: &str,
-            _cle_openssh: &str,
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(refus_auth())
+            _name: &str,
+            _openssh_key: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(auth_denial())
         }
 
-        fn identite_depuis_certificat(
+        fn identity_from_certificate(
             &self,
             _der: &[u8],
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(refus_auth())
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(auth_denial())
         }
     }
 
-    struct Banc {
-        coeur: Arc<CoeurFaux>,
-        contexte: ContextePortes,
+    struct Bench {
+        core: Arc<FalseCore>,
+        context: ListenersContext,
     }
 
-    fn banc() -> Banc {
-        let coeur = Arc::new(CoeurFaux::nouveau());
-        let contexte = ContextePortes::nouveau(
-            Arc::clone(&coeur) as Arc<dyn Coeur>,
-            Arc::new(AuthFausse),
-            LimitesPortes::default(),
+    fn bench() -> Bench {
+        let core = Arc::new(FalseCore::new());
+        let context = ListenersContext::new(
+            Arc::clone(&core) as Arc<dyn Core>,
+            Arc::new(FalseAuth),
+            ListenerLimits::default(),
         );
-        Banc { coeur, contexte }
+        Bench { core, context }
     }
 
-    fn identite() -> Identite {
-        Identite::nouvelle(
+    fn identity() -> Identity {
+        Identity::new_value(
             "alice",
-            Methode::MotDePasse,
+            Method::Password,
             IpAddr::from([192, 0, 2, 7]),
-            Porte::Restconf,
+            Listener::Restconf,
         )
     }
 
-    impl Banc {
-        async fn envoyer(
+    impl Bench {
+        async fn send(
             &self,
-            methode: MethodeHttp,
+            method: HttpMethod,
             uri: &str,
-            corps: Option<&str>,
+            body: Option<&str>,
             accept: &str,
-        ) -> ReponseRestconf {
-            let mut en_tetes = vec![("Accept".to_owned(), accept.to_owned())];
-            if corps.is_some() {
-                en_tetes.push(("Content-Type".to_owned(), JSON.to_owned()));
+        ) -> RestconfResponse {
+            let mut in_headers = vec![("Accept".to_owned(), accept.to_owned())];
+            if body.is_some() {
+                in_headers.push(("Content-Type".to_owned(), JSON.to_owned()));
             }
-            let requete = RequeteRestconf {
-                methode,
+            let request = RestconfRequest {
+                method,
                 uri: uri.to_owned(),
-                en_tetes,
-                corps: corps.map(|c| c.as_bytes().to_vec()).unwrap_or_default(),
-                identite: identite(),
+                in_headers,
+                body: body.map(|c| c.as_bytes().to_vec()).unwrap_or_default(),
+                identity: identity(),
             };
-            traiter(&self.contexte, &requete).await
+            process(&self.context, &request).await
         }
 
-        async fn get(&self, uri: &str) -> ReponseRestconf {
-            self.envoyer(MethodeHttp::Get, uri, None, JSON).await
+        async fn get(&self, uri: &str) -> RestconfResponse {
+            self.send(HttpMethod::Get, uri, None, JSON).await
         }
 
-        async fn get_xml(&self, uri: &str) -> ReponseRestconf {
-            self.envoyer(MethodeHttp::Get, uri, None, XML).await
+        async fn get_xml(&self, uri: &str) -> RestconfResponse {
+            self.send(HttpMethod::Get, uri, None, XML).await
         }
 
-        async fn post(&self, uri: &str, corps: &str) -> ReponseRestconf {
-            self.envoyer(MethodeHttp::Post, uri, Some(corps), JSON)
-                .await
+        async fn post(&self, uri: &str, body: &str) -> RestconfResponse {
+            self.send(HttpMethod::Post, uri, Some(body), JSON).await
         }
 
-        async fn put(&self, uri: &str, corps: &str) -> ReponseRestconf {
-            self.envoyer(MethodeHttp::Put, uri, Some(corps), JSON).await
+        async fn put(&self, uri: &str, body: &str) -> RestconfResponse {
+            self.send(HttpMethod::Put, uri, Some(body), JSON).await
         }
     }
 
-    // ------------------------------------------------------------------ aides de lecture
+    // ------------------------------------------------------------------ reading helpers
 
-    fn texte(r: &ReponseRestconf) -> String {
-        String::from_utf8_lossy(&r.corps).into_owned()
+    fn text(r: &RestconfResponse) -> String {
+        String::from_utf8_lossy(&r.body).into_owned()
     }
 
-    fn ok(r: &ReponseRestconf) {
-        assert_eq!(r.statut, 200, "corps : {}", texte(r));
+    fn ok(r: &RestconfResponse) {
+        assert_eq!(r.status, 200, "corps : {}", text(r));
     }
 
-    fn json(r: &ReponseRestconf) -> Value {
-        serde_json::from_slice(&r.corps)
-            .unwrap_or_else(|e| panic!("corps JSON illisible ({e}) : {}", texte(r)))
+    fn json(r: &RestconfResponse) -> Value {
+        serde_json::from_slice(&r.body)
+            .unwrap_or_else(|e| panic!("corps JSON illisible ({e}) : {}", text(r)))
     }
 
-    /// L'objet du conteneur `top` d'une réponse de `GET /restconf/data/ex-req:top`.
-    fn top(r: &ReponseRestconf) -> Value {
+    /// The object of the container `top` of a response from `GET /restconf/data/example-req:top`.
+    fn top(r: &RestconfResponse) -> Value {
         ok(r);
         json(r)
             .get("ex-req:top")
             .cloned()
-            .unwrap_or_else(|| panic!("pas de membre ex-req:top : {}", texte(r)))
+            .unwrap_or_else(|| panic!("pas de membre ex-req:top : {}", text(r)))
     }
 
-    fn a(v: &Value, cle: &str) -> bool {
-        v.get(cle).is_some()
+    fn a(v: &Value, key: &str) -> bool {
+        v.get(key).is_some()
     }
 
-    fn contient_nom(r: &ReponseRestconf, nom: &str) -> bool {
-        texte(r).contains(&format!("\"{nom}\""))
+    fn contains_name(r: &RestconfResponse, name: &str) -> bool {
+        text(r).contains(&format!("\"{name}\""))
     }
 
-    fn etiquette(r: &ReponseRestconf) -> String {
+    fn label(r: &RestconfResponse) -> String {
         json(r)["ietf-restconf:errors"]["error"][0]["error-tag"]
             .as_str()
             .unwrap_or("")
             .to_owned()
     }
 
-    fn est_erreur_400(r: &Result<ParametresRequete, ErreurNord>) -> bool {
+    fn is_error_400(r: &Result<RequestParameters, NorthError>) -> bool {
         match r {
-            Err(ErreurNord::Protocole { etiquette, .. }) => {
-                statut_http(*etiquette, SituationHttp::Generale) == 400
+            Err(NorthError::Protocol { label, .. }) => {
+                status_http(*label, SituationHttp::General) == 400
             }
             _ => false,
         }
     }
 
-    fn analyse_get(requete: &str) -> Result<ParametresRequete, ErreurNord> {
-        analyser(requete, MethodeHttp::Get, GenreCible::Donnees)
+    fn parse_get(request: &str) -> Result<RequestParameters, NorthError> {
+        parse(request, HttpMethod::Get, TargetKind::Data)
     }
 
-    fn refus_get(requete: &str) {
-        let r = analyse_get(requete);
-        assert!(est_erreur_400(&r), "« {requete} » doit donner 400 : {r:?}");
+    fn get_denial(request: &str) {
+        let r = parse_get(request);
+        assert!(is_error_400(&r), "« {request} » doit donner 400 : {r:?}");
     }
 
-    fn refus(requete: &str, methode: MethodeHttp, genre: GenreCible) {
-        let r = analyser(requete, methode, genre);
+    fn denial(request: &str, method: HttpMethod, kind: TargetKind) {
+        let r = parse(request, method, kind);
         assert!(
-            est_erreur_400(&r),
-            "« {requete} » ({methode:?}, {genre:?}) doit donner 400 : {r:?}"
+            is_error_400(&r),
+            "« {request} » ({method:?}, {kind:?}) doit donner 400 : {r:?}"
         );
     }
 
-    fn accepte_get(requete: &str) -> ParametresRequete {
-        match analyse_get(requete) {
+    fn accepted_get(request: &str) -> RequestParameters {
+        match parse_get(request) {
             Ok(p) => p,
-            Err(e) => panic!("« {requete} » doit être accepté : {e:?}"),
+            Err(e) => panic!("« {request} » doit être accepté : {e:?}"),
         }
     }
 
-    fn ec(chemin: &[&str], sous: Vec<ElementChamps>) -> ElementChamps {
-        ElementChamps {
-            chemin: chemin.iter().map(|s| (*s).to_owned()).collect(),
-            sous,
+    fn ec(path: &[&str], sub: Vec<FieldItem>) -> FieldItem {
+        FieldItem {
+            path: path.iter().map(|s| (*s).to_owned()).collect(),
+            sub,
         }
     }
 
-    /// Noms des balises XML de nom local `element` (préfixe ignoré), texte complet de chaque balise
-    /// ouvrante.
-    fn balises_xml(xml: &str, element: &str) -> Vec<String> {
+    /// Names of the XML tags with local name `element` (prefix
+    /// ignored), full text of each opening tag.
+    fn xml_tags(xml: &str, element: &str) -> Vec<String> {
         xml.split('<')
             .skip(1)
-            .filter_map(|morceau| morceau.split_once('>').map(|(balise, _)| balise))
-            .filter(|balise| {
-                let nom = balise
+            .filter_map(|chunk| chunk.split_once('>').map(|(tag, _)| tag))
+            .filter(|tag| {
+                let name = tag
                     .split(|c: char| c.is_whitespace() || c == '/')
                     .next()
                     .unwrap_or("");
-                nom.rsplit(':').next() == Some(element)
+                name.rsplit(':').next() == Some(element)
             })
             .map(str::to_owned)
             .collect()
     }
 
-    /// Préfixes liés à l'espace de noms de l'attribut `default` de RFC 6243.
-    fn prefixes_defaut(xml: &str) -> Vec<String> {
+    /// Prefixes bound to the namespace of the attribute `default` of RFC 6243.
+    fn default_prefixes(xml: &str) -> Vec<String> {
         xml.split("xmlns:")
             .skip(1)
-            .filter_map(|reste| {
-                let (prefixe, suite) = reste.split_once('=')?;
-                let suite = suite.trim_start_matches(['"', '\'']);
-                suite.starts_with(NS_DEFAUT_XML).then(|| prefixe.to_owned())
+            .filter_map(|remains| {
+                let (path_prefix, sequence) = remains.split_once('=')?;
+                let sequence = sequence.trim_start_matches(['"', '\'']);
+                sequence
+                    .starts_with(NS_DEFAULT_XML)
+                    .then(|| path_prefix.to_owned())
             })
             .collect()
     }
 
-    fn balise_marquee_defaut(xml: &str, balise: &str) -> bool {
-        prefixes_defaut(xml).iter().any(|p| {
-            balise.contains(&format!("{p}:default=\"true\""))
-                || balise.contains(&format!("{p}:default='true'"))
+    fn default_marked_tag(xml: &str, tag: &str) -> bool {
+        default_prefixes(xml).iter().any(|p| {
+            tag.contains(&format!("{p}:default=\"true\""))
+                || tag.contains(&format!("{p}:default='true'"))
         })
     }
 
-    // ================================================================== règles générales (§4.8, §5.1)
+    // ================================================================== general rules (§4.8, §5.1)
 
     #[test]
-    fn requete_parametre_double_400() {
+    fn request_parameter_double_400() {
         // exigence: RFC8040-4.8-MUST-1
-        refus_get("depth=1&depth=2");
-        refus_get("depth=1&depth=1");
-        refus_get("content=all&content=config");
-        refus_get("fields=name&fields=mtu");
-        refus_get("with-defaults=trim&with-defaults=trim");
-        refus(
+        get_denial("depth=1&depth=2");
+        get_denial("depth=1&depth=1");
+        get_denial("content=all&content=config");
+        get_denial("fields=name&fields=mtu");
+        get_denial("with-defaults=trim&with-defaults=trim");
+        denial(
             "insert=first&insert=last",
-            MethodeHttp::Post,
-            GenreCible::Donnees,
+            HttpMethod::Post,
+            TargetKind::Data,
         );
-        // un paramètre unique reste accepté
-        assert_eq!(accepte_get("depth=2").profondeur, Some(2));
+        // a single parameter remains accepted
+        assert_eq!(accepted_get("depth=2").depth, Some(2));
     }
 
     #[test]
-    fn requete_parametre_inconnu_400() {
+    fn request_parameter_unknown_400() {
         // exigence: RFC8040-4.8-MUST-2
-        refus_get("foo=1");
-        refus_get("foo");
-        refus_get("depth=1&foo=1");
-        refus_get("foo=1&depth=1");
-        refus("foo=1", MethodeHttp::Post, GenreCible::Donnees);
-        refus("foo=1", MethodeHttp::Get, GenreCible::Decouverte);
-        assert_eq!(accepte_get("content=config").contenu, Contenu::Config);
+        get_denial("foo=1");
+        get_denial("foo");
+        get_denial("depth=1&foo=1");
+        get_denial("foo=1&depth=1");
+        denial("foo=1", HttpMethod::Post, TargetKind::Data);
+        denial("foo=1", HttpMethod::Get, TargetKind::Discovery);
+        assert_eq!(accepted_get("content=config").content, Content::Config);
     }
 
     #[test]
-    fn requete_parametre_interdit_pour_la_methode() {
+    fn request_parameter_forbidden_for_method() {
         // exigence: RFC8040-4.8-MUST-2
-        // paramètre connu mais interdit pour la méthode
-        refus("insert=first", MethodeHttp::Get, GenreCible::Donnees);
-        refus("insert=first", MethodeHttp::Head, GenreCible::Donnees);
-        refus(
+        // parameter known but forbidden for the method
+        denial("insert=first", HttpMethod::Get, TargetKind::Data);
+        denial("insert=first", HttpMethod::Head, TargetKind::Data);
+        denial(
             "point=/restconf/data/ex-req:top/item=a",
-            MethodeHttp::Get,
-            GenreCible::Donnees,
+            HttpMethod::Get,
+            TargetKind::Data,
         );
-        refus("depth=1", MethodeHttp::Put, GenreCible::Donnees);
-        refus("depth=1", MethodeHttp::Delete, GenreCible::Donnees);
-        refus("content=config", MethodeHttp::Delete, GenreCible::Donnees);
-        refus("with-defaults=trim", MethodeHttp::Put, GenreCible::Donnees);
-        // les ressources de découverte n'acceptent que depth et fields
-        refus("content=all", MethodeHttp::Get, GenreCible::Decouverte);
-        refus(
-            "with-defaults=trim",
-            MethodeHttp::Get,
-            GenreCible::Decouverte,
-        );
-        refus("insert=first", MethodeHttp::Get, GenreCible::Decouverte);
-        // contre-épreuve : les mêmes paramètres sont permis là où le contrat les permet
-        assert!(analyser("insert=first", MethodeHttp::Post, GenreCible::Donnees).is_ok());
-        assert!(analyser("insert=first", MethodeHttp::Put, GenreCible::Donnees).is_ok());
+        denial("depth=1", HttpMethod::Put, TargetKind::Data);
+        denial("depth=1", HttpMethod::Delete, TargetKind::Data);
+        denial("content=config", HttpMethod::Delete, TargetKind::Data);
+        denial("with-defaults=trim", HttpMethod::Put, TargetKind::Data);
+        // the discovery resources accept only depth and fields
+        denial("content=all", HttpMethod::Get, TargetKind::Discovery);
+        denial("with-defaults=trim", HttpMethod::Get, TargetKind::Discovery);
+        denial("insert=first", HttpMethod::Get, TargetKind::Discovery);
+        // counter-check: the same parameters are allowed where the contract permits them
+        assert!(parse("insert=first", HttpMethod::Post, TargetKind::Data).is_ok());
+        assert!(parse("insert=first", HttpMethod::Put, TargetKind::Data).is_ok());
         assert!(
-            analyser(
+            parse(
                 "depth=2&fields=name",
-                MethodeHttp::Get,
-                GenreCible::Decouverte
+                HttpMethod::Get,
+                TargetKind::Discovery
             )
             .is_ok()
         );
-        assert!(analyser("depth=2", MethodeHttp::Head, GenreCible::Donnees).is_ok());
+        assert!(parse("depth=2", HttpMethod::Head, TargetKind::Data).is_ok());
     }
 
     #[tokio::test]
-    async fn requete_parametres_de_flux_refuses() {
+    async fn request_stream_parameters_refused() {
         // exigence: RFC8040-4.8-MUST-2
-        refus_get("filter=/ex-req:top");
-        refus_get("start-time=2024-01-01T00:00:00Z");
-        refus_get("stop-time=2024-01-01T00:00:00Z");
-        refus_get("depth=1&filter=x");
-        // sur la ressource /restconf/data, la porte répond 400
-        let b = banc();
+        get_denial("filter=/ex-req:top");
+        get_denial("start-time=2024-01-01T00:00:00Z");
+        get_denial("stop-time=2024-01-01T00:00:00Z");
+        get_denial("depth=1&filter=x");
+        // on the resource /restconf/data, the listener answers 400
+        let b = bench();
         for q in [
             "filter=%2Fex-req%3Atop",
             "start-time=2024-01-01T00:00:00Z",
             "stop-time=2024-01-01T00:00:00Z",
         ] {
             let r = b.get(&format!("/restconf/data?{q}")).await;
-            assert_eq!(r.statut, 400, "« {q} » : {}", texte(&r));
+            assert_eq!(r.status, 400, "« {q} » : {}", text(&r));
         }
     }
 
     #[test]
-    fn requete_valeur_encodee_pourcent() {
+    fn request_value_percent_encoded() {
         // exigence: RFC8040-5.1-MUST-2, RFC8040-5.1-MUST-3
-        // `%2F` est décodé en `/` avant la lecture du chemin de `fields`
-        assert_eq!(accepte_get("fields=a%2Fb"), accepte_get("fields=a/b"));
+        // `%2F` is decoded as `/` before the path of `fields` is read
+        assert_eq!(accepted_get("fields=a%2Fb"), accepted_get("fields=a/b"));
         assert_eq!(
-            accepte_get("fields=a%2Fb").champs,
+            accepted_get("fields=a%2Fb").fields,
             Some(vec![ec(&["a", "b"], Vec::new())])
         );
-        // `%3B` est un `;` (séparateur de sélecteurs)
-        assert_eq!(accepte_get("fields=a%3Bb"), accepte_get("fields=a;b"));
-        // `%31` est `1`
-        assert_eq!(accepte_get("depth=%31").profondeur, Some(1));
-        assert_eq!(accepte_get("content=%63onfig").contenu, Contenu::Config);
-        // encodages invalides : 400
-        refus_get("fields=a%zz");
-        refus_get("depth=%zz");
-        refus_get("fields=a%2");
-        refus_get("fields=a%");
+        // `%3B` is a `;` (selector separator)
+        assert_eq!(accepted_get("fields=a%3Bb"), accepted_get("fields=a;b"));
+        // `%31` is `1`
+        assert_eq!(accepted_get("depth=%31").depth, Some(1));
+        assert_eq!(accepted_get("content=%63onfig").content, Content::Config);
+        // invalid encodings: 400
+        get_denial("fields=a%zz");
+        get_denial("depth=%zz");
+        get_denial("fields=a%2");
+        get_denial("fields=a%");
     }
 
     #[tokio::test]
-    async fn requete_capacites_exactes() {
+    async fn request_exact_capabilities() {
         // exigence: RFC8040-5.1-MUST-1, RFC8040-9.1.1-MUST-1, NSO-NB-RCPARAM-09
-        let mut caps = capacites_restconf();
+        let mut caps = capabilities_restconf();
         caps.sort();
-        let mut attendues: Vec<String> = [
+        let mut expected_values: Vec<String> = [
             "urn:ietf:params:restconf:capability:defaults:1.0?basic-mode=explicit",
             "urn:ietf:params:restconf:capability:depth:1.0",
             "urn:ietf:params:restconf:capability:fields:1.0",
@@ -747,25 +745,25 @@ module ex-req {
         .into_iter()
         .map(str::to_owned)
         .collect();
-        attendues.sort();
-        assert_eq!(caps, attendues);
-        // pas de capacité de flux avant J7
+        expected_values.sort();
+        assert_eq!(caps, expected_values);
+        // no flow capability before J7
         for c in &caps {
             assert!(
                 !c.contains("filter") && !c.contains("replay") && !c.contains("start-time"),
                 "capacité annoncée trop tôt : {c}"
             );
         }
-        // tout paramètre annoncé est accepté ; ceux qui ne sont pas annoncés sont refusés
-        assert_eq!(accepte_get("depth=2").profondeur, Some(2));
-        assert!(accepte_get("fields=name").champs.is_some());
+        // every announced parameter is accepted; those not announced are refused
+        assert_eq!(accepted_get("depth=2").depth, Some(2));
+        assert!(accepted_get("fields=name").fields.is_some());
         assert_eq!(
-            accepte_get("with-defaults=trim").avec_defauts,
-            Some(ModeDefauts::Reduire)
+            accepted_get("with-defaults=trim").with_defaults,
+            Some(DefaultMode::Reduce)
         );
-        refus_get("filter=x");
-        refus_get("start-time=2024-01-01T00:00:00Z");
-        refus_get("replay");
+        get_denial("filter=x");
+        get_denial("start-time=2024-01-01T00:00:00Z");
+        get_denial("replay");
     }
 
     // ================================================================== content (§4.8.1)
@@ -773,15 +771,15 @@ module ex-req {
     #[tokio::test]
     async fn content_config() {
         // exigence: RFC8040-4.8.1-MUST-1, NSO-NB-RCPARAM-03
-        assert_eq!(accepte_get("content=config").contenu, Contenu::Config);
-        let b = banc();
+        assert_eq!(accepted_get("content=config").content, Content::Config);
+        let b = bench();
         let t = top(&b.get("/restconf/data/ex-req:top?content=config").await);
         assert!(a(&t, "name") && a(&t, "mtu") && a(&t, "descr") && a(&t, "item"));
         assert!(a(&t, "niveau1"));
-        for etat in ["etat", "compteur", "stats"] {
+        for state in ["etat", "compteur", "stats"] {
             assert!(
-                !a(&t, etat),
-                "donnée d'état « {etat} » avec content=config : {t}"
+                !a(&t, state),
+                "donnée d'état « {state} » avec content=config : {t}"
             );
         }
     }
@@ -789,8 +787,11 @@ module ex-req {
     #[tokio::test]
     async fn content_nonconfig() {
         // exigence: RFC8040-4.8.1-MUST-1, NSO-NB-RCPARAM-03
-        assert_eq!(accepte_get("content=nonconfig").contenu, Contenu::NonConfig);
-        let b = banc();
+        assert_eq!(
+            accepted_get("content=nonconfig").content,
+            Content::NotConfig
+        );
+        let b = bench();
         let t = top(&b.get("/restconf/data/ex-req:top?content=nonconfig").await);
         assert_eq!(t["compteur"].as_u64(), Some(5));
         assert_eq!(t["stats"]["rx"].as_u64(), Some(7));
@@ -804,27 +805,33 @@ module ex-req {
     }
 
     #[tokio::test]
-    async fn content_all_et_absent() {
+    async fn content_all_and_absent() {
         // exigence: RFC8040-4.8.1-MUST-1, NSO-NB-RCPARAM-03
-        assert_eq!(accepte_get("content=all").contenu, Contenu::Tout);
-        assert_eq!(accepte_get("").contenu, Contenu::Tout);
-        let b = banc();
-        let tout = top(&b.get("/restconf/data/ex-req:top?content=all").await);
+        assert_eq!(accepted_get("content=all").content, Content::All);
+        assert_eq!(accepted_get("").content, Content::All);
+        let b = bench();
+        let everything = top(&b.get("/restconf/data/ex-req:top?content=all").await);
         let absent = top(&b.get("/restconf/data/ex-req:top").await);
-        assert_eq!(tout, absent);
-        for nom in ["name", "mtu", "item", "etat", "compteur", "stats"] {
-            assert!(a(&tout, nom), "« {nom} » manque avec content=all : {tout}");
+        assert_eq!(everything, absent);
+        for name in ["name", "mtu", "item", "etat", "compteur", "stats"] {
+            assert!(
+                a(&everything, name),
+                "« {name} » manque avec content=all : {everything}"
+            );
         }
     }
 
     #[test]
-    fn content_valeur_inconnue_400() {
+    fn content_value_unknown_400() {
         // exigence: RFC8040-4.8-MUST-2, NSO-NB-RCPARAM-03
-        refus_get("content=foo");
-        refus_get("content=");
-        refus_get("content=CONFIG");
-        refus_get("content=config,nonconfig");
-        assert_eq!(accepte_get("content=nonconfig").contenu, Contenu::NonConfig);
+        get_denial("content=foo");
+        get_denial("content=");
+        get_denial("content=CONFIG");
+        get_denial("content=config,nonconfig");
+        assert_eq!(
+            accepted_get("content=nonconfig").content,
+            Content::NotConfig
+        );
     }
 
     // ================================================================== depth (§4.8.2)
@@ -832,44 +839,44 @@ module ex-req {
     #[tokio::test]
     async fn depth_1() {
         // exigence: NSO-NB-RCPARAM-04
-        assert_eq!(accepte_get("depth=1").profondeur, Some(1));
-        let b = banc();
+        assert_eq!(accepted_get("depth=1").depth, Some(1));
+        let b = bench();
         let r1 = b.get("/restconf/data/ex-req:top?depth=1").await;
         let t = top(&r1);
-        // le container et ses enfants directs feuilles ; rien de plus profond
+        // the container and its direct leaf children; nothing deeper
         assert!(a(&t, "name") && a(&t, "mtu") && a(&t, "descr"));
-        for profond in ["a1", "a2", "a3"] {
+        for deep in ["a1", "a2", "a3"] {
             assert!(
-                !contient_nom(&r1, profond),
-                "« {profond} » avec depth=1 : {}",
-                texte(&r1)
+                !contains_name(&r1, deep),
+                "« {deep} » avec depth=1 : {}",
+                text(&r1)
             );
         }
-        // une profondeur de plus : les feuilles de niveau1 apparaissent, pas celles de niveau2
+        // one level deeper: the leaves of level1 appear, not those of level2
         let r2 = b.get("/restconf/data/ex-req:top?depth=2").await;
         ok(&r2);
-        assert!(contient_nom(&r2, "a1"), "{}", texte(&r2));
+        assert!(contains_name(&r2, "a1"), "{}", text(&r2));
         assert!(
-            !contient_nom(&r2, "a2") && !contient_nom(&r2, "a3"),
+            !contains_name(&r2, "a2") && !contains_name(&r2, "a3"),
             "{}",
-            texte(&r2)
+            text(&r2)
         );
         let r3 = b.get("/restconf/data/ex-req:top?depth=3").await;
         ok(&r3);
         assert!(
-            contient_nom(&r3, "a1") && contient_nom(&r3, "a2"),
+            contains_name(&r3, "a1") && contains_name(&r3, "a2"),
             "{}",
-            texte(&r3)
+            text(&r3)
         );
-        assert!(!contient_nom(&r3, "a3"), "{}", texte(&r3));
+        assert!(!contains_name(&r3, "a3"), "{}", text(&r3));
     }
 
     #[tokio::test]
     async fn depth_unbounded() {
         // exigence: NSO-NB-RCPARAM-04
-        assert_eq!(accepte_get("depth=unbounded").profondeur, None);
-        assert_eq!(accepte_get("").profondeur, None);
-        let b = banc();
+        assert_eq!(accepted_get("depth=unbounded").depth, None);
+        assert_eq!(accepted_get("").depth, None);
+        let b = bench();
         let r = b.get("/restconf/data/ex-req:top?depth=unbounded").await;
         let t = top(&r);
         assert_eq!(t["niveau1"]["niveau2"]["niveau3"]["a3"], "x3");
@@ -877,9 +884,9 @@ module ex-req {
     }
 
     #[tokio::test]
-    async fn depth_hors_bornes_400() {
+    async fn depth_out_of_bounds_400() {
         // exigence: NSO-NB-RCPARAM-04
-        for valeur in [
+        for value in [
             "0",
             "65536",
             "-1",
@@ -889,20 +896,20 @@ module ex-req {
             "unbounded1",
             "99999999999999999999",
         ] {
-            refus_get(&format!("depth={valeur}"));
+            get_denial(&format!("depth={value}"));
         }
-        let b = banc();
+        let b = bench();
         let r = b.get("/restconf/data/ex-req:top?depth=0").await;
-        assert_eq!(r.statut, 400, "{}", texte(&r));
+        assert_eq!(r.status, 400, "{}", text(&r));
         let r = b.get("/restconf/data/ex-req:top?depth=65536").await;
-        assert_eq!(r.statut, 400, "{}", texte(&r));
+        assert_eq!(r.status, 400, "{}", text(&r));
     }
 
     #[tokio::test]
-    async fn depth_65535_accepte() {
+    async fn depth_65535_accepted() {
         // exigence: NSO-NB-RCPARAM-04
-        assert_eq!(accepte_get("depth=65535").profondeur, Some(65535));
-        let b = banc();
+        assert_eq!(accepted_get("depth=65535").depth, Some(65535));
+        let b = bench();
         let r = b.get("/restconf/data/ex-req:top?depth=65535").await;
         assert_eq!(top(&r), top(&b.get("/restconf/data/ex-req:top").await));
     }
@@ -910,42 +917,42 @@ module ex-req {
     // ================================================================== fields (§4.8.3)
 
     #[tokio::test]
-    async fn fields_sous_arbres() {
+    async fn fields_subtrees() {
         // exigence: NSO-NB-RCPARAM-05
         assert_eq!(
-            accepte_get("fields=a;b/c").champs,
+            accepted_get("fields=a;b/c").fields,
             Some(vec![ec(&["a"], Vec::new()), ec(&["b", "c"], Vec::new())])
         );
-        let b = banc();
+        let b = bench();
         let t = top(&b
             .get("/restconf/data/ex-req:top?fields=name;niveau1/a1")
             .await);
         assert_eq!(t["name"], "r1");
         assert_eq!(t["niveau1"]["a1"], "x1");
-        for autre in ["mtu", "descr", "item", "tag", "etat", "compteur", "stats"] {
-            assert!(!a(&t, autre), "« {autre} » n'est pas sélectionné : {t}");
+        for other in ["mtu", "descr", "item", "tag", "etat", "compteur", "stats"] {
+            assert!(!a(&t, other), "« {other} » n'est pas sélectionné : {t}");
         }
         assert!(!a(&t["niveau1"], "niveau2"), "{t}");
     }
 
     #[tokio::test]
-    async fn fields_selection_imbriquee() {
+    async fn fields_nested_selection() {
         // exigence: NSO-NB-RCPARAM-05
         assert_eq!(
-            accepte_get("fields=x(y;z)").champs,
+            accepted_get("fields=x(y;z)").fields,
             Some(vec![ec(
                 &["x"],
                 vec![ec(&["y"], Vec::new()), ec(&["z"], Vec::new())]
             )])
         );
         assert_eq!(
-            accepte_get("fields=a/b(c;d/e)").champs,
+            accepted_get("fields=a/b(c;d/e)").fields,
             Some(vec![ec(
                 &["a", "b"],
                 vec![ec(&["c"], Vec::new()), ec(&["d", "e"], Vec::new())]
             )])
         );
-        let b = banc();
+        let b = bench();
         let t = top(&b
             .get("/restconf/data/ex-req:top?fields=niveau1(a1;niveau2/a2)")
             .await);
@@ -956,9 +963,9 @@ module ex-req {
     }
 
     #[tokio::test]
-    async fn fields_noeud_inexistant_400() {
+    async fn fields_nonexistent_node_400() {
         // exigence: NSO-NB-RCPARAM-05
-        let b = banc();
+        let b = bench();
         for q in [
             "fields=inexistant",
             "fields=niveau1/zzz",
@@ -966,60 +973,60 @@ module ex-req {
             "fields=niveau1(a1;zzz)",
         ] {
             let r = b.get(&format!("/restconf/data/ex-req:top?{q}")).await;
-            assert_eq!(r.statut, 400, "« {q} » : {}", texte(&r));
+            assert_eq!(r.status, 400, "« {q} » : {}", text(&r));
         }
         let ok_r = b.get("/restconf/data/ex-req:top?fields=name").await;
         ok(&ok_r);
     }
 
     #[test]
-    fn fields_parentheses_desequilibrees_400() {
+    fn fields_unbalanced_parentheses_400() {
         // exigence: NSO-NB-RCPARAM-05
-        for valeur in ["a(b", "a(b;c", "a(b))", "a)", "a(b(c)", ")a(", "a((b))"] {
-            refus_get(&format!("fields={valeur}"));
+        for value in ["a(b", "a(b;c", "a(b))", "a)", "a(b(c)", ")a(", "a((b))"] {
+            get_denial(&format!("fields={value}"));
         }
-        assert!(analyse_get("fields=a(b)").is_ok());
-        assert!(analyse_get("fields=a(b(c))").is_ok());
+        assert!(parse_get("fields=a(b)").is_ok());
+        assert!(parse_get("fields=a(b(c))").is_ok());
     }
 
     #[tokio::test]
-    async fn fields_et_depth_ensemble() {
+    async fn fields_and_depth_together() {
         // exigence: NSO-NB-RCPARAM-05, NSO-NB-RCPARAM-04
-        let p = accepte_get("fields=niveau1/niveau2/niveau3/a3&depth=2");
-        assert_eq!(p.profondeur, Some(2));
-        assert!(p.champs.is_some());
-        let b = banc();
-        // `fields` seul : a3 est rendu
-        let seul = b
+        let p = accepted_get("fields=niveau1/niveau2/niveau3/a3&depth=2");
+        assert_eq!(p.depth, Some(2));
+        assert!(p.fields.is_some());
+        let b = bench();
+        // `fields` alone: a3 is rendered
+        let only = b
             .get("/restconf/data/ex-req:top?fields=niveau1/niveau2/niveau3/a3")
             .await;
-        assert_eq!(top(&seul)["niveau1"]["niveau2"]["niveau3"]["a3"], "x3");
-        // `depth` aussi s'applique : a3 est trop profond ; `fields` aussi : rien d'autre n'est rendu
-        let les_deux = b
+        assert_eq!(top(&only)["niveau1"]["niveau2"]["niveau3"]["a3"], "x3");
+        // `depth` also applies: a3 is too deep; `fields` also: nothing else is rendered
+        let both = b
             .get("/restconf/data/ex-req:top?fields=niveau1/niveau2/niveau3/a3&depth=2")
             .await;
-        ok(&les_deux);
-        assert!(!contient_nom(&les_deux, "a3"), "{}", texte(&les_deux));
-        assert!(!contient_nom(&les_deux, "name"), "{}", texte(&les_deux));
-        // `depth` assez grand : même résultat que `fields` seul
+        ok(&both);
+        assert!(!contains_name(&both, "a3"), "{}", text(&both));
+        assert!(!contains_name(&both, "name"), "{}", text(&both));
+        // `depth` large enough: same result as `fields` alone
         let large = b
             .get("/restconf/data/ex-req:top?fields=niveau1/niveau2/niveau3/a3&depth=65535")
             .await;
-        assert_eq!(top(&large), top(&seul));
+        assert_eq!(top(&large), top(&only));
     }
 
     // ================================================================== exclude (NSO, NSO-NB-RCPARAM-06)
 
     #[tokio::test]
-    async fn exclude_retire_sous_arbres() {
+    async fn exclude_removes_sub_trees() {
         // exigence: NSO-NB-RCPARAM-06
-        let p = accepte_get("exclude=a;b/c");
+        let p = accepted_get("exclude=a;b/c");
         assert_eq!(
-            p.exclure,
+            p.exclude,
             Some(vec![ec(&["a"], Vec::new()), ec(&["b", "c"], Vec::new())])
         );
-        assert!(p.champs.is_none());
-        let b = banc();
+        assert!(p.fields.is_none());
+        let b = bench();
         let t = top(&b
             .get("/restconf/data/ex-req:top?exclude=name;niveau1/niveau2")
             .await);
@@ -1027,207 +1034,207 @@ module ex-req {
         assert!(a(&t, "mtu") && a(&t, "descr") && a(&t, "item"), "{t}");
         assert_eq!(t["niveau1"]["a1"], "x1");
         assert!(!a(&t["niveau1"], "niveau2"), "{t}");
-        // un joker retire tous les enfants ; un container sans présence disparaît aussi
+        // a wildcard removes all children; a container without presence disappears too
         let t = top(&b.get("/restconf/data/ex-req:top?exclude=niveau1/*").await);
         assert!(!a(&t, "niveau1"), "{t}");
         assert!(a(&t, "name"), "{t}");
-        // la cible n'est jamais retirée
+        // the target is never removed
         let r = b.get("/restconf/data/ex-req:top?exclude=*").await;
         ok(&r);
-        assert!(a(&json(&r), "ex-req:top"), "{}", texte(&r));
+        assert!(a(&json(&r), "ex-req:top"), "{}", text(&r));
     }
 
     #[tokio::test]
-    async fn exclude_et_fields_400() {
+    async fn exclude_and_fields_400() {
         // exigence: NSO-NB-RCERREUR-02
-        refus_get("exclude=a&fields=b");
-        refus_get("fields=b&exclude=a");
-        let b = banc();
+        get_denial("exclude=a&fields=b");
+        get_denial("fields=b&exclude=a");
+        let b = bench();
         let r = b
             .get("/restconf/data/ex-req:top?fields=name&exclude=descr")
             .await;
-        assert_eq!(r.statut, 400, "{}", texte(&r));
-        assert!(accepte_get("exclude=a").exclure.is_some());
-        assert!(accepte_get("fields=a").champs.is_some());
+        assert_eq!(r.status, 400, "{}", text(&r));
+        assert!(accepted_get("exclude=a").exclude.is_some());
+        assert!(accepted_get("fields=a").fields.is_some());
     }
 
-    // ================================================================== insert et point (§4.8.5, §4.8.6)
+    // ================================================================== insert and point (§4.8.5, §4.8.6)
 
-    const NOUVEL_ITEM: &str = r#"{"ex-req:item":[{"name":"c","val":3}]}"#;
+    const NEW_ITEM: &str = r#"{"ex-req:item":[{"name":"c","val":3}]}"#;
     const POINT_B: &str = "/restconf/data/ex-req:top/item=b";
-    const POINT_D: &str = "/restconf/data/ex-req:top/item=d";
+    const PROBE_D: &str = "/restconf/data/ex-req:top/item=d";
 
-    fn noms(b: &Banc) -> Vec<String> {
-        noms_items(&b.coeur.config())
+    fn names(b: &Bench) -> Vec<String> {
+        item_names(&b.core.config())
     }
 
     #[tokio::test]
     async fn insert_first() {
         // exigence: RFC8040-4.8.5-MUST-2, RFC8040-4.4.1-MUST-2
-        let p = analyser("insert=first", MethodeHttp::Post, GenreCible::Donnees);
+        let p = parse("insert=first", HttpMethod::Post, TargetKind::Data);
         assert_eq!(
             p.map(|p| p.insertion).ok(),
-            Some(Some(PositionInsertion::Premier))
+            Some(Some(PositionInsertion::First))
         );
-        let b = banc();
+        let b = bench();
         let r = b
-            .post("/restconf/data/ex-req:top?insert=first", NOUVEL_ITEM)
+            .post("/restconf/data/ex-req:top?insert=first", NEW_ITEM)
             .await;
-        assert_eq!(r.statut, 201, "{}", texte(&r));
-        assert_eq!(noms(&b), ["c", "a", "b", "d"]);
+        assert_eq!(r.status, 201, "{}", text(&r));
+        assert_eq!(names(&b), ["c", "a", "b", "d"]);
     }
 
     #[tokio::test]
     async fn insert_last() {
         // exigence: RFC8040-4.8.5-MUST-2
-        let p = analyser("insert=last", MethodeHttp::Post, GenreCible::Donnees);
+        let p = parse("insert=last", HttpMethod::Post, TargetKind::Data);
         assert_eq!(
             p.map(|p| p.insertion).ok(),
-            Some(Some(PositionInsertion::Dernier))
+            Some(Some(PositionInsertion::Last))
         );
-        let b = banc();
+        let b = bench();
         let r = b
-            .post("/restconf/data/ex-req:top?insert=last", NOUVEL_ITEM)
+            .post("/restconf/data/ex-req:top?insert=last", NEW_ITEM)
             .await;
-        assert_eq!(r.statut, 201, "{}", texte(&r));
-        assert_eq!(noms(&b), ["a", "b", "d", "c"]);
+        assert_eq!(r.status, 201, "{}", text(&r));
+        assert_eq!(names(&b), ["a", "b", "d", "c"]);
     }
 
     #[tokio::test]
     async fn insert_after_point() {
         // exigence: RFC8040-4.8.6-MUST-1
         let q = format!("insert=after&point={POINT_B}");
-        let p = analyser(&q, MethodeHttp::Post, GenreCible::Donnees);
+        let p = parse(&q, HttpMethod::Post, TargetKind::Data);
         assert!(
             matches!(
                 p.map(|p| p.insertion),
-                Ok(Some(PositionInsertion::Apres(_)))
+                Ok(Some(PositionInsertion::After(_)))
             ),
             "insert=after avec point doit donner PositionInsertion::Apres"
         );
-        let b = banc();
+        let b = bench();
         let r = b
-            .post(&format!("/restconf/data/ex-req:top?{q}"), NOUVEL_ITEM)
+            .post(&format!("/restconf/data/ex-req:top?{q}"), NEW_ITEM)
             .await;
-        assert_eq!(r.statut, 201, "{}", texte(&r));
-        assert_eq!(noms(&b), ["a", "b", "c", "d"]);
-        // `before` : juste avant le point
-        let q = format!("insert=before&point={POINT_D}");
-        let p = analyser(&q, MethodeHttp::Post, GenreCible::Donnees);
+        assert_eq!(r.status, 201, "{}", text(&r));
+        assert_eq!(names(&b), ["a", "b", "c", "d"]);
+        // `before`: just before the point
+        let q = format!("insert=before&point={PROBE_D}");
+        let p = parse(&q, HttpMethod::Post, TargetKind::Data);
         assert!(matches!(
             p.map(|p| p.insertion),
-            Ok(Some(PositionInsertion::Avant(_)))
+            Ok(Some(PositionInsertion::Before(_)))
         ));
-        let b = banc();
+        let b = bench();
         let r = b
-            .post(&format!("/restconf/data/ex-req:top?{q}"), NOUVEL_ITEM)
+            .post(&format!("/restconf/data/ex-req:top?{q}"), NEW_ITEM)
             .await;
-        assert_eq!(r.statut, 201, "{}", texte(&r));
-        assert_eq!(noms(&b), ["a", "b", "c", "d"]);
+        assert_eq!(r.status, 201, "{}", text(&r));
+        assert_eq!(names(&b), ["a", "b", "c", "d"]);
     }
 
     #[tokio::test]
-    async fn insert_before_sans_point_400() {
+    async fn insert_before_without_point_400() {
         // exigence: RFC8040-4.8.5-MUST-1
-        refus("insert=before", MethodeHttp::Post, GenreCible::Donnees);
-        refus("insert=after", MethodeHttp::Post, GenreCible::Donnees);
-        refus("insert=before", MethodeHttp::Put, GenreCible::Donnees);
-        // un point sans insert est aussi refusé
-        refus(
+        denial("insert=before", HttpMethod::Post, TargetKind::Data);
+        denial("insert=after", HttpMethod::Post, TargetKind::Data);
+        denial("insert=before", HttpMethod::Put, TargetKind::Data);
+        // a point without insert is also refused
+        denial(
             &format!("point={POINT_B}"),
-            MethodeHttp::Post,
-            GenreCible::Donnees,
+            HttpMethod::Post,
+            TargetKind::Data,
         );
-        let b = banc();
-        let avant = b.coeur.config();
+        let b = bench();
+        let prior = b.core.config();
         let r = b
-            .post("/restconf/data/ex-req:top?insert=before", NOUVEL_ITEM)
+            .post("/restconf/data/ex-req:top?insert=before", NEW_ITEM)
             .await;
-        assert_eq!(r.statut, 400, "{}", texte(&r));
-        assert!(b.coeur.config() == avant, "rien ne doit être écrit");
+        assert_eq!(r.status, 400, "{}", text(&r));
+        assert!(b.core.config() == prior, "rien ne doit être écrit");
     }
 
     #[tokio::test]
     async fn point_absent_400() {
         // exigence: RFC8040-4.8.6-MUST-1
-        let b = banc();
-        let avant = b.coeur.config();
+        let b = bench();
+        let prior = b.core.config();
         let q = "insert=after&point=/restconf/data/ex-req:top/item=zzz";
         let r = b
-            .post(&format!("/restconf/data/ex-req:top?{q}"), NOUVEL_ITEM)
+            .post(&format!("/restconf/data/ex-req:top?{q}"), NEW_ITEM)
             .await;
-        assert_eq!(r.statut, 400, "{}", texte(&r));
-        assert_eq!(etiquette(&r), "invalid-value");
-        assert!(b.coeur.config() == avant, "rien ne doit être écrit");
+        assert_eq!(r.status, 400, "{}", text(&r));
+        assert_eq!(label(&r), "invalid-value");
+        assert!(b.core.config() == prior, "rien ne doit être écrit");
     }
 
     #[tokio::test]
-    async fn insert_sur_liste_systeme_400() {
+    async fn insert_on_system_list_400() {
         // exigence: RFC8040-4.8.5-MUST-1
-        let b = banc();
-        let avant = b.coeur.config();
+        let b = bench();
+        let prior = b.core.config();
         let r = b
             .post(
                 "/restconf/data/ex-req:top?insert=first",
                 r#"{"ex-req:sys":[{"name":"s2"}]}"#,
             )
             .await;
-        assert_eq!(r.statut, 400, "{}", texte(&r));
-        assert!(b.coeur.config() == avant, "rien ne doit être écrit");
+        assert_eq!(r.status, 400, "{}", text(&r));
+        assert!(b.core.config() == prior, "rien ne doit être écrit");
     }
 
     #[tokio::test]
     async fn put_insert_first_leaf_list() {
         // exigence: RFC8040-4.5-MUST-5
-        let p = analyser("insert=first", MethodeHttp::Put, GenreCible::Donnees);
+        let p = parse("insert=first", HttpMethod::Put, TargetKind::Data);
         assert_eq!(
             p.map(|p| p.insertion).ok(),
-            Some(Some(PositionInsertion::Premier))
+            Some(Some(PositionInsertion::First))
         );
-        let b = banc();
-        assert_eq!(valeurs_tags(&b.coeur.config()), ["x", "y"]);
+        let b = bench();
+        assert_eq!(tags_values(&b.core.config()), ["x", "y"]);
         let r = b
             .put(
                 "/restconf/data/ex-req:top/tag=z?insert=first",
                 r#"{"ex-req:tag":["z"]}"#,
             )
             .await;
-        assert_eq!(r.statut, 201, "{}", texte(&r));
-        assert_eq!(valeurs_tags(&b.coeur.config()), ["z", "x", "y"]);
+        assert_eq!(r.status, 201, "{}", text(&r));
+        assert_eq!(tags_values(&b.core.config()), ["z", "x", "y"]);
     }
 
     #[tokio::test]
-    async fn insert_valeur_inconnue_400() {
+    async fn insert_unknown_value_400() {
         // exigence: RFC8040-4.8.5-MUST-1
-        refus("insert=milieu", MethodeHttp::Post, GenreCible::Donnees);
-        refus("insert=", MethodeHttp::Post, GenreCible::Donnees);
-        refus("insert=FIRST", MethodeHttp::Post, GenreCible::Donnees);
-        let b = banc();
-        let avant = b.coeur.config();
+        denial("insert=milieu", HttpMethod::Post, TargetKind::Data);
+        denial("insert=", HttpMethod::Post, TargetKind::Data);
+        denial("insert=FIRST", HttpMethod::Post, TargetKind::Data);
+        let b = bench();
+        let prior = b.core.config();
         let r = b
-            .post("/restconf/data/ex-req:top?insert=milieu", NOUVEL_ITEM)
+            .post("/restconf/data/ex-req:top?insert=milieu", NEW_ITEM)
             .await;
-        assert_eq!(r.statut, 400, "{}", texte(&r));
-        assert!(b.coeur.config() == avant, "rien ne doit être écrit");
+        assert_eq!(r.status, 400, "{}", text(&r));
+        assert!(b.core.config() == prior, "rien ne doit être écrit");
     }
 
     // ================================================================== with-defaults (§4.8.9, RFC 6243)
 
     #[tokio::test]
-    async fn with_defaults_capacite_basic_mode_explicit() {
+    async fn with_defaults_capacity_basic_mode_explicit() {
         // exigence: RFC8040-9.1.2-MUST-1, RFC8040-9.1.2-MUST-3, RFC8040-9.1.2-MUST-6, RFC6243-4.1-MUST-1
-        let caps = capacites_restconf();
-        let defauts: Vec<&String> = caps
+        let caps = capabilities_restconf();
+        let defaults: Vec<&String> = caps
             .iter()
             .filter(|c| c.starts_with("urn:ietf:params:restconf:capability:defaults:1.0"))
             .collect();
         assert_eq!(
-            defauts,
+            defaults,
             ["urn:ietf:params:restconf:capability:defaults:1.0?basic-mode=explicit"]
         );
-        // le mode de base annoncé est celui qui s'applique sans paramètre
-        assert_eq!(accepte_get("").avec_defauts, None);
-        let b = banc();
+        // the announced base mode is the one that applies without a parameter
+        assert_eq!(accepted_get("").with_defaults, None);
+        let b = bench();
         let t = top(&b.get("/restconf/data/ex-req:top").await);
         assert!(a(&t, "mtu") && !a(&t, "delai"), "{t}");
     }
@@ -1235,12 +1242,12 @@ module ex-req {
     #[tokio::test]
     async fn with_defaults_absent_mode_explicit() {
         // exigence: RFC8040-4.8.9-MUST-8, RFC6243-2.3.1-MUST-1
-        assert_eq!(accepte_get("").avec_defauts, None);
-        let b = banc();
+        assert_eq!(accepted_get("").with_defaults, None);
+        let b = bench();
         let t = top(&b.get("/restconf/data/ex-req:top").await);
-        // la feuille écrite par le client à sa valeur par défaut est rapportée
+        // the leaf written by the client at its default value is reported
         assert_eq!(t["mtu"].as_u64(), Some(1500));
-        // la feuille jamais écrite n'apparaît pas
+        // the leaf never written does not appear
         assert!(!a(&t, "delai"), "{t}");
         assert_eq!(t["name"], "r1");
     }
@@ -1249,10 +1256,10 @@ module ex-req {
     async fn with_defaults_report_all() {
         // exigence: RFC8040-4.8.9-MUST-1, RFC8040-4.8.9-MUST-2, RFC6243-3.1-MUST-1
         assert_eq!(
-            accepte_get("with-defaults=report-all").avec_defauts,
-            Some(ModeDefauts::RapporterTout)
+            accepted_get("with-defaults=report-all").with_defaults,
+            Some(DefaultMode::ReportAll)
         );
-        let b = banc();
+        let b = bench();
         let t = top(&b
             .get("/restconf/data/ex-req:top?with-defaults=report-all")
             .await);
@@ -1260,7 +1267,7 @@ module ex-req {
         assert_eq!(t["delai"].as_u64(), Some(30));
         assert_eq!(t["etat"], "up");
         assert_eq!(t["name"], "r1");
-        // aucune marque en `report-all`
+        // no mark in `report-all`
         assert!(!a(&t, "@delai"), "{t}");
     }
 
@@ -1268,18 +1275,18 @@ module ex-req {
     async fn with_defaults_trim() {
         // exigence: RFC8040-4.8.9-MUST-3, RFC6243-3.2-MUST-1, RFC6243-3.2-MUST-2
         assert_eq!(
-            accepte_get("with-defaults=trim").avec_defauts,
-            Some(ModeDefauts::Reduire)
+            accepted_get("with-defaults=trim").with_defaults,
+            Some(DefaultMode::Reduce)
         );
-        let b = banc();
+        let b = bench();
         let t = top(&b.get("/restconf/data/ex-req:top?with-defaults=trim").await);
-        // écrite par le client à sa valeur par défaut : retirée quand même
+        // written by the client at its default value: removed anyway
         assert!(!a(&t, "mtu"), "{t}");
-        // jamais écrite : absente
+        // never written: absent
         assert!(!a(&t, "delai"), "{t}");
-        // donnée d'état à sa valeur par défaut : retirée aussi
+        // state data at its default value: removed too
         assert!(!a(&t, "etat"), "{t}");
-        // le reste est inchangé
+        // the rest is unchanged
         assert_eq!(t["name"], "r1");
         assert_eq!(t["compteur"].as_u64(), Some(5));
     }
@@ -1288,18 +1295,18 @@ module ex-req {
     async fn with_defaults_explicit() {
         // exigence: RFC8040-4.8.9-MUST-4, RFC6243-3.3-MUST-1, RFC6243-3.3-MUST-2, RFC6243-3.3-MUST-3
         assert_eq!(
-            accepte_get("with-defaults=explicit").avec_defauts,
-            Some(ModeDefauts::Explicite)
+            accepted_get("with-defaults=explicit").with_defaults,
+            Some(DefaultMode::Explicit)
         );
-        let b = banc();
+        let b = bench();
         let t = top(&b
             .get("/restconf/data/ex-req:top?with-defaults=explicit")
             .await);
-        // écrite par le client à sa valeur par défaut : présente
+        // written by the client at its default value: present
         assert_eq!(t["mtu"].as_u64(), Some(1500));
-        // jamais écrite : absente
+        // never written: absent
         assert!(!a(&t, "delai"), "{t}");
-        // donnée d'état à sa valeur par défaut : présente
+        // state data at its default value: present
         assert_eq!(t["etat"], "up");
     }
 
@@ -1307,56 +1314,59 @@ module ex-req {
     async fn with_defaults_report_all_tagged() {
         // exigence: RFC8040-4.8.9-MUST-5, RFC8040-4.8.9-MUST-6, RFC8040-4.8.9-MUST-7, RFC6243-3.4-MUST-1
         assert_eq!(
-            accepte_get("with-defaults=report-all-tagged").avec_defauts,
-            Some(ModeDefauts::RapporterToutMarque)
+            accepted_get("with-defaults=report-all-tagged").with_defaults,
+            Some(DefaultMode::ReportAllBrands)
         );
-        let b = banc();
-        // JSON : métadonnée `ietf-netconf-with-defaults:default` (RFC 7952), module imposé
+        let b = bench();
+        // JSON: metadata `ietf-netconf-with-defaults:default` (RFC 7952), module imposed
         let t = top(&b
             .get("/restconf/data/ex-req:top?with-defaults=report-all-tagged")
             .await);
         assert_eq!(t["delai"].as_u64(), Some(30));
-        assert_eq!(t["@delai"][ATTRIBUT_DEFAUT_JSON], true, "{t}");
+        assert_eq!(t["@delai"][DEFAULT_ATTRIBUTE_JSON], true, "{t}");
         assert!(t["@delai"].as_object().is_some_and(|o| o.len() == 1), "{t}");
-        // un nœud qui n'est pas un défaut n'est pas marqué
+        // a node that is not a default is not marked
         assert_eq!(t["name"], "r1");
         assert!(
             t.get("@name")
-                .is_none_or(|m| m.get(ATTRIBUT_DEFAUT_JSON).is_none()),
+                .is_none_or(|m| m.get(DEFAULT_ATTRIBUTE_JSON).is_none()),
             "{t}"
         );
-        // XML : attribut `default="true"` dans l'espace de noms de RFC 6243
+        // XML: attribute `default="true"` in the namespace of RFC 6243
         let r = b
             .get_xml("/restconf/data/ex-req:top?with-defaults=report-all-tagged")
             .await;
         ok(&r);
-        let xml = texte(&r);
-        assert!(xml.contains(NS_DEFAUT_XML), "espace de noms absent : {xml}");
-        let delai = balises_xml(&xml, "delai");
-        assert_eq!(delai.len(), 1, "{xml}");
-        assert!(balise_marquee_defaut(&xml, &delai[0]), "{xml}");
-        for balise in balises_xml(&xml, "name") {
-            assert!(!balise_marquee_defaut(&xml, &balise), "{xml}");
+        let xml = text(&r);
+        assert!(
+            xml.contains(NS_DEFAULT_XML),
+            "espace de noms absent : {xml}"
+        );
+        let timeout = xml_tags(&xml, "delai");
+        assert_eq!(timeout.len(), 1, "{xml}");
+        assert!(default_marked_tag(&xml, &timeout[0]), "{xml}");
+        for tag in xml_tags(&xml, "name") {
+            assert!(!default_marked_tag(&xml, &tag), "{xml}");
         }
     }
 
     #[test]
-    fn with_defaults_valeur_inconnue_400() {
+    fn with_defaults_unknown_value_400() {
         // exigence: RFC8040-4.8.9-MUST-10
-        refus_get("with-defaults=autre");
-        refus_get("with-defaults=");
-        refus_get("with-defaults=TRIM");
-        refus_get("with-defaults=report_all");
+        get_denial("with-defaults=autre");
+        get_denial("with-defaults=");
+        get_denial("with-defaults=TRIM");
+        get_denial("with-defaults=report_all");
         assert_eq!(
-            accepte_get("with-defaults=explicit").avec_defauts,
-            Some(ModeDefauts::Explicite)
+            accepted_get("with-defaults=explicit").with_defaults,
+            Some(DefaultMode::Explicit)
         );
     }
 
     #[tokio::test]
-    async fn with_defaults_annonce_et_accepte() {
+    async fn with_defaults_announcement_and_accepted() {
         // exigence: RFC8040-4.8.9-MUST-9
-        let caps = capacites_restconf();
+        let caps = capabilities_restconf();
         assert!(
             caps.iter()
                 .any(|c| c == "urn:ietf:params:restconf:capability:with-defaults:1.0"),
@@ -1364,22 +1374,22 @@ module ex-req {
         );
         for mode in ["report-all", "trim", "explicit", "report-all-tagged"] {
             assert!(
-                accepte_get(&format!("with-defaults={mode}"))
-                    .avec_defauts
+                accepted_get(&format!("with-defaults={mode}"))
+                    .with_defaults
                     .is_some(),
                 "mode {mode} refusé alors que le paramètre est annoncé"
             );
         }
-        let b = banc();
+        let b = bench();
         let r = b.get("/restconf/data/ex-req:top?with-defaults=trim").await;
         ok(&r);
     }
 
     #[tokio::test]
-    async fn with_defaults_trim_get_direct_feuille() {
+    async fn with_defaults_trim_get_direct_leaf() {
         // exigence: RFC8040-3.5.4-MUST-3
-        let b = banc();
-        // `delai` n'a jamais été écrite : le GET direct rend la valeur par défaut, même en `trim`
+        let b = bench();
+        // `timeout` was never written: the direct GET returns the default value, even in `trim`
         for q in ["with-defaults=trim", "with-defaults=explicit", ""] {
             let r = b.get(&format!("/restconf/data/ex-req:top/delai?{q}")).await;
             ok(&r);
@@ -1387,26 +1397,26 @@ module ex-req {
                 json(&r)["ex-req:delai"].as_u64(),
                 Some(30),
                 "« {q} » : {}",
-                texte(&r)
+                text(&r)
             );
         }
     }
 
-    // ================================================================== robustesse (fuzzing ciblé)
+    // ================================================================== robustness (targeted fuzzing)
 
-    const METHODES: [MethodeHttp; 7] = [
-        MethodeHttp::Get,
-        MethodeHttp::Head,
-        MethodeHttp::Post,
-        MethodeHttp::Put,
-        MethodeHttp::Patch,
-        MethodeHttp::Delete,
-        MethodeHttp::Options,
+    const METHODS: [HttpMethod; 7] = [
+        HttpMethod::Get,
+        HttpMethod::Head,
+        HttpMethod::Post,
+        HttpMethod::Put,
+        HttpMethod::Patch,
+        HttpMethod::Delete,
+        HttpMethod::Options,
     ];
-    const GENRES: [GenreCible; 3] = [
-        GenreCible::Donnees,
-        GenreCible::Operation,
-        GenreCible::Decouverte,
+    const KINDS: [TargetKind; 3] = [
+        TargetKind::Data,
+        TargetKind::Operation,
+        TargetKind::Discovery,
     ];
 
     proptest! {
@@ -1414,34 +1424,34 @@ module ex-req {
 
         #[test]
         fn requete_chaines_aleatoires_sans_panique(
-            requete in "[a-z0-9&;=()%/*.:_-]{0,80}",
+            request in "[a-z0-9&;=()%/*.:_-]{0,80}",
             m in 0usize..7,
             g in 0usize..3,
         ) {
             // exigence: BRIEF-TEST-7
-            let r = analyser(&requete, METHODES[m], GENRES[g]);
+            let r = parse(&request, METHODS[m], KINDS[g]);
             prop_assert!(
-                r.is_ok() || est_erreur_400(&r),
-                "« {} » : ni Ok ni erreur 400 : {:?}", requete, r
+                r.is_ok() || is_error_400(&r),
+                "« {} » : ni Ok ni erreur 400 : {:?}", request, r
             );
         }
     }
 
     #[test]
-    fn fields_imbrique_10000_niveaux() {
+    fn fields_nested_10000_levels() {
         // exigence: BRIEF-TEST-7
-        let profond = format!("fields={}a{}", "a(".repeat(10_000), ")".repeat(10_000));
-        let r = analyse_get(&profond);
+        let deep = format!("fields={}a{}", "a(".repeat(10_000), ")".repeat(10_000));
+        let r = parse_get(&deep);
         assert!(
-            est_erreur_400(&r),
+            is_error_400(&r),
             "10 000 niveaux : erreur bornée attendue, trouvé {:?}",
             r.is_ok()
         );
-        // un chemin très long reste lui aussi borné (jamais de panique)
+        // a very long path also stays bounded (never a panic)
         let long = format!("fields={}", vec!["a"; 10_000].join("/"));
-        let r = analyse_get(&long);
-        assert!(r.is_ok() || est_erreur_400(&r));
-        // une imbrication raisonnable reste acceptée
-        assert!(analyse_get("fields=a(b(c(d)))").is_ok());
+        let r = parse_get(&long);
+        assert!(r.is_ok() || is_error_400(&r));
+        // reasonable nesting remains accepted
+        assert!(parse_get("fields=a(b(c(d)))").is_ok());
     }
 }

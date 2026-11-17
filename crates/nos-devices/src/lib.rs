@@ -1,10 +1,10 @@
-//! Inventaire, identifiants chiffrés, synchronisation, détection d'écarts, alarmes, flotte.
+//! Inventory, encrypted credentials, synchronization, drift detection, alarms, fleet.
 
-pub mod alarmes;
-pub mod ecarts;
-pub mod ecarts_direct;
-pub mod erreurs;
-pub mod flotte;
-pub mod identifiants;
-pub mod inventaire;
-pub mod synchro;
+pub mod alarms;
+pub mod direct_drifts;
+pub mod drifts;
+pub mod errors;
+pub mod fleet;
+pub mod identifiers;
+pub mod inventory;
+pub mod sync;

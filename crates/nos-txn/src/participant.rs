@@ -1,20 +1,20 @@
 //! Trait and types for non-NETCONF external transaction participants (`nos-txn`).
 //!
 //! External devices managed through an adapter enter atomic multi-device transactions alongside
-//! NETCONF devices by implementing [`ExternalParticipant`] and registering in [`RegistreParticipants`].
+//! NETCONF devices by implementing [`ExternalParticipant`] and registering in [`ParticipantRegistry`].
 
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use nos_data::arbre::ArbreDonnees;
 use nos_data::diff::Difference;
-use nos_store::moteur::IdEquipement;
-use nos_yang::contexte::ContexteYang;
+use nos_data::tree::DataTree;
+use nos_store::engine::DeviceId;
+use nos_yang::context::YangContext;
 
-use crate::erreurs::ExternalTxnError;
-use crate::suivi::IdTransaction;
+use crate::errors::ExternalTxnError;
+use crate::tracked::IdTransaction;
 
 /// Boxed `Send` future returned by [`ExternalParticipant`] methods.
 pub type ParticipantFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -134,7 +134,7 @@ impl std::fmt::Debug for NativeStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedExternal {
     /// Target device identifier.
-    pub device: IdEquipement,
+    pub device: DeviceId,
     /// Opaque prepare token passed back to `commit` or `abort`.
     pub token: String,
     /// Native steps in exact application order.
@@ -149,7 +149,7 @@ pub struct PreparedExternal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitExternal {
     /// Target device identifier.
-    pub device: IdEquipement,
+    pub device: DeviceId,
     /// Opaque rollback token passed to `revert` if a later participant fails.
     pub revert_token: String,
     /// Number of native steps applied.
@@ -163,7 +163,7 @@ pub struct CommitExternal {
 /// Implementations must ensure that `abort` and `revert` are **idempotent**.
 pub trait ExternalParticipant: Send + Sync {
     /// Device inventory identifier owned by this participant.
-    fn device(&self) -> &IdEquipement;
+    fn device(&self) -> &DeviceId;
 
     /// Transactional guarantee offered by this participant.
     fn guarantee(&self) -> Guarantee;
@@ -175,7 +175,7 @@ pub trait ExternalParticipant: Send + Sync {
     fn prepare<'a>(
         &'a self,
         tx_id: IdTransaction,
-        desired: &'a ArbreDonnees,
+        desired: &'a DataTree,
         diff: &'a Difference,
         dry_run: bool,
     ) -> ParticipantFuture<'a, Result<PreparedExternal, ExternalTxnError>>;
@@ -204,8 +204,8 @@ pub trait ExternalParticipant: Send + Sync {
     /// Reads the current device configuration as a validated tree in `schema`, when supported.
     fn read_config<'a>(
         &'a self,
-        _schema: &'a Arc<ContexteYang>,
-    ) -> ParticipantFuture<'a, Result<Option<ArbreDonnees>, ExternalTxnError>> {
+        _schema: &'a Arc<YangContext>,
+    ) -> ParticipantFuture<'a, Result<Option<DataTree>, ExternalTxnError>> {
         Box::pin(async { Ok(None) })
     }
 
@@ -216,25 +216,25 @@ pub trait ExternalParticipant: Send + Sync {
 }
 
 /// Registry resolving an equipment identifier to its [`ExternalParticipant`], if managed by an adapter.
-pub trait RegistreParticipants: Send + Sync {
+pub trait ParticipantRegistry: Send + Sync {
     /// Returns the participant for `device`, or `None` for standard NETCONF devices.
-    fn participant_for(&self, device: &IdEquipement) -> Option<Arc<dyn ExternalParticipant>>;
+    fn participant_for(&self, device: &DeviceId) -> Option<Arc<dyn ExternalParticipant>>;
 }
 
-/// Simple thread-safe in-memory [`RegistreParticipants`] implementation for tests and server wiring.
+/// Simple thread-safe in-memory [`ParticipantRegistry`] implementation for tests and server wiring.
 ///
 /// ```
-/// use nos_txn::participant::{InMemoryParticipantRegistry, RegistreParticipants};
-/// use nos_store::moteur::IdEquipement;
+/// use nos_txn::participant::{InMemoryParticipantRegistry, ParticipantRegistry};
+/// use nos_store::engine::DeviceId;
 ///
-/// # fn example() -> Result<(), nos_store::erreurs::ErreurStockage> {
+/// # fn example() -> Result<(), nos_store::errors::StorageError> {
 /// let reg = InMemoryParticipantRegistry::new();
-/// assert!(reg.participant_for(&IdEquipement::nouveau("r1")?).is_none());
+/// assert!(reg.participant_for(&DeviceId::nouveau("r1")?).is_none());
 /// # Ok(()) }
 /// ```
 #[derive(Default)]
 pub struct InMemoryParticipantRegistry {
-    entries: Mutex<BTreeMap<IdEquipement, Arc<dyn ExternalParticipant>>>,
+    entries: Mutex<BTreeMap<DeviceId, Arc<dyn ExternalParticipant>>>,
 }
 
 impl InMemoryParticipantRegistry {
@@ -253,8 +253,8 @@ impl InMemoryParticipantRegistry {
     }
 }
 
-impl RegistreParticipants for InMemoryParticipantRegistry {
-    fn participant_for(&self, device: &IdEquipement) -> Option<Arc<dyn ExternalParticipant>> {
+impl ParticipantRegistry for InMemoryParticipantRegistry {
+    fn participant_for(&self, device: &DeviceId) -> Option<Arc<dyn ExternalParticipant>> {
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

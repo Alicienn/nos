@@ -1,6 +1,6 @@
 version: 1
-nom: gnmi_erreur_grpc
-description: "Étape gnmi : codes gRPC d'erreur attendus (lecture seule, chemin absent, encodage absent)"
+name: gnmi_erreur_grpc
+description: "Étape gnmi : codes gRPC d'erreur attendus (lecture seule, path absent, encodage absent)"
 exigences: [BRIEF-TEST-4, gNMI-spec-2.5-MUST-1]
 cibles:
   eq:
@@ -12,35 +12,35 @@ cibles:
           interface:
             - name: eth1
               config: {name: eth1, mtu: 1500}
-etapes:
-  - nom: ecriture_refusee
-    cible: eq
+steps:
+  - name: ecriture_refusee
+    target: eq
     gnmi:
       set:
         mettre_a_jour:
-          - {chemin: "openconfig:/interfaces/interface[name=eth1]/config/mtu", valeur: 9000}
-    attendu:
+          - {path: "openconfig:/interfaces/interface[name=eth1]/config/mtu", value: 9000}
+    expected:
       code_grpc: PERMISSION_DENIED
       message_grpc_contient: ["mtu"]
-  - nom: mtu_inchange
-    cible: eq
+  - name: mtu_inchange
+    target: eq
     gnmi:
       get:
         chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
-    attendu:
+    expected:
       valeurs: [1500]
-  - nom: chemin_absent
-    cible: eq
+  - name: chemin_absent
+    target: eq
     gnmi:
       get:
         chemins: ["openconfig:/interfaces/interface[name=eth1]/config/inexistant"]
-    attendu:
+    expected:
       code_grpc: NOT_FOUND
-  - nom: encodage_absent
-    cible: eq
+  - name: encodage_absent
+    target: eq
     gnmi:
       get:
         chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
-        encodage: proto
-    attendu:
+        encoding: proto
+    expected:
       code_grpc: UNIMPLEMENTED

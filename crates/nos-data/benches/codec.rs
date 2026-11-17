@@ -1,15 +1,15 @@
-//! Banc Criterion JSON et XML sur une configuration de 50 000 feuilles.
+//! Criterion JSON and XML benchmark on a configuration of 50 000 leaves.
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
 use nos_data::codec_json::{
-    ContexteDecodageJson, OptionsDecodageJson, OptionsEncodageJson, decoder_json, encoder_json,
+    JsonDecodingContext, JsonDecodingOptions, JsonEncodingOptions, decoder_json, encoder_json,
 };
-use nos_data::codec_xml::{OptionsDecodage, OptionsEncodage, decoder_xml, encoder_xml};
-use nos_data::valeur::Valeur;
-use nos_data::validation::Portee;
-use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+use nos_data::codec_xml::{DecodingOptions, EncodingOptions, decoder_xml, encoder_xml};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_data::validation::Scope;
+use nos_data::value::DataValue;
+use nos_yang::context::{ContextBuilder, FormatSource};
 use std::hint::black_box;
 use std::sync::Arc;
 
@@ -17,64 +17,64 @@ const YANG: &str = r#"module b-codec { yang-version 1.1; namespace "urn:bench:co
  container racine { list item { key id; leaf id { type uint32; } leaf valeur { type string; } } }
 }"#;
 
-fn ctx() -> Arc<nos_yang::contexte::ContexteYang> {
-    let b = ConstructeurContexte::nouveau()
-        .ajouter_module_texte(YANG, FormatSource::Yang)
+fn ctx() -> Arc<nos_yang::context::YangContext> {
+    let b = ContextBuilder::new()
+        .add_module_text(YANG, FormatSource::Yang)
         .unwrap_or_else(|e| panic!("modèle invalide: {e}"));
     Arc::new(
-        b.compiler()
+        b.compile()
             .unwrap_or_else(|e| panic!("compilation invalide: {e}")),
     )
 }
 
-fn arbre() -> ArbreDonnees {
+fn tree() -> DataTree {
     let schema = ctx();
-    let mut a = ArbreDonnees::nouveau(schema);
+    let mut a = DataTree::new(schema);
     for i in 0..25_000u32 {
-        let c = CheminDonnees::analyser(&format!("/b-codec:racine/item[id='{i}']/valeur"))
+        let c = DataPath::parse(&format!("/b-codec:racine/item[id='{i}']/valeur"))
             .unwrap_or_else(|e| panic!("chemin invalide: {e}"));
-        a.definir_feuille(&c, Valeur::Chaine(format!("configuration-interface-{i}")))
+        a.define_leaf(&c, DataValue::Chain(format!("configuration-interface-{i}")))
             .unwrap_or_else(|e| panic!("insertion invalide: {e}"));
     }
     a
 }
 
 fn benches(c: &mut Criterion) {
-    let a = arbre();
+    let a = tree();
     let json = encoder_json(
         &a,
-        &OptionsEncodageJson {
-            portee: Portee::Tout,
-            ..OptionsEncodageJson::default()
+        &JsonEncodingOptions {
+            scope: Scope::All,
+            ..JsonEncodingOptions::default()
         },
     );
-    let xml = encoder_xml(&a, &OptionsEncodage::default());
+    let xml = encoder_xml(&a, &EncodingOptions::default());
     let schema = a.schema().clone();
-    let dec_json = OptionsDecodageJson {
-        portee: Portee::Tout,
-        ..OptionsDecodageJson::default()
+    let dec_json = JsonDecodingOptions {
+        scope: Scope::All,
+        ..JsonDecodingOptions::default()
     };
-    let dec_xml = OptionsDecodage {
-        portee: Portee::Tout,
-        ..OptionsDecodage::default()
+    let dec_xml = DecodingOptions {
+        scope: Scope::All,
+        ..DecodingOptions::default()
     };
-    let limite_json = 16 * 1024 * 1024;
-    let mut hostile_json = Vec::with_capacity(limite_json);
+    let limit_json = 16 * 1024 * 1024;
+    let mut hostile_json = Vec::with_capacity(limit_json);
     hostile_json.push(b'[');
-    while hostile_json.len() < limite_json {
+    while hostile_json.len() < limit_json {
         hostile_json.push(b'0');
-        if hostile_json.len() < limite_json {
+        if hostile_json.len() < limit_json {
             hostile_json.push(b',');
         }
     }
-    let dec_hostile = OptionsDecodageJson {
-        taille_max: limite_json,
-        ..OptionsDecodageJson::default()
+    let dec_hostile = JsonDecodingOptions {
+        max_size: limit_json,
+        ..JsonDecodingOptions::default()
     };
     let round_json = decoder_json(
         &schema,
         json.as_bytes(),
-        &ContexteDecodageJson::Donnees,
+        &JsonDecodingContext::Data,
         &dec_json,
     )
     .unwrap_or_else(|e| panic!("JSON de banc invalide: {e}"));
@@ -87,9 +87,9 @@ fn benches(c: &mut Criterion) {
         b.iter(|| {
             black_box(encoder_json(
                 black_box(&a),
-                &OptionsEncodageJson {
-                    portee: Portee::Tout,
-                    ..OptionsEncodageJson::default()
+                &JsonEncodingOptions {
+                    scope: Scope::All,
+                    ..JsonEncodingOptions::default()
                 },
             ))
         })
@@ -99,13 +99,13 @@ fn benches(c: &mut Criterion) {
             black_box(decoder_json(
                 &schema,
                 black_box(json.as_bytes()),
-                &ContexteDecodageJson::Donnees,
+                &JsonDecodingContext::Data,
                 &dec_json,
             ))
         })
     });
     group.bench_function("encodage_xml", |b| {
-        b.iter(|| black_box(encoder_xml(black_box(&a), &OptionsEncodage::default())))
+        b.iter(|| black_box(encoder_xml(black_box(&a), &EncodingOptions::default())))
     });
     group.bench_function("decodage_xml", |b| {
         b.iter(|| black_box(decoder_xml(&schema, black_box(xml.as_bytes()), &dec_xml)))
@@ -118,7 +118,7 @@ fn benches(c: &mut Criterion) {
             black_box(decoder_json(
                 &schema,
                 black_box(&hostile_json),
-                &ContexteDecodageJson::Donnees,
+                &JsonDecodingContext::Data,
                 &dec_hostile,
             ))
         })

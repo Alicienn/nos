@@ -1,91 +1,93 @@
-//! Scénarios d'acceptation NACM dérivés du contrat public WP703.
+//! NACM acceptance scenarios derived from the public WP703 contract.
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use nos_data::arbre::ArbreDonnees;
-    use nos_data::chemin::CheminDonnees;
-    use nos_data::erreurs::{ErreurValidation, GenreValidation};
+    use nos_data::errors::{ValidationError, ValidationKind};
+    use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
     use nos_north::nacm::{
-        DecisionNacm, DemandeNacm, ListeReglesNacm, MoteurNacm, RegleNacm, ReglesEnVigueur,
-        SessionNacm, TypeAcces, TypeRegleNacm,
+        AccessType, DecisionNacm, NacmEngine, NacmRequest, NacmRule, NacmRuleList, NacmRuleType,
+        RulesInForce, SessionNacm,
     };
-    use nos_north::notifications::{DateHeureNord, EncodageNotificationNord, NotificationNord};
-    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+    use nos_north::notifications::{
+        NorthboundDateTime, NorthboundNotification, NorthboundNotificationEncoding,
+    };
+    use nos_yang::context::{ContextBuilder, FormatSource};
 
     // exigence: RFC8341-3.4-MUST-1, RFC8341-3.4-MUST-2
-    fn regles(
-        actif: bool,
-        exec_defaut: DecisionNacm,
-        lecture_defaut: DecisionNacm,
-        ecriture_defaut: DecisionNacm,
-    ) -> ReglesEnVigueur {
-        ReglesEnVigueur {
+    fn rules(
+        active: bool,
+        exec_default: DecisionNacm,
+        reading_default: DecisionNacm,
+        default_write: DecisionNacm,
+    ) -> RulesInForce {
+        RulesInForce {
             generation: 1,
-            actif,
-            configuration_operationnelle: true,
-            groupes_externes_actifs: false,
-            exec_defaut,
-            lecture_defaut,
-            ecriture_defaut,
-            listes: Vec::new(),
+            active,
+            operational_configuration: true,
+            active_external_groups: false,
+            exec_default,
+            reading_default,
+            default_write,
+            lists: Vec::new(),
         }
     }
 
     // exigence: RFC8341-3.4.4-MUST-1, RFC8341-3.4.5-MUST-1
-    fn demande(cible: &str, acces: TypeAcces) -> DemandeNacm {
-        DemandeNacm {
+    fn request(target: &str, access: AccessType) -> NacmRequest {
+        NacmRequest {
             module: "ex-reseau".to_owned(),
-            chemin_ou_operation: cible.to_owned(),
-            acces,
+            path_or_operation: target.to_owned(),
+            access,
             default_deny_all: false,
-            commande_tokenisee: None,
-            type_regle: None,
+            command_tokenized: None,
+            rule_type: None,
             default_deny_write: false,
             close_session: false,
-            operation_protegee: false,
-            module_annonce: true,
+            protected_operation: false,
+            module_announcement: true,
         }
     }
 
     // exigence: RFC8341-3.4-MUST-1, RFC8341-3.4.4-MUST-1
-    fn moteur(regles: ReglesEnVigueur) -> MoteurNacm {
-        MoteurNacm::charger(regles, None).expect("instantané de test valide")
+    fn engine(rules: RulesInForce) -> NacmEngine {
+        NacmEngine::do_load(rules, None).expect("instantané de test valide")
     }
 
     // exigence: RFC8341-3.4.4-MUST-1, RFC8341-3.4.5-MUST-1
-    fn session(groupes: &[&str]) -> SessionNacm {
-        SessionNacm::authentifiee(
+    fn session(groups: &[&str]) -> SessionNacm {
+        SessionNacm::authenticated(
             "operateur-test".to_owned(),
-            groupes.iter().map(|g| (*g).to_owned()).collect(),
+            groups.iter().map(|g| (*g).to_owned()).collect(),
         )
     }
 
     // exigence: RFC8341-3.4.4-MUST-1, RFC8341-3.4.5-MUST-1
-    fn regle(
-        nom: &str,
-        cible: Option<&str>,
-        acces: TypeAcces,
-        groupes: &[&str],
+    fn rule(
+        name: &str,
+        target: Option<&str>,
+        access: AccessType,
+        groups: &[&str],
         decision: DecisionNacm,
-    ) -> RegleNacm {
-        RegleNacm {
-            nom: nom.to_owned(),
+    ) -> NacmRule {
+        NacmRule {
+            name: name.to_owned(),
             module: "*".to_owned(),
-            chemin: cible.map(str::to_owned),
-            rpc: cible.map(str::to_owned),
-            acces: vec![acces],
-            tous_acces: false,
-            groupes: groupes.iter().map(|g| (*g).to_owned()).collect(),
-            commande: None,
+            path: target.map(str::to_owned),
+            rpc: target.map(str::to_owned),
+            access: vec![access],
+            all_access: false,
+            groups: groups.iter().map(|g| (*g).to_owned()).collect(),
+            command: None,
             decision,
-            type_regle: None,
+            rule_type: None,
         }
     }
 
     // exigence: RFC8341-3.4.5-MUST-1
-    const MODELE_TEST: &str = r#"
+    const MODEL_TEST: &str = r#"
 module nacm-test {
   yang-version 1.1;
   namespace "urn:nos:test:nacm";
@@ -98,466 +100,464 @@ module nacm-test {
 "#;
 
     // exigence: RFC8341-3.4.5-MUST-1
-    fn arbre_test() -> ArbreDonnees {
-        let contexte = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(MODELE_TEST, FormatSource::Yang)
+    fn tree_test() -> DataTree {
+        let context = ContextBuilder::new()
+            .add_module_text(MODEL_TEST, FormatSource::Yang)
             .expect("module de test accepté")
-            .compiler()
+            .compile()
             .expect("modèle de test compilé");
-        let mut arbre = ArbreDonnees::nouveau(Arc::new(contexte));
-        arbre
-            .definir_texte(
-                &CheminDonnees::analyser("/nacm-test:top/visible").expect("chemin visible"),
-                "valeur visible",
-            )
-            .expect("feuille visible créée");
-        arbre
-            .definir_texte(
-                &CheminDonnees::analyser("/nacm-test:top/secret").expect("chemin secret"),
-                "valeur réservée",
-            )
-            .expect("feuille secrète créée");
-        arbre
+        let mut tree = DataTree::new(Arc::new(context));
+        tree.define_text(
+            &DataPath::parse("/nacm-test:top/visible").expect("chemin visible"),
+            "valeur visible",
+        )
+        .expect("feuille visible créée");
+        tree.define_text(
+            &DataPath::parse("/nacm-test:top/secret").expect("chemin secret"),
+            "valeur réservée",
+        )
+        .expect("feuille secrète créée");
+        tree
     }
 
     // exigence: RFC8341-3.4.4-MUST-1
     #[test]
     fn op_enable_nacm_false() {
-        let moteur = moteur(regles(
+        let engine = engine(rules(
             false,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         ));
-        let verdict = moteur
-            .autoriser_operation(&session(&[]), &demande("synchroniser", TypeAcces::Exec))
+        let verdict = engine
+            .authorize_operation(&session(&[]), &request("synchroniser", AccessType::Exec))
             .expect("la demande est évaluée");
-        assert_eq!(verdict, DecisionNacm::Permis);
+        assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
     // exigence: RFC8341-3.4.4-MUST-1
     #[test]
-    fn op_session_recuperation() {
-        let moteur = moteur(regles(
+    fn op_session_recovery() {
+        let engine = engine(rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         ));
-        let utilisateur = session(&[]);
-        let verdict = moteur
-            .autoriser_operation(&utilisateur, &demande("synchroniser", TypeAcces::Exec))
+        let user = session(&[]);
+        let verdict = engine
+            .authorize_operation(&user, &request("synchroniser", AccessType::Exec))
             .expect("la demande est évaluée");
-        assert_eq!(verdict, DecisionNacm::Refuse);
-        assert!(!format!("{utilisateur:?}").contains("operateur-test"));
+        assert_eq!(verdict, DecisionNacm::Refused);
+        assert!(!format!("{user:?}").contains("operateur-test"));
     }
 
     // exigence: RFC8341-3.4.4-MUST-1
     #[test]
-    fn op_close_session_toujours_permis() {
-        let moteur = moteur(regles(
+    fn op_close_session_always_permitted() {
+        let engine = engine(rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         ));
-        let mut demande = demande("close-session", TypeAcces::Exec);
-        demande.close_session = true;
-        let verdict = moteur
-            .autoriser_operation(&session(&[]), &demande)
+        let mut request = request("close-session", AccessType::Exec);
+        request.close_session = true;
+        let verdict = engine
+            .authorize_operation(&session(&[]), &request)
             .expect("close-session est évaluée");
-        assert_eq!(verdict, DecisionNacm::Permis);
+        assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
     // exigence: RFC8341-3.4.4-MUST-1
     #[test]
-    fn op_utilisateur_sans_groupe() {
-        let mut configuration = regles(
+    fn op_user_without_group() {
+        let mut configuration = rules(
             true,
-            DecisionNacm::Permis,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Permitted,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         );
-        configuration.listes.push(ListeReglesNacm {
-            groupes: vec!["administrateurs".to_owned()],
-            regles: vec![regle(
+        configuration.lists.push(NacmRuleList {
+            groups: vec!["administrateurs".to_owned()],
+            rules: vec![rule(
                 "ouvrir",
                 Some("lire"),
-                TypeAcces::Exec,
+                AccessType::Exec,
                 &[],
-                DecisionNacm::Permis,
+                DecisionNacm::Permitted,
             )],
-            utilisateurs: Vec::new(),
-            groupes_externes: Vec::new(),
+            users: Vec::new(),
+            external_groups: Vec::new(),
         });
-        let verdict = moteur(configuration)
-            .autoriser_operation(&session(&[]), &demande("lire", TypeAcces::Exec))
+        let verdict = engine(configuration)
+            .authorize_operation(&session(&[]), &request("lire", AccessType::Exec))
             .expect("la demande est évaluée");
-        assert_eq!(verdict, DecisionNacm::Permis);
+        assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
     // exigence: RFC8341-3.4.4-MUST-1
     #[test]
-    fn op_groupes_externes() {
-        let mut configuration = regles(
+    fn op_external_groups() {
+        let mut configuration = rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         );
-        configuration.groupes_externes_actifs = true;
-        configuration.listes.push(ListeReglesNacm {
-            groupes: vec!["ops-transport".to_owned()],
-            regles: vec![regle(
+        configuration.active_external_groups = true;
+        configuration.lists.push(NacmRuleList {
+            groups: vec!["ops-transport".to_owned()],
+            rules: vec![rule(
                 "lire",
                 Some("inventaire"),
-                TypeAcces::Exec,
+                AccessType::Exec,
                 &["ops-transport"],
-                DecisionNacm::Permis,
+                DecisionNacm::Permitted,
             )],
-            utilisateurs: Vec::new(),
-            groupes_externes: vec!["ops-transport".to_owned()],
+            users: Vec::new(),
+            external_groups: vec!["ops-transport".to_owned()],
         });
-        let identite = SessionNacm::authentifiee_avec_groupes_transport(
+        let identity = SessionNacm::authenticated_with_transport_groups(
             "operateur-test".to_owned(),
             Vec::new(),
             vec!["ops-transport".to_owned()],
         );
-        let verdict = moteur(configuration)
-            .autoriser_operation(&identite, &demande("inventaire", TypeAcces::Exec))
+        let verdict = engine(configuration)
+            .authorize_operation(&identity, &request("inventaire", AccessType::Exec))
             .expect("la demande est évaluée");
-        assert_eq!(verdict, DecisionNacm::Permis);
+        assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
     // exigence: RFC8341-3.4.4-MUST-1
     #[test]
-    fn op_regles_ordonnees_premiere_gagne() {
-        let mut configuration = regles(
+    fn op_ordered_rules_first_wins() {
+        let mut configuration = rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         );
-        configuration.listes.push(ListeReglesNacm {
-            groupes: vec!["exploitation".to_owned()],
-            regles: vec![
-                regle(
+        configuration.lists.push(NacmRuleList {
+            groups: vec!["exploitation".to_owned()],
+            rules: vec![
+                rule(
                     "refus-initial",
                     Some("diagnostic"),
-                    TypeAcces::Exec,
+                    AccessType::Exec,
                     &[],
-                    DecisionNacm::Refuse,
+                    DecisionNacm::Refused,
                 ),
-                regle(
+                rule(
                     "autorisation-suivante",
                     Some("diagnostic"),
-                    TypeAcces::Exec,
+                    AccessType::Exec,
                     &[],
-                    DecisionNacm::Permis,
+                    DecisionNacm::Permitted,
                 ),
             ],
-            utilisateurs: Vec::new(),
-            groupes_externes: Vec::new(),
+            users: Vec::new(),
+            external_groups: Vec::new(),
         });
-        let verdict = moteur(configuration)
-            .autoriser_operation(
+        let verdict = engine(configuration)
+            .authorize_operation(
                 &session(&["exploitation"]),
-                &demande("diagnostic", TypeAcces::Exec),
+                &request("diagnostic", AccessType::Exec),
             )
             .expect("la demande est évaluée");
-        assert_eq!(verdict, DecisionNacm::Refuse);
+        assert_eq!(verdict, DecisionNacm::Refused);
     }
 
     // exigence: RFC8341-3.4.4-MUST-1
     #[test]
-    fn op_jokers_module_rpc() {
-        let mut configuration = regles(
+    fn op_wildcards_module_rpc() {
+        let mut configuration = rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         );
-        configuration.listes.push(ListeReglesNacm {
-            groupes: vec!["exploitation".to_owned()],
-            regles: vec![RegleNacm {
+        configuration.lists.push(NacmRuleList {
+            groups: vec!["exploitation".to_owned()],
+            rules: vec![NacmRule {
                 module: "*".to_owned(),
                 rpc: Some("*".to_owned()),
-                ..regle(
+                ..rule(
                     "rpc-generique",
                     None,
-                    TypeAcces::Exec,
+                    AccessType::Exec,
                     &[],
-                    DecisionNacm::Permis,
+                    DecisionNacm::Permitted,
                 )
             }],
-            utilisateurs: Vec::new(),
-            groupes_externes: Vec::new(),
+            users: Vec::new(),
+            external_groups: Vec::new(),
         });
-        let verdict = moteur(configuration)
-            .autoriser_operation(
+        let verdict = engine(configuration)
+            .authorize_operation(
                 &session(&["exploitation"]),
-                &demande("effacer-cache", TypeAcces::Exec),
+                &request("effacer-cache", AccessType::Exec),
             )
             .expect("la demande est évaluée");
-        assert_eq!(verdict, DecisionNacm::Permis);
+        assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
     // exigence: RFC8341-3.4.4-MUST-1
     #[test]
     fn op_default_deny_all() {
-        let moteur = moteur(regles(
+        let engine = engine(rules(
             true,
-            DecisionNacm::Permis,
-            DecisionNacm::Permis,
-            DecisionNacm::Permis,
+            DecisionNacm::Permitted,
+            DecisionNacm::Permitted,
+            DecisionNacm::Permitted,
         ));
-        let mut demande = demande("reinitialiser", TypeAcces::Exec);
-        demande.default_deny_all = true;
-        let verdict = moteur
-            .autoriser_operation(&session(&[]), &demande)
+        let mut request = request("reset", AccessType::Exec);
+        request.default_deny_all = true;
+        let verdict = engine
+            .authorize_operation(&session(&[]), &request)
             .expect("la demande est évaluée");
-        assert_eq!(verdict, DecisionNacm::Refuse);
+        assert_eq!(verdict, DecisionNacm::Refused);
     }
 
     // exigence: RFC8341-3.4.4-MUST-1
     #[test]
-    fn op_operations_protegees() {
-        let moteur = moteur(regles(
+    fn op_protected_operations() {
+        let engine = engine(rules(
             true,
-            DecisionNacm::Permis,
-            DecisionNacm::Permis,
-            DecisionNacm::Permis,
+            DecisionNacm::Permitted,
+            DecisionNacm::Permitted,
+            DecisionNacm::Permitted,
         ));
-        let mut demande = demande("delete-config", TypeAcces::Exec);
-        demande.operation_protegee = true;
-        let verdict = moteur
-            .autoriser_operation(&session(&[]), &demande)
+        let mut request = request("delete-config", AccessType::Exec);
+        request.protected_operation = true;
+        let verdict = engine
+            .authorize_operation(&session(&[]), &request)
             .expect("la demande est évaluée");
-        assert_eq!(verdict, DecisionNacm::Refuse);
+        assert_eq!(verdict, DecisionNacm::Refused);
     }
 
     // exigence: RFC8341-3.4.4-MUST-1
     #[test]
     fn op_exec_default() {
-        let moteur = moteur(regles(
+        let engine = engine(rules(
             true,
-            DecisionNacm::Permis,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Permitted,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         ));
-        let verdict = moteur
-            .autoriser_operation(&session(&[]), &demande("lire-etat", TypeAcces::Exec))
+        let verdict = engine
+            .authorize_operation(&session(&[]), &request("lire-etat", AccessType::Exec))
             .expect("la demande est évaluée");
-        assert_eq!(verdict, DecisionNacm::Permis);
+        assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
     // exigence: RFC8341-3.4.4-MUST-1, RFC6241-9-MUST-1
     #[test]
-    fn op_erreur_access_denied() {
-        let moteur = moteur(regles(
+    fn op_error_access_denied() {
+        let engine = engine(rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         ));
-        let verdict = moteur
-            .autoriser_operation(
+        let verdict = engine
+            .authorize_operation(
                 &session(&[]),
-                &demande("operation-interdite", TypeAcces::Exec),
+                &request("operation-interdite", AccessType::Exec),
             )
             .expect("le refus est un verdict NACM");
-        assert_eq!(verdict, DecisionNacm::Refuse);
+        assert_eq!(verdict, DecisionNacm::Refused);
     }
 
     // exigence: RFC8341-3.4.5-MUST-1
     #[test]
-    fn data_lecture_sous_arbre_elague() {
-        let arbre = arbre_test();
-        let moteur = moteur(regles(
+    fn data_read_sub_tree_pruned() {
+        let tree = tree_test();
+        let engine = engine(rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Permis,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Permitted,
+            DecisionNacm::Refused,
         ));
-        let resultat = moteur.filtrer_lecture(&session(&[]), &arbre);
+        let outcome = engine.filter_read(&session(&[]), &tree);
         assert!(
-            resultat.is_ok(),
+            outcome.is_ok(),
             "une lecture partielle doit rendre un arbre élagué"
         );
     }
 
     // exigence: RFC8341-3.4.5-MUST-1
     #[test]
-    fn data_regle_chemin_descendant() {
-        let mut configuration = regles(
+    fn data_rule_descendant_path() {
+        let mut configuration = rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         );
-        let mut regle_parent = regle(
+        let mut parent_rule = rule(
             "top",
             Some("/ex-reseau:top"),
-            TypeAcces::Read,
+            AccessType::Read,
             &[],
-            DecisionNacm::Permis,
+            DecisionNacm::Permitted,
         );
-        regle_parent.rpc = None;
-        configuration.listes.push(ListeReglesNacm {
-            groupes: vec!["lecture".to_owned()],
-            regles: vec![regle_parent],
-            utilisateurs: Vec::new(),
-            groupes_externes: Vec::new(),
+        parent_rule.rpc = None;
+        configuration.lists.push(NacmRuleList {
+            groups: vec!["lecture".to_owned()],
+            rules: vec![parent_rule],
+            users: Vec::new(),
+            external_groups: Vec::new(),
         });
-        let mut demande = demande("/ex-reseau:top/secret", TypeAcces::Read);
-        demande.type_regle = Some(TypeRegleNacm::NoeudDonnees);
-        let verdict = moteur(configuration)
-            .autoriser_operation(&session(&["lecture"]), &demande)
+        let mut request = request("/ex-reseau:top/secret", AccessType::Read);
+        request.rule_type = Some(NacmRuleType::NodeData);
+        let verdict = engine(configuration)
+            .authorize_operation(&session(&["lecture"]), &request)
             .expect("la demande est évaluée");
-        assert_eq!(verdict, DecisionNacm::Permis);
+        assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
     // exigence: RFC8341-3.4.4-MUST-2, RFC8341-3.4.5-MUST-1, RFC8341-3.4.5-MUST-2
     #[test]
     fn data_bits_operations_crud() {
-        let mut configuration = regles(
+        let mut configuration = rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         );
-        configuration.listes.push(ListeReglesNacm {
-            groupes: vec!["edition".to_owned()],
-            regles: vec![regle(
+        configuration.lists.push(NacmRuleList {
+            groups: vec!["edition".to_owned()],
+            rules: vec![rule(
                 "creation",
                 Some("/ex-reseau:top/secret"),
-                TypeAcces::Create,
+                AccessType::Create,
                 &[],
-                DecisionNacm::Permis,
+                DecisionNacm::Permitted,
             )],
-            utilisateurs: Vec::new(),
-            groupes_externes: Vec::new(),
+            users: Vec::new(),
+            external_groups: Vec::new(),
         });
-        let moteur = moteur(configuration);
-        let mut creation = demande("/ex-reseau:top/secret", TypeAcces::Create);
-        creation.type_regle = Some(TypeRegleNacm::NoeudDonnees);
+        let engine = engine(configuration);
+        let mut creation = request("/ex-reseau:top/secret", AccessType::Create);
+        creation.rule_type = Some(NacmRuleType::NodeData);
         let mut modification = creation.clone();
-        modification.acces = TypeAcces::Update;
+        modification.access = AccessType::Update;
         assert_eq!(
-            moteur
-                .autoriser_operation(&session(&["edition"]), &creation)
+            engine
+                .authorize_operation(&session(&["edition"]), &creation)
                 .expect("création"),
-            DecisionNacm::Permis
+            DecisionNacm::Permitted
         );
         assert_eq!(
-            moteur
-                .autoriser_operation(&session(&["edition"]), &modification)
+            engine
+                .authorize_operation(&session(&["edition"]), &modification)
                 .expect("modification"),
-            DecisionNacm::Refuse
+            DecisionNacm::Refused
         );
     }
 
     // exigence: RFC8341-3.4.5-MUST-1
     #[test]
     fn data_default_deny_write() {
-        let moteur = moteur(regles(
+        let engine = engine(rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Permis,
-            DecisionNacm::Permis,
+            DecisionNacm::Refused,
+            DecisionNacm::Permitted,
+            DecisionNacm::Permitted,
         ));
-        let mut demande = demande("/ex-reseau:top/secret", TypeAcces::Update);
-        demande.default_deny_write = true;
-        let verdict = moteur
-            .autoriser_operation(&session(&[]), &demande)
+        let mut request = request("/ex-reseau:top/secret", AccessType::Update);
+        request.default_deny_write = true;
+        let verdict = engine
+            .authorize_operation(&session(&[]), &request)
             .expect("la demande est évaluée");
-        assert_eq!(verdict, DecisionNacm::Refuse);
+        assert_eq!(verdict, DecisionNacm::Refused);
     }
 
     // exigence: RFC8341-3.4.5-MUST-1
     #[test]
     fn data_defaults_read_write() {
-        let moteur = moteur(regles(
+        let engine = engine(rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Permis,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Permitted,
         ));
-        let lecture = moteur
-            .autoriser_operation(
+        let reading = engine
+            .authorize_operation(
                 &session(&[]),
-                &demande("/ex-reseau:top/visible", TypeAcces::Read),
+                &request("/ex-reseau:top/visible", AccessType::Read),
             )
             .expect("lecture évaluée");
-        let ecriture = moteur
-            .autoriser_operation(
+        let writing = engine
+            .authorize_operation(
                 &session(&[]),
-                &demande("/ex-reseau:top/visible", TypeAcces::Update),
+                &request("/ex-reseau:top/visible", AccessType::Update),
             )
             .expect("écriture évaluée");
-        assert_eq!(lecture, DecisionNacm::Refuse);
-        assert_eq!(ecriture, DecisionNacm::Permis);
+        assert_eq!(reading, DecisionNacm::Refused);
+        assert_eq!(writing, DecisionNacm::Permitted);
     }
 
     // exigence: RFC8341-3.4.5-MUST-2
     #[test]
-    fn data_action_exige_exec() {
-        let moteur = moteur(regles(
+    fn data_action_requires_exec() {
+        let engine = engine(rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Permis,
-            DecisionNacm::Permis,
+            DecisionNacm::Refused,
+            DecisionNacm::Permitted,
+            DecisionNacm::Permitted,
         ));
-        let mut action = demande("/ex-reseau:top/secret/reset", TypeAcces::Exec);
-        action.type_regle = Some(TypeRegleNacm::NoeudDonnees);
+        let mut action = request("/ex-reseau:top/secret/reset", AccessType::Exec);
+        action.rule_type = Some(NacmRuleType::NodeData);
         assert_eq!(
-            moteur
-                .autoriser_operation(&session(&[]), &action)
+            engine
+                .authorize_operation(&session(&[]), &action)
                 .expect("action évaluée"),
-            DecisionNacm::Refuse
+            DecisionNacm::Refused
         );
     }
 
     // exigence: RFC8341-3.2.8-MUST-1, RFC8341-3.4.5-MUST-1
     #[test]
     fn data_edit_config_operations_multiples() {
-        let moteur = moteur(regles(
+        let engine = engine(rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Permis,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Permitted,
         ));
-        let mut creation = demande("/ex-reseau:top/nouveau", TypeAcces::Create);
-        creation.type_regle = Some(TypeRegleNacm::NoeudDonnees);
-        let mut suppression = demande("/ex-reseau:top/ancien", TypeAcces::Delete);
-        suppression.type_regle = Some(TypeRegleNacm::NoeudDonnees);
+        let mut creation = request("/ex-reseau:top/nouveau", AccessType::Create);
+        creation.rule_type = Some(NacmRuleType::NodeData);
+        let mut deletion = request("/ex-reseau:top/ancien", AccessType::Delete);
+        deletion.rule_type = Some(NacmRuleType::NodeData);
         assert_eq!(
-            moteur
-                .autoriser_operation(&session(&[]), &creation)
+            engine
+                .authorize_operation(&session(&[]), &creation)
                 .expect("création contrôlée"),
-            DecisionNacm::Permis
+            DecisionNacm::Permitted
         );
         assert_eq!(
-            moteur
-                .autoriser_operation(&session(&[]), &suppression)
+            engine
+                .authorize_operation(&session(&[]), &deletion)
                 .expect("suppression contrôlée"),
-            DecisionNacm::Permis
+            DecisionNacm::Permitted
         );
     }
 
     // exigence: RFC6241-4.3-MUST-2, RFC8341-3.2.5-MUST-1, RFC8341-3.4.3-MUST-1
     #[test]
     fn nacm_rpc_error_no_leak() {
-        let utilisateur = SessionNacm::authentifiee(
+        let user = SessionNacm::authenticated(
             "identite-confidentielle".to_owned(),
             vec!["groupe-secret".to_owned()],
         );
-        let demande = demande("/ex-reseau:top/secret", TypeAcces::Read);
-        let representation = format!("{utilisateur:?} {demande:?}");
+        let request = request("/ex-reseau:top/secret", AccessType::Read);
+        let representation = format!("{user:?} {request:?}");
         assert!(!representation.contains("identite-confidentielle"));
         assert!(!representation.contains("groupe-secret"));
         assert!(!representation.contains("/ex-reseau:top/secret"));
-        let message = nos_north::nacm::ErreurNacm::AccesRefuse.to_string();
+        let message = nos_north::nacm::NacmError::AccessDenied.to_string();
         assert_eq!(message, "accès refusé");
         assert!(!message.contains("/ex-reseau:top/secret"));
     }
@@ -565,308 +565,317 @@ module nacm-test {
     // exigence: RFC6241-4.3-MUST-3
     #[test]
     fn nacm_error_app_tag_from_model() {
-        let erreur = ErreurValidation {
-            chemin: CheminDonnees::racine(),
-            genre: GenreValidation::MustViolation {
+        let error = ValidationError {
+            path: DataPath::root(),
+            kind: ValidationKind::MustViolation {
                 expression: ". = 'actif'".to_owned(),
-                message_modele: Some("valeur refusée".to_owned()),
-                etiquette_app_modele: Some("etat-invalide".to_owned()),
+                model_message: Some("valeur refusée".to_owned()),
+                app_model_label: Some("etat-invalide".to_owned()),
             },
             message: "valeur refusée".to_owned(),
         };
-        assert_eq!(erreur.etiquette_application_finale(), Some("etat-invalide"));
+        assert_eq!(error.final_application_label(), Some("etat-invalide"));
     }
 
     // exigence: RFC8341-3.4.5-MUST-3
     #[test]
-    fn notif_filtrage_flux() {
-        let moteur = moteur(regles(
+    fn notification_filtering_flow() {
+        let engine = engine(rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         ));
-        let notification = NotificationNord {
-            flux: "NETCONF".to_owned(),
+        let notification = NorthboundNotification {
+            flow: "NETCONF".to_owned(),
             module: "ex-reseau".to_owned(),
-            heure_evenement: DateHeureNord(1),
-            espace_noms: Some("urn:nos:test:nacm".to_owned()),
-            nom: "alarme".to_owned(),
-            contenu: b"<alarme/>".to_vec(),
-            encodage: EncodageNotificationNord::Xml,
+            event_time: NorthboundDateTime(1),
+            namespace_names: Some("urn:nos:test:nacm".to_owned()),
+            name: "alarme".to_owned(),
+            content: b"<alarme/>".to_vec(),
+            encoding: NorthboundNotificationEncoding::Xml,
         };
         assert_eq!(
-            moteur
-                .autoriser_notification(&session(&[]), &notification)
+            engine
+                .authorize_notification(&session(&[]), &notification)
                 .expect("notification évaluée"),
-            DecisionNacm::Refuse
+            DecisionNacm::Refused
         );
     }
 
     // exigence: RFC8341-3.4-MUST-1, RFC8341-3.4-MUST-2
     #[test]
-    fn gen_stabilite_instantane() {
-        let mut configuration = regles(
+    fn gen_snapshot_stability() {
+        let mut configuration = rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         );
         configuration.generation = 7;
-        let moteur = moteur(configuration.clone());
+        let engine = engine(configuration.clone());
         configuration.generation = 8;
-        configuration.exec_defaut = DecisionNacm::Permis;
-        assert_eq!(moteur.regles().generation, 7);
-        assert_eq!(moteur.regles().exec_defaut, DecisionNacm::Refuse);
+        configuration.exec_default = DecisionNacm::Permitted;
+        assert_eq!(engine.rules().generation, 7);
+        assert_eq!(engine.rules().exec_default, DecisionNacm::Refused);
     }
 
     // exigence: RFC8341-3.4.4-MUST-1
     #[test]
-    fn gen_compteurs_statistiques() {
-        let compteurs = nos_north::nacm::CompteursNacm::default();
-        assert_eq!(compteurs.operations_refusees, 0);
-        assert_eq!(compteurs.ecritures_refusees, 0);
-        assert_eq!(compteurs.notifications_refusees, 0);
+    fn gen_statistics_counters() {
+        let counters = nos_north::nacm::NacmCounters::default();
+        assert_eq!(counters.refused_operations, 0);
+        assert_eq!(counters.writes_refused, 0);
+        assert_eq!(counters.refused_notifications, 0);
     }
 
     // exigence: RFC8341-3.4.4-MUST-1
     #[test]
     fn gen_extension_cmdrule() {
-        let mut configuration = regles(
+        let mut configuration = rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         );
-        configuration.listes.push(ListeReglesNacm {
-            groupes: vec!["cli".to_owned()],
-            regles: vec![RegleNacm {
-                commande: Some(vec!["route".to_owned(), "*".to_owned()]),
-                ..regle("route", None, TypeAcces::Exec, &[], DecisionNacm::Permis)
+        configuration.lists.push(NacmRuleList {
+            groups: vec!["cli".to_owned()],
+            rules: vec![NacmRule {
+                command: Some(vec!["route".to_owned(), "*".to_owned()]),
+                ..rule(
+                    "route",
+                    None,
+                    AccessType::Exec,
+                    &[],
+                    DecisionNacm::Permitted,
+                )
             }],
-            utilisateurs: Vec::new(),
-            groupes_externes: Vec::new(),
+            users: Vec::new(),
+            external_groups: Vec::new(),
         });
-        let mut commande = demande("route", TypeAcces::Exec);
-        commande.commande_tokenisee = Some(vec!["route".to_owned(), "ajouter".to_owned()]);
+        let mut command = request("route", AccessType::Exec);
+        command.command_tokenized = Some(vec!["route".to_owned(), "ajouter".to_owned()]);
         assert_eq!(
-            moteur(configuration)
-                .autoriser_operation(&session(&["cli"]), &commande)
+            engine(configuration)
+                .authorize_operation(&session(&["cli"]), &command)
                 .expect("commande évaluée"),
-            DecisionNacm::Permis
+            DecisionNacm::Permitted
         );
     }
 
     // exigence: RFC6241-2.2-MUST-5
     #[test]
     fn nacm_session_identity_permissions() {
-        let mut configuration = regles(
+        let mut configuration = rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         );
-        configuration.listes.push(ListeReglesNacm {
-            groupes: vec!["lecture".to_owned()],
-            regles: vec![regle(
+        configuration.lists.push(NacmRuleList {
+            groups: vec!["lecture".to_owned()],
+            rules: vec![rule(
                 "inventaire",
                 Some("inventaire"),
-                TypeAcces::Exec,
+                AccessType::Exec,
                 &[],
-                DecisionNacm::Permis,
+                DecisionNacm::Permitted,
             )],
-            utilisateurs: Vec::new(),
-            groupes_externes: Vec::new(),
+            users: Vec::new(),
+            external_groups: Vec::new(),
         });
-        let moteur = moteur(configuration);
-        let identite = session(&["lecture"]);
-        let premiere =
-            moteur.autoriser_operation(&identite, &demande("inventaire", TypeAcces::Exec));
-        let seconde =
-            moteur.autoriser_operation(&identite, &demande("inventaire", TypeAcces::Exec));
-        assert_eq!(premiere, seconde);
-        assert_eq!(premiere.expect("première décision"), DecisionNacm::Permis);
+        let engine = engine(configuration);
+        let identity = session(&["lecture"]);
+        let first_one =
+            engine.authorize_operation(&identity, &request("inventaire", AccessType::Exec));
+        let second =
+            engine.authorize_operation(&identity, &request("inventaire", AccessType::Exec));
+        assert_eq!(first_one, second);
+        assert_eq!(
+            first_one.expect("première décision"),
+            DecisionNacm::Permitted
+        );
     }
 
     // exigence: RFC6241-9-MUST-1, RFC6241-9-MUST-2
     #[test]
     fn nacm_global_operations_scope() {
-        let moteur = moteur(regles(
+        let engine = engine(rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         ));
         assert_eq!(
-            moteur
-                .autoriser_operation(&session(&[]), &demande("commit", TypeAcces::Exec))
+            engine
+                .authorize_operation(&session(&[]), &request("commit", AccessType::Exec))
                 .expect("opération évaluée"),
-            DecisionNacm::Refuse
+            DecisionNacm::Refused
         );
     }
 
     // exigence: RFC6241-9-MUST-2
     #[test]
     fn nacm_global_operations_admin() {
-        let mut configuration = regles(
+        let mut configuration = rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         );
-        configuration.listes.push(ListeReglesNacm {
-            groupes: vec!["administration".to_owned()],
-            regles: vec![regle(
+        configuration.lists.push(NacmRuleList {
+            groups: vec!["administration".to_owned()],
+            rules: vec![rule(
                 "commit",
                 Some("commit"),
-                TypeAcces::Exec,
+                AccessType::Exec,
                 &[],
-                DecisionNacm::Permis,
+                DecisionNacm::Permitted,
             )],
-            utilisateurs: Vec::new(),
-            groupes_externes: Vec::new(),
+            users: Vec::new(),
+            external_groups: Vec::new(),
         });
-        let moteur = moteur(configuration);
+        let engine = engine(configuration);
         assert_eq!(
-            moteur
-                .autoriser_operation(
+            engine
+                .authorize_operation(
                     &session(&["administration"]),
-                    &demande("commit", TypeAcces::Exec)
+                    &request("commit", AccessType::Exec)
                 )
                 .expect("commit évalué"),
-            DecisionNacm::Permis
+            DecisionNacm::Permitted
         );
         assert_eq!(
-            moteur
-                .autoriser_operation(
+            engine
+                .authorize_operation(
                     &session(&["administration"]),
-                    &demande("reboot", TypeAcces::Exec)
+                    &request("reboot", AccessType::Exec)
                 )
                 .expect("reboot évalué"),
-            DecisionNacm::Refuse
+            DecisionNacm::Refused
         );
     }
 
     // exigence: RFC6241-9-MUST-3
     #[test]
     fn nacm_global_operations_access() {
-        let mut configuration = regles(
+        let mut configuration = rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         );
-        configuration.listes.push(ListeReglesNacm {
-            groupes: vec!["operations".to_owned()],
-            regles: vec![regle(
+        configuration.lists.push(NacmRuleList {
+            groups: vec!["operations".to_owned()],
+            rules: vec![rule(
                 "configuration",
                 Some("/ex-reseau:top/secret"),
-                TypeAcces::Update,
+                AccessType::Update,
                 &[],
-                DecisionNacm::Permis,
+                DecisionNacm::Permitted,
             )],
-            utilisateurs: Vec::new(),
-            groupes_externes: Vec::new(),
+            users: Vec::new(),
+            external_groups: Vec::new(),
         });
-        let mut demande = demande("/ex-reseau:top/secret", TypeAcces::Update);
-        demande.type_regle = Some(TypeRegleNacm::NoeudDonnees);
+        let mut request = request("/ex-reseau:top/secret", AccessType::Update);
+        request.rule_type = Some(NacmRuleType::NodeData);
         assert_eq!(
-            moteur(configuration)
-                .autoriser_operation(&session(&["operations"]), &demande)
+            engine(configuration)
+                .authorize_operation(&session(&["operations"]), &request)
                 .expect("cible évaluée"),
-            DecisionNacm::Permis
+            DecisionNacm::Permitted
         );
     }
 
     // exigence: RFC8341-3.4.5-MUST-1
     #[test]
-    fn nacm_pont_alarme_preuve_opaque() {
-        use nos_north::commandes::{CommandeJ7, CommandesJ7, ContexteCommande};
-        use nos_north::erreurs::ErreurCommandeJ7;
+    fn nacm_bridge_alarm_opaque_proof() {
+        use nos_north::commands::{CommandContext, CommandJ7, CommandsJ7};
+        use nos_north::errors::CommandErrorJ7;
 
-        let mut configuration_permise = regles(
+        let mut permitted_configuration = rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         );
-        configuration_permise.listes.push(ListeReglesNacm {
-            groupes: vec!["exploitation".to_owned()],
-            regles: vec![regle(
+        permitted_configuration.lists.push(NacmRuleList {
+            groups: vec!["exploitation".to_owned()],
+            rules: vec![rule(
                 "acquitter-alarme",
                 Some("alarmes acquitter"),
-                TypeAcces::Exec,
+                AccessType::Exec,
                 &[],
-                DecisionNacm::Permis,
+                DecisionNacm::Permitted,
             )],
-            utilisateurs: Vec::new(),
-            groupes_externes: Vec::new(),
+            users: Vec::new(),
+            external_groups: Vec::new(),
         });
-        let moteur_permis = moteur(configuration_permise);
-        let operateur = session(&["exploitation"]);
-        let contexte = ContexteCommande {
-            session: &operateur,
-            nacm: &moteur_permis,
+        let engine_permitted = engine(permitted_configuration);
+        let operator = session(&["exploitation"]);
+        let context = CommandContext {
+            session: &operator,
+            nacm: &engine_permitted,
         };
-        let commande = || CommandeJ7::AlarmeAcquitter {
-            cle: "cle-test".to_owned(),
-            raison: "traitement autorise".to_owned(),
+        let command = || CommandJ7::AlarmAcknowledge {
+            key: "cle-test".to_owned(),
+            reason: "traitement autorise".to_owned(),
         };
 
-        // L'action autorisée franchit NACM : quel que soit le handler derrière (non raccordé avant WP721, demande
-        // acceptée et normalisée après WP721), le résultat n'est jamais un refus d'accès.
-        // Correction de l'orchestrateur (2026-11-15) : l'attente `Err(Execution)` contredisait WP721T.
-        let resultat = CommandesJ7::executer(commande(), &contexte);
-        assert_ne!(resultat, Err(ErreurCommandeJ7::AccesRefuse));
+        // The authorized action passes NACM: whatever the handler behind it (not wired before WP721, request
+        // accepted and normalized after WP721), the result is never an access denial.
+        // Orchestrator correction (2026-11-15): the `Err(Execution)` expectation contradicted WP721T.
+        let outcome = CommandsJ7::execute(command(), &context);
+        assert_ne!(outcome, Err(CommandErrorJ7::AccessDenied));
         assert!(
-            matches!(resultat, Ok(_) | Err(ErreurCommandeJ7::Execution)),
-            "action autorisée : succès ou handler non raccordé, rien d'autre : {resultat:?}"
+            matches!(outcome, Ok(_) | Err(CommandErrorJ7::Execution)),
+            "action autorisée : succès ou handler non raccordé, rien d'autre : {outcome:?}"
         );
 
-        let moteur_refus = moteur(regles(
+        let engine_denial = engine(rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         ));
-        let contexte_refus = ContexteCommande {
-            session: &operateur,
-            nacm: &moteur_refus,
+        let denial_context = CommandContext {
+            session: &operator,
+            nacm: &engine_denial,
         };
         assert_eq!(
-            CommandesJ7::executer(commande(), &contexte_refus),
-            Err(ErreurCommandeJ7::AccesRefuse)
+            CommandsJ7::execute(command(), &denial_context),
+            Err(CommandErrorJ7::AccessDenied)
         );
     }
 
     // exigence: RFC8341-3.4.1-MUST-1, RFC8341-3.5.2-MUST-1
     #[test]
-    fn nacm_modele_configuration_valide() {
-        let mut configuration = regles(
+    fn nacm_model_configuration_valid() {
+        let mut configuration = rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         );
         configuration.generation = 0;
-        assert!(MoteurNacm::charger(configuration, None).is_err());
+        assert!(NacmEngine::do_load(configuration, None).is_err());
     }
 
     // exigence: RFC8341-5-MUST-1
     #[test]
-    fn nacm_refus_ne_revele_pas_la_cible() {
-        let moteur = moteur(regles(
+    fn nacm_denial_does_not_reveal_target() {
+        let engine = engine(rules(
             true,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
-            DecisionNacm::Refuse,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
+            DecisionNacm::Refused,
         ));
         let secret = "/ex-reseau:top/secret";
-        let demande = demande(secret, TypeAcces::Read);
-        let erreur = moteur
-            .autoriser_operation(&session(&[]), &demande)
+        let request = request(secret, AccessType::Read);
+        let error = engine
+            .authorize_operation(&session(&[]), &request)
             .expect("un refus est un verdict");
-        assert_eq!(erreur, DecisionNacm::Refuse);
-        assert!(!format!("{demande:?}").contains(secret));
+        assert_eq!(error, DecisionNacm::Refused);
+        assert!(!format!("{request:?}").contains(secret));
     }
 }

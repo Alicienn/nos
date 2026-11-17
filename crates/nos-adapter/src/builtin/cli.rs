@@ -6,7 +6,7 @@ use crate::backend::AdapterBackend;
 use crate::errors::AdapterError;
 
 /// Built-in [`AdapterBackend`] driving generic CLI devices over SSH or Telnet via
-/// `nos_connect::generic_cli_plugin::GenericCliPlugin` and `SessionCliSupervisee`.
+/// `nos_connect::generic_cli_plugin::GenericCliPlugin` and `SupervisedCliSession`.
 pub struct CliBackend;
 
 impl CliBackend {

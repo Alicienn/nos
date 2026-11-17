@@ -10,7 +10,7 @@ Les fichiers de `src/` sont créés par WP004 (squelette minimal : une ligne `//
 
 - `lib.rs`
 - `template.rs`
-- `template/analyse.rs`
+- `template/analysis.rs`
 - `template/evaluation.rs`
 - `memoire.rs`
 - `cycle.rs`

@@ -1,210 +1,195 @@
 use serde_json::{Value, json};
 
-use super::restconf::{self, ReponseHttp};
-use super::{Action, Echec, Etape, Moteur, attente, execution};
+use super::restconf::{self, HttpResponse};
+use super::{Action, Engine, Failure, Step, execution, waiting};
 
-pub(super) async fn executer(moteur: &mut Moteur<'_>, etape: &Etape) -> Result<(), Echec> {
-    let Action::Jsonrpc {
-        methode,
-        parametres,
-    } = &etape.action
-    else {
-        return Err(execution(etape, "action JSON-RPC incohérente"));
+pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), Failure> {
+    let Action::Jsonrpc { method, parameters } = &step.action else {
+        return Err(execution(step, "action JSON-RPC incohérente"));
     };
-    let id = moteur
+    let id = engine
         .variables
         .get("NOS_JSONRPC_ID")
         .cloned()
         .unwrap_or_else(|| "1".into());
-    let corps = serde_json::to_vec(&json!({"jsonrpc":"2.0", "id":id, "method":methode, "params":resoudre_json(parametres, moteur, etape)?})).map_err(|e| execution(etape, format!("requête JSON-RPC invalide : {e}")))?;
-    let uri = moteur.resoudre("/jsonrpc", etape)?;
-    let mut entetes = vec![
+    let body = serde_json::to_vec(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":resolve_json(parameters, engine, step)?})).map_err(|e| execution(step, format!("requête JSON-RPC invalide : {e}")))?;
+    let uri = engine.resolve("/jsonrpc", step)?;
+    let mut headers = vec![
         ("Content-Type".into(), "application/json".into()),
         ("Accept".into(), "application/json".into()),
     ];
-    let cle = (
-        etape.cible.clone().unwrap_or_default(),
-        etape.session.clone(),
+    let key = (
+        step.target.clone().unwrap_or_default(),
+        step.session.clone(),
     );
-    if let Some(cookie) = moteur.cookies_http.get(&cle) {
-        entetes.push(("Cookie".into(), cookie.clone()));
+    if let Some(cookie) = engine.cookies_http.get(&key) {
+        headers.push(("Cookie".into(), cookie.clone()));
     }
-    let rep = restconf::requete(moteur, etape, &uri, "POST", entetes, &corps).await?;
-    let rep = verifier_jsonrpc(moteur, etape, rep, &id).await?;
-    let valeur = rep.0;
-    for (nom, chemin) in &etape.retenir {
-        let cle = chemin.strip_prefix("resultat.").unwrap_or(chemin);
-        let valeur = valeur
+    let rep = restconf::request(engine, step, &uri, "POST", headers, &body).await?;
+    let rep = verify_jsonrpc(engine, step, rep, &id).await?;
+    let value = rep.0;
+    for (name, path) in &step.retain {
+        let key = path.strip_prefix("resultat.").unwrap_or(path);
+        let value = value
             .get("result")
-            .and_then(|v| cle.split('.').try_fold(v, |v, p| v.get(p)))
-            .ok_or_else(|| attente(format!("sélecteur JSON-RPC « {chemin} » absent")))?;
-        let texte = valeur
+            .and_then(|v| key.split('.').try_fold(v, |v, p| v.get(p)))
+            .ok_or_else(|| waiting(format!("sélecteur JSON-RPC « {path} » absent")))?;
+        let text = value
             .as_str()
             .map(str::to_string)
-            .unwrap_or_else(|| valeur.to_string());
-        retenir_secret(moteur, nom, texte);
+            .unwrap_or_else(|| value.to_string());
+        retain_secret(engine, name, text);
     }
-    if let Some(path) = &etape.capturer_sous {
-        capturer_corps(moteur, etape, path, &rep.1)?;
+    if let Some(path) = &step.capture_sub {
+        capture_body(engine, step, path, &rep.1)?;
     }
     Ok(())
 }
 
-fn capturer_corps(
-    moteur: &Moteur<'_>,
-    etape: &Etape,
-    chemin: &str,
-    corps: &[u8],
-) -> Result<(), Echec> {
-    moteur.ecrire_capture(
-        etape,
-        chemin,
-        &moteur.masquer(&String::from_utf8_lossy(corps)),
-    )
+fn capture_body(engine: &Engine<'_>, step: &Step, path: &str, body: &[u8]) -> Result<(), Failure> {
+    engine.write_capture(step, path, &engine.mask(&String::from_utf8_lossy(body)))
 }
 
-fn retenir_secret(moteur: &mut Moteur<'_>, nom: &str, valeur: String) {
-    if valeur.chars().count() >= 4 {
-        moteur.secrets.push(valeur.clone());
-        moteur.secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        moteur.secrets.dedup();
+fn retain_secret(engine: &mut Engine<'_>, name: &str, value: String) {
+    if value.chars().count() >= 4 {
+        engine.secrets.push(value.clone());
+        engine.secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        engine.secrets.dedup();
     }
-    moteur.variables.insert(nom.to_owned(), valeur);
+    engine.variables.insert(name.to_owned(), value);
 }
 
-fn resoudre_json(v: &Value, moteur: &Moteur<'_>, etape: &Etape) -> Result<Value, Echec> {
+fn resolve_json(v: &Value, engine: &Engine<'_>, step: &Step) -> Result<Value, Failure> {
     match v {
-        Value::String(s) => Ok(Value::String(moteur.resoudre(s, etape)?)),
+        Value::String(s) => Ok(Value::String(engine.resolve(s, step)?)),
         Value::Array(a) => a
             .iter()
-            .map(|v| resoudre_json(v, moteur, etape))
+            .map(|v| resolve_json(v, engine, step))
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array),
         Value::Object(o) => o
             .iter()
-            .map(|(k, v)| Ok((moteur.resoudre(k, etape)?, resoudre_json(v, moteur, etape)?)))
-            .collect::<Result<serde_json::Map<_, _>, Echec>>()
+            .map(|(k, v)| Ok((engine.resolve(k, step)?, resolve_json(v, engine, step)?)))
+            .collect::<Result<serde_json::Map<_, _>, Failure>>()
             .map(Value::Object),
         _ => Ok(v.clone()),
     }
 }
 
-async fn verifier_jsonrpc(
-    moteur: &mut Moteur<'_>,
-    etape: &Etape,
-    rep: ReponseHttp,
+async fn verify_jsonrpc(
+    engine: &mut Engine<'_>,
+    step: &Step,
+    rep: HttpResponse,
     id: &str,
-) -> Result<(Value, Vec<u8>), Echec> {
-    if !statut_correspond(etape.attendu.as_ref(), rep.statut) {
-        return Err(attente(format!(
+) -> Result<(Value, Vec<u8>), Failure> {
+    if !status_matches(step.expected.as_ref(), rep.status) {
+        return Err(waiting(format!(
             "statut HTTP JSON-RPC non réussi : {}",
-            rep.statut
+            rep.status
         )));
     }
-    let body =
-        std::str::from_utf8(&rep.corps).map_err(|_| attente("réponse JSON-RPC non UTF-8"))?;
-    let valeur: Value = serde_json::from_str(body)
-        .map_err(|e| attente(format!("réponse JSON-RPC invalide : {e}")))?;
-    if valeur.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return Err(attente("réponse JSON-RPC sans jsonrpc 2.0"));
+    let body = std::str::from_utf8(&rep.body).map_err(|_| waiting("réponse JSON-RPC non UTF-8"))?;
+    let value: Value = serde_json::from_str(body)
+        .map_err(|e| waiting(format!("réponse JSON-RPC invalide : {e}")))?;
+    if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Err(waiting("réponse JSON-RPC sans jsonrpc 2.0"));
     }
-    if valeur.get("id").is_none_or(|x| x != id) {
-        return Err(attente(
+    if value.get("id").is_none_or(|x| x != id) {
+        return Err(waiting(
             "identifiant de réponse JSON-RPC différent de la requête",
         ));
     }
     let set_cookies: Vec<String> = rep
-        .entetes
+        .headers
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
         .map(|(_, v)| v.clone())
         .collect();
-    let cookie_pose = set_cookies.iter().any(|s| cookie_sessionid(s).is_some());
+    let cookie_set = set_cookies.iter().any(|s| cookie_sessionid(s).is_some());
     let cookie_secure = set_cookies
         .iter()
         .any(|s| cookie_sessionid(s).is_some_and(|(_, secure, httponly)| secure && httponly));
     for cookie in &set_cookies {
         if let Some((pair, _, _)) = cookie_sessionid(cookie) {
-            moteur.cookies_http.insert(
+            engine.cookies_http.insert(
                 (
-                    etape.cible.clone().unwrap_or_default(),
-                    etape.session.clone(),
+                    step.target.clone().unwrap_or_default(),
+                    step.session.clone(),
                 ),
                 pair,
             );
         }
     }
-    if let Some(a) = &etape.attendu {
-        if let Some(err) = &a.erreur_type
-            && valeur.pointer("/error/type").and_then(Value::as_str) != Some(err)
+    if let Some(a) = &step.expected {
+        if let Some(err) = &a.error_type
+            && value.pointer("/error/type").and_then(Value::as_str) != Some(err)
         {
-            return Err(attente(format!("erreur JSON-RPC type {err} attendue")));
+            return Err(waiting(format!("erreur JSON-RPC type {err} attendue")));
         }
-        if let Some(exp) = &a.resultat_contient
-            && !contient(valeur.get("result").unwrap_or(&Value::Null), exp)
+        if let Some(exp) = &a.result_contains
+            && !contains(value.get("result").unwrap_or(&Value::Null), exp)
         {
-            return Err(attente("resultat JSON-RPC différent de l'attendu"));
+            return Err(waiting("resultat JSON-RPC différent de l'attendu"));
         }
-        if a.cookie_pose && !cookie_pose {
-            return Err(attente("cookie de session absent"));
+        if a.cookie_set && !cookie_set {
+            return Err(waiting("cookie de session absent"));
         }
-        if a.cookie_securise && !cookie_secure {
-            return Err(attente("cookie non protégé par Secure et HttpOnly"));
+        if a.cookie_secured && !cookie_secure {
+            return Err(waiting("cookie non protégé par Secure et HttpOnly"));
         }
     }
-    if erreur_non_attendue(
-        &valeur,
-        etape
-            .attendu
+    if not_expected_error(
+        &value,
+        step.expected
             .as_ref()
-            .and_then(|a| a.erreur_type.as_ref())
+            .and_then(|a| a.error_type.as_ref())
             .is_some(),
     ) {
-        return Err(attente("réponse JSON-RPC contient une erreur non attendue"));
+        return Err(waiting("réponse JSON-RPC contient une erreur non attendue"));
     }
-    Ok((valeur, rep.corps))
+    Ok((value, rep.body))
 }
 
-fn statut_correspond(attendu: Option<&super::Attendu>, statut: u16) -> bool {
-    match attendu {
-        Some(a) if let Some(s) = a.statut => statut == s,
-        Some(a) if !a.statut_parmi.is_empty() => a.statut_parmi.contains(&statut),
-        _ => (200..300).contains(&statut),
+fn status_matches(expected: Option<&super::Expected>, status: u16) -> bool {
+    match expected {
+        Some(a) if let Some(s) = a.status => status == s,
+        Some(a) if !a.status_among.is_empty() => a.status_among.contains(&status),
+        _ => (200..300).contains(&status),
     }
 }
 
 fn cookie_sessionid(cookie: &str) -> Option<(String, bool, bool)> {
-    let mut attributs = cookie.split(';');
-    let paire = attributs.next()?.trim();
-    let (nom, valeur) = paire.split_once('=')?;
-    if nom.trim() != "sessionid" {
+    let mut attributes = cookie.split(';');
+    let pair = attributes.next()?.trim();
+    let (name, value) = pair.split_once('=')?;
+    if name.trim() != "sessionid" {
         return None;
     }
     let mut secure = false;
     let mut httponly = false;
-    for attribut in attributs.map(str::trim) {
-        secure |= attribut.eq_ignore_ascii_case("secure");
-        httponly |= attribut.eq_ignore_ascii_case("httponly");
+    for attribute in attributes.map(str::trim) {
+        secure |= attribute.eq_ignore_ascii_case("secure");
+        httponly |= attribute.eq_ignore_ascii_case("httponly");
     }
-    Some((format!("sessionid={}", valeur.trim()), secure, httponly))
+    Some((format!("sessionid={}", value.trim()), secure, httponly))
 }
 
-fn erreur_non_attendue(valeur: &Value, erreur_attendue: bool) -> bool {
-    valeur.get("error").is_some() && !erreur_attendue
+fn not_expected_error(value: &Value, expected_error: bool) -> bool {
+    value.get("error").is_some() && !expected_error
 }
 
-fn contient(observe: &Value, attendu: &Value) -> bool {
-    match (observe, attendu) {
+fn contains(observe: &Value, expected: &Value) -> bool {
+    match (observe, expected) {
         (Value::Object(a), Value::Object(b)) => b
             .iter()
-            .all(|(k, v)| a.get(k).is_some_and(|x| contient(x, v))),
-        (Value::Array(a), Value::Array(b)) => apparier(a, b),
-        _ => observe == attendu,
+            .all(|(k, v)| a.get(k).is_some_and(|x| contains(x, v))),
+        (Value::Array(a), Value::Array(b)) => matched(a, b),
+        _ => observe == expected,
     }
 }
 
-fn apparier(observe: &[Value], attendu: &[Value]) -> bool {
-    super::apparier_multiensemble(observe, attendu, contient)
+fn matched(observe: &[Value], expected: &[Value]) -> bool {
+    super::matched_multiset(observe, expected, contains)
 }
 
 #[cfg(test)]
@@ -213,7 +198,7 @@ mod tests {
 
     // exigence: BRIEF-SEC-1
     #[test]
-    fn cookie_securise_exige_sessionid_et_attributs_dedies() {
+    fn cookie_secured_requires_sessionid_and_dedicated_attributes() {
         assert!(
             super::cookie_sessionid("sessionid=abc; secure; HTTPONLY; SameSite=Lax")
                 .is_some_and(|(_, s, h)| s && h)
@@ -234,225 +219,225 @@ mod tests {
     }
     // exigence: BRIEF-TEST-4
     #[test]
-    fn statut_jsonrpc_attendu_est_pris_en_compte() {
-        let attendu = crate::scenario::Attendu {
-            statut: Some(401),
+    fn status_jsonrpc_expected_taken_into_account() {
+        let expected = crate::scenario::Expected {
+            status: Some(401),
             ..Default::default()
         };
-        assert!(super::statut_correspond(Some(&attendu), 401));
-        assert!(!super::statut_correspond(Some(&attendu), 403));
+        assert!(super::status_matches(Some(&expected), 401));
+        assert!(!super::status_matches(Some(&expected), 403));
     }
     // exigence: BRIEF-TEST-4
     #[test]
-    fn corps_jsonrpc_demande_est_ecrit_dans_la_capture() {
-        let scenario = super::super::Scenario::analyser(
-            "version: 1\nnom: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\netapes: [{nom: a, attendre: {secondes: 1}}]\n",
+    fn jsonrpc_request_body_is_written_to_capture() {
+        let scenario = super::super::Scenario::parse(
+            "version: 1\nname: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\nsteps: [{name: a, wait: {secondes: 1}}]\n",
             std::path::Path::new("."),
         ).expect("scénario de test valide");
-        let dossier = std::env::temp_dir().join(format!("wp426-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("wp426-{}", std::process::id()));
         let options = super::super::OptionsExecution {
-            dossier_captures: dossier.clone(),
-            environnement: Default::default(),
-            dossier_binaires: None,
+            folder_captures: folder.clone(),
+            environment: Default::default(),
+            folder_binaries: None,
         };
-        let moteur = super::super::Moteur::nouveau(&scenario, &options);
-        let etape = &scenario.etapes[0];
-        assert!(super::capturer_corps(&moteur, etape, "jsonrpc.json", br#"{"ok":true}"#).is_ok());
+        let engine = super::super::Engine::new(&scenario, &options);
+        let step = &scenario.steps[0];
+        assert!(super::capture_body(&engine, step, "jsonrpc.json", br#"{"ok":true}"#).is_ok());
         assert_eq!(
-            std::fs::read(dossier.join("jsonrpc.json")).unwrap_or_default(),
+            std::fs::read(folder.join("jsonrpc.json")).unwrap_or_default(),
             br#"{"ok":true}"#
         );
-        let _ = std::fs::remove_dir_all(dossier);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     // exigence: BRIEF-SEC-5
     #[tokio::test]
-    async fn execution_jsonrpc_masque_la_valeur_retenue_dans_la_capture() {
+    async fn execution_jsonrpc_masks_retained_value_in_capture() {
         use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let dossier = std::env::temp_dir().join(format!("wp426-rpc-{}", std::process::id()));
-        std::fs::create_dir_all(&dossier).expect("dossier de test créé");
-        let (certificat, cle) = {
-            let cle = rcgen::KeyPair::generate().expect("clé de test générée");
+        let folder = std::env::temp_dir().join(format!("wp426-rpc-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("dossier de test créé");
+        let (certificate, key) = {
+            let key = rcgen::KeyPair::generate().expect("clé de test générée");
             let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
                 .expect("paramètres de certificat valides");
             params
                 .distinguished_name
                 .push(rcgen::DnType::CommonName, "wp426-test");
-            let cert = params.self_signed(&cle).expect("certificat de test signé");
+            let cert = params.self_signed(&key).expect("certificat de test signé");
             (
                 cert,
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cle.serialize_der())),
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
             )
         };
-        let chemin_ca = dossier.join("ca.pem");
-        std::fs::write(&chemin_ca, certificat.pem()).expect("certificat de confiance écrit");
+        let path_ca = folder.join("ca.pem");
+        std::fs::write(&path_ca, certificate.pem()).expect("certificat de confiance écrit");
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .expect("versions TLS disponibles")
         .with_no_client_auth()
-        .with_single_cert(vec![certificat.der().clone()], cle)
+        .with_single_cert(vec![certificate.der().clone()], key)
         .expect("configuration TLS du serveur valide");
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .expect("écouteur de test ouvert");
         let port = listener.local_addr().expect("adresse locale lue").port();
-        let serveur = tokio::spawn(async move {
-            let (flux, _) = listener.accept().await.expect("client accepté");
-            let mut tls = acceptor.accept(flux).await.expect("TLS accepté");
-            let mut requete = vec![0; 4096];
-            let _ = tls.read(&mut requete).await.expect("requête lue");
-            let corps = br#"{"jsonrpc":"2.0","id":"1","result":{"token":"secret-token-426"}}"#;
-            let reponse = format!(
+        let server = tokio::spawn(async move {
+            let (flow, _) = listener.accept().await.expect("client accepté");
+            let mut tls = acceptor.accept(flow).await.expect("TLS accepté");
+            let mut request = vec![0; 4096];
+            let _ = tls.read(&mut request).await.expect("requête lue");
+            let body = br#"{"jsonrpc":"2.0","id":"1","result":{"token":"secret-token-426"}}"#;
+            let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                corps.len()
+                body.len()
             );
-            tls.write_all(reponse.as_bytes())
+            tls.write_all(response.as_bytes())
                 .await
                 .expect("en-têtes écrits");
-            tls.write_all(corps).await.expect("corps écrit");
+            tls.write_all(body).await.expect("corps écrit");
             let _ = tls.shutdown().await;
         });
         let scenario = super::super::Scenario {
             version: 1,
-            nom: "capture_secret".into(),
+            name: "capture_secret".into(),
             description: String::new(),
-            exigences: vec!["BRIEF-TEST-4".into()],
-            banc: false,
+            requirements: vec!["BRIEF-TEST-4".into()],
+            bench: false,
             variables: Default::default(),
-            cibles: std::collections::BTreeMap::from([(
+            targets: std::collections::BTreeMap::from([(
                 "http".into(),
-                super::super::Cible::Http(super::super::CibleHttp {
-                    hote: "127.0.0.1".into(),
-                    port: super::super::ValeurOuReference::Valeur(port),
-                    utilisateur: "u".into(),
-                    mot_de_passe: "${PASS}".into(),
-                    autorite: Some(chemin_ca.to_string_lossy().into_owned()),
-                    empreinte: None,
+                super::super::Target::Http(super::super::HttpTarget {
+                    host: "127.0.0.1".into(),
+                    port: super::super::ValueOrReference::DataValue(port),
+                    user: "u".into(),
+                    password: "${PASS}".into(),
+                    authority: Some(path_ca.to_string_lossy().into_owned()),
+                    fingerprint: None,
                 }),
             )]),
-            etapes: Vec::new(),
-            dossier: dossier.clone(),
+            steps: Vec::new(),
+            folder: folder.clone(),
         };
-        let etape = super::super::Etape {
-            nom: "appel".into(),
-            cible: Some("http".into()),
+        let step = super::super::Step {
+            name: "appel".into(),
+            target: Some("http".into()),
             session: "principale".into(),
             action: super::Action::Jsonrpc {
-                methode: "get_token".into(),
-                parametres: serde_json::json!({}),
+                method: "get_token".into(),
+                parameters: serde_json::json!({}),
             },
-            attendu: None,
-            capturer_sous: Some("reponse.json".into()),
-            delai_s: Some(super::super::ValeurOuReference::Valeur(3)),
-            retenir: std::collections::BTreeMap::from([("TOKEN".into(), "resultat.token".into())]),
+            expected: None,
+            capture_sub: Some("reponse.json".into()),
+            timeout_s: Some(super::super::ValueOrReference::DataValue(3)),
+            retain: std::collections::BTreeMap::from([("TOKEN".into(), "resultat.token".into())]),
         };
         let options = super::super::OptionsExecution {
-            dossier_captures: dossier.join("captures"),
-            environnement: std::collections::BTreeMap::from([("PASS".into(), "pass".into())]),
-            dossier_binaires: None,
+            folder_captures: folder.join("captures"),
+            environment: std::collections::BTreeMap::from([("PASS".into(), "pass".into())]),
+            folder_binaries: None,
         };
-        let mut moteur = super::super::Moteur::nouveau(&scenario, &options);
-        let resultat = super::executer(&mut moteur, &etape).await;
-        match resultat {
+        let mut engine = super::super::Engine::new(&scenario, &options);
+        let outcome = super::execute(&mut engine, &step).await;
+        match outcome {
             Ok(()) => {}
-            Err(super::super::Echec::Attente(raison)) => {
-                panic!("étape JSON-RPC en attente: {raison}");
+            Err(super::super::Failure::Waiting(reason)) => {
+                panic!("étape JSON-RPC en attente: {reason}");
             }
-            Err(super::super::Echec::Fatale(super::super::ErreurScenario::Execution {
-                raison,
+            Err(super::super::Failure::Fatal(super::super::ScenarioError::Execution {
+                reason,
                 ..
-            })) => panic!("étape JSON-RPC en échec: {raison}"),
-            Err(super::super::Echec::Fatale(_)) => panic!("erreur JSON-RPC fatale"),
+            })) => panic!("étape JSON-RPC en échec: {reason}"),
+            Err(super::super::Failure::Fatal(_)) => panic!("erreur JSON-RPC fatale"),
         }
-        serveur.await.expect("serveur terminé");
+        server.await.expect("serveur terminé");
         assert_eq!(
-            moteur.variables.get("TOKEN").map(String::as_str),
+            engine.variables.get("TOKEN").map(String::as_str),
             Some("secret-token-426")
         );
-        let capture = std::fs::read(dossier.join("captures/reponse.json"))
+        let capture = std::fs::read(folder.join("captures/reponse.json"))
             .expect("capture produite par l'étape");
         let capture = String::from_utf8(capture).expect("capture JSON UTF-8");
         assert!(capture.contains("***"));
         assert!(!capture.contains("secret-token-426"));
-        let _ = std::fs::remove_dir_all(dossier);
+        let _ = std::fs::remove_dir_all(folder);
     }
     // exigence: BRIEF-SEC-5
     #[test]
-    fn valeur_retenue_est_utilisable_en_clair_et_masquee_a_l_affichage() {
-        let scenario = super::super::Scenario::analyser(
-            "version: 1\nnom: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\netapes: [{nom: a, attendre: {secondes: 1}}]\n",
+    fn value_retained_usable_in_plain_and_masked_on_display() {
+        let scenario = super::super::Scenario::parse(
+            "version: 1\nname: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\nsteps: [{name: a, wait: {secondes: 1}}]\n",
             std::path::Path::new("."),
         ).expect("scénario de test valide");
         let options = super::super::OptionsExecution {
-            dossier_captures: std::path::PathBuf::from("target/captures"),
-            environnement: Default::default(),
-            dossier_binaires: None,
+            folder_captures: std::path::PathBuf::from("target/captures"),
+            environment: Default::default(),
+            folder_binaries: None,
         };
-        let mut moteur = super::super::Moteur::nouveau(&scenario, &options);
-        moteur.secrets.push("secret".into());
-        super::retenir_secret(&mut moteur, "T", "avant-secret-apres".into());
+        let mut engine = super::super::Engine::new(&scenario, &options);
+        engine.secrets.push("secret".into());
+        super::retain_secret(&mut engine, "T", "avant-secret-apres".into());
         assert_eq!(
-            moteur.variables.get("T").map(String::as_str),
+            engine.variables.get("T").map(String::as_str),
             Some("avant-secret-apres")
         );
-        assert_eq!(moteur.masquer("T=avant-secret-apres"), "T=***");
+        assert_eq!(engine.mask("T=avant-secret-apres"), "T=***");
     }
 
     // exigence: BRIEF-SEC-5
     #[test]
-    fn valeur_retenue_courte_ne_deforme_pas_le_masquage() {
-        let scenario = super::super::Scenario::analyser(
-            "version: 1\nnom: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\netapes: [{nom: a, attendre: {secondes: 1}}]\n",
+    fn value_retained_short_does_not_distort_masking() {
+        let scenario = super::super::Scenario::parse(
+            "version: 1\nname: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\nsteps: [{name: a, wait: {secondes: 1}}]\n",
             std::path::Path::new("."),
         ).unwrap_or_else(|e| panic!("scénario de test valide: {e}"));
         let options = super::super::OptionsExecution {
-            dossier_captures: std::path::PathBuf::from("target/captures"),
-            environnement: Default::default(),
-            dossier_binaires: None,
+            folder_captures: std::path::PathBuf::from("target/captures"),
+            environment: Default::default(),
+            folder_binaries: None,
         };
-        let mut moteur = super::super::Moteur::nouveau(&scenario, &options);
-        super::retenir_secret(&mut moteur, "X", "abc".into());
-        assert_eq!(moteur.variables.get("X").map(String::as_str), Some("abc"));
-        assert_eq!(moteur.masquer("abc"), "abc");
+        let mut engine = super::super::Engine::new(&scenario, &options);
+        super::retain_secret(&mut engine, "X", "abc".into());
+        assert_eq!(engine.variables.get("X").map(String::as_str), Some("abc"));
+        assert_eq!(engine.mask("abc"), "abc");
     }
     // exigence: NSO-NB-JSONRPC-02
     #[test]
-    fn variables_sont_resolues_dans_parametres_jsonrpc() {
-        let scenario = super::super::Scenario::analyser(
-            "version: 1\nnom: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\netapes: [{nom: a, attendre: {secondes: 1}}]\n",
+    fn variables_resolved_in_jsonrpc_parameters() {
+        let scenario = super::super::Scenario::parse(
+            "version: 1\nname: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\nsteps: [{name: a, wait: {secondes: 1}}]\n",
             std::path::Path::new("."),
         ).expect("scénario de test valide");
         let options = super::super::OptionsExecution {
-            dossier_captures: std::path::PathBuf::from("target/captures"),
-            environnement: std::collections::BTreeMap::from([("ID".into(), "node-7".into())]),
-            dossier_binaires: None,
+            folder_captures: std::path::PathBuf::from("target/captures"),
+            environment: std::collections::BTreeMap::from([("ID".into(), "node-7".into())]),
+            folder_binaries: None,
         };
-        let moteur = super::super::Moteur::nouveau(&scenario, &options);
-        let resolved = super::resoudre_json(
+        let engine = super::super::Engine::new(&scenario, &options);
+        let resolved = super::resolve_json(
             &serde_json::json!({"${ID}":"${ID}"}),
-            &moteur,
-            &scenario.etapes[0],
+            &engine,
+            &scenario.steps[0],
         )
         .unwrap_or_else(|_| panic!("paramètres résolus"));
         assert_eq!(resolved, serde_json::json!({"node-7":"node-7"}));
     }
     // exigence: NSO-NB-JSONRPC-02
     #[test]
-    fn sous_arbre_json() {
-        assert!(super::contient(
+    fn sub_tree_json() {
+        assert!(super::contains(
             &serde_json::json!({"a":1,"b":2}),
             &serde_json::json!({"b":2})
         ));
     }
     // exigence: NSO-NB-JSONRPC-03
     #[test]
-    fn valeur_json_differente() {
-        assert!(!super::contient(
+    fn value_json_different() {
+        assert!(!super::contains(
             &serde_json::json!({"a":1}),
             &serde_json::json!({"a":2})
         ));
@@ -460,16 +445,16 @@ mod tests {
 
     // exigence: BRIEF-TEST-7
     #[test]
-    fn tableaux_respectent_les_multiplicites_et_vides() {
-        assert!(!super::contient(
+    fn arrays_respect_multiplicities_and_empty() {
+        assert!(!super::contains(
             &serde_json::json!([1]),
             &serde_json::json!([1, 1])
         ));
-        assert!(super::contient(
+        assert!(super::contains(
             &serde_json::json!([]),
             &serde_json::json!([])
         ));
-        assert!(super::contient(
+        assert!(super::contains(
             &serde_json::json!([{"a":1,"b":2},{"a":1}]),
             &serde_json::json!([{"a":1},{"a":1,"b":2}])
         ));
@@ -477,16 +462,16 @@ mod tests {
 
     // exigence: NSO-NB-JSONRPC-02
     #[test]
-    fn erreur_jsonrpc_et_statut_non_reussi_ne_passent_pas_par_defaut() {
-        assert!(super::erreur_non_attendue(
+    fn jsonrpc_error_and_status_not_succeeded_do_not_pass_by_default() {
+        assert!(super::not_expected_error(
             &serde_json::json!({"error":{"code":-32601}}),
             false
         ));
-        assert!(!super::erreur_non_attendue(
+        assert!(!super::not_expected_error(
             &serde_json::json!({"error":{"code":-32601}}),
             true
         ));
-        assert!(!super::statut_correspond(None, 404));
-        assert!(super::statut_correspond(None, 200));
+        assert!(!super::status_matches(None, 404));
+        assert!(super::status_matches(None, 200));
     }
 }

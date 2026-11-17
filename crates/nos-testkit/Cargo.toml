@@ -24,13 +24,13 @@ hyper = { workspace = true, features = ["server", "http1"] }
 rustls.workspace = true
 sha2.workspace = true
 tokio-rustls.workspace = true
-# Simulateur gNMI (WP511, contrat WP502 § 6.4) : serveur TLS sur flux TCP et client de contrôle.
+# gNMI simulator (WP511, WP502 contract § 6.4): TLS server over TCP stream and control client.
 tokio-stream.workspace = true
 hyper-util = { workspace = true, features = ["server", "server-auto", "http1", "tokio"] }
 http-body-util = "0.1"
 tower.workspace = true
 rustls-pki-types.workspace = true
-# FixtureTls::generer (contrat WP502) : certificats de test en mémoire ; nos-testkit n'est jamais livré (BRIEF-TECH-13).
+# FixtureTls::generer (WP502 contract): in-memory test certificates; nos-testkit is never shipped (BRIEF-TECH-13).
 rcgen.workspace = true
 
 [build-dependencies]

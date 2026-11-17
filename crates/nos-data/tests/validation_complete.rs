@@ -1,40 +1,40 @@
-//! Tests d'acceptation (WP211T) : validation complète de `nos_data::validation` (J2, contrat WP201) :
-//! `must`, `when`, `leafref`, `unique`, `min/max-elements`, choix, suppressions automatiques et
-//! validation partielle. Les propriétés sont dans `prop_validation_complete.rs`.
+//! Acceptance tests (WP211T): complete validation of `nos_data::validation` (J2,
+//! contract WP201): `must`, `when`, `leafref`, `unique`, `min/max-elements`, choice, automatic
+//! removals and partial validation. The properties are in `prop_validation_complete.rs`.
 //!
-//! Écarts à la spec WP211T, tranchés en faveur du contrat WP201 (proposition et squelette) :
-//! - la validation travaille sur `forme_complete` : les feuilles à défaut comptent pour `unique` et
-//!   `leafref` (tests `vc_unique_defaut_compte`, `vc_leafref_cible_par_defaut`) ;
-//! - le `must` de l'entrée de liste est `not(mtu) or mtu >= 576` : une entrée sans `mtu` ne viole rien,
-//!   et les cas `when` (`mtu` à 900) ne déclenchent pas le `must` du modèle ;
-//! - `vc_suppressions_choice_autre_case` passe par une édition qui introduit l'autre cas : un arbre
-//!   n'a jamais deux cas d'un même `choice` (I3), l'arbre retire l'ancien cas lui-même ;
-//!   `appliquer_suppressions` n'a plus rien à retirer ; le retrait des nœuds d'un `case` dont le
-//!   `when` est faux est vérifié par `vc_suppressions_when_sur_case` ;
-//! - le `must` d'un conteneur sans `presence` absent n'est pas évalué (choix assumé du contrat, écart
-//!   avec RFC 7950 §7.5.3 : `vc_must_conteneur_sans_presence`) ;
-//! - `valider_modifications` rend `SchemaDifferent` pour une différence d'un autre schéma ;
-//! - `etiquette_application_finale` rend le `error-app-tag` du modèle ;
-//! - les tests de validation partielle comparent à `valider_complet` ; ils construisent la différence
-//!   par `diff` (J1) entre l'arbre précédent et l'arbre final.
+//! Spec deviations from WP211T, settled in favour of the WP201 contract (proposal and skeleton):
+//! - the validation works on `full_form`: the leaves with a
+//!   default count for `unique` and `leafref` (tests `vc_unique_defaut_compte`, `vc_leafref_cible_par_defaut`);
+//! - the `must` of the list entry is `not(mtu) or mtu >= 576`: an entry without `mtu` violates nothing,
+//!   and the cases `when` (`mtu` to 900) do not trigger the `must` of the model;
+//! - `vc_deletions_choice_other_case` goes through an edit that introduces the other case: a tree
+//!   never has two cases of the same `choice` (I3), the tree removes the old
+//!   case itself; `apply_deletions` has nothing left to remove; the removal of the
+//!   nodes of a `case` whose `when` is false is checked by `vc_deletions_when_on_case`;
+//! - the `must` of a container without `presence` absent is not evaluated (deliberate
+//!   choice of the contract, deviation from RFC 7950 §7.5.3: `vc_must_conteneur_sans_presence`);
+//! - `validate_modifications` returns `SchemaDifferent` for a difference of another schema;
+//! - `final_application_label` returns the `error-app-tag` of the model;
+//! - the partial validation tests compare with `validate_complete`; they build the
+//!   difference by `diff` (J1) between the previous tree and the final tree.
 //!
-//! Notation : `i(n)` est le chemin `/ex-vc:conf/interface[name='n']`.
+//! Notation: `i(n)` is the path `/example-vc:conf/interface[name='n']`.
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
 use nos_data::diff::{Difference, diff};
-use nos_data::erreurs::{ErreurDonnees, ErreurValidation, GenreValidation, RapportValidation};
+use nos_data::errors::{DataError, ValidationError, ValidationKind, ValidationReport};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::validation::{
-    OptionsValidation, OptionsValidationComplete, Portee, appliquer_suppressions, valider,
-    valider_complet, valider_modifications,
+    OptionsValidation, OptionsValidationComplete, Scope, apply_deletions, validate,
+    validate_complete, validate_modifications,
 };
-use nos_data::xpath::LimitesXPath;
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_data::xpath::XPathLimits;
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
-const EX_VC: &str = r#"
+const EXAMPLE_VC: &str = r#"
 module ex-vc {
   yang-version 1.1; namespace "urn:nos:test:vc"; prefix vc;
   container conf {
@@ -73,9 +73,9 @@ module ex-vc {
 }
 "#;
 
-/// M1 refuse un cycle de `when` écrit avec des chemins directs (`../b` et `../a`) ; un test par nom
-/// local (`../*[local-name()='b']`) passe la compilation et reste un vrai cycle de lecture.
-const EX_VC_CYCLE: &str = r#"
+/// M1 refuses a cycle of `when` written with direct paths (`../b` and `../a`); a test by
+/// local name (`../*[local-name()='b']`) passes compilation and remains a true read cycle.
+const EXAMPLE_VC_CYCLE: &str = r#"
 module ex-vc-cycle {
   yang-version 1.1; namespace "urn:nos:test:vc-cycle"; prefix vcc;
   container c {
@@ -85,52 +85,49 @@ module ex-vc-cycle {
 }
 "#;
 
-const EX_VC_FONCTION: &str = r#"
+const EXAMPLE_VC_FUNCTION: &str = r#"
 module ex-vc-fonction {
   yang-version 1.1; namespace "urn:nos:test:vc-fonction"; prefix vcf;
   container c { leaf x { type string; must "count(1)"; } }
 }
 "#;
 
-fn reussi<T, E: std::fmt::Debug>(r: Result<T, E>, quoi: &str) -> T {
+fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
     match r {
         Ok(v) => v,
-        Err(e) => panic!("{quoi} : {e:?}"),
+        Err(e) => panic!("{what} : {e:?}"),
     }
 }
 
-fn construire(modules: &[&str]) -> Arc<ContexteYang> {
-    let mut b = ConstructeurContexte::nouveau();
+fn build(modules: &[&str]) -> Arc<YangContext> {
+    let mut b = ContextBuilder::new();
     for m in modules {
-        b = reussi(
-            b.ajouter_module_texte(m, FormatSource::Yang),
-            "module de test",
-        );
+        b = succeeded(b.add_module_text(m, FormatSource::Yang), "module de test");
     }
-    Arc::new(reussi(b.compiler(), "compilation du schéma de test"))
+    Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
 }
 
-fn ctx() -> Arc<ContexteYang> {
-    static C: OnceLock<Arc<ContexteYang>> = OnceLock::new();
-    Arc::clone(C.get_or_init(|| construire(&[EX_VC])))
+fn ctx() -> Arc<YangContext> {
+    static C: OnceLock<Arc<YangContext>> = OnceLock::new();
+    Arc::clone(C.get_or_init(|| build(&[EXAMPLE_VC])))
 }
 
-fn ctx_cycle() -> Arc<ContexteYang> {
-    static C: OnceLock<Arc<ContexteYang>> = OnceLock::new();
-    Arc::clone(C.get_or_init(|| construire(&[EX_VC_CYCLE])))
+fn ctx_cycle() -> Arc<YangContext> {
+    static C: OnceLock<Arc<YangContext>> = OnceLock::new();
+    Arc::clone(C.get_or_init(|| build(&[EXAMPLE_VC_CYCLE])))
 }
 
-fn ctx_fonction() -> Arc<ContexteYang> {
-    static C: OnceLock<Arc<ContexteYang>> = OnceLock::new();
-    Arc::clone(C.get_or_init(|| construire(&[EX_VC_FONCTION])))
+fn ctx_function() -> Arc<YangContext> {
+    static C: OnceLock<Arc<YangContext>> = OnceLock::new();
+    Arc::clone(C.get_or_init(|| build(&[EXAMPLE_VC_FUNCTION])))
 }
 
-fn ch(texte: &str) -> CheminDonnees {
-    reussi(CheminDonnees::analyser(texte), texte)
+fn cur_path(text: &str) -> DataPath {
+    succeeded(DataPath::parse(text), text)
 }
 
-fn i(nom: &str) -> String {
-    format!("/ex-vc:conf/interface[name='{nom}']")
+fn i(name: &str) -> String {
+    format!("/ex-vc:conf/interface[name='{name}']")
 }
 
 fn vlan(id: u16) -> String {
@@ -141,36 +138,36 @@ fn machine(id: &str) -> String {
     format!("/ex-vc:conf/machine[id='{id}']")
 }
 
-fn txt(a: &mut ArbreDonnees, chemin: &str, texte: &str) {
-    reussi(a.definir_texte(&ch(chemin), texte), chemin);
+fn txt(a: &mut DataTree, path: &str, text: &str) {
+    succeeded(a.define_text(&cur_path(path), text), path);
 }
 
-fn cree(a: &mut ArbreDonnees, chemin: &str) {
-    reussi(a.creer(&ch(chemin)), chemin);
+fn created(a: &mut DataTree, path: &str) {
+    succeeded(a.create(&cur_path(path)), path);
 }
 
-fn retire(a: &mut ArbreDonnees, chemin: &str) {
-    reussi(a.supprimer(&ch(chemin)), chemin);
+fn removes(a: &mut DataTree, path: &str) {
+    succeeded(a.delete(&cur_path(path)), path);
 }
 
-/// Arbre valide minimal : `eth0` (`mtu` 1500, cas `a`) et le `vlan` 1 exigé par `min-elements`.
-fn base() -> ArbreDonnees {
-    let mut a = ArbreDonnees::nouveau(ctx());
+/// Minimal valid tree: `eth0` (`mtu` 1500, case `a`) and the `vlan` 1 required by `min-elements`.
+fn base() -> DataTree {
+    let mut a = DataTree::new(ctx());
     txt(&mut a, &format!("{}/mtu", i("eth0")), "1500");
     txt(&mut a, &format!("{}/a1", i("eth0")), "x");
-    cree(&mut a, &vlan(1));
+    created(&mut a, &vlan(1));
     a
 }
 
-/// Ajoute à `a` une entrée `nom` valide (`mtu` 1500, cas `a`), avec `serial` et `site` facultatifs.
-fn ajouter_entree(a: &mut ArbreDonnees, nom: &str, serial: Option<&str>, site: Option<&str>) {
-    txt(a, &format!("{}/mtu", i(nom)), "1500");
-    txt(a, &format!("{}/a1", i(nom)), "x");
+/// Adds to `a` a valid `name` entry (`mtu` 1500, case `a`), with `serial` and `site` optional.
+fn add_entry(a: &mut DataTree, name: &str, serial: Option<&str>, site: Option<&str>) {
+    txt(a, &format!("{}/mtu", i(name)), "1500");
+    txt(a, &format!("{}/a1", i(name)), "x");
     if let Some(s) = serial {
-        txt(a, &format!("{}/serial", i(nom)), s);
+        txt(a, &format!("{}/serial", i(name)), s);
     }
     if let Some(s) = site {
-        txt(a, &format!("{}/site", i(nom)), s);
+        txt(a, &format!("{}/site", i(name)), s);
     }
 }
 
@@ -178,63 +175,63 @@ fn options() -> OptionsValidationComplete {
     OptionsValidationComplete::default()
 }
 
-fn options_tout() -> OptionsValidationComplete {
+fn options_all() -> OptionsValidationComplete {
     OptionsValidationComplete {
-        portee: Portee::Tout,
+        scope: Scope::All,
         ..OptionsValidationComplete::default()
     }
 }
 
-fn complet(a: &ArbreDonnees) -> Result<(), RapportValidation> {
-    valider_complet(a, &options())
+fn complete(a: &DataTree) -> Result<(), ValidationReport> {
+    validate_complete(a, &options())
 }
 
-fn rapport_de<T>(r: Result<T, RapportValidation>, quoi: &str) -> RapportValidation {
+fn report_of<T>(r: Result<T, ValidationReport>, what: &str) -> ValidationReport {
     match r {
         Err(r) => r,
-        Ok(_) => panic!("{quoi} : validation acceptée à tort"),
+        Ok(_) => panic!("{what} : validation acceptée à tort"),
     }
 }
 
-/// Nom court du genre, pour comparer des listes sans les textes que le contrat laisse libres.
-fn nom_genre(g: &GenreValidation) -> &'static str {
+/// Short name of the kind, to compare lists without the texts that the contract leaves free.
+fn kind_name(g: &ValidationKind) -> &'static str {
     match g {
-        GenreValidation::ObligatoireManquant { .. } => "obligatoire",
-        GenreValidation::ChoixObligatoireManquant { .. } => "choix",
-        GenreValidation::NoeudNonConfig => "non-config",
-        GenreValidation::NoeudInconnu => "inconnu",
-        GenreValidation::ValeurInvalide { .. } => "valeur-invalide",
-        GenreValidation::CleManquante { .. } => "cle",
-        GenreValidation::MustViolation { .. } => "must",
-        GenreValidation::WhenFaux { .. } => "when",
-        GenreValidation::InstanceRequise { .. } => "instance",
-        GenreValidation::ValeurNonUnique { .. } => "unique",
-        GenreValidation::TropPeuDElements { .. } => "trop-peu",
-        GenreValidation::TropDElements { .. } => "trop",
-        GenreValidation::ExpressionInvalide { .. } => "expression",
-        GenreValidation::SchemaDifferent { .. } => "schema",
+        ValidationKind::MissingMandatory { .. } => "obligatoire",
+        ValidationKind::MissingMandatoryChoice { .. } => "choix",
+        ValidationKind::NodeNotConfig => "non-config",
+        ValidationKind::NodeUnknown => "inconnu",
+        ValidationKind::InvalidValue { .. } => "valeur-invalide",
+        ValidationKind::MissingKey { .. } => "cle",
+        ValidationKind::MustViolation { .. } => "must",
+        ValidationKind::WhenFalse { .. } => "when",
+        ValidationKind::InstanceRequired { .. } => "instance",
+        ValidationKind::NonUniqueValue { .. } => "unique",
+        ValidationKind::TooFewElements { .. } => "trop-peu",
+        ValidationKind::TooManyElements { .. } => "trop",
+        ValidationKind::InvalidExpression { .. } => "expression",
+        ValidationKind::SchemaDifferent { .. } => "schema",
     }
 }
 
-/// Le rapport comme liste (chemin, nom court du genre), dans l'ordre du rapport.
-fn resume(r: &RapportValidation) -> Vec<(CheminDonnees, &'static str)> {
-    r.erreurs
+/// The report as a list (path, short kind name), in report order.
+fn summary(r: &ValidationReport) -> Vec<(DataPath, &'static str)> {
+    r.errors
         .iter()
-        .map(|e| (e.chemin.clone(), nom_genre(&e.genre)))
+        .map(|e| (e.path.clone(), kind_name(&e.kind)))
         .collect()
 }
 
-fn attendu(liste: &[(&str, &'static str)]) -> Vec<(CheminDonnees, &'static str)> {
-    liste.iter().map(|(c, g)| (ch(c), *g)).collect()
+fn expected(list: &[(&str, &'static str)]) -> Vec<(DataPath, &'static str)> {
+    list.iter().map(|(c, g)| (cur_path(c), *g)).collect()
 }
 
-fn trie_et_sans_doublon(r: &RapportValidation) -> bool {
-    r.erreurs.windows(2).all(|w| w[0] < w[1])
+fn sorted_and_without_duplicate(r: &ValidationReport) -> bool {
+    r.errors.windows(2).all(|w| w[0] < w[1])
 }
 
-fn erreur_en<'a>(r: &'a RapportValidation, chemin: &str) -> Option<&'a ErreurValidation> {
-    let c = ch(chemin);
-    r.erreurs.iter().find(|e| e.chemin == c)
+fn error_in<'a>(r: &'a ValidationReport, path: &str) -> Option<&'a ValidationError> {
+    let c = cur_path(path);
+    r.errors.iter().find(|e| e.path == c)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -243,92 +240,92 @@ fn erreur_en<'a>(r: &'a RapportValidation, chemin: &str) -> Option<&'a ErreurVal
 
 // exigence: RFC7950-7.5.3-MUST-1
 #[test]
-fn vc_must_vrai_aucune_violation() {
+fn vc_must_true_no_violation() {
     let a = base();
-    assert_eq!(complet(&a), Ok(()));
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-15.4-MUST-1, RFC7950-8.1-MUST-11
 #[test]
-fn vc_must_faux_message_et_app_tag_du_modele() {
+fn vc_must_false_message_and_model_app_tag() {
     let mut a = base();
     txt(&mut a, &format!("{}/mtu", i("eth0")), "100");
-    let r = rapport_de(complet(&a), "mtu 100");
-    assert_eq!(resume(&r), attendu(&[(&i("eth0"), "must")]));
-    let e = &r.erreurs[0];
-    assert_eq!(e.etiquette_netconf(), "operation-failed");
-    assert_eq!(e.etiquette_application_finale(), Some("mtu-min"));
+    let r = report_of(complete(&a), "mtu 100");
+    assert_eq!(summary(&r), expected(&[(&i("eth0"), "must")]));
+    let e = &r.errors[0];
+    assert_eq!(e.netconf_label(), "operation-failed");
+    assert_eq!(e.final_application_label(), Some("mtu-min"));
     assert_eq!(e.message, "mtu trop petit");
     assert_eq!(
-        e.genre,
-        GenreValidation::MustViolation {
+        e.kind,
+        ValidationKind::MustViolation {
             expression: "not(mtu) or mtu >= 576".to_owned(),
-            message_modele: Some("mtu trop petit".to_owned()),
-            etiquette_app_modele: Some("mtu-min".to_owned()),
+            model_message: Some("mtu trop petit".to_owned()),
+            app_model_label: Some("mtu-min".to_owned()),
         }
     );
-    // L'étiquette de l'erreur d'ensemble suit la première erreur, avec le tag du modèle.
-    let globale = ErreurDonnees::Validation(r);
-    assert_eq!(globale.etiquette_application(), Some("mtu-min"));
+    // The label of the overall error follows the first error, with the model's tag.
+    let global = DataError::Validation(r);
+    assert_eq!(global.application_label(), Some("mtu-min"));
 }
 
 // exigence: RFC7950-7.5.3-MUST-1
 #[test]
-fn vc_must_sur_liste_contexte_par_entree() {
+fn vc_must_on_list_context_by_entry() {
     let mut a = base();
-    ajouter_entree(&mut a, "eth1", None, None);
+    add_entry(&mut a, "eth1", None, None);
     txt(&mut a, &format!("{}/mtu", i("eth1")), "100");
-    let r = rapport_de(complet(&a), "eth1 viole");
-    assert_eq!(resume(&r), attendu(&[(&i("eth1"), "must")]));
+    let r = report_of(complete(&a), "eth1 viole");
+    assert_eq!(summary(&r), expected(&[(&i("eth1"), "must")]));
 }
 
 // exigence: RFC7950-7.5.3-MUST-1
 #[test]
-fn vc_must_sur_liste_vide() {
-    // Aucune entrée d'interface : aucun `must` à évaluer, le `vlan` suffit à l'arbre.
-    let mut a = ArbreDonnees::nouveau(ctx());
-    cree(&mut a, &vlan(1));
-    assert_eq!(complet(&a), Ok(()));
+fn vc_must_on_empty_list() {
+    // No interface entry: no `must` to evaluate, the `vlan` is enough for the tree.
+    let mut a = DataTree::new(ctx());
+    created(&mut a, &vlan(1));
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-8.1-MUST-11
 #[test]
-fn vc_must_lit_ailleurs_dans_l_arbre() {
+fn vc_must_read_elsewhere_in_tree() {
     let mut a = base();
     txt(&mut a, "/ex-vc:conf/plafond", "100");
     txt(&mut a, &format!("{}/limite", i("eth0")), "50");
-    assert_eq!(complet(&a), Ok(()));
+    assert_eq!(complete(&a), Ok(()));
 
-    // L'autre branche change : le `must` de `limite` lit `/conf/plafond`.
+    // The other branch changes: the `must` of `limit` reads `/conf/cap`.
     txt(&mut a, "/ex-vc:conf/plafond", "10");
-    let r = rapport_de(complet(&a), "plafond 10");
-    let chemin = format!("{}/limite", i("eth0"));
-    assert_eq!(resume(&r), attendu(&[(&chemin, "must")]));
-    assert_eq!(r.erreurs[0].message, "limite au-dessus du plafond");
+    let r = report_of(complete(&a), "plafond 10");
+    let path = format!("{}/limite", i("eth0"));
+    assert_eq!(summary(&r), expected(&[(&path, "must")]));
+    assert_eq!(r.errors[0].message, "limite au-dessus du plafond");
 }
 
 // exigence: RFC7950-7.5.3-MUST-1, RFC7950-15.4-MUST-1
 #[test]
-fn vc_must_conteneur_sans_presence_absent() {
-    // Conteneur sans `presence` absent : son `must` (faux : `plafond` manque) n'est pas évalué.
+fn vc_must_container_without_presence_absent() {
+    // Container without `presence` absent: its `must` (false: `cap` missing) is not evaluated.
     let a = base();
-    assert!(a.obtenir(&ch("/ex-vc:conf/verif")).is_none());
-    assert_eq!(complet(&a), Ok(()));
+    assert!(a.obtain(&cur_path("/ex-vc:conf/verif")).is_none());
+    assert_eq!(complete(&a), Ok(()));
 
-    // Présent (il a un enfant) : le `must` est évalué ; sans message ni tag du modèle.
+    // Present (it has a child): the `must` is evaluated; without message nor model tag.
     let mut b = base();
     txt(&mut b, "/ex-vc:conf/verif/v", "x");
-    let r = rapport_de(complet(&b), "verif présent");
-    assert_eq!(resume(&r), attendu(&[("/ex-vc:conf/verif", "must")]));
-    let e = &r.erreurs[0];
+    let r = report_of(complete(&b), "verif présent");
+    assert_eq!(summary(&r), expected(&[("/ex-vc:conf/verif", "must")]));
+    let e = &r.errors[0];
     assert!(!e.message.is_empty());
-    assert_eq!(e.etiquette_application(), Some("must-violation"));
-    assert_eq!(e.etiquette_application_finale(), Some("must-violation"));
+    assert_eq!(e.application_label(), Some("must-violation"));
+    assert_eq!(e.final_application_label(), Some("must-violation"));
     assert!(matches!(
-        &e.genre,
-        GenreValidation::MustViolation {
-            message_modele: None,
-            etiquette_app_modele: None,
+        &e.kind,
+        ValidationKind::MustViolation {
+            model_message: None,
+            app_model_label: None,
             ..
         }
     ));
@@ -340,16 +337,16 @@ fn vc_must_conteneur_sans_presence_absent() {
 
 // exigence: RFC7950-8.1-MUST-10
 #[test]
-fn vc_when_faux_noeud_present() {
+fn vc_when_false_node_present() {
     let mut a = base();
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
-    let r = rapport_de(complet(&a), "debit sous when faux");
-    let chemin = format!("{}/debit", i("eth0"));
-    assert_eq!(resume(&r), attendu(&[(&chemin, "when")]));
+    let r = report_of(complete(&a), "debit sous when faux");
+    let path = format!("{}/debit", i("eth0"));
+    assert_eq!(summary(&r), expected(&[(&path, "when")]));
     assert_eq!(
-        r.erreurs[0].genre,
-        GenreValidation::WhenFaux {
+        r.errors[0].kind,
+        ValidationKind::WhenFalse {
             expression: "../mtu > 1000".to_owned()
         }
     );
@@ -357,395 +354,397 @@ fn vc_when_faux_noeud_present() {
 
 // exigence: RFC7950-8.1-MUST-10
 #[test]
-fn vc_when_vrai_accepte() {
+fn vc_when_true_accepted() {
     let mut a = base();
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
-    assert_eq!(complet(&a), Ok(()));
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-8.1-MUST-10
 #[test]
-fn vc_when_case_vrai_accepte() {
-    // Le `when` du `case` `tcp` (`mtu > 1000`) a l'entrée pour contexte : vrai avec `mtu` à 1500.
+fn vc_when_case_true_accepted() {
+    // The `when` of the `case` `tcp` (`mtu > 1000`) has the entry as context: true with `mtu` at 1500.
     let mut a = base();
     txt(&mut a, &format!("{}/tcp1", i("eth0")), "80");
-    assert_eq!(complet(&a), Ok(()));
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-7.21.5-MUST-3
 #[test]
-fn vc_when_ordre_de_dependance() {
-    let attendu_rapport = attendu(&[
+fn vc_when_dependency_order() {
+    let expected_report = expected(&[
         (&format!("{}/debit", i("eth0")), "when"),
         (&format!("{}/opt", i("eth0")), "when"),
     ]);
 
-    // `mtu` d'abord, puis `debit`, puis `opt`.
+    // `mtu` first, then `throughput`, then `opt`.
     let mut a = base();
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
     txt(&mut a, &format!("{}/opt/x", i("eth0")), "v");
-    let r1 = rapport_de(complet(&a), "ordre 1");
-    assert_eq!(resume(&r1), attendu_rapport);
+    let r1 = report_of(complete(&a), "ordre 1");
+    assert_eq!(summary(&r1), expected_report);
 
-    // Ordre d'insertion inverse : `opt`, puis `debit`, puis `mtu`.
-    let mut b = ArbreDonnees::nouveau(ctx());
+    // Reverse insertion order: `opt`, then `throughput`, then `mtu`.
+    let mut b = DataTree::new(ctx());
     txt(&mut b, &format!("{}/opt/x", i("eth0")), "v");
     txt(&mut b, &format!("{}/debit", i("eth0")), "100");
     txt(&mut b, &format!("{}/mtu", i("eth0")), "900");
     txt(&mut b, &format!("{}/a1", i("eth0")), "x");
-    cree(&mut b, &vlan(1));
-    let r2 = rapport_de(complet(&b), "ordre 2");
+    created(&mut b, &vlan(1));
+    let r2 = report_of(complete(&b), "ordre 2");
     assert_eq!(r1, r2);
 }
 
 // exigence: RFC7950-7.21.5-MUST-3
 #[test]
-fn vc_when_contexte_parent_et_factice() {
-    // `when` du `case` `tcp` (contexte = l'entrée, le plus proche ancêtre nœud de données) : faux
-    // avec `mtu` à 900. Les nœuds du `case` sont signalés (`when`), sans autre violation sur eux.
-    // `debit` : `when` du nœud lui-même (contexte factice, `..` désigne l'entrée), aussi faux.
+fn vc_when_parent_context_and_dummy() {
+    // `when` of the `case` `tcp` (context = the entry, the nearest data-node ancestor): false with `mtu`
+    // at 900. The nodes of the `case` are reported (`when`), without other violation on them. `throughput`:
+    // `when` of the node itself (dummy context, `..` designates the entry), also false.
     let mut a = base();
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
     txt(&mut a, &format!("{}/tcp1", i("eth0")), "80");
     txt(&mut a, &format!("{}/tcp2", i("eth0")), "81");
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
-    let r = rapport_de(complet(&a), "when faux sur case et sur nœud");
+    let r = report_of(complete(&a), "when faux sur case et sur nœud");
     assert_eq!(
-        resume(&r),
-        attendu(&[
+        summary(&r),
+        expected(&[
             (&format!("{}/debit", i("eth0")), "when"),
             (&format!("{}/tcp1", i("eth0")), "when"),
             (&format!("{}/tcp2", i("eth0")), "when"),
         ])
     );
-    assert!(trie_et_sans_doublon(&r));
+    assert!(sorted_and_without_duplicate(&r));
 
-    // Même arbre avec `mtu` à 1500 : les deux `when` sont vrais.
+    // Same tree with `mtu` at 1500: both `when` are true.
     txt(&mut a, &format!("{}/mtu", i("eth0")), "1500");
-    assert_eq!(complet(&a), Ok(()));
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-7.21.5-MUST-4
 #[test]
-fn vc_when_dependance_circulaire_modele_invalide() {
-    let mut a = ArbreDonnees::nouveau(ctx_cycle());
+fn vc_when_circular_dependency_invalid_model() {
+    let mut a = DataTree::new(ctx_cycle());
     txt(&mut a, "/ex-vc-cycle:c/a", "1");
     txt(&mut a, "/ex-vc-cycle:c/b", "2");
 
-    let debut = Instant::now();
-    let r = rapport_de(valider_complet(&a, &options()), "cycle de when");
-    assert!(debut.elapsed() < Duration::from_secs(1), "pas de boucle");
+    let start = Instant::now();
+    let r = report_of(validate_complete(&a, &options()), "cycle de when");
+    assert!(start.elapsed() < Duration::from_secs(1), "pas de boucle");
     assert_eq!(
-        resume(&r),
-        attendu(&[
+        summary(&r),
+        expected(&[
             ("/ex-vc-cycle:c/a", "expression"),
             ("/ex-vc-cycle:c/b", "expression")
         ])
     );
 
-    // Les suppressions refusent aussi le cycle, et l'arbre reste intact (atomique).
-    let avant = a.clone();
-    let debut = Instant::now();
-    let s = rapport_de(appliquer_suppressions(&mut a, &options()), "suppressions");
-    assert!(debut.elapsed() < Duration::from_secs(1), "pas de boucle");
-    assert!(
-        s.erreurs
-            .iter()
-            .all(|e| nom_genre(&e.genre) == "expression")
-    );
-    assert!(a == avant, "arbre inchangé après une erreur");
+    // The removals also refuse the cycle, and the tree stays intact (atomic).
+    let prior = a.clone();
+    let start = Instant::now();
+    let s = report_of(apply_deletions(&mut a, &options()), "suppressions");
+    assert!(start.elapsed() < Duration::from_secs(1), "pas de boucle");
+    assert!(s.errors.iter().all(|e| kind_name(&e.kind) == "expression"));
+    assert!(a == prior, "arbre inchangé après une erreur");
 }
 
 // exigence: RFC7950-8.1-MUST-10
 #[test]
-fn vc_mandatory_sous_when_faux_sans_violation() {
-    // `debit` absent : le `when` de `opt` est faux ; `opt` est absent, `x` obligatoire non vérifié.
+fn vc_mandatory_under_when_false_without_violation() {
+    // `throughput` absent: the `when` of `opt` is false; `opt` is absent, mandatory `x` not checked.
     let a = base();
-    assert!(a.obtenir(&ch(&format!("{}/opt", i("eth0")))).is_none());
-    assert_eq!(complet(&a), Ok(()));
+    assert!(a.obtain(&cur_path(&format!("{}/opt", i("eth0")))).is_none());
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-8.1-MUST-10, RFC7950-7.9.4-MUST-1
 #[test]
-fn vc_when_vrai_obligatoire_manquant() {
-    // `debit` présent : le `when` de `opt` est vrai ; `opt` existe (par `y`) sans son `x` obligatoire.
+fn vc_when_true_mandatory_missing() {
+    // `throughput` present: the `when` of `opt` is true; `opt` exists (by `y`) without its mandatory `x`.
     let mut a = base();
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
     txt(&mut a, &format!("{}/opt/y", i("eth0")), "v");
-    let r = rapport_de(complet(&a), "x manquant");
+    let r = report_of(complete(&a), "x manquant");
     assert_eq!(
-        resume(&r),
-        attendu(&[(&format!("{}/opt", i("eth0")), "obligatoire")])
+        summary(&r),
+        expected(&[(&format!("{}/opt", i("eth0")), "obligatoire")])
     );
     assert_eq!(
-        r.erreurs[0].genre,
-        GenreValidation::ObligatoireManquant {
-            nom: "x".to_owned()
+        r.errors[0].kind,
+        ValidationKind::MissingMandatory {
+            name: "x".to_owned()
         }
     );
 }
 
 // ---------------------------------------------------------------------------------------------
-// suppressions automatiques
+// automatic removals
 // ---------------------------------------------------------------------------------------------
 
 // exigence: RFC7950-8.1-MUST-10
 #[test]
-fn vc_suppressions_when() {
+fn vc_deletions_when() {
     let mut a = base();
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
-    let debit = format!("{}/debit", i("eth0"));
-    assert!(complet(&a).is_err(), "when faux avant les suppressions");
+    let throughput = format!("{}/debit", i("eth0"));
+    assert!(complete(&a).is_err(), "when faux avant les suppressions");
 
-    let retires = reussi(appliquer_suppressions(&mut a, &options()), "suppressions");
-    assert_eq!(retires, vec![ch(&debit)]);
-    assert!(a.obtenir(&ch(&debit)).is_none());
-    assert_eq!(complet(&a), Ok(()));
+    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "suppressions");
+    assert_eq!(removed_entries, vec![cur_path(&throughput)]);
+    assert!(a.obtain(&cur_path(&throughput)).is_none());
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-8.1-MUST-10, RFC7950-7.21.5-MUST-3
 #[test]
-fn vc_suppressions_cascade() {
+fn vc_deletions_cascade() {
     let mut a = base();
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
     txt(&mut a, &format!("{}/opt/x", i("eth0")), "v");
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
 
-    // `debit` part, puis le `when` de `opt` (`../debit`) devient faux : `opt` part avec son `x`.
-    let retires = reussi(appliquer_suppressions(&mut a, &options()), "suppressions");
+    // `throughput` leaves, then the `when` of `opt` (`../throughput`) becomes false: `opt` leaves with its `x`.
+    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "suppressions");
     assert_eq!(
-        retires,
+        removed_entries,
         vec![
-            ch(&format!("{}/debit", i("eth0"))),
-            ch(&format!("{}/opt", i("eth0")))
+            cur_path(&format!("{}/debit", i("eth0"))),
+            cur_path(&format!("{}/opt", i("eth0")))
         ]
     );
-    assert!(a.obtenir(&ch(&format!("{}/opt/x", i("eth0")))).is_none());
-    assert_eq!(complet(&a), Ok(()));
+    assert!(
+        a.obtain(&cur_path(&format!("{}/opt/x", i("eth0"))))
+            .is_none()
+    );
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-8.1-MUST-10
 #[test]
-fn vc_suppressions_conteneur_vide_rendu() {
-    // `g` est sous un `when` faux (`plafond` à 3) : son retrait vide `grp`, que l'arbre retire aussi.
+fn vc_deletions_empty_container_rendered() {
+    // `g` is under a false `when` (`cap` at 3): its removal empties `grp`, which the tree also removes.
     let mut a = base();
     txt(&mut a, "/ex-vc:conf/plafond", "3");
     txt(&mut a, "/ex-vc:conf/grp/g", "v");
-    let retires = reussi(appliquer_suppressions(&mut a, &options()), "suppressions");
+    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "suppressions");
     assert_eq!(
-        retires,
-        vec![ch("/ex-vc:conf/grp"), ch("/ex-vc:conf/grp/g")]
+        removed_entries,
+        vec![cur_path("/ex-vc:conf/grp"), cur_path("/ex-vc:conf/grp/g")]
     );
-    assert!(a.obtenir(&ch("/ex-vc:conf/grp")).is_none());
-    assert_eq!(complet(&a), Ok(()));
+    assert!(a.obtain(&cur_path("/ex-vc:conf/grp")).is_none());
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-8.1-MUST-10
 #[test]
-fn vc_suppressions_choice_autre_case() {
-    // Le cas `a` est présent ; l'édition introduit le cas `b` : l'arbre n'a jamais deux cas d'un
-    // même `choice`, l'ancien cas est retiré par l'édition.
+fn vc_deletions_choice_other_case() {
+    // The case `a` is present; the edit introduces the case `b`: the tree never
+    // has two cases of the same `choice`, the old case is removed by the edit.
     let mut a = base();
     let a1 = format!("{}/a1", i("eth0"));
     let b1 = format!("{}/b1", i("eth0"));
-    assert!(a.obtenir(&ch(&a1)).is_some());
+    assert!(a.obtain(&cur_path(&a1)).is_some());
     txt(&mut a, &b1, "y");
-    assert!(a.obtenir(&ch(&a1)).is_none(), "ancien cas retiré");
-    assert!(a.obtenir(&ch(&b1)).is_some());
+    assert!(a.obtain(&cur_path(&a1)).is_none(), "ancien cas retiré");
+    assert!(a.obtain(&cur_path(&b1)).is_some());
 
-    // L'arbre édité est valide ; les suppressions n'ont rien à retirer et ne changent rien.
-    assert_eq!(complet(&a), Ok(()));
-    let avant = a.clone();
-    let retires = reussi(appliquer_suppressions(&mut a, &options()), "suppressions");
-    assert_eq!(retires, Vec::<CheminDonnees>::new());
-    assert!(a == avant);
+    // The edited tree is valid; the removals have nothing to remove and change nothing.
+    assert_eq!(complete(&a), Ok(()));
+    let prior = a.clone();
+    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "suppressions");
+    assert_eq!(removed_entries, Vec::<DataPath>::new());
+    assert!(a == prior);
 }
 
 // exigence: RFC7950-8.1-MUST-10, RFC7950-7.21.5-MUST-3
 #[test]
-fn vc_suppressions_when_sur_case() {
-    // Le `when` du `case` `tcp` (`mtu > 1000`) est faux : tous les nœuds du cas sont retirés.
+fn vc_deletions_when_on_case() {
+    // The `when` of the `case` `tcp` (`mtu > 1000`) is false: all the nodes of the case are removed.
     let mut a = base();
     txt(&mut a, &format!("{}/tcp1", i("eth0")), "80");
     txt(&mut a, &format!("{}/tcp2", i("eth0")), "81");
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
-    let r = rapport_de(complet(&a), "case sous when faux");
+    let r = report_of(complete(&a), "case sous when faux");
     assert_eq!(
-        resume(&r),
-        attendu(&[
+        summary(&r),
+        expected(&[
             (&format!("{}/tcp1", i("eth0")), "when"),
             (&format!("{}/tcp2", i("eth0")), "when")
         ])
     );
-    let retires = reussi(appliquer_suppressions(&mut a, &options()), "suppressions");
+    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "suppressions");
     assert_eq!(
-        retires,
+        removed_entries,
         vec![
-            ch(&format!("{}/tcp1", i("eth0"))),
-            ch(&format!("{}/tcp2", i("eth0")))
+            cur_path(&format!("{}/tcp1", i("eth0"))),
+            cur_path(&format!("{}/tcp2", i("eth0")))
         ]
     );
-    assert_eq!(complet(&a), Ok(()));
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-8.1-MUST-10
 #[test]
-fn vc_suppressions_idempotentes() {
+fn vc_deletions_idempotent() {
     let mut a = base();
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
     txt(&mut a, &format!("{}/opt/x", i("eth0")), "v");
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
-    let premiere = reussi(appliquer_suppressions(&mut a, &options()), "premier appel");
-    assert!(!premiere.is_empty());
-    let apres = a.clone();
-    let seconde = reussi(appliquer_suppressions(&mut a, &options()), "second appel");
-    assert_eq!(seconde, Vec::<CheminDonnees>::new());
-    assert!(a == apres, "arbre identique");
+    let first_one = succeeded(apply_deletions(&mut a, &options()), "premier appel");
+    assert!(!first_one.is_empty());
+    let after = a.clone();
+    let second = succeeded(apply_deletions(&mut a, &options()), "second appel");
+    assert_eq!(second, Vec::<DataPath>::new());
+    assert!(a == after, "arbre identique");
 }
 
 // exigence: RFC7950-8.1-MUST-10
 #[test]
-fn vc_suppressions_desactivees() {
+fn vc_deletions_deactivated() {
     let mut a = base();
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
-    let avant = a.clone();
-    let sans = OptionsValidationComplete {
-        suppressions_automatiques: false,
+    let prior = a.clone();
+    let without = OptionsValidationComplete {
+        automatic_deletions: false,
         ..OptionsValidationComplete::default()
     };
-    let retires = reussi(appliquer_suppressions(&mut a, &sans), "désactivées");
-    assert_eq!(retires, Vec::<CheminDonnees>::new());
-    assert!(a == avant, "rien n'est retiré");
-    // Le `when` faux reste une erreur de validation.
-    let r = rapport_de(valider_complet(&a, &sans), "when faux");
+    let removed_entries = succeeded(apply_deletions(&mut a, &without), "désactivées");
+    assert_eq!(removed_entries, Vec::<DataPath>::new());
+    assert!(a == prior, "rien n'est retiré");
+    // The false `when` remains a validation error.
+    let r = report_of(validate_complete(&a, &without), "when faux");
     assert_eq!(
-        resume(&r),
-        attendu(&[(&format!("{}/debit", i("eth0")), "when")])
+        summary(&r),
+        expected(&[(&format!("{}/debit", i("eth0")), "when")])
     );
 }
 
 // ---------------------------------------------------------------------------------------------
-// choix obligatoire, leafref, unique, min/max-elements
+// mandatory choice, leafref, unique, min/max-elements
 // ---------------------------------------------------------------------------------------------
 
 // exigence: RFC7950-7.9.4-MUST-1, RFC7950-15.6-MUST-1
 #[test]
-fn vc_choix_obligatoire_sans_case() {
+fn vc_mandatory_choice_without_case() {
     let mut a = base();
     txt(&mut a, &format!("{}/mtu", i("eth1")), "1500");
-    let r = rapport_de(complet(&a), "eth1 sans cas");
-    assert_eq!(resume(&r), attendu(&[(&i("eth1"), "choix")]));
-    let e = &r.erreurs[0];
+    let r = report_of(complete(&a), "eth1 sans cas");
+    assert_eq!(summary(&r), expected(&[(&i("eth1"), "choix")]));
+    let e = &r.errors[0];
     assert_eq!(
-        e.genre,
-        GenreValidation::ChoixObligatoireManquant {
-            nom: "mode".to_owned()
+        e.kind,
+        ValidationKind::MissingMandatoryChoice {
+            name: "mode".to_owned()
         }
     );
-    assert_eq!(e.etiquette_application_finale(), Some("missing-choice"));
-    assert_eq!(e.etiquette_netconf(), "data-missing");
+    assert_eq!(e.final_application_label(), Some("missing-choice"));
+    assert_eq!(e.netconf_label(), "data-missing");
 }
 
 // exigence: RFC7950-9.9-MUST-1
 #[test]
-fn vc_leafref_valeur_existante() {
+fn vc_leafref_existing_value() {
     let mut a = base();
     txt(&mut a, &format!("{}/ref", i("eth0")), "eth0");
-    assert_eq!(complet(&a), Ok(()));
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-9.9.3-MUST-1, RFC7950-15.5-MUST-1, RFC7950-8.1-MUST-12
 #[test]
-fn vc_leafref_absent_instance_requise() {
+fn vc_leafref_absent_required_instance() {
     let mut a = base();
     txt(&mut a, &format!("{}/ref", i("eth0")), "zz");
-    let r = rapport_de(complet(&a), "ref sans cible");
-    let chemin = format!("{}/ref", i("eth0"));
-    assert_eq!(resume(&r), attendu(&[(&chemin, "instance")]));
-    let e = &r.erreurs[0];
+    let r = report_of(complete(&a), "ref sans cible");
+    let path = format!("{}/ref", i("eth0"));
+    assert_eq!(summary(&r), expected(&[(&path, "instance")]));
+    let e = &r.errors[0];
     assert_eq!(
-        e.genre,
-        GenreValidation::InstanceRequise {
-            valeur: "zz".to_owned()
+        e.kind,
+        ValidationKind::InstanceRequired {
+            value: "zz".to_owned()
         }
     );
-    assert_eq!(e.etiquette_netconf(), "data-missing");
-    assert_eq!(e.etiquette_application_finale(), Some("instance-required"));
+    assert_eq!(e.netconf_label(), "data-missing");
+    assert_eq!(e.final_application_label(), Some("instance-required"));
 }
 
 // exigence: RFC7950-9.9.3-MUST-1
 #[test]
-fn vc_leafref_sans_require_instance() {
+fn vc_leafref_without_require_instance() {
     let mut a = base();
     txt(&mut a, &format!("{}/ref-libre", i("eth0")), "zz");
-    assert_eq!(complet(&a), Ok(()));
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-9.9.2-MUST-3
 #[test]
-fn vc_leafref_vers_leaf_list() {
+fn vc_leafref_to_leaf_list() {
     let mut a = base();
-    cree(&mut a, "/ex-vc:conf/tag[.='a']");
-    cree(&mut a, "/ex-vc:conf/ref-tag[.='a']");
-    assert_eq!(complet(&a), Ok(()));
+    created(&mut a, "/ex-vc:conf/tag[.='a']");
+    created(&mut a, "/ex-vc:conf/ref-tag[.='a']");
+    assert_eq!(complete(&a), Ok(()));
 
     let mut b = base();
-    cree(&mut b, "/ex-vc:conf/tag[.='b']");
-    cree(&mut b, "/ex-vc:conf/ref-tag[.='a']");
-    let r = rapport_de(complet(&b), "tag a absent");
+    created(&mut b, "/ex-vc:conf/tag[.='b']");
+    created(&mut b, "/ex-vc:conf/ref-tag[.='a']");
+    let r = report_of(complete(&b), "tag a absent");
     assert_eq!(
-        resume(&r),
-        attendu(&[("/ex-vc:conf/ref-tag[.='a']", "instance")])
+        summary(&r),
+        expected(&[("/ex-vc:conf/ref-tag[.='a']", "instance")])
     );
 }
 
 // exigence: RFC7950-9.9-MUST-1
 #[test]
-fn vc_leafref_feuille_defaut_compte() {
-    // `machine` m1 n'a pas de `zone` explicite : la valeur par défaut `z0` est une cible valide.
+fn vc_leafref_default_leaf_count() {
+    // `machine` m1 has no explicit `zone`: the default value `z0` is a valid target.
     let mut a = base();
     txt(&mut a, &format!("{}/serial", machine("m1")), "S1");
     txt(&mut a, "/ex-vc:conf/lien-zone", "z0");
-    assert!(a.obtenir(&ch(&format!("{}/zone", machine("m1")))).is_none());
-    assert_eq!(complet(&a), Ok(()));
+    assert!(
+        a.obtain(&cur_path(&format!("{}/zone", machine("m1"))))
+            .is_none()
+    );
+    assert_eq!(complete(&a), Ok(()));
 
-    // Une valeur qui n'est pas la valeur par défaut n'a pas de cible.
+    // A value that is not the default value has no target.
     txt(&mut a, "/ex-vc:conf/lien-zone", "z9");
-    let r = rapport_de(complet(&a), "z9");
+    let r = report_of(complete(&a), "z9");
     assert_eq!(
-        resume(&r),
-        attendu(&[("/ex-vc:conf/lien-zone", "instance")])
+        summary(&r),
+        expected(&[("/ex-vc:conf/lien-zone", "instance")])
     );
 }
 
 // exigence: RFC7950-8.1-MUST-13
 #[test]
-fn vc_unique_respecte() {
+fn vc_unique_respected() {
     let mut a = base();
-    ajouter_entree(&mut a, "eth1", Some("S1"), Some("paris"));
-    ajouter_entree(&mut a, "eth2", Some("S1"), Some("lyon"));
-    assert_eq!(complet(&a), Ok(()));
+    add_entry(&mut a, "eth1", Some("S1"), Some("paris"));
+    add_entry(&mut a, "eth2", Some("S1"), Some("lyon"));
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-7.8.3-MUST-4, RFC7950-15.1-MUST-1
 #[test]
-fn vc_unique_viole_cite_les_deux_entrees() {
+fn vc_unique_violated_cites_both_entries() {
     let mut a = base();
-    ajouter_entree(&mut a, "eth1", Some("S1"), Some("paris"));
-    ajouter_entree(&mut a, "eth2", Some("S1"), Some("paris"));
-    let r = rapport_de(complet(&a), "unique violé");
-    assert_eq!(resume(&r), attendu(&[(&i("eth2"), "unique")]));
-    let e = &r.erreurs[0];
+    add_entry(&mut a, "eth1", Some("S1"), Some("paris"));
+    add_entry(&mut a, "eth2", Some("S1"), Some("paris"));
+    let r = report_of(complete(&a), "unique violé");
+    assert_eq!(summary(&r), expected(&[(&i("eth2"), "unique")]));
+    let e = &r.errors[0];
     assert_eq!(
-        e.genre,
-        GenreValidation::ValeurNonUnique {
-            autre_entree: ch(&i("eth1")),
-            feuilles: vec![
-                ch(&format!("{}/serial", i("eth2"))),
-                ch(&format!("{}/site", i("eth2")))
+        e.kind,
+        ValidationKind::NonUniqueValue {
+            other_entry: cur_path(&i("eth1")),
+            leaves: vec![
+                cur_path(&format!("{}/serial", i("eth2"))),
+                cur_path(&format!("{}/site", i("eth2")))
             ],
         }
     );
@@ -753,151 +752,154 @@ fn vc_unique_viole_cite_les_deux_entrees() {
         e.message,
         format!(
             "unicité violée : les entrées {} et {} ont les mêmes valeurs pour serial, site",
-            ch(&i("eth1")),
-            ch(&i("eth2"))
+            cur_path(&i("eth1")),
+            cur_path(&i("eth2"))
         )
     );
-    assert_eq!(e.etiquette_netconf(), "operation-failed");
-    assert_eq!(e.etiquette_application_finale(), Some("data-not-unique"));
+    assert_eq!(e.netconf_label(), "operation-failed");
+    assert_eq!(e.final_application_label(), Some("data-not-unique"));
 }
 
 // exigence: RFC7950-7.8.3-MUST-4
 #[test]
-fn vc_unique_trois_entrees_deux_erreurs() {
+fn vc_unique_three_entries_two_errors() {
     let mut a = base();
-    ajouter_entree(&mut a, "eth1", Some("S1"), Some("paris"));
-    ajouter_entree(&mut a, "eth2", Some("S1"), Some("paris"));
-    ajouter_entree(&mut a, "eth3", Some("S1"), Some("paris"));
-    let r = rapport_de(complet(&a), "trois entrées égales");
+    add_entry(&mut a, "eth1", Some("S1"), Some("paris"));
+    add_entry(&mut a, "eth2", Some("S1"), Some("paris"));
+    add_entry(&mut a, "eth3", Some("S1"), Some("paris"));
+    let r = report_of(complete(&a), "trois entrées égales");
     assert_eq!(
-        resume(&r),
-        attendu(&[(&i("eth2"), "unique"), (&i("eth3"), "unique")])
+        summary(&r),
+        expected(&[(&i("eth2"), "unique"), (&i("eth3"), "unique")])
     );
-    // Chaque erreur désigne la première entrée du groupe.
-    for e in &r.erreurs {
+    // Each error designates the first entry of the group.
+    for e in &r.errors {
         assert!(matches!(
-            &e.genre,
-            GenreValidation::ValeurNonUnique { autre_entree, .. } if *autre_entree == ch(&i("eth1"))
+            &e.kind,
+            ValidationKind::NonUniqueValue { other_entry, .. } if *other_entry == cur_path(&i("eth1"))
         ));
     }
 }
 
 // exigence: RFC7950-7.8.3-MUST-4
 #[test]
-fn vc_unique_feuille_absente_ignoree() {
+fn vc_unique_absent_leaf_ignored() {
     let mut a = base();
-    ajouter_entree(&mut a, "eth1", Some("S1"), Some("paris"));
-    ajouter_entree(&mut a, "eth2", Some("S1"), None);
-    assert_eq!(complet(&a), Ok(()));
+    add_entry(&mut a, "eth1", Some("S1"), Some("paris"));
+    add_entry(&mut a, "eth2", Some("S1"), None);
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-7.8.3-MUST-4
 #[test]
-fn vc_unique_feuille_defaut_compte() {
-    // `zone` vaut `z0` par défaut : deux machines de même `serial` sans `zone` explicite sont égales.
+fn vc_unique_default_leaf_count() {
+    // `zone` is `z0` by default: two machines of the same `serial` without explicit `zone` are equal.
     let mut a = base();
     txt(&mut a, &format!("{}/serial", machine("m1")), "S1");
     txt(&mut a, &format!("{}/serial", machine("m2")), "S1");
-    let r = rapport_de(complet(&a), "défauts égaux");
-    assert_eq!(resume(&r), attendu(&[(&machine("m2"), "unique")]));
+    let r = report_of(complete(&a), "défauts égaux");
+    assert_eq!(summary(&r), expected(&[(&machine("m2"), "unique")]));
     assert!(matches!(
-        &r.erreurs[0].genre,
-        GenreValidation::ValeurNonUnique { autre_entree, feuilles }
-            if *autre_entree == ch(&machine("m1"))
-                && *feuilles == vec![
-                    ch(&format!("{}/serial", machine("m2"))),
-                    ch(&format!("{}/zone", machine("m2")))
+        &r.errors[0].kind,
+        ValidationKind::NonUniqueValue { other_entry, leaves }
+            if *other_entry == cur_path(&machine("m1"))
+                && *leaves == vec![
+                    cur_path(&format!("{}/serial", machine("m2"))),
+                    cur_path(&format!("{}/zone", machine("m2")))
                 ]
     ));
 
-    // Une `zone` explicite différente de la valeur par défaut rend les entrées distinctes.
+    // An explicit `zone` different from the default value makes the entries distinct.
     txt(&mut a, &format!("{}/zone", machine("m2")), "z1");
-    assert_eq!(complet(&a), Ok(()));
+    assert_eq!(complete(&a), Ok(()));
 }
 
 // exigence: RFC7950-7.7.5-MUST-1, RFC7950-15.3-MUST-1
 #[test]
 fn vc_min_elements() {
-    let mut a = ArbreDonnees::nouveau(ctx());
+    let mut a = DataTree::new(ctx());
     txt(&mut a, &format!("{}/mtu", i("eth0")), "1500");
     txt(&mut a, &format!("{}/a1", i("eth0")), "x");
-    let r = rapport_de(complet(&a), "aucun vlan");
-    assert_eq!(resume(&r), attendu(&[("/ex-vc:conf", "trop-peu")]));
-    let e = &r.erreurs[0];
+    let r = report_of(complete(&a), "aucun vlan");
+    assert_eq!(summary(&r), expected(&[("/ex-vc:conf", "trop-peu")]));
+    let e = &r.errors[0];
     assert_eq!(
-        e.genre,
-        GenreValidation::TropPeuDElements {
-            nom: "vlan".to_owned(),
+        e.kind,
+        ValidationKind::TooFewElements {
+            name: "vlan".to_owned(),
             minimum: 1,
-            trouve: 0
+            found: 0
         }
     );
-    assert_eq!(e.etiquette_netconf(), "operation-failed");
-    assert_eq!(e.etiquette_application_finale(), Some("too-few-elements"));
+    assert_eq!(e.netconf_label(), "operation-failed");
+    assert_eq!(e.final_application_label(), Some("too-few-elements"));
 }
 
 // exigence: RFC7950-7.7.5-MUST-1
 #[test]
-fn vc_min_elements_conteneur_absent() {
-    // Arbre vide : `conf` (sans `presence`) est absent, mais le contrôle traverse quand même.
-    let a = ArbreDonnees::nouveau(ctx());
-    let r = rapport_de(complet(&a), "arbre vide");
-    assert_eq!(resume(&r), attendu(&[("/ex-vc:conf", "trop-peu")]));
+fn vc_min_elements_absent_container() {
+    // Empty tree: `conf` (without `presence`) is absent, but the check still traverses.
+    let a = DataTree::new(ctx());
+    let r = report_of(complete(&a), "arbre vide");
+    assert_eq!(summary(&r), expected(&[("/ex-vc:conf", "trop-peu")]));
 }
 
 // exigence: RFC7950-15.2-MUST-1
 #[test]
 fn vc_max_elements() {
     let mut a = base();
-    cree(&mut a, &vlan(2));
-    cree(&mut a, &vlan(3));
-    assert_eq!(complet(&a), Ok(()), "trois vlan : à la limite");
-    cree(&mut a, &vlan(4));
-    let r = rapport_de(complet(&a), "quatre vlan");
-    assert_eq!(resume(&r), attendu(&[("/ex-vc:conf", "trop")]));
-    let e = &r.erreurs[0];
+    created(&mut a, &vlan(2));
+    created(&mut a, &vlan(3));
+    assert_eq!(complete(&a), Ok(()), "trois vlan : à la limite");
+    created(&mut a, &vlan(4));
+    let r = report_of(complete(&a), "quatre vlan");
+    assert_eq!(summary(&r), expected(&[("/ex-vc:conf", "trop")]));
+    let e = &r.errors[0];
     assert_eq!(
-        e.genre,
-        GenreValidation::TropDElements {
-            nom: "vlan".to_owned(),
+        e.kind,
+        ValidationKind::TooManyElements {
+            name: "vlan".to_owned(),
             maximum: 3,
-            trouve: 4
+            found: 4
         }
     );
-    assert_eq!(e.etiquette_netconf(), "operation-failed");
-    assert_eq!(e.etiquette_application_finale(), Some("too-many-elements"));
+    assert_eq!(e.netconf_label(), "operation-failed");
+    assert_eq!(e.final_application_label(), Some("too-many-elements"));
 }
 
 // ---------------------------------------------------------------------------------------------
-// rapport complet, erreurs du modèle, étiquettes, portée, J1
+// complete report, model errors, labels, scope, J1
 // ---------------------------------------------------------------------------------------------
 
 // exigence: RFC7950-8.1-MUST-14
 #[test]
-fn vc_toutes_les_violations_triees() {
+fn vc_all_violations_sorted() {
     let mut a = base();
-    // eth0 : `must` (mtu 100) et `leafref` sans cible.
+    // eth0: `must` (mtu 100) and `leafref` without target.
     txt(&mut a, &format!("{}/mtu", i("eth0")), "100");
     txt(&mut a, &format!("{}/ref", i("eth0")), "zz");
-    // eth1 et eth2 : mêmes `serial` et `site`.
-    ajouter_entree(&mut a, "eth1", Some("S1"), Some("paris"));
-    ajouter_entree(&mut a, "eth2", Some("S1"), Some("paris"));
-    // eth3 : aucun cas du choix obligatoire.
+    // eth1 and eth2: same `serial` and `site`.
+    add_entry(&mut a, "eth1", Some("S1"), Some("paris"));
+    add_entry(&mut a, "eth2", Some("S1"), Some("paris"));
+    // eth3: no case for the mandatory choice.
     txt(&mut a, &format!("{}/mtu", i("eth3")), "1500");
-    // Quatre `vlan` de trop.
-    cree(&mut a, &vlan(2));
-    cree(&mut a, &vlan(3));
-    cree(&mut a, &vlan(4));
+    // Four extra `vlan`.
+    created(&mut a, &vlan(2));
+    created(&mut a, &vlan(3));
+    created(&mut a, &vlan(4));
 
-    let r = rapport_de(complet(&a), "cinq violations");
-    assert_eq!(r.erreurs.len(), 5, "{r:?}");
-    assert!(trie_et_sans_doublon(&r), "trié et sans doublon : {r:?}");
-    let mut tries = r.erreurs.clone();
-    tries.sort();
-    assert_eq!(r.erreurs, tries);
+    let r = report_of(complete(&a), "cinq violations");
+    assert_eq!(r.errors.len(), 5, "{r:?}");
+    assert!(
+        sorted_and_without_duplicate(&r),
+        "trié et sans doublon : {r:?}"
+    );
+    let mut sorted_entries = r.errors.clone();
+    sorted_entries.sort();
+    assert_eq!(r.errors, sorted_entries);
     assert_eq!(
-        resume(&r),
-        attendu(&[
+        summary(&r),
+        expected(&[
             ("/ex-vc:conf", "trop"),
             (&i("eth0"), "must"),
             (&format!("{}/ref", i("eth0")), "instance"),
@@ -905,50 +907,50 @@ fn vc_toutes_les_violations_triees() {
             (&i("eth3"), "choix"),
         ])
     );
-    // Déterminisme : mêmes entrées, même rapport.
-    assert_eq!(complet(&a), Err(r));
+    // Determinism: same inputs, same report.
+    assert_eq!(complete(&a), Err(r));
 }
 
-// exigence: RFC7950-6.4-MUST-3
-// Une fonction inconnue est refusée dès la compilation du modèle par M1 ; `count(1)` (argument qui
-// n est pas un ensemble de nœuds) compile et échoue à l évaluation : erreur de type XPath.
+// exigence: RFC7950-6.4-MUST-3 An unknown function is rejected as
+// soon as M1 compiles the model; `count(1)` (an argument that is not a node
+// set) compiles and fails at evaluation: XPath type error.
 #[test]
-fn vc_erreur_xpath_dans_le_modele() {
-    let mut a = ArbreDonnees::nouveau(ctx_fonction());
+fn vc_xpath_error_in_model() {
+    let mut a = DataTree::new(ctx_function());
     txt(&mut a, "/ex-vc-fonction:c/x", "v");
-    let r = rapport_de(valider_complet(&a, &options()), "count d un non-ensemble");
+    let r = report_of(validate_complete(&a, &options()), "count d un non-ensemble");
     assert_eq!(
-        resume(&r),
-        attendu(&[("/ex-vc-fonction:c/x", "expression")])
+        summary(&r),
+        expected(&[("/ex-vc-fonction:c/x", "expression")])
     );
     assert!(matches!(
-        &r.erreurs[0].genre,
-        GenreValidation::ExpressionInvalide { raison } if !raison.is_empty()
+        &r.errors[0].kind,
+        ValidationKind::InvalidExpression { reason } if !reason.is_empty()
     ));
 }
 
 // exigence: BRIEF-TEST-7
 #[test]
-fn vc_limite_xpath_dans_le_modele() {
+fn vc_xpath_limit_in_model() {
     let mut a = base();
     txt(&mut a, "/ex-vc:conf/plafond", "100");
     txt(&mut a, &format!("{}/limite", i("eth0")), "50");
-    assert_eq!(complet(&a), Ok(()), "limites par défaut : valide");
+    assert_eq!(complete(&a), Ok(()), "limites par défaut : valide");
 
-    let serre = OptionsValidationComplete {
-        limites: LimitesXPath {
-            etapes: 1,
-            ..LimitesXPath::default()
+    let tight = OptionsValidationComplete {
+        limits: XPathLimits {
+            steps: 1,
+            ..XPathLimits::default()
         },
         ..OptionsValidationComplete::default()
     };
-    let r = rapport_de(valider_complet(&a, &serre), "limite dépassée");
-    let chemin = format!("{}/limite", i("eth0"));
-    let e = erreur_en(&r, &chemin);
+    let r = report_of(validate_complete(&a, &tight), "limite dépassée");
+    let path = format!("{}/limite", i("eth0"));
+    let e = error_in(&r, &path);
     assert!(
         matches!(
-            e.map(|e| &e.genre),
-            Some(GenreValidation::ExpressionInvalide { .. })
+            e.map(|e| &e.kind),
+            Some(ValidationKind::InvalidExpression { .. })
         ),
         "{r:?}"
     );
@@ -956,82 +958,82 @@ fn vc_limite_xpath_dans_le_modele() {
 
 // exigence: RFC7950-15.1-MUST-1, RFC7950-15.2-MUST-1, RFC7950-15.3-MUST-1, RFC7950-15.4-MUST-1, RFC7950-15.5-MUST-1, RFC7950-15.6-MUST-1
 #[test]
-fn vc_etiquettes_netconf_et_application() {
+fn vc_netconf_and_application_labels() {
     let a = base();
-    let schema_a = a.empreinte_schema();
-    let schema_b = ctx_cycle().empreinte();
-    let c = ch(&i("eth0"));
-    let sans_modele = GenreValidation::MustViolation {
+    let schema_a = a.fingerprint_schema();
+    let schema_b = ctx_cycle().fingerprint();
+    let c = cur_path(&i("eth0"));
+    let without_model = ValidationKind::MustViolation {
         expression: "x".to_owned(),
-        message_modele: None,
-        etiquette_app_modele: None,
+        model_message: None,
+        app_model_label: None,
     };
-    let avec_modele = GenreValidation::MustViolation {
+    let with_model = ValidationKind::MustViolation {
         expression: "x".to_owned(),
-        message_modele: Some("m".to_owned()),
-        etiquette_app_modele: Some("mon-tag".to_owned()),
+        model_message: Some("m".to_owned()),
+        app_model_label: Some("mon-tag".to_owned()),
     };
-    // (genre, error-tag, error-app-tag par défaut, error-app-tag final attendu)
-    let table: Vec<(GenreValidation, &str, Option<&str>, Option<&str>)> = vec![
+    // (kind, error-tag, default error-app-tag, expected final error-app-tag)
+    let table: Vec<(ValidationKind, &str, Option<&str>, Option<&str>)> = vec![
         (
-            GenreValidation::ValeurNonUnique {
-                autre_entree: c.clone(),
-                feuilles: vec![],
+            ValidationKind::NonUniqueValue {
+                other_entry: c.clone(),
+                leaves: vec![],
             },
             "operation-failed",
             Some("data-not-unique"),
             Some("data-not-unique"),
         ),
         (
-            GenreValidation::TropDElements {
-                nom: "vlan".to_owned(),
+            ValidationKind::TooManyElements {
+                name: "vlan".to_owned(),
                 maximum: 3,
-                trouve: 4,
+                found: 4,
             },
             "operation-failed",
             Some("too-many-elements"),
             Some("too-many-elements"),
         ),
         (
-            GenreValidation::TropPeuDElements {
-                nom: "vlan".to_owned(),
+            ValidationKind::TooFewElements {
+                name: "vlan".to_owned(),
                 minimum: 1,
-                trouve: 0,
+                found: 0,
             },
             "operation-failed",
             Some("too-few-elements"),
             Some("too-few-elements"),
         ),
         (
-            sans_modele.clone(),
+            without_model.clone(),
             "operation-failed",
             Some("must-violation"),
             Some("must-violation"),
         ),
         (
-            avec_modele.clone(),
+            with_model.clone(),
             "operation-failed",
             Some("must-violation"),
             Some("mon-tag"),
         ),
         (
-            GenreValidation::InstanceRequise {
-                valeur: "zz".to_owned(),
+            ValidationKind::InstanceRequired {
+                value: "zz".to_owned(),
             },
             "data-missing",
             Some("instance-required"),
             Some("instance-required"),
         ),
         (
-            GenreValidation::ChoixObligatoireManquant {
-                nom: "mode".to_owned(),
+            ValidationKind::MissingMandatoryChoice {
+                name: "mode".to_owned(),
             },
             "data-missing",
             Some("missing-choice"),
             Some("missing-choice"),
         ),
         (
-            GenreValidation::WhenFaux {
+            ValidationKind::WhenFalse {
                 expression: "x".to_owned(),
             },
             "operation-failed",
@@ -1039,86 +1041,86 @@ fn vc_etiquettes_netconf_et_application() {
             None,
         ),
         (
-            GenreValidation::ExpressionInvalide {
-                raison: "x".to_owned(),
+            ValidationKind::InvalidExpression {
+                reason: "x".to_owned(),
             },
             "operation-failed",
             None,
             None,
         ),
         (
-            GenreValidation::SchemaDifferent {
-                attendu: schema_a,
-                trouve: schema_b,
+            ValidationKind::SchemaDifferent {
+                expected: schema_a,
+                found: schema_b,
             },
             "operation-failed",
             None,
             None,
         ),
     ];
-    for (genre, tag, app, finale) in &table {
-        assert_eq!(genre.etiquette_netconf(), *tag, "{genre:?}");
-        assert_eq!(genre.etiquette_application(), *app, "{genre:?}");
-        assert_eq!(genre.etiquette_application_finale(), *finale, "{genre:?}");
-        let e = ErreurValidation {
-            chemin: c.clone(),
-            genre: genre.clone(),
+    for (kind, tag, app, ultimate) in &table {
+        assert_eq!(kind.netconf_label(), *tag, "{kind:?}");
+        assert_eq!(kind.application_label(), *app, "{kind:?}");
+        assert_eq!(kind.final_application_label(), *ultimate, "{kind:?}");
+        let e = ValidationError {
+            path: c.clone(),
+            kind: kind.clone(),
             message: "m".to_owned(),
         };
-        assert_eq!(e.etiquette_netconf(), *tag);
-        assert_eq!(e.etiquette_application(), *app);
-        assert_eq!(e.etiquette_application_finale(), *finale);
+        assert_eq!(e.netconf_label(), *tag);
+        assert_eq!(e.application_label(), *app);
+        assert_eq!(e.final_application_label(), *ultimate);
     }
-    // Le tag du modèle l'emporte pour `etiquette_application_finale`, pas pour l'ancienne méthode.
-    assert_eq!(avec_modele.etiquette_application_finale(), Some("mon-tag"));
-    assert_eq!(avec_modele.etiquette_application(), Some("must-violation"));
-    // Pas de tag du modèle : le tag par défaut.
+    // The model's tag takes precedence for `final_application_label`, not for the old method.
+    assert_eq!(with_model.final_application_label(), Some("mon-tag"));
+    assert_eq!(with_model.application_label(), Some("must-violation"));
+    // No model tag: the default tag.
     assert_eq!(
-        sans_modele.etiquette_application_finale(),
+        without_model.final_application_label(),
         Some("must-violation")
     );
 }
 
 // exigence: RFC7950-8.1-MUST-14
 #[test]
-fn vc_portee_config_ignore_config_false() {
+fn vc_scope_ignore_config_false() {
     let mut a = base();
     txt(&mut a, "/ex-vc:conf/etat/compteur", "50");
 
-    // Portée Config : le nœud `config false` est signalé par J1 et ne subit aucun autre contrôle.
-    let r = rapport_de(valider_complet(&a, &options()), "portée Config");
-    assert_eq!(resume(&r), attendu(&[("/ex-vc:conf/etat", "non-config")]));
+    // Config scope: node `config false` is reported by J1 and undergoes no other check.
+    let r = report_of(validate_complete(&a, &options()), "portée Config");
+    assert_eq!(summary(&r), expected(&[("/ex-vc:conf/etat", "non-config")]));
 
-    // Portée Tout : plus de signalement, et le `must` du nœud est évalué.
-    let t = rapport_de(valider_complet(&a, &options_tout()), "portée Tout");
-    assert_eq!(resume(&t), attendu(&[("/ex-vc:conf/etat", "must")]));
+    // All scope: no report, and the node's `must` is evaluated.
+    let t = report_of(validate_complete(&a, &options_all()), "portée Tout");
+    assert_eq!(summary(&t), expected(&[("/ex-vc:conf/etat", "must")]));
 
-    // Valeur conforme : valide en portée Tout.
+    // Conforming value: valid in All scope.
     txt(&mut a, "/ex-vc:conf/etat/compteur", "5");
-    assert_eq!(valider_complet(&a, &options_tout()), Ok(()));
+    assert_eq!(validate_complete(&a, &options_all()), Ok(()));
 }
 
 // exigence: RFC7950-8.1-MUST-14
 #[test]
-fn vc_non_regression_valider_j1() {
-    // Arbre valide : J1 et J2 sont d'accord.
+fn vc_regression_validate_j1() {
+    // Valid tree: J1 and J2 agree.
     let a = base();
-    assert_eq!(valider(&a, &OptionsValidation::default()), Ok(()));
-    assert_eq!(complet(&a), Ok(()));
+    assert_eq!(validate(&a, &OptionsValidation::default()), Ok(()));
+    assert_eq!(complete(&a), Ok(()));
 
-    // eth0 : `must` (J2) ; eth3 : choix obligatoire sans cas (J1).
+    // eth0: `must` (J2); eth3: mandatory choice with no case (J1).
     let mut b = base();
     txt(&mut b, &format!("{}/mtu", i("eth0")), "100");
     txt(&mut b, &format!("{}/mtu", i("eth3")), "1500");
-    let j1 = rapport_de(valider(&b, &OptionsValidation::default()), "J1");
-    assert_eq!(resume(&j1), attendu(&[(&i("eth3"), "choix")]));
-    let j2 = rapport_de(complet(&b), "J2");
+    let j1 = report_of(validate(&b, &OptionsValidation::default()), "J1");
+    assert_eq!(summary(&j1), expected(&[(&i("eth3"), "choix")]));
+    let j2 = report_of(complete(&b), "J2");
     assert_eq!(
-        resume(&j2),
-        attendu(&[(&i("eth0"), "must"), (&i("eth3"), "choix")])
+        summary(&j2),
+        expected(&[(&i("eth0"), "must"), (&i("eth3"), "choix")])
     );
-    for e in &j1.erreurs {
-        assert!(j2.erreurs.contains(e), "J1 inclus : {e:?}");
+    for e in &j1.errors {
+        assert!(j2.errors.contains(e), "J1 inclus : {e:?}");
     }
 }
 
@@ -1126,162 +1128,162 @@ fn vc_non_regression_valider_j1() {
 #[test]
 fn vc_schema_different() {
     let a = base();
-    let autre = ctx_cycle();
-    let d = Difference::vide(Arc::clone(&autre));
-    let r = rapport_de(valider_modifications(&a, &d, &options()), "autre schéma");
-    assert_eq!(r.erreurs.len(), 1);
+    let other = ctx_cycle();
+    let d = Difference::empty(Arc::clone(&other));
+    let r = report_of(validate_modifications(&a, &d, &options()), "autre schéma");
+    assert_eq!(r.errors.len(), 1);
     assert_eq!(
-        r.erreurs[0].genre,
-        GenreValidation::SchemaDifferent {
-            attendu: a.empreinte_schema(),
-            trouve: autre.empreinte(),
+        r.errors[0].kind,
+        ValidationKind::SchemaDifferent {
+            expected: a.fingerprint_schema(),
+            found: other.fingerprint(),
         }
     );
-    assert!(r.erreurs[0].chemin.est_racine());
+    assert!(r.errors[0].path.is_root());
 }
 
 // ---------------------------------------------------------------------------------------------
-// validation partielle
+// partial validation
 // ---------------------------------------------------------------------------------------------
 
-/// Différence entre l'arbre précédent et l'arbre final.
-fn difference(avant: &ArbreDonnees, apres: &ArbreDonnees) -> Difference {
-    reussi(diff(avant, apres), "diff")
+/// Difference between the previous tree and the final tree.
+fn difference(prior: &DataTree, after: &DataTree) -> Difference {
+    succeeded(diff(prior, after), "diff")
 }
 
 // exigence: RFC7950-8.3.3-MUST-2
 #[test]
-fn vc_partielle_suppression_d_une_cible_leafref() {
+fn vc_partial_deletion_of_leafref_target() {
     let mut a = base();
-    ajouter_entree(&mut a, "eth1", None, None);
+    add_entry(&mut a, "eth1", None, None);
     txt(&mut a, &format!("{}/ref", i("eth1")), "eth0");
-    assert_eq!(complet(&a), Ok(()), "arbre précédent valide");
+    assert_eq!(complete(&a), Ok(()), "arbre précédent valide");
 
     let mut b = a.clone();
-    retire(&mut b, &i("eth0"));
+    removes(&mut b, &i("eth0"));
     let d = difference(&a, &b);
     let ref_eth1 = format!("{}/ref", i("eth1"));
     assert!(
-        !d.chemins_touches().contains(&ch(&ref_eth1)),
+        !d.touched_paths().contains(&cur_path(&ref_eth1)),
         "la feuille `ref` n'est pas dans la différence"
     );
 
-    let partielle = valider_modifications(&b, &d, &options());
-    let r = rapport_de(partielle.clone(), "cible supprimée");
-    assert_eq!(resume(&r), attendu(&[(&ref_eth1, "instance")]));
-    assert_eq!(partielle, complet(&b));
+    let partial_value = validate_modifications(&b, &d, &options());
+    let r = report_of(partial_value.clone(), "cible supprimée");
+    assert_eq!(summary(&r), expected(&[(&ref_eth1, "instance")]));
+    assert_eq!(partial_value, complete(&b));
 }
 
 // exigence: RFC7950-8.3.3-MUST-2
 #[test]
-fn vc_partielle_modification_lue_par_un_must() {
+fn vc_partial_modification_read_by_must() {
     let mut a = base();
     txt(&mut a, "/ex-vc:conf/plafond", "100");
     txt(&mut a, &format!("{}/limite", i("eth0")), "50");
-    assert_eq!(complet(&a), Ok(()), "arbre précédent valide");
+    assert_eq!(complete(&a), Ok(()), "arbre précédent valide");
 
     let mut b = a.clone();
     txt(&mut b, "/ex-vc:conf/plafond", "10");
     let d = difference(&a, &b);
-    let limite = format!("{}/limite", i("eth0"));
-    assert!(!d.chemins_touches().contains(&ch(&limite)));
+    let limit = format!("{}/limite", i("eth0"));
+    assert!(!d.touched_paths().contains(&cur_path(&limit)));
 
-    let partielle = valider_modifications(&b, &d, &options());
-    let r = rapport_de(partielle.clone(), "plafond abaissé");
-    assert_eq!(resume(&r), attendu(&[(&limite, "must")]));
-    assert_eq!(partielle, complet(&b));
+    let partial_value = validate_modifications(&b, &d, &options());
+    let r = report_of(partial_value.clone(), "plafond abaissé");
+    assert_eq!(summary(&r), expected(&[(&limit, "must")]));
+    assert_eq!(partial_value, complete(&b));
 }
 
 // exigence: RFC7950-8.3.3-MUST-2
 #[test]
-fn vc_partielle_changement_de_condition_when() {
+fn vc_partial_when_condition_change() {
     let mut a = base();
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
-    assert_eq!(complet(&a), Ok(()), "arbre précédent valide");
+    assert_eq!(complete(&a), Ok(()), "arbre précédent valide");
 
     let mut b = a.clone();
     txt(&mut b, &format!("{}/mtu", i("eth0")), "900");
     let d = difference(&a, &b);
-    let debit = format!("{}/debit", i("eth0"));
-    assert!(!d.chemins_touches().contains(&ch(&debit)));
+    let throughput = format!("{}/debit", i("eth0"));
+    assert!(!d.touched_paths().contains(&cur_path(&throughput)));
 
-    let partielle = valider_modifications(&b, &d, &options());
-    let r = rapport_de(partielle.clone(), "mtu abaissé");
-    assert_eq!(resume(&r), attendu(&[(&debit, "when")]));
-    assert_eq!(partielle, complet(&b));
+    let partial_value = validate_modifications(&b, &d, &options());
+    let r = report_of(partial_value.clone(), "mtu abaissé");
+    assert_eq!(summary(&r), expected(&[(&throughput, "when")]));
+    assert_eq!(partial_value, complete(&b));
 }
 
 // exigence: RFC7950-8.3.3-MUST-2
 #[test]
-fn vc_partielle_precondition_documentee() {
-    // Précondition de WP201 : l'arbre précédent doit être valide. Ici il ne l'est pas : `eth9` viole
-    // son `must` (mtu 100), hors de la différence. La validation partielle ne revalide que ce que la
-    // différence touche ; elle ne rend donc pas cette ancienne violation, alors que `valider_complet`
-    // la rend. Le test fixe cette différence (non vérifiée par l'API, documentée par le contrat).
+fn vc_partial_documented_precondition() {
+    // WP201 precondition: the previous tree must be valid. Here it is not: `eth9` violates its `must`
+    // (mtu 100), outside the difference. Partial validation only revalidates what the
+    // difference touches; it therefore does not report this old violation, whereas `validate_complete` does.
+    // The test pins this difference (not checked by the API, documented by the contract).
     let mut a = base();
-    ajouter_entree(&mut a, "eth9", None, None);
+    add_entry(&mut a, "eth9", None, None);
     txt(&mut a, &format!("{}/mtu", i("eth9")), "100");
-    assert!(complet(&a).is_err(), "arbre précédent invalide");
+    assert!(complete(&a).is_err(), "arbre précédent invalide");
 
     let mut b = a.clone();
-    cree(&mut b, "/ex-vc:conf/tag[.='t']");
-    let _d = difference(&a, &b);
+    created(&mut b, "/ex-vc:conf/tag[.='t']");
+    let _x = difference(&a, &b);
 
-    let r = rapport_de(complet(&b), "arbre complet");
-    assert_eq!(resume(&r), attendu(&[(&i("eth9"), "must")]));
+    let r = report_of(complete(&b), "arbre complet");
+    assert_eq!(summary(&r), expected(&[(&i("eth9"), "must")]));
 }
 
 // exigence: RFC7950-15.4-MUST-1
 #[test]
-fn vc_etiquette_application_finale() {
+fn vc_final_application_label() {
     let mut a = base();
     txt(&mut a, &format!("{}/mtu", i("eth0")), "100");
-    let r = rapport_de(complet(&a), "mtu 100");
-    let e = &r.erreurs[0];
-    assert_eq!(e.etiquette_application_finale(), Some("mtu-min"));
-    assert_eq!(e.genre.etiquette_application_finale(), Some("mtu-min"));
-    // L'ancienne méthode de l'erreur ignore le modèle ; celle de l'ensemble ne s'en sert plus.
-    assert_eq!(e.etiquette_application(), Some("must-violation"));
-    let globale = ErreurDonnees::Validation(r);
-    assert_eq!(globale.etiquette_application(), Some("mtu-min"));
+    let r = report_of(complete(&a), "mtu 100");
+    let e = &r.errors[0];
+    assert_eq!(e.final_application_label(), Some("mtu-min"));
+    assert_eq!(e.kind.final_application_label(), Some("mtu-min"));
+    // The error's old method ignores the model; the set's method no longer uses it.
+    assert_eq!(e.application_label(), Some("must-violation"));
+    let global = DataError::Validation(r);
+    assert_eq!(global.application_label(), Some("mtu-min"));
 }
 
 // exigence: RFC7950-8.3.3-MUST-2
 #[test]
-fn vc_partielle_schema_different() {
-    // Arbre du schéma `ex-vc` qui porte une vraie violation de données (`eth9` : `must` sur `mtu`).
+fn vc_partial_different_schema() {
+    // Tree of schema `example-vc` that carries a real data violation (`eth9`: `must` on `mtu`).
     let mut a = base();
-    ajouter_entree(&mut a, "eth9", None, None);
+    add_entry(&mut a, "eth9", None, None);
     txt(&mut a, &format!("{}/mtu", i("eth9")), "100");
     assert!(
-        complet(&a).is_err(),
+        complete(&a).is_err(),
         "l'arbre porte une violation de données"
     );
 
-    // Différence réelle (non vide) faite sur un autre schéma que celui de l'arbre.
-    let autre = ctx_cycle();
-    let vide = ArbreDonnees::nouveau(Arc::clone(&autre));
-    let mut rempli = ArbreDonnees::nouveau(Arc::clone(&autre));
-    txt(&mut rempli, "/ex-vc-cycle:c/a", "x");
-    let d = difference(&vide, &rempli);
-    assert!(!d.chemins_touches().is_empty(), "différence non vide");
+    // Real (non-empty) difference made on a schema other than the tree's.
+    let other = ctx_cycle();
+    let empty = DataTree::new(Arc::clone(&other));
+    let mut filled = DataTree::new(Arc::clone(&other));
+    txt(&mut filled, "/ex-vc-cycle:c/a", "x");
+    let d = difference(&empty, &filled);
+    assert!(!d.touched_paths().is_empty(), "différence non vide");
 
-    // Le résultat est une seule erreur `SchemaDifferent` à la racine, sans panique, et ne se
-    // confond avec aucune violation de données (la violation de `eth9` n'est pas rendue).
-    let r = rapport_de(valider_modifications(&a, &d, &options()), "autre schéma");
-    assert_eq!(r.erreurs.len(), 1);
+    // The result is a single `SchemaDifferent` error at the root, without panic, and is not confused with any data violation
+    // (the violation of `eth9` is not reported).
+    let r = report_of(validate_modifications(&a, &d, &options()), "autre schéma");
+    assert_eq!(r.errors.len(), 1);
     assert_eq!(
-        r.erreurs[0].genre,
-        GenreValidation::SchemaDifferent {
-            attendu: a.empreinte_schema(),
-            trouve: autre.empreinte(),
+        r.errors[0].kind,
+        ValidationKind::SchemaDifferent {
+            expected: a.fingerprint_schema(),
+            found: other.fingerprint(),
         }
     );
-    assert!(r.erreurs[0].chemin.est_racine());
+    assert!(r.errors[0].path.is_root());
     assert!(
-        r.erreurs
+        r.errors
             .iter()
-            .all(|e| !matches!(e.genre, GenreValidation::MustViolation { .. })),
+            .all(|e| !matches!(e.kind, ValidationKind::MustViolation { .. })),
         "aucune violation de données dans le rapport"
     );
 }

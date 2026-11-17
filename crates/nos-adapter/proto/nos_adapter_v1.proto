@@ -1,37 +1,37 @@
-// Protocole gRPC entre le cœur NOS (client) et un adaptateur sud (serveur).
+// gRPC protocol between the NOS core (client) and a southbound adapter (server).
 //
-// Sens et transport :
-//   - NOS est le CLIENT gRPC ; l'adaptateur est le SERVEUR.
-//   - Transport exclusif : socket Unix locale dans un répertoire en mode 0700 (socket en 0600).
-//     Aucun port réseau TCP n'est ouvert ni accepté.
-//   - Un processus adaptateur peut servir plusieurs équipements (champ `device`).
+// Direction and transport:
+//   - NOS is the gRPC CLIENT; the adapter is the SERVER.
+//   - Exclusive transport: local Unix socket in a directory with mode 0700 (socket mode 0600).
+//     No TCP network port is opened or accepted.
+//   - One adapter process may serve several devices (`device` field).
 //
-// Sécurité et authentification :
-//   - Chaque appel gRPC (Describe compris) doit porter la métadonnée `nos-adapter-token`,
-//     contenant un jeton aléatoire de 256 bits (64 caractères hexadécimaux minuscules) généré
-//     à chaque lancement et transmis via la variable d'environnement `NOS_ADAPTER_TOKEN`.
-//   - L'adaptateur compare le jeton en temps constant ; un jeton absent ou faux rend
+// Security and authentication:
+//   - Every gRPC call (Describe included) must carry the `nos-adapter-token` metadata,
+//     holding a random 256-bit token (64 lowercase hexadecimal characters) generated at each
+//     launch and passed through the `NOS_ADAPTER_TOKEN` environment variable.
+//   - The adapter compares the token in constant time; a missing or wrong token yields
 //     UNAUTHENTICATED.
-//   - Les identifiants d'équipement (`Credentials`) ne voyagent QUE dans `ConnectRequest`.
-//     Aucun autre message n'en transporte. Le jeton et les secrets ne sont jamais journalisés.
-//   - Propagation de trace : métadonnée W3C `traceparent` sur chaque appel.
+//   - Device credentials (`Credentials`) travel ONLY in `ConnectRequest`.
+//     No other message carries them. The token and the secrets are never logged.
+//   - Trace propagation: W3C `traceparent` metadata on every call.
 //
-// Limites et assainissement (toute donnée de l'adaptateur est non fiable, bornée avant allocation) :
-//   - Taille maximale d'un message gRPC : 16 Mio (16 777 216 octets).
-//   - Longueur maximale d'un chemin (`path` / `filter`) : 4 096 octets UTF-8.
-//   - Nombre maximal de changements par `PrepareRequest` : min(Capabilities.max_changes_per_prepare, 100 000).
-//   - Nombre maximal d'étapes dans `PrepareResponse.plan` : 100 000 ; d'avertissements : 1 000.
-//   - Textes assainis côté NOS (caractères Cc et Cf remplacés par une espace, sauf `\n` et `\t`
-//     dans `NativeStep.text`, puis tronqués avec `…` en fin en octets UTF-8) :
-//       * `AdapterFault.message` : 1 024 octets
-//       * `NativeStep.text` : 4 096 octets
-//       * `PrepareResponse.warnings[i]` : 1 024 octets
-//       * `Capabilities.adapter_name`, `adapter_version` : 64 octets ; `native_plan_language` : 32 octets
-//       * `Capabilities.settings_schema_json` : 65 536 octets
-//       * `FingerprintResponse.value` : 256 octets
-//       * `Notification.native_text` : 4 096 octets ; `Notification.payload_json` : 65 536 octets
+// Limits and sanitization (all adapter data is untrusted and bounded before allocation):
+//   - Maximum gRPC message size: 16 MiB (16,777,216 bytes).
+//   - Maximum path length (`path` / `filter`): 4,096 UTF-8 bytes.
+//   - Maximum number of changes per `PrepareRequest`: min(Capabilities.max_changes_per_prepare, 100,000).
+//   - Maximum number of steps in `PrepareResponse.plan`: 100,000; of warnings: 1,000.
+//   - Texts sanitized on the NOS side (Cc and Cf characters replaced by a space, except `\n` and `\t`
+//     in `NativeStep.text`, then truncated with a trailing `…`, measured in UTF-8 bytes):
+//       * `AdapterFault.message`: 1,024 bytes
+//       * `NativeStep.text`: 4,096 bytes
+//       * `PrepareResponse.warnings[i]`: 1,024 bytes
+//       * `Capabilities.adapter_name`, `adapter_version`: 64 bytes; `native_plan_language`: 32 bytes
+//       * `Capabilities.settings_schema_json`: 65,536 bytes
+//       * `FingerprintResponse.value`: 256 bytes
+//       * `Notification.native_text`: 4,096 bytes; `Notification.payload_json`: 65,536 bytes
 //
-// Délais par défaut par RPC (bornes finies côté client NOS) :
+// Default timeout per RPC (finite bounds on the NOS client side):
 //   - `Describe`      : 10 s
 //   - `Connect`       : 30 s
 //   - `Disconnect`    : 10 s
@@ -43,23 +43,23 @@
 //   - `Revert`        : 120 s
 //   - `Fingerprint`   : 15 s
 //   - `Action`        : 240 s
-//   - `Notifications` : flux continu (délai d'ouverture 10 s)
+//   - `Notifications` : continuous stream (10 s open timeout)
 //   - `Ping`          : 5 s
 //
-// Erreurs :
-//   - Les erreurs métier et d'équipement sont renvoyées dans le champ `fault` de la réponse.
-//   - Les statuts gRPC servent uniquement aux fautes de protocole ou de transport
+// Errors:
+//   - Business and device errors are returned in the `fault` field of the response.
+//   - gRPC statuses are used only for protocol or transport faults
 //     (UNAUTHENTICATED, RESOURCE_EXHAUSTED, INVALID_ARGUMENT, PERMISSION_DENIED,
 //     UNAVAILABLE, DEADLINE_EXCEEDED).
-//   - Sur `FAULT_CODE_NOT_CONNECTED`, NOS rappelle `Connect` puis rejoue UNE seule fois les
-//     appels sans effet (`GetConfig`, `GetState`, `Fingerprint`, `Prepare`). Jamais `Commit`.
+//   - On `FAULT_CODE_NOT_CONNECTED`, NOS calls `Connect` again, then replays ONCE only the
+//     side-effect-free calls (`GetConfig`, `GetState`, `Fingerprint`, `Prepare`). Never `Commit`.
 
 syntax = "proto3";
 
 package nos.adapter.v1;
 
 // ---------------------------------------------------------------------------------------------
-// Énumérations
+// Enumerations
 // ---------------------------------------------------------------------------------------------
 
 enum RollbackStrategy {
@@ -121,7 +121,7 @@ enum NotificationSeverity {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Types communs
+// Common types
 // ---------------------------------------------------------------------------------------------
 
 message AdapterFault {
@@ -148,7 +148,7 @@ message Capabilities {
   string settings_schema_json = 14;
 }
 
-// Identifiants transmis uniquement lors de Connect. Clés usuelles dans `secrets` :
+// Credentials sent only during Connect. Usual keys in `secrets`:
 // `password`, `community`, `auth_key`, `priv_key`, `private_key`, `enable_password`,
 // `token`, `client_secret`.
 message Credentials {
@@ -157,10 +157,10 @@ message Credentials {
 }
 
 message Change {
-  // Identifiant d'instance RFC 7951.
+  // RFC 7951 instance identifier.
   string path = 1;
   ChangeOp op = 2;
-  // Valeur JSON RFC 7951 (vide pour DELETE/REMOVE).
+  // RFC 7951 JSON value (empty for DELETE/REMOVE).
   string value_json = 3;
   uint32 order = 4;
 }
@@ -171,7 +171,7 @@ message NativeStep {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Requêtes et réponses des 13 RPC
+// Requests and responses of the 13 RPCs
 // ---------------------------------------------------------------------------------------------
 
 message DescribeRequest {}
@@ -207,7 +207,7 @@ message GetConfigRequest {
 }
 
 message GetConfigResponse {
-  // JSON RFC 7951 du modèle YANG de l'adaptateur.
+  // RFC 7951 JSON of the adapter's YANG model.
   string data_json = 1;
   AdapterFault fault = 15;
 }
@@ -218,7 +218,7 @@ message GetStateRequest {
 }
 
 message GetStateResponse {
-  // JSON RFC 7951 contenant uniquement des nœuds `config false`.
+  // RFC 7951 JSON containing only `config false` nodes.
   string data_json = 1;
   AdapterFault fault = 15;
 }
@@ -227,7 +227,7 @@ message PrepareRequest {
   string device = 1;
   string transaction_id = 2;
   repeated Change changes = 3;
-  // Rempli uniquement si `Capabilities.needs_full_config` est vrai.
+  // Filled only if `Capabilities.needs_full_config` is true.
   string desired_config_json = 4;
   bool dry_run = 5;
 }
@@ -316,7 +316,8 @@ message PingResponse {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Service : 13 RPC
+// Service: 13 RPCs
+
 // ---------------------------------------------------------------------------------------------
 
 service Adapter {

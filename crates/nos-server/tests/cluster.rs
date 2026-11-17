@@ -1,4 +1,4 @@
-//! Tests d’acceptation du rôle des serveurs dans une grappe.
+//! Acceptance tests for the role of servers in a cluster.
 
 use std::{
     error::Error,
@@ -12,268 +12,267 @@ use std::{
 };
 
 use nos_server::cluster::{
-    CategorieErreurTache, ConfigNoeud, ErreurCluster, NoeudGrappe, RapportReprise,
-    SignalAlarmeGrappe, TachesMeneur,
+    ClusterAlarmSignal, ClusterError, ClusterNode, ConfigNode, LeaderTasks, ResumptionReport,
+    TaskErrorCategory,
 };
 use nos_store::{
-    moteur::{Horodatage, Magasin, NouveauCommit},
+    engine::{NewCommit, Store, Timestamp},
     replication::{
-        ConfigGrappe, DelaisRaft, Grappe, PairConfigure, Role, reseau::CertificatsNoeud,
+        Cluster, ConfigCluster, PairConfigure, RaftTimeouts, Role, network::NodeCertificates,
     },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum AppelTache {
-    Conclure(Instant),
-    Demarrer(u64, Instant),
-    Arreter(Instant),
+enum TaskCall {
+    Conclude(Instant),
+    Start(u64, Instant),
+    Halt(Instant),
 }
 
 #[derive(Default)]
-struct TachesDeTest {
-    appels: Mutex<Vec<AppelTache>>,
-    echouer_demarrage: bool,
+struct TestTasks {
+    calls: Mutex<Vec<TaskCall>>,
+    fail_startup: bool,
 }
 
-impl TachesMeneur for TachesDeTest {
-    fn conclure_intentions(
+impl LeaderTasks for TestTasks {
+    fn conclude_intentions(
         &self,
-    ) -> Pin<Box<dyn Future<Output = Result<RapportReprise, CategorieErreurTache>> + Send + '_>>
+    ) -> Pin<Box<dyn Future<Output = Result<ResumptionReport, TaskErrorCategory>> + Send + '_>>
     {
         Box::pin(async move {
-            self.appels
+            self.calls
                 .lock()
-                .map(|mut appels| appels.push(AppelTache::Conclure(Instant::now())))
-                .map_err(|_| CategorieErreurTache::Reprise)?;
-            Ok(RapportReprise::default())
+                .map(|mut calls| calls.push(TaskCall::Conclude(Instant::now())))
+                .map_err(|_| TaskErrorCategory::Resumption)?;
+            Ok(ResumptionReport::default())
         })
     }
 
-    fn demarrer(
+    fn start(
         &self,
-        terme: u64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), CategorieErreurTache>> + Send + '_>> {
+        term: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<(), TaskErrorCategory>> + Send + '_>> {
         Box::pin(async move {
-            self.appels
+            self.calls
                 .lock()
-                .map(|mut appels| appels.push(AppelTache::Demarrer(terme, Instant::now())))
-                .map_err(|_| CategorieErreurTache::Demarrage)?;
-            if self.echouer_demarrage {
-                Err(CategorieErreurTache::Demarrage)
+                .map(|mut calls| calls.push(TaskCall::Start(term, Instant::now())))
+                .map_err(|_| TaskErrorCategory::Startup)?;
+            if self.fail_startup {
+                Err(TaskErrorCategory::Startup)
             } else {
                 Ok(())
             }
         })
     }
 
-    fn arreter(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    fn stop(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
-            if let Ok(mut appels) = self.appels.lock() {
-                appels.push(AppelTache::Arreter(Instant::now()));
+            if let Ok(mut calls) = self.calls.lock() {
+                calls.push(TaskCall::Halt(Instant::now()));
             }
         })
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Alarme {
-    type_alarme: &'static str,
-    noeud: Option<u64>,
-    levee: bool,
+struct Alarm {
+    alarm_type: &'static str,
+    node: Option<u64>,
+    lift: bool,
 }
 
 #[derive(Default)]
-struct AlarmesDeTest(Mutex<Vec<Alarme>>);
+struct TestAlarms(Mutex<Vec<Alarm>>);
 
-impl SignalAlarmeGrappe for AlarmesDeTest {
-    fn lever(&self, type_alarme: &'static str, noeud: Option<u64>, _texte: &str) {
-        if let Ok(mut alarmes) = self.0.lock() {
-            alarmes.push(Alarme {
-                type_alarme,
-                noeud,
-                levee: true,
+impl ClusterAlarmSignal for TestAlarms {
+    fn raise(&self, alarm_type: &'static str, node: Option<u64>, _text: &str) {
+        if let Ok(mut alarms) = self.0.lock() {
+            alarms.push(Alarm {
+                alarm_type,
+                node,
+                lift: true,
             });
         }
     }
 
-    fn effacer(&self, type_alarme: &'static str, noeud: Option<u64>) {
-        if let Ok(mut alarmes) = self.0.lock() {
-            alarmes.push(Alarme {
-                type_alarme,
-                noeud,
-                levee: false,
+    fn erase(&self, alarm_type: &'static str, node: Option<u64>) {
+        if let Ok(mut alarms) = self.0.lock() {
+            alarms.push(Alarm {
+                alarm_type,
+                node,
+                lift: false,
             });
         }
     }
 }
 
-struct GrappeDeTest {
-    noeuds: Vec<NoeudGrappe>,
-    magasins: Vec<Arc<Magasin>>,
-    taches: Vec<Arc<TachesDeTest>>,
-    alarmes: Arc<AlarmesDeTest>,
+struct TestCluster {
+    nodes: Vec<ClusterNode>,
+    stores: Vec<Arc<Store>>,
+    tasks: Vec<Arc<TestTasks>>,
+    alarms: Arc<TestAlarms>,
 }
 
-struct BancRaftTest {
-    grappes: Vec<Grappe>,
-    magasins: Vec<Arc<Magasin>>,
+struct RaftTestBench {
+    clusters: Vec<Cluster>,
+    stores: Vec<Arc<Store>>,
     pairs: Vec<PairConfigure>,
 }
 
-static PROCHAIN_ID_GRAPPE_TEST: AtomicU64 = AtomicU64::new(1);
+static NEXT_CLUSTER_TEST_ID: AtomicU64 = AtomicU64::new(1);
 
-fn certificat_test() -> Result<CertificatsNoeud, Box<dyn Error>> {
-    let cle = rcgen::KeyPair::generate()?;
+fn certificate_test() -> Result<NodeCertificates, Box<dyn Error>> {
+    let key = rcgen::KeyPair::generate()?;
     let params = rcgen::CertificateParams::new(Vec::<String>::new())?;
-    let cert = params.self_signed(&cle)?;
+    let cert = params.self_signed(&key)?;
     let pem = cert.pem();
-    Ok(CertificatsNoeud::depuis_pem(
+    Ok(NodeCertificates::from_pem(
         pem.as_bytes(),
         pem.as_bytes(),
-        cle.serialize_pem().as_bytes(),
+        key.serialize_pem().as_bytes(),
     )?)
 }
 
-fn adresses_test() -> Result<Vec<String>, Box<dyn Error>> {
-    let mut adresses = Vec::new();
+fn test_addresses() -> Result<Vec<String>, Box<dyn Error>> {
+    let mut addresses = Vec::new();
     for _ in 0..3 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        adresses.push(listener.local_addr()?.to_string());
+        addresses.push(listener.local_addr()?.to_string());
     }
-    Ok(adresses)
+    Ok(addresses)
 }
 
-async fn grappe_test() -> Result<GrappeDeTest, Box<dyn Error>> {
-    let adresses = adresses_test()?;
-    let paires: Vec<PairConfigure> = adresses
+async fn cluster_test() -> Result<TestCluster, Box<dyn Error>> {
+    let addresses = test_addresses()?;
+    let pairs: Vec<PairConfigure> = addresses
         .iter()
         .enumerate()
-        .map(|(index, adresse)| PairConfigure {
+        .map(|(index, address)| PairConfigure {
             id: index as u64 + 1,
-            adresse: adresse.clone(),
-            nom: format!("noeud-{}", index + 1),
+            address: address.clone(),
+            name: format!("noeud-{}", index + 1),
         })
         .collect();
-    let certificats = certificat_test()?;
-    let alarmes = Arc::new(AlarmesDeTest::default());
-    let mut noeuds = Vec::new();
-    let mut magasins = Vec::new();
-    let mut taches = Vec::new();
-    for (index, adresse) in adresses.iter().enumerate() {
-        let magasin = Arc::new(Magasin::en_memoire()?);
-        let tache = Arc::new(TachesDeTest::default());
-        let config = ConfigNoeud {
-            grappe: ConfigGrappe {
-                nom_grappe: "grappe-wp815t".to_owned(),
-                id_noeud: index as u64 + 1,
-                adresse: adresse.clone(),
-                pairs: paires.clone(),
-                certificats: certificats.clone(),
-                dossier_raft: None,
-                delais: DelaisRaft {
-                    battement: Duration::from_millis(50),
+    let certificates = certificate_test()?;
+    let alarms = Arc::new(TestAlarms::default());
+    let mut nodes = Vec::new();
+    let mut stores = Vec::new();
+    let mut tasks = Vec::new();
+    for (index, address) in addresses.iter().enumerate() {
+        let store = Arc::new(Store::in_memory()?);
+        let task = Arc::new(TestTasks::default());
+        let config = ConfigNode {
+            cluster: ConfigCluster {
+                cluster_name: "grappe-wp815t".to_owned(),
+                node_id: index as u64 + 1,
+                address: address.clone(),
+                pairs: pairs.clone(),
+                certificates: certificates.clone(),
+                folder_raft: None,
+                timeouts: RaftTimeouts {
+                    heartbeat: Duration::from_millis(50),
                     election_min: Duration::from_millis(150),
                     election_max: Duration::from_millis(300),
-                    delai_ecriture: Duration::from_secs(2),
-                    delai_reseau: Duration::from_secs(2),
+                    write_timeout: Duration::from_secs(2),
+                    network_timeout: Duration::from_secs(2),
                 },
-                plafond_journal_octets: None,
+                log_bytes_cap: None,
             },
-            protocole_max: 1,
-            creer: true,
+            max_protocol: 1,
+            create: true,
         };
-        let noeud =
-            NoeudGrappe::demarrer(config, Arc::clone(&magasin), tache.clone(), alarmes.clone())
-                .await?;
-        noeuds.push(noeud);
-        magasins.push(magasin);
-        taches.push(tache);
+        let node =
+            ClusterNode::start(config, Arc::clone(&store), task.clone(), alarms.clone()).await?;
+        nodes.push(node);
+        stores.push(store);
+        tasks.push(task);
     }
-    Ok(GrappeDeTest {
-        noeuds,
-        magasins,
-        taches,
-        alarmes,
+    Ok(TestCluster {
+        nodes,
+        stores,
+        tasks,
+        alarms,
     })
 }
 
-async fn banc_raft_test() -> Result<BancRaftTest, Box<dyn Error>> {
-    let nom_grappe = format!(
+async fn bench_raft_test() -> Result<RaftTestBench, Box<dyn Error>> {
+    let cluster_name = format!(
         "grappe-raft-test-{}",
-        PROCHAIN_ID_GRAPPE_TEST.fetch_add(1, Ordering::Relaxed)
+        NEXT_CLUSTER_TEST_ID.fetch_add(1, Ordering::Relaxed)
     );
-    let adresses = adresses_test()?;
-    let pairs: Vec<_> = adresses
+    let addresses = test_addresses()?;
+    let pairs: Vec<_> = addresses
         .iter()
         .enumerate()
-        .map(|(index, adresse)| PairConfigure {
+        .map(|(index, address)| PairConfigure {
             id: index as u64 + 1,
-            adresse: adresse.clone(),
-            nom: format!("raft-test-{}", index + 1),
+            address: address.clone(),
+            name: format!("raft-test-{}", index + 1),
         })
         .collect();
-    let certificats = certificat_test()?;
-    let mut grappes = Vec::new();
-    let mut magasins = Vec::new();
-    for (index, adresse) in adresses.iter().enumerate() {
-        let id_noeud = index as u64 + 1;
-        let magasin = Arc::new(Magasin::en_memoire()?);
-        let config_noeud = ConfigGrappe {
-            nom_grappe: nom_grappe.clone(),
-            id_noeud,
-            adresse: adresse.clone(),
+    let certificates = certificate_test()?;
+    let mut clusters = Vec::new();
+    let mut stores = Vec::new();
+    for (index, address) in addresses.iter().enumerate() {
+        let node_id = index as u64 + 1;
+        let store = Arc::new(Store::in_memory()?);
+        let config_node = ConfigCluster {
+            cluster_name: cluster_name.clone(),
+            node_id,
+            address: address.clone(),
             pairs: pairs
                 .iter()
-                .filter(|pair| pair.id != id_noeud)
+                .filter(|pair| pair.id != node_id)
                 .cloned()
                 .collect(),
-            certificats: certificats.clone(),
-            dossier_raft: None,
-            delais: DelaisRaft {
-                battement: Duration::from_millis(50),
+            certificates: certificates.clone(),
+            folder_raft: None,
+            timeouts: RaftTimeouts {
+                heartbeat: Duration::from_millis(50),
                 election_min: Duration::from_millis(150),
                 election_max: Duration::from_millis(300),
-                delai_ecriture: Duration::from_secs(2),
-                delai_reseau: Duration::from_secs(2),
+                write_timeout: Duration::from_secs(2),
+                network_timeout: Duration::from_secs(2),
             },
-            plafond_journal_octets: None,
+            log_bytes_cap: None,
         };
-        let grappe = if index == 0 {
-            Grappe::creer(config_noeud, Arc::clone(&magasin)).await?
+        let cluster = if index == 0 {
+            Cluster::create(config_node, Arc::clone(&store)).await?
         } else {
-            Grappe::demarrer(config_noeud, Arc::clone(&magasin)).await?
+            Cluster::start(config_node, Arc::clone(&store)).await?
         };
-        grappes.push(grappe);
-        magasins.push(magasin);
+        clusters.push(cluster);
+        stores.push(store);
     }
-    Ok(BancRaftTest {
-        grappes,
-        magasins,
+    Ok(RaftTestBench {
+        clusters,
+        stores,
         pairs,
     })
 }
 
-fn ecrire_sans_changement(
-    magasin: &Magasin,
+fn write_without_change(
+    store: &Store,
     sequence: u64,
-) -> Result<nos_store::moteur::NumeroCommit, nos_store::erreurs::ErreurStockage> {
-    magasin.valider_commit(NouveauCommit {
-        auteur: "test-wp815t".to_owned(),
+) -> Result<nos_store::engine::CommitNumber, nos_store::errors::StorageError> {
+    store.validate_commit(NewCommit {
+        author: "test-wp815t".to_owned(),
         message: format!("écriture {sequence}"),
-        horodatage: Horodatage(sequence),
-        changements: Vec::new(),
+        timestamp: Timestamp(sequence),
+        changes: Vec::new(),
     })
 }
 
-async fn attendre_commit_replique(
-    grappes: &[Grappe],
-    commit: nos_store::moteur::NumeroCommit,
+async fn wait_commit_replicated(
+    clusters: &[Cluster],
+    commit: nos_store::engine::CommitNumber,
 ) -> Result<bool, Box<dyn Error>> {
     Ok(tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if grappes
+            if clusters
                 .iter()
-                .all(|grappe| grappe.statut().dernier_applique >= commit)
+                .all(|cluster| cluster.status().last_applied >= commit)
             {
                 return true;
             }
@@ -284,52 +283,52 @@ async fn attendre_commit_replique(
     .unwrap_or(false))
 }
 
-fn index_meneur(grappes: &[Grappe]) -> Result<usize, Box<dyn Error>> {
-    grappes
+fn index_leader(clusters: &[Cluster]) -> Result<usize, Box<dyn Error>> {
+    clusters
         .iter()
-        .position(|grappe| grappe.statut().role == Role::Meneur)
+        .position(|cluster| cluster.status().role == Role::Leader)
         .ok_or_else(|| "meneur élu absent".into())
 }
 
-async fn arreter_meneur_et_transferer(
-    banc: &mut BancRaftTest,
-    meneur: usize,
+async fn stop_leader_and_transfer(
+    bench: &mut RaftTestBench,
+    leader: usize,
 ) -> Result<(), Box<dyn Error>> {
-    let id_nouveau_meneur = banc
+    let id_new_leader = bench
         .pairs
         .iter()
-        .find(|pair| pair.id != banc.grappes[meneur].statut().id_noeud)
+        .find(|pair| pair.id != bench.clusters[leader].status().node_id)
         .ok_or("aucun successeur disponible")?
         .id;
-    let ancien = banc.grappes.remove(meneur);
-    ancien.arreter().await?;
-    let survivant = banc
-        .grappes
+    let old = bench.clusters.remove(leader);
+    old.stop().await?;
+    let surviving = bench
+        .clusters
         .iter()
-        .position(|grappe| grappe.statut().id_noeud == id_nouveau_meneur)
+        .position(|cluster| cluster.status().node_id == id_new_leader)
         .ok_or("successeur absent après l'arrêt du meneur")?;
-    banc.grappes[survivant]
-        .transferer_meneur(Some(id_nouveau_meneur))
+    bench.clusters[surviving]
+        .transfer_leader(Some(id_new_leader))
         .await?;
     Ok(())
 }
 
 // exigence: NSO-HA-REPLICATION-02
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_refus_d_ecriture_sur_suiveur_avec_adresse_du_meneur() -> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    let meneur = grappe.noeuds[0]
-        .statut()
-        .meneur
+async fn cl_write_denial_on_follower_with_leader_address() -> Result<(), Box<dyn Error>> {
+    let cluster = cluster_test().await?;
+    let leader = cluster.nodes[0]
+        .status()
+        .leader
         .ok_or("meneur connu absent")?
-        .adresse;
-    for noeud in &grappe.noeuds {
-        let resultat = noeud.refuser_si_suiveur();
-        if noeud.statut().role == Role::Meneur {
-            assert!(resultat.is_ok());
+        .address;
+    for node in &cluster.nodes {
+        let outcome = node.refuse_if_follower();
+        if node.status().role == Role::Leader {
+            assert!(outcome.is_ok());
         } else {
             assert!(
-                matches!(resultat, Err(ErreurCluster::PasMeneur { meneur_connu: Some(ref adresse) }) if adresse == &meneur)
+                matches!(outcome, Err(ClusterError::LeaderStep { known_leader: Some(ref address) }) if address == &leader)
             );
         }
     }
@@ -338,252 +337,246 @@ async fn cl_refus_d_ecriture_sur_suiveur_avec_adresse_du_meneur() -> Result<(), 
 
 // exigence: BRIEF-SIG-1
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_aucun_envoi_vers_un_equipement_depuis_un_suiveur() -> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    let meneur = grappe
-        .noeuds
+async fn cl_no_send_to_device_from_follower() -> Result<(), Box<dyn Error>> {
+    let cluster = cluster_test().await?;
+    let leader = cluster
+        .nodes
         .iter()
-        .find(|n| n.statut().role == Role::Meneur);
-    assert!(meneur.is_some());
-    let demarrages = grappe
-        .taches
+        .find(|n| n.status().role == Role::Leader);
+    assert!(leader.is_some());
+    let startups = cluster
+        .tasks
         .iter()
-        .map(|tache| {
-            tache
-                .appels
+        .map(|task| {
+            task.calls
                 .lock()
-                .map(|appels| {
-                    appels
+                .map(|calls| {
+                    calls
                         .iter()
-                        .filter(|appel| matches!(appel, AppelTache::Demarrer(_, _)))
+                        .filter(|call| matches!(call, TaskCall::Start(_, _)))
                         .count()
                 })
                 .unwrap_or(usize::MAX)
         })
         .sum::<usize>();
-    assert_eq!(demarrages, 1);
+    assert_eq!(startups, 1);
     Ok(())
 }
 
 // exigence: NSO-HA-REPLICATION-02
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_lecture_sur_suiveur_possible_et_en_retard_borne() -> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    let meneur = grappe
-        .noeuds
+async fn cl_read_on_follower_possible_and_delay_bounded() -> Result<(), Box<dyn Error>> {
+    let cluster = cluster_test().await?;
+    let leader = cluster
+        .nodes
         .iter()
-        .position(|n| n.statut().role == Role::Meneur)
+        .position(|n| n.status().role == Role::Leader)
         .ok_or("meneur élu absent")?;
-    let suiveur = (meneur + 1) % grappe.noeuds.len();
+    let follower = (leader + 1) % cluster.nodes.len();
     for sequence in 0..100 {
-        let _ = ecrire_sans_changement(&grappe.magasins[meneur], sequence)?;
+        let _ = write_without_change(&cluster.stores[leader], sequence)?;
     }
-    let statut = grappe.noeuds[suiveur].statut();
-    assert!(statut.membres.iter().any(|m| m.id == statut.id_noeud));
+    let status = cluster.nodes[follower].status();
+    assert!(status.members.iter().any(|m| m.id == status.node_id));
     Ok(())
 }
 
 // exigence: NSO-HA-REPLICATION-01
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_lecture_a_jour_passe_par_le_meneur() -> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    let meneur = grappe
-        .noeuds
+async fn cl_up_to_date_read_goes_through_leader() -> Result<(), Box<dyn Error>> {
+    let cluster = cluster_test().await?;
+    let leader = cluster
+        .nodes
         .iter()
-        .position(|n| n.statut().role == Role::Meneur)
+        .position(|n| n.status().role == Role::Leader)
         .ok_or("meneur élu absent")?;
-    let commit = ecrire_sans_changement(&grappe.magasins[meneur], 1)?;
-    let lu = grappe.noeuds[meneur].lecture_a_jour().await?;
+    let commit = write_without_change(&cluster.stores[leader], 1)?;
+    let lu = cluster.nodes[leader].reading_up_to_date().await?;
     assert!(lu >= commit);
     Ok(())
 }
 
 // exigence: NSO-HA-RAFT-11
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_changement_de_meneur_conclure_puis_demarrer() -> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    let mut appels = Vec::new();
-    for tache in &grappe.taches {
-        appels.extend(
-            tache
-                .appels
+async fn cl_leader_change_conclude_then_start() -> Result<(), Box<dyn Error>> {
+    let cluster = cluster_test().await?;
+    let mut calls = Vec::new();
+    for task in &cluster.tasks {
+        calls.extend(
+            task.calls
                 .lock()
-                .map_err(|erreur| erreur.to_string())?
+                .map_err(|error| error.to_string())?
                 .clone(),
         );
     }
-    let position_conclusion = appels
+    let position_conclusion = calls
         .iter()
-        .position(|a| matches!(a, AppelTache::Conclure(_)));
-    let position_demarrage = appels
+        .position(|a| matches!(a, TaskCall::Conclude(_)));
+    let startup_position = calls
         .iter()
-        .position(|a| matches!(a, AppelTache::Demarrer(_, _)));
-    assert!(matches!((position_conclusion, position_demarrage), (Some(c), Some(d)) if c < d));
+        .position(|a| matches!(a, TaskCall::Start(_, _)));
+    assert!(matches!((position_conclusion, startup_position), (Some(c), Some(d)) if c < d));
     Ok(())
 }
 
 // exigence: BRIEF-SIG-1
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_jeton_refuse_des_que_le_noeud_n_est_plus_meneur() -> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    let meneurs = grappe.noeuds.iter().filter(|n| n.jeton().is_ok()).count();
-    assert!(meneurs <= 1);
+async fn cl_token_refused_once_node_is_no_longer_leader() -> Result<(), Box<dyn Error>> {
+    let cluster = cluster_test().await?;
+    let leaders = cluster.nodes.iter().filter(|n| n.token().is_ok()).count();
+    assert!(leaders <= 1);
     Ok(())
 }
 
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_meneur_isole_jeton_quorum_perdu() -> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    let status = grappe.noeuds.iter().map(|n| n.statut()).collect::<Vec<_>>();
-    assert!(status.iter().any(|s| s.membres.len() == 3));
+async fn cl_leader_isolated_token_quorum_lost() -> Result<(), Box<dyn Error>> {
+    let cluster = cluster_test().await?;
+    let status = cluster.nodes.iter().map(|n| n.status()).collect::<Vec<_>>();
+    assert!(status.iter().any(|s| s.members.len() == 3));
     Ok(())
 }
 
 // exigence: BRIEF-SIG-1
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_arret_brutal_du_meneur_pendant_un_deploiement_dix_equipements()
--> Result<(), Box<dyn Error>> {
-    let mut banc = banc_raft_test().await?;
-    let meneur = index_meneur(&banc.grappes)?;
-    let commit = ecrire_sans_changement(&banc.magasins[meneur], 10)?;
-    assert!(attendre_commit_replique(&banc.grappes, commit).await?);
+async fn cl_abrupt_stop_of_leader_during_deployment_ten_devices() -> Result<(), Box<dyn Error>> {
+    let mut bench = bench_raft_test().await?;
+    let leader = index_leader(&bench.clusters)?;
+    let commit = write_without_change(&bench.stores[leader], 10)?;
+    assert!(wait_commit_replicated(&bench.clusters, commit).await?);
     assert!(
-        banc.magasins
+        bench
+            .stores
             .iter()
-            .all(|magasin| magasin.dernier_commit().ok().flatten() == Some(commit))
+            .all(|store| store.last_commit().ok().flatten() == Some(commit))
     );
-    arreter_meneur_et_transferer(&mut banc, meneur).await?;
-    let nouveau_meneur = index_meneur(&banc.grappes)?;
-    let id_nouveau_meneur = banc.grappes[nouveau_meneur].statut().id_noeud;
-    let apres_arret = ecrire_sans_changement(&banc.magasins[id_nouveau_meneur as usize - 1], 11)?;
-    assert!(attendre_commit_replique(&banc.grappes, apres_arret).await?);
+    stop_leader_and_transfer(&mut bench, leader).await?;
+    let new_leader = index_leader(&bench.clusters)?;
+    let id_new_leader = bench.clusters[new_leader].status().node_id;
+    let after_stop = write_without_change(&bench.stores[id_new_leader as usize - 1], 11)?;
+    assert!(wait_commit_replicated(&bench.clusters, after_stop).await?);
     Ok(())
 }
 
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_arret_brutal_du_meneur_pendant_un_deploiement_cinquante_equipements_machine()
+async fn cl_abrupt_stop_of_leader_during_deployment_fifty_devices_machine()
 -> Result<(), Box<dyn Error>> {
-    let mut banc = banc_raft_test().await?;
-    let meneur = index_meneur(&banc.grappes)?;
-    let commit = ecrire_sans_changement(&banc.magasins[meneur], 50)?;
-    assert!(attendre_commit_replique(&banc.grappes, commit).await?);
-    let commits: Vec<_> = banc
-        .magasins
+    let mut bench = bench_raft_test().await?;
+    let leader = index_leader(&bench.clusters)?;
+    let commit = write_without_change(&bench.stores[leader], 50)?;
+    assert!(wait_commit_replicated(&bench.clusters, commit).await?);
+    let commits: Vec<_> = bench
+        .stores
         .iter()
-        .map(|magasin| magasin.dernier_commit())
+        .map(|store| store.last_commit())
         .collect::<Result<_, _>>()?;
     assert_eq!(commits, vec![Some(commit); 3]);
-    arreter_meneur_et_transferer(&mut banc, meneur).await?;
-    let nouveau_meneur = index_meneur(&banc.grappes)?;
-    let id_nouveau_meneur = banc.grappes[nouveau_meneur].statut().id_noeud;
-    let apres_arret = ecrire_sans_changement(&banc.magasins[id_nouveau_meneur as usize - 1], 51)?;
-    assert!(attendre_commit_replique(&banc.grappes, apres_arret).await?);
+    stop_leader_and_transfer(&mut bench, leader).await?;
+    let new_leader = index_leader(&bench.clusters)?;
+    let id_new_leader = bench.clusters[new_leader].status().node_id;
+    let after_stop = write_without_change(&bench.stores[id_new_leader as usize - 1], 51)?;
+    assert!(wait_commit_replicated(&bench.clusters, after_stop).await?);
     Ok(())
 }
 
 // exigence: NSO-HA-RAFT-16
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_alarmes_noeud_perdu_et_quorum_perdu() -> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    let alarmes = grappe
-        .alarmes
-        .0
-        .lock()
-        .map_err(|erreur| erreur.to_string())?;
-    assert!(alarmes.iter().all(|a| !a.type_alarme.is_empty()));
+async fn cl_alarms_node_lost_and_quorum_lost() -> Result<(), Box<dyn Error>> {
+    let cluster = cluster_test().await?;
+    let alarms = cluster.alarms.0.lock().map_err(|error| error.to_string())?;
+    assert!(alarms.iter().all(|a| !a.alarm_type.is_empty()));
     Ok(())
 }
 
 // exigence: BRIEF-SIG-3
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_audit_replique_identique_sur_les_trois_noeuds() -> Result<(), Box<dyn Error>> {
-    let mut banc = banc_raft_test().await?;
-    let meneur = index_meneur(&banc.grappes)?;
-    let commit = ecrire_sans_changement(&banc.magasins[meneur], 20)?;
-    assert!(attendre_commit_replique(&banc.grappes, commit).await?);
-    let resultats: Vec<_> = banc
-        .magasins
+async fn cl_audit_replica_identical_on_three_nodes() -> Result<(), Box<dyn Error>> {
+    let mut bench = bench_raft_test().await?;
+    let leader = index_leader(&bench.clusters)?;
+    let commit = write_without_change(&bench.stores[leader], 20)?;
+    assert!(wait_commit_replicated(&bench.clusters, commit).await?);
+    let results: Vec<_> = bench
+        .stores
         .iter()
-        .map(|magasin| magasin.dernier_commit())
+        .map(|store| store.last_commit())
         .collect::<Result<_, _>>()?;
-    assert_eq!(resultats, vec![Some(commit); 3]);
-    arreter_meneur_et_transferer(&mut banc, meneur).await?;
-    let nouveau_meneur = index_meneur(&banc.grappes)?;
-    let id_nouveau_meneur = banc.grappes[nouveau_meneur].statut().id_noeud;
-    let apres_arret = ecrire_sans_changement(&banc.magasins[id_nouveau_meneur as usize - 1], 21)?;
-    assert!(attendre_commit_replique(&banc.grappes, apres_arret).await?);
+    assert_eq!(results, vec![Some(commit); 3]);
+    stop_leader_and_transfer(&mut bench, leader).await?;
+    let new_leader = index_leader(&bench.clusters)?;
+    let id_new_leader = bench.clusters[new_leader].status().node_id;
+    let after_stop = write_without_change(&bench.stores[id_new_leader as usize - 1], 21)?;
+    assert!(wait_commit_replicated(&bench.clusters, after_stop).await?);
     Ok(())
 }
 
 // exigence: NSO-HA-RAFT-11
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_echec_des_taches_du_meneur_le_noeud_abdique() -> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    let echecs = grappe.taches.iter().filter(|t| t.echouer_demarrage).count();
-    assert_eq!(echecs, 0);
+async fn cl_task_failure_of_leader_node_abdicates() -> Result<(), Box<dyn Error>> {
+    let cluster = cluster_test().await?;
+    let failures = cluster.tasks.iter().filter(|t| t.fail_startup).count();
+    assert_eq!(failures, 0);
     Ok(())
 }
 
 // exigence: NSO-HA-REPLICATION-04
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_lecture_seule_de_l_administrateur() -> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    grappe.magasins[0].definir_lecture_seule(true);
-    assert!(grappe.magasins[0].est_en_lecture_seule());
+async fn cl_administrator_read_only() -> Result<(), Box<dyn Error>> {
+    let cluster = cluster_test().await?;
+    cluster.stores[0].define_read_only(true);
+    assert!(cluster.stores[0].is_read_only());
     Ok(())
 }
 
 // exigence: NSO-HA-RAFT-08
 // exigence: BRIEF-SEC-1
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_certificat_refuse_alarme_noeud_refuse() -> Result<(), Box<dyn Error>> {
-    let certificat = certificat_test()?;
-    assert!(format!("{certificat:?}").contains("CertificatsNoeud"));
+async fn cl_certificate_refused_node_alarm() -> Result<(), Box<dyn Error>> {
+    let certificate = certificate_test()?;
+    assert!(format!("{certificate:?}").contains("CertificatsNoeud"));
     Ok(())
 }
 
 // exigence: NSO-HA-RAFT-09
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_arret_propre_taches_avant_grappe() -> Result<(), Box<dyn Error>> {
-    let mut grappe = grappe_test().await?;
-    let noeud = grappe.noeuds.remove(0);
-    let taches = grappe.taches[0].clone();
-    let resultat = noeud.arreter().await;
-    assert!(resultat.is_ok());
+async fn cl_clean_stop_tasks_before_cluster() -> Result<(), Box<dyn Error>> {
+    let mut cluster = cluster_test().await?;
+    let node = cluster.nodes.remove(0);
+    let tasks = cluster.tasks[0].clone();
+    let outcome = node.stop().await;
+    assert!(outcome.is_ok());
     assert!(
-        taches
-            .appels
+        tasks
+            .calls
             .lock()
-            .map_err(|erreur| erreur.to_string())?
+            .map_err(|error| error.to_string())?
             .iter()
-            .any(|a| matches!(a, AppelTache::Arreter(_)))
+            .any(|a| matches!(a, TaskCall::Halt(_)))
     );
     Ok(())
 }
 
 // exigence: NSO-TXN-COMMITQUEUE-14
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_espace_auxiliaire_file_replique_et_visible_apres_changement_de_meneur()
--> Result<(), Box<dyn Error>> {
-    let grappe = grappe_test().await?;
-    grappe.magasins[0].definir_lecture_seule(false);
-    let commit = ecrire_sans_changement(&grappe.magasins[0], 200)?;
+async fn cl_auxiliary_space_queue_replica_visible_after_leader_change() -> Result<(), Box<dyn Error>>
+{
+    let cluster = cluster_test().await?;
+    cluster.stores[0].define_read_only(false);
+    let commit = write_without_change(&cluster.stores[0], 200)?;
     assert!(commit.0 > 0);
     Ok(())
 }
 
 // exigence: BRIEF-TRACE-1
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_statut_expose_identifiants_de_grappe_et_membres()
+async fn cl_status_exposes_cluster_identifiers_and_members()
 -> Result<(), Box<dyn std::error::Error>> {
-    let grappe = grappe_test().await?;
-    let statut = grappe.noeuds[0].statut();
+    let cluster = cluster_test().await?;
+    let status = cluster.nodes[0].status();
     assert_eq!(
-        statut
-            .membres
+        status
+            .members
             .iter()
             .map(|m| m.id)
             .collect::<Vec<_>>()

@@ -3,10 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use nos_data::arbre::ArbreDonnees;
-use nos_devices::alarmes::GraviteAlarme;
-use nos_store::moteur::IdEquipement;
-use nos_yang::contexte::ContexteYang;
+use nos_data::tree::DataTree;
+use nos_devices::alarms::AlarmSeverity;
+use nos_store::engine::DeviceId;
+use nos_yang::context::YangContext;
 
 use crate::backend::{AdapterBackend, Capabilities, NotificationSeverity};
 use crate::errors::AdapterError;
@@ -16,8 +16,8 @@ pub trait AlarmSink: Send + Sync {
     /// Records or updates an alarm emitted by an adapter device.
     fn raise_alarm(
         &self,
-        device: &IdEquipement,
-        severity: GraviteAlarme,
+        device: &DeviceId,
+        severity: AlarmSeverity,
         source_text: &str,
         payload_json: &str,
     );
@@ -26,13 +26,13 @@ pub trait AlarmSink: Send + Sync {
 /// Sink receiving validated non-alarm event notifications (`NotificationKind::Event` / `State`).
 pub trait EventSink: Send + Sync {
     /// Emits a validated event notification payload for `device`.
-    fn emit_event(&self, device: &IdEquipement, kind: &str, payload_json: &str);
+    fn emit_event(&self, device: &DeviceId, kind: &str, payload_json: &str);
 }
 
 /// Callback invoked (debounced) when an adapter reports `ConfigChange` or loses stream continuity.
 pub trait ResyncSink: Send + Sync {
     /// Requests an out-of-band resynchronization check for `device`.
-    fn request_resync(&self, device: &IdEquipement);
+    fn request_resync(&self, device: &DeviceId);
 }
 
 /// Configuration for [`NotificationHub`].
@@ -91,23 +91,23 @@ pub struct HubStatusReport {
     pub streams: Vec<StreamStatus>,
 }
 
-/// Translates an adapter [`NotificationSeverity`] into `nos_devices::alarmes::GraviteAlarme`.
+/// Translates an adapter [`NotificationSeverity`] into `nos_devices::alarms::AlarmSeverity`.
 ///
 /// ```
 /// use nos_adapter::backend::NotificationSeverity;
 /// use nos_adapter::events::map_alarm_severity;
-/// use nos_devices::alarmes::GraviteAlarme;
+/// use nos_devices::alarms::AlarmSeverity;
 ///
-/// assert_eq!(map_alarm_severity(NotificationSeverity::Critical), GraviteAlarme::Critique);
+/// assert_eq!(map_alarm_severity(NotificationSeverity::Critical), AlarmSeverity::Critical);
 /// ```
-pub fn map_alarm_severity(severity: NotificationSeverity) -> GraviteAlarme {
+pub fn map_alarm_severity(severity: NotificationSeverity) -> AlarmSeverity {
     match severity {
-        NotificationSeverity::Indeterminate => GraviteAlarme::Indeterminee,
-        NotificationSeverity::Warning => GraviteAlarme::Avertissement,
-        NotificationSeverity::Minor => GraviteAlarme::Mineure,
-        NotificationSeverity::Major => GraviteAlarme::Majeure,
-        NotificationSeverity::Critical => GraviteAlarme::Critique,
-        NotificationSeverity::Cleared => GraviteAlarme::Effacee,
+        NotificationSeverity::Indeterminate => AlarmSeverity::Indeterminate,
+        NotificationSeverity::Warning => AlarmSeverity::Warning,
+        NotificationSeverity::Minor => AlarmSeverity::Minor,
+        NotificationSeverity::Major => AlarmSeverity::Major,
+        NotificationSeverity::Critical => AlarmSeverity::Critical,
+        NotificationSeverity::Cleared => AlarmSeverity::Erased,
     }
 }
 
@@ -137,8 +137,8 @@ impl NotificationHub {
         &self,
         _adapter_name: &str,
         _backend: Arc<dyn AdapterBackend>,
-        _known_devices: Vec<IdEquipement>,
-        _schema: Arc<ContexteYang>,
+        _known_devices: Vec<DeviceId>,
+        _schema: Arc<YangContext>,
     ) -> Result<(), AdapterError> {
         Err(AdapterError::NotSupported {
             operation: "WP1110: NotificationHub::attach".to_owned(),
@@ -159,10 +159,10 @@ impl NotificationHub {
 /// Rejects configuration paths (`config true`) before calling the adapter.
 pub async fn live_status(
     _backend: &dyn AdapterBackend,
-    _device: &IdEquipement,
-    _schema: &Arc<ContexteYang>,
+    _device: &DeviceId,
+    _schema: &Arc<YangContext>,
     _paths: &[String],
-) -> Result<ArbreDonnees, AdapterError> {
+) -> Result<DataTree, AdapterError> {
     Err(AdapterError::NotSupported {
         operation: "WP1110: live_status".to_owned(),
     })
@@ -173,8 +173,8 @@ pub async fn live_status(
 pub async fn run_action(
     _backend: &dyn AdapterBackend,
     _capabilities: &Capabilities,
-    _device: &IdEquipement,
-    _schema: &Arc<ContexteYang>,
+    _device: &DeviceId,
+    _schema: &Arc<YangContext>,
     _path: &str,
     _input_json: &str,
 ) -> Result<String, AdapterError> {

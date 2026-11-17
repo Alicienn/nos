@@ -1,0 +1,597 @@
+//! Rollback: **preparation** of a return to a past version (J2, contract WP202, body
+//! of WP213).
+//!
+//! This module only **reads**. It computes, for each device, what would have to change
+//! to recover the config of a past version, and checks later that nothing important has
+//! moved in the meantime. There is **no function that writes a rollback to the store**: the
+//! store only receives what the device accepted, so the rollback is an M4 transaction
+//! (`ModificationTarget::Wanted(target)`), which writes a **new** commit (message
+//! [`return_message`]). The history is never rewritten.
+//!
+//! **Never send `DeviceRollback::target` as is**: it is only valid if the device's config has
+//! not changed since the preparation. If a write happened elsewhere,
+//! sending it would erase that write. M4 sends the target rendered by
+//! [`PrepareReturn::verify_freshness`] ([`ReturnTarget`]), computed on the config **found** at check time.
+//!
+//! A device that had no config at the target version, or that no longer has one today, is
+//! **skipped and listed** (never erased). See proposal `WP202-contrat-j2-store.md`, §4.
+//!
+//! ```no_run
+//! use nos_store::engine::{Store, CommitNumber};
+//! use nos_store::returned::ReturnScope;
+//! # fn exemple(store: &Store, schemas: &dyn nos_store::format::SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+//! let preparation = store.prepare_return(CommitNumber(3), &ReturnScope::All, schemas)?;
+//! for r in &preparation.devices {
+//!     println!("{} : {} changements", r.device, r.difference.changes().len());
+//! }
+//! let targets = preparation.verify_freshness(store, schemas)?;
+//! for c in &targets {
+//!     println!("{} : base {}", c.device, c.base);
+//! }
+//! # Ok(()) }
+//! ```
+
+use nos_data::diff::{Difference, apply, diff};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+
+use crate::engine::{CommitNumber, DeviceId, Snapshot, Store};
+use crate::errors::StorageError;
+use crate::fingerprints::{BranchFingerprint, fingerprint_tree};
+use crate::format::SchemasProvider;
+use crate::history_log::LogFilter;
+
+/// The devices concerned by a rollback.
+///
+/// ```
+/// use nos_store::engine::DeviceId;
+/// use nos_store::returned::ReturnScope;
+/// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+/// let _tout = ReturnScope::All;
+/// let _deux = ReturnScope::Devices(vec![DeviceId::new("r1")?, DeviceId::new("r2")?]);
+/// # Ok(()) }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReturnScope {
+    /// All the devices the store knows (with a record, or with
+    /// a config at the target version). None is an error:
+    /// those that cannot roll back are listed in `PrepareReturn::ignored_fields`.
+    All,
+    /// Only these devices (duplicates allowed, counted once). Empty
+    /// list: empty preparation, without error. A device in the list
+    /// that cannot roll back to the target version gives [`StorageError::RollbackImpossible`].
+    Devices(Vec<DeviceId>),
+}
+
+/// Why a device is not rolled back to the target version.
+///
+/// ```
+/// use nos_store::returned::IgnoreReason;
+/// assert_ne!(IgnoreReason::WithoutTargetConfig, IgnoreReason::RemovedFrom);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IgnoreReason {
+    /// The device had no config at the target version (added later, or never configured):
+    /// its current config is **not** erased.
+    WithoutTargetConfig,
+    /// The device had a config at the target version but no longer has one today (record
+    /// removed since, or put back in inventory without config): it is not resurrected.
+    RemovedFrom,
+}
+
+/// A device set aside from the rollback, with the reason.
+///
+/// ```no_run
+/// # use nos_store::returned::IgnoredDevice;
+/// # fn exemple(i: &IgnoredDevice) { println!("{} ignoré : {:?}", i.device, i.reason); }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoredDevice {
+    /// Device set aside.
+    pub device: DeviceId,
+    /// Pourquoi.
+    pub reason: IgnoreReason,
+}
+
+/// What must be done for a device: from its current config to that of the target version.
+///
+/// ```no_run
+/// # use nos_store::returned::DeviceRollback;
+/// # fn exemple(r: &DeviceRollback) {
+/// println!("{} (version {}) : {} changements", r.device, r.current_version, r.difference.changes().len());
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct DeviceRollback {
+    /// Device concerned.
+    pub device: DeviceId,
+    /// Version of its config at preparation time (to give as `base` to the commit).
+    pub current_version: CommitNumber,
+    /// Full config at the target version. **Valid only if the
+    /// version of the device's config has not changed since the
+    /// preparation; never send it as is to M4.** The target to
+    /// send (`ModificationTarget::Wanted`) is that of [`ReturnTarget`], rendered by [`PrepareReturn::verify_freshness`].
+    pub target: DataTree,
+    /// Difference **from the current to the target**: applying it to the current config gives `target`.
+    /// Empty if the config has not changed since the target version.
+    pub difference: Difference,
+    /// Fingerprint of the current config root at
+    /// preparation (for display and quick check).
+    pub fingerprint_current: BranchFingerprint,
+}
+
+/// What M4 sends to a device for a rollback: the desired config
+/// and the version on which it is computed. Rendered by [`PrepareReturn::verify_freshness`].
+///
+/// `base` is the **found** version of the device's config at check time (it is the
+/// version expected by the transaction). `target` is the found config on which the rollback
+/// difference was applied: writes made on other branches since the preparation are
+/// **kept** there. If the version has not moved, `target` is that of the preparation.
+///
+/// ```no_run
+/// # use nos_store::returned::ReturnTarget;
+/// # fn exemple(c: &ReturnTarget) { println!("{} sur la base {} ({} nœuds)", c.device, c.base, c.target.size()); }
+/// ```
+#[derive(Debug, Clone)]
+pub struct ReturnTarget {
+    /// Device concerned.
+    pub device: DeviceId,
+    /// Version of the config on which `target` is computed.
+    pub base: CommitNumber,
+    /// Desired config: `apply(config trouvée à base, difference du returned)`.
+    pub target: DataTree,
+}
+
+/// Result of [`Store::prepare_return`]: nothing was written.
+///
+/// ```no_run
+/// # use nos_store::returned::PrepareReturn;
+/// # fn exemple(p: &PrepareReturn) {
+/// println!("retour vers {} : {} équipements, {} ignorés", p.commit_target, p.devices.len(), p.ignored_fields.len());
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct PrepareReturn {
+    /// Target version.
+    pub commit_target: CommitNumber,
+    /// Devices rolled back, **sorted by identifier**.
+    pub devices: Vec<DeviceRollback>,
+    /// Devices set aside, **sorted by identifier**.
+    pub ignored_fields: Vec<IgnoredDevice>,
+}
+
+impl PrepareReturn {
+    /// `true` if nothing is to be applied: no device, or all differences empty
+    /// (rollback to the current version). Skipped devices do not count.
+    ///
+    /// ```no_run
+    /// # use nos_store::returned::PrepareReturn;
+    /// # fn exemple(p: &PrepareReturn) { if p.is_empty() { println!("rien à faire"); } }
+    /// ```
+    pub fn is_empty(&self) -> bool {
+        self.devices.iter().all(|e| e.difference.is_empty())
+    }
+
+    /// Checks that the rollback is still applicable, **without writing anything**,
+    /// and returns, for each device of `devices` (same order), the target to send ([`ReturnTarget`]).
+    ///
+    /// M4 calls this function **under the device locks, just before the
+    /// commit**: a check made earlier could be stale. `target` =
+    /// `appliquer(config trouvée, difference)` ; si current version n'a step bougé, c'est `RetourEquipement::cible`.
+    ///
+    /// For each device of `devices` (sorted order), the first conflict stops the check.
+    /// Rule: if the version of the config has not changed since `current_version`, it is fine.
+    /// Otherwise, for each path of `difference.touched_paths()`, we compare the fingerprint of the branch at
+    /// `current_version` and now: the rollback remains applicable **if and only if** all of them
+    /// are equal (a write on another branch, or on another device, does not hinder
+    /// it; the difference then applies with `base` = the found version).
+    ///
+    /// `schemas` provides the schema of each device (that of its current config).
+    ///
+    /// # Errors, in this check order (device by device)
+    ///
+    /// 1. [`StorageError::RollbackImpossible`] if the device no longer has a config (removed since
+    ///    preparation);
+    /// 2. [`StorageError::VersionConflict`] if a touched branch has changed (`branches`: those
+    ///    that changed, sorted);
+    /// 3. [`StorageError::SchemaAbsent`], [`StorageError::SchemaIncompatible`],
+    ///    [`StorageError::Corrupted`], [`StorageError::Data`] (including applying the
+    ///    difference to the found config), [`StorageError::Engine`].
+    ///
+    /// Limit: the check guarantees the content of the touched branches,
+    /// not the position in a list `ordered-by user`; if those positions have
+    /// changed, the application then fails with `Data(Conflict)` (no write).
+    ///
+    /// ```no_run
+    /// # use nos_store::format::SchemasProvider;
+    /// # use nos_store::engine::Store;
+    /// # use nos_store::returned::PrepareReturn;
+    /// # fn exemple(p: &PrepareReturn, store: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// let targets = p.verify_freshness(store, schemas)?;
+    /// # let _ = targets;
+    /// # Ok(()) }
+    /// ```
+    pub fn verify_freshness(
+        &self,
+        store: &Store,
+        schemas: &dyn SchemasProvider,
+    ) -> Result<Vec<ReturnTarget>, StorageError> {
+        let view = store.reading()?;
+        let mut targets = Vec::with_capacity(self.devices.len());
+        for returned in &self.devices {
+            let fingerprint_schema = returned.target.fingerprint_schema();
+            let schema = schemas
+                .schema(fingerprint_schema)
+                .ok_or(StorageError::SchemaAbsent {
+                    fingerprint: fingerprint_schema,
+                })?;
+            let present = view.read_config(&returned.device, &schema)?;
+            let Some(config) = present else {
+                return Err(StorageError::RollbackImpossible {
+                    device: returned.device.clone(),
+                    reason: "la configuration a été retirée depuis la préparation".to_owned(),
+                });
+            };
+
+            let mut branches = Vec::new();
+            if config.version != returned.current_version {
+                for path in returned.difference.touched_paths() {
+                    let prior = view.fingerprint_branch(
+                        &returned.device,
+                        returned.current_version,
+                        &path,
+                        &schema,
+                    )?;
+                    let after = fingerprint_tree(&config.tree, &path);
+                    if prior != after {
+                        branches.push(path);
+                    }
+                }
+            }
+            if !branches.is_empty() {
+                return Err(StorageError::VersionConflict {
+                    device: returned.device.clone(),
+                    expected_value: returned.current_version,
+                    found_entry: config.version,
+                    branches,
+                });
+            }
+
+            let target = if config.version == returned.current_version {
+                returned.target.clone()
+            } else {
+                let mut target = config.tree;
+                apply(&mut target, &returned.difference).map_err(StorageError::Data)?;
+                target
+            };
+            targets.push(ReturnTarget {
+                device: returned.device.clone(),
+                base: config.version,
+                target,
+            });
+        }
+        Ok(targets)
+    }
+}
+
+/// Standard text of the commit message of a rollback: `returned to current version <n>`.
+///
+/// ```no_run
+/// use nos_store::engine::CommitNumber;
+/// use nos_store::returned::return_message;
+/// assert_eq!(return_message(CommitNumber(1)), "retour vers la version 1");
+/// ```
+pub fn return_message(target: CommitNumber) -> String {
+    format!("retour vers la version {target}")
+}
+
+impl Snapshot<'_> {
+    /// Prepares the rollback of the devices of `scope` to the version `target`, on the frozen state.
+    /// Read-only.
+    ///
+    /// For each device (sorted by identifier), depending on whether it
+    /// has a config **at the target version** and **today**:
+    ///
+    /// | At target | Today | Scope `All` | Named device |
+    /// |---|---|---|---|
+    /// | yes | yes | `devices` (current difference to target) | same |
+    /// | no | yes | `ignored_fields`: `WithoutTargetConfig` | `RollbackImpossible` |
+    /// | yes | no | `ignored_fields`: `RemovedFrom` | `RollbackImpossible` |
+    /// | no | no | absent from the result | `RollbackImpossible` |
+    ///
+    /// The schema of each device is that of its current config (`schemas.schema(fingerprint)`);
+    /// the config at the target is read with that schema.
+    ///
+    /// # Errors, in this check order
+    ///
+    /// 1. [`StorageError::UnknownCommit`] if `target` is 0 or greater than the last commit
+    ///    (even if the scope is empty);
+    /// 2. [`StorageError::RollbackImpossible`] for the first named device (sorted
+    ///    order) that cannot roll back (table above);
+    /// 3. [`StorageError::SchemaAbsent`] if `schemas` does not know the schema of a current
+    ///    config; [`StorageError::SchemaIncompatible`] if the config at the target was written
+    ///    with a different schema than the current config;
+    /// 4. [`StorageError::Corrupted`], [`StorageError::Data`], [`StorageError::Engine`].
+    ///
+    /// Any error cancels the entire preparation: never a partial result.
+    ///
+    /// ```no_run
+    /// # use nos_store::format::SchemasProvider;
+    /// # use nos_store::engine::{Snapshot, CommitNumber};
+    /// # use nos_store::returned::ReturnScope;
+    /// # fn exemple(view: &Snapshot<'_>, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// let p = view.prepare_return(CommitNumber(1), &ReturnScope::All, schemas)?;
+    /// # let _ = p;
+    /// # Ok(()) }
+    /// ```
+    pub fn prepare_return(
+        &self,
+        target: CommitNumber,
+        scope: &ReturnScope,
+        schemas: &dyn SchemasProvider,
+    ) -> Result<PrepareReturn, StorageError> {
+        let last = self.last_commit()?.ok_or(StorageError::UnknownCommit {
+            number_value: target,
+        })?;
+        if target.0 == 0 || target > last {
+            return Err(StorageError::UnknownCommit {
+                number_value: target,
+            });
+        }
+
+        let named_entry = matches!(scope, ReturnScope::Devices(_));
+        let mut known_entries = std::collections::BTreeSet::new();
+        match scope {
+            ReturnScope::All => {
+                for summary in self.log(&LogFilter::default())? {
+                    known_entries.extend(summary.devices);
+                }
+            }
+            ReturnScope::Devices(devices) => known_entries.extend(devices.iter().cloned()),
+        }
+
+        // First pass: apply only the decision table to the index fingerprints. Thus,
+        // a named impossible device is flagged before any schema/configuration error.
+        let mut candidates = Vec::with_capacity(known_entries.len());
+        let mut ignored_fields = Vec::new();
+        for device in known_entries {
+            let fingerprint_target = self.fingerprint_schema_version(&device, target)?;
+            let fingerprint_current = self.fingerprint_schema_version(&device, last)?;
+            let Some(fingerprint_target) = fingerprint_target else {
+                if named_entry {
+                    return Err(StorageError::RollbackImpossible {
+                        device,
+                        reason: format!("aucune configuration à la version {target}"),
+                    });
+                }
+                if fingerprint_current.is_some() {
+                    ignored_fields.push(IgnoredDevice {
+                        device,
+                        reason: IgnoreReason::WithoutTargetConfig,
+                    });
+                }
+                continue;
+            };
+            let Some(fingerprint_current) = fingerprint_current else {
+                if named_entry {
+                    return Err(StorageError::RollbackImpossible {
+                        device,
+                        reason: "la configuration a été retirée depuis la version cible".to_owned(),
+                    });
+                }
+                ignored_fields.push(IgnoredDevice {
+                    device,
+                    reason: IgnoreReason::RemovedFrom,
+                });
+                continue;
+            };
+            candidates.push((device, fingerprint_target, fingerprint_current));
+        }
+
+        // Second pass: only the devices actually rolled back need the schema and the
+        // trees. The identifiers set aside in scope `All` trigger no config decoding.
+        let mut results = Vec::with_capacity(candidates.len());
+        for (device, fingerprint_target, fingerprint_current) in candidates {
+            if fingerprint_target != fingerprint_current {
+                return Err(StorageError::SchemaIncompatible {
+                    device,
+                    stored: fingerprint_current,
+                    requested: fingerprint_target,
+                });
+            }
+            let schema = schemas
+                .schema(fingerprint_current)
+                .ok_or(StorageError::SchemaAbsent {
+                    fingerprint: fingerprint_current,
+                })?;
+            let Some(present) = self.read_config(&device, &schema)? else {
+                if matches!(scope, ReturnScope::Devices(_)) {
+                    return Err(StorageError::RollbackImpossible {
+                        device,
+                        reason: "la configuration a été retirée depuis la version cible".to_owned(),
+                    });
+                }
+                ignored_fields.push(IgnoredDevice {
+                    device,
+                    reason: IgnoreReason::RemovedFrom,
+                });
+                continue;
+            };
+            let tree_target = self
+                .read_version(&device, target, &schema)?
+                .ok_or_else(|| StorageError::Corrupted {
+                    table: "versions".to_owned(),
+                    key: format!("({}, {})", device, target),
+                    reason: "empreinte de schéma présente mais configuration absente".to_owned(),
+                })?;
+            let difference = diff(&present.tree, &tree_target).map_err(StorageError::Data)?;
+            let fingerprint_current = fingerprint_tree(&present.tree, &DataPath::root())
+                .ok_or_else(|| StorageError::Corrupted {
+                    table: "configs".to_owned(),
+                    key: device.to_string(),
+                    reason: "l'empreinte de la racine de la configuration est absente".to_owned(),
+                })?;
+            results.push(DeviceRollback {
+                device,
+                current_version: present.version,
+                target: tree_target,
+                difference,
+                fingerprint_current,
+            });
+        }
+        results.sort_by(|a, b| a.device.cmp(&b.device));
+        ignored_fields.sort_by(|a, b| a.device.cmp(&b.device));
+        Ok(PrepareReturn {
+            commit_target: target,
+            devices: results,
+            ignored_fields,
+        })
+    }
+}
+
+impl Store {
+    /// Like [`Snapshot::prepare_return`], on a snapshot taken for the
+    /// occasion (same errors, same check order).
+    ///
+    /// ```no_run
+    /// # use nos_store::format::SchemasProvider;
+    /// # use nos_store::engine::{Store, CommitNumber};
+    /// # use nos_store::returned::ReturnScope;
+    /// # fn exemple(store: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// let p = store.prepare_return(CommitNumber(1), &ReturnScope::All, schemas)?;
+    /// # let _ = p;
+    /// # Ok(()) }
+    /// ```
+    pub fn prepare_return(
+        &self,
+        target: CommitNumber,
+        scope: &ReturnScope,
+        schemas: &dyn SchemasProvider,
+    ) -> Result<PrepareReturn, StorageError> {
+        self.reading()?.prepare_return(target, scope, schemas)
+    }
+}
+
+// The public types of J2 are `Send + Sync` (compile-time check).
+const _: fn() = || {
+    fn sendable<T: Send + Sync>() {}
+    sendable::<ReturnScope>();
+    sendable::<IgnoreReason>();
+    sendable::<IgnoredDevice>();
+    sendable::<DeviceRollback>();
+    sendable::<ReturnTarget>();
+    sendable::<PrepareReturn>();
+};
+
+#[cfg(test)]
+mod tests {
+    use super::{PrepareReturn, return_message};
+    use std::sync::Arc;
+
+    use nos_data::diff::diff;
+    use nos_data::tree::DataTree;
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
+
+    use crate::engine::{CommitNumber, DeviceChange, DeviceId, NewCommit, Store, Timestamp};
+
+    fn context(revision: &str) -> Arc<YangContext> {
+        let text = format!(
+            "module retour-test {{ yang-version 1.1; namespace \"urn:nos:test:retour\"; prefix rt; revision {revision}; container config {{ leaf valeur {{ type string; }} }} }}"
+        );
+        Arc::new(
+            ContextBuilder::new()
+                .add_module_text(&text, FormatSource::Yang)
+                .expect("ajouter le schéma")
+                .compile()
+                .expect("compiler le schéma"),
+        )
+    }
+
+    #[test]
+    fn preparation_without_device_is_empty() {
+        let preparation = PrepareReturn {
+            commit_target: CommitNumber(1),
+            devices: Vec::new(),
+            ignored_fields: Vec::new(),
+        };
+
+        assert!(preparation.is_empty());
+    }
+
+    #[test]
+    fn return_message_includes_target_number() {
+        assert_eq!(
+            return_message(CommitNumber(42)),
+            "retour vers la version 42"
+        );
+    }
+
+    #[test]
+    fn return_impossible_precedes_schema_errors() {
+        let old = context("2026-01-01");
+        let current = context("2026-02-01");
+        let store = Store::in_memory().expect("magasin en mémoire");
+        let r1 = DeviceId::new("r1").expect("identifiant r1");
+        let tree_old = DataTree::new(Arc::clone(&old));
+        let difference_old = diff(&tree_old, &tree_old).expect("différence ancienne");
+        store
+            .validate_commit(NewCommit {
+                author: "test".to_owned(),
+                message: "ajout r1 en ancien schéma".to_owned(),
+                timestamp: Timestamp(1),
+                changes: vec![
+                    DeviceChange::Record {
+                        device: r1.clone(),
+                        record: Some(Vec::new()),
+                    },
+                    DeviceChange::Config {
+                        device: r1.clone(),
+                        base: None,
+                        difference: difference_old,
+                    },
+                ],
+            })
+            .expect("premier commit");
+
+        let tree_current = DataTree::new(Arc::clone(&current));
+        let difference_current = diff(&tree_current, &tree_current).expect("différence actuelle");
+        store
+            .validate_commit(NewCommit {
+                author: "test".to_owned(),
+                message: "réécriture de r1 en nouveau schéma".to_owned(),
+                timestamp: Timestamp(2),
+                changes: vec![
+                    DeviceChange::Record {
+                        device: r1.clone(),
+                        record: None,
+                    },
+                    DeviceChange::Record {
+                        device: r1.clone(),
+                        record: Some(Vec::new()),
+                    },
+                    DeviceChange::Config {
+                        device: r1,
+                        base: None,
+                        difference: difference_current,
+                    },
+                ],
+            })
+            .expect("second commit");
+
+        let error = store
+            .prepare_return(
+                CommitNumber(1),
+                &super::ReturnScope::Devices(vec![
+                    DeviceId::new("r1").expect("identifiant r1"),
+                    DeviceId::new("r9").expect("identifiant r9"),
+                ]),
+                &current,
+            )
+            .expect_err("r9 est impossible à retourner");
+        assert!(matches!(
+            error,
+            crate::errors::StorageError::RollbackImpossible { device, .. }
+                if device == DeviceId::new("r9").expect("identifiant r9")
+        ));
+    }
+}

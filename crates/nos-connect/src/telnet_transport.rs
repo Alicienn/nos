@@ -1,32 +1,32 @@
-//! Transport Telnet (RFC 854 / RFC 855) implémentant [`TransportCli`] en mode opt-in explicite.
+//! Telnet transport (RFC 854 / RFC 855) implementing [`TransportCli`] in explicit opt-in mode.
 //!
-//! Contrat WP1101 (§ 9) ; l'implémentation complète est livrée dans WP1125.
+//! WP1101 contract (section 9); the full implementation is delivered in WP1125.
 //!
-//! Conformément aux exigences de sécurité (`BRIEF-SEC-2`), Telnet est refusé par défaut tant que
-//! [`TelnetConfig::allow_telnet`] n'est pas explicitement positionné à `true`. Aucun secret
-//! d'authentification ne doit figurer dans les journaux ni dans les messages d'erreur.
+//! Per the security requirements (`BRIEF-SEC-2`), Telnet is refused by default unless
+//! [`TelnetConfig::allow_telnet`] is explicitly set to `true`. No authentication secret
+//! may appear in logs or in error messages.
 
 use std::fmt;
 use std::time::Duration;
 
-use crate::erreurs::ErreurConnexion;
+use crate::errors::ConnectionError;
 use crate::netconf_transport::Secret;
 use crate::plugin_cli::TransportCli;
 
-/// Paramètres de connexion d'un [`TelnetTransport`].
+/// Connection parameters of a [`TelnetTransport`].
 #[derive(Clone)]
 pub struct TelnetConfig {
-    /// Hôte ou adresse IP cible.
+    /// Target host or IP address.
     pub host: String,
-    /// Port TCP (23 par défaut).
+    /// TCP port (23 by default).
     pub port: u16,
-    /// Consentement explicite obligatoire pour autoriser Telnet en clair (`false` par défaut).
+    /// Mandatory explicit consent to allow cleartext Telnet (`false` by default).
     pub allow_telnet: bool,
-    /// Nom d'utilisateur éventuel (invite `login:` / `Username:`).
+    /// Optional user name (`login:` / `Username:` prompt).
     pub username: Option<String>,
-    /// Mot de passe masqué éventuel (invite `Password:`).
+    /// Optional masked password (`Password:` prompt).
     pub password: Option<Secret>,
-    /// Délai maximal d'établissement TCP + bannière + authentification.
+    /// Maximum time for TCP setup + banner + authentication.
     pub connect_timeout: Duration,
 }
 
@@ -56,7 +56,7 @@ impl fmt::Debug for TelnetConfig {
     }
 }
 
-/// Transport CLI sur socket TCP Telnet avec négociation IAC (RFC 854).
+/// CLI transport over a TCP Telnet socket with IAC negotiation (RFC 854).
 #[derive(Debug)]
 pub struct TelnetTransport {
     config: TelnetConfig,
@@ -64,36 +64,36 @@ pub struct TelnetTransport {
 }
 
 impl TelnetTransport {
-    /// Établit une session Telnet en vérifiant d'abord `config.allow_telnet == true`.
-    pub fn connect(config: TelnetConfig) -> Result<Self, ErreurConnexion> {
+    /// Opens a Telnet session after first checking `config.allow_telnet == true`.
+    pub fn connect(config: TelnetConfig) -> Result<Self, ConnectionError> {
         if !config.allow_telnet {
-            return Err(ErreurConnexion::TransportNonSupporte {
-                transport: "telnet (désactivé par défaut : allow_telnet=false)".to_owned(),
+            return Err(ConnectionError::UnsupportedTransport {
+                transport: "telnet (disabled by default: allow_telnet=false)".to_owned(),
             });
         }
-        Err(ErreurConnexion::TransportNonSupporte {
-            transport: "telnet (connect non implémenté : livré par WP1125)".to_owned(),
+        Err(ConnectionError::UnsupportedTransport {
+            transport: "telnet (connect not implemented: delivered by WP1125)".to_owned(),
         })
     }
 
-    /// Retourne la configuration (secrets masqués en `Debug`).
+    /// Returns the configuration (secrets masked in `Debug`).
     pub fn config(&self) -> &TelnetConfig {
         &self.config
     }
 }
 
 impl TransportCli for TelnetTransport {
-    fn ecrire(&mut self, _octets: &[u8]) -> Result<(), ErreurConnexion> {
+    fn write(&mut self, _bytes: &[u8]) -> Result<(), ConnectionError> {
         if self.closed {
-            return Err(ErreurConnexion::SessionFermee);
+            return Err(ConnectionError::ClosedSession);
         }
-        Err(ErreurConnexion::SessionFermee)
+        Err(ConnectionError::ClosedSession)
     }
 
-    fn lire(&mut self, _delai: Duration) -> Result<Vec<u8>, ErreurConnexion> {
+    fn read(&mut self, _timeout: Duration) -> Result<Vec<u8>, ConnectionError> {
         if self.closed {
-            return Err(ErreurConnexion::SessionFermee);
+            return Err(ConnectionError::ClosedSession);
         }
-        Err(ErreurConnexion::SessionFermee)
+        Err(ConnectionError::ClosedSession)
     }
 }

@@ -1,21 +1,21 @@
-//! Adaptateur implémentant [`PluginCli`] au-dessus d'une [`CliDeclaration`] YAML.
+//! Adapter implementing [`PluginCli`] on top of a YAML [`CliDeclaration`].
 //!
-//! Contrat WP1101 (§ 9) ; l'implémentation complète est livrée dans WP1126.
+//! WP1101 contract (section 9); the full implementation is delivered in WP1126.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use nos_data::arbre::ArbreDonnees;
 use nos_data::diff::Difference;
-use nos_yang::contexte::ContexteYang;
+use nos_data::tree::DataTree;
+use nos_yang::context::YangContext;
 
-use crate::erreurs::ErreurConnexion;
+use crate::errors::ConnectionError;
 use crate::generic_cli::CliDeclaration;
 use crate::plugin_cli::{
-    CapacitesPluginCli, DELAI_COMMANDE_PLAFOND, ModuleYang, PluginCli, SessionCli,
+    COMMAND_TIMEOUT_CAP, CliPluginCapabilities, ModuleYang, PluginCli, SessionCli,
 };
 
-/// Plugin CLI construit dynamiquement depuis une déclaration YAML ([`CliDeclaration`]).
+/// CLI plugin built dynamically from a YAML declaration ([`CliDeclaration`]).
 #[derive(Debug, Clone)]
 pub struct GenericCliPlugin {
     declaration: CliDeclaration,
@@ -23,22 +23,22 @@ pub struct GenericCliPlugin {
 }
 
 impl GenericCliPlugin {
-    /// Construit un plugin prêt à être enregistré dans `RegistrePluginsCli`.
-    pub fn depuis_declaration(declaration: CliDeclaration, modules: Vec<ModuleYang>) -> Self {
+    /// Builds a plugin ready to be registered in `CliPluginRegistry`.
+    pub fn from_declaration(declaration: CliDeclaration, modules: Vec<ModuleYang>) -> Self {
         Self {
             declaration,
             modules,
         }
     }
 
-    /// Accès en lecture à la déclaration YAML sous-jacente.
+    /// Read access to the underlying YAML declaration.
     pub fn declaration(&self) -> &CliDeclaration {
         &self.declaration
     }
 }
 
 impl PluginCli for GenericCliPlugin {
-    fn nom(&self) -> &str {
+    fn name(&self) -> &str {
         &self.declaration.name
     }
 
@@ -46,59 +46,60 @@ impl PluginCli for GenericCliPlugin {
         &self.modules
     }
 
-    fn lire_config(
+    fn read_config(
         &self,
         _session: &mut dyn SessionCli,
-        _contexte: &Arc<ContexteYang>,
-    ) -> Result<ArbreDonnees, ErreurConnexion> {
-        Err(ErreurConnexion::ErreurPluginCli {
+        _context: &Arc<YangContext>,
+    ) -> Result<DataTree, ConnectionError> {
+        Err(ConnectionError::PluginCliError {
             plugin: self.declaration.name.clone(),
-            message: "GenericCliPlugin::lire_config non implémenté (livré par WP1126)".to_owned(),
+            message: "GenericCliPlugin::read_config not implemented (delivered by WP1126)"
+                .to_owned(),
         })
     }
 
-    fn calculer_commandes(&self, diff: &Difference) -> Result<Vec<String>, ErreurConnexion> {
+    fn compute_commands(&self, diff: &Difference) -> Result<Vec<String>, ConnectionError> {
         self.declaration.render_commands(diff)
     }
 
-    fn appliquer(
+    fn apply(
         &self,
         _session: &mut dyn SessionCli,
-        _commandes: &[String],
-    ) -> Result<(), ErreurConnexion> {
-        Err(ErreurConnexion::ErreurPluginCli {
+        _commands: &[String],
+    ) -> Result<(), ConnectionError> {
+        Err(ConnectionError::PluginCliError {
             plugin: self.declaration.name.clone(),
-            message: "GenericCliPlugin::appliquer non implémenté (livré par WP1126)".to_owned(),
+            message: "GenericCliPlugin::apply not implemented (delivered by WP1126)".to_owned(),
         })
     }
 
-    fn capacites(&self) -> CapacitesPluginCli {
-        let delai = self
+    fn capabilities(&self) -> CliPluginCapabilities {
+        let timeout = self
             .declaration
             .command_timeout_ms
             .map(Duration::from_millis)
             .unwrap_or(Duration::from_secs(30))
-            .min(DELAI_COMMANDE_PLAFOND);
-        CapacitesPluginCli {
-            retour_arriere: self.declaration.rollback.into(),
-            invite_pagination: self.declaration.pagination_prompt.clone(),
-            delai_commande: delai,
-            entrer_config: self.declaration.enter_config.clone(),
-            valider: self.declaration.commit_lines.clone(),
-            sortir_config: self.declaration.exit_config.clone(),
-            motifs_secrets: self.declaration.secret_patterns.clone(),
+            .min(COMMAND_TIMEOUT_CAP);
+        CliPluginCapabilities {
+            rollback: self.declaration.rollback.into(),
+            prompt_pagination: self.declaration.pagination_prompt.clone(),
+            command_timeout: timeout,
+            enter_config: self.declaration.enter_config.clone(),
+            validate: self.declaration.commit_lines.clone(),
+            exit_config: self.declaration.exit_config.clone(),
+            secret_patterns: self.declaration.secret_patterns.clone(),
         }
     }
 
-    fn lignes_abandon_natif(&self) -> Vec<String> {
+    fn lines_abandoned_native(&self) -> Vec<String> {
         self.declaration.abort_lines.clone()
     }
 
-    fn commandes_inverses(
+    fn inverse_commands(
         &self,
         diff: &Difference,
-        appliquees: &[String],
-    ) -> Result<Vec<String>, ErreurConnexion> {
-        self.declaration.render_inverse(diff, appliquees)
+        applied: &[String],
+    ) -> Result<Vec<String>, ConnectionError> {
+        self.declaration.render_inverse(diff, applied)
     }
 }

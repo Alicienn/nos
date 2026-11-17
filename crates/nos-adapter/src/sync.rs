@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use nos_data::arbre::ArbreDonnees;
 use nos_data::diff::Difference;
-use nos_devices::ecarts::RapportEcarts;
-use nos_store::moteur::{Horodatage, IdEquipement, Magasin, NumeroCommit};
+use nos_data::tree::DataTree;
+use nos_devices::drifts::DriftReport;
+use nos_store::engine::{CommitNumber, DeviceId, Store, Timestamp};
 use nos_txn::participant::NativeStep;
-use nos_yang::contexte::ContexteYang;
+use nos_yang::context::YangContext;
 
 use crate::backend::AdapterBackend;
 use crate::errors::AdapterError;
@@ -72,7 +72,7 @@ pub struct CheckSyncReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncFromReport {
     /// Store commit number created, or `None` for `dry_run` or unchanged configuration.
-    pub version: Option<NumeroCommit>,
+    pub version: Option<CommitNumber>,
     /// `true` if device configuration matched the stored copy.
     pub unchanged: bool,
     /// `true` if `dry_run` was requested (store left untouched).
@@ -87,7 +87,7 @@ pub struct SyncFromReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeDryRunDevice {
     /// Target device identifier.
-    pub device: IdEquipement,
+    pub device: DeviceId,
     /// Native forward steps in application order (sensitive steps masked on display).
     pub steps: Vec<NativeStep>,
     /// Native reverse steps when `reverse` is requested and supported by the adapter.
@@ -113,17 +113,17 @@ impl NativeDryRunReport {
 /// Builds and validates the store annex key `adapter/fingerprint/<device>`.
 ///
 /// ```
-/// use nos_store::moteur::IdEquipement;
+/// use nos_store::engine::DeviceId;
 /// use nos_adapter::sync::fingerprint_annex_key;
 ///
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let key = fingerprint_annex_key(&IdEquipement::nouveau("r1")?)?;
+/// let key = fingerprint_annex_key(&DeviceId::nouveau("r1")?)?;
 /// assert_eq!(key, "adapter/fingerprint/r1");
 /// # Ok(()) }
 /// ```
-pub fn fingerprint_annex_key(device: &IdEquipement) -> Result<String, AdapterError> {
+pub fn fingerprint_annex_key(device: &DeviceId) -> Result<String, AdapterError> {
     let key = format!("{FINGERPRINT_ANNEX_PREFIX}{device}");
-    nos_store::moteur::valider_cle_annexe(&key).map_err(|e| AdapterError::InvalidData {
+    nos_store::engine::validate_annex_key(&key).map_err(|e| AdapterError::InvalidData {
         reason: e.to_string(),
     })?;
     Ok(key)
@@ -135,11 +135,11 @@ pub fn fingerprint_annex_key(device: &IdEquipement) -> Result<String, AdapterErr
 /// `adapter/fingerprint/<device>` annex in a single atomic store commit.
 pub async fn sync_from(
     _backend: &dyn AdapterBackend,
-    _device: &IdEquipement,
-    _schema: &Arc<ContexteYang>,
-    _store: &Magasin,
+    _device: &DeviceId,
+    _schema: &Arc<YangContext>,
+    _store: &Store,
     _author: &str,
-    _timestamp: Horodatage,
+    _timestamp: Timestamp,
     _dry_run: bool,
 ) -> Result<SyncFromReport, AdapterError> {
     Err(AdapterError::NotSupported {
@@ -150,9 +150,9 @@ pub async fn sync_from(
 /// Checks whether an adapter device is in sync with its stored copy (`check-sync`).
 pub async fn check_sync(
     _backend: &dyn AdapterBackend,
-    _device: &IdEquipement,
-    _schema: &Arc<ContexteYang>,
-    _store: &Magasin,
+    _device: &DeviceId,
+    _schema: &Arc<YangContext>,
+    _store: &Store,
     _full: bool,
     _admin_locked: bool,
 ) -> Result<CheckSyncReport, AdapterError> {
@@ -162,13 +162,13 @@ pub async fn check_sync(
 }
 
 /// Compares the stored copy with external target configuration (`compare-config`), reusing
-/// `nos_devices::ecarts::comparer` so output matches NETCONF devices.
+/// `nos_devices::drifts::compare` so output matches NETCONF devices.
 pub async fn compare_config(
     _backend: &dyn AdapterBackend,
-    _device: &IdEquipement,
-    _schema: &Arc<ContexteYang>,
-    _store: &Magasin,
-) -> Result<RapportEcarts, AdapterError> {
+    _device: &DeviceId,
+    _schema: &Arc<YangContext>,
+    _store: &Store,
+) -> Result<DriftReport, AdapterError> {
     Err(AdapterError::NotSupported {
         operation: "WP1109: compare_config".to_owned(),
     })
@@ -177,9 +177,9 @@ pub async fn compare_config(
 /// Runs `Prepare(dry_run = true)` on the adapter to obtain the exact native plan without side effects.
 pub async fn dry_run_native(
     _backend: &dyn AdapterBackend,
-    _device: &IdEquipement,
+    _device: &DeviceId,
     _transaction_id: &str,
-    _desired: &ArbreDonnees,
+    _desired: &DataTree,
     _diff: &Difference,
     _reverse: bool,
 ) -> Result<NativeDryRunDevice, AdapterError> {

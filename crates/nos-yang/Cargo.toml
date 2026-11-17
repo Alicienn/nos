@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# unsafe_code n'est pas interdit ici : les liaisons libyang l'exigent (validation humaine).
+# unsafe_code is not forbidden here: the libyang bindings require it (human validation).
 [lints.rust]
 missing_docs = "warn"
 

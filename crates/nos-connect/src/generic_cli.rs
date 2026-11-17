@@ -1,197 +1,197 @@
-//! Déclaration YAML d'un adaptateur CLI générique sans écrire de code Rust.
+//! YAML declaration of a generic CLI adapter, with no Rust code to write.
 //!
-//! Contrat WP1101 (§ 9) ; l'implémentation complète est livrée dans WP1124.
+//! WP1101 contract (section 9); the full implementation is delivered in WP1124.
 //!
-//! Format déclaratif : règles de session (invites, pagination, délais), motifs de secrets,
-//! règles d'analyse regex/table des sorties `show`, modèles de commandes pour chaque opération
-//! (sans interpolation de secret en clair ni exécution arbitraire), commandes inverses et
-//! normalisation d'empreinte texte.
+//! Declarative format: session rules (prompts, pagination, timeouts), secret patterns,
+//! regex/table parsing rules for `show` output, command templates for each operation
+//! (no plaintext secret interpolation and no arbitrary execution), inverse commands and
+//! text fingerprint normalization.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nos_data::arbre::ArbreDonnees;
 use nos_data::diff::Difference;
-use nos_yang::contexte::ContexteYang;
+use nos_data::tree::DataTree;
+use nos_yang::context::YangContext;
 use serde::{Deserialize, Serialize};
 
-use crate::erreurs::ErreurConnexion;
-use crate::plugin_cli::{CapacitesRetourArriere, ReglesSessionCli};
+use crate::errors::ConnectionError;
+use crate::plugin_cli::{CliSessionRules, RollbackCapabilities};
 
-/// Mode de confirmation / retour arrière déclaré par un profil CLI YAML.
+/// Confirmation / rollback mode declared by a YAML CLI profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CliRollbackDeclaration {
-    /// L'équipement dispose d'un commit/abort natif.
-    CommitNatif,
-    /// L'équipement accepte des commandes inverses par différence.
-    CommandesInverses,
-    /// Aucun retour arrière disponible.
+    /// The device has a native commit/abort.
+    NativeCommit,
+    /// The device accepts inverse commands computed from the difference.
+    InverseCommands,
+    /// No rollback available.
     #[default]
-    Aucun,
+    NoneValue,
 }
 
-impl From<CliRollbackDeclaration> for CapacitesRetourArriere {
+impl From<CliRollbackDeclaration> for RollbackCapabilities {
     fn from(value: CliRollbackDeclaration) -> Self {
         match value {
-            CliRollbackDeclaration::CommitNatif => CapacitesRetourArriere::CommitNatif,
-            CliRollbackDeclaration::CommandesInverses => CapacitesRetourArriere::CommandesInverses,
-            CliRollbackDeclaration::Aucun => CapacitesRetourArriere::Aucun,
+            CliRollbackDeclaration::NativeCommit => RollbackCapabilities::NativeCommit,
+            CliRollbackDeclaration::InverseCommands => RollbackCapabilities::InverseCommands,
+            CliRollbackDeclaration::NoneValue => RollbackCapabilities::NoneValue,
         }
     }
 }
 
-/// Règle d'extraction d'une commande `show` vers un nœud YANG cible.
+/// Rule extracting a `show` command output into a target YANG node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliShowRule {
-    /// Commande `show` à exécuter (sans retour à la ligne).
+    /// `show` command to run (without trailing newline).
     pub command: String,
-    /// Chemin YANG racine recevant les données extraites.
+    /// Root YANG path receiving the extracted data.
     pub yang_path: String,
-    /// Expression régulière nommée utilisée pour extraire les champs (bornée).
+    /// Named regular expression used to extract the fields (bounded).
     pub pattern: String,
-    /// Correspondance champ regex -> feuille YANG relative.
+    /// Mapping from regex field to relative YANG leaf.
     #[serde(default)]
     pub fields: BTreeMap<String, String>,
 }
 
-/// Modèle de rendu d'une opération sur un chemin YANG.
+/// Rendering template of an operation on a YANG path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliCommandTemplate {
-    /// Préfixe de chemin YANG concerné.
+    /// YANG path prefix concerned.
     pub yang_path: String,
-    /// Lignes émises lors d'une création ou modification.
+    /// Lines emitted on a create or modify.
     #[serde(default)]
     pub set_lines: Vec<String>,
-    /// Lignes émises lors d'une suppression.
+    /// Lines emitted on a delete.
     #[serde(default)]
     pub delete_lines: Vec<String>,
 }
 
-/// Déclaration complète chargée depuis un fichier YAML d'adaptateur CLI générique.
+/// Complete declaration loaded from a generic CLI adapter YAML file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliDeclaration {
-    /// Nom unique de l'adaptateur CLI (`[a-z0-9_-]{1,64}`).
+    /// Unique name of the CLI adapter (`[a-z0-9_-]{1,64}`).
     pub name: String,
-    /// Marqueur de fin d'invite principale (`#`, `>`).
+    /// End marker of the main prompt (`#`, `>`).
     pub prompt: String,
-    /// Invite de pagination éventuelle (`--More--`).
+    /// Optional pagination prompt (`--More--`).
     #[serde(default)]
     pub pagination_prompt: Option<String>,
-    /// Chaîne envoyée pour avancer d'une page (`" "` par défaut).
+    /// String sent to advance one page (`" "` by default).
     #[serde(default)]
     pub pagination_response: Option<String>,
-    /// Délai maximal par commande en millisecondes (borné par le cœur).
+    /// Maximum timeout per command in milliseconds (bounded by the core).
     #[serde(default)]
     pub command_timeout_ms: Option<u64>,
-    /// Mode de retour arrière.
+    /// Rollback mode.
     #[serde(default)]
     pub rollback: CliRollbackDeclaration,
-    /// Lignes d'entrée en mode configuration (`configure terminal`).
+    /// Lines entering configuration mode (`configure terminal`).
     #[serde(default)]
     pub enter_config: Vec<String>,
-    /// Lignes de validation native (`commit`).
+    /// Native validation lines (`commit`).
     #[serde(default)]
     pub commit_lines: Vec<String>,
-    /// Lignes d'abandon natif (`abort` / `discard`).
+    /// Native abandon lines (`abort` / `discard`).
     #[serde(default)]
     pub abort_lines: Vec<String>,
-    /// Lignes de sortie du mode configuration (`end`).
+    /// Lines leaving configuration mode (`end`).
     #[serde(default)]
     pub exit_config: Vec<String>,
-    /// Mots-clés supplémentaires identifiant des secrets à masquer.
+    /// Additional keywords identifying secrets to mask.
     #[serde(default)]
     pub secret_patterns: Vec<String>,
-    /// Règles d'analyse de configuration/état.
+    /// Configuration/state parsing rules.
     #[serde(default)]
     pub show_rules: Vec<CliShowRule>,
-    /// Règles de génération de commandes.
+    /// Command generation rules.
     #[serde(default)]
     pub command_templates: Vec<CliCommandTemplate>,
-    /// Sous-chaînes de lignes ignorées lors du calcul d'empreinte texte (horodatages, bannières).
+    /// Line prefixes ignored when computing the text fingerprint (timestamps, banners).
     #[serde(default)]
     pub fingerprint_ignore_prefixes: Vec<String>,
 }
 
 impl CliDeclaration {
-    /// Analyse et valide une déclaration CLI depuis du texte YAML.
-    pub fn from_yaml(yaml: &str) -> Result<Self, ErreurConnexion> {
+    /// Parses and validates a CLI declaration from YAML text.
+    pub fn from_yaml(yaml: &str) -> Result<Self, ConnectionError> {
         let decl: Self =
-            yaml_serde::from_str(yaml).map_err(|err| ErreurConnexion::ErreurPluginCli {
+            yaml_serde::from_str(yaml).map_err(|err| ConnectionError::PluginCliError {
                 plugin: "generic-cli".to_owned(),
-                message: format!("YAML CLI invalide : {err}"),
+                message: format!("invalid CLI YAML: {err}"),
             })?;
         if decl.name.trim().is_empty() {
-            return Err(ErreurConnexion::ErreurPluginCli {
+            return Err(ConnectionError::PluginCliError {
                 plugin: "generic-cli".to_owned(),
-                message: "nom de déclaration CLI vide".to_owned(),
+                message: "empty CLI declaration name".to_owned(),
             });
         }
         if decl.prompt.is_empty() {
-            return Err(ErreurConnexion::ErreurPluginCli {
+            return Err(ConnectionError::PluginCliError {
                 plugin: decl.name,
-                message: "invite CLI vide".to_owned(),
+                message: "empty CLI prompt".to_owned(),
             });
         }
         Ok(decl)
     }
 
-    /// Analyse la sortie texte d'une commande `show` en [`ArbreDonnees`] validé par `schema`.
+    /// Parses the text output of a `show` command into a [`DataTree`] validated by `schema`.
     pub fn parse_show(
         &self,
         _path: &str,
         _text: &str,
-        _schema: &Arc<ContexteYang>,
-    ) -> Result<ArbreDonnees, ErreurConnexion> {
-        Err(ErreurConnexion::ErreurPluginCli {
+        _schema: &Arc<YangContext>,
+    ) -> Result<DataTree, ConnectionError> {
+        Err(ConnectionError::PluginCliError {
             plugin: self.name.clone(),
-            message: "parse_show non implémenté (livré par WP1124)".to_owned(),
+            message: "parse_show not implemented (delivered by WP1124)".to_owned(),
         })
     }
 
-    /// Génère les commandes de configuration correspondant à `diff` (ordre déterministe).
-    pub fn render_commands(&self, _diff: &Difference) -> Result<Vec<String>, ErreurConnexion> {
-        Err(ErreurConnexion::ErreurPluginCli {
+    /// Generates the configuration commands matching `diff` (deterministic order).
+    pub fn render_commands(&self, _diff: &Difference) -> Result<Vec<String>, ConnectionError> {
+        Err(ConnectionError::PluginCliError {
             plugin: self.name.clone(),
-            message: "render_commands non implémenté (livré par WP1124)".to_owned(),
+            message: "render_commands not implemented (delivered by WP1124)".to_owned(),
         })
     }
 
-    /// Génère les commandes inverses pour défaire les lignes `sent_lines` réellement envoyées.
+    /// Generates the inverse commands undoing the `sent_lines` actually sent.
     pub fn render_inverse(
         &self,
         _diff: &Difference,
         _sent_lines: &[String],
-    ) -> Result<Vec<String>, ErreurConnexion> {
-        Err(ErreurConnexion::ErreurPluginCli {
+    ) -> Result<Vec<String>, ConnectionError> {
+        Err(ConnectionError::PluginCliError {
             plugin: self.name.clone(),
-            message: "render_inverse non implémenté (livré par WP1124)".to_owned(),
+            message: "render_inverse not implemented (delivered by WP1124)".to_owned(),
         })
     }
 
-    /// Construit les [`ReglesSessionCli`] bornées pour cette déclaration.
-    pub fn session_rules(&self) -> ReglesSessionCli {
-        let mut regles = ReglesSessionCli::par_defaut(&self.prompt);
-        regles.pagination = self.pagination_prompt.clone();
-        if let Some(ref rep) = self.pagination_response {
-            regles.reponse_pagination = rep.clone();
+    /// Builds the bounded [`CliSessionRules`] for this declaration.
+    pub fn session_rules(&self) -> CliSessionRules {
+        let mut rules = CliSessionRules::by_default(&self.prompt);
+        rules.pagination = self.pagination_prompt.clone();
+        if let Some(ref response) = self.pagination_response {
+            rules.pagination_response = response.clone();
         }
         if let Some(ms) = self.command_timeout_ms {
             let requested = Duration::from_millis(ms);
-            if requested < regles.delai_commande && !requested.is_zero() {
-                regles.delai_commande = requested;
+            if requested < rules.command_timeout && !requested.is_zero() {
+                rules.command_timeout = requested;
             }
         }
-        regles
+        rules
     }
 
-    /// Retourne les motifs de secrets déclarés pour le masquage des journaux et erreurs.
+    /// Returns the declared secret patterns used to mask logs and errors.
     pub fn secret_patterns(&self) -> Vec<String> {
         self.secret_patterns.clone()
     }
 
-    /// Normalise une sortie CLI en retirant les préfixes ignorés et calcule une empreinte hexadécimale.
+    /// Normalizes CLI output by dropping ignored prefixes and computes a hexadecimal fingerprint.
     pub fn fingerprint_text(&self, text: &str) -> String {
         use sha2::{Digest, Sha256};
 

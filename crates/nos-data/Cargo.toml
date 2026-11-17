@@ -1,6 +1,6 @@
 [package]
 name = "nos-data"
-description = "Arbre de données, chemins, fusion, diff, validation, XPath, codecs XML et JSON"
+description = "Arbre de données, chemins, merge, diff, validation, XPath, codecs XML et JSON"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

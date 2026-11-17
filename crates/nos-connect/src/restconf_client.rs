@@ -1,180 +1,179 @@
-//! Client RESTCONF (RFC 8040 / RFC 8072 YANG-Patch / RFC 8650 SSE) sur HTTPS/TLS.
+//! RESTCONF client (RFC 8040 / RFC 8072 YANG-Patch / RFC 8650 SSE) over HTTPS/TLS.
 //!
-//! Contrat WP1101 (§ 9) ; l'implémentation complète est livrée dans WP1120.
+//! WP1101 contract (section 9); the full implementation is delivered in WP1120.
 //!
-//! Aucune redéfinition silencieuse de TLS n'est permise : toute connexion TLS exige un
-//! certificat d'autorité PEM ou une empreinte SHA-256 épinglée ([`RestconfTls`]). La gestion des
-//! conflits optimistes (`ETag`, HTTP `412 Precondition Failed` -> [`RestconfError::ConflitEquipement`])
-//! protège les écritures concurrentes.
+//! No silent TLS redefinition is allowed: every TLS connection requires a CA
+//! PEM certificate or a pinned SHA-256 fingerprint ([`RestconfTls`]). Optimistic conflict
+//! handling (`ETag`, HTTP `412 Precondition Failed` -> [`RestconfError::DeviceConflict`])
+//! protects concurrent writes.
 
 use std::fmt;
 use std::time::Duration;
 
-use nos_data::arbre::ArbreDonnees;
 use nos_data::diff::Difference;
-use nos_yang::contexte::ContexteYang;
+use nos_data::tree::DataTree;
+use nos_yang::context::YangContext;
 use thiserror::Error;
 use tokio::sync::mpsc;
 
-use crate::erreurs::ErreurConnexion;
+use crate::errors::ConnectionError;
 use crate::netconf_transport::Secret;
 
-/// Taille maximale d'un corps HTTP RESTCONF par défaut : 16 Mio.
+/// Default maximum size of a RESTCONF HTTP body: 16 MiB.
 pub const RESTCONF_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
-/// Délai par défaut d'une requête RESTCONF : 30 secondes.
+/// Default timeout of a RESTCONF request: 30 seconds.
 pub const RESTCONF_DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Erreur typée du client RESTCONF (convertie vers [`ErreurConnexion`] par [`RestconfError::into_connexion`]).
+/// Typed error of the RESTCONF client (converted to [`ConnectionError`] by [`RestconfError::into_connection`]).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RestconfError {
-    /// Conflit de version optimiste (HTTP `412 Precondition Failed` sur `If-Match` / `ETag`).
-    #[error("conflit d'ETag RESTCONF sur {ressource} : attendu {etag_attendu:?}")]
-    ConflitEquipement {
-        /// Ressource RESTCONF ciblée.
-        ressource: String,
-        /// ETag envoyé dans `If-Match`, s'il y en avait un.
-        etag_attendu: Option<String>,
+    /// Optimistic version conflict (HTTP `412 Precondition Failed` on `If-Match` / `ETag`).
+    #[error("RESTCONF ETag conflict on {resource}: expected {expected_etag:?}")]
+    DeviceConflict {
+        /// Targeted RESTCONF resource.
+        resource: String,
+        /// ETag sent in `If-Match`, if any.
+        expected_etag: Option<String>,
     },
 
-    /// Erreurs `ietf-restconf:errors` renvoyées par le serveur.
-    #[error("erreur RESTCONF HTTP {statut} ({tag}) : {message}")]
+    /// `ietf-restconf:errors` returned by the server.
+    #[error("RESTCONF HTTP error {status} ({tag}): {message}")]
     RestconfErrors {
-        /// Code HTTP renvoyé.
-        statut: u16,
+        /// HTTP code returned.
+        status: u16,
         /// `error-tag` RFC 8040.
         tag: String,
-        /// `error-message` assaini.
+        /// Sanitized `error-message`.
         message: String,
-        /// `error-path` éventuel.
-        chemin: Option<String>,
+        /// Optional `error-path`.
+        path: Option<String>,
     },
 
-    /// Code HTTP d'échec sans enveloppe `ietf-restconf:errors`.
-    #[error("statut HTTP inattendu {statut} pour {ressource} : {message}")]
+    /// Failure HTTP code without an `ietf-restconf:errors` envelope.
+    #[error("unexpected HTTP status {status} for {resource}: {message}")]
     HttpStatus {
-        /// Code HTTP reçu.
-        statut: u16,
-        /// Ressource ciblée.
-        ressource: String,
-        /// Corps ou raison assaini.
+        /// HTTP code received.
+        status: u16,
+        /// Targeted resource.
+        resource: String,
+        /// Corps ou reason assaini.
         message: String,
     },
 
-    /// Redirection HTTP 3xx refusée par politique de sécurité.
-    #[error("redirection HTTP {statut} refusée vers {cible}")]
-    RedirectionRefusee {
-        /// Code HTTP 3xx.
-        statut: u16,
-        /// Emplacement annoncé, assaini.
-        cible: String,
+    /// HTTP 3xx redirect refused by security policy.
+    #[error("HTTP redirect {status} refused to {target}")]
+    RedirectRefused {
+        /// HTTP 3xx code.
+        status: u16,
+        /// Announced location, sanitized.
+        target: String,
     },
 
-    /// Réponse dépassant la limite configurée ([`RESTCONF_MAX_BODY_BYTES`]).
-    #[error("réponse RESTCONF trop grande (limite {limite} octets)")]
-    MessageTropGrand {
+    /// Response exceeding the configured limit ([`RESTCONF_MAX_BODY_BYTES`]).
+    #[error("RESTCONF response too big (limit {limit} bytes)")]
+    MessageTooBig {
         /// Limite en octets.
-        limite: usize,
+        limit: usize,
     },
 
-    /// JSON invalide ou incompatible avec le schéma YANG.
-    #[error("réponse JSON RESTCONF invalide : {raison}")]
-    JsonInvalide {
-        /// Explication précise.
-        raison: String,
+    /// JSON that is invalid or incompatible with the YANG schema.
+    #[error("invalid RESTCONF JSON response: {reason}")]
+    InvalidJson {
+        /// Precise explanation.
+        reason: String,
     },
 
-    /// Dépassement du délai configuré pour l'opération RESTCONF.
-    #[error("délai RESTCONF dépassé pour {operation} après {duree:?}")]
-    DelaiDepasse {
-        /// Nom de l'opération (`discover`, `get`, `put`, `patch`, `yang-patch`, `delete`, `rpc`, `sse`).
+    /// Configured timeout exceeded for the RESTCONF operation.
+    #[error("RESTCONF timeout for {operation} after {duration:?}")]
+    TimeoutExceeded {
+        /// Operation name (`discover`, `get`, `put`, `patch`, `yang-patch`, `delete`, `rpc`, `sse`).
         operation: String,
-        /// Délai configuré.
-        duree: Duration,
+        /// Configured timeout.
+        duration: Duration,
     },
 
-    /// Certificat TLS refusé (autorité inconnue, empreinte invalide, date expirée).
-    #[error("certificat TLS RESTCONF invalide : {raison}")]
-    CertificatInvalide {
-        /// Explication précise.
-        raison: String,
+    /// TLS certificate refused (unknown authority, invalid fingerprint, expired).
+    #[error("invalid RESTCONF TLS certificate: {reason}")]
+    InvalidCertificate {
+        /// Precise explanation.
+        reason: String,
     },
 
-    /// Authentification HTTP ou mTLS refusée par l'équipement (`401` / `403`).
-    #[error("authentification RESTCONF refusée pour {hote}")]
-    AuthentificationRefusee {
-        /// Hôte et port.
-        hote: String,
+    /// HTTP or mTLS authentication refused by the device (`401` / `403`).
+    #[error("RESTCONF authentication denied for {host}")]
+    AuthenticationDenied {
+        /// Host and port.
+        host: String,
     },
 
-    /// Erreur réseau ou connexion coupée.
-    #[error("erreur réseau RESTCONF avec {hote} : {message}")]
-    Reseau {
-        /// Hôte et port.
-        hote: String,
-        /// Détail assaini.
+    /// Network error or connection cut.
+    #[error("RESTCONF network error with {host}: {message}")]
+    Network {
+        /// Host and port.
+        host: String,
+        /// Sanitized detail.
         message: String,
     },
 
-    /// Opération non encore réalisée par ce squelette de contrat.
-    #[error("client RESTCONF non implémenté ({operation}) : livré par WP1120")]
+    /// Operation not yet implemented by this contract skeleton.
+    #[error("RESTCONF client not implemented ({operation}): delivered by WP1120")]
     NotSupported {
-        /// Nom de l'opération.
+        /// Operation name.
         operation: String,
     },
 }
 
 impl RestconfError {
-    /// Convertit l'erreur RESTCONF en [`ErreurConnexion`] générique.
-    pub fn into_connexion(self, equipement: &str) -> ErreurConnexion {
+    /// Converts the RESTCONF error into a generic [`ConnectionError`].
+    pub fn into_connection(self, device: &str) -> ConnectionError {
         match self {
-            RestconfError::DelaiDepasse { operation, duree } => ErreurConnexion::Operation {
-                equipement: equipement.to_owned(),
+            RestconfError::TimeoutExceeded {
                 operation,
-                source: Box::new(ErreurConnexion::DelaiDepasse {
+                duration,
+            } => ConnectionError::Operation {
+                device: device.to_owned(),
+                operation,
+                source: Box::new(ConnectionError::TimeoutExceeded {
                     operation: "restconf".to_owned(),
-                    duree,
+                    duration,
                 }),
             },
-            RestconfError::CertificatInvalide { raison } => {
-                ErreurConnexion::CertificatInvalide { raison }
+            RestconfError::InvalidCertificate { reason } => {
+                ConnectionError::InvalidCertificate { reason }
             }
-            RestconfError::AuthentificationRefusee { hote } => {
-                ErreurConnexion::AuthentificationRefusee {
-                    hote,
-                    utilisateur: String::new(),
-                }
-            }
-            RestconfError::MessageTropGrand { limite } => {
-                ErreurConnexion::MessageTropGrand { limite }
-            }
-            RestconfError::Reseau { hote, message } => ErreurConnexion::Reseau { hote, message },
-            autre => ErreurConnexion::TransportNonSupporte {
-                transport: format!("restconf: {autre}"),
+            RestconfError::AuthenticationDenied { host } => ConnectionError::AuthenticationDenied {
+                host,
+                user: String::new(),
+            },
+            RestconfError::MessageTooBig { limit } => ConnectionError::MessageTooBig { limit },
+            RestconfError::Network { host, message } => ConnectionError::Network { host, message },
+            other => ConnectionError::UnsupportedTransport {
+                transport: format!("restconf: {other}"),
             },
         }
     }
 }
 
-/// Méthode d'authentification RESTCONF.
+/// RESTCONF authentication method.
 #[derive(Clone, Default)]
 pub enum RestconfAuth {
-    /// Aucune authentification applicative (uniquement TLS serveur ou mTLS transport).
+    /// No application authentication (server TLS or transport mTLS only).
     #[default]
     None,
-    /// HTTP Basic (RFC 7617) sur TLS obligatoire.
+    /// HTTP Basic (RFC 7617) over mandatory TLS.
     Basic {
-        /// Nom d'utilisateur.
-        utilisateur: String,
-        /// Mot de passe masqué.
-        mot_de_passe: Secret,
+        /// Nom d'user.
+        user: String,
+        /// Masked password.
+        password: Secret,
     },
-    /// Jeton Bearer (RFC 6750) sur TLS obligatoire.
+    /// Bearer token (RFC 6750) over mandatory TLS.
     Bearer {
-        /// Jeton masqué.
-        jeton: Secret,
+        /// Masked token.
+        token: Secret,
     },
-    /// Authentification mutuelle par certificat client TLS.
+    /// Mutual authentication with a TLS client certificate.
     MutualTls,
 }
 
@@ -182,36 +181,36 @@ impl fmt::Debug for RestconfAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RestconfAuth::None => f.write_str("RestconfAuth::None"),
-            RestconfAuth::Basic { utilisateur, .. } => f
+            RestconfAuth::Basic { user, .. } => f
                 .debug_struct("RestconfAuth::Basic")
-                .field("utilisateur", utilisateur)
-                .field("mot_de_passe", &"[REDACTED]")
+                .field("user", user)
+                .field("password", &"[REDACTED]")
                 .finish(),
             RestconfAuth::Bearer { .. } => f
                 .debug_struct("RestconfAuth::Bearer")
-                .field("jeton", &"[REDACTED]")
+                .field("token", &"[REDACTED]")
                 .finish(),
             RestconfAuth::MutualTls => f.write_str("RestconfAuth::MutualTls"),
         }
     }
 }
 
-/// Configuration TLS stricte d'un client RESTCONF (pas d'acceptation aveugle de certificat).
+/// Strict TLS configuration of a RESTCONF client (no blind certificate acceptance).
 #[derive(Clone)]
 pub enum RestconfTls {
-    /// Autorité de certification PEM attendue, avec identité client optionnelle (mTLS).
+    /// Expected PEM certificate authority, with optional client identity (mTLS).
     CaPem {
-        /// Certificat CA au format PEM.
+        /// CA certificate in PEM format.
         ca_pem: Vec<u8>,
-        /// Certificat client PEM pour mTLS.
+        /// PEM client certificate for mTLS.
         client_cert_pem: Option<Vec<u8>>,
-        /// Clé privée client PEM pour mTLS (masquée en `Debug`).
+        /// PEM client private key for mTLS (masked in `Debug`).
         client_key_pem: Option<Secret>,
     },
-    /// Épinglage d'empreinte SHA-256 hexadécimale du certificat serveur.
+    /// Pinning of the hexadecimal SHA-256 fingerprint of the server certificate.
     PinnedSha256 {
-        /// Empreinte SHA-256 hexadécimale attendue (64 caractères hexadécimaux ou format `SHA256:...`).
-        empreinte_sha256: String,
+        /// Expected hexadecimal SHA-256 fingerprint (64 hex characters or `SHA256:...` format).
+        fingerprint_sha256: String,
     },
 }
 
@@ -228,89 +227,89 @@ impl fmt::Debug for RestconfTls {
                 .field("has_client_cert", &client_cert_pem.is_some())
                 .field("has_client_key", &client_key_pem.is_some())
                 .finish(),
-            RestconfTls::PinnedSha256 { empreinte_sha256 } => f
+            RestconfTls::PinnedSha256 { fingerprint_sha256 } => f
                 .debug_struct("RestconfTls::PinnedSha256")
-                .field("empreinte_sha256", empreinte_sha256)
+                .field("fingerprint_sha256", fingerprint_sha256)
                 .finish(),
         }
     }
 }
 
-/// Paramètres de connexion d'un [`RestconfClient`].
+/// Connection parameters of a [`RestconfClient`].
 #[derive(Debug, Clone)]
 pub struct RestconfConfig {
-    /// Nom logique de l'équipement (pour les erreurs et journaux).
-    pub equipement: String,
-    /// URL de base HTTPS (`https://hote:port`, sans identifiants ni suivi automatique de redirection).
+    /// Logical device name (for errors and logs).
+    pub device: String,
+    /// Base HTTPS URL (`https://host:port`, no credentials and no automatic redirect following).
     pub base_url: String,
-    /// Politique TLS stricte.
+    /// Strict TLS policy.
     pub tls: RestconfTls,
-    /// Identifiants applicatifs.
+    /// Application credentials.
     pub auth: RestconfAuth,
-    /// Délai par requête HTTP.
+    /// Timeout per HTTP request.
     pub timeout: Duration,
-    /// Taille maximale d'un corps de réponse en octets.
+    /// Maximum size of a response body in bytes.
     pub max_body_bytes: usize,
 }
 
-/// Mode du paramètre `content` RFC 8040 §4.8.1.
+/// Mode of the RFC 8040 section 4.8.1 `content` parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestconfContentQuery {
-    /// Configuration et état (`content=all`).
+    /// Configuration and state (`content=all`).
     All,
-    /// Données de configuration uniquement (`content=config`).
+    /// Configuration data only (`content=config`).
     Config,
-    /// Données d'état uniquement (`content=nonconfig`).
+    /// State data only (`content=nonconfig`).
     NonConfig,
 }
 
-/// Options de requête GET RESTCONF (RFC 8040 §4.8).
+/// RESTCONF GET query options (RFC 8040 section 4.8).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RestconfQuery {
-    /// Paramètre `content`.
+    /// `content` parameter.
     pub content: Option<RestconfContentQuery>,
-    /// Paramètre `depth` (`unbounded` si `None`).
+    /// `depth` parameter (`unbounded` if `None`).
     pub depth: Option<u32>,
-    /// Paramètre `fields`.
+    /// `fields` parameter.
     pub fields: Option<String>,
 }
 
-/// Résultat d'une lecture RESTCONF accompagné de son `ETag` éventuel.
+/// Result of a RESTCONF read with its optional `ETag`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RestconfReadResult {
-    /// Arbre de données décodé selon le contexte YANG.
-    pub tree: ArbreDonnees,
-    /// Valeur de l'en-tête `ETag`, si présent.
+    /// Data tree decoded according to the YANG context.
+    pub tree: DataTree,
+    /// Value of the `ETag` header, if present.
     pub etag: Option<String>,
 }
 
-/// Description d'un module YANG issu de `ietf-yang-library`.
+/// Description of a YANG module from `ietf-yang-library`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct YangModuleInfo {
-    /// Nom du module YANG.
+    /// YANG module name.
     pub name: String,
-    /// Révision éventuelle (`YYYY-MM-DD`).
+    /// Optional revision (`YYYY-MM-DD`).
     pub revision: Option<String>,
-    /// URI de l'espace de noms XML/JSON.
+    /// XML/JSON namespace URI.
     pub namespace: Option<String>,
-    /// Emplacements annoncés pour le téléchargement.
+    /// Announced download locations.
     pub location: Vec<String>,
-    /// Fonctionnalités activées.
+    /// Enabled features.
     pub features: Vec<String>,
 }
 
-/// Événement SSE RESTCONF (RFC 8040 §6 / RFC 8650).
+/// RESTCONF SSE event (RFC 8040 section 6 / RFC 8650).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestconfEvent {
-    /// Identifiant SSE (`id:`).
+    /// SSE identifier (`id:`).
     pub id: Option<String>,
-    /// Type d'événement SSE (`event:`).
+    /// SSE event type (`event:`).
     pub event: Option<String>,
-    /// Charge utile JSON brute de la notification.
+    /// Raw JSON payload of the notification.
     pub data: String,
 }
 
-/// Client RESTCONF asynchrone (squelette de contrat WP1101, implémenté par WP1120).
+/// Asynchronous RESTCONF client (WP1101 contract skeleton, implemented by WP1120).
 #[derive(Debug, Clone)]
 pub struct RestconfClient {
     config: RestconfConfig,
@@ -318,35 +317,35 @@ pub struct RestconfClient {
 }
 
 impl RestconfClient {
-    /// Établit la configuration d'un client RESTCONF et vérifie les invariants d'URL et TLS.
+    /// Sets up the configuration of a RESTCONF client and checks the URL and TLS invariants.
     pub async fn connect(config: RestconfConfig) -> Result<Self, RestconfError> {
-        let _ = config.equipement.len();
+        let _ = config.device.len();
         Err(RestconfError::NotSupported {
             operation: "connect".to_owned(),
         })
     }
 
-    /// Retourne la configuration du client (sans exposer les secrets).
+    /// Returns the client configuration (without exposing secrets).
     pub fn config(&self) -> &RestconfConfig {
         &self.config
     }
 
-    /// Retourne la racine découverte via `/.well-known/host-meta`, si déjà résolue.
+    /// Returns the root discovered through `/.well-known/host-meta`, if already resolved.
     pub fn root_path(&self) -> Option<&str> {
         self.root_path.as_deref()
     }
 
-    /// Découvre la racine RESTCONF via `GET /.well-known/host-meta` (RFC 8040 §3.1).
+    /// Discovers the RESTCONF root through `GET /.well-known/host-meta` (RFC 8040 section 3.1).
     pub async fn discover_root(&mut self) -> Result<String, RestconfError> {
         Err(RestconfError::NotSupported {
             operation: "discover_root".to_owned(),
         })
     }
 
-    /// Lit des données de configuration (`content=config`) sur `path` et décode avec `ctx`.
+    /// Reads configuration data (`content=config`) at `path` and decodes it with `ctx`.
     pub async fn get_config(
         &self,
-        _ctx: &ContexteYang,
+        _ctx: &YangContext,
         _path: &str,
         _query: RestconfQuery,
     ) -> Result<RestconfReadResult, RestconfError> {
@@ -355,10 +354,10 @@ impl RestconfClient {
         })
     }
 
-    /// Lit des données d'état (`content=nonconfig`) sur `path` et décode avec `ctx`.
+    /// Reads state data (`content=nonconfig`) at `path` and decodes it with `ctx`.
     pub async fn get_state(
         &self,
-        _ctx: &ContexteYang,
+        _ctx: &YangContext,
         _path: &str,
         _query: RestconfQuery,
     ) -> Result<RestconfReadResult, RestconfError> {
@@ -367,7 +366,7 @@ impl RestconfClient {
         })
     }
 
-    /// Remplace une ressource (`PUT`), avec garde optimiste optionnelle `If-Match`.
+    /// Replaces a resource (`PUT`), with an optional optimistic `If-Match` guard.
     pub async fn put(
         &self,
         _path: &str,
@@ -379,7 +378,7 @@ impl RestconfClient {
         })
     }
 
-    /// Crée une ressource ou liste enfant (`POST`).
+    /// Creates a child resource or list entry (`POST`).
     pub async fn post(
         &self,
         _path: &str,
@@ -390,7 +389,7 @@ impl RestconfClient {
         })
     }
 
-    /// Applique un patch de fusion (`PATCH`, RFC 7396).
+    /// Applies a merge patch (`PATCH`, RFC 7396).
     pub async fn patch(
         &self,
         _path: &str,
@@ -402,7 +401,7 @@ impl RestconfClient {
         })
     }
 
-    /// Applique un YANG Patch atomique (`PATCH`, media-type `application/yang-patch+json`, RFC 8072).
+    /// Applies an atomic YANG Patch (`PATCH`, media type `application/yang-patch+json`, RFC 8072).
     pub async fn yang_patch(
         &self,
         _path: &str,
@@ -414,17 +413,17 @@ impl RestconfClient {
         })
     }
 
-    /// Supprime une ressource (`DELETE`), avec garde `If-Match` optionnelle.
+    /// Deletes a resource (`DELETE`), with an optional `If-Match` guard.
     pub async fn delete(&self, _path: &str, _if_match: Option<&str>) -> Result<(), RestconfError> {
         Err(RestconfError::NotSupported {
             operation: "delete".to_owned(),
         })
     }
 
-    /// Traduit une [`Difference`] en YANG Patch (RFC 8072) ou suite de requêtes atomiques.
+    /// Translates a [`Difference`] into a YANG Patch (RFC 8072) or a sequence of atomic requests.
     pub async fn apply_diff(
         &self,
-        _ctx: &ContexteYang,
+        _ctx: &YangContext,
         _diff: &Difference,
         _if_match: Option<&str>,
     ) -> Result<Option<String>, RestconfError> {
@@ -433,7 +432,7 @@ impl RestconfClient {
         })
     }
 
-    /// Invoque une opération RPC RESTCONF (`POST {+restconf}/operations/<mod>:<op>`).
+    /// Invokes a RESTCONF RPC operation (`POST {+restconf}/operations/<mod>:<op>`).
     pub async fn invoke_rpc(
         &self,
         _operation_path: &str,
@@ -444,14 +443,14 @@ impl RestconfClient {
         })
     }
 
-    /// Récupère la liste des modules exposés via `ietf-yang-library`.
+    /// Fetches the list of modules exposed through `ietf-yang-library`.
     pub async fn yang_library(&self) -> Result<Vec<YangModuleInfo>, RestconfError> {
         Err(RestconfError::NotSupported {
             operation: "yang_library".to_owned(),
         })
     }
 
-    /// S'abonne à un flux de notifications SSE (`GET ...` avec `Accept: text/event-stream`).
+    /// Subscribes to an SSE notification stream (`GET ...` with `Accept: text/event-stream`).
     pub async fn subscribe_events(
         &self,
         _stream_path: &str,

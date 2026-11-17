@@ -4,13 +4,13 @@ use std::sync::{Arc, OnceLock};
 
 use libfuzzer_sys::fuzz_target;
 use nos_data::codec_json::{
-    ContexteDecodageJson, OptionsDecodageJson, OptionsEncodageJson, decoder_json, encoder_json,
+    JsonDecodingContext, JsonDecodingOptions, JsonEncodingOptions, decoder_json, encoder_json,
 };
-use nos_data::chemin::CheminDonnees;
-use nos_north::jsonrpc::analyser_requetes;
-use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+use nos_data::path::DataPath;
+use nos_north::jsonrpc::parse_requests;
+use nos_yang::context::{ContextBuilder, FormatSource};
 
-const TAILLE_MAX: usize = 1024 * 1024;
+const SIZE_MAX: usize = 1024 * 1024;
 const SCHEMA: &str = r#"module fuzz-json {
   yang-version 1.1;
   namespace "urn:nos:fuzz:json";
@@ -26,61 +26,61 @@ const SCHEMA: &str = r#"module fuzz-json {
   }
 }"#;
 
-static CONTEXTE: OnceLock<Option<Arc<nos_yang::contexte::ContexteYang>>> = OnceLock::new();
+static CONTEXT: OnceLock<Option<Arc<nos_yang::context::YangContext>>> = OnceLock::new();
 
-fn contexte() -> Option<&'static Arc<nos_yang::contexte::ContexteYang>> {
-    CONTEXTE
+fn context() -> Option<&'static Arc<nos_yang::context::YangContext>> {
+    CONTEXT
         .get_or_init(|| {
-            ConstructeurContexte::nouveau()
-                .ajouter_module_texte(SCHEMA, FormatSource::Yang)
-                .and_then(ConstructeurContexte::compiler)
+            ContextBuilder::new()
+                .add_module_text(SCHEMA, FormatSource::Yang)
+                .and_then(ContextBuilder::compile)
                 .map(Arc::new)
                 .ok()
         })
         .as_ref()
 }
 
-fn verifier(data: &[u8]) {
-    let Some(schema) = contexte() else {
+fn verify(data: &[u8]) {
+    let Some(schema) = context() else {
         return;
     };
-    let entree = &data[..data.len().min(TAILLE_MAX)];
-    let options = OptionsDecodageJson {
-        taille_max: TAILLE_MAX,
-        ..OptionsDecodageJson::default()
+    let entry = &data[..data.len().min(SIZE_MAX)];
+    let options = JsonDecodingOptions {
+        max_size: SIZE_MAX,
+        ..JsonDecodingOptions::default()
     };
-    let contextes = [
-        ContexteDecodageJson::Donnees,
-        ContexteDecodageJson::Ressource(CheminDonnees::racine()),
-        ContexteDecodageJson::EntreeOperation(CheminDonnees::racine()),
+    let contexts = [
+        JsonDecodingContext::Data,
+        JsonDecodingContext::Resource(DataPath::root()),
+        JsonDecodingContext::OperationEntry(DataPath::root()),
     ];
-    for contexte_json in &contextes {
-        if let Ok(arbre) = decoder_json(schema, entree, contexte_json, &options) {
-            let encode = encoder_json(&arbre, &OptionsEncodageJson::default());
-            let retour = decoder_json(
+    for contexte_json in &contexts {
+        if let Ok(tree) = decoder_json(schema, entry, contexte_json, &options) {
+            let encode = encoder_json(&tree, &JsonEncodingOptions::default());
+            let returned = decoder_json(
                 schema,
                 encode.as_bytes(),
                 contexte_json,
-                &OptionsDecodageJson::default(),
+                &JsonDecodingOptions::default(),
             );
-            assert_eq!(retour.as_ref().ok(), Some(&arbre));
+            assert_eq!(returned.as_ref().ok(), Some(&tree));
         }
     }
-    let _ = analyser_requetes(entree);
+    let _ = parse_requests(entry);
 }
 
 fuzz_target!(|data: &[u8]| {
-    verifier(data);
+    verify(data);
 });
 
 #[cfg(test)]
 mod tests {
-    use super::verifier;
+    use super::verify;
 
     #[test]
-    fn accepte_une_graine_json_valide_et_une_invalide() {
-        verifier(br#"{"fuzz-json:config":{"nom":"edge","actif":true}}"#);
-        verifier(b"{not-json");
-        assert!(super::contexte().is_some());
+    fn accepts_valid_json_seed_and_one_invalid() {
+        verify(br#"{"fuzz-json:config":{"nom":"edge","actif":true}}"#);
+        verify(b"{not-json");
+        assert!(super::context().is_some());
     }
 }

@@ -3,22 +3,22 @@ syntax = "proto3";
 package nos.store.raft.v1;
 
 service TransportRaft {
-  rpc Bonjour (BonjourRequest) returns (BonjourResponse);
+  rpc Hello (BonjourRequest) returns (BonjourResponse);
   rpc AppendEntries (AppendEntriesRequest) returns (AppendEntriesResponse);
   rpc Vote (VoteRequest) returns (VoteResponse);
   rpc InstallSnapshotChunk (InstallSnapshotChunkRequest) returns (InstallSnapshotChunkResponse);
 }
 
 message BonjourRequest {
-  string nom_grappe = 1;
-  uint64 id_noeud = 2;
+  string cluster_name = 1;
+  uint64 node_id = 2;
   uint32 version_min = 3;
   uint32 version_max = 4;
 }
 
 message BonjourResponse {
-  string nom_grappe = 1;
-  uint64 id_noeud = 2;
+  string cluster_name = 1;
+  uint64 node_id = 2;
   uint32 version_min = 3;
   uint32 version_max = 4;
 }
