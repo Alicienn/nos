@@ -71,7 +71,7 @@ async fn main() {{
         let (nom, port) = arg.split_once(':').expect("nom:port");
         let mut c = ConfigSimulateur::nouvelle(nom, Authentification::MotDePasse {{
             utilisateur: "bench".into(),
-            // Valeur fixe de test locale, pas un secret ni un identifiant réel.
+            // Fixed local test value, not a secret or a real identifier.
             mot_de_passe: "local-only".into()
         }});
         c.ecoute = SocketAddr::from(([127, 0, 0, 1], port.parse().expect("port")));

@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- document de test : memes donnees que complet-compact.xml, ecrites en vrac -->
+<!-- test document: same data as complet-compact.xml, written in bulk -->
 <?instruction-de-test sans effet?>
 <x:racine xmlns:x="urn:nos:test:donnees" xmlns:a="urn:nos:test:aug">
   <x:ports-libres>443</x:ports-libres>
   <x:serveurs>ntp2</x:serveurs>
-  <!-- les frères d'une liste de feuilles peuvent s'intercaler -->
+  <!-- the siblings of a leaf-list may interleave -->
   <x:ports-libres>8080</x:ports-libres>
   <x:regle>
     <x:action>accepter</x:action>

@@ -1,6 +1,6 @@
 version: 1
 name: gnmi_cible_netconf
-description: "Étape gnmi sur une cible NETCONF"
+description: "gnmi step on a NETCONF target"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:

@@ -8,7 +8,7 @@ mkdir -p "$d"
 find "$d" -mindepth 1 -delete
 chmod 700 "$d"
 
-echo "Préparation de la démo NOS…"
+echo "Preparing the NOS demo..."
 bash "$o/certificats-j4.sh" "$d"
 mkdir -p "$d/data" "$d/cache" "$d/profils/demo-routeur"
 cp -R "$o/profils/." "$d/profils/"
@@ -43,7 +43,7 @@ done
 for nom in pe-paris pe-lyon pe-lille; do
   ok=0
   for _ in $(seq 1 200); do grep -q '^nos-sim pret ' "$d/$nom.out" && { ok=1; break; }; sleep 0.1; done
-  [[ "$ok" == 1 ]] || { cat "$d/$nom.err" >&2; echo "Échec du démarrage du routeur simulé $nom" >&2; exit 1; }
+  [[ "$ok" == 1 ]] || { cat "$d/$nom.err" >&2; echo "Failed to start the simulated router $nom" >&2; exit 1; }
 done
 
 nos-server --data "$d/data" utilisateur ajouter demo --mot-de-passe-stdin <<<demo >/dev/null

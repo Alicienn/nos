@@ -1,6 +1,6 @@
 version: 1
 name: verifier_tls_false
-description: Désactivation de la vérification TLS
+description: Disabling of the TLS verification
 exigences: [BRIEF-SEC-1]
 cibles:
   nos:

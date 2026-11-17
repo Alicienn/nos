@@ -1,6 +1,6 @@
 version: 1
 name: deux_actions
-description: Une étape porte deux clés d'action (défaut structurel)
+description: A step carries two action keys (structural defect)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:

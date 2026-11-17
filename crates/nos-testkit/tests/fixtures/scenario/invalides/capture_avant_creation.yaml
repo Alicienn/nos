@@ -1,6 +1,6 @@
 version: 1
 name: capture_avant_creation
-description: Une capture est lue avant l'étape qui l'écrit (défaut sémantique)
+description: A capture is read before the step that writes it (semantic defect)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:

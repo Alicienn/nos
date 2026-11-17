@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 racine="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-[[ "$PWD" == "$racine" ]] || { echo "Lancer depuis la racine : cd $racine && demo/demarrer.sh" >&2; exit 2; }
+[[ "$PWD" == "$racine" ]] || { echo "Run from the root: cd $racine && demo/demarrer.sh" >&2; exit 2; }
 export CARGO_BUILD_JOBS=3
 repertoire_cible="$(cd "$racine" && cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
 cible="${CARGO_TARGET_DIR:-$repertoire_cible}/release"
 dossier="${TMPDIR:-/tmp}/nos-demo-${UID}"
 if [[ -f "$dossier/serveur.pid" ]] && kill -0 "$(<"$dossier/serveur.pid")" 2>/dev/null; then
   echo "Déjà démarré : CLI 127.0.0.1:12024 | RESTCONF https://127.0.0.1:18888 | NETCONF 127.0.0.1:1830"
-  echo "Identifiant demo/demo ; arrêt : demo/arreter.sh"; exit 0
+  echo "Login demo/demo; stop: demo/arreter.sh"; exit 0
 fi
 for port in 18888 1830 12024; do
   if timeout 1 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' _ "$port" 2>/dev/null; then echo "Port $port déjà utilisé" >&2; exit 1; fi
@@ -55,7 +55,7 @@ done
 for nom in pe-paris pe-lyon pe-lille; do
   ok=0
   for _ in $(seq 1 100); do grep -q '^nos-sim pret ' "$dossier/$nom.out" && { ok=1; break; }; sleep 0.1; done
-  [[ "$ok" == 1 ]] || { cat "$dossier/$nom.err" >&2; echo "Échec démarrage $nom" >&2; "$racine/demo/arreter.sh"; exit 1; }
+  [[ "$ok" == 1 ]] || { cat "$dossier/$nom.err" >&2; echo "Failed to start $nom" >&2; "$racine/demo/arreter.sh"; exit 1; }
 done
 for nom in pe-paris pe-lyon pe-lille; do
   read -r _ _ _ adresse empreinte < <(grep -m1 '^nos-sim pret ' "$dossier/$nom.out")
@@ -138,11 +138,11 @@ done
 [[ "$pret" == 1 ]] || { cat "$dossier/serveur.log" >&2; "$racine/demo/arreter.sh"; echo "Les portes NOS ne répondent pas dans le délai." >&2; exit 1; }
 for port in 18888 1830 12024; do timeout 1 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' _ "$port" 2>/dev/null || { cat "$dossier/serveur.log" >&2; "$racine/demo/arreter.sh"; exit 1; }; done
 for port in 1830 12024; do timeout 5 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"; IFS= read -r -t 3 banner <&3; [[ "$banner" == SSH-* ]]' _ "$port" || { echo "Pas de bannière SSH sur $port" >&2; "$racine/demo/arreter.sh"; exit 1; }; done
-echo "NOS est prêt."
+echo "NOS is ready."
 echo "CLI SSH      : 127.0.0.1:12024"
 echo "RESTCONF TLS : https://127.0.0.1:18888 (CA : $dossier/ca.pem)"
 echo "NETCONF SSH  : 127.0.0.1:1830"
-echo "Équipements  : pe-paris, pe-lyon, pe-lille (simulés, profil demo-routeur)"
-echo "Identifiant  : demo / demo"
-echo "Données/logs : $dossier"
-echo "Arrêt propre : demo/arreter.sh"
+echo "Devices    : pe-paris, pe-lyon, pe-lille (simulated, profile demo-routeur)"
+echo "Login      : demo / demo"
+echo "Data/logs: $dossier"
+echo "Clean stop: demo/arreter.sh"

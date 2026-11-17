@@ -1,6 +1,6 @@
 version: 1
 name: exigences_vide_portes
-description: Liste d'exigences vide
+description: Empty requirement list
 exigences: []
 cibles:
   nos:

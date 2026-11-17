@@ -1,6 +1,6 @@
 version: 1
 name: gnmi_attendu_incoherent
-description: "Valeurs attendues sur un set"
+description: "Expected values on a set"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:

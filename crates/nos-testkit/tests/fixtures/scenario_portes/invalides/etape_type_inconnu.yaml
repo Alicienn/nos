@@ -1,6 +1,6 @@
 version: 1
 name: etape_type_inconnu
-description: Type d'étape inconnu
+description: Unknown step type
 exigences: [BRIEF-TEST-4]
 cibles:
   nos:
