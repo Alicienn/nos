@@ -807,8 +807,8 @@ impl YangContext {
     /// it gives back a set equal to [`YangContext::library`].
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::contexte::ContexteYang) {
-    /// let xml = ctx.bibliotheque_xml();
+    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// let xml = ctx.xml_library();
     /// assert!(xml.starts_with("<yang-library"));
     /// # }
     /// ```

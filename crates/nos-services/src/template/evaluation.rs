@@ -861,7 +861,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         let Some(schema) = self.context.schemas.schema(&device) else {
             return Err(TemplateError::UnknownDevice {
                 position: pos.clone(),
-                device: device,
+                device,
             });
         };
         let Some(module) = schema.module_by_namespace(ns) else {
@@ -1156,7 +1156,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             if op == OperationTemplate::Creation && self.exists_config(&device, &path) {
                 return Err(TemplateError::ExistingCreation {
                     position: pos.clone(),
-                    path: path,
+                    path,
                 });
             }
             if op == OperationTemplate::WithoutCreation && !self.exists_config(&device, &path) {
@@ -1524,7 +1524,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 let Some(schema) = self.context.schemas.schema(&device) else {
                     return Err(TemplateError::UnknownDevice {
                         position: position.clone(),
-                        device: device,
+                        device,
                     });
                 };
                 self.copy_node(source, &self.target.clone(), &device, &schema, position)
@@ -1860,9 +1860,9 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             .insert((dev.clone(), path.clone()), (serial, op));
         self.effects.push(DeviceEffect {
             device: dev,
-            path: path,
+            path,
             operation: op,
-            value: value,
+            value,
             insertion,
         });
         Ok(())

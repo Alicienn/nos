@@ -40,6 +40,7 @@ impl Random {
     /// let mut b = Random::new(42);
     /// assert_eq!(a.next(), b.next());
     /// ```
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> u64 {
         // SplitMix64: accepts any seed (including 0) and gives a varied sequence.
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);

@@ -2070,10 +2070,10 @@ impl AnnexesService {
 }
 
 /// Annexes of a plan: for each instance `Create` or `Modify` of `plan.operations()` the
-/// memory annex (`MEMORY_ANNEX_PREFIX` + instance, `instance_bytes`) and the data annex (`DATA_ANNEX_PREFIX`
-/// + instance, the XML of `plan.data_instances()`); for each `Delete`, the two
-/// removals. The two annexes of an instance are written in
-/// the **same** atomic commit. Errors: `LimitExceeded { MemorySize }`, `InstanceUnknown`.
+/// memory annex (`MEMORY_ANNEX_PREFIX` + instance, `instance_bytes`) and the data annex
+/// (`DATA_ANNEX_PREFIX` + instance, the XML of `plan.data_instances()`); for each `Delete`, the
+/// two removals. The two annexes of an instance are written in the **same** atomic commit.
+/// Errors: `LimitExceeded { MemorySize }`, `InstanceUnknown`.
 ///
 /// ```no_run
 /// # fn exemple(plan: &nos_services::cycle::PlanService) -> Result<(), nos_services::errors::ServiceError> {

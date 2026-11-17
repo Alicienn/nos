@@ -234,6 +234,12 @@ impl IdTransaction {
     }
 }
 
+impl Default for IdTransaction {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl fmt::Display for IdTransaction {
     /// 16 lowercase hexadecimal digits (`{:016x}`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -647,7 +653,7 @@ impl Chronology {
     ///     duration: Duration::from_millis(1),
     ///     outcome: Ok(()),
     /// }]);
-    /// assert_eq!(c.steps(), vec!["connection"]);
+    /// assert_eq!(c.steps(), vec!["connexion"]);
     /// ```
     pub fn steps(&self) -> Vec<&'static str> {
         self.0.iter().map(|e| e.step).collect()

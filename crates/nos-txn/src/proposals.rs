@@ -17,11 +17,11 @@
 //! (`BRIEF-SIG-1`). Each transition is written with its audit entry in a single commit.
 //!
 //! ```
-//! use nos_txn::propositions::StatutProposition;
+//! use nos_txn::proposals::ProposalStatus;
 //!
-//! assert!(StatutProposition::Deployee.est_final());
-//! assert!(!StatutProposition::Approuvee.est_final());
-//! assert_eq!(StatutProposition::EnRevue.to_string(), "en-revue");
+//! assert!(ProposalStatus::Deployed.is_final());
+//! assert!(!ProposalStatus::Approved.is_final());
+//! assert_eq!(ProposalStatus::InReview.to_string(), "en-revue");
 //! ```
 
 use std::collections::BTreeMap;
@@ -633,6 +633,12 @@ impl ProposalIdentifier {
     /// The value.
     pub fn value(&self) -> u64 {
         self.0
+    }
+}
+
+impl Default for ProposalIdentifier {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

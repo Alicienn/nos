@@ -529,7 +529,7 @@ fn lex(text: &str) -> Result<Vec<Token>, XPathError> {
         if c.is_control() {
             return Err(xpath_syntax(start, "caractère de contrôle interdit"));
         }
-        let push = |out: &mut Vec<Token>, kind| out.push(Token { kind, start: start });
+        let push = |out: &mut Vec<Token>, kind| out.push(Token { kind, start });
         if c == '\'' || c == '"' {
             i += 1;
             let mut s = String::new();
@@ -1216,7 +1216,7 @@ impl Expression {
     /// # fn exemple(e: &Expression, c: &XPathContext<'_>) -> Result<(), nos_data::errors::XPathError> {
     /// match e.evaluate(c)? {
     ///     XPathValue::Nodes(n) => println!("{} nœud(s)", n.len()),
-    ///     other => println!("{autre:?}"),
+    ///     other => println!("{other:?}"),
     /// }
     /// # Ok(()) }
     /// ```

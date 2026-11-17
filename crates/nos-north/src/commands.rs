@@ -47,13 +47,13 @@
 //! # Example
 //!
 //! ```no_run
-//! use nos_north::commandes::{executer, Moteur};
+//! use nos_north::commands::{execute, Engine};
 //!
-//! # async fn exemple<M: Moteur>(moteur: &M) {
+//! # async fn exemple<M: Engine>(engine: &M) {
 //! let args: Vec<String> = ["--donnees", "./nos-donnees", "equipements"].map(String::from).to_vec();
-//! let (mut sortie, mut erreurs) = (std::io::stdout(), std::io::stderr());
-//! let code = executer(&args, moteur, &mut sortie, &mut erreurs).await;
-//! std::process::exit(i32::from(code.valeur()));
+//! let (mut stdout, mut stderr) = (std::io::stdout(), std::io::stderr());
+//! let code = execute(&args, engine, &mut stdout, &mut stderr).await;
+//! std::process::exit(i32::from(code.value()));
 //! # }
 //! ```
 
@@ -5609,7 +5609,7 @@ pub trait ServicesEngine: Engine {
 ///
 /// let args: Vec<String> = ["service", "lister"].map(String::from).to_vec();
 /// assert!(is_service_command(&args));
-/// let help: Vec<String> = ["help"].map(String::from).to_vec();
+/// let help: Vec<String> = ["aide"].map(String::from).to_vec();
 /// assert!(is_service_command(&help));
 /// ```
 pub fn is_service_command(args: &[String]) -> bool {
@@ -6218,7 +6218,7 @@ pub enum UserCommand {
 ///
 /// # async fn exemple<M: UsersEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
 /// for name in m.list_users().await? {
-///     println!("{nom}");
+///     println!("{name}");
 /// }
 /// # Ok(()) }
 /// ```

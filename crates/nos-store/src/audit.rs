@@ -1426,7 +1426,7 @@ impl AuditLog {
     /// ```no_run
     /// # fn exemple(j: &nos_store::audit::AuditLog, c: nos_store::engine::NewCommit, e: &[nos_store::audit::AuditEvent]) -> Result<(), nos_store::errors::AuditError> {
     /// let (number_value, _preuves) = j.validate_commit_audited(c, e)?;
-    /// println!("commit {numero}");
+    /// println!("commit {number_value}");
     /// # Ok(()) }
     /// ```
     pub fn validate_commit_audited(
@@ -1916,7 +1916,7 @@ mod tests {
         let event = AuditEvent::new(Timestamp(u64::MAX), actor, EventKind::Action);
         let entry = AuditEntry {
             index: u64::MAX,
-            event: event,
+            event,
             fingerprint_previous: Fingerprint::ZERO,
             fingerprint: Fingerprint::from_bytes([7; 32]),
         };

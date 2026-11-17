@@ -422,7 +422,7 @@ fn data_error_to_validation_error(
 /// # fn exemple(a: &nos_data::tree::DataTree, target: &std::sync::Arc<nos_yang::context::YangContext>) {
 /// match revalidate_in(a, target) {
 ///     Ok(new) => println!("{} nœuds", new.size()),
-///     Err(report) => println!("{rapport}"),
+///     Err(report) => println!("{report}"),
 /// }
 /// # }
 /// ```
@@ -1126,7 +1126,7 @@ fn verify_recursive_bound(
 /// 1. those of [`validate`] (mandatory leaves and choices, nodes `config false` in scope
 ///    `Config`);
 /// 2. mandatory leaves and choices **under a true `when`** (which `validate` ignores: J1
-/// skips any node under `when`); under a false `when`, they are not checked;
+///    skips any node under `when`); under a false `when`, they are not checked;
 /// 3. `when`: a present node whose `when` is false: `WhenFalse` (`RFC7950-8.1-MUST-10`). The
 ///    `when` are evaluated in dependency order (`RFC7950-7.21.5-MUST-3`); a
 ///    circular dependency (`RFC7950-7.21.5-MUST-4`) yields `InvalidExpression` on the nodes of the
@@ -1134,35 +1134,35 @@ fn verify_recursive_bound(
 ///    whose `when` is false (`XPathContext::with_masked_nodes`, hence the dependency
 ///    order). For a `when` of the node itself, the context node is a dummy node (with no
 ///    value and no child: `with_dummy_nodes`; an absent node is never evaluated: nothing is created).
-/// For a `when`
-/// coming from a `uses`, a `augment`, a `choice` or a `case` (`ConditionWhen::parent_context`
-/// true), the context is the nearest ancestor that is a data node (the root otherwise) and
-/// the instances of the nodes added by the statement are masked;
+///    For a `when`
+///    coming from a `uses`, a `augment`, a `choice` or a `case` (`ConditionWhen::parent_context`
+///    true), the context is the nearest ancestor that is a data node (the root otherwise) and
+///    the instances of the nodes added by the statement are masked;
 /// 4. `must`: for each present node (leaf, container, list entry, leaf-list
-/// entry), each false `must`: `MustViolation` (`RFC7950-7.5.3-MUST-1`,
-/// `RFC7950-8.1-MUST-11`). A container without `presence` is evaluated only if it is present in
-/// the tree (i.e. if it has children); an empty list evaluates nothing. Reason: validation
-/// walks the nodes of the given tree (I4 of WP102: no empty container); evaluating the
-/// `must` of each container without `presence` (empty) would make the verdict depend solely on the list
-/// of loaded models, including for functions the device has not configured. Deliberate
-/// deviation from RFC 7950 §7.5.3 (“each node of the accessible tree”). **Contrast** with
-/// `min-elements` (point 7): there, the absence of entries is itself the violation, so the
-/// check traverses containers without `presence` that are absent;
+///    entry), each false `must`: `MustViolation` (`RFC7950-7.5.3-MUST-1`,
+///    `RFC7950-8.1-MUST-11`). A container without `presence` is evaluated only if it is present in
+///    the tree (i.e. if it has children); an empty list evaluates nothing. Reason: validation
+///    walks the nodes of the given tree (I4 of WP102: no empty container); evaluating the
+///    `must` of each container without `presence` (empty) would make the verdict depend solely on the list
+///    of loaded models, including for functions the device has not configured. Deliberate
+///    deviation from RFC 7950 §7.5.3 (“each node of the accessible tree”). **Contrast** with
+///    `min-elements` (point 7): there, the absence of entries is itself the violation, so the
+///    check traverses containers without `presence` that are absent;
 /// 5. `leafref` and `instance-identifier` with `require-instance true`: a value without target instance
-/// target: `InstanceRequired` (`RFC7950-9.9-MUST-1`, `RFC7950-8.1-MUST-12`). A target list
-/// empty: any value has no instance; `require-instance false`: no check;
+///    target: `InstanceRequired` (`RFC7950-9.9-MUST-1`, `RFC7950-8.1-MUST-12`). A target list
+///    empty: any value has no instance; `require-instance false`: no check;
 /// 6. `unique`: for each clause, the entries whose **all** leaves of the clause are
-/// present are compared; an entry with an absent leaf is ignored (`RFC7950-7.8.3-MUST-4`,
-/// `RFC7950-8.1-MUST-13`). For a group of n ≥ 2 equal entries: n − 1 errors
-/// `NonUniqueValue`, one per entry except the first of the group in document order, each
-/// with `other_entry` = that first entry and `leaves` = the paths of the leaves of the
-/// clause; the `message` has the format set by `ValidationKind::NonUniqueValue` (it cites both
-/// entries);
+///    present are compared; an entry with an absent leaf is ignored (`RFC7950-7.8.3-MUST-4`,
+///    `RFC7950-8.1-MUST-13`). For a group of n ≥ 2 equal entries: n − 1 errors
+///    `NonUniqueValue`, one per entry except the first of the group in document order, each
+///    with `other_entry` = that first entry and `leaves` = the paths of the leaves of the
+///    clause; the `message` has the format set by `ValidationKind::NonUniqueValue` (it cites both
+///    entries);
 /// 7. `min-elements` and `max-elements`: `TooFewElements` (`RFC7950-7.7.5-MUST-1`) and
-/// `TooManyElements`. The reference ancestor follows the module ancestor rule (a container
-/// without `presence` absent does not prevent the check; a container with `presence` absent, an
-/// absent entry or an absent `case` suspends it). `path` of the error (`error-path`): that of
-/// the parent, and the `name` of the list is in the kind: together they designate the list.
+///    `TooManyElements`. The reference ancestor follows the module ancestor rule (a container
+///    without `presence` absent does not prevent the check; a container with `presence` absent, an
+///    absent entry or an absent `case` suspends it). `path` of the error (`error-path`): that of
+///    the parent, and the `name` of the list is in the kind: together they designate the list.
 ///
 /// An evaluator error (`XPathError`) on a model expression yields
 /// `InvalidExpression` on the node concerned, and the check of this expression stops there.
@@ -1185,7 +1185,7 @@ fn verify_recursive_bound(
 /// # fn exemple(a: &nos_data::tree::DataTree) {
 /// match validate_complete(a, &OptionsValidationComplete::default()) {
 ///     Ok(()) => println!("valide"),
-///     Err(report) => println!("{rapport}"),
+///     Err(report) => println!("{report}"),
 /// }
 /// # }
 /// ```
@@ -1356,7 +1356,7 @@ pub fn validate_modifications(
 /// # fn exemple(a: &mut nos_data::tree::DataTree) {
 /// match apply_deletions(a, &OptionsValidationComplete::default()) {
 ///     Ok(removed_entries) => println!("{} nœud(s) retiré(s)", removed_entries.len()),
-///     Err(report) => println!("{rapport}"),
+///     Err(report) => println!("{report}"),
 /// }
 /// # }
 /// ```

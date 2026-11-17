@@ -614,10 +614,10 @@ mod tests {
     fn x10_envelopes() {
         // exigence: BRIEF-TEST-3
         let reference = dec("complet-compact.xml").unwrap();
-        assert_eq!(dec("envelope-config.xml").unwrap(), reference);
-        assert_eq!(dec("envelope-data.xml").unwrap(), reference);
+        assert_eq!(dec("enveloppe-config.xml").unwrap(), reference);
+        assert_eq!(dec("enveloppe-data.xml").unwrap(), reference);
         assert_eq!(reference, tree_complete());
-        let err = error(dec("envelope-autre.xml"), "unknown-element");
+        let err = error(dec("enveloppe-autre.xml"), "unknown-element");
         assert_eq!(
             err,
             DataError::UnknownPath {
@@ -630,7 +630,7 @@ mod tests {
         };
         assert_eq!(
             encoder_xml(&tree_complete(), &config),
-            text("envelope-config.xml")
+            text("enveloppe-config.xml")
         );
         let data = EncodingOptions {
             envelope: Some(Envelope::Data),
@@ -638,7 +638,7 @@ mod tests {
         };
         assert_eq!(
             encoder_xml(&tree_complete(), &data),
-            text("envelope-data.xml")
+            text("enveloppe-data.xml")
         );
         assert_eq!(encoder_xml(&empty(), &compact()), "");
         assert_eq!(

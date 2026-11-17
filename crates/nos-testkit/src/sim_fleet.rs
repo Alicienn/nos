@@ -237,7 +237,7 @@ impl FleetHandle {
 /// ```no_run
 /// use nos_testkit::sim_fleet::resident_memory_bytes;
 /// if let Some(bytes) = resident_memory_bytes() {
-///     println!("{octets} octets");
+///     println!("{bytes} octets");
 /// }
 /// ```
 pub fn resident_memory_bytes() -> Option<u64> {

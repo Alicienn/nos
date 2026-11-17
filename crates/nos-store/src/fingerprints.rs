@@ -54,14 +54,14 @@
 //! | root of an empty tree | `1fbdfb5cbede99bf072ecf30603967c295d7ece41f91726ac7406dd15efca09a` |
 //!
 //! ```no_run
-//! use nos_store::empreintes::{empreinte_arbre, EmpreinteBranche};
-//! # fn exemple(arbre: &nos_data::arbre::ArbreDonnees) -> Result<(), nos_store::erreurs::ErreurStockage> {
-//! use nos_data::chemin::CheminDonnees;
-//! let racine = empreinte_arbre(arbre, &CheminDonnees::racine());
-//! if let Some(e) = racine {
-//!     let texte: String = e.to_string();
-//!     let relue: EmpreinteBranche = texte.parse()?;
-//!     assert_eq!(relue, e);
+//! use nos_store::fingerprints::{fingerprint_tree, BranchFingerprint};
+//! # fn exemple(tree: &nos_data::tree::DataTree) -> Result<(), nos_store::errors::StorageError> {
+//! use nos_data::path::DataPath;
+//! let root = fingerprint_tree(tree, &DataPath::root());
+//! if let Some(e) = root {
+//!     let text: String = e.to_string();
+//!     let reread: BranchFingerprint = text.parse()?;
+//!     assert_eq!(reread, e);
 //! }
 //! # Ok(()) }
 //! ```
@@ -276,7 +276,7 @@ pub fn fingerprint_tree(tree: &DataTree, path: &DataPath) -> Option<BranchFinger
 /// # fn exemple(a: &nos_data::tree::DataTree, b: &nos_data::tree::DataTree) -> Result<(), nos_store::errors::StorageError> {
 /// let changees = branches_different(a, b, &DataPath::root())?;
 /// for path in changees {
-///     println!("{chemin} a changé");
+///     println!("{path} a changé");
 /// }
 /// # Ok(()) }
 /// ```

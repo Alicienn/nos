@@ -457,7 +457,7 @@ fn p03_error_mandatory_field_missing() {
     assert!(profile_invalid_citing(&e, "reconnaissance"), "{e}");
     let without_filters = yaml_standard()
         .lines()
-        .filter(|l| !l.starts_with("filtres_lecture"))
+        .filter(|l| !l.starts_with("read_filters"))
         .collect::<Vec<_>>()
         .join("\n");
     let e = invalid(&without_filters);
@@ -465,7 +465,7 @@ fn p03_error_mandatory_field_missing() {
     // Without `write_strategy`, `target_datastore` remains mandatory (as in J1).
     let without_target = yaml(TRANSPORT, MODULES, "", QUIRKS, "")
         .lines()
-        .filter(|l| !l.starts_with("datastore_cible"))
+        .filter(|l| !l.starts_with("target_datastore"))
         .collect::<Vec<_>>()
         .join("\n");
     let e = invalid(&without_target);

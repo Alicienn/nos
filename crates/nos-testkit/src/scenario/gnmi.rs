@@ -199,7 +199,7 @@ pub(super) async fn execute(
             };
             match c
                 .read(&GetRequest {
-                    paths: paths,
+                    paths,
                     encoding: enc_short,
                     ..Default::default()
                 })
@@ -240,7 +240,7 @@ pub(super) async fn execute(
                             .cloned()
                             .ok_or_else(|| "valeur Set absente".to_string())?;
                         out.push(UpdateControl {
-                            path: path,
+                            path,
                             value: ControlValue::json_ietf(&value),
                         });
                     }

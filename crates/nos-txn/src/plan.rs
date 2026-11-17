@@ -490,7 +490,7 @@ impl Plan {
     ///
     /// ```no_run
     /// # fn exemple(plan: &nos_txn::plan::Plan) {
-    /// let texte = plan.afficher();
+    /// let texte = plan.display();
     /// assert!(texte.starts_with("équipement : "));
     /// # }
     /// ```

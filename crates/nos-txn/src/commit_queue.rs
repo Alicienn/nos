@@ -1532,8 +1532,8 @@ mod tests {
             .contains("expurgée")
         );
         assert!(!format!("{terminated:?}").contains("secret"));
-        assert!(format!("{:?}", WaitResult::Timeout).contains("Delai"));
-        assert!(format!("{:?}", Deposition::Identifier(IdElement(3))).contains("Identifiant"));
+        assert!(format!("{:?}", WaitResult::Timeout).contains("Timeout"));
+        assert!(format!("{:?}", Deposition::Identifier(IdElement(3))).contains("Identifier"));
         let full_queue = FullQueue {
             elements: 1,
             limit_items: 2,

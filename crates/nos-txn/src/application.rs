@@ -149,18 +149,18 @@
 //! profile (`TimeoutExceeded`).
 //!
 //! ```no_run
-//! use nos_connect::netconf_client::Connecteur;
-//! use nos_devices::inventaire::Equipement;
-//! use nos_store::moteur::Magasin;
-//! use nos_txn::application::{appliquer_plan, OptionsApplication, ResultatApplication};
+//! use nos_connect::netconf_client::Connector;
+//! use nos_devices::inventory::Device;
+//! use nos_store::engine::Store;
+//! use nos_txn::application::{apply_plan, ApplicationResult, OptionsApplication};
 //! use nos_txn::plan::Plan;
 //!
-//! # async fn exemple<C: Connecteur>(plan: Plan, c: &C, eq: Equipement, magasin: Magasin, options: OptionsApplication)
-//! #     -> Result<(), nos_txn::erreurs::ErreurTxn> {
-//! let rapport = appliquer_plan(&plan, c, &eq, &magasin, &options).await?;
-//! match rapport.resultat {
-//!     ResultatApplication::Applique(version) => println!("version {version}"),
-//!     ResultatApplication::RienAFaire => println!("rien à faire"),
+//! # async fn exemple<C: Connector>(plan: Plan, c: &C, eq: Device, store: Store, options: OptionsApplication)
+//! #     -> Result<(), nos_txn::errors::TxnError> {
+//! let report = apply_plan(&plan, c, &eq, &store, &options).await?;
+//! match report.outcome {
+//!     ApplicationResult::Applied(version) => println!("version {version}"),
+//!     ApplicationResult::NothingToDo => println!("rien à faire"),
 //! }
 //! # Ok(()) }
 //! ```
@@ -449,17 +449,17 @@ fn emit_error_tracked(
 ) {
     if let Some(t) = tag {
         tracing::error!(
-            device = %device,
-            step = %step,
-            effect = %effect.label(),
+            equipement = %device,
+            etape = %step,
+            effet = %effect.label(),
             error_tag = %t,
             "échec de l'étape {step}"
         );
     } else {
         tracing::error!(
-            device = %device,
-            step = %step,
-            effect = %effect.label(),
+            equipement = %device,
+            etape = %step,
+            effet = %effect.label(),
             "échec de l'étape {step}"
         );
     }
@@ -552,9 +552,9 @@ impl Drop for DropGuard {
     fn drop(&mut self) {
         if self.armed {
             tracing::error!(
-                device = %self.device,
-                step = %self.step,
-                effect = "incertain",
+                equipement = %self.device,
+                etape = %self.step,
+                effet = "incertain",
                 "futur abandonné après le point d'effet"
             );
         }
@@ -662,9 +662,9 @@ pub async fn apply_plan<C: Connector>(
     let span_root = tracing::info_span!(
         "transaction",
         transaction_id = %plan.id,
-        device = %plan.device,
-        fingerprint_plan = %plan.fingerprint,
-        outcome = tracing::field::Empty
+        equipement = %plan.device,
+        empreinte_plan = %plan.fingerprint,
+        resultat = tracing::field::Empty
     );
     apply_plan_internal(plan, connector, eq, store, options, None, span_root.clone())
         .instrument(span_root)
@@ -680,7 +680,7 @@ pub async fn apply_plan_audited<C: Connector>(
     options: &OptionsApplication,
     audit: &nos_store::audit::AuditLog,
 ) -> Result<ApplicationReport, TxnError> {
-    let span = tracing::info_span!("transaction",transaction_id=%plan.id,device=%plan.device,fingerprint_plan=%plan.fingerprint,outcome=tracing::field::Empty);
+    let span = tracing::info_span!("transaction",transaction_id=%plan.id,equipement=%plan.device,empreinte_plan=%plan.fingerprint,resultat=tracing::field::Empty);
     apply_plan_internal(
         plan,
         connector,
@@ -3734,7 +3734,7 @@ mod tests {
         };
         let debug_report = format!("{rep:?}");
         assert!(debug_report.contains("RapportApplication"));
-        assert!(debug_report.contains("RienAFaire"));
+        assert!(debug_report.contains("NothingToDo"));
         assert!(
             !debug_report.contains(secret),
             "le contenu de la config ne doit pas être affiché dans Debug du rapport"

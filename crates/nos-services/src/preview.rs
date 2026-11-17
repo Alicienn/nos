@@ -139,7 +139,7 @@ pub struct PreviewOptions {
 ///
 /// # fn exemple(plan: &nos_services::cycle::PlanService) -> Result<(), nos_services::errors::ServiceError> {
 /// let text = make_preview(plan, None, PreviewFormat::Diff, &PreviewOptions::default())?;
-/// print!("{texte}");
+/// print!("{text}");
 /// # Ok(()) }
 /// ```
 pub fn make_preview(
@@ -445,7 +445,7 @@ fn build_metadata(
 ///
 /// # fn exemple(m: &[nos_services::memory::ModificationInstance], s: &dyn nos_services::template::evaluation::SchemasProvider) -> Result<(), nos_services::errors::ServiceError> {
 /// let text = render_changes(m, FormatModifications::Cli, s)?;
-/// print!("{texte}");
+/// print!("{text}");
 /// # Ok(()) }
 /// ```
 pub fn render_changes(

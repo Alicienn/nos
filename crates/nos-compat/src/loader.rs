@@ -23,7 +23,7 @@
 //! # fn main() -> Result<(), nos_compat::errors::CompatError> {
 //! let packages = load_folder(Path::new("/var/ncs/packages"))?;
 //! for (name, template) in resolve_template_names(&packages) {
-//!     println!("{nom} -> {}", template.file().display());
+//!     println!("{name} -> {}", template.file().display());
 //! }
 //! # Ok(()) }
 //! ```
@@ -530,7 +530,7 @@ pub struct LoadingResult {
 /// # fn main() -> Result<(), nos_compat::errors::CompatError> {
 /// let r = load_folder_tolerant(Path::new("/var/ncs/packages"))?;
 /// for (name, error) in &r.discarded {
-///     eprintln!("paquet {nom} écarté : {erreur}");
+///     eprintln!("paquet {name} écarté : {error}");
 /// }
 /// # Ok(()) }
 /// ```
@@ -597,7 +597,7 @@ pub fn load_folder_tolerant(folder: &Path) -> Result<LoadingResult, CompatError>
 /// use nos_compat::loader::{sort, Package};
 /// # fn exemple(packages: Vec<Package>) -> Result<(), nos_compat::errors::CompatError> {
 /// let order: Vec<String> = sort(packages)?.iter().map(|p| p.name().to_owned()).collect();
-/// println!("{ordre:?}");
+/// println!("{order:?}");
 /// # Ok(()) }
 /// ```
 pub fn sort(packages: Vec<Package>) -> Result<Vec<Package>, CompatError> {
@@ -2906,7 +2906,7 @@ impl Loader {
                     PackageStatus::Active
                 },
                 error: e.clone(),
-                warnings: warnings,
+                warnings,
                 components,
                 vm: if m.components.iter().any(|c| matches!(&c.kind,crate::meta_package::ComponentKind::Application(a) if a.language==crate::meta_package::ApplicationLanguage::Python)) && source.join("python").is_dir() { Some(m.python.as_ref().map_or_else(||m.name.clone(),|p|p.vm_name.clone())) } else { None },
             };
@@ -2914,7 +2914,7 @@ impl Loader {
                 active_items.push((n.clone(), m.clone(), p.clone()));
             }
             loads.push(LoadedPackage {
-                state: state,
+                state,
                 meta: Some(m.clone()),
                 package,
             });

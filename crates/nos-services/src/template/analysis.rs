@@ -227,7 +227,7 @@ impl Template {
             name: "config-template".into(),
             namespace: root.ns,
             attributes: TemplateAttributes::default(),
-            children: children,
+            children,
             position: pos(name, src, root.pos),
         };
         Ok(Template {
@@ -306,12 +306,12 @@ fn pos(file: &str, s: &str, byte: usize) -> PositionTemplate {
     });
     PositionTemplate::new_value(file, line, col)
 }
-fn offset_line_column(source: &str, line: u32, column: u32) -> usize {
+fn offset_line_column(source: &str, target_line: u32, column: u32) -> usize {
     let mut line = 1u32;
     let mut col = 1u32;
     let mut offset = 0usize;
     for c in source.chars() {
-        if line == line && col == column {
+        if line == target_line && col == column {
             break;
         }
         offset += c.len_utf8();
@@ -845,7 +845,7 @@ fn expand_toks(
                 let Some(d) = defs.iter().find(|d| d.name == name) else {
                     return Err(TemplateError::MacroUnknown {
                         position: pos(n, s, at),
-                        name: name,
+                        name,
                     });
                 };
                 if depth >= MAX_MACRO_DEPTH {
@@ -1217,7 +1217,7 @@ fn build_element(
         name: r.name.split(':').next_back().unwrap_or(&r.name).into(),
         namespace: r.ns.clone(),
         attributes: a,
-        children: children,
+        children,
         position: p,
     })
 }
@@ -1627,7 +1627,7 @@ fn parse_instruction_block(
         } => (
             vec![NodeTemplate::Instruction(InstructionTemplate::ForEach {
                 expression,
-                body: body,
+                body,
                 position,
             })],
             next + usize::from(
@@ -1645,7 +1645,7 @@ fn parse_instruction_block(
                 initialization,
                 condition,
                 step,
-                body: body,
+                body,
                 position,
             })],
             next + usize::from(
@@ -1950,7 +1950,7 @@ fn parse_expr_at(
     }
     let off = a.find('{').unwrap_or(0);
     Ok(ExpressionTemplate {
-        text: text,
+        text,
         position: pos(n, s, at + off),
     })
 }

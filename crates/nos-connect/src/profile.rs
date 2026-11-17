@@ -56,14 +56,14 @@
 //!
 //! ```no_run
 //! use std::path::Path;
-//! use nos_connect::netconf_client::Capacites;
-//! use nos_connect::profil::ProfilEquipement;
-//! # fn main() -> Result<(), nos_connect::erreurs::ErreurConnexion> {
-//! let profil = ProfilEquipement::charger(Path::new("profils/exemple-routeur"))?;
-//! # let capacites = Capacites::default();
-//! if profil.reconnait(&capacites) {
-//!     let reglages = profil.reglages_effectifs(&capacites)?;
-//!     println!("cible : {:?}", reglages.cible);
+//! use nos_connect::netconf_client::Capabilities;
+//! use nos_connect::profile::DeviceProfile;
+//! # fn main() -> Result<(), nos_connect::errors::ConnectionError> {
+//! let profile = DeviceProfile::do_load(Path::new("profils/exemple-routeur"))?;
+//! # let capabilities = Capabilities::default();
+//! if profile.recognizes(&capabilities) {
+//!     let settings = profile.effective_settings(&capabilities)?;
+//!     println!("cible : {:?}", settings.target);
 //! }
 //! # Ok(()) }
 //! ```
@@ -2585,7 +2585,7 @@ fn validate_filter(xml: &str) -> Result<(), String> {
 /// # fn main() -> Result<(), nos_connect::errors::ConnectionError> {
 /// let registry = ProfileRegistry::from_directory(Path::new("profils"))?;
 /// let known_items: Vec<String> = registry.names().iter().map(|n| (*n).to_owned()).collect();
-/// println!("{connus:?}");
+/// println!("{known_items:?}");
 /// # Ok(()) }
 /// ```
 #[derive(Debug, Clone, Default)]
@@ -2948,8 +2948,12 @@ mod tests {
     // exigence: BRIEF-PROD-3
     #[test]
     fn identity_profile_refused_empty_fields() {
-        for field in ["marque", "modele", "famille"] {
-            let text = yaml("").replace(&format!("{field}: x"), &format!("{field}: ''"));
+        for (yaml_key, field) in [
+            ("brand", "marque"),
+            ("model", "modele"),
+            ("family", "famille"),
+        ] {
+            let text = yaml("").replace(&format!("{yaml_key}: x"), &format!("{yaml_key}: ''"));
             let outcome = DeviceProfile::from_yaml(&text);
             assert!(
                 outcome
@@ -3026,7 +3030,7 @@ mod tests {
         );
 
         let rich = format!(
-            "{}\nquirks:\n  namespaces: {{ exemple: urn:exemple }}\n  list_order: [{{ path: '/interfaces/*', order: utilisateur }}]\n  unsupported_operations: [remplacement, creation, retrait, insertion]\n  sensitive_patterns: ['/system/*']\nopenconfig:\n  modules: [openconfig-interfaces]\n  deviations:\n    - {{ function: interfaces, path: /interfaces/interface, action: {{ type: ignorer }}, explanation: test }}\n    - {{ function: bgp, path: /bgp, action: {{ type: deplacer, to: /native/bgp }}, explanation: test }}\n    - {{ function: vlan, path: /vlans, action: {{ type: fixer, value: '1' }}, explanation: test }}\n    - {{ function: routage-statique, path: /routes, action: {{ type: restreindre, min: 1, max: 10 }}, explanation: test }}",
+            "{}\nquirks:\n  namespaces: {{ exemple: urn:exemple }}\n  list_order: [{{ path: '/interfaces/*', order: utilisateur }}]\n  unsupported_operations: [remplacement, creation, retrait, insertion]\n  sensitive_patterns: ['/system/*']\nopenconfig:\n  modules: [openconfig-interfaces]\n  deviations:\n    - {{ function: interfaces, path: /interfaces/interface, action: {{ type: ignore }}, explanation: test }}\n    - {{ function: bgp, path: /bgp, action: {{ type: relocate, to: /native/bgp }}, explanation: test }}\n    - {{ function: vlan, path: /vlans, action: {{ type: fix, value: '1' }}, explanation: test }}\n    - {{ function: routage-statique, path: /routes, action: {{ type: restrict, min: 1, max: 10 }}, explanation: test }}",
             yaml("")
         );
         let rich = DeviceProfile::from_yaml(&rich).expect("particularités et déviations valides");
@@ -3481,7 +3485,7 @@ valeurs_inconnues: [{values}]
         }
         for value in ["keepalive-key", "token-bucket"] {
             let benign = yaml(&format!(
-                "openconfig:\n  deviations: [{{ function: vlan, path: /vlans, action: {{ type: fixer, value: {value} }}, explanation: test }}]"
+                "openconfig:\n  deviations: [{{ function: vlan, path: /vlans, action: {{ type: fix, value: {value} }}, explanation: test }}]"
             ));
             assert!(
                 DeviceProfile::from_yaml(&benign).is_ok(),
@@ -3491,7 +3495,7 @@ valeurs_inconnues: [{values}]
         let value = "token abc123";
         {
             let text = yaml(&format!(
-                "openconfig:\n  deviations: [{{ function: vlan, path: /vlans, action: {{ type: fixer, value: '{value}' }}, explanation: test }}]"
+                "openconfig:\n  deviations: [{{ function: vlan, path: /vlans, action: {{ type: fix, value: '{value}' }}, explanation: test }}]"
             ));
             let error = DeviceProfile::from_yaml(&text).expect_err("valeur sensible refusée");
             assert!(
@@ -3507,7 +3511,7 @@ valeurs_inconnues: [{values}]
             "snmp-community public",
         ] {
             let text = yaml(&format!(
-                "openconfig:\n  deviations: [{{ function: vlan, path: /vlans, action: {{ type: fixer, value: '{value}' }}, explanation: test }}]"
+                "openconfig:\n  deviations: [{{ function: vlan, path: /vlans, action: {{ type: fix, value: '{value}' }}, explanation: test }}]"
             ));
             let error = DeviceProfile::from_yaml(&text)
                 .expect_err("valeur contenant un mot secret refusée");
@@ -3633,7 +3637,7 @@ valeurs_inconnues: [{values}]
             ),
             ("openconfig: { modules: [''] }", "openconfig.modules"),
             (
-                "openconfig: { deviations: [{ function: vlan, path: '', action: { type: ignorer }, explanation: test }] }",
+                "openconfig: { deviations: [{ function: vlan, path: '', action: { type: ignore }, explanation: test }] }",
                 "openconfig.deviations",
             ),
         ] {

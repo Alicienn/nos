@@ -1,35 +1,34 @@
-"""Interface de haut niveau pour ouvrir des sessions et des transactions sur le serveur.
+"""High-level interface to open sessions and transactions on the server.
 
-Reproduit les noms publics de `ncs.maapi` pour la compatibilite avec les paquets NSO
-(BRIEF-JUR-4) ; tout le texte est ecrit par le projet. Ici, une connexion n'est pas une socket
-vers un demon : c'est un appel gRPC vers le pont (adresse dans `NOS_PONT_ADRESSE`). Les
-parametres `ip`, `port` et `path` sont acceptes et ignores.
+Reproduces the public names of `ncs.maapi` for compatibility with NSO packages
+(BRIEF-JUR-4); all text is written by the project. Here, a connection is not a socket
+to a daemon: it is a gRPC call to the bridge (address in `NOS_PONT_ADRESSE`). The
+parameters `ip`, `port` and `path` are accepted and ignored.
 
-Contrat de WP602 ; corps ecrits par WP613. Les noms marques `squelette` levent
-`NotImplementedError` avec un message se terminant par `non pris en charge par NOS`.
-"""
+Contract of WP602; bodies written by WP613. Names marked `squelette` raise
+`NotImplementedError` with a message ending in `non pris en charge par NOS`."""
 
 from ncs import _pont
 from ncs._proto import pont_python_pb2 as _problem
 
 
 def _build(type_message, **fields):
-    """Construit une demande protobuf sans exposer les details aux methodes."""
+    """Builds a protobuf request without exposing the details to the methods."""
     return getattr(_problem, type_message)(**fields)
 
 
 def _rpc(rpc_name, type_message, transaction=0, **fields):
-    """Envoie un RPC avec le contexte de la transaction donnee."""
+    """Sends an RPC with the context of the given transaction."""
     client = _pont.client()
     fields["context"] = client.context(transaction)
     return client.call(rpc_name, _build(type_message, **fields))
 
 
 def _value_text(value):
-    """Valeur de lecture comparable a une chaine et conservant le texte canonique."""
+    """Read value comparable to a string, keeping the canonical text."""
     class Valeur(str):
         def as_pyval(self):
-            """Rend le texte canonique de la valeur."""
+            """Returns the canonical text of the value."""
             return str(self)
     return Valeur(value)
 
@@ -69,15 +68,14 @@ MOVE_LAST = 4
 
 
 class ConflictError(Exception):
-    """Levee quand le serveur refuse une transaction a cause d'un conflit avec une autre.
+    """Raised when the server refuses a transaction because of a conflict with another one.
 
-    La transaction conflictuelle doit etre jetee en entier ; `retry_on_conflict` et
-    `Maapi.run_with_retry` la rejouent dans une transaction neuve. NOM PROVISOIRE (le nom exact
-    que compatibility target leve est a observer : scenario S17 de WP619T, etiquette `interop`) ;
-    l'attribut `message` garde le texte du serveur.
+    The conflicting transaction must be discarded entirely; `retry_on_conflict` and
+    `Maapi.run_with_retry` replay it in a new transaction. PROVISIONAL NAME (the exact name that
+    compatibility target raises is to be observed: scenario S17 of WP619T, label `interop`);
+    the attribute `message` keeps the server text.
 
-    Statut : J6 (WP602, complet). Exigence : NSO-PYAPI-MAAPI-06. Voir fiche `ncs.maapi`, fonction `retry_on_conflict`.
-    """
+    Status: J6 (WP602, complete). Exigence : NSO-PYAPI-MAAPI-06. See entry `ncs.maapi`, function `retry_on_conflict`."""
 
     def __init__(self, message="conflit de transaction", path=None):
         Exception.__init__(self, message)
@@ -100,7 +98,7 @@ def _single_trans(writing, user, context, groups, db, ip, port, path, src_ip, sr
 
 
 class _TransactionContext(object):
-    """Gestionnaire imbrique qui ferme toujours transaction puis session."""
+    """Nested context manager that always closes the transaction, then the session."""
     def __init__(self, maapi, transaction):
         self.maapi, self.transaction = maapi, transaction
     def __enter__(self):
@@ -114,25 +112,21 @@ class _TransactionContext(object):
 
 
 def connect(ip="127.0.0.1", port=None, path="/tmp/nso/nso-ipc"):
-    """Ouvre la connexion vers le pont et rend un objet de connexion opaque.
+    """Opens the connection to the bridge and returns an opaque connection object.
 
-    Les trois parametres sont acceptes pour la compatibilite et n'ont aucun effet : l'adresse
-    vient de `NOS_PONT_ADRESSE`. L'objet rendu est accepte par `Maapi(msock=...)`.
+    The three parameters are accepted for compatibility and have no effect: the address
+    comes from `NOS_PONT_ADRESSE`. The returned object is accepted by `Maapi(msock=...)`.
 
-    Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-01. Voir fiche `ncs.maapi`, fonction `connect`.
-    """
+    Status: J6 (WP613). Exigence : NSO-PYAPI-MAAPI-01. See entry `ncs.maapi`, function `connect`."""
     return _pont.client()
 
 
 def retry_on_conflict(retries=10, log=None):
-    """Decorateur : rejoue la fonction decoree si elle echoue sur un conflit de transaction.
+    """Decorator: re-runs the decorated function if it fails on a transaction conflict.
 
-    La fonction doit ouvrir sa propre transaction a chaque appel. Apres `retries` reprises, le
-    dernier `ConflictError` remonte ; toute autre exception remonte aussitot. `log`, s'il est
-    fourni, recoit une ligne par conflit.
+    The function must open its own transaction on each call. After `retries` retries, the last `ConflictError` is raised; any other exception is raised immediately. `log`, if provided, receives one line per conflict.
 
-    Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-06. Voir fiche `ncs.maapi`, fonction `retry_on_conflict`.
-    """
+    Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-06. See sheet `ncs.maapi`, function `retry_on_conflict`."""
     def decorateur(function):
         def envelope(*args, **kwargs):
             attempts = 0
@@ -152,36 +146,29 @@ def retry_on_conflict(retries=10, log=None):
 
 
 def single_read_trans(user, context, groups=[], db=2, ip="127.0.0.1", port=None, path="/tmp/nso/nso-ipc", src_ip="127.0.0.1", src_port=0, proto=1, vendor=None, product=None, version=None, client_id=None, load_schemas=True, flags=0):
-    """Gestionnaire de contexte : connexion, session et transaction de LECTURE en une etape.
+    """Context manager: connection, session and read transaction in one step.
 
-    Rend l'objet `Transaction` ; a la sortie du bloc `with`, la transaction puis la session sont
-    fermees. Toute ecriture dans cette transaction est refusee. La liste `groups` ne doit jamais
-    etre modifiee.
+    Returns the `Transaction` object; on exit from the `with` block, the transaction and then the session are closed. Any write in this transaction is refused. The list `groups` must never be modified.
 
-    Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-03. Voir fiche `ncs.maapi`, fonction `single_read_trans`.
-    """
+    Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-03. See sheet `ncs.maapi`, function `single_read_trans`."""
     return _single_trans(False, user, context, groups, db, ip, port, path, src_ip, src_port, proto, vendor, product, version, client_id, load_schemas, flags)
 
 
 def single_write_trans(user, context, groups=[], db=2, ip="127.0.0.1", port=None, path="/tmp/nso/nso-ipc", src_ip="127.0.0.1", src_port=0, proto=1, vendor=None, product=None, version=None, client_id=None, load_schemas=True, flags=0):
-    """Gestionnaire de contexte : connexion, session et transaction de LECTURE-ECRITURE en une etape.
+    """Context manager: connection, session and read-write transaction in one step.
 
-    Rend l'objet `Transaction` ; l'appelant doit appeler `apply()` pour valider ; a la sortie du
-    bloc `with`, la transaction puis la session sont fermees (sans `apply`, rien n'est garde).
+    Returns the `Transaction` object; the caller must call `apply()` to validate; on exit from the `with` block, the transaction and then the session are closed (without `apply`, nothing is kept).
 
-    Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-03. Voir fiche `ncs.maapi`, fonction `single_write_trans`.
-    """
+    Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-03. See sheet `ncs.maapi`, function `single_write_trans`."""
     return _single_trans(True, user, context, groups, db, ip, port, path, src_ip, src_port, proto, vendor, product, version, client_id, load_schemas, flags)
 
 
 class Key(object):
-    """Aide au formatage d'une cle de liste en texte de chemin.
+    """Formatting helper that turns a list key into path text.
 
-    Accepte une chaine ou une suite de chaines (une par cle) ; `str()` rend la forme de chemin
-    `{a b}` (valeur entre guillemets doubles si elle contient une espace ou une accolade).
+    Accepts a string or a sequence of strings (one per key); `str()` returns the path form `{a b}` (value in double quotes if it contains a space or a brace).
 
-    Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAGIC-09. Voir fiche `ncs.maapi`, classe `Key`.
-    """
+    Status: J6 (WP613). Requirement: NSO-PYAPI-MAAGIC-09. See sheet `ncs.maapi`, class `Key`."""
 
     def __init__(self, key, enum_cs_nodes=None):
         if isinstance(key, str):
@@ -194,10 +181,9 @@ class Key(object):
         self.key = values
 
     def __str__(self):
-        """Rend la cle sous forme de segment de chemin.
+        """Returns the key as a path segment.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAGIC-09. Voir fiche `ncs.maapi`, classe `Key`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAGIC-09. See sheet `ncs.maapi`, class `Key`."""
         def _format(value):
             texte = str(value)
             if any(c.isspace() for c in texte) or "{" in texte or "}" in texte:
@@ -207,18 +193,12 @@ class Key(object):
 
 
 class CommitParams(object):
-    """Parametres d'un commit, regles par des methodes chainables puis passes a `apply_params`.
+    """Parameters of a commit, set by chainable methods, then passed to `apply_params`.
 
-    Le pont transmet le dry-run (formats natif, xml, cli), le commentaire, l'etiquette (`label`),
-    l'absence de validation et `no_networking` (champs de `ParametresCommit`). Le client les
-    envoie tels quels, sans avertissement ni refus de sa part : c'est le serveur qui decide. Si
-    le serveur ne sait pas faire `no_networking`, il refuse avec le code "non supporte" et
-    l'erreur devient `NotImplementedError` ; il ne pousse jamais vers les equipements quand meme.
-    Une option que le pont ne transmet pas (les options de file de commit, par exemple) reste un
-    squelette. Les methodes de lecture rendent ce qui a ete regle.
+    The bridge passes the dry-run (native, xml, cli formats), the comment, the label (`label`), the absence of validation and `no_networking` (fields of `ParametresCommit`). The client sends them as they are, without warning or refusal on its part: it is the server that decides. If the server cannot do `no_networking`, it refuses with the code "non supporte" and the error becomes `NotImplementedError`; it never pushes to devices anyway.
+    An option that the bridge does not pass (the commit queue options, for example) remains a stub. The read methods return what was set.
 
-    Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, classe `CommitParams`.
-    """
+    Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, class `CommitParams`."""
 
     def __init__(self, result=None):
         self._dry_run = False
@@ -230,365 +210,314 @@ class CommitParams(object):
         self.result = result
 
     def comment(self, comment):
-        """Regle le commentaire du commit ; rend l'objet.
+        """Sets the commit comment; returns the object.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.comment`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.comment`."""
         self._comment = comment
         return self
 
     def label(self, label):
-        """Regle l'etiquette du commit ; rend l'objet ; transmise au serveur (`ParametresCommit.label`).
+        """Sets the commit label; returns the object; passed to the server (`ParametresCommit.label`).
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.label`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.label`."""
         self._label = label
         return self
 
     def dry_run_native(self):
-        """Demande un dry-run au format natif de l'equipement ; rend l'objet.
+        """Requests a dry-run in the device's native format; returns the object.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.dry_run_native`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.dry_run_native`."""
         self._dry_run, self._format = True, "native"
         return self
 
     def dry_run_xml(self):
-        """Demande un dry-run au format XML ; rend l'objet.
+        """Requests a dry-run in XML format; returns the object.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.dry_run_xml`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.dry_run_xml`."""
         self._dry_run, self._format = True, "xml"
         return self
 
     def dry_run_cli(self):
-        """Demande un dry-run au format CLI ; rend l'objet.
+        """Requests a dry-run in CLI format; returns the object.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.dry_run_cli`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.dry_run_cli`."""
         self._dry_run, self._format = True, "cli"
         return self
 
     def no_networking(self):
-        """Demande de ne pas toucher aux equipements ; rend l'objet ; transmise au serveur (`ParametresCommit.no_networking`), qui la refuse s'il ne sait pas la tenir.
+        """Requests that devices not be touched; returns the object; passed to the server (`ParametresCommit.no_networking`), which refuses it if it cannot honour it.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.no_networking`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.no_networking`."""
         self._no_networking = True
         return self
 
     def is_dry_run(self):
-        """Dit si un dry-run a ete demande.
+        """Says whether a dry-run was requested.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.is_dry_run`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.is_dry_run`."""
         return self._dry_run
 
     def is_no_networking(self):
-        """Dit si `no_networking` a ete demande.
+        """Says whether `no_networking` was requested.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.is_no_networking`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.is_no_networking`."""
         return self._no_networking
 
     def get_dry_run_outformat(self):
-        """Rend le format de dry-run regle, ou `None`.
+        """Returns the dry-run format that was set, or `None`.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.get_dry_run_outformat`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.get_dry_run_outformat`."""
         return self._format
 
     def get_comment(self):
-        """Rend le commentaire regle, ou `None`.
+        """Returns the comment that was set, or `None`.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.get_comment`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.get_comment`."""
         return self._comment
 
     def get_label(self):
-        """Rend l'etiquette reglee, ou `None`.
+        """Returns the label that was set, or `None`.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.get_label`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.get_label`."""
         return self._label
 
     # Settings and reads with no effect in J6: stubs.
 
     def commit_queue_async(self):
-        """File d'attente de commit asynchrone.
+        """Asynchronous commit queue.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.commit_queue_async`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.commit_queue_async`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.commit_queue_async")
 
     def commit_queue_atomic(self):
-        """File d'attente de commit atomique.
+        """Atomic commit queue.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.commit_queue_atomic`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.commit_queue_atomic`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.commit_queue_atomic")
 
     def commit_queue_block_others(self):
-        """File d'attente de commit bloquant les autres.
+        """Commit queue that blocks the others.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.commit_queue_block_others`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.commit_queue_block_others`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.commit_queue_block_others")
 
     def commit_queue_bypass(self):
-        """Contournement de la file d'attente de commit.
+        """Bypass of the commit queue.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.commit_queue_bypass`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.commit_queue_bypass`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.commit_queue_bypass")
 
     def commit_queue_error_option(self, error_option):
-        """Option d'erreur de la file d'attente de commit.
+        """Error option of the commit queue.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.commit_queue_error_option`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.commit_queue_error_option`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.commit_queue_error_option")
 
     def commit_queue_lock(self):
-        """Verrou de la file d'attente de commit.
+        """Lock of the commit queue.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.commit_queue_lock`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.commit_queue_lock`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.commit_queue_lock")
 
     def commit_queue_non_atomic(self):
-        """File d'attente de commit non atomique.
+        """Non-atomic commit queue.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.commit_queue_non_atomic`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.commit_queue_non_atomic`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.commit_queue_non_atomic")
 
     def commit_queue_sync(self, timeout=None):
-        """File d'attente de commit synchrone.
+        """Synchronous commit queue.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.commit_queue_sync`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.commit_queue_sync`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.commit_queue_sync")
 
     def confirm_network_state(self):
-        """Confirmation de l'etat du reseau.
+        """Network state confirmation.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.confirm_network_state`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.confirm_network_state`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.confirm_network_state")
 
     def confirm_network_state_mode(self, mode):
-        """Mode de confirmation de l'etat du reseau.
+        """Network state confirmation mode.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.confirm_network_state_mode`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.confirm_network_state_mode`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.confirm_network_state_mode")
 
     def confirm_network_state_re_deploy_all(self):
-        """Confirmation avec redeploiement complet.
+        """Confirmation with full redeployment.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.confirm_network_state_re_deploy_all`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.confirm_network_state_re_deploy_all`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.confirm_network_state_re_deploy_all")
 
     def confirm_network_state_re_evaluate_policies(self):
-        """Confirmation avec reevaluation des politiques.
+        """Confirmation with policy re-evaluation.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.confirm_network_state_re_evaluate_policies`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.confirm_network_state_re_evaluate_policies`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.confirm_network_state_re_evaluate_policies")
 
     def confirm_network_state_scope(self, scope):
-        """Portee de la confirmation de l'etat du reseau.
+        """Scope of the network state confirmation.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.confirm_network_state_scope`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.confirm_network_state_scope`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.confirm_network_state_scope")
 
     def dry_run_cli_c(self):
-        """Dry-run au format CLI de style C.
+        """Dry-run in C-style CLI format.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.dry_run_cli_c`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.dry_run_cli_c`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.dry_run_cli_c")
 
     def dry_run_cli_c_reverse(self):
-        """Dry-run inverse au format CLI de style C.
+        """Reverse dry-run in C-style CLI format.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.dry_run_cli_c_reverse`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.dry_run_cli_c_reverse`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.dry_run_cli_c_reverse")
 
     def dry_run_native_reverse(self):
-        """Dry-run inverse au format natif.
+        """Reverse dry-run in native format.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.dry_run_native_reverse`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.dry_run_native_reverse`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.dry_run_native_reverse")
 
     def no_deploy(self):
-        """Ne pas deployer les services.
+        """Do not deploy services.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.no_deploy`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.no_deploy`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.no_deploy")
 
     def no_lsa(self):
-        """Ne pas utiliser l'architecture LSA.
+        """Do not use the LSA architecture.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.no_lsa`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.no_lsa`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.no_lsa")
 
     def no_out_of_sync_check(self):
-        """Ne pas controler la synchronisation des equipements.
+        """Do not check device sync.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.no_out_of_sync_check`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.no_out_of_sync_check`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.no_out_of_sync_check")
 
     def no_overwrite(self, scope):
-        """Refuser d'ecraser des changements concurrents.
+        """Refuse to overwrite concurrent changes.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.no_overwrite`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.no_overwrite`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.no_overwrite")
 
     def no_revision_drop(self):
-        """Ne pas ignorer les revisions de modules.
+        """Do not drop module revisions.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.no_revision_drop`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.no_revision_drop`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.no_revision_drop")
 
     def reconcile_attach_non_service_config(self):
-        """Reconciliation : rattacher la configuration hors service.
+        """Reconciliation: attach non-service configuration.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.reconcile_attach_non_service_config`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.reconcile_attach_non_service_config`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.reconcile_attach_non_service_config")
 
     def reconcile_detach_non_service_config(self):
-        """Reconciliation : detacher la configuration hors service.
+        """Reconciliation: detach non-service configuration.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.reconcile_detach_non_service_config`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.reconcile_detach_non_service_config`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.reconcile_detach_non_service_config")
 
     def reconcile_discard_non_service_config(self):
-        """Reconciliation : jeter la configuration hors service.
+        """Reconciliation: discard non-service configuration.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.reconcile_discard_non_service_config`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.reconcile_discard_non_service_config`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.reconcile_discard_non_service_config")
 
     def reconcile_keep_non_service_config(self):
-        """Reconciliation : garder la configuration hors service.
+        """Reconciliation: keep non-service configuration.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.reconcile_keep_non_service_config`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.reconcile_keep_non_service_config`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.reconcile_keep_non_service_config")
 
     def set_dry_run_outformat(self, outformat):
-        """Regle le format de dry-run par une valeur d'enumeration.
+        """Sets the dry-run format by an enumeration value.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.set_dry_run_outformat`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.set_dry_run_outformat`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.set_dry_run_outformat")
 
     def set_reconcile_exclude_paths(self, xpaths):
-        """Chemins exclus de la reconciliation.
+        """Paths excluded from reconciliation.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.set_reconcile_exclude_paths`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.set_reconcile_exclude_paths`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.set_reconcile_exclude_paths")
 
     def set_reconcile_include_paths(self, xpaths):
-        """Chemins inclus dans la reconciliation.
+        """Paths included in reconciliation.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.set_reconcile_include_paths`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.set_reconcile_include_paths`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.set_reconcile_include_paths")
 
     def trace_id(self, trace_id):
-        """Identifiant de trace du commit.
+        """Commit trace identifier.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.trace_id`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.trace_id`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.trace_id")
 
     def use_lsa(self):
-        """Utiliser l'architecture LSA.
+        """Use the LSA architecture.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.use_lsa`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.use_lsa`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.use_lsa")
 
     def with_service_meta_data(self):
-        """Inclure les metadonnees de service.
+        """Include service metadata.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.with_service_meta_data`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.with_service_meta_data`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.with_service_meta_data")
 
     def get_commit_queue_error_option(self):
-        """Lecture : option d'erreur de la file de commit.
+        """Read: commit queue error option.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.get_commit_queue_error_option`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.get_commit_queue_error_option`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.get_commit_queue_error_option")
 
     def get_commit_queue_sync_timeout(self):
-        """Lecture : delai de la file de commit synchrone.
+        """Read: synchronous commit queue timeout.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.get_commit_queue_sync_timeout`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.get_commit_queue_sync_timeout`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.get_commit_queue_sync_timeout")
 
     def get_confirm_network_state_mode(self):
-        """Lecture : mode de confirmation de l'etat du reseau.
+        """Read: network state confirmation mode.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.get_confirm_network_state_mode`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.get_confirm_network_state_mode`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.get_confirm_network_state_mode")
 
     def get_confirm_network_state_scope(self):
-        """Lecture : portee de la confirmation de l'etat du reseau.
+        """Read: network state confirmation scope.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.get_confirm_network_state_scope`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.get_confirm_network_state_scope`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.get_confirm_network_state_scope")
 
     def get_no_overwrite_scope(self):
-        """Lecture : portee de `no_overwrite`.
+        """Read: scope of `no_overwrite`.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.get_no_overwrite_scope`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.get_no_overwrite_scope`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.get_no_overwrite_scope")
 
     def get_tagvalues(self):
-        """Lecture : valeurs etiquetees du resultat.
+        """Read: tagged values of the result.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.get_tagvalues`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.get_tagvalues`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.get_tagvalues")
 
     def get_trace_id(self):
-        """Lecture : identifiant de trace du commit.
+        """Read: commit trace identifier.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `CommitParams.get_trace_id`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `CommitParams.get_trace_id`."""
         raise _pont.unsupported("ncs.maapi.CommitParams.get_trace_id")
 
 
 class Session(object):
-    """Session utilisateur ouverte sur une connexion `Maapi` ; gestionnaire de contexte.
+    """User session opened on a `Maapi` connection; context manager.
 
-    Le constructeur ouvre la session (appel `OuvrirSession`) ; `close()` ou la sortie du bloc
-    `with` la ferme. Attribut `usid` : identifiant de la session rendu par le serveur.
+    The constructor opens the session (`OuvrirSession` call); `close()` or exit from the `with` block closes it. Attribute `usid`: session identifier returned by the server.
 
-    Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Session`.
-    """
+    Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-02. See sheet `ncs.maapi`, class `Session`."""
 
     def __init__(self, maapi, user, context, groups=[], src_ip="127.0.0.1", src_port=0, proto=1, vendor=None, product=None, version=None, client_id=None, path="/tmp/nso/nso-ipc"):
         self.maapi = maapi
@@ -602,10 +531,9 @@ class Session(object):
         maapi._active_session_id = self.usid
 
     def close(self):
-        """Ferme la session utilisateur.
+        """Closes the user session.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, methode `Session.close`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-02. See sheet `ncs.maapi`, method `Session.close`."""
         if self._is_open:
             _rpc("CloseSession", "FermerSessionDemande", session=self.usid)
             self._is_open = False
@@ -615,31 +543,26 @@ class Session(object):
                 self.maapi._active_session_id = remaining_items[-1] if remaining_items else 0
 
     def __enter__(self):
-        """Entree du bloc `with` : rend la session.
+        """Entry into the `with` block: returns the session.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Session`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-02. See sheet `ncs.maapi`, class `Session`."""
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
-        """Sortie du bloc `with` : ferme la session sans masquer l'exception.
+        """Exit from the `with` block: closes the session without masking the exception.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Session`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-02. See sheet `ncs.maapi`, class `Session`."""
         self.close()
         return False
 
 
 class Transaction(object):
-    """Une transaction ouverte sur le serveur ; gestionnaire de contexte (`finish()` a la sortie).
+    """A transaction open on the server; context manager (`finish()` on exit).
 
-    Attributs `maapi` (l'objet `Maapi`) et `th` (identifiant de la transaction). Sans `th`, une
-    transaction neuve est ouverte sur la base `db` ; `rw` vaut `ncs.READ` ou `ncs.READ_WRITE`.
-    Une transaction rattachee a celle d'un rappel de service ne peut ni etre appliquee ni
-    abandonnee en J6 (le serveur la commande).
+    Attributes `maapi` (the `Maapi` object) and `th` (transaction identifier). Without `th`, a new transaction is opened on the `db` database; `rw` is `ncs.READ` or `ncs.READ_WRITE`.
+    A transaction attached to that of a service callback can be neither applied nor aborted in J6 (the server controls it).
 
-    Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04, NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, classe `Transaction`.
-    """
+    Status: J6 (WP613). Requirements: NSO-PYAPI-MAAPI-04, NSO-PYAPI-MAAPI-05. See sheet `ncs.maapi`, class `Transaction`."""
 
     def __init__(self, maapi, th=None, rw=None, db=2, vendor=None, product=None, version=None, client_id=None):
         import ncs
@@ -659,99 +582,87 @@ class Transaction(object):
         maapi._transactions.add(self)
 
     def get_elem(self, path):
-        """Lit une valeur ; le chemin est transmis tel quel ; rend un objet compatible `str`.
+        """Reads a value; the path is passed as is; returns an object compatible with `str`.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.get_elem`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.get_elem`."""
         return self.maapi.get_elem(self.th, path)
 
     def set_elem(self, value, path):
-        """Ecrit une valeur (convertie en texte) a un chemin.
+        """Writes a value (converted to text) at a path.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.set_elem`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.set_elem`."""
         self._require_write()
         return self.maapi.set_elem(self.th, value, path)
 
     def _require_write(self):
-        """Refuse localement une ecriture dans une transaction de lecture."""
+        """Locally refuses a write in a read transaction."""
         if not self._writable:
             from ncs.maagic import Error
             raise Error("ecriture interdite dans une transaction de lecture")
 
     def set_elem2(self, strval, path):
-        """Ecrit une valeur deja en texte a un chemin.
+        """Writes a value already in text form at a path.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.set_elem2`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.set_elem2`."""
         self._require_write()
         return self.maapi.set_elem2(self.th, strval, path)
 
     def create(self, path):
-        """Cree un element (entree de liste, conteneur de presence) ; erreur s'il existe.
+        """Creates an element (list entry, presence container); error if it already exists.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.create`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.create`."""
         self._require_write()
         return self.maapi.create(self.th, path)
 
     def delete(self, path):
-        """Supprime un element ; erreur s'il n'existe pas.
+        """Deletes an element; error if it does not exist.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.delete`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.delete`."""
         self._require_write()
         return self.maapi.delete(self.th, path)
 
     def exists(self, path):
-        """Rend `True` si le chemin existe, sinon `False`.
+        """Returns `True` if the path exists, otherwise `False`.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.exists`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.exists`."""
         return self.maapi.exists(self.th, path)
 
     def safe_create(self, path):
-        """Cree l'element seulement s'il n'existe pas ; aucune erreur sinon.
+        """Creates the element only if it does not exist; no error otherwise.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.safe_create`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.safe_create`."""
         return self.maapi.safe_create(self.th, path)
 
     def safe_delete(self, path):
-        """Supprime l'element seulement s'il existe ; aucune erreur sinon.
+        """Deletes the element only if it exists; no error otherwise.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.safe_delete`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.safe_delete`."""
         return self.maapi.safe_delete(self.th, path)
 
     def safe_get_elem(self, path):
-        """Lit une valeur ; rend `None` quand elle n'existe pas.
+        """Reads a value; returns `None` when it does not exist.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.safe_get_elem`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.safe_get_elem`."""
         return self.maapi.safe_get_elem(self.th, path)
 
     def apply_template(self, name, path, vars=None, flags=0):
-        """Applique le template `name` au chemin donne (variables : `ncs.template.Variables`).
+        """Applies template `name` to the given path (variables: `ncs.template.Variables`).
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.apply_template`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.apply_template`."""
         return self.maapi.apply_template(self.th, name, path, vars, flags)
 
     def apply(self, keep_open=True, flags=0):
-        """Valide puis applique la transaction ; en cas d'erreur de validation, elle reste ouverte.
+        """Validates, then applies the transaction; on a validation error, it stays open.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.apply`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-05. See sheet `ncs.maapi`, method `Transaction.apply`."""
         return self.apply_params(keep_open, self.get_params())
 
     def apply_params(self, keep_open=True, params=None):
-        """Comme `apply`, avec un objet `CommitParams` ; rend un dictionnaire pour un dry-run.
+        """As `apply`, with an `CommitParams` object; returns a dictionary for a dry-run.
 
-        Le dictionnaire du dry-run porte la cle `dry-run` et le detail par equipement.
+        The dry-run dictionary carries the key `dry-run` and the per-device detail.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05, NSO-PYAPI-MAAPI-14. Voir fiche `ncs.maapi`, methode `Transaction.apply_params`.
-        """
+        Status: J6 (WP613). Requirements: NSO-PYAPI-MAAPI-05, NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `Transaction.apply_params`."""
         if params is None:
             params = CommitParams()
         response = _rpc("Apply", "AppliquerDemande", self.th,
@@ -767,67 +678,59 @@ class Transaction(object):
         return None
 
     def get_params(self):
-        """Rend un objet `CommitParams` neuf, pret a etre regle.
+        """Returns a new `CommitParams` object, ready to be set.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.get_params`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-05. See sheet `ncs.maapi`, method `Transaction.get_params`."""
         return CommitParams()
 
     def validate(self, unlock, forcevalidation=False):
-        """Valide la transaction sans l'appliquer ; leve une erreur si la validation echoue.
+        """Validates the transaction without applying it; raises an error if validation fails.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.validate`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-05. See sheet `ncs.maapi`, method `Transaction.validate`."""
         _rpc("Validate", "ValiderDemande", self.th)
         return True
 
     def prepare(self, flags=0):
-        """Prepare la transaction (premiere phase du commit en deux temps).
+        """Prepares the transaction (first phase of the two-phase commit).
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.prepare`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-05. See sheet `ncs.maapi`, method `Transaction.prepare`."""
         self.validate(False)
         return True
 
     def commit(self):
-        """Termine un commit prepare (seconde phase).
+        """Completes a prepared commit (second phase).
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.commit`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-05. See sheet `ncs.maapi`, method `Transaction.commit`."""
         return self.apply()
 
     def finish(self):
-        """Ferme la transaction sans rien appliquer de plus (appel `FermerTransaction`).
+        """Closes the transaction without applying anything further (`FermerTransaction` call).
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.finish`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-05. See sheet `ncs.maapi`, method `Transaction.finish`."""
         if self._is_open:
             _rpc("CloseTransaction", "FermerTransactionDemande", self.th)
             self._is_open = False
             self.maapi._transactions.discard(self)
 
     def abort(self):
-        """Abandonne les changements de la transaction.
+        """Discards the transaction's changes.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.abort`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-05. See sheet `ncs.maapi`, method `Transaction.abort`."""
         if self._is_open:
             _rpc("Abandon", "AbandonnerDemande", self.th)
             self._is_open = False
             self.maapi._transactions.discard(self)
 
     def __enter__(self):
-        """Entree du bloc `with` : rend la transaction.
+        """Entry into the `with` block: returns the transaction.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Transaction`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-02. See sheet `ncs.maapi`, class `Transaction`."""
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
-        """Sortie du bloc `with` : appelle `finish()` sans masquer l'exception.
+        """Exit from the `with` block: calls `finish()` without masking the exception.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Transaction`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-02. See sheet `ncs.maapi`, class `Transaction`."""
         try:
             if exc_type is not None and self._is_open and not self._applied_one:
                 try:
@@ -840,51 +743,44 @@ class Transaction(object):
             return False
 
     def hide_group(self, group_name):
-        """Cache un groupe de masquage.
+        """Hides a hiding group.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.hide_group`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-05. See sheet `ncs.maapi`, method `Transaction.hide_group`."""
         raise _pont.unsupported("ncs.maapi.Transaction.hide_group")
 
     def unhide_group(self, group_name):
-        """Montre un groupe de masquage.
+        """Shows a hiding group.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-05. Voir fiche `ncs.maapi`, methode `Transaction.unhide_group`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-05. See sheet `ncs.maapi`, method `Transaction.unhide_group`."""
         raise _pont.unsupported("ncs.maapi.Transaction.unhide_group")
 
     def start_progress_span(self, msg, verbosity=0, attrs=None, links=None, path=None):
-        """Ouvre un intervalle de progression.
+        """Opens a progress span.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-15. Voir fiche `ncs.maapi`, methode `Transaction.start_progress_span`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-15. See sheet `ncs.maapi`, method `Transaction.start_progress_span`."""
         raise _pont.unsupported("ncs.maapi.Transaction.start_progress_span")
 
     def end_progress_span(self, *args):
-        """Ferme un intervalle de progression.
+        """Closes a progress span.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-15. Voir fiche `ncs.maapi`, methode `Transaction.end_progress_span`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-15. See sheet `ncs.maapi`, method `Transaction.end_progress_span`."""
         raise _pont.unsupported("ncs.maapi.Transaction.end_progress_span")
 
     def progress_info(self, msg, verbosity=0, attrs=None, links=None, path=None):
-        """Emet un evenement de progression.
+        """Emits a progress event.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-15. Voir fiche `ncs.maapi`, methode `Transaction.progress_info`.
-        """
+        Status: stub. Requirement: NSO-PYAPI-MAAPI-15. See sheet `ncs.maapi`, method `Transaction.progress_info`."""
         raise _pont.unsupported("ncs.maapi.Transaction.progress_info")
 
 
 class Maapi(object):
-    """Connexion vers le serveur (ici : le pont gRPC) ; gestionnaire de contexte.
+    """Connection to the server (here: the gRPC bridge); context manager.
 
-    `ip`, `port` et `path` sont acceptes et sans effet ; `msock` accepte l'objet rendu par
-    `connect()`. `load_schemas` vaut `LOAD_SCHEMAS_LOAD`, `LOAD_SCHEMAS_SKIP` ou
-    `LOAD_SCHEMAS_RELOAD` ; un rechargement invalide les objets `maagic` deja construits. Sans
-    `NOS_PONT_ADRESSE`, l'erreur nomme la variable.
+    `ip`, `port` and `path` are accepted and have no effect; `msock` accepts the object returned by `connect()`. `load_schemas` is `LOAD_SCHEMAS_LOAD`, `LOAD_SCHEMAS_SKIP` or
+    `LOAD_SCHEMAS_RELOAD`; a reload invalidates the `maagic` objects already built. Without
+    `NOS_PONT_ADRESSE`, the error names the variable.
 
-    Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-01. Voir fiche `ncs.maapi`, classe `Maapi`.
-    """
+    Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-01. See sheet `ncs.maapi`, class `Maapi`."""
 
     def __init__(self, ip="127.0.0.1", port=None, path="/tmp/nso/nso-ipc", load_schemas=True, msock=None):
         self._client = msock if msock is not None else _pont.client()
@@ -900,39 +796,36 @@ class Maapi(object):
             self._client._schema_generation = self._schema_generation
 
     def _session_id(self):
-        """Rend l'identifiant de la session active, ou une erreur utile."""
+        """Returns the identifier of the active session, or a useful error."""
         if self._active_session_id:
             return self._active_session_id
         from ncs.maagic import Error
         raise Error("aucune session utilisateur n'est ouverte")
 
     def _require_write(self, th):
-        """Refuse une ecriture si l'identifiant appartient a une transaction de lecture."""
+        """Refuses a write if the identifier belongs to a read transaction."""
         for transaction in self._transactions:
             if transaction.th == th and not transaction._writable:
                 from ncs.maagic import Error
                 raise Error("ecriture interdite dans une transaction de lecture")
 
     def __enter__(self):
-        """Entree du bloc `with` : rend la connexion.
+        """Entry into the `with` block: returns the connection.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Maapi`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-02. See sheet `ncs.maapi`, class `Maapi`."""
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
-        """Sortie du bloc `with` : appelle `close()`.
+        """Exit from the `with` block: calls `close()`.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Maapi`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-02. See sheet `ncs.maapi`, class `Maapi`."""
         self.close()
         return False
 
     def close(self):
-        """Termine la session en cours et ferme la connexion.
+        """Ends the current session and closes the connection.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, methode `Maapi.close`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-02. See sheet `ncs.maapi`, method `Maapi.close`."""
         for transaction in list(getattr(self, "_transactions", ())):
             transaction.finish()
         for session in list(self._sessions):
@@ -940,54 +833,48 @@ class Maapi(object):
         self._closed = True
 
     def start_user_session(self, user, context, groups=[], src_ip="127.0.0.1", src_port=0, proto=1, vendor=None, product=None, version=None, client_id=None, path="/tmp/nso/nso-ipc"):
-        """Ouvre une session utilisateur (appel `OuvrirSession`) ; rend son identifiant.
+        """Opens a user session (`OuvrirSession` call); returns its identifier.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, methode `Maapi.start_user_session`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-02. See sheet `ncs.maapi`, method `Maapi.start_user_session`."""
         session = Session(self, user, context, groups, src_ip, src_port, proto, vendor, product, version, client_id, path)
         self._default_session = session
         return session.usid
 
     def end_user_session(self):
-        """Ferme la session utilisateur courante.
+        """Closes the current user session.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-02. Voir fiche `ncs.maapi`, classe `Session`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-02. See sheet `ncs.maapi`, class `Session`."""
         if self._default_session is not None:
             self._default_session.close()
             self._default_session = None
 
     def start_trans(self, rw, db=2, usid=0, flags=0, vendor=None, product=None, version=None, client_id=None):
-        """Ouvre une transaction sur une base ; rend un objet `Transaction`.
+        """Opens a transaction on a database; returns a `Transaction` object.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.start_trans`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.start_trans`."""
         return Transaction(self, rw=rw, db=db)
 
     def start_read_trans(self, db=2, usid=0, flags=0, vendor=None, product=None, version=None, client_id=None):
-        """Raccourci de `start_trans` pour une transaction de lecture.
+        """Shortcut for `start_trans` for a read transaction.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.start_read_trans`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.start_read_trans`."""
         import ncs
         return self.start_trans(ncs.READ, db, usid, flags, vendor, product, version, client_id)
 
     def start_write_trans(self, db=2, usid=0, flags=0, vendor=None, product=None, version=None, client_id=None):
-        """Raccourci de `start_trans` pour une transaction de lecture-ecriture.
+        """Shortcut for `start_trans` for a read-write transaction.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.start_write_trans`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.start_write_trans`."""
         import ncs
         return self.start_trans(ncs.READ_WRITE, db, usid, flags, vendor, product, version, client_id)
 
     def run_with_retry(self, fun, max_num_retries=10, commit_params=None, usid=0, flags=0, vendor=None, product=None, version=None, client_id=None):
-        """Execute `fun(transaction)` dans une transaction neuve, rejouee seulement sur conflit.
+        """Runs `fun(transaction)` in a new transaction, replayed only on conflict.
 
-        Valide si `fun` rend `True`, abandonne sinon ; rend un booleen. Une exception de `fun`
-        remonte sans reprise ; au-dela de `max_num_retries`, le dernier conflit est leve.
+        Validates if `fun` returns `True`, aborts otherwise; returns a boolean. An exception from `fun`
+        propagates without retry; beyond `max_num_retries`, the last conflict is raised.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-06. Voir fiche `ncs.maapi`, methode `Maapi.run_with_retry`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-06. See sheet `ncs.maapi`, method `Maapi.run_with_retry`."""
         attempts = 0
         while True:
             transaction = self.start_write_trans(usid=usid, flags=flags, vendor=vendor, product=product, version=version, client_id=client_id)
@@ -1008,10 +895,9 @@ class Maapi(object):
                 raise
 
     def get_elem(self, th, path):
-        """Lit une valeur dans la transaction `th` ; rend un objet compatible `str`.
+        """Reads a value in the transaction `th`; returns an object compatible with `str`.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.get_elem`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.get_elem`."""
         response = _rpc("Read", "LireDemande", th, path=path)
         if not response.present:
             from ncs.maagic import Error
@@ -1019,69 +905,61 @@ class Maapi(object):
         return _value_text(response.value)
 
     def set_elem(self, th, value, path):
-        """Ecrit une valeur (convertie en texte) dans la transaction `th`.
+        """Writes a value (converted to text) in the transaction `th`.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.set_elem`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.set_elem`."""
         return self.set_elem2(th, str(value), path)
 
     def set_elem2(self, th, strval, path):
-        """Ecrit une valeur deja en texte dans la transaction `th`.
+        """Writes a value already in text form in the transaction `th`.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.set_elem2`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.set_elem2`."""
         self._require_write(th)
         _rpc("Write", "EcrireDemande", th, path=path, value=str(strval))
         return None
 
     def create(self, th, path):
-        """Cree un element dans la transaction `th`.
+        """Creates an element in the transaction `th`.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.create`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.create`."""
         self._require_write(th)
         _rpc("Create", "CreerDemande", th, path=path)
         return None
 
     def delete(self, th, path):
-        """Supprime un element dans la transaction `th`.
+        """Deletes an element in the transaction `th`.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.delete`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.delete`."""
         self._require_write(th)
         _rpc("Delete", "SupprimerDemande", th, path=path)
         return None
 
     def exists(self, th, path):
-        """Rend `True` si le chemin existe dans la transaction `th`.
+        """Returns `True` if the path exists in the transaction `th`.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.exists`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.exists`."""
         return bool(_rpc("Exists", "ExisteDemande", th, path=path).exists)
 
     def safe_create(self, th, path):
-        """Cree l'element seulement s'il n'existe pas.
+        """Creates the element only if it does not exist.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.safe_create`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.safe_create`."""
         if not self.exists(th, path):
             return self.create(th, path)
         return None
 
     def safe_delete(self, th, path):
-        """Supprime l'element seulement s'il existe.
+        """Deletes the item only if it exists.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.safe_delete`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.safe_delete`."""
         if self.exists(th, path):
             return self.delete(th, path)
         return None
 
     def safe_get_elem(self, th, path):
-        """Lit une valeur ; rend `None` quand elle n'existe pas.
+        """Reads a value; returns `None` when it does not exist.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.safe_get_elem`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.safe_get_elem`."""
         try:
             return self.get_elem(th, path)
         except Exception as exc:
@@ -1091,281 +969,242 @@ class Maapi(object):
             raise
 
     def apply_template(self, th, name, path, vars=None, flags=0):
-        """Applique le template `name` au chemin `path` (appel `AppliquerTemplate`).
+        """Applies template `name` to path `path` (call `AppliquerTemplate`).
 
-        `vars` est un `ncs.template.Variables` ; `flags` est transmis tel quel (sens a observer).
+        `vars` is a `ncs.template.Variables`; `flags` is passed through as is (direction to be observed).
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.apply_template`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.apply_template`."""
         variables = [] if vars is None else vars
         properties = [_problem.Propriete(name=str(name), value=str(value)) for name, value in variables]
         return _rpc("ApplyTemplate", "AppliquerTemplateDemande", th,
                     name=name, context_path=path, variables=properties, flags=flags)
 
     def shared_apply_template(self, th, name, path, vars=None, flags=0):
-        """Variante de `apply_template` pour le code de service (memoire de service).
+        """Variant of `apply_template` for service code (service memory).
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.shared_apply_template`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.shared_apply_template`."""
         return self.apply_template(th, name, path, vars, flags)
 
     def shared_create(self, th, path, flags=0):
-        """Variante de `create` pour le code de service.
+        """Variant of `create` for service code.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.shared_create`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.shared_create`."""
         return self.create(th, path)
 
     def shared_set_elem(self, th, value, path, flags=0):
-        """Variante de `set_elem` pour le code de service.
+        """Variant of `set_elem` for service code.
 
-        Statut : J6 (WP613). Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.shared_set_elem`.
-        """
+        Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.shared_set_elem`."""
         return self.set_elem(th, value, path)
 
     # Stubs: the whole suite raises `NotImplementedError` ... "not supported by NOS".
 
     def attach(self, ctx_or_th, hashed_ns=0, usid=0):
-        """Se rattacher a une transaction existante.
+        """Attach to an existing transaction.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-10. Voir fiche `ncs.maapi`, methode `Maapi.attach`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-10. See sheet `ncs.maapi`, method `Maapi.attach`."""
         raise _pont.unsupported("ncs.maapi.Maapi.attach")
 
     def attach_init(self):
-        """Se rattacher a la transaction d'initialisation.
+        """Attach to the init transaction.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-10. Voir fiche `ncs.maapi`, methode `Maapi.attach_init`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-10. See sheet `ncs.maapi`, method `Maapi.attach_init`."""
         raise _pont.unsupported("ncs.maapi.Maapi.attach_init")
 
     def detach(self, ctx_or_th):
-        """Se detacher d'une transaction.
+        """Detach from a transaction.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-10. Voir fiche `ncs.maapi`, methode `Maapi.detach`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-10. See sheet `ncs.maapi`, method `Maapi.detach`."""
         raise _pont.unsupported("ncs.maapi.Maapi.detach")
 
     def authenticate(self, user, password, n, src_addr=None, src_port=None, context=None, prot=None):
-        """Authentifier un utilisateur.
+        """Authenticate a user.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-11. Voir fiche `ncs.maapi`, methode `Maapi.authenticate`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-11. See sheet `ncs.maapi`, method `Maapi.authenticate`."""
         raise _pont.unsupported("ncs.maapi.Maapi.authenticate")
 
     def clear_read_intent(self, th):
-        """Effacer les intentions de lecture.
+        """Clear the read intents.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-12. Voir fiche `ncs.maapi`, methode `Maapi.clear_read_intent`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-12. See sheet `ncs.maapi`, method `Maapi.clear_read_intent`."""
         raise _pont.unsupported("ncs.maapi.Maapi.clear_read_intent")
 
     def get_read_intent(self, th):
-        """Lire les intentions de lecture.
+        """Read the read intents.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-12. Voir fiche `ncs.maapi`, methode `Maapi.get_read_intent`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-12. See sheet `ncs.maapi`, method `Maapi.get_read_intent`."""
         raise _pont.unsupported("ncs.maapi.Maapi.get_read_intent")
 
     def set_read_intent(self, th, xpath_or_xpaths):
-        """Declarer des intentions de lecture.
+        """Declare read intents.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-12. Voir fiche `ncs.maapi`, methode `Maapi.set_read_intent`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-12. See sheet `ncs.maapi`, method `Maapi.set_read_intent`."""
         raise _pont.unsupported("ncs.maapi.Maapi.set_read_intent")
 
     def cursor(self, th, path, enum_cs_nodes=None, want_values=False, secondary_index=None, xpath_expr=None):
-        """Curseur de liste.
+        """List cursor.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-08. Voir fiche `ncs.maapi`, methode `Maapi.cursor`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-08. See sheet `ncs.maapi`, method `Maapi.cursor`."""
         raise _pont.unsupported("ncs.maapi.Maapi.cursor")
 
     def destroy_cursor(self, mc):
-        """Liberer un curseur.
+        """Release a cursor.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-08. Voir fiche `ncs.maapi`, methode `Maapi.destroy_cursor`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-08. See sheet `ncs.maapi`, method `Maapi.destroy_cursor`."""
         raise _pont.unsupported("ncs.maapi.Maapi.destroy_cursor")
 
     def find_next(self, mc, type, inkeys):
-        """Demarrer un curseur a une entree arbitraire.
+        """Start a cursor at an arbitrary entry.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-08. Voir fiche `ncs.maapi`, methode `Maapi.find_next`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-08. See sheet `ncs.maapi`, method `Maapi.find_next`."""
         raise _pont.unsupported("ncs.maapi.Maapi.find_next")
 
     def get_next(self, mc):
-        """Entree suivante d'un curseur.
+        """Next entry of a cursor.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-08. Voir fiche `ncs.maapi`, methode `Maapi.get_next`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-08. See sheet `ncs.maapi`, method `Maapi.get_next`."""
         raise _pont.unsupported("ncs.maapi.Maapi.get_next")
 
     def get_objects(self, mc, n, nobj):
-        """Lire des objets par un curseur.
+        """Read objects through a cursor.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-08. Voir fiche `ncs.maapi`, methode `Maapi.get_objects`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-08. See sheet `ncs.maapi`, method `Maapi.get_objects`."""
         raise _pont.unsupported("ncs.maapi.Maapi.get_objects")
 
     def query_free_result(self, qrs):
-        """Liberer un resultat de requete.
+        """Release a query result.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-08. Voir fiche `ncs.maapi`, methode `Maapi.query_free_result`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-08. See sheet `ncs.maapi`, method `Maapi.query_free_result`."""
         raise _pont.unsupported("ncs.maapi.Maapi.query_free_result")
 
     def do_display(self, th, path):
-        """Test d'affichage d'un chemin.
+        """Display test of a path.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.do_display`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.do_display`."""
         raise _pont.unsupported("ncs.maapi.Maapi.do_display")
 
     def get_running_db_status(self):
-        """Etat de la base running.
+        """State of the running database.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.get_running_db_status`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.get_running_db_status`."""
         raise _pont.unsupported("ncs.maapi.Maapi.get_running_db_status")
 
     def get_template_variables(self, name, type_enum):
-        """Variables d'un template.
+        """Variables of a template.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.get_template_variables`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.get_template_variables`."""
         raise _pont.unsupported("ncs.maapi.Maapi.get_template_variables")
 
     def get_trans_mode(self, th):
-        """Mode (lecture ou ecriture) d'une transaction.
+        """Mode (read or write) of a transaction.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.get_trans_mode`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.get_trans_mode`."""
         raise _pont.unsupported("ncs.maapi.Maapi.get_trans_mode")
 
     def load_schemas(self, use_maapi_socket=False):
-        """Charger ou recharger les schemas.
+        """Load or reload the schemas.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-01. Voir fiche `ncs.maapi`, methode `Maapi.load_schemas`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-01. See sheet `ncs.maapi`, method `Maapi.load_schemas`."""
         raise _pont.unsupported("ncs.maapi.Maapi.load_schemas")
 
     def netconf_ssh_call_home(self, host, port=4334):
-        """Appel NETCONF SSH call home.
+        """NETCONF SSH call home call.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.netconf_ssh_call_home`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.netconf_ssh_call_home`."""
         raise _pont.unsupported("ncs.maapi.Maapi.netconf_ssh_call_home")
 
     def netconf_ssh_call_home_opaque(self, host, opaque, port=4334):
-        """Appel NETCONF SSH call home avec donnee opaque.
+        """NETCONF SSH call home call with opaque data.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-04. Voir fiche `ncs.maapi`, methode `Maapi.netconf_ssh_call_home_opaque`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-04. See sheet `ncs.maapi`, method `Maapi.netconf_ssh_call_home_opaque`."""
         raise _pont.unsupported("ncs.maapi.Maapi.netconf_ssh_call_home_opaque")
 
     def progress_info(self, msg, verbosity=0, attrs=None, links=None, path=None):
-        """Evenement de progression.
+        """Progress event.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-15. Voir fiche `ncs.maapi`, methode `Maapi.progress_info`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-15. See sheet `ncs.maapi`, method `Maapi.progress_info`."""
         raise _pont.unsupported("ncs.maapi.Maapi.progress_info")
 
     def start_progress_span(self, msg, verbosity=0, attrs=None, links=None, path=None):
-        """Ouvrir un intervalle de progression.
+        """Open a progress span.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-15. Voir fiche `ncs.maapi`, methode `Maapi.start_progress_span`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-15. See sheet `ncs.maapi`, method `Maapi.start_progress_span`."""
         raise _pont.unsupported("ncs.maapi.Maapi.start_progress_span")
 
     def end_progress_span(self, *args):
-        """Fermer un intervalle de progression.
+        """Close a progress span.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-15. Voir fiche `ncs.maapi`, methode `Maapi.end_progress_span`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-15. See sheet `ncs.maapi`, method `Maapi.end_progress_span`."""
         raise _pont.unsupported("ncs.maapi.Maapi.end_progress_span")
 
     def report_progress(self, th, verbosity, msg, package=None):
-        """Rapport de progression.
+        """Progress report.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-15. Voir fiche `ncs.maapi`, methode `Maapi.report_progress`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-15. See sheet `ncs.maapi`, method `Maapi.report_progress`."""
         raise _pont.unsupported("ncs.maapi.Maapi.report_progress")
 
     def report_progress_start(self, th, verbosity, msg, package=None):
-        """Debut d'un rapport de progression.
+        """Start of a progress report.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-15. Voir fiche `ncs.maapi`, methode `Maapi.report_progress_start`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-15. See sheet `ncs.maapi`, method `Maapi.report_progress_start`."""
         raise _pont.unsupported("ncs.maapi.Maapi.report_progress_start")
 
     def report_progress_stop(self, th, progress, annotation=None):
-        """Fin d'un rapport de progression.
+        """End of a progress report.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-15. Voir fiche `ncs.maapi`, methode `Maapi.report_progress_stop`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-15. See sheet `ncs.maapi`, method `Maapi.report_progress_stop`."""
         raise _pont.unsupported("ncs.maapi.Maapi.report_progress_stop")
 
     def report_service_progress(self, th, verbosity, msg, path, package=None):
-        """Rapport de progression d'un service.
+        """Service progress report.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-15. Voir fiche `ncs.maapi`, methode `Maapi.report_service_progress`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-15. See sheet `ncs.maapi`, method `Maapi.report_service_progress`."""
         raise _pont.unsupported("ncs.maapi.Maapi.report_service_progress")
 
     def report_service_progress_start(self, th, verbosity, msg, path, package=None):
-        """Debut d'un rapport de progression de service.
+        """Start of a service progress report.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-15. Voir fiche `ncs.maapi`, methode `Maapi.report_service_progress_start`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-15. See sheet `ncs.maapi`, method `Maapi.report_service_progress_start`."""
         raise _pont.unsupported("ncs.maapi.Maapi.report_service_progress_start")
 
     def report_service_progress_stop(self, th, progress, annotation=None):
-        """Fin d'un rapport de progression de service.
+        """End of a service progress report.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-15. Voir fiche `ncs.maapi`, methode `Maapi.report_service_progress_stop`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-15. See sheet `ncs.maapi`, method `Maapi.report_service_progress_stop`."""
         raise _pont.unsupported("ncs.maapi.Maapi.report_service_progress_stop")
 
     def safe_get_object(self, th, n, path):
-        """Lire un objet de liste sans erreur s'il est absent.
+        """Read a list object without error if it is absent.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-07. Voir fiche `ncs.maapi`, methode `Maapi.safe_get_object`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.safe_get_object`."""
         raise _pont.unsupported("ncs.maapi.Maapi.safe_get_object")
 
     def shared_copy_tree(self, th, from_path, to_path, flags=0):
-        """Copier un arbre (variante de service).
+        """Copy a tree (service variant).
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.shared_copy_tree`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.shared_copy_tree`."""
         raise _pont.unsupported("ncs.maapi.Maapi.shared_copy_tree")
 
     def shared_insert(self, th, path, flags=0):
-        """Inserer une entree (variante de service).
+        """Insert an entry (service variant).
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.shared_insert`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.shared_insert`."""
         raise _pont.unsupported("ncs.maapi.Maapi.shared_insert")
 
     def shared_set_values(self, th, values, path, flags=0):
-        """Ecrire plusieurs valeurs (variante de service).
+        """Write several values (service variant).
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-09. Voir fiche `ncs.maapi`, methode `Maapi.shared_set_values`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.shared_set_values`."""
         raise _pont.unsupported("ncs.maapi.Maapi.shared_set_values")
 
     def start_trans_in_trans(self, th, readwrite, usid=0):
-        """Ouvrir une transaction dont le support est une autre transaction.
+        """Open a transaction whose backing store is another transaction.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-13. Voir fiche `ncs.maapi`, methode `Maapi.start_trans_in_trans`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-13. See sheet `ncs.maapi`, method `Maapi.start_trans_in_trans`."""
         raise _pont.unsupported("ncs.maapi.Maapi.start_trans_in_trans")
 
     def write_service_log_entry(self, path, msg, type, level):
-        """Ecrire une entree du journal de service.
+        """Write an entry to the service log.
 
-        Statut : squelette. Exigence : NSO-PYAPI-MAAPI-15. Voir fiche `ncs.maapi`, methode `Maapi.write_service_log_entry`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-15. See sheet `ncs.maapi`, method `Maapi.write_service_log_entry`."""
         raise _pont.unsupported("ncs.maapi.Maapi.write_service_log_entry")

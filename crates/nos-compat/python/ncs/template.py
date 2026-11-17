@@ -1,11 +1,10 @@
-"""Application de templates depuis un rappel de service.
+"""Template application from a service callback.
 
-Reproduit les noms publics de `ncs.template` pour la compatibilite avec les paquets NSO
-(BRIEF-JUR-4) ; tout le texte est ecrit par le projet. L'application passe par l'appel
-`AppliquerTemplate` du pont.
+Reproduces the public names of `ncs.template` for compatibility with NSO packages
+(BRIEF-JUR-4); all the text is written by the project. Application goes through the
+`AppliquerTemplate` call of the bridge.
 
-Contrat de WP602 ; corps ecrits par WP615.
-"""
+Contract of WP602; bodies written by WP615."""
 
 import re as _re
 
@@ -15,14 +14,13 @@ __all__ = ["Template", "Variables"]
 
 
 class Template(object):
-    """Applique des templates dans le contexte d'un noeud de service.
+    """Applies templates in the context of a service node.
 
-    Le premier argument est le noeud `service` d'un rappel de creation (ou tout noeud `maagic`
-    rattache a une transaction, sauf `Root`). Avec une `ncs.maapi.Transaction`, `path` est
-    obligatoire ; sans lui, `Error`. Le contexte de l'application est le chemin de ce noeud.
+    The first argument is the `service` node of a creation callback (or any `maagic` node
+    attached to a transaction, except `Root`). With a `ncs.maapi.Transaction`, `path` is
+    required; without it, `Error`. The application's context is the path of this node.
 
-    Statut : J6 (WP615). Exigence : NSO-PYAPI-TEMPLATE-01, NSO-TEMPLATE-API-04. Voir fiche `ncs.template`, classe `Template`.
-    """
+    Status: J6 (WP615). Requirement: NSO-PYAPI-TEMPLATE-01, NSO-TEMPLATE-API-04. See sheet `ncs.template`, class `Template`."""
 
     def __init__(self, service, path=None):
         from ncs.maagic import Node, Root, get_node_path, get_trans
@@ -44,12 +42,11 @@ class Template(object):
             raise ValueError("Template : le chemin de contexte doit désigner un noeud")
 
     def apply(self, name, vars=None, flags=0):
-        """Applique le template `name` (nom sans `.xml`) avec des variables facultatives.
+        """Applies template `name` (name without `.xml`) with optional variables.
 
-        `vars` est un objet `Variables` ; `flags` est transmis tel quel au serveur (sens a observer).
+        `vars` is an object of `Variables`; `flags` is passed through as is to the server (direction to be observed).
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-TEMPLATE-02, NSO-TEMPLATE-API-04. Voir fiche `ncs.template`, methode `Template.apply`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-TEMPLATE-02, NSO-TEMPLATE-API-04. See sheet `ncs.template`, method `Template.apply`."""
         if not isinstance(name, str) or not name or ".xml" in name:
             raise ValueError("Template.apply : nom de template invalide")
         if not isinstance(flags, int) or isinstance(flags, bool) or flags < 0:
@@ -67,26 +64,24 @@ class Template(object):
 
 
 class Variables(list):
-    """Liste de couples (nom, valeur) a passer a `Template.apply` ; se comporte comme une liste.
+    """List of (name, value) pairs to pass to `Template.apply`; behaves like a list.
 
-    Les methodes de liste (`append`, `extend`, `insert`, `pop`, `sort`, ...) sont celles de
-    `list` ; l'ordre est conserve a la transmission.
+    The list methods (`append`, `extend`, `insert`, `pop`, `sort`, ...) are those of
+    `list`; the order is kept on transmission.
 
-    Statut : J6 (WP615). Exigence : NSO-PYAPI-TEMPLATE-03, NSO-PYAPI-TEMPLATE-05. Voir fiche `ncs.template`, classe `Variables`.
-    """
+    Status: J6 (WP615). Requirement: NSO-PYAPI-TEMPLATE-03, NSO-PYAPI-TEMPLATE-05. See sheet `ncs.template`, class `Variables`."""
 
     def __init__(self, init=None):
         super().__init__([] if init is None else init)
 
     def add(self, name, value):
-        """Ajoute une variable (texte, entier ou booleen) mise en litteral XPath valide.
+        """Adds a variable (text, integer or boolean) turned into a valid XPath literal.
 
-        Sans guillemet dans la valeur : entre apostrophes ; avec des apostrophes seulement : entre
-        guillemets doubles ; avec des guillemets doubles seulement : entre apostrophes ; avec les
-        deux : expression `concat()`.
+        Without a quote in the value: between apostrophes; with apostrophes only: between
+        double quotes; with double quotes only: between apostrophes; with both: an expression
+        `concat()`.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-TEMPLATE-03, NSO-PYAPI-TEMPLATE-04. Voir fiche `ncs.template`, methode `Variables.add`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-TEMPLATE-03, NSO-PYAPI-TEMPLATE-04. See sheet `ncs.template`, method `Variables.add`."""
         if isinstance(value, bool):
             literal = "'true'" if value else "'false'"
         elif isinstance(value, (int, float)):
@@ -113,8 +108,7 @@ class Variables(list):
         self.append((str(name), literal))
 
     def add_plain(self, name, value):
-        """Ajoute une variable telle quelle : l'appelant gere les guillemets.
+        """Adds a variable as is: the caller handles the quotes.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-TEMPLATE-05. Voir fiche `ncs.template`, methode `Variables.add_plain`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-TEMPLATE-05. See sheet `ncs.template`, method `Variables.add_plain`."""
         self.append((str(name), value))

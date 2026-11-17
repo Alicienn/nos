@@ -830,7 +830,7 @@ fn source_template(point: &str) -> String {
     <device>
       <name>r1</name>
       <config>
-        <conf xmlns="{NS_DEVICE}"><serveur>{{masked}}</serveur></conf>
+        <conf xmlns="{NS_DEVICE}"><serveur>{{masque}}</serveur></conf>
       </config>
     </device>
   </devices>

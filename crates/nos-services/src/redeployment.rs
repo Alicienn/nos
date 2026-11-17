@@ -297,7 +297,7 @@ mod tests {
         let rendered = format!("{drift:?}");
         assert!(!rendered.contains("secret-expected"));
         assert!(!rendered.contains("secret-found"));
-        assert!(rendered.contains("expected: true") && rendered.contains("trouve: true"));
+        assert!(rendered.contains("attendu: true") && rendered.contains("trouve: true"));
     }
 
     #[test]
