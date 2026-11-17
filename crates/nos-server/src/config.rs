@@ -36,6 +36,36 @@ pub struct ConfigurationJ4 {
     pub j7: ConfigurationJ7,
     /// Declarative settings of the J8 milestone.
     pub j8: ConfigurationJ8,
+    /// Layered service architecture (LSA) section; `None` keeps the behavior of J1 to J8.
+    pub lsa: Option<LsaConfig>,
+}
+
+/// Role played by this server in a layered (LSA) deployment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LsaRole {
+    /// Top node: places services on lower nodes and mounts them as `nos-lower` devices.
+    Top,
+    /// Lower node: serves the `nos-lsa` NETCONF extension to a top node.
+    Lower,
+}
+
+/// Validated `lsa:` section of the configuration. It never holds a secret: the credentials of the
+/// lower nodes live in the inventory of the top node (environment variables or encrypted records).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LsaConfig {
+    /// Role of this server.
+    pub role: LsaRole,
+    /// Path of the placement map (`lsa.yaml`); present exactly when the role is `top`.
+    pub map: Option<PathBuf>,
+    /// Timeout, in seconds, to open a NETCONF session to a lower node.
+    pub connect_timeout_s: u64,
+    /// Timeout, in seconds, of one request to a lower node.
+    pub request_timeout_s: u64,
+    /// Interval, in milliseconds, between two polls of a lower queue item.
+    pub poll_interval_ms: u64,
+    /// Whether `sync-from`, `check-sync` and `compare-config` also reach the devices of the lower
+    /// nodes when the caller does not choose.
+    pub deep_by_default: bool,
 }
 
 /// Validated J8 sections, with the cluster absent in standalone server mode.
@@ -349,6 +379,109 @@ struct DocumentJ4 {
     server: YamlServer,
     #[serde(default)]
     adapters: Option<AdaptersYaml>,
+    /// Kept as a generic value so that a secret key is refused with its own message before the
+    /// typed reading (see [`parse_lsa_section`]).
+    #[serde(default)]
+    lsa: Option<yaml_serde::Value>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LsaYaml {
+    role: String,
+    #[serde(default)]
+    map: Option<PathBuf>,
+    #[serde(default = "lsa_connect_timeout_default")]
+    connect_timeout_s: u64,
+    #[serde(default = "lsa_request_timeout_default")]
+    request_timeout_s: u64,
+    #[serde(default = "lsa_poll_interval_default")]
+    poll_interval_ms: u64,
+    #[serde(default)]
+    deep_by_default: bool,
+}
+
+fn lsa_connect_timeout_default() -> u64 {
+    10
+}
+
+fn lsa_request_timeout_default() -> u64 {
+    60
+}
+
+fn lsa_poll_interval_default() -> u64 {
+    500
+}
+
+/// Key names that can only hold a secret. The same family is refused in the placement map.
+fn lsa_forbidden_key(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "key"
+        || ["password", "secret", "token", "passphrase", "private_key"]
+            .iter()
+            .any(|forbidden| lower.contains(forbidden))
+}
+
+/// Looks for a secret key at any depth. Only the key name is reported, never a value.
+fn lsa_find_secret_key(value: &yaml_serde::Value) -> Option<String> {
+    match value {
+        yaml_serde::Value::Mapping(mapping) => {
+            for (key, inner) in mapping {
+                if let Some(name) = key.as_str()
+                    && lsa_forbidden_key(name)
+                {
+                    return Some(name.to_ascii_lowercase());
+                }
+                if let Some(found) = lsa_find_secret_key(inner) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        yaml_serde::Value::Sequence(items) => items.iter().find_map(lsa_find_secret_key),
+        _ => None,
+    }
+}
+
+/// Validates the `lsa:` section. Unknown keys and secrets are refused; the role `top` needs a map
+/// and the role `lower` has none (a lower node does not read the placement map).
+pub fn parse_lsa_section(value: &yaml_serde::Value) -> Result<LsaConfig> {
+    if let Some(name) = lsa_find_secret_key(value) {
+        bail!(
+            "lsa : la clé « {name} » est interdite : aucun secret dans la configuration (les identifiants des nœuds du bas vivent dans l'inventaire)"
+        );
+    }
+    let raw: LsaYaml = yaml_serde::from_value(value.clone()).context("lsa : section invalide")?;
+    let role = match raw.role.as_str() {
+        "top" => LsaRole::Top,
+        "lower" => LsaRole::Lower,
+        _ => bail!("lsa.role doit valoir top ou lower"),
+    };
+    match (role, &raw.map) {
+        (LsaRole::Top, None) => bail!("lsa.map est obligatoire avec le rôle top"),
+        (LsaRole::Top, Some(path)) if path.as_os_str().is_empty() => {
+            bail!("lsa.map ne peut pas être vide")
+        }
+        (LsaRole::Lower, Some(_)) => bail!("lsa.map est interdit avec le rôle lower"),
+        _ => {}
+    }
+    if !(1..=600).contains(&raw.connect_timeout_s) {
+        bail!("lsa.connect_timeout_s doit être compris entre 1 et 600");
+    }
+    if !(1..=3600).contains(&raw.request_timeout_s) {
+        bail!("lsa.request_timeout_s doit être compris entre 1 et 3600");
+    }
+    if !(10..=60_000).contains(&raw.poll_interval_ms) {
+        bail!("lsa.poll_interval_ms doit être compris entre 10 et 60000");
+    }
+    Ok(LsaConfig {
+        role,
+        map: raw.map,
+        connect_timeout_s: raw.connect_timeout_s,
+        request_timeout_s: raw.request_timeout_s,
+        poll_interval_ms: raw.poll_interval_ms,
+        deep_by_default: raw.deep_by_default,
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -956,8 +1089,10 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         .adapters
         .map(|section| adapters_checked(section, &base.data))
         .transpose()?;
+    let lsa = raw.lsa.as_ref().map(parse_lsa_section).transpose()?;
     Ok(ConfigurationJ4 {
         base,
+        lsa,
         restconf,
         netconf,
         cli,
@@ -1706,6 +1841,105 @@ pub fn verify_cache_outside_repository(path: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod lsa_config_tests {
+    use super::*;
+
+    fn section(text: &str) -> yaml_serde::Value {
+        yaml_serde::from_str(text).expect("YAML de test valide")
+    }
+
+    // exigence: NSO-HA-LSA-01
+    #[test]
+    fn lsa_wiring_config_top_with_defaults() {
+        let config = parse_lsa_section(&section("role: top\nmap: /etc/nos/lsa.yaml\n"))
+            .expect("section top valide");
+        assert_eq!(config.role, LsaRole::Top);
+        assert_eq!(config.map, Some(PathBuf::from("/etc/nos/lsa.yaml")));
+        assert_eq!(config.connect_timeout_s, 10);
+        assert_eq!(config.request_timeout_s, 60);
+        assert_eq!(config.poll_interval_ms, 500);
+        assert!(!config.deep_by_default);
+    }
+
+    // exigence: NSO-HA-LSA-04
+    #[test]
+    fn lsa_wiring_config_lower_has_no_map() {
+        let config = parse_lsa_section(&section("role: lower\n")).expect("section lower valide");
+        assert_eq!(config.role, LsaRole::Lower);
+        assert_eq!(config.map, None);
+        assert!(parse_lsa_section(&section("role: lower\nmap: lsa.yaml\n")).is_err());
+    }
+
+    // exigence: NSO-HA-LSA-01
+    #[test]
+    fn lsa_wiring_config_explicit_values_are_kept() {
+        let config = parse_lsa_section(&section(
+            "role: top\nmap: lsa.yaml\nconnect_timeout_s: 3\nrequest_timeout_s: 90\npoll_interval_ms: 250\ndeep_by_default: true\n",
+        ))
+        .expect("section valide");
+        assert_eq!(config.connect_timeout_s, 3);
+        assert_eq!(config.request_timeout_s, 90);
+        assert_eq!(config.poll_interval_ms, 250);
+        assert!(config.deep_by_default);
+    }
+
+    // exigence: NSO-HA-LSA-01
+    #[test]
+    fn lsa_wiring_config_invalid_sections_are_refused() {
+        for text in [
+            "role: middle\n",
+            "role: top\n",
+            "role: top\nmap: \"\"\n",
+            "map: lsa.yaml\n",
+            "role: top\nmap: lsa.yaml\nunknown_key: 1\n",
+            "role: top\nmap: lsa.yaml\nconnect_timeout_s: 0\n",
+            "role: top\nmap: lsa.yaml\nrequest_timeout_s: 100000\n",
+            "role: top\nmap: lsa.yaml\npoll_interval_ms: 1\n",
+            "role: top\nmap: lsa.yaml\ndeep_by_default: maybe\n",
+        ] {
+            assert!(
+                parse_lsa_section(&section(text)).is_err(),
+                "section acceptée à tort : {text}"
+            );
+        }
+    }
+
+    // exigence: BRIEF-SEC-1
+    #[test]
+    fn lsa_wiring_config_secret_is_refused_without_echoing_the_value() {
+        let error = parse_lsa_section(&section(
+            "role: top\nmap: lsa.yaml\nlower:\n  password: hunter2-secret-value\n",
+        ))
+        .expect_err("un secret doit être refusé");
+        let text = format!("{error:#}");
+        assert!(text.contains("password"));
+        assert!(!text.contains("hunter2"));
+        for key in [
+            "token",
+            "secret",
+            "key",
+            "private_key",
+            "passphrase",
+            "Password",
+        ] {
+            let document = section(&format!("role: top\nmap: lsa.yaml\n{key}: x\n"));
+            assert!(parse_lsa_section(&document).is_err(), "clé {key} acceptée");
+        }
+    }
+
+    // exigence: NSO-HA-LSA-01
+    #[test]
+    fn lsa_wiring_config_absent_section_leaves_the_document_unchanged() {
+        let document: DocumentJ4 =
+            yaml_serde::from_str("version: 1\n").expect("document sans section lsa");
+        assert!(document.lsa.is_none());
+        let document: DocumentJ4 =
+            yaml_serde::from_str("version: 1\nlsa:\n  role: lower\n").expect("document avec lsa");
+        assert!(document.lsa.is_some());
+    }
 }
 
 #[cfg(test)]
