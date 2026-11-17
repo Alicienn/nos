@@ -16,14 +16,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nos_testkit::client_netconf::{
-    ClientNetconf, OptionsEdition, ConnectionParameters, HostKeyPolicy, RpcResponse, Secret,
+    ClientNetconf, ConnectionParameters, HostKeyPolicy, OptionsEdition, RpcResponse, Secret,
     SessionNetconf,
 };
 use nos_testkit::sim_netconf::{
-    Authentication, ConfigSimulator, SimulatorHandle, Simulator, VersionBase,
-    ConfirmedCommitVersion,
+    Authentication, ConfigSimulator, ConfirmedCommitVersion, Simulator, SimulatorHandle,
+    VersionBase,
 };
-use nos_testkit::sim_store::{Datastore, NodeXml, LightSchema, TagError};
+use nos_testkit::sim_store::{Datastore, LightSchema, NodeXml, TagError};
 
 const NS_IF: &str = "urn:nos:test:ifs";
 const CAP_CANDIDATE: &str = "urn:ietf:params:netconf:capability:candidate:1.0";
@@ -166,7 +166,9 @@ impl SimTest {
     async fn fallback_1_0() -> SimTest {
         SimTest::start(true, |c| {
             c.manual_clock = true;
-            *c = c.clone().with_confirmed_commit(ConfirmedCommitVersion::V1_0);
+            *c = c
+                .clone()
+                .with_confirmed_commit(ConfirmedCommitVersion::V1_0);
         })
         .await
     }
@@ -194,10 +196,7 @@ impl SimTest {
             "configuration de test",
         )));
         setting(&mut config);
-        let sim = ok(
-            Simulator::start(config).await,
-            "démarrage du simulateur",
-        );
+        let sim = ok(Simulator::start(config).await, "démarrage du simulateur");
         SimTest {
             sim,
             user,
@@ -412,7 +411,9 @@ async fn confirmed_commit_announced() {
     let t = SimTest::j2().await;
     let s = t.session().await;
     assert!(
-        s.capabilities_server().iter().any(|c| c == CAP_CONFIRMED_11),
+        s.capabilities_server()
+            .iter()
+            .any(|c| c == CAP_CONFIRMED_11),
         "capacités annoncées : {:?}",
         s.capabilities_server()
     );

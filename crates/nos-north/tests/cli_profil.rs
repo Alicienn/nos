@@ -8,20 +8,20 @@ use std::collections::BTreeSet;
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use nos_data::tree::DataTree;
 use nos_data::codec_json::OperationTree;
+use nos_data::tree::DataTree;
 use nos_north::cli_interactive::session::SessionCli;
-use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
+use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
 use nos_north::netconf_server::session::TerminalParameters;
 use nos_north::tls::{
-    AccessAction, Authenticator, NorthboundTarget, Core, ListenersContext, Datastore,
-    NorthConfirmationState, FutureCore, Identity, InfoSession, ListenerLimits, Method,
-    NorthboundModification, NorthCommitOptions, OptionsProfilNord, NorthPlan, Listener, NorthboundCommitResult,
-    DeviceResult, NorthboundLock, ReadVersion,
+    AccessAction, Authenticator, Core, Datastore, DeviceResult, FutureCore, Identity, InfoSession,
+    Listener, ListenerLimits, ListenersContext, Method, NorthCommitOptions, NorthConfirmationState,
+    NorthPlan, NorthboundCommitResult, NorthboundLock, NorthboundModification, NorthboundTarget,
+    OptionsProfilNord, ReadVersion,
 };
+use nos_store::engine::{DeviceId, Timestamp};
 use nos_store::history_log::CommitSummary;
-use nos_store::engine::{Timestamp, DeviceId};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 // ---------------------------------------------------------------------------------- YANG model
 
@@ -287,10 +287,7 @@ impl Core for MockCore {
             .iter()
             .any(|(u, a)| *u == identity.name && *a == action);
         if is_denied {
-            Err(protocol_error(
-                ErrorLabel::AccessDenied,
-                "accès refusé",
-            ))
+            Err(protocol_error(ErrorLabel::AccessDenied, "accès refusé"))
         } else {
             Ok(())
         }
@@ -594,7 +591,7 @@ async fn cprof_droit_d_ecriture_refuse_aucun_appel_au_coeur() {
         .command("devices device sros1 generate-profile mon-profil")
         .await;
     assert!(
-        refused.contains("Erreur : accès refusé"),
+        refused.contains("Error: access denied"),
         "expected access denied message: {refused:?}"
     );
     assert!(bench.core.calls().is_empty(), "no call when denied");

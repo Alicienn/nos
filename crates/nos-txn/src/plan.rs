@@ -69,16 +69,16 @@
 use std::fmt;
 use std::str::FromStr;
 
-use nos_data::tree::{DataTree, IdDatastore};
-use nos_data::tree::{Position, NodeView};
 use nos_data::codec_xml::{EncodingOptions, encoder_edition_xml};
 use nos_data::defaults::{DefaultMode, explicit_form, reduced_form};
-use nos_data::diff::{Difference, ChangeKind, diff};
-use nos_data::merge::{Edition, DefaultOperation, apply_edition};
+use nos_data::diff::{ChangeKind, Difference, diff};
+use nos_data::merge::{DefaultOperation, Edition, apply_edition};
+use nos_data::tree::{DataTree, IdDatastore};
+use nos_data::tree::{NodeView, Position};
 use nos_data::validation::{OptionsValidation, Scope, validate};
 use nos_devices::inventory::Inventory;
-use nos_store::engine::{ConfigStored, DeviceId, Store, CommitNumber};
-use nos_yang::context::{YangContext, SchemaFingerprint};
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, Store};
+use nos_yang::context::{SchemaFingerprint, YangContext};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -86,8 +86,8 @@ use nos_connect::profile::EffectiveSettings;
 
 use crate::errors::TxnError;
 use crate::tracked::{
-    COMMIT_SCOPE, SYNC_CONTROL_SCOPE, UNLOCK_SCOPE, SEND_SCOPE,
-    VALIDATION_SCOPE, LOCK_SCOPE, IdTransaction,
+    COMMIT_SCOPE, IdTransaction, LOCK_SCOPE, SEND_SCOPE, SYNC_CONTROL_SCOPE, UNLOCK_SCOPE,
+    VALIDATION_SCOPE,
 };
 
 /// What we want to obtain on the device.
@@ -117,10 +117,9 @@ impl fmt::Debug for ModificationTarget {
     /// configuration values.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ModificationTarget::Wanted(b) => f
-                .debug_struct("Voulue")
-                .field("noeuds", &b.size())
-                .finish(),
+            ModificationTarget::Wanted(b) => {
+                f.debug_struct("Voulue").field("noeuds", &b.size()).finish()
+            }
             ModificationTarget::Edition(e) => f
                 .debug_struct("Edition")
                 .field("racines", &e.roots.len())
@@ -491,7 +490,7 @@ impl Plan {
     ///
     /// ```no_run
     /// # fn exemple(plan: &nos_txn::plan::Plan) {
-    /// let texte = plan.afficher();
+    /// let texte = plan.display();
     /// assert!(texte.starts_with("équipement : "));
     /// # }
     /// ```
@@ -714,8 +713,7 @@ pub fn prepare_plan(
         ModificationTarget::Wanted(tree) => tree,
         ModificationTarget::Edition(edition) => {
             let mut tree = base.tree.clone();
-            apply_edition(&mut tree, &edition, DefaultOperation::Merge)
-                .map_err(TxnError::Data)?;
+            apply_edition(&mut tree, &edition, DefaultOperation::Merge).map_err(TxnError::Data)?;
             tree
         }
     };
@@ -937,11 +935,7 @@ mod tests {
                 "lock",
                 LOCK_SCOPE,
             ),
-            (
-                PlanStep::CheckSync,
-                "get-config",
-                SYNC_CONTROL_SCOPE,
-            ),
+            (PlanStep::CheckSync, "get-config", SYNC_CONTROL_SCOPE),
             (
                 PlanStep::Edit(IdDatastore::Running),
                 "edit-config",
@@ -1141,9 +1135,7 @@ mod tests {
                         "/resume-ordre:regle[id='{id}']/{leaf}"
                     ))
                     .expect("chemin de donnée valide");
-                    tree
-                        .define_text(&path, &value)
-                        .expect("valeur valide");
+                    tree.define_text(&path, &value).expect("valeur valide");
                 }
             }
         }

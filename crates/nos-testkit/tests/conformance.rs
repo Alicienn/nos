@@ -16,21 +16,21 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use nos_testkit::conformance::{
-    DeviceAccess, ExpectedFragment, ObservedCapabilities, ProfilePath, VerificationTarget,
-    KitControl, ReportEntry, CertificationState, ProfileRegistryState, SyncState, FragmentKit,
-    DisplayedKind, ProfileIdentity, SECRET_WORDS, InformativeMeasures, ObservedModule, TargetNature,
-    ProofLevel, SupportLevel, DisplayedOperation, OperationsFragment, OptionsAudit,
-    ServerDriver, DisplayedPlan, SeenProfile, NotApplicableReason, ConformanceReport,
-    ApplicationResult, ConfirmedCommitResult, ControlResult, TargetSummary, ObservedSchema,
-    HumanSignature, DeviceProbe, RequestSource, TargetTransport, ValueToPath,
-    DisplayedValue, ExpectedValue, Verdict, apply_human_signature, audit,
-    compute_levels, canonical_xml, fingerprint_profile, profile_registry_state, execute_control,
-    mask_secrets, update_registry, plan_equal_request, request_equal_fragment,
+    ApplicationResult, CertificationState, ConfirmedCommitResult, ConformanceReport, ControlResult,
+    DeviceAccess, DeviceProbe, DisplayedKind, DisplayedOperation, DisplayedPlan, DisplayedValue,
+    ExpectedFragment, ExpectedValue, FragmentKit, HumanSignature, InformativeMeasures, KitControl,
+    NotApplicableReason, ObservedCapabilities, ObservedModule, ObservedSchema, OperationsFragment,
+    OptionsAudit, ProfileIdentity, ProfilePath, ProfileRegistryState, ProofLevel, ReportEntry,
+    RequestSource, SECRET_WORDS, SeenProfile, ServerDriver, SupportLevel, SyncState, TargetNature,
+    TargetSummary, TargetTransport, ValueToPath, Verdict, VerificationTarget,
+    apply_human_signature, audit, canonical_xml, compute_levels, execute_control,
+    fingerprint_profile, mask_secrets, plan_equal_request, profile_registry_state,
+    request_equal_fragment, update_registry,
 };
 use nos_testkit::sim_gnmi::{
-    ControlPath, SimulatedDecision, SetRequest, ControlItem, TestkitError, FutureKit,
-    UpdateControl, CapturedGnmiRequest, RpcGnmi, SecretGnmi, ControlValue,
-    TlsControlVerification, encode_set_request,
+    CapturedGnmiRequest, ControlItem, ControlPath, ControlValue, FutureKit, RpcGnmi, SecretGnmi,
+    SetRequest, SimulatedDecision, TestkitError, TlsControlVerification, UpdateControl,
+    encode_set_request,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -52,8 +52,7 @@ struct Folder(PathBuf);
 impl Folder {
     fn new() -> Result<Folder, std::io::Error> {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let path =
-            std::env::temp_dir().join(format!("nos-conformite-{}-{n}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("nos-conformite-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path)?;
         Ok(Folder(path))
@@ -510,10 +509,9 @@ impl State {
         let fake = self.d.plan_false_value && self.d.request_also_false;
         let request = request_since(ops, origin, fake)?;
         let bytes = encode_set_request(&request)?;
-        if let (Some(cur_path), false) = (
-            Self::first_invalid(ops, origin)?,
-            self.d.accepted_invalid,
-        ) {
+        if let (Some(cur_path), false) =
+            (Self::first_invalid(ops, origin)?, self.d.accepted_invalid)
+        {
             if self.d.not_atomic {
                 self.apply_ops(ops, origin, true)?;
             }
@@ -589,10 +587,7 @@ fn plan_from(
             operations.push(DisplayedOperation {
                 kind,
                 path: path(&op.path, origin)?,
-                value: Some(DisplayedValue::Json(falsify(
-                    &op.value,
-                    d.plan_false_value,
-                ))),
+                value: Some(DisplayedValue::Json(falsify(&op.value, d.plan_false_value))),
             });
         }
     }
@@ -885,20 +880,14 @@ impl DeviceProbe for FakeProbe {
     fn requests_received<'a>(&'a self) -> FutureKit<'a, Option<RequestSource>> {
         Box::pin(async move {
             if self.nature == TargetNature::TestkitSimulator {
-                Ok(Some(RequestSource::Gnmi(
-                    self.world.lock().log.clone(),
-                )))
+                Ok(Some(RequestSource::Gnmi(self.world.lock().log.clone())))
             } else {
                 Ok(None)
             }
         })
     }
 
-    fn modify_out_of_band<'a>(
-        &'a self,
-        text_path: &'a str,
-        value: &'a Value,
-    ) -> FutureKit<'a, ()> {
+    fn modify_out_of_band<'a>(&'a self, text_path: &'a str, value: &'a Value) -> FutureKit<'a, ()> {
         Box::pin(async move {
             let c = path(text_path, None)?;
             let mut e = self.world.lock();
@@ -965,7 +954,13 @@ fn test_options() -> OptionsAudit {
 
 impl Bench {
     fn gnmi(nature: TargetNature) -> Result<Bench, Box<dyn Error>> {
-        Bench::new(TargetTransport::Gnmi, nature, "banc-gnmi", GNMI_PROFILE, true)
+        Bench::new(
+            TargetTransport::Gnmi,
+            nature,
+            "banc-gnmi",
+            GNMI_PROFILE,
+            true,
+        )
     }
 
     fn netconf(nature: TargetNature, profile_yaml: &str) -> Result<Bench, Box<dyn Error>> {
@@ -1241,7 +1236,8 @@ async fn k01_control_format_invalid() -> Res {
     assert_eq!(bench.seen.name, "banc-gnmi");
     assert_eq!(bench.seen.transports.len(), 1);
     assert_eq!(
-        bench.seen
+        bench
+            .seen
             .transports
             .first()
             .map(|t| t.type_transport.as_str()),
@@ -1297,11 +1293,7 @@ async fn k01_control_format_invalid() -> Res {
         write(bench.root(), "profil.yaml", text)?;
         let r = bench.audit().await?;
         let first = r.checks().first().map(|c| (c.control, c.verdict));
-        assert_eq!(
-            first,
-            Some((KitControl::Kit01, Verdict::Failed)),
-            "{name}"
-        );
+        assert_eq!(first, Some((KitControl::Kit01, Verdict::Failed)), "{name}");
         // The failure of KIT-01 stops everything: the other checks are absent.
         assert_eq!(r.checks().len(), 1, "{name}");
         assert_eq!(r.exit_code(), 1, "{name}");
@@ -1437,7 +1429,11 @@ async fn k03_control_incoherent_capabilities() -> Res {
     let nc = Bench::netconf(TargetNature::ImageBuilder, NETCONF_PROFILE)?;
     let r = nc.control(KitControl::Kit03).await?;
     assert_eq!(r.verdict, Verdict::Succeeded);
-    nc.set(|e| e.capabilities.capabilities.retain(|c| !c.contains("candidate")));
+    nc.set(|e| {
+        e.capabilities
+            .capabilities
+            .retain(|c| !c.contains("candidate"))
+    });
     let r = nc.control(KitControl::Kit03).await?;
     assert_eq!(r.verdict, Verdict::Failed);
     Ok(())
@@ -1749,7 +1745,10 @@ fn k06b_comparison_plan_request_and_fragment() -> Res {
 
     // Masked value: never accepted without comparison to the value of the fragment.
     let masked = plan_nominal(op, DisplayedValue::Masked)?;
-    assert_eq!(plan_equal_request(&masked, &received, &fragment, op), Ok(()));
+    assert_eq!(
+        plan_equal_request(&masked, &received, &fragment, op),
+        Ok(())
+    );
     assert!(plan_equal_request(&masked, &other, &fragment, op).is_err());
     let empty_fragment = OperationsFragment::default();
     assert!(plan_equal_request(&masked, &received, &empty_fragment, op).is_err());
@@ -1910,7 +1909,10 @@ async fn k09_control_confirmed_commit_missing() -> Res {
     // Profile without confirmed commit: function not declared (does not count as a missing check).
     let without = Bench::netconf(
         TargetNature::ImageBuilder,
-        &NETCONF_PROFILE.replace("  confirmed_commit: { timeout_s: 120, persist: false }\n", ""),
+        &NETCONF_PROFILE.replace(
+            "  confirmed_commit: { timeout_s: 120, persist: false }\n",
+            "",
+        ),
     )?;
     assert!(!without.seen.confirmed_commit);
     let r = without.control(KitControl::Kit09).await?;
@@ -2155,11 +2157,7 @@ async fn n01_community_status_on_simulator() -> Res {
     let report = bench.audit().await?;
     // The 14 checks, in order; no failure; the only "not applicable" are undeclared functions
     // (a missing check would bring the level back to `community` for another reason).
-    let codes: Vec<String> = report
-        .checks()
-        .iter()
-        .map(|c| c.control.code())
-        .collect();
+    let codes: Vec<String> = report.checks().iter().map(|c| c.control.code()).collect();
     let expected_all: Vec<String> = KitControl::all().iter().map(KitControl::code).collect();
     assert_eq!(codes, expected_all);
     for c in report.checks() {
@@ -2269,9 +2267,9 @@ async fn n03_status_certified_requires_signature() -> Res {
     let fingerprint = fingerprint_profile(&bench.profile)?;
     update_registry(&registry, &report)?;
     let v = read_registry(&registry)?;
-    let entry = v["profils"]["banc-gnmi"].clone();
-    assert_eq!(entry["niveau"], json!("communautaire"));
-    assert_eq!(entry["proposition"]["niveau"], json!("certifie"));
+    let entry = v["profiles"]["banc-gnmi"].clone();
+    assert_eq!(entry["level"], json!("communautaire"));
+    assert_eq!(entry["proposition"]["level"], json!("certifie"));
     assert_eq!(entry["proposition"]["en_attente_signature"], json!(true));
     assert_eq!(
         entry["proposition"]["rapport_sha256"],
@@ -2328,19 +2326,18 @@ async fn n03_status_certified_requires_signature() -> Res {
     assert_eq!(std::fs::read(&registry)?, prior);
     // Profile modified since the audit: a correct signature does not certify it.
     write(bench.root(), "ajout-apres-audit.txt", "modification\n")?;
-    assert!(apply_human_signature(&registry, &bench.profile, &signature, &authorized_list).is_err());
+    assert!(
+        apply_human_signature(&registry, &bench.profile, &signature, &authorized_list).is_err()
+    );
     assert_eq!(std::fs::read(&registry)?, prior);
     std::fs::remove_file(bench.root().join("ajout-apres-audit.txt"))?;
 
     // Complete signature by an authorized person: `certifie`, signature recorded, proposal withdrawn.
     apply_human_signature(&registry, &bench.profile, &signature, &authorized_list)?;
     let v = read_registry(&registry)?;
-    let entry = v["profils"]["banc-gnmi"].clone();
-    assert_eq!(entry["niveau"], json!("certifie"));
-    assert_eq!(
-        entry["signature_humaine"]["signataire"],
-        json!("Camille Test")
-    );
+    let entry = v["profiles"]["banc-gnmi"].clone();
+    assert_eq!(entry["level"], json!("certifie"));
+    assert_eq!(entry["signature_humaine"]["signer"], json!("Camille Test"));
     assert_eq!(
         entry["signature_humaine"]["fingerprint_profile"],
         json!(fingerprint)
@@ -2356,9 +2353,9 @@ async fn n03_status_certified_requires_signature() -> Res {
     let new = bench.audit().await?;
     update_registry(&registry, &new)?;
     let v = read_registry(&registry)?;
-    assert_eq!(v["profils"]["banc-gnmi"]["niveau"], json!("certifie"));
+    assert_eq!(v["profiles"]["banc-gnmi"]["level"], json!("certifie"));
     assert_eq!(
-        v["profils"]["banc-gnmi"]["signature_humaine"]["signataire"],
+        v["profiles"]["banc-gnmi"]["signature_humaine"]["signer"],
         json!("Camille Test")
     );
 
@@ -2371,9 +2368,7 @@ async fn n03_status_certified_requires_signature() -> Res {
     assert_eq!(read_data.signer, "Camille Test");
     assert_eq!(read_data.fingerprint_report, "d".repeat(64));
     assert!(HumanSignature::from_yaml(&format!("{yaml}champ_inconnu: 1\n")).is_err());
-    assert!(
-        HumanSignature::from_yaml(&yaml.replace("signer: \"Camille Test\"\n", "")).is_err()
-    );
+    assert!(HumanSignature::from_yaml(&yaml.replace("signer: \"Camille Test\"\n", "")).is_err());
     Ok(())
 }
 
@@ -2402,10 +2397,7 @@ async fn n04_mandatory_failure_lowers_status() -> Res {
 
     // Pure function: each mandatory check failing, on each kind.
     for nature in THREE_KINDS {
-        for c in KitControl::all()
-            .into_iter()
-            .filter(KitControl::mandatory)
-        {
+        for c in KitControl::all().into_iter().filter(KitControl::mandatory) {
             let list = with_verdict(all_succeeded(), c, Verdict::Failed);
             let levels = compute_levels(nature, &list, false);
             assert_eq!(
@@ -2486,19 +2478,11 @@ fn n05_control_missing_or_partial_lowers_status() -> Res {
     // Partial audit: the registry is not touched (nothing is granted).
     assert_eq!(
         compute_levels(TargetNature::ImageBuilder, &all_succeeded(), true),
-        (
-            SupportLevel::Community,
-            None,
-            CertificationState::NoneEntry
-        )
+        (SupportLevel::Community, None, CertificationState::NoneEntry)
     );
     assert_eq!(
         compute_levels(TargetNature::RealHardware, &all_succeeded(), true),
-        (
-            SupportLevel::Community,
-            None,
-            CertificationState::NoneEntry
-        )
+        (SupportLevel::Community, None, CertificationState::NoneEntry)
     );
     Ok(())
 }
@@ -2698,10 +2682,10 @@ fn r02_update_registry_targeted() -> Res {
     update_registry(&registry, &report)?;
     let v = read_registry(&registry)?;
     assert_eq!(v["version_format"], json!(1));
-    let g = v["profils"]["gamma-profil"].clone();
-    assert_eq!(g["niveau"], json!("simulateur"));
+    let g = v["profiles"]["gamma-profil"].clone();
+    assert_eq!(g["level"], json!("simulateur"));
     assert_eq!(g["fingerprint_profile"], json!(fingerprint));
-    assert_eq!(g["cible"], json!("image-constructeur"));
+    assert_eq!(g["target"], json!("image-constructeur"));
     assert_eq!(g["a_revalider"], json!(false));
     assert_eq!(g["controles"]["reussis"], json!(13));
     assert_eq!(g["controles"]["echoues"], json!(0));
@@ -2725,15 +2709,15 @@ fn r02_update_registry_targeted() -> Res {
     update_registry(&populated, &report)?;
     let after = read_registry(&populated)?;
     assert_eq!(
-        after["profils"]["alpha-profil"],
-        prior["profils"]["alpha-profil"]
+        after["profiles"]["alpha-profil"],
+        prior["profiles"]["alpha-profil"]
     );
     assert_eq!(
-        after["profils"]["beta-profil"],
-        prior["profils"]["beta-profil"]
+        after["profiles"]["beta-profil"],
+        prior["profiles"]["beta-profil"]
     );
     assert_eq!(
-        after["profils"]["gamma-profil"]["niveau"],
+        after["profiles"]["gamma-profil"]["level"],
         json!("simulateur")
     );
     let file = std::fs::read_to_string(&populated)?;
@@ -2752,12 +2736,12 @@ fn r02_update_registry_targeted() -> Res {
     update_registry(&populated, &report)?;
     let still = read_registry(&populated)?;
     assert_eq!(
-        still["profils"]["alpha-profil"],
-        prior["profils"]["alpha-profil"]
+        still["profiles"]["alpha-profil"],
+        prior["profiles"]["alpha-profil"]
     );
     assert_eq!(
-        still["profils"]["gamma-profil"],
-        after["profils"]["gamma-profil"]
+        still["profiles"]["gamma-profil"],
+        after["profiles"]["gamma-profil"]
     );
     // Atomic write: no temporary file remains beside the registry.
     let mut names: Vec<String> = std::fs::read_dir(folder.path())?
@@ -2889,9 +2873,9 @@ fn r03_invalidation_on_fingerprint_change() -> Res {
     );
     let bogus = folder.path().join("faux.yaml");
     let text = yaml_registry(&[registry_entry("profil-a", "certifie", &e1, true)]).replacen(
-        &format!("fingerprint_profile: \"{e1}\"\n      empreinte_rapport"),
+        &format!("fingerprint_profile: \"{e1}\"\n      fingerprint_report"),
         &format!(
-            "fingerprint_profile: \"{}\"\n      empreinte_rapport",
+            "fingerprint_profile: \"{}\"\n      fingerprint_report",
             "7".repeat(64)
         ),
         1,
@@ -2988,16 +2972,7 @@ fn r04_json_report_edit_refused() -> Res {
     );
     let mut double = all_succeeded();
     double.push(outcome(KitControl::Kit01, Verdict::Succeeded));
-    assert!(
-        report_summary(
-            "p",
-            &fingerprint,
-            TargetNature::ImageBuilder,
-            double,
-            false
-        )
-        .is_err()
-    );
+    assert!(report_summary("p", &fingerprint, TargetNature::ImageBuilder, double, false).is_err());
     assert!(ConformanceReport::from_json("pas du json").is_err());
 
     // Markdown: title, the 14 checks.
@@ -3024,7 +2999,10 @@ fn r04_json_report_edit_refused() -> Res {
     };
     let other = ConformanceReport::build(other_entry)?;
     assert!(is_sha256(&report.fingerprint_proposed()?));
-    assert_eq!(report.fingerprint_proposed()?, other.fingerprint_proposed()?);
+    assert_eq!(
+        report.fingerprint_proposed()?,
+        other.fingerprint_proposed()?
+    );
     let succeeded = report_summary(
         "p",
         &fingerprint,
@@ -3032,7 +3010,10 @@ fn r04_json_report_edit_refused() -> Res {
         all_succeeded(),
         false,
     )?;
-    assert_ne!(report.fingerprint_proposed()?, succeeded.fingerprint_proposed()?);
+    assert_ne!(
+        report.fingerprint_proposed()?,
+        succeeded.fingerprint_proposed()?
+    );
     Ok(())
 }
 
@@ -3087,13 +3068,13 @@ fn r05_registry_rules_of_level() -> Res {
     let prior = read_registry(&signed)?;
     update_registry(&signed, &sim_failure)?;
     assert_eq!(
-        read_registry(&signed)?["profils"]["p"],
-        prior["profils"]["p"]
+        read_registry(&signed)?["profiles"]["p"],
+        prior["profiles"]["p"]
     );
     let new = folder.path().join("neuf.yaml");
     update_registry(&new, &sim_failure)?;
     assert_eq!(
-        read_registry(&new)?["profils"]["p"]["niveau"],
+        read_registry(&new)?["profiles"]["p"]["level"],
         json!("communautaire")
     );
 
@@ -3111,8 +3092,8 @@ fn r05_registry_rules_of_level() -> Res {
         yaml_registry(&[registry_entry("p", "certifie", &e, true)]),
     )?;
     update_registry(&lower, &image_failure)?;
-    let p = read_registry(&lower)?["profils"]["p"].clone();
-    assert_eq!(p["niveau"], json!("communautaire"));
+    let p = read_registry(&lower)?["profiles"]["p"].clone();
+    assert_eq!(p["level"], json!("communautaire"));
     assert!(p.get("signature_humaine").is_none_or(Value::is_null));
 
     // Image that succeeds: a `certifie` with the same fingerprint stays
@@ -3123,17 +3104,17 @@ fn r05_registry_rules_of_level() -> Res {
         yaml_registry(&[registry_entry("p", "certifie", &e, true)]),
     )?;
     update_registry(&guard, &image_ok("p", &e)?)?;
-    let p = read_registry(&guard)?["profils"]["p"].clone();
-    assert_eq!(p["niveau"], json!("certifie"));
-    assert_eq!(p["signature_humaine"]["signataire"], json!("Camille Test"));
+    let p = read_registry(&guard)?["profiles"]["p"].clone();
+    assert_eq!(p["level"], json!("certifie"));
+    assert_eq!(p["signature_humaine"]["signer"], json!("Camille Test"));
     let change = folder.path().join("change.yaml");
     std::fs::write(
         &change,
         yaml_registry(&[registry_entry("p", "certifie", &e, true)]),
     )?;
     update_registry(&change, &image_ok("p", &other)?)?;
-    let p = read_registry(&change)?["profils"]["p"].clone();
-    assert_eq!(p["niveau"], json!("simulateur"));
+    let p = read_registry(&change)?["profiles"]["p"].clone();
+    assert_eq!(p["level"], json!("simulateur"));
     assert_eq!(p["fingerprint_profile"], json!(other));
     assert!(p.get("signature_humaine").is_none_or(Value::is_null));
 
@@ -3147,9 +3128,9 @@ fn r05_registry_rules_of_level() -> Res {
         yaml_registry(&[registry_entry("p", "simulateur", &e, false)]),
     )?;
     update_registry(&propose, &hardware)?;
-    let p = read_registry(&propose)?["profils"]["p"].clone();
-    assert_eq!(p["niveau"], json!("simulateur"));
-    assert_eq!(p["proposition"]["niveau"], json!("certifie"));
+    let p = read_registry(&propose)?["profiles"]["p"].clone();
+    assert_eq!(p["level"], json!("simulateur"));
+    assert_eq!(p["proposition"]["level"], json!("certifie"));
     assert_eq!(p["proposition"]["en_attente_signature"], json!(true));
     // Real hardware that fails: lowered to `community`.
     let hardware_failure = report_summary(
@@ -3160,8 +3141,8 @@ fn r05_registry_rules_of_level() -> Res {
         false,
     )?;
     update_registry(&propose, &hardware_failure)?;
-    let p = read_registry(&propose)?["profils"]["p"].clone();
-    assert_eq!(p["niveau"], json!("communautaire"));
+    let p = read_registry(&propose)?["profiles"]["p"].clone();
+    assert_eq!(p["level"], json!("communautaire"));
 
     // Unknown format version, or unreadable YAML: error, file unchanged.
     for (name, content) in [

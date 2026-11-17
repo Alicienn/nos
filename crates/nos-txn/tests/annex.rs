@@ -27,30 +27,30 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::DeviceSession;
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, ExchangeObserver,
+    Capabilities, ClientNetconf, Connector, ExchangeObserver, NetconfConnector,
 };
-use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::{DataTree, IdDatastore};
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, IdDatastore};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 use nos_devices::sync::sync_from;
-use nos_store::history_log::{LogFilter, CommitSummary};
-use nos_store::engine::{ConfigStored, Timestamp, DeviceId, Store, CommitNumber};
-use nos_testkit::sim_behaviors::{Trigger, Effect, OperationStep, Failure, Repetition};
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, Store, Timestamp};
+use nos_store::history_log::{CommitSummary, LogFilter};
+use nos_testkit::sim_behaviors::{Effect, Failure, OperationStep, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
+    Authentication as AuthSim, ConfigSimulator, Direction, ModuleYang, Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema, TagError};
+use nos_testkit::sim_store::{Datastore, LightSchema, NS_NETCONF_BASE, NodeXml, TagError};
 use nos_txn::errors::TxnError;
+use nos_txn::locks::LockManager;
 use nos_txn::plan::ModificationTarget;
 use nos_txn::transaction::{
-    TransactionContext, DeviceProvider, Clock, OptionsTransaction, TransactionReport,
-    TransactionResult, Transaction,
+    Clock, DeviceProvider, OptionsTransaction, Transaction, TransactionContext, TransactionReport,
+    TransactionResult,
 };
-use nos_txn::locks::LockManager;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const NS: &str = "urn:nos:wp325t";
 const MODULE_NAME: &str = "nos-wp325t";
@@ -261,11 +261,13 @@ impl DeviceProvider for BenchProvider {
 
     fn settings(&self, device: &Device) -> Result<EffectiveSettings, TxnError> {
         match Capabilities::from_uris(&device.capabilities) {
-            Ok(c) => self.profile.effective_settings(&c).map_err(|_| {
-                TxnError::DeviceNotSynchronized {
-                    device: device.id.clone(),
-                }
-            }),
+            Ok(c) => {
+                self.profile
+                    .effective_settings(&c)
+                    .map_err(|_| TxnError::DeviceNotSynchronized {
+                        device: device.id.clone(),
+                    })
+            }
             Err(_) => Err(TxnError::DeviceNotSynchronized {
                 device: device.id.clone(),
             }),
@@ -439,12 +441,7 @@ impl Bench {
             )
             .with_port(port);
             ok(
-                Inventory::on(&store).add(
-                    eq,
-                    &profile_names,
-                    "alice",
-                    Timestamp(DEPARTURE_MS),
-                ),
+                Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
                 "déclaration de l'équipement",
             );
             sims.insert(spec.name.clone(), sim);
@@ -457,10 +454,7 @@ impl Bench {
         for (i, spec) in specs.iter().enumerate() {
             let id = ok(DeviceId::new(&spec.name), "identifiant");
             let eq = present(
-                ok(
-                    Inventory::on(&store).obtain(&id),
-                    "obtenir l'équipement",
-                ),
+                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
                 "équipement déclaré",
             );
             ok(
@@ -534,7 +528,10 @@ impl Bench {
         let mut t = Transaction::new_value();
         for (name, desired) in requested {
             ok(
-                t.modify(self.id(name), ModificationTarget::Wanted(self.tree(desired))),
+                t.modify(
+                    self.id(name),
+                    ModificationTarget::Wanted(self.tree(desired)),
+                ),
                 "modifier",
             );
         }
@@ -572,11 +569,10 @@ impl Bench {
 
     /// Commits written since the start of the testbed, from oldest to newest.
     fn commits(&self) -> Vec<CommitSummary> {
-        let mut commits: Vec<CommitSummary> =
-            ok(self.store.log(&LogFilter::default()), "journal")
-                .into_iter()
-                .filter(|c| c.number_value > self.base)
-                .collect();
+        let mut commits: Vec<CommitSummary> = ok(self.store.log(&LogFilter::default()), "journal")
+            .into_iter()
+            .filter(|c| c.number_value > self.base)
+            .collect();
         commits.reverse();
         commits
     }
@@ -923,7 +919,10 @@ async fn txn_annex_none_and_plan_empty_nothing_to_do() {
         return;
     };
     let bench = Bench::create(ids, specs(2)).await;
-    let txn = bench.transaction(&[("r1", config_departure()), ("r2", config_departure())], &[]);
+    let txn = bench.transaction(
+        &[("r1", config_departure()), ("r2", config_departure())],
+        &[],
+    );
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -1044,16 +1043,15 @@ async fn txn_annex_removal() {
     };
     let bench = Bench::create(ids, specs(1)).await;
     ok(
-        bench.store
-            .validate_commit(nos_store::engine::NewCommit {
-                author: "alice".to_owned(),
-                message: "annexe de départ".to_owned(),
-                timestamp: Timestamp(DEPARTURE_MS + 10),
-                changes: vec![nos_store::engine::DeviceChange::Annex {
-                    key: "k".to_owned(),
-                    bytes: Some(b"ancien".to_vec()),
-                }],
-            }),
+        bench.store.validate_commit(nos_store::engine::NewCommit {
+            author: "alice".to_owned(),
+            message: "annexe de départ".to_owned(),
+            timestamp: Timestamp(DEPARTURE_MS + 10),
+            changes: vec![nos_store::engine::DeviceChange::Annex {
+                key: "k".to_owned(),
+                bytes: Some(b"ancien".to_vec()),
+            }],
+        }),
         "annexe de départ",
     );
     assert_eq!(bench.annex("k"), Some(b"ancien".to_vec()));
@@ -1155,10 +1153,7 @@ async fn txn_annex_absent_if_local_validation_refused() {
     let mut txn = bench.transaction(&[("r1", config_of("nouvelle-r1"))], &[("k", Some(b"v"))]);
     // r2: the copy plus the container `probe` without its mandatory leaf `threshold`
     let mut invalid = bench.copy("r2").tree.clone();
-    let path = ok(
-        DataPath::parse("/nos-wp325t:sonde"),
-        "chemin de la sonde",
-    );
+    let path = ok(DataPath::parse("/nos-wp325t:sonde"), "chemin de la sonde");
     ok(invalid.create(&path), "création de la sonde");
     ok(
         txn.modify(bench.id("r2"), ModificationTarget::Wanted(invalid)),

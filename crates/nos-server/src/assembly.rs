@@ -11,53 +11,49 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use anyhow::{Context, Result};
 use nos_compat::loader::load_folder_tolerant;
 use nos_compat::ncs_models::NcsModelSource;
-use nos_connect::netconf_client::{Connector, NetconfConnector, DeviceSession};
-use nos_connect::profile::{DeviceProfile, ProfileRegistry, ModelSource};
+use nos_connect::netconf_client::{Connector, DeviceSession, NetconfConnector};
+use nos_connect::profile::{DeviceProfile, ModelSource, ProfileRegistry};
 use nos_connect::schemas::CacheSchemas;
 use nos_data::tree::DataTree;
-use nos_data::xpath::{XPathContext, Expression, Prefixes};
+use nos_data::xpath::{Expression, Prefixes, XPathContext};
 use nos_devices::drifts::DriftReport;
 use nos_devices::errors::DeviceError;
 use nos_devices::identifiers::MasterKey;
 use nos_devices::inventory::{Device, Inventory};
 use nos_devices::sync::SyncReport;
 use nos_north::commands::{
-    PackageState, HistoryFilter, LinePath, ServiceList, Engine, ServicesEngine,
-    TransactionsEngine, ChangeNature,
+    ChangeNature, Engine, HistoryFilter, LinePath, PackageState, ServiceList, ServicesEngine,
+    TransactionsEngine,
 };
 use nos_north::errors::NorthError;
-use nos_services::cycle::{CycleServices, CycleEntry, TransactionExecutor, OperationService};
+use nos_services::cycle::{CycleEntry, CycleServices, OperationService, TransactionExecutor};
 use nos_services::memory::{
-    AnnexesService, ServiceLoading, DevicesState, ServiceFreshness, MemoryStorage,
+    AnnexesService, DevicesState, MemoryStorage, ServiceFreshness, ServiceLoading,
 };
-use nos_services::memory::{
-    IdInstance, ServiceMemory, DATA_ANNEX_PREFIX, MEMORY_ANNEX_PREFIX,
-};
-use nos_services::preview::{
-    PreviewOptions, make_preview, render_changes,
-};
+use nos_services::memory::{DATA_ANNEX_PREFIX, IdInstance, MEMORY_ANNEX_PREFIX, ServiceMemory};
+use nos_services::preview::{PreviewOptions, make_preview, render_changes};
 use nos_services::servicepoint::ServicePointRegistry;
 use nos_services::servicepoint::{Implementation, ServiceCallback};
 use nos_services::template::Template;
 use nos_services::template::evaluation::{
-    TemplateContext, Effects, SchemasProvider as FournisseurSchemasService,
+    Effects, SchemasProvider as FournisseurSchemasService, TemplateContext,
 };
+use nos_store::engine::{CommitNumber, DeviceId, Store, StoreOptions, Timestamp};
 use nos_store::format::SchemasProvider;
 use nos_store::history_log::TimeFilter;
-use nos_store::history_log::{DetailCommit, LogFilter, CommitSummary};
-use nos_store::engine::{Timestamp, DeviceId, Store, CommitNumber, StoreOptions};
+use nos_store::history_log::{CommitSummary, DetailCommit, LogFilter};
 use nos_store::returned::PrepareReturn;
-use nos_txn::application::{OptionsApplication, ApplicationReport};
-use nos_txn::confirmed::{OptionsConfirmation, ConfirmationReport};
-use nos_txn::plan::{ModificationTarget, PlanFingerprint, Plan};
+use nos_txn::application::{ApplicationReport, OptionsApplication};
+use nos_txn::confirmed::{ConfirmationReport, OptionsConfirmation};
+use nos_txn::locks::{LockGuard, LockManager};
+use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint};
 use nos_txn::tracked::UnfinishedTransaction;
 use nos_txn::transaction::{
-    ReturnTarget, TransactionContext, DeviceProvider, Clock, SystemClock,
-    OptionsTransaction, TransactionSettings, Transaction, ReturnVerifier,
+    Clock, DeviceProvider, OptionsTransaction, ReturnTarget, ReturnVerifier, SystemClock,
+    Transaction, TransactionContext, TransactionSettings,
 };
-use nos_txn::locks::{LockGuard, LockManager};
+use nos_yang::context::{ContextBuilder, SchemaFingerprint, YangContext};
 use nos_yang::library::{Conformance, ModuleEntry, ModuleSet};
-use nos_yang::context::{ContextBuilder, YangContext, SchemaFingerprint};
 use serde::Deserialize;
 use tracing::Instrument as _;
 
@@ -257,12 +253,9 @@ impl ServerCore {
                     .schema_server
                     .node(&path.to_string())
                     .is_ok_and(|n| n.is_config())
-                    && schema
-                        .node(&path.to_string())
-                        .is_ok_and(|n| n.is_config())
+                    && schema.node(&path.to_string()).is_ok_and(|n| n.is_config())
                 {
-                    tree
-                        .define_text(&path, &value.canonical_form())
+                    tree.define_text(&path, &value.canonical_form())
                         .map_err(|e| NorthError::Data(Box::new(e)))?;
                 }
             }
@@ -299,10 +292,7 @@ impl ServerCore {
         Ok(candidates.entry(id.clone()).or_insert(state).clone())
     }
 
-    fn verify_candidate_lock(
-        &self,
-        identity: &nos_north::tls::Identity,
-    ) -> Result<(), NorthError> {
+    fn verify_candidate_lock(&self, identity: &nos_north::tls::Identity) -> Result<(), NorthError> {
         if let Some(holder) = self
             .northbound_locks
             .lock()
@@ -368,8 +358,8 @@ fn action_result_sync(
     device: &DeviceId,
     outcome: bool,
 ) -> Result<Option<nos_data::codec_json::OperationTree>, NorthError> {
-    use nos_data::path::{DataPath, Step, Predicate};
-    use nos_data::codec_json::{OperationTree, NodeOperation, OperationDirection};
+    use nos_data::codec_json::{NodeOperation, OperationDirection, OperationTree};
+    use nos_data::path::{DataPath, Predicate, Step};
     use nos_yang::schema::NodeKind;
 
     let schema_path = DataPath::from_steps(
@@ -433,7 +423,7 @@ fn action_result_compares(
     entry: &nos_data::codec_json::OperationTree,
     text: String,
 ) -> Option<nos_data::codec_json::OperationTree> {
-    use nos_data::codec_json::{OperationTree, NodeOperation, OperationDirection};
+    use nos_data::codec_json::{NodeOperation, OperationDirection, OperationTree};
     use nos_yang::schema::NodeKind;
 
     let schema_path = nos_data::path::DataPath::from_steps(
@@ -477,10 +467,7 @@ impl nos_north::tls::Core for ServerCore {
         Arc::clone(&self.schema_server)
     }
 
-    fn schema_device(
-        &self,
-        id: &DeviceId,
-    ) -> nos_north::tls::FutureCore<'_, Arc<YangContext>> {
+    fn schema_device(&self, id: &DeviceId) -> nos_north::tls::FutureCore<'_, Arc<YangContext>> {
         let id = id.clone();
         let start = std::time::Instant::now();
         Box::pin(async move {
@@ -542,8 +529,7 @@ impl nos_north::tls::Core for ServerCore {
                                             .node(&path.to_string())
                                             .is_ok_and(|schema| schema.is_config())
                                     {
-                                        tree
-                                            .define_text(&path, &value.canonical_form())
+                                        tree.define_text(&path, &value.canonical_form())
                                             .map_err(|e| NorthError::Data(Box::new(e)))?;
                                     }
                                 }
@@ -556,9 +542,7 @@ impl nos_north::tls::Core for ServerCore {
                     return self.read_server_tree().await.map(Some);
                 };
                 match version {
-                    nos_north::tls::ReadVersion::Current => {
-                        self.server.read_config(id, None).await
-                    }
+                    nos_north::tls::ReadVersion::Current => self.server.read_config(id, None).await,
                     nos_north::tls::ReadVersion::Commit(number_value) => {
                         self.server.read_config(id, Some(number_value)).await
                     }
@@ -606,8 +590,7 @@ impl nos_north::tls::Core for ServerCore {
                         ] {
                             let path = nos_data::path::DataPath::parse(path)
                                 .map_err(|e| NorthError::Data(Box::new(e)))?;
-                            tree
-                                .define_text(&path, &value)
+                            tree.define_text(&path, &value)
                                 .map_err(|e| NorthError::Data(Box::new(e)))?;
                         }
                         Ok(Some(tree))
@@ -877,8 +860,7 @@ impl nos_north::tls::Core for ServerCore {
                         let expected_base = candidates
                             .get(&device.plan.device)
                             .and_then(|state| state.base);
-                        if expected_base.unwrap_or(CommitNumber(0)) != device.plan.version_base
-                        {
+                        if expected_base.unwrap_or(CommitNumber(0)) != device.plan.version_base {
                             return Err(candidate_expired_error());
                         }
                     }
@@ -1006,8 +988,7 @@ impl nos_north::tls::Core for ServerCore {
                         if tree.fingerprint_schema() == state.tree.fingerprint_schema() {
                             state.tree = tree;
                         } else {
-                            let mut converted =
-                                DataTree::new(Arc::clone(state.tree.schema()));
+                            let mut converted = DataTree::new(Arc::clone(state.tree.schema()));
                             for (path, node) in tree.browse() {
                                 if let Some(value) = node.value()
                                     && converted
@@ -1360,9 +1341,8 @@ impl nos_north::tls::Core for ServerCore {
             match name.as_str() {
                 "sync-from" => {
                     self.keep_cluster_write()?;
-                    let id = id.ok_or_else(|| {
-                        unconnected_operation_error("sync-from sans équipement")
-                    })?;
+                    let id =
+                        id.ok_or_else(|| unconnected_operation_error("sync-from sans équipement"))?;
                     self.server.sync_from(&id, &identity.name).await?;
                     action_result_sync(&entry, &id, true)
                 }
@@ -1630,10 +1610,9 @@ impl ServerCore {
             succeeded: true,
         };
         match request {
-            DeviceRequest::Declare(record) => self
-                .server
-                .declare_device_cli(record, &author)
-                .map(simple),
+            DeviceRequest::Declare(record) => {
+                self.server.declare_device_cli(record, &author).map(simple)
+            }
             DeviceRequest::Remove(id) => {
                 let number_value = Engine::remove_device(&engine, &id, &author).await?;
                 Ok(simple(format!("{id} : retiré (commit {number_value})\n")))
@@ -1645,9 +1624,7 @@ impl ServerCore {
                 .map(simple),
             DeviceRequest::SyncFrom(id) => execute_text(&engine, &id, "sync-from").await,
             DeviceRequest::CheckSync(id) => execute_text(&engine, &id, "check-sync").await,
-            DeviceRequest::CompareConfig(id) => {
-                execute_text(&engine, &id, "compare-config").await
-            }
+            DeviceRequest::CompareConfig(id) => execute_text(&engine, &id, "compare-config").await,
         }
     }
 }
@@ -1672,7 +1649,11 @@ async fn execute_text(
 
 impl Server {
     fn profile_names(&self) -> Vec<String> {
-        self.profiles.names().into_iter().map(str::to_owned).collect()
+        self.profiles
+            .names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Adds the device (address, profile and credentials required; host key to be fetched later) or
@@ -1682,15 +1663,12 @@ impl Server {
         record: nos_north::tls::NorthDeviceRecord,
         author: &str,
     ) -> Result<String, NorthError> {
-        use nos_devices::inventory::{DeviceModification, CredentialsSource};
+        use nos_devices::inventory::{CredentialsSource, DeviceModification};
         let error = |e: DeviceError| NorthError::Device(Box::new(e));
         let inventory = Inventory::on(&self.store);
         let profiles = self.profile_names();
         let source =
-            |(user, password): (String, String)| CredentialsSource::Environment {
-                user,
-                password,
-            };
+            |(user, password): (String, String)| CredentialsSource::Environment { user, password };
         let id = record.id.clone();
         if inventory.obtain(&id).map_err(error)?.is_none() {
             let (Some(address), Some(profile), Some(identifiers)) =
@@ -1743,7 +1721,8 @@ impl Server {
     ) -> Result<String, NorthError> {
         use nos_connect::errors::ConnectionError;
         use nos_connect::netconf_transport::{
-            Authentication, SshTarget, TransportTimeouts, Secret, TransportNetconf, HostVerification,
+            Authentication, HostVerification, Secret, SshTarget, TransportNetconf,
+            TransportTimeouts,
         };
         use nos_devices::inventory::DeviceModification;
         let error = |e: DeviceError| NorthError::Device(Box::new(e));
@@ -1759,20 +1738,21 @@ impl Server {
             HostVerification::Fingerprint(FINGERPRINT_TO_RECOVER.to_owned()),
         );
         target.port = device.port;
-        let received_entry = match TransportNetconf::connect_ssh(&target, TransportTimeouts::default()).await
-        {
-            Err(e) => match e.cause() {
-                ConnectionError::HostKeyRefused {
-                    fingerprint_received, ..
-                } => fingerprint_received.clone(),
-                _ => return Err(error(DeviceError::from_connection(id.clone(), e))),
-            },
-            Ok(_) => {
-                return Err(device_cli_error(format!(
-                    "{id} : la clé d'hôte n'a pas pu être lue"
-                )));
-            }
-        };
+        let received_entry =
+            match TransportNetconf::connect_ssh(&target, TransportTimeouts::default()).await {
+                Err(e) => match e.cause() {
+                    ConnectionError::HostKeyRefused {
+                        fingerprint_received,
+                        ..
+                    } => fingerprint_received.clone(),
+                    _ => return Err(error(DeviceError::from_connection(id.clone(), e))),
+                },
+                Ok(_) => {
+                    return Err(device_cli_error(format!(
+                        "{id} : la clé d'hôte n'a pas pu être lue"
+                    )));
+                }
+            };
         if received_entry == device.fingerprint_host {
             return Ok(format!("{id} : clé d'hôte inchangée {received_entry}\n"));
         }
@@ -1913,9 +1893,7 @@ impl Server {
             Arc::new(CallbackTraceAdapter(callback));
         self.services_registry
             .record_external_callback(point, callback)
-            .map_err(|error| {
-                anyhow::anyhow!("enregistrement du point de service {point}: {error}")
-            })
+            .map_err(|error| anyhow::anyhow!("enregistrement du point de service {point}: {error}"))
     }
 
     /// Opens the NOS store in the configured data directory.
@@ -1953,11 +1931,7 @@ impl Server {
         } else {
             std::collections::BTreeMap::new()
         };
-        Self::open_with_registry(
-            configuration,
-            admit_community_profiles,
-            &support_levels,
-        )
+        Self::open_with_registry(configuration, admit_community_profiles, &support_levels)
     }
 
     /// Opens the server with the admission policy and the levels read from a J5 registry.
@@ -1978,10 +1952,7 @@ impl Server {
                 StoreOptions::default(),
             )
             .with_context(|| {
-                format!(
-                    "ouverture du magasin dans {}",
-                    configuration.data.display()
-                )
+                format!("ouverture du magasin dans {}", configuration.data.display())
             })?,
         );
         let audit_log = nos_store::audit::AuditLog::open(
@@ -2074,8 +2045,7 @@ impl Server {
     }
 
     fn schema_fingerprint_path(&self, fingerprint: &SchemaFingerprint) -> PathBuf {
-        self.folder_libraries()
-            .join(format!("{fingerprint}.xml"))
+        self.folder_libraries().join(format!("{fingerprint}.xml"))
     }
 
     fn record_schema(
@@ -2088,11 +2058,13 @@ impl Server {
         let canonical_form = {
             let mut state = self.lock_schemas();
             let ctx = Arc::clone(
-                state.by_fingerprint
+                state
+                    .by_fingerprint
                     .entry(fingerprint)
                     .or_insert_with(|| Arc::clone(&schema)),
             );
-            state.by_device
+            state
+                .by_device
                 .insert(id.clone(), (capabilities.clone(), Arc::clone(&ctx)));
             ctx
         };
@@ -2152,7 +2124,12 @@ impl Server {
         let profile = self.profiles.obtain(&eq.profile).ok_or_else(|| {
             Box::new(DeviceError::UnknownProfile {
                 profile: eq.profile.clone(),
-                known_items: self.profiles.names().into_iter().map(str::to_owned).collect(),
+                known_items: self
+                    .profiles
+                    .names()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
             })
         })?;
         Ok((eq, profile))
@@ -2248,13 +2225,12 @@ impl Server {
             return Ok(self.record_schema(&eq.id, eq.capabilities.clone(), ctx));
         }
 
-        let builder =
-            ContextBuilder::from_set(&set, &self.cache).map_err(|source| {
-                Box::new(DeviceError::Models {
-                    device: eq.id.clone(),
-                    source,
-                })
-            })?;
+        let builder = ContextBuilder::from_set(&set, &self.cache).map_err(|source| {
+            Box::new(DeviceError::Models {
+                device: eq.id.clone(),
+                source,
+            })
+        })?;
         let compile = builder.compile().map_err(|source| {
             Box::new(DeviceError::Models {
                 device: eq.id.clone(),
@@ -2270,16 +2246,11 @@ impl Server {
         id: &DeviceId,
         author: &str,
     ) -> Result<Arc<YangContext>, NorthError> {
-        let (eq, profile) = self
-            .device_and_profile(id)
-            .map_err(NorthError::Device)?;
+        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
         let target = Inventory::ssh_target(&eq).map_err(|e| NorthError::Device(Box::new(e)))?;
         let connector = NetconfConnector::per_profile(profile.clone());
         let mut session = connector.open(&target, None).await.map_err(|e| {
-            NorthError::Device(Box::new(DeviceError::from_connection(
-                eq.id.clone(),
-                e,
-            )))
+            NorthError::Device(Box::new(DeviceError::from_connection(eq.id.clone(), e)))
         })?;
 
         let caps = session.capabilities().all_of_them.clone();
@@ -2318,20 +2289,16 @@ impl Server {
         id: &DeviceId,
         author: &str,
     ) -> Result<SyncReport, NorthError> {
-        let (eq, profile) = self
-            .device_and_profile(id)
-            .map_err(NorthError::Device)?;
+        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
         let target = Inventory::ssh_target(&eq).map_err(|e| NorthError::Device(Box::new(e)))?;
         let connector = NetconfConnector::per_profile(profile.clone());
         let mut session = connector.open(&target, None).await.map_err(|e| {
-            NorthError::Device(Box::new(DeviceError::from_connection(
-                eq.id.clone(),
-                e,
-            )))
+            NorthError::Device(Box::new(DeviceError::from_connection(eq.id.clone(), e)))
         })?;
 
         let caps_session = session.capabilities().all_of_them.clone();
-        let schema_already_ready = if !eq.capabilities.is_empty() && eq.capabilities == caps_session {
+        let schema_already_ready = if !eq.capabilities.is_empty() && eq.capabilities == caps_session
+        {
             self.obtain_or_rebuild_schema(&eq, profile).ok()
         } else {
             None
@@ -2341,13 +2308,8 @@ impl Server {
             Some(ctx) => ctx,
             None => {
                 let mut cache = self.cache.clone();
-                match nos_devices::sync::load_models(
-                    &eq.id,
-                    &mut session,
-                    profile,
-                    &mut cache,
-                )
-                .await
+                match nos_devices::sync::load_models(&eq.id, &mut session, profile, &mut cache)
+                    .await
                 {
                     Ok(ctx) => ctx,
                     Err(e) => {
@@ -2426,25 +2388,18 @@ impl Server {
         Ok(report)
     }
 
-    async fn verify_internal_drifts(
-        &self,
-        id: &DeviceId,
-    ) -> Result<DriftReport, NorthError> {
-        let (eq, profile) = self
-            .device_and_profile(id)
-            .map_err(NorthError::Device)?;
+    async fn verify_internal_drifts(&self, id: &DeviceId) -> Result<DriftReport, NorthError> {
+        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
 
         let schema = match self.obtain_or_rebuild_schema(&eq, profile) {
             Ok(s) => s,
             Err(e) if matches!(*e, DeviceError::UnknownCapabilities { .. }) => {
-                let empty = ContextBuilder::new()
-                    .compile()
-                    .map_err(|source| {
-                        NorthError::Device(Box::new(DeviceError::Models {
-                            device: eq.id.clone(),
-                            source,
-                        }))
-                    })?;
+                let empty = ContextBuilder::new().compile().map_err(|source| {
+                    NorthError::Device(Box::new(DeviceError::Models {
+                        device: eq.id.clone(),
+                        source,
+                    }))
+                })?;
                 Arc::new(empty)
             }
             Err(e) => return Err(NorthError::Device(e)),
@@ -2461,15 +2416,12 @@ impl Server {
         id: &DeviceId,
         version: Option<CommitNumber>,
     ) -> Result<Option<DataTree>, NorthError> {
-        let (eq, profile) = self
-            .device_and_profile(id)
-            .map_err(NorthError::Device)?;
+        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
 
         let schema = match self.obtain_or_rebuild_schema(&eq, profile) {
             Ok(s) => s,
             Err(e)
-                if version.is_none()
-                    && matches!(*e, DeviceError::UnknownCapabilities { .. }) =>
+                if version.is_none() && matches!(*e, DeviceError::UnknownCapabilities { .. }) =>
             {
                 return Ok(None);
             }
@@ -2494,9 +2446,7 @@ impl Server {
         id: &DeviceId,
         target: ModificationTarget,
     ) -> Result<Plan, NorthError> {
-        let (eq, profile) = self
-            .device_and_profile(id)
-            .map_err(NorthError::Device)?;
+        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
         let settings = eq
             .offline_settings(profile)
             .map_err(|e| NorthError::Device(Box::new(e)))?;
@@ -2574,15 +2524,15 @@ impl Server {
 
         let path_borrowed = self.schema_fingerprint_path(fingerprint);
         if let Ok(bytes) = std::fs::read(&path_borrowed)
-            && let Ok(set) =
-                ModuleSet::from_library_xml(&bytes, "ietf-datastores:running")
+            && let Ok(set) = ModuleSet::from_library_xml(&bytes, "ietf-datastores:running")
             && let Ok(builder) = ContextBuilder::from_set(&set, &self.cache)
             && let Ok(compile) = builder.compile()
         {
             let ctx = Arc::new(compile);
             let mut state = self.lock_schemas();
             let canonical_form = Arc::clone(
-                state.by_fingerprint
+                state
+                    .by_fingerprint
                     .entry(ctx.fingerprint())
                     .or_insert_with(|| Arc::clone(&ctx)),
             );
@@ -2637,22 +2587,24 @@ impl Server {
             .by_package
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        schemas.values().chain(packages.values()).find_map(|schema| {
-            fn find_it(node: nos_yang::schema::NodeSchema<'_>, point: &str) -> bool {
-                if node.service_point().as_deref() == Some(point) {
-                    return true;
+        schemas
+            .values()
+            .chain(packages.values())
+            .find_map(|schema| {
+                fn find_it(node: nos_yang::schema::NodeSchema<'_>, point: &str) -> bool {
+                    if node.service_point().as_deref() == Some(point) {
+                        return true;
+                    }
+                    node.children_data()
+                        .into_iter()
+                        .any(|child| find_it(child, point))
                 }
-                node
-                    .children_data()
+                schema
+                    .roots()
                     .into_iter()
-                    .any(|child| find_it(child, point))
-            }
-            schema
-                .roots()
-                .into_iter()
-                .any(|root| find_it(root, point))
-                .then(|| Arc::clone(schema))
-        })
+                    .any(|root| find_it(root, point))
+                    .then(|| Arc::clone(schema))
+            })
     }
 
     fn point_instance(&self, instance: &IdInstance) -> Option<String> {
@@ -2918,9 +2870,7 @@ impl Server {
             let id = DeviceId::new(&name).map_err(|e| NorthError::Usage {
                 message: e.to_string(),
             })?;
-            let (record, profile) = self
-                .device_and_profile(&id)
-                .map_err(NorthError::Device)?;
+            let (record, profile) = self.device_and_profile(&id).map_err(NorthError::Device)?;
             let schema_device = self
                 .obtain_or_rebuild_schema(&record, profile)
                 .map_err(NorthError::Device)?;
@@ -3002,16 +2952,12 @@ impl Server {
             .unwrap_or_else(PoisonError::into_inner) = Some(plan_service.memory_after().clone());
         let report = outcome.report;
         let version = match report.as_ref().map(|report| &report.outcome) {
-            Some(nos_txn::transaction::TransactionResult::WasApplied { version }) => {
-                Some(*version)
-            }
+            Some(nos_txn::transaction::TransactionResult::WasApplied { version }) => Some(*version),
             _ => None,
         };
         Ok(nos_north::commands::ServiceReport {
             version,
-            devices: report
-                .map(|report| report.devices)
-                .unwrap_or_default(),
+            devices: report.map(|report| report.devices).unwrap_or_default(),
         })
     }
 
@@ -3073,9 +3019,7 @@ impl Server {
             let id = DeviceId::new(&device).map_err(|e| NorthError::Usage {
                 message: e.to_string(),
             })?;
-            let (record, profile) = self
-                .device_and_profile(&id)
-                .map_err(NorthError::Device)?;
+            let (record, profile) = self.device_and_profile(&id).map_err(NorthError::Device)?;
             let schema_device = self
                 .obtain_or_rebuild_schema(&record, profile)
                 .map_err(NorthError::Device)?;
@@ -3096,10 +3040,7 @@ impl Server {
                         )))
                     })?
                     .map_err(|e| {
-                        NorthError::Device(Box::new(DeviceError::from_connection(
-                            id.clone(),
-                            e,
-                        )))
+                        NorthError::Device(Box::new(DeviceError::from_connection(id.clone(), e)))
                     })?;
             let settings = match session.settings() {
                 Some(settings) => settings.clone(),
@@ -3110,12 +3051,7 @@ impl Server {
             let read_timeout = profile.timeouts.response;
             let outcome = tokio::time::timeout(
                 read_timeout,
-                nos_devices::sync::read_device_config(
-                    &id,
-                    &mut session,
-                    &settings,
-                    &schema_device,
-                ),
+                nos_devices::sync::read_device_config(&id, &mut session, &settings, &schema_device),
             )
             .await
             .map_err(|_| {
@@ -3134,20 +3070,18 @@ impl Server {
                 match closing {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => {
-                        return Err(NorthError::Device(Box::new(
-                            DeviceError::from_connection(id, e),
-                        )));
+                        return Err(NorthError::Device(Box::new(DeviceError::from_connection(
+                            id, e,
+                        ))));
                     }
                     Err(_) => {
-                        return Err(NorthError::Device(Box::new(
-                            DeviceError::from_connection(
-                                id,
-                                nos_connect::errors::ConnectionError::TimeoutExceeded {
-                                    operation: "close-session".to_owned(),
-                                    duration: close_timeout,
-                                },
-                            ),
-                        )));
+                        return Err(NorthError::Device(Box::new(DeviceError::from_connection(
+                            id,
+                            nos_connect::errors::ConnectionError::TimeoutExceeded {
+                                operation: "close-session".to_owned(),
+                                duration: close_timeout,
+                            },
+                        ))));
                     }
                 }
             }
@@ -3291,8 +3225,7 @@ impl MemoryStorage for Server {
                 .read_annex(&key)
                 .map_err(|e| memory_storage_error(e.to_string()))?
                 .ok_or_else(|| memory_storage_error(format!("annexe absente : {key}")))?;
-            let text =
-                String::from_utf8(bytes).map_err(|e| memory_storage_error(e.to_string()))?;
+            let text = String::from_utf8(bytes).map_err(|e| memory_storage_error(e.to_string()))?;
             data.insert(id, text);
         }
         let memory = ServiceMemory::since_annexes(&memories)?;
@@ -3372,10 +3305,9 @@ impl TransactionExecutor for Server {
     ) -> Result<nos_txn::transaction::PlanTransaction, nos_txn::errors::TxnError> {
         let connector = NetconfConnector::new();
         let clock = SystemClock;
-        let context =
-            TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
-                .with_audit(&self.audit_log)
-                .with_settings(self.settings.clone());
+        let context = TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
+            .with_audit(&self.audit_log)
+            .with_settings(self.settings.clone());
         transaction.schedule(&context, options).inspect(|plan| {
             tracing::Span::current().record("transaction_id", plan.id.to_string());
         })
@@ -3388,11 +3320,9 @@ impl TransactionExecutor for Server {
         options: &OptionsTransaction,
         _annexes: &AnnexesService,
         freshness: &ServiceFreshness,
-    ) -> Result<nos_txn::transaction::TransactionReport, nos_services::errors::ServiceError>
-    {
+    ) -> Result<nos_txn::transaction::TransactionReport, nos_services::errors::ServiceError> {
         for (name, expected) in &freshness.copies {
-            let id =
-                DeviceId::new(name).map_err(|e| memory_storage_error(e.to_string()))?;
+            let id = DeviceId::new(name).map_err(|e| memory_storage_error(e.to_string()))?;
             let record = Inventory::on(&self.store)
                 .obtain(&id)
                 .map_err(|e| memory_storage_error(e.to_string()))?
@@ -3435,10 +3365,7 @@ impl TransactionExecutor for Server {
         let key = if std::env::var_os(nos_devices::identifiers::MASTER_KEY_VARIABLE).is_some()
             || std::env::var_os(nos_devices::identifiers::MASTER_KEY_FILE_VARIABLE).is_some()
         {
-            Some(
-                MasterKey::from_environment()
-                    .map_err(|e| memory_storage_error(e.to_string()))?,
-            )
+            Some(MasterKey::from_environment().map_err(|e| memory_storage_error(e.to_string()))?)
         } else {
             None
         };
@@ -3462,8 +3389,7 @@ impl TransactionExecutor for Server {
         options: &OptionsTransaction,
         annexes: &AnnexesService,
         freshness: &ServiceFreshness,
-    ) -> Result<nos_txn::transaction::TransactionReport, nos_services::errors::ServiceError>
-    {
+    ) -> Result<nos_txn::transaction::TransactionReport, nos_services::errors::ServiceError> {
         for (key, expected) in &freshness.annexes {
             let present = self
                 .store
@@ -3529,10 +3455,7 @@ fn read_service_file(file: &Path, refuse_link: bool) -> Result<String, String> {
         .read_to_end(&mut bytes)
         .map_err(|error| format!("{} : lecture impossible : {error}", file.display()))?;
     if bytes.len() as u64 > SERVICE_FILE_LIMIT {
-        return Err(format!(
-            "{} : dépasse la limite de lecture",
-            file.display()
-        ));
+        return Err(format!("{} : dépasse la limite de lecture", file.display()));
     }
     String::from_utf8(bytes)
         .map_err(|error| format!("{} : UTF-8 invalide : {error}", file.display()))
@@ -3612,15 +3535,12 @@ fn load_services(
                             Some("yang") => nos_yang::context::FormatSource::Yang,
                             Some("yin") => nos_yang::context::FormatSource::Yin,
                             _ => {
-                                failure = Some(format!(
-                                    "extension YANG invalide : {}",
-                                    file.display()
-                                ));
+                                failure =
+                                    Some(format!("extension YANG invalide : {}", file.display()));
                                 break;
                             }
                         };
-                        let current =
-                            std::mem::replace(&mut builder, ContextBuilder::new());
+                        let current = std::mem::replace(&mut builder, ContextBuilder::new());
                         match current.add_module_text(&content, format) {
                             Ok(next) => builder = next,
                             Err(error) => {
@@ -3897,10 +3817,7 @@ impl ServiceCallback for CallbackFromSubstitute {
                 effects.extend_from_slice(output.effects());
             }
         }
-        if let Some(device) = seen_devices
-            .difference(&matching_devices)
-            .next()
-        {
+        if let Some(device) = seen_devices.difference(&matching_devices).next() {
             return Err(nos_services::errors::ServiceError::CallbackFailed {
                 point: self.substitute.service_point.clone(),
                 reason: format!("l'équipement {device} ne correspond à aucun profil de règle"),
@@ -4012,12 +3929,11 @@ impl ServicesEngine for Server {
                 .map_err(|e| NorthError::Storage(Box::new(e)))?;
             for key in keys {
                 if let Some(instance) = key.strip_prefix("service_donnees/") {
-                    let path =
-                        nos_data::path::DataPath::parse(instance).map_err(|e| {
-                            NorthError::Usage {
-                                message: e.to_string(),
-                            }
-                        })?;
+                    let path = nos_data::path::DataPath::parse(instance).map_err(|e| {
+                        NorthError::Usage {
+                            message: e.to_string(),
+                        }
+                    })?;
                     let value_key = instance_key(&path).unwrap_or_else(|| instance.to_owned());
                     let instance_id = IdInstance::from_path(&path);
                     let servicepoint = self.point_instance(&instance_id);
@@ -4106,8 +4022,8 @@ impl ServicesEngine for Server {
                 .map_err(|e| NorthError::Service(Box::new(e)))?;
             let instance = find_instance_by_key(&memory, point, key, &self.schemas_services)
                 .ok_or_else(|| NorthError::Usage {
-                message: "instance de service inconnue".to_owned(),
-            })?;
+                    message: "instance de service inconnue".to_owned(),
+                })?;
             let modifications = if inverse {
                 memory.inverse_modifications(&instance)
             } else {
@@ -4255,10 +4171,8 @@ impl nos_north::commands::UsersEngine for Server {
         &self,
     ) -> impl std::future::Future<Output = Result<Vec<String>, NorthError>> + Send {
         std::future::ready(
-            nos_north::users::UserBase::open(
-                &self.data.join("utilisateurs.json"),
-            )
-            .map(|base| base.list_entries()),
+            nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+                .map(|base| base.list_entries()),
         )
     }
 
@@ -4267,10 +4181,8 @@ impl nos_north::commands::UsersEngine for Server {
         name: &str,
         password: &str,
     ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
-        let outcome = nos_north::users::UserBase::open(
-            &self.data.join("utilisateurs.json"),
-        )
-        .and_then(|mut base| base.create(name, password));
+        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+            .and_then(|mut base| base.create(name, password));
         std::future::ready(outcome)
     }
 
@@ -4278,10 +4190,8 @@ impl nos_north::commands::UsersEngine for Server {
         &self,
         name: &str,
     ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
-        let outcome = nos_north::users::UserBase::open(
-            &self.data.join("utilisateurs.json"),
-        )
-        .and_then(|mut base| base.delete(name));
+        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+            .and_then(|mut base| base.delete(name));
         std::future::ready(outcome)
     }
 
@@ -4290,10 +4200,8 @@ impl nos_north::commands::UsersEngine for Server {
         name: &str,
         password: &str,
     ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
-        let outcome = nos_north::users::UserBase::open(
-            &self.data.join("utilisateurs.json"),
-        )
-        .and_then(|mut base| base.change_password(name, password));
+        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+            .and_then(|mut base| base.change_password(name, password));
         std::future::ready(outcome)
     }
 
@@ -4302,10 +4210,8 @@ impl nos_north::commands::UsersEngine for Server {
         name: &str,
         openssh_key: &str,
     ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
-        let outcome = nos_north::users::UserBase::open(
-            &self.data.join("utilisateurs.json"),
-        )
-        .and_then(|mut base| base.add_public_key(name, openssh_key));
+        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+            .and_then(|mut base| base.add_public_key(name, openssh_key));
         std::future::ready(outcome)
     }
 
@@ -4314,10 +4220,8 @@ impl nos_north::commands::UsersEngine for Server {
         name: &str,
         fingerprint: &str,
     ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
-        let outcome = nos_north::users::UserBase::open(
-            &self.data.join("utilisateurs.json"),
-        )
-        .and_then(|mut base| base.delete_public_key(name, fingerprint));
+        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+            .and_then(|mut base| base.delete_public_key(name, fingerprint));
         std::future::ready(outcome)
     }
 
@@ -4326,10 +4230,8 @@ impl nos_north::commands::UsersEngine for Server {
         name: &str,
     ) -> impl std::future::Future<Output = Result<Vec<String>, NorthError>> + Send {
         std::future::ready(
-            nos_north::users::UserBase::open(
-                &self.data.join("utilisateurs.json"),
-            )
-            .and_then(|base| base.public_keys(name)),
+            nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+                .and_then(|base| base.public_keys(name)),
         )
     }
 }
@@ -4439,11 +4341,14 @@ impl nos_north::commands::PackagesEngine for Server {
                 .into_iter()
                 .filter(|p| vm_modified.contains(p.vm.name()))
             {
-                let _ = self.services_registry.remove_external_callback(&point.point);
+                let _ = self
+                    .services_registry
+                    .remove_external_callback(&point.point);
             }
             for vm in report.vm_to_stop.iter().chain(&report.vm_to_relaunch) {
                 let id = nos_compat::python_bridge::IdVm::new(vm);
-                bridge.stop_vm(&id)
+                bridge
+                    .stop_vm(&id)
                     .await
                     .map_err(|error| NorthError::Packages {
                         reason: error.to_string(),
@@ -4460,7 +4365,8 @@ impl nos_north::commands::PackagesEngine for Server {
                 .into_iter()
                 .filter(|d| vms_to_launch.contains(&d.name))
             {
-                bridge.launch_vm(definition)
+                bridge
+                    .launch_vm(definition)
                     .await
                     .map_err(|error| NorthError::Packages {
                         reason: error.to_string(),
@@ -4505,32 +4411,34 @@ impl nos_north::commands::PackagesEngine for Server {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         std::future::ready(
-            bridge.map(|bridge| {
-                bridge.vms_state()
-                    .into_iter()
-                    .map(|vm| nos_north::commands::VmSummary {
-                        name: vm.id.name().to_owned(),
-                        status: vm.status.text().to_owned(),
-                        relaunches: vm.relaunches,
-                        packages: vm.packages,
-                        last_error: vm
-                            .last_error
-                            .map(|e| format!("{} ({})", e.class_name, e.message)),
-                        components: vm
-                            .components
-                            .into_iter()
-                            .map(|c| nos_north::commands::VmComponentSummary {
-                                package: c.package,
-                                class_name: c.class_name,
-                                status: c.status.text().to_owned(),
-                            })
-                            .collect(),
-                    })
-                    .collect()
-            })
-            .ok_or_else(|| NorthError::Packages {
-                reason: "serveur non démarré".to_owned(),
-            }),
+            bridge
+                .map(|bridge| {
+                    bridge
+                        .vms_state()
+                        .into_iter()
+                        .map(|vm| nos_north::commands::VmSummary {
+                            name: vm.id.name().to_owned(),
+                            status: vm.status.text().to_owned(),
+                            relaunches: vm.relaunches,
+                            packages: vm.packages,
+                            last_error: vm
+                                .last_error
+                                .map(|e| format!("{} ({})", e.class_name, e.message)),
+                            components: vm
+                                .components
+                                .into_iter()
+                                .map(|c| nos_north::commands::VmComponentSummary {
+                                    package: c.package,
+                                    class_name: c.class_name,
+                                    status: c.status.text().to_owned(),
+                                })
+                                .collect(),
+                        })
+                        .collect()
+                })
+                .ok_or_else(|| NorthError::Packages {
+                    reason: "serveur non démarré".to_owned(),
+                }),
         )
     }
 }
@@ -4632,7 +4540,12 @@ impl Engine for Server {
         device: Device,
         author: &str,
     ) -> impl std::future::Future<Output = Result<CommitNumber, NorthError>> + Send {
-        let profiles: Vec<String> = self.profiles.names().into_iter().map(str::to_owned).collect();
+        let profiles: Vec<String> = self
+            .profiles
+            .names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         std::future::ready(
             Inventory::on(&self.store)
                 .add(device, &profiles, author, now())
@@ -4698,27 +4611,22 @@ impl Engine for Server {
         author: &str,
         reason: &str,
     ) -> impl std::future::Future<Output = Result<Vec<CommitNumber>, NorthError>> + Send {
-        let res = nos_txn::tracked::close_transactions_unfinished(
-            &self.store,
-            id,
-            author,
-            now(),
-            reason,
-        )
-        .map(|commits| {
-            // `sync_from` has already called `close_transactions_unfinished` (idempotent
-            // operation) and recorded the closed commits in `recent_closures`. When
-            // `Command::SyncFrom` calls `close_transactions` with the reason `"sync-from <id>"`,
-            // this second call finds nothing more to close (`commits.is_empty()`) and is given
-            // `recent_closures` so that the CLI output reports the closed transactions.
-            let recent_entries = self.lock_schemas().recent_closures.remove(id);
-            if commits.is_empty() && reason.starts_with("sync-from ") {
-                recent_entries.unwrap_or_default()
-            } else {
-                commits
-            }
-        })
-        .map_err(|e| NorthError::Transaction(Box::new(e)));
+        let res =
+            nos_txn::tracked::close_transactions_unfinished(&self.store, id, author, now(), reason)
+                .map(|commits| {
+                    // `sync_from` has already called `close_transactions_unfinished` (idempotent
+                    // operation) and recorded the closed commits in `recent_closures`. When
+                    // `Command::SyncFrom` calls `close_transactions` with the reason `"sync-from <id>"`,
+                    // this second call finds nothing more to close (`commits.is_empty()`) and is given
+                    // `recent_closures` so that the CLI output reports the closed transactions.
+                    let recent_entries = self.lock_schemas().recent_closures.remove(id);
+                    if commits.is_empty() && reason.starts_with("sync-from ") {
+                        recent_entries.unwrap_or_default()
+                    } else {
+                        commits
+                    }
+                })
+                .map_err(|e| NorthError::Transaction(Box::new(e)));
         std::future::ready(res)
     }
 
@@ -4793,14 +4701,16 @@ impl Engine for Server {
 }
 
 impl DeviceProvider for Server {
-    fn schema(
-        &self,
-        device: &Device,
-    ) -> Result<Arc<YangContext>, nos_txn::errors::TxnError> {
+    fn schema(&self, device: &Device) -> Result<Arc<YangContext>, nos_txn::errors::TxnError> {
         let profile = self.profiles.obtain(&device.profile).ok_or_else(|| {
             nos_txn::errors::TxnError::Device(Box::new(DeviceError::UnknownProfile {
                 profile: device.profile.clone(),
-                known_items: self.profiles.names().into_iter().map(str::to_owned).collect(),
+                known_items: self
+                    .profiles
+                    .names()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
             }))
         })?;
         self.obtain_or_rebuild_schema(device, profile)
@@ -4814,7 +4724,12 @@ impl DeviceProvider for Server {
         let profile = self.profiles.obtain(&device.profile).ok_or_else(|| {
             nos_txn::errors::TxnError::Device(Box::new(DeviceError::UnknownProfile {
                 profile: device.profile.clone(),
-                known_items: self.profiles.names().into_iter().map(str::to_owned).collect(),
+                known_items: self
+                    .profiles
+                    .names()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
             }))
         })?;
         device
@@ -4954,10 +4869,9 @@ impl TransactionsEngine for Server {
     ) -> Result<ConfirmationReport, NorthError> {
         let connector = NetconfConnector::new();
         let clock = SystemClock;
-        let mut ctx =
-            TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
-                .with_audit(&self.audit_log)
-                .with_settings(self.settings.clone());
+        let mut ctx = TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
+            .with_audit(&self.audit_log)
+            .with_settings(self.settings.clone());
         let key = optional_master_key()?;
         if let Some(key) = key.as_ref() {
             ctx = ctx.with_master_key(key);
@@ -4993,11 +4907,8 @@ impl TransactionsEngine for Server {
         Output = Result<Vec<nos_txn::confirmed::ConfirmationInProgress>, NorthError>,
     > + Send {
         std::future::ready(
-            nos_txn::confirmed::confirmations_state(
-                &self.store,
-                Timestamp(SystemClock.now().0),
-            )
-            .map_err(|e| NorthError::Transaction(Box::new(e))),
+            nos_txn::confirmed::confirmations_state(&self.store, Timestamp(SystemClock.now().0))
+                .map_err(|e| NorthError::Transaction(Box::new(e))),
         )
     }
 
@@ -5008,11 +4919,10 @@ impl TransactionsEngine for Server {
     ) -> Result<nos_txn::transaction::ResumptionReport, NorthError> {
         let connector = NetconfConnector::new();
         let clock = SystemClock;
-        let mut ctx =
-            TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
-                .with_audit(&self.audit_log)
-                .with_settings(self.settings.clone())
-                .with_return_verifier(self);
+        let mut ctx = TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
+            .with_audit(&self.audit_log)
+            .with_settings(self.settings.clone())
+            .with_return_verifier(self);
         let key = optional_master_key()?;
         if let Some(key) = key.as_ref() {
             ctx = ctx.with_master_key(key);
@@ -5066,14 +4976,11 @@ impl TransactionsEngine for Server {
                     variable: var_password.to_owned(),
                 }))
             })?;
-        let key = MasterKey::from_environment()
-            .map_err(|e| NorthError::Device(Box::new(e)))?;
+        let key = MasterKey::from_environment().map_err(|e| NorthError::Device(Box::new(e)))?;
         let digits = nos_devices::identifiers::encrypt(&user, &password, &key, id)
             .map_err(|e| NorthError::Device(Box::new(e)))?;
         let modification = nos_devices::inventory::DeviceModification {
-            identifiers: Some(nos_devices::inventory::CredentialsSource::Digits(
-                digits,
-            )),
+            identifiers: Some(nos_devices::inventory::CredentialsSource::Digits(digits)),
             ..Default::default()
         };
         Inventory::on(&self.store)
@@ -5137,9 +5044,8 @@ impl TransactionsEngine for Server {
     fn history_of_path(
         &self,
         filter: &HistoryFilter,
-    ) -> impl std::future::Future<
-        Output = Result<Vec<nos_north::commands::LinePath>, NorthError>,
-    > + Send {
+    ) -> impl std::future::Future<Output = Result<Vec<nos_north::commands::LinePath>, NorthError>> + Send
+    {
         let outcome = match (filter.device.as_ref(), filter.path.as_ref()) {
             (Some(id), Some(path)) => self
                 .store
@@ -5186,8 +5092,8 @@ impl TransactionsEngine for Server {
         &self,
         target: CommitNumber,
         devices: &[DeviceId],
-    ) -> impl std::future::Future<Output = Result<nos_north::commands::PreparedRollback, NorthError>> + Send
-    {
+    ) -> impl std::future::Future<Output = Result<nos_north::commands::PreparedRollback, NorthError>>
+    + Send {
         let scope = if devices.is_empty() {
             nos_store::returned::ReturnScope::All
         } else {
@@ -5265,7 +5171,10 @@ impl Server {
             .loader_j6
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(loader);
-        *self.bridge_j6.lock().unwrap_or_else(PoisonError::into_inner) = Some(bridge);
+        *self
+            .bridge_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(bridge);
     }
 
     async fn cancel_transaction_with_message(
@@ -5277,10 +5186,9 @@ impl Server {
     ) -> Result<ConfirmationReport, NorthError> {
         let connector = NetconfConnector::new();
         let clock = SystemClock;
-        let mut ctx =
-            TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
-                .with_audit(&self.audit_log)
-                .with_settings(self.settings.clone());
+        let mut ctx = TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
+            .with_audit(&self.audit_log)
+            .with_settings(self.settings.clone());
         let key = optional_master_key()?;
         if let Some(key) = key.as_ref() {
             ctx = ctx.with_master_key(key);
@@ -5384,10 +5292,9 @@ mod tests {
 
     #[test]
     fn assembly_write_points_guarded_by_node() {
-        let outcome =
-            adapt_result_guards_cluster(Err(crate::cluster::ClusterError::LeaderStep {
-                known_leader: Some("127.0.0.1:4571".to_owned()),
-            }));
+        let outcome = adapt_result_guards_cluster(Err(crate::cluster::ClusterError::LeaderStep {
+            known_leader: Some("127.0.0.1:4571".to_owned()),
+        }));
         assert!(
             matches!(outcome, Err(NorthError::Protocol { ref app_tag, ref info, .. })
             if app_tag.as_deref() == Some("pas-meneur") && info.iter().any(|(key, value)| key == "meneur" && value == "127.0.0.1:4571"))
@@ -5404,10 +5311,7 @@ mod tests {
             ..Configuration::default()
         };
         let server = Server::open(&configuration).expect("serveur initialisé sans connecteur");
-        let devices = server
-            .list_devices()
-            .await
-            .expect("inventaire local lu");
+        let devices = server.list_devices().await.expect("inventaire local lu");
         assert!(devices.is_empty());
         drop(server);
         let _ = std::fs::remove_dir_all(folder);
@@ -5526,8 +5430,7 @@ mod tests {
         )
         .expect("configuration RESTCONF écrite");
 
-        let configuration =
-            crate::config::load_j4(&path).expect("configuration RESTCONF chargée");
+        let configuration = crate::config::load_j4(&path).expect("configuration RESTCONF chargée");
         let restconf = configuration.restconf.expect("section RESTCONF présente");
 
         assert_eq!(
@@ -5561,8 +5464,8 @@ mod tests {
         )]);
         let admitted = load_server_profiles_with_levels(&root, true, &levels)
             .expect("profil chargé avec admission");
-        let refused = load_server_profiles_with_levels(&root, false, &levels)
-            .expect("chargement poursuivi");
+        let refused =
+            load_server_profiles_with_levels(&root, false, &levels).expect("chargement poursuivi");
 
         assert!(admitted.obtain("profil-test").is_some());
         assert!(refused.obtain("profil-test").is_none());
@@ -5593,8 +5496,7 @@ mod tests {
         .expect("fichier écrit");
         assert!(validate_substitute(&version).is_err());
         let empty = root.join("vide.yaml");
-        std::fs::write(&empty, "version: 1\nservice_point: p\nrules: []\n")
-            .expect("fichier écrit");
+        std::fs::write(&empty, "version: 1\nservice_point: p\nrules: []\n").expect("fichier écrit");
         assert!(validate_substitute(&empty).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
@@ -5850,8 +5752,8 @@ mod tests {
         };
         let registry = Arc::new(ServicePointRegistry::new());
         let schemas = Arc::new(SchemaServices::default());
-        let packages = load_services(&configuration, &registry, &schemas)
-            .expect("dossier de paquets valide");
+        let packages =
+            load_services(&configuration, &registry, &schemas).expect("dossier de paquets valide");
         assert_eq!(packages.len(), 1);
         assert_eq!(packages[0].error, None);
         assert_eq!(registry.points(), vec!["vpn-service"]);
@@ -5992,11 +5894,9 @@ mod tests {
     async fn assembly_j4_linked_https_netconf_history_and_metrics_same_engine() {
         let var_user = "CARGO_PKG_NAME";
         let var_password = "CARGO_MANIFEST_DIR";
-        let user_device =
-            std::env::var(var_user).expect("variable de test définie");
+        let user_device = std::env::var(var_user).expect("variable de test définie");
         let secret_device = std::env::var(var_password).expect("secret de test défini");
-        let simulator =
-            start_nokia_simulator_j2(&user_device, &secret_device).await;
+        let simulator = start_nokia_simulator_j2(&user_device, &secret_device).await;
         let simulator_port = simulator.address().port().to_string();
         let fingerprint_host = simulator.fingerprint_host_key();
         let folder = folder_test("j4-coeur-restconf-netconf");
@@ -6030,12 +5930,9 @@ mod tests {
         )
         .await;
         assert_eq!(code, ExitCode::Success, "{error}");
-        let (code, _, error) = execute_without_secret(
-            &["equipement", "r1", "sync-from"],
-            &server,
-            &secret_device,
-        )
-        .await;
+        let (code, _, error) =
+            execute_without_secret(&["equipement", "r1", "sync-from"], &server, &secret_device)
+                .await;
         assert_eq!(code, ExitCode::Success, "{error}");
 
         let mut users = nos_north::users::UserBase::empty();
@@ -6084,8 +5981,7 @@ mod tests {
                 .expect("texte YANG connu rendu");
         assert_eq!(source_module, MODULE_NOKIA_CONF);
         let core_contract: Arc<dyn nos_north::tls::Core> = core.clone();
-        let authenticator: Arc<dyn nos_north::tls::Authenticator> =
-            Arc::new(authenticator);
+        let authenticator: Arc<dyn nos_north::tls::Authenticator> = Arc::new(authenticator);
         let context = Arc::new(nos_north::tls::ListenersContext::new(
             Arc::clone(&core_contract),
             authenticator,
@@ -6106,16 +6002,15 @@ mod tests {
             ),
         )
         .expect("configuration RESTCONF écrite");
-        let configuration_j4 = crate::config::load_j4(&configuration_path)
-            .expect("configuration RESTCONF chargée");
+        let configuration_j4 =
+            crate::config::load_j4(&configuration_path).expect("configuration RESTCONF chargée");
         let restconf = configuration_j4
             .restconf
             .expect("porte RESTCONF activée par sa configuration");
         let tls = nos_north::tls::ConfigTls::new_value(restconf.certificate, restconf.key);
-        let https =
-            nos_north::restconf::start_https(restconf.address, &tls, Arc::clone(&context))
-                .await
-                .expect("porte HTTPS démarrée");
+        let https = nos_north::restconf::start_https(restconf.address, &tls, Arc::clone(&context))
+            .await
+            .expect("porte HTTPS démarrée");
         assert_eq!(https.local_address(), restconf.address);
         let url = format!(
             "https://127.0.0.1:{}/restconf/data/ncs:devices/device=r1/config/nokia-conf:configure/system",
@@ -6214,10 +6109,7 @@ mod tests {
             .and_then(|line| line.strip_prefix("transaction "))
             .expect("marqueur de transaction en fin de message");
         assert_eq!(
-            restconf_entry
-                .message
-                .matches(transaction_marker)
-                .count(),
+            restconf_entry.message.matches(transaction_marker).count(),
             1,
             "une seule occurrence de l'identifiant final doit figurer dans le message : {}",
             restconf_entry.message
@@ -6227,9 +6119,8 @@ mod tests {
             .await
             .expect("configuration courante lue")
             .expect("configuration initialisée");
-        let name_path =
-            nos_data::path::DataPath::parse("/nokia-conf:configure/system/name")
-                .expect("chemin de feuille valide");
+        let name_path = nos_data::path::DataPath::parse("/nokia-conf:configure/system/name")
+            .expect("chemin de feuille valide");
         confirmed_configuration
             .define_text(&name_path, "valeur-confirmee-j4-423")
             .expect("valeur confirmée valide");
@@ -6326,10 +6217,9 @@ mod tests {
             "verrou NETCONF candidate : {}",
             String::from_utf8_lossy(&modification_denial.xml)
         );
-        let plan_locked =
-            nos_north::tls::Core::prepare_candidate_plan(&*core, &session.identity)
-                .await
-                .expect("plan candidate préparé sous verrou");
+        let plan_locked = nos_north::tls::Core::prepare_candidate_plan(&*core, &session.identity)
+            .await
+            .expect("plan candidate préparé sous verrou");
         let publication_denial = nos_north::tls::Core::apply_plan(
             &*core,
             &identity_other_session,
@@ -6591,8 +6481,7 @@ mod tests {
                 .as_deref(),
             Some("running-externe-j4-423")
         );
-        let core_resumed =
-            ServerCore::new(Arc::clone(&server_resumed), Arc::clone(&schema_server));
+        let core_resumed = ServerCore::new(Arc::clone(&server_resumed), Arc::clone(&schema_server));
         let core_resumed: Arc<dyn nos_north::tls::Core> = Arc::new(core_resumed);
         let mut users_resumed = nos_north::users::UserBase::empty();
         users_resumed
@@ -6759,21 +6648,26 @@ mod tests {
             .expect("rappel enregistré");
         let request = nos_north::commands::ServiceRequest::Create {
             point: "vpn-service".to_owned(),
-            data_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>"
-                .to_owned(),
+            data_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>".to_owned(),
         };
         let project = server
-            .compute_service(
-                &request,
-                nos_services::preview::PreviewFormat::Diff,
-                false,
-            )
+            .compute_service(&request, nos_services::preview::PreviewFormat::Diff, false)
             .await
             .expect("service planifié");
         assert!(!project.empty);
         let (first_one, second) = tokio::join!(
-            server.apply_service(&request, project.fingerprint, "création concurrente", "alice"),
-            server.apply_service(&request, project.fingerprint, "création concurrente", "alice"),
+            server.apply_service(
+                &request,
+                project.fingerprint,
+                "création concurrente",
+                "alice"
+            ),
+            server.apply_service(
+                &request,
+                project.fingerprint,
+                "création concurrente",
+                "alice"
+            ),
         );
         assert!(
             first_one.is_ok() || second.is_ok(),
@@ -6811,10 +6705,7 @@ mod tests {
             ..Configuration::default()
         };
         let server = Server::open(&config).expect("magasin neuf ouvert");
-        let list = server
-            .list_devices()
-            .await
-            .expect("inventaire listé");
+        let list = server.list_devices().await.expect("inventaire listé");
         assert!(list.is_empty());
 
         let mut output = Vec::new();
@@ -6866,11 +6757,7 @@ mod tests {
         };
         assert!(
             server
-                .compute_service(
-                    &request,
-                    nos_services::preview::PreviewFormat::Diff,
-                    false
-                )
+                .compute_service(&request, nos_services::preview::PreviewFormat::Diff, false)
                 .await
                 .is_err()
         );
@@ -6880,12 +6767,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(
-            server
-                .verify_service_sync("absent", "x")
-                .await
-                .is_err()
-        );
+        assert!(server.verify_service_sync("absent", "x").await.is_err());
         assert!(
             server
                 .modifications_service(
@@ -6928,11 +6810,7 @@ mod tests {
             )
             .expect("instance décodée");
         assert_eq!(tree.roots().len(), 1);
-        assert!(
-            server
-                .load_service_data("<service", &schema)
-                .is_err()
-        );
+        assert!(server.load_service_data("<service", &schema).is_err());
         let _ = std::fs::remove_dir_all(folder);
     }
 
@@ -6975,21 +6853,21 @@ mod tests {
             .expect("template enregistré");
         let request = nos_north::commands::ServiceRequest::Create {
             point: "vpn-service".to_owned(),
-            data_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>"
-                .to_owned(),
+            data_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>".to_owned(),
         };
         let project = server
-            .compute_service(
-                &request,
-                nos_services::preview::PreviewFormat::Xml,
-                false,
-            )
+            .compute_service(&request, nos_services::preview::PreviewFormat::Xml, false)
             .await
             .expect("dry-run calculé");
         assert!(project.empty);
         assert!(project.memory_modified);
         let report = server
-            .apply_service(&request, project.fingerprint, "creation de service", "alice")
+            .apply_service(
+                &request,
+                project.fingerprint,
+                "creation de service",
+                "alice",
+            )
             .await
             .expect("application annexe seule");
         assert!(report.version.is_some());
@@ -7025,8 +6903,7 @@ mod tests {
         let modification = nos_north::commands::ServiceRequest::Modify {
             point: "vpn-service".to_owned(),
             key: "x".to_owned(),
-            data_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>"
-                .to_owned(),
+            data_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>".to_owned(),
         };
         let project_modification = server
             .compute_service(
@@ -7147,8 +7024,7 @@ mod tests {
         let port = sim.address().port().to_string();
         let fingerprint_host = sim.fingerprint_host_key();
 
-        let root_temp =
-            std::env::temp_dir().join(format!("nos-server-e2e-{}", std::process::id()));
+        let root_temp = std::env::temp_dir().join(format!("nos-server-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root_temp);
         let config = Configuration {
             data: root_temp.join("donnees"),
@@ -7194,7 +7070,8 @@ mod tests {
 
         // 3. charger-modeles and reuse of the ContexteYang as long as the hash does not change
         let (code, out, err) =
-            execute_without_secret(&["equipement", "r1", "charger-modeles"], &server, &secret).await;
+            execute_without_secret(&["equipement", "r1", "charger-modeles"], &server, &secret)
+                .await;
         assert_eq!(code, ExitCode::Success, "err: {err}");
         assert!(out.contains("r1 : modèles chargés"));
 
@@ -7261,7 +7138,8 @@ mod tests {
         assert!(out.contains("r1 : en phase"));
 
         let (code, out, _err) =
-            execute_without_secret(&["equipement", "r1", "compare-config"], &serveur2, &secret).await;
+            execute_without_secret(&["equipement", "r1", "compare-config"], &serveur2, &secret)
+                .await;
         assert_eq!(code, ExitCode::Success);
         assert!(out.is_empty());
 
@@ -7299,7 +7177,8 @@ mod tests {
         assert!(out.contains("écart avec la copie"));
 
         let (code, out, _err) =
-            execute_without_secret(&["equipement", "r1", "compare-config"], &serveur2, &secret).await;
+            execute_without_secret(&["equipement", "r1", "compare-config"], &serveur2, &secret)
+                .await;
         assert_eq!(code, ExitCode::Drift);
         assert!(out.contains("sr-derive"));
 
@@ -7319,8 +7198,7 @@ mod tests {
         let port = sim.address().port().to_string();
         let fingerprint_host = sim.fingerprint_host_key();
 
-        let root_temp =
-            std::env::temp_dir().join(format!("nos-server-2eq-{}", std::process::id()));
+        let root_temp = std::env::temp_dir().join(format!("nos-server-2eq-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root_temp);
         let config = Configuration {
             data: root_temp.join("donnees"),
@@ -7359,14 +7237,8 @@ mod tests {
             assert_eq!(code, ExitCode::Success, "err: {err}");
         }
 
-        let r1_sync = server
-            .sync_from(&id_r1, "alice")
-            .await
-            .expect("sync r1");
-        let r2_sync = server
-            .sync_from(&id_r2, "alice")
-            .await
-            .expect("sync r2");
+        let r1_sync = server.sync_from(&id_r1, "alice").await.expect("sync r1");
+        let r2_sync = server.sync_from(&id_r2, "alice").await.expect("sync r2");
         let commit_r1 = r1_sync.version.expect("version r1");
         let commit_r2 = r2_sync.version.expect("version r2");
 
@@ -7453,10 +7325,7 @@ mod tests {
             fingerprint_host,
             capabilities: Vec::new(),
         };
-        server
-            .add_device(eq, "alice")
-            .await
-            .expect("ajout r1");
+        server.add_device(eq, "alice").await.expect("ajout r1");
         let ctx_initial = server
             .load_models(&id_r1, "alice")
             .await
@@ -7498,12 +7367,7 @@ mod tests {
         // A failed removal (unknown device) returns an error, while the
         // successful removal of r1 does delete its schema file `<id>.xml`.
         let id_unknown = DeviceId::new("inconnu").expect("id valide");
-        assert!(
-            server
-                .remove_device(&id_unknown, "alice")
-                .await
-                .is_err()
-        );
+        assert!(server.remove_device(&id_unknown, "alice").await.is_err());
         assert!(server.schema_device_path(&id_r1).exists());
 
         server
@@ -7553,10 +7417,7 @@ mod tests {
             fingerprint_host,
             capabilities: Vec::new(),
         };
-        server
-            .add_device(eq, "alice")
-            .await
-            .expect("ajout r1");
+        server.add_device(eq, "alice").await.expect("ajout r1");
 
         // First synchronization to establish the reference copy.
         let r1 = server
@@ -7646,8 +7507,8 @@ mod tests {
     #[test]
     fn memory_annex_announced_but_absent_is_error() {
         let root = folder_test("annexe-absente");
-        let store = Store::open(&root.join("store.redb"), StoreOptions::default())
-            .expect("magasin créé");
+        let store =
+            Store::open(&root.join("store.redb"), StoreOptions::default()).expect("magasin créé");
         let error = read_mandatory_annex(&store, "service_memoire/module:service[name='x']")
             .expect_err("annexe absente refusée");
         assert!(
@@ -7667,12 +7528,10 @@ mod tests {
             ContextBuilder::new()
                 .add_module_text(yang_ncs, nos_yang::context::FormatSource::Yang)
                 .and_then(|builder| {
-                    builder
-                        .add_module_text(yang_a, nos_yang::context::FormatSource::Yang)
+                    builder.add_module_text(yang_a, nos_yang::context::FormatSource::Yang)
                 })
                 .and_then(|builder| {
-                    builder
-                        .add_module_text(yang_b, nos_yang::context::FormatSource::Yang)
+                    builder.add_module_text(yang_b, nos_yang::context::FormatSource::Yang)
                 })
                 .and_then(ContextBuilder::compile)
                 .expect("schéma des deux points compilé"),
@@ -7700,21 +7559,15 @@ mod tests {
 
     #[test]
     fn key_service_compare_all_keys_in_their_order() {
-        let path = nos_data::path::DataPath::parse(
-            "/service-a:vpn[first='alpha'][second='beta']",
-        )
-        .expect("chemin à clés multiples analysé");
+        let path = nos_data::path::DataPath::parse("/service-a:vpn[first='alpha'][second='beta']")
+            .expect("chemin à clés multiples analysé");
         assert!(instance_key_matches(&path, "alpha,beta"));
         assert!(!instance_key_matches(&path, "beta,alpha"));
         assert!(!instance_key_matches(&path, "alpha"));
-        let comma_path = nos_data::path::DataPath::parse(
-            "/service-a:vpn[first='alpha,beta'][second='gamma']",
-        )
-        .expect("chemin à valeur contenant une virgule analysé");
-        assert!(!instance_key_matches(
-            &comma_path,
-            "alpha,beta,gamma"
-        ));
+        let comma_path =
+            nos_data::path::DataPath::parse("/service-a:vpn[first='alpha,beta'][second='gamma']")
+                .expect("chemin à valeur contenant une virgule analysé");
+        assert!(!instance_key_matches(&comma_path, "alpha,beta,gamma"));
     }
 
     #[tokio::test]
@@ -7857,8 +7710,8 @@ mod tests {
         use super::*;
         use nos_data::path::DataPath;
         use nos_north::tls::{
-            Core, ConfirmedNorthbound, Datastore, Identity, Method, NorthboundModification, NorthCommitOptions,
-            Listener, ReadVersion,
+            ConfirmedNorthbound, Core, Datastore, Identity, Listener, Method, NorthCommitOptions,
+            NorthboundModification, ReadVersion,
         };
 
         const MODULE_TWO_LEAVES: &str = r#"module nokia-conf {
@@ -7898,8 +7751,7 @@ mod tests {
                 profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
                 ..Configuration::default()
             };
-            let server =
-                Arc::new(Server::open(&configuration).expect("serveur de test ouvert"));
+            let server = Arc::new(Server::open(&configuration).expect("serveur de test ouvert"));
             let mut simulators = Vec::new();
             let mut ids = Vec::new();
             for rank in 1..=count {
@@ -7967,10 +7819,7 @@ mod tests {
             }
             let schema_server = Arc::new(
                 ContextBuilder::new()
-                    .add_module_text(
-                        MODULE_TWO_LEAVES,
-                        nos_yang::context::FormatSource::Yang,
-                    )
+                    .add_module_text(MODULE_TWO_LEAVES, nos_yang::context::FormatSource::Yang)
                     .expect("module ajouté")
                     .compile()
                     .expect("schéma serveur compilé"),
@@ -8002,8 +7851,7 @@ mod tests {
         }
 
         fn value_of(tree: &DataTree, leaf: &str) -> Option<String> {
-            tree
-                .obtain(&leaf_path(leaf))
+            tree.obtain(&leaf_path(leaf))
                 .and_then(|node| node.value())
                 .map(nos_data::value::DataValue::canonical_form)
         }
@@ -8017,11 +7865,7 @@ mod tests {
             value_of(&tree, leaf)
         }
 
-        async fn candidate(
-            core: &ServerCore,
-            id: &DeviceId,
-            leaf: &str,
-        ) -> Option<String> {
+        async fn candidate(core: &ServerCore, id: &DeviceId, leaf: &str) -> Option<String> {
             let tree = Core::read_config(
                 core,
                 &identity_test(900),
@@ -8039,8 +7883,7 @@ mod tests {
         }
 
         fn candidate_empty(core: &ServerCore) -> bool {
-            core
-                .candidate
+            core.candidate
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .is_empty()
@@ -8081,8 +7924,7 @@ mod tests {
                 .await
                 .expect("running lu")
                 .expect("running présent");
-            tree
-                .define_text(&leaf_path(leaf), value)
+            tree.define_text(&leaf_path(leaf), value)
                 .expect("valeur valide");
             NorthboundModification {
                 device: Some(id.clone()),
@@ -8721,9 +8563,7 @@ mod tests {
         }
 
         // Inventory commits carry the CLI user as author.
-        let log = Engine::log(&*server, Some(&id))
-            .await
-            .expect("journal");
+        let log = Engine::log(&*server, Some(&id)).await.expect("journal");
         assert!(
             log.iter().any(|c| c.author == "alice"),
             "auteur alice : {log:?}"
@@ -8774,11 +8614,7 @@ mod tests {
             ..Configuration::default()
         };
         let server = Arc::new(Server::open(&configuration).expect("serveur ouvert"));
-        let schema = Arc::new(
-            ContextBuilder::new()
-                .compile()
-                .expect("schéma vide"),
-        );
+        let schema = Arc::new(ContextBuilder::new().compile().expect("schéma vide"));
         let policy: yaml_serde::Value = yaml_serde::from_str(
             "cmd_exec_default: permit\ngroups: {lecteurs: [bob]}\nrules: [{name: deny-sync, groups: [lecteurs], command: [devices, device, '*', sync-from], access: exec, action: deny}]\n",
         )

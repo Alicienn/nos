@@ -15,15 +15,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nos_testkit::client_netconf::{
-    ClientNetconf, ClientError, OptionsEdition, ConnectionParameters, HostKeyPolicy, RpcResponse,
+    ClientError, ClientNetconf, ConnectionParameters, HostKeyPolicy, OptionsEdition, RpcResponse,
     Secret, SessionNetconf,
 };
 use nos_testkit::sim_netconf::{
-    Authentication, ConfigSimulator, LogMessage, SimulatorHandle, Direction, Simulator,
-    VersionBase,
+    Authentication, ConfigSimulator, Direction, LogMessage, Simulator, SimulatorHandle, VersionBase,
 };
 use nos_testkit::sim_store::{
-    Datastore, NS_NETCONF_BASE, NodeXml, LightSchema, Severity, TagError, ErrorType,
+    Datastore, ErrorType, LightSchema, NS_NETCONF_BASE, NodeXml, Severity, TagError,
 };
 use proptest::prelude::*;
 use russh::server::{Auth, ChannelOpenHandle, Msg, Server as _, Session};
@@ -103,8 +102,7 @@ fn port_closed() -> u16 {
 
 /// Value of an attribute without a namespace.
 fn attribute(node: &NodeXml, name: &str) -> Option<String> {
-    node
-        .attributes
+    node.attributes
         .iter()
         .find(|a| a.name == name)
         .map(|a| a.value.clone())
@@ -196,15 +194,9 @@ impl SimTest {
             },
         );
         config.schema = ok(LightSchema::from_yaml(SCHEMA), "schéma léger de test");
-        config.config_initial = Some(Arc::new(ok(
-            NodeXml::parse(CONFIG_E1),
-            "config de test",
-        )));
+        config.config_initial = Some(Arc::new(ok(NodeXml::parse(CONFIG_E1), "config de test")));
         setting(&mut config);
-        let sim = ok(
-            Simulator::start(config).await,
-            "démarrage du simulateur",
-        );
+        let sim = ok(Simulator::start(config).await, "démarrage du simulateur");
         SimTest {
             sim,
             user,
@@ -213,11 +205,7 @@ impl SimTest {
     }
 
     fn params(&self) -> ConnectionParameters {
-        parameters(
-            self.sim.address().port(),
-            &self.user,
-            &self.password,
-        )
+        parameters(self.sim.address().port(), &self.user, &self.password)
     }
 
     async fn session(&self) -> SessionNetconf {
@@ -396,11 +384,7 @@ impl russh::server::Server for BogusServer {
 impl russh::server::Handler for FakeSession {
     type Error = russh::Error;
 
-    async fn auth_password(
-        &mut self,
-        _user: &str,
-        password: &str,
-    ) -> Result<Auth, Self::Error> {
+    async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
         if password == self.config.password {
             Ok(Auth::Accept)
         } else {
@@ -535,7 +519,10 @@ impl Fake {
     }
 
     fn received_messages(&self) -> Vec<String> {
-        self.received_list.lock().map(|g| g.clone()).unwrap_or_default()
+        self.received_list
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -639,7 +626,10 @@ async fn hello_client_conformant() {
         .into_iter()
         .filter(|m| m.direction == Direction::Received)
         .collect();
-    let first = some(received_list.first(), "premier message reçu par le simulateur");
+    let first = some(
+        received_list.first(),
+        "premier message reçu par le simulateur",
+    );
     let hello = ok(NodeXml::parse(&first.xml), "<hello> du client");
     assert_eq!(hello.name, "hello");
     assert_eq!(hello.namespace_names.as_deref(), Some(NS_NETCONF_BASE));
@@ -857,18 +847,12 @@ async fn hostile_frames() {
         bound(session.rpc_raw(&request("glue-1"))).await,
         "premier message collé",
     );
-    assert!(
-        second.contains("glue-1"),
-        "réponse inattendue : {second}"
-    );
+    assert!(second.contains("glue-1"), "réponse inattendue : {second}");
     let third = ok(
         bound(session.rpc_raw(&request("glue-2"))).await,
         "second message collé",
     );
-    assert!(
-        third.contains("glue-2"),
-        "réponse inattendue : {third}"
-    );
+    assert!(third.contains("glue-2"), "réponse inattendue : {third}");
 
     let latest = ok(
         bound(session.rpc("<get/>")).await,
@@ -924,7 +908,10 @@ async fn ok_with_warning() {
         "connexion",
     );
     let response = ok(bound(session.rpc("<get/>")).await, "rpc");
-    assert!(response.ok, "un avertissement ne rend pas la réponse fausse");
+    assert!(
+        response.ok,
+        "un avertissement ne rend pas la réponse fausse"
+    );
     assert_eq!(response.errors.len(), 1);
     assert_eq!(response.errors[0].severity, Severity::Warning);
     assert_eq!(response.errors[0].tag, TagError::OperationFailed);
@@ -1008,8 +995,12 @@ async fn operations_simulator() {
     );
     assert!(r.ok);
     let r = ok(
-        s.edit_config(Datastore::Candidate, &interface_xml("e2", 9000), default_value)
-            .await,
+        s.edit_config(
+            Datastore::Candidate,
+            &interface_xml("e2", 9000),
+            default_value,
+        )
+        .await,
         "edit-config",
     );
     assert!(r.ok);
@@ -1180,7 +1171,10 @@ async fn host_key_fingerprint() {
     let mut params = bench.params();
     params.host_key = HostKeyPolicy::Fingerprint(spurious.clone());
     match bound(ClientNetconf::connect(params)).await {
-        Err(ClientError::HostKeyRefused { expected_value, received_entry }) => {
+        Err(ClientError::HostKeyRefused {
+            expected_value,
+            received_entry,
+        }) => {
             assert_eq!(expected_value, spurious);
             assert_eq!(received_entry, true_value);
         }
@@ -1273,7 +1267,12 @@ async fn client_log() {
     // client view: Envoye = sent by the client
     assert_eq!(
         direction,
-        vec![Direction::Sent, Direction::Received, Direction::Sent, Direction::Received]
+        vec![
+            Direction::Sent,
+            Direction::Received,
+            Direction::Sent,
+            Direction::Received
+        ]
     );
     let roots: Vec<NodeXml> = exchanges
         .iter()

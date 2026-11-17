@@ -33,39 +33,40 @@ mod tests {
     use std::time::Duration;
 
     use nos_connect::profile::EffectiveSettings;
-    use nos_data::tree::{DataTree, IdDatastore};
-    use nos_data::path::{DataPath, Predicate};
     use nos_data::codec_json::{
-        OperationTree, JsonDecodingContext, JsonDecodingOptions, decoder_operation_json,
+        JsonDecodingContext, JsonDecodingOptions, OperationTree, decoder_operation_json,
     };
     use nos_data::defaults::DefaultMode;
     use nos_data::errors::{DataError, ValidationError, ValidationKind, ValidationReport};
     use nos_data::merge::{DefaultOperation, Deletion, apply_edition};
+    use nos_data::path::{DataPath, Predicate};
+    use nos_data::tree::{DataTree, IdDatastore};
     use nos_data::validation::{OptionsValidationComplete, Scope, validate_complete};
-    use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
-    use nos_north::netconf_server::operations::{OperationsNetconf, parse_rpc, error_response};
+    use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
+    use nos_north::netconf_server::operations::{OperationsNetconf, error_response, parse_rpc};
     use nos_north::netconf_server::session::{
-        SshAlgorithms, HostKey, ConfigSsh, InfoSession, SshServer, Subsystem, RpcProcessing,
+        ConfigSsh, HostKey, InfoSession, RpcProcessing, SshAlgorithms, SshServer, Subsystem,
         start_ssh_server,
     };
-    use nos_north::restconf::data::{RestconfResponse, RestconfRequest};
+    use nos_north::restconf::data::{RestconfRequest, RestconfResponse};
     use nos_north::restconf::request::HttpMethod;
-    use nos_north::restconf::{discovery, data, operations};
+    use nos_north::restconf::{data, discovery, operations};
     use nos_north::tls::{
-        AccessAction, Authenticator, NorthboundTarget, Core, ConfirmedNorthbound, ListenersContext, Datastore,
-        NorthConfirmationState, FutureCore, Identity, ListenerLimits, Method, NorthboundModification,
-        NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
+        AccessAction, Authenticator, ConfirmedNorthbound, Core, Datastore, FutureCore, Identity,
+        Listener, ListenerLimits, ListenersContext, Method, NorthCommitOptions,
+        NorthConfirmationState, NorthPlan, NorthboundCommitResult, NorthboundLock,
+        NorthboundModification, NorthboundTarget, ReadVersion,
     };
+    use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, Timestamp};
     use nos_store::history_log::CommitSummary;
-    use nos_store::engine::{ConfigStored, Timestamp, DeviceId, CommitNumber};
     use nos_testkit::client_netconf::{
         ClientNetconf, ConnectionParameters, HostKeyPolicy, Secret, SessionNetconf,
     };
     use nos_testkit::sim_netconf::VersionBase;
     use nos_txn::errors::TxnError;
-    use nos_txn::plan::{ModificationTarget, PlanFingerprint, Plan, compute_plan};
+    use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint, compute_plan};
     use nos_txn::tracked::IdTransaction;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use russh::keys::PrivateKey;
     use russh::keys::ssh_key::LineEnding;
     use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
@@ -292,20 +293,17 @@ mod tests {
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
-        tree
-            .define_text(&cur_path(path), value)
+        tree.define_text(&cur_path(path), value)
             .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
-        tree
-            .create(&cur_path(path))
+        tree.create(&cur_path(path))
             .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
     fn text_of(tree: &DataTree, path: &str) -> Option<String> {
-        tree
-            .obtain(&cur_path(path))
+        tree.obtain(&cur_path(path))
             .and_then(|v| v.value().map(|x| x.canonical_form()))
     }
 
@@ -539,11 +537,9 @@ mod tests {
                 Some(id) => match set.devices.get_mut(id) {
                     Some(a) => a,
                     None => {
-                        return Err(NorthError::Transaction(Box::new(
-                            TxnError::UnknownDevice {
-                                device: id.clone(),
-                            },
-                        )));
+                        return Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                            device: id.clone(),
+                        })));
                     }
                 },
             };
@@ -558,12 +554,7 @@ mod tests {
         Ok(())
     }
 
-    fn compute(
-        id: &DeviceId,
-        base: &DataTree,
-        desired: &DataTree,
-        version: u64,
-    ) -> Res<Plan> {
+    fn compute(id: &DeviceId, base: &DataTree, desired: &DataTree, version: u64) -> Res<Plan> {
         let stored = ConfigStored {
             fingerprint_schema: base.fingerprint_schema(),
             tree: base.clone(),
@@ -620,10 +611,7 @@ mod tests {
                 populate_device(&mut copy);
                 devices.insert(device_id(name), copy);
             }
-            let set = Set {
-                server,
-                devices,
-            };
+            let set = Set { server, devices };
             let mut data_state = DataTree::new(Arc::clone(&s.server));
             populate_state(&mut data_state);
             let core = TestCore {
@@ -667,7 +655,8 @@ mod tests {
 
         fn mtu_device(&self, name: &str) -> Option<String> {
             let state = self.acquire_lock();
-            state.running
+            state
+                .running
                 .devices
                 .get(&device_id(name))
                 .and_then(|a| text_of(a, "/eq:interfaces/interface[name='eth0']/mtu"))
@@ -756,11 +745,9 @@ mod tests {
             ));
             for (id, tree) in &desired.devices {
                 let Some(base) = state.running.devices.get(id) else {
-                    return Err(NorthError::Transaction(Box::new(
-                        TxnError::UnknownDevice {
-                            device: id.clone(),
-                        },
-                    )));
+                    return Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                        device: id.clone(),
+                    })));
                 };
                 plans.push((Some(id.clone()), compute(id, base, tree, version)?));
             }
@@ -959,23 +946,16 @@ mod tests {
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
-            Arc::clone(
-                &self
-                    .schema_server
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()),
-            )
+            Arc::clone(&self.schema_server.lock().unwrap_or_else(|e| e.into_inner()))
         }
 
         fn schema_device(&self, id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
             let outcome = if self.acquire_lock().running.devices.contains_key(id) {
                 Ok(Arc::clone(&schemas().device))
             } else {
-                Err(NorthError::Transaction(Box::new(
-                    TxnError::UnknownDevice {
-                        device: id.clone(),
-                    },
-                )))
+                Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                    device: id.clone(),
+                })))
             };
             Box::pin(ready(outcome))
         }
@@ -1007,11 +987,9 @@ mod tests {
                 NorthboundTarget::Server(path) => Ok(extract_path(&set.server, path)),
                 NorthboundTarget::Device { id, path } => match set.devices.get(id) {
                     Some(a) => Ok(extract_path(a, path)),
-                    None => Err(NorthError::Transaction(Box::new(
-                        TxnError::UnknownDevice {
-                            device: id.clone(),
-                        },
-                    ))),
+                    None => Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                        device: id.clone(),
+                    }))),
                 },
             };
             Box::pin(ready(outcome))
@@ -1023,7 +1001,9 @@ mod tests {
             target: &NorthboundTarget,
         ) -> FutureCore<'_, Option<DataTree>> {
             let outcome = match target {
-                NorthboundTarget::Server(path) => Ok(extract_path(&self.acquire_lock().state, path)),
+                NorthboundTarget::Server(path) => {
+                    Ok(extract_path(&self.acquire_lock().state, path))
+                }
                 NorthboundTarget::Device { .. } => Ok(None),
             };
             Box::pin(ready(outcome))
@@ -1112,7 +1092,8 @@ mod tests {
                 return Box::pin(ready(usage("session exigée")));
             };
             let mut state = self.acquire_lock();
-            state.calls
+            state
+                .calls
                 .push(format!("poser_verrou {}", datastore.name()));
             if state.transaction_in_progress {
                 return Box::pin(ready(Err(protocole(
@@ -1156,7 +1137,8 @@ mod tests {
 
         fn release_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let mut state = self.acquire_lock();
-            state.calls
+            state
+                .calls
                 .push(format!("liberer_verrou {}", datastore.name()));
             let is_held = state
                 .locks
@@ -1204,9 +1186,7 @@ mod tests {
         }
 
         fn confirm(&self, identity: &Identity, persist_id: Option<&str>) -> FutureCore<'_, ()> {
-            Box::pin(ready(
-                self.confirm_or_cancel(identity, persist_id, false),
-            ))
+            Box::pin(ready(self.confirm_or_cancel(identity, persist_id, false)))
         }
 
         fn cancel_confirmation(
@@ -1326,7 +1306,12 @@ mod tests {
             listener: Listener,
         ) -> Result<Identity, NorthError> {
             if password == PASSWORD {
-                Ok(Identity::new_value(name, Method::Password, address, listener))
+                Ok(Identity::new_value(
+                    name,
+                    Method::Password,
+                    address,
+                    listener,
+                ))
             } else {
                 Err(NorthError::Authentication {
                     reason: "refusé".to_owned(),
@@ -1628,8 +1613,8 @@ mod tests {
 
     impl Rep {
         fn from_text(raw: &str) -> Rep {
-            let root = parse_xml(raw)
-                .unwrap_or_else(|e| panic!("réponse XML illisible ({e}) : {raw}"));
+            let root =
+                parse_xml(raw).unwrap_or_else(|e| panic!("réponse XML illisible ({e}) : {raw}"));
             Rep {
                 raw: raw.to_owned(),
                 root,
@@ -1732,11 +1717,7 @@ mod tests {
                 limits,
             ));
             let ops = Arc::new(OperationsNetconf::new_items(Arc::clone(&context)));
-            Bench {
-                core,
-                context,
-                ops,
-            }
+            Bench { core, context, ops }
         }
 
         /// A fabricated session (outside the registry): number `id`.
@@ -2127,7 +2108,8 @@ mod tests {
             raw.received()
         );
         let received = raw.received();
-        received.split("]]>]]>")
+        received
+            .split("]]>]]>")
             .nth(prior)
             .unwrap_or_default()
             .to_owned()
@@ -2470,19 +2452,13 @@ mod tests {
         let core = Arc::clone(&ssh.bench.core);
         let folder = ssh.folder.clone();
         ssh.server.stop().await;
-        assert!(
-            core.confirmation_pending(),
-            "le persist survit à l'arrêt"
-        );
+        assert!(core.confirmation_pending(), "le persist survit à l'arrêt");
         assert_eq!(
             core.value_running("/ex:top/nom").as_deref(),
             Some("durable")
         );
         core.restart_server();
-        assert_eq!(
-            core.value_running("/ex:top/nom").as_deref(),
-            Some("coeur")
-        );
+        assert_eq!(core.value_running("/ex:top/nom").as_deref(), Some("coeur"));
         let _ = std::fs::remove_dir_all(&folder);
         core.value_running("/ex:top/nom").as_deref() == Some("coeur")
     }
@@ -2723,11 +2699,7 @@ mod tests {
             }
             let r = bench.rpc(&a, "<commit/>").await;
             wait_error(&r, &["in-use", "lock-denied"]);
-            assert_eq!(
-                bench.core.call_count("apply_plan"),
-                0,
-                "verrou sur {ds}"
-            );
+            assert_eq!(bench.core.call_count("apply_plan"), 0, "verrou sur {ds}");
         }
         let bench = Bench::new();
         let a = bench.session(101, "alice");
@@ -2999,7 +2971,11 @@ mod tests {
         let r = bench.rpc(&a, &get_config("running", filter)).await;
         assert!(r.errors().is_empty(), "{}", r.raw);
         let top = top_of(&r);
-        assert_eq!(top.space, NS_EXAMPLE, "le module qui définit top : {}", r.raw);
+        assert_eq!(
+            top.space, NS_EXAMPLE,
+            "le module qui définit top : {}",
+            r.raw
+        );
         assert_eq!(top.text_of("nom").as_deref(), Some("coeur"));
         r
     }
@@ -3262,8 +3238,9 @@ mod tests {
         let bench = Bench::new();
         let a = bench.session(101, "alice");
         for expression in ["count(/ex:top/ex:item)", "string(/ex:top/ex:nom)", "1 + 1"] {
-            let filter =
-                format!("<filter type=\"xpath\" select=\"{expression}\" xmlns:ex=\"{NS_EXAMPLE}\"/>");
+            let filter = format!(
+                "<filter type=\"xpath\" select=\"{expression}\" xmlns:ex=\"{NS_EXAMPLE}\"/>"
+            );
             let r = bench.rpc(&a, &get_config("running", &filter)).await;
             wait_error(&r, &["invalid-value"]);
         }
@@ -3528,11 +3505,7 @@ mod tests {
         let mut a = ssh.connect("alice").await;
         let r = rpc_ssh(&mut a, "<get/>").await;
         assert!(r.errors().is_empty(), "{}", r.raw);
-        assert_eq!(
-            ssh.bench.context.sessions.count(),
-            1,
-            "une session ouverte"
-        );
+        assert_eq!(ssh.bench.context.sessions.count(), 1, "une session ouverte");
         ssh.stop().await;
     }
 
@@ -3543,7 +3516,10 @@ mod tests {
         let base = "urn:ietf:params:netconf:capability:";
         // `:confirmed-commit` depends on `:candidate`, `:validate` on nothing: everything an announced
         // capability depends on is announced.
-        assert!(has_capability(&capabilities, &format!("{base}confirmed-commit")));
+        assert!(has_capability(
+            &capabilities,
+            &format!("{base}confirmed-commit")
+        ));
         assert!(
             has_capability(&capabilities, &format!("{base}candidate")),
             "{capabilities:?}"
@@ -3584,7 +3560,10 @@ mod tests {
         assert!(raw.wait_marker(END_10, Duration::from_secs(10)).await);
         let received = raw.received();
         assert!(received.contains("<hello"), "{received}");
-        assert!(received.contains("<session-id>"), "hello de serveur : {received}");
+        assert!(
+            received.contains("<session-id>"),
+            "hello de serveur : {received}"
+        );
         ssh.stop().await;
     }
 
@@ -3605,7 +3584,8 @@ mod tests {
         let positions: Vec<usize> = ["1", "2", "3"]
             .iter()
             .map(|id| {
-                received.find(&format!("message-id=\"{id}\""))
+                received
+                    .find(&format!("message-id=\"{id}\""))
                     .unwrap_or_else(|| panic!("réponse {id} : {received}"))
             })
             .collect();
@@ -4129,8 +4109,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6241_8_1_must_2() {
         let capabilities = capabilities_of_hello().await;
-        assert!(capabilities.iter().any(|c| c == BASE_11), "{capabilities:?}");
-        assert!(capabilities.iter().any(|c| c == BASE_10), "{capabilities:?}");
+        assert!(
+            capabilities.iter().any(|c| c == BASE_11),
+            "{capabilities:?}"
+        );
+        assert!(
+            capabilities.iter().any(|c| c == BASE_10),
+            "{capabilities:?}"
+        );
     }
 
     // exigence: RFC6241-8.1-MUST-3, RFC6241-8.1-MUST-4

@@ -16,19 +16,16 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::{DataPath, Step};
 use nos_data::diff::diff;
+use nos_data::path::{DataPath, Step};
+use nos_data::tree::DataTree;
+use nos_store::engine::{
+    CommitNumber, DeviceChange, DeviceId, NewCommit, Snapshot, Store, StoreOptions, Timestamp,
+};
 use nos_store::errors::StorageError;
 use nos_store::format::SchemasProvider;
-use nos_store::history_log::{
-    PathChange, LogFilter, TimeFilter, ChangeNature, CommitSummary,
-};
-use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, Snapshot, Store, NewCommit,
-    CommitNumber, StoreOptions,
-};
-use nos_yang::context::{ContextBuilder, YangContext, SchemaFingerprint, FormatSource};
+use nos_store::history_log::{ChangeNature, CommitSummary, LogFilter, PathChange, TimeFilter};
+use nos_yang::context::{ContextBuilder, FormatSource, SchemaFingerprint, YangContext};
 
 const EXAMPLE_ST: &str = r#"
 module ex-st {
@@ -193,10 +190,7 @@ impl Bench {
             succeeded(Store::in_memory(), "magasin de remplacement"),
         );
         drop(_old);
-        self.store = succeeded(
-            Store::open(&path, StoreOptions::default()),
-            "réouverture",
-        );
+        self.store = succeeded(Store::open(&path, StoreOptions::default()), "réouverture");
     }
 
     fn record(
@@ -376,7 +370,11 @@ trait Source {
         path: &DataPath,
         f: &TimeFilter,
     ) -> Result<Vec<PathChange>, StorageError>;
-    fn schema_version(&self, e: &str, number: u64) -> Result<Option<SchemaFingerprint>, StorageError>;
+    fn schema_version(
+        &self,
+        e: &str,
+        number: u64,
+    ) -> Result<Option<SchemaFingerprint>, StorageError>;
 }
 
 macro_rules! impl_source {
@@ -388,18 +386,10 @@ macro_rules! impl_source {
             fn versions_between(&self, f: &TimeFilter) -> Result<Vec<CommitSummary>, StorageError> {
                 <$t>::versions_between(self, f)
             }
-            fn version_for(
-                &self,
-                e: &str,
-                t: u64,
-            ) -> Result<Option<CommitNumber>, StorageError> {
+            fn version_for(&self, e: &str, t: u64) -> Result<Option<CommitNumber>, StorageError> {
                 <$t>::version_for(self, &id(e), h(t))
             }
-            fn read_version_a(
-                &self,
-                e: &str,
-                t: u64,
-            ) -> Result<Option<DataTree>, StorageError> {
+            fn read_version_a(&self, e: &str, t: u64) -> Result<Option<DataTree>, StorageError> {
                 <$t>::read_version_a(self, &id(e), h(t), &ctx())
             }
             fn history_path(
@@ -795,7 +785,8 @@ fn time_version_for_device() {
     bench.write("alice", "3", 30, &[("r2", cfg(&[("eth0", "b", "")]))]);
     bench.write("alice", "4", 40, &[("r1", cfg(&[("eth0", "b", "")]))]);
     on_both(&bench, |s| {
-        let purpose = |e: &str, t: u64| succeeded(s.version_for(e, t), "version_a_pour").map(|v| v.0);
+        let purpose =
+            |e: &str, t: u64| succeeded(s.version_for(e, t), "version_a_pour").map(|v| v.0);
         assert_eq!(purpose("r1", 30), Some(1));
         assert_eq!(purpose("r1", 40), Some(4));
         assert_eq!(purpose("r1", 39), Some(1));
@@ -913,7 +904,11 @@ fn time_history_path_never_changed() {
         assert!(absent.is_empty());
         // `eth1` has changed only once (creation at commit 3).
         let eth1 = succeeded(
-            s.history_path("r1", &cur_path("/ex-st:conf/interface[name='eth1']"), &everything()),
+            s.history_path(
+                "r1",
+                &cur_path("/ex-st:conf/interface[name='eth1']"),
+                &everything(),
+            ),
             "historique_chemin",
         );
         assert_eq!(eth1, vec![bench.chg(3, ChangeNature::Creation)]);
@@ -961,7 +956,11 @@ fn time_history_path_deletion() {
         assert_eq!(leaf_d[0].nature, ChangeNature::Deletion);
         // The sibling `eth1` has not moved since its creation.
         let eth1 = succeeded(
-            s.history_path("r1", &cur_path("/ex-st:conf/interface[name='eth1']"), &everything()),
+            s.history_path(
+                "r1",
+                &cur_path("/ex-st:conf/interface[name='eth1']"),
+                &everything(),
+            ),
             "historique_chemin",
         );
         assert_eq!(path_numbers(&eth1), vec![1]);
@@ -1004,7 +1003,11 @@ fn time_history_path_descendant_count() {
         assert_eq!(history(&cur_path(&leaf("eth0", "description"))), vec![2, 1]);
         assert_eq!(history(&cur_path(&leaf("eth0", "mtu"))), vec![3, 1]);
         let l = succeeded(
-            s.history_path("r1", &cur_path("/ex-st:conf/interface[name='eth0']"), &everything()),
+            s.history_path(
+                "r1",
+                &cur_path("/ex-st:conf/interface[name='eth0']"),
+                &everything(),
+            ),
             "historique_chemin",
         );
         assert_eq!(l[0].nature, ChangeNature::Modification);
@@ -1127,7 +1130,11 @@ fn time_history_path_device_removal() {
     on_both(&bench, |s| {
         // After removal, the branch fingerprint equals `None`: it is a deletion.
         let l = succeeded(
-            s.history_path("r1", &cur_path("/ex-st:conf/interface[name='eth0']"), &everything()),
+            s.history_path(
+                "r1",
+                &cur_path("/ex-st:conf/interface[name='eth0']"),
+                &everything(),
+            ),
             "historique_chemin",
         );
         assert_eq!(
@@ -1157,7 +1164,11 @@ fn time_history_path_other_device() {
     on_both(&bench, |s| {
         // Removal of `r2` in the same commit does not enter the history of `r1`.
         let l = succeeded(
-            s.history_path("r1", &cur_path("/ex-st:conf/interface[name='eth0']"), &everything()),
+            s.history_path(
+                "r1",
+                &cur_path("/ex-st:conf/interface[name='eth0']"),
+                &everything(),
+            ),
             "historique_chemin",
         );
         assert_eq!(
@@ -1240,10 +1251,7 @@ fn time_metadata_reread_identical() {
             );
         });
         // The J1 log says the same thing.
-        let j = succeeded(
-            bench.store.log(&LogFilter::default()),
-            "journal J1",
-        );
+        let j = succeeded(bench.store.log(&LogFilter::default()), "journal J1");
         assert_eq!(j, vec![expected.clone()]);
     };
     verify(&bench);
@@ -1310,7 +1318,10 @@ fn time_coherent_snapshot() {
     assert_eq!(va(&view, 500), Some(3));
     assert_eq!(between(&view, &everything()), vec![3, 2, 1]);
     let read_data = succeeded(view.read_version_a(&id("r1"), h(500), &ctx()), "lire");
-    assert_eq!(read_data, Some(cfg(&[("eth0", "b", ""), ("eth1", "c", "")])));
+    assert_eq!(
+        read_data,
+        Some(cfg(&[("eth0", "b", ""), ("eth1", "c", "")]))
+    );
     // The store, however, sees the new commit.
     assert_eq!(va(&bench.store, 500), Some(4));
     assert_eq!(between(&bench.store, &everything()), vec![4, 3, 2, 1]);
@@ -1335,10 +1346,7 @@ fn time_no_write() {
             ..TimeFilter::default()
         });
     });
-    assert_eq!(
-        succeeded(bench.store.last_commit(), "dernier_commit"),
-        last
-    );
+    assert_eq!(succeeded(bench.store.last_commit(), "dernier_commit"), last);
     assert_eq!(last, Some(n(3)));
     assert_eq!(
         succeeded(bench.store.log(&LogFilter::default()), "journal"),
@@ -1394,7 +1402,8 @@ fn time_fingerprint_schema_version() {
     bench.write("alice", "r2 bis", 300, &[("r2", cfg(&[("eth0", "b", "")]))]);
     on_both(&bench, |s| {
         let fingerprint = ctx().fingerprint();
-        let schema = |e: &str, number: u64| succeeded(s.schema_version(e, number), "schema_version");
+        let schema =
+            |e: &str, number: u64| succeeded(s.schema_version(e, number), "schema_version");
         // Schema of the config at the version (even if the commit does not touch the device).
         assert_eq!(schema("r1", 2), Some(fingerprint));
         assert_eq!(schema("r1", 3), Some(fingerprint));

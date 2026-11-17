@@ -32,42 +32,41 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, ExchangeObserver, DeviceSession,
+    Capabilities, ClientNetconf, Connector, DeviceSession, ExchangeObserver, NetconfConnector,
 };
-use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::{DataTree, IdDatastore};
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
 use nos_data::diff::diff;
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, IdDatastore};
 use nos_devices::drifts::verify_drifts;
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 use nos_devices::sync::sync_from;
-use nos_store::errors::StorageError;
-use nos_store::history_log::{LogFilter, CommitSummary};
 use nos_store::engine::{
-    DeviceChange, ConfigStored, Timestamp, DeviceId, Store, NewCommit,
-    CommitNumber, TransactionWrite,
+    CommitNumber, ConfigStored, DeviceChange, DeviceId, NewCommit, Store, Timestamp,
+    TransactionWrite,
 };
-use nos_testkit::sim_behaviors::{Trigger, Effect, OperationStep, Failure, Repetition};
+use nos_store::errors::StorageError;
+use nos_store::history_log::{CommitSummary, LogFilter};
+use nos_testkit::sim_behaviors::{Effect, Failure, OperationStep, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
-    ConfirmedCommitVersion,
+    Authentication as AuthSim, ConfigSimulator, ConfirmedCommitVersion, Direction, ModuleYang,
+    Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema, TagError};
+use nos_testkit::sim_store::{Datastore, LightSchema, NS_NETCONF_BASE, NodeXml, TagError};
 use nos_txn::errors::{EffectOnDevice, TxnError};
+use nos_txn::locks::LockManager;
 use nos_txn::plan::ModificationTarget;
 use nos_txn::tracked::{
-    TransactionState, BrandKind, IdTransaction, UnfinishedTransaction, parse_message,
+    BrandKind, IdTransaction, TransactionState, UnfinishedTransaction, parse_message,
 };
 use nos_txn::transaction::{
-    TransactionContext, DeviceProvider, DeviceBrandKind, Clock, IssueResumption,
-    OptionsTransaction, ResumptionReport, TransactionReport, TransactionSettings,
-    TransactionResult, Transaction, parse_device_message, resume_transactions,
-    multiple_unfinished_transactions,
+    Clock, DeviceBrandKind, DeviceProvider, IssueResumption, OptionsTransaction, ResumptionReport,
+    Transaction, TransactionContext, TransactionReport, TransactionResult, TransactionSettings,
+    multiple_unfinished_transactions, parse_device_message, resume_transactions,
 };
-use nos_txn::locks::LockManager;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const NS: &str = "urn:nos:wp216t";
 const MODULE_NAME: &str = "nos-wp216t";
@@ -537,7 +536,11 @@ fn failure_step(operation: &str, step: OperationStep, effect: Effect) -> Failure
 /// Consumes the first `commit` received (the provisional confirmed commit) without changing anything: the next
 /// failure on `commit` therefore targets the confirmation.
 fn ignore_first_commit() -> Failure {
-    failure_step("commit", OperationStep::Received, Effect::Timeout(Duration::ZERO))
+    failure_step(
+        "commit",
+        OperationStep::Received,
+        Effect::Timeout(Duration::ZERO),
+    )
 }
 
 /// `<rpc-error>` at each occurrence of the operation (only once).
@@ -609,12 +612,7 @@ impl Bench {
             )
             .with_port(port);
             ok(
-                Inventory::on(&store).add(
-                    eq,
-                    &profile_names,
-                    "alice",
-                    Timestamp(DEPARTURE_MS),
-                ),
+                Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
                 "déclaration de l'équipement",
             );
             devices.push((spec.name.clone(), spec.syncing));
@@ -633,10 +631,7 @@ impl Bench {
             }
             let id = ok(DeviceId::new(name), "identifiant");
             let eq = present(
-                ok(
-                    Inventory::on(&store).obtain(&id),
-                    "obtenir l'équipement",
-                ),
+                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
                 "équipement déclaré",
             );
             ok(
@@ -721,7 +716,10 @@ impl Bench {
         let mut t = Transaction::new_value();
         for (name, desired) in requested {
             ok(
-                t.modify(self.id(name), ModificationTarget::Wanted(self.tree(desired))),
+                t.modify(
+                    self.id(name),
+                    ModificationTarget::Wanted(self.tree(desired)),
+                ),
                 "modifier",
             );
         }
@@ -732,10 +730,7 @@ impl Bench {
     /// leaf `threshold`.
     fn _invalid_config(&self, name: &str) -> DataTree {
         let mut tree = self.copy(name).tree.clone();
-        let path = ok(
-            DataPath::parse("/nos-wp216t:sonde"),
-            "chemin de la sonde",
-        );
+        let path = ok(DataPath::parse("/nos-wp216t:sonde"), "chemin de la sonde");
         ok(tree.create(&path), "création de la sonde");
         tree
     }
@@ -1119,10 +1114,7 @@ fn mark_of(message: &str) -> Option<Mark> {
         });
     }
     parse_message(message).map(|m| match m.kind {
-        BrandKind::Begin { device, .. } => Mark::Begin {
-            id: m.id,
-            device,
-        },
+        BrandKind::Begin { device, .. } => Mark::Begin { id: m.id, device },
         BrandKind::Success => Mark::Success { id: m.id },
         BrandKind::Failure { effect } => Mark::GlobalFailure { id: m.id, effect },
         BrandKind::Closure { reason } => Mark::GlobalClosure { id: m.id, reason },
@@ -1177,9 +1169,7 @@ impl Bench {
         self.marks()
             .into_iter()
             .filter(|m| match m {
-                Mark::DeviceFailure { id: i, .. } | Mark::DeviceClosure { id: i, .. } => {
-                    *i == id
-                }
+                Mark::DeviceFailure { id: i, .. } | Mark::DeviceClosure { id: i, .. } => *i == id,
                 _ => false,
             })
             .collect()
@@ -1223,9 +1213,7 @@ fn assert_all_to_copy(bench: &Bench, names: &[&str]) {
 /// The (error, step) pair of a `DeviceFailure`.
 fn device_failure(e: &TxnError) -> (&DeviceId, &str) {
     match e {
-        TxnError::DeviceFailure {
-            device, step, ..
-        } => (device, step.as_str()),
+        TxnError::DeviceFailure { device, step, .. } => (device, step.as_str()),
         other => panic!("EchecEquipement attendue, obtenu {other:?}"),
     }
 }
@@ -1286,10 +1274,7 @@ struct CaptureState {
 
 impl CaptureState {
     fn events(&self) -> Vec<SeenEvent> {
-        self.events
-            .lock()
-            .map(|e| e.clone())
-            .unwrap_or_default()
+        self.events.lock().map(|e| e.clone()).unwrap_or_default()
     }
 
     fn _spans(&self) -> BTreeMap<u64, SeenSpan> {
@@ -1301,8 +1286,7 @@ struct Visitor<'a>(&'a mut BTreeMap<String, String>);
 
 impl tracing::field::Visit for Visitor<'_> {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0
-            .insert(field.name().to_owned(), format!("{value:?}"));
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
     }
 
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
@@ -1353,11 +1337,7 @@ where
         }
     }
 
-    fn on_event(
-        &self,
-        event: &tracing::Event<'_>,
-        ctx: tracing_subscriber::layer::Context<'_, S>,
-    ) {
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: tracing_subscriber::layer::Context<'_, S>) {
         let mut fields = BTreeMap::new();
         event.record(&mut Visitor(&mut fields));
         let scope: Vec<u64> = ctx
@@ -1431,12 +1411,7 @@ async fn launch_concurrent(
     sorted_entries.sort_by_key(|(k, _)| *k);
     sorted_entries
         .into_iter()
-        .map(|(k, r)| {
-            (
-                ids.get(k).copied().unwrap_or_else(IdTransaction::new),
-                r,
-            )
-        })
+        .map(|(k, r)| (ids.get(k).copied().unwrap_or_else(IdTransaction::new), r))
         .collect()
 }
 
@@ -1518,9 +1493,8 @@ fn verify_concurrent(
 /// The generated failures: number 0 to 11. Returns the failures of the targeted device, whether the
 /// failure makes the device unreachable afterwards (`irrecuperable`), whether the device goes silent (`silent`).
 fn _failures_of(choice: usize) -> (Vec<Failure>, bool, bool) {
-    let outage = |operation: &str, step: OperationStep| {
-        failure_step(operation, step, Effect::CutConnection)
-    };
+    let outage =
+        |operation: &str, step: OperationStep| failure_step(operation, step, Effect::CutConnection);
     match choice % 12 {
         0 => (Vec::new(), false, false),
         1 => (
@@ -1549,11 +1523,7 @@ fn _failures_of(choice: usize) -> (Vec<Failure>, bool, bool) {
             false,
             false,
         ),
-        7 => (
-            vec![outage("commit", OperationStep::Applied)],
-            false,
-            false,
-        ),
+        7 => (vec![outage("commit", OperationStep::Applied)], false, false),
         8 => (
             vec![
                 ignore_first_commit(),
@@ -1575,11 +1545,7 @@ fn _failures_of(choice: usize) -> (Vec<Failure>, bool, bool) {
             false,
             true,
         ),
-        _ => (
-            vec![outage("commit", OperationStep::Applied)],
-            true,
-            false,
-        ),
+        _ => (vec![outage("commit", OperationStep::Applied)], true, false),
     }
 }
 
@@ -1676,7 +1642,9 @@ fn _verify_all_or_nothing(issue: &_Issue, choice: usize) -> Result<(), String> {
                 return Err("commit de config malgré l'abandon".to_owned());
             }
             for name in issue.names.iter().filter(|n| !list.contains(n)) {
-                if bench.running(name) != bench.departure() || bench.copy(name).tree != bench.departure() {
+                if bench.running(name) != bench.departure()
+                    || bench.copy(name).tree != bench.departure()
+                {
                     return Err(format!("{name} : non listé mais pas revenu à la copie"));
                 }
             }
@@ -1827,9 +1795,7 @@ fn resumption_closures(bench: &Bench, id: IdTransaction) -> Vec<(String, String)
         .ends_of(id)
         .into_iter()
         .filter_map(|m| match m {
-            Mark::DeviceClosure {
-                device, reason, ..
-            } => Some((device, reason)),
+            Mark::DeviceClosure { device, reason, .. } => Some((device, reason)),
             _ => None,
         })
         .collect();
@@ -2253,7 +2219,8 @@ async fn failure_commit_refused_after_validate_ok() {
 // exigence: BRIEF-TEST-6, RFC6241-8.4.1-MUST-1
 #[tokio::test]
 async fn failure_abrupt_stop_before_confirmation_then_resumption() {
-    let Some(ids) = parent_or_child("failure_abrupt_stop_before_confirmation_then_resumption") else {
+    let Some(ids) = parent_or_child("failure_abrupt_stop_before_confirmation_then_resumption")
+    else {
         return;
     };
     let (bench, id) = two_devices_interrupted(ids).await;
@@ -2310,7 +2277,8 @@ async fn failure_abrupt_stop_before_confirmation_then_resumption() {
 // exigence: BRIEF-TEST-6, NSO-TXN-ATOMIQUE-09
 #[tokio::test]
 async fn failure_abrupt_stop_before_final_commit_then_resumption() {
-    let Some(ids) = parent_or_child("failure_abrupt_stop_before_final_commit_then_resumption") else {
+    let Some(ids) = parent_or_child("failure_abrupt_stop_before_final_commit_then_resumption")
+    else {
         return;
     };
     // the confirmations are applied, but their replies never arrive: the server dies
@@ -2401,7 +2369,13 @@ async fn failure_future_abandoned_guard_drop() {
                 && ops_of(s2).iter().any(|o| o == "commit-confirme")
         })
     };
-    let id = abrupt_stop(bench, &["r1", "r2"], TransactionSettings::default(), received).await;
+    let id = abrupt_stop(
+        bench,
+        &["r1", "r2"],
+        TransactionSettings::default(),
+        received,
+    )
+    .await;
     drop(guard);
     // fine-grained locks released, ERROR event of uncertain effect, markers still open, nothing in config
     assert!(

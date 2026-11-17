@@ -20,28 +20,27 @@ use std::sync::{Arc, OnceLock};
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::Capabilities;
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::{DataTree, IdDatastore};
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{
     DecodingOptions, EncodingOptions, decoder_edition_xml, encoder_edition_xml,
 };
 use nos_data::defaults::DefaultMode;
 use nos_data::diff::diff;
 use nos_data::errors::{DataError, ValidationKind};
-use nos_data::merge::{Edition, DefaultOperation};
+use nos_data::merge::{DefaultOperation, Edition};
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::value::DataValue;
 use nos_devices::drifts::compare;
 use nos_devices::errors::DeviceError;
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 use nos_store::engine::{
-    DeviceChange, ConfigStored, Timestamp, DeviceId, Store, NewCommit,
-    CommitNumber,
+    CommitNumber, ConfigStored, DeviceChange, DeviceId, NewCommit, Store, Timestamp,
 };
 use nos_txn::errors::TxnError;
 use nos_txn::plan::{
-    ModificationTarget, PlanFingerprint, PlanStep, Plan, compute_plan, prepare_plan,
+    ModificationTarget, Plan, PlanFingerprint, PlanStep, compute_plan, prepare_plan,
 };
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use sha2::{Digest, Sha256};
 
 // ---------------------------------------------------------------------------------------
@@ -269,12 +268,7 @@ fn settings(
     caps: &Capabilities,
 ) -> EffectiveSettings {
     let profile = DeviceProfile::from_yaml(&profile_yaml(
-        target,
-        lock,
-        validate,
-        deletion,
-        mode,
-        "merge",
+        target, lock, validate, deletion, mode, "merge",
     ))
     .expected();
     profile.effective_settings(caps).expected()
@@ -722,8 +716,8 @@ fn plan_candidate_steps() {
     let a = base_a(&c).end();
     let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
     let p = plan(&a, &b, &reg_candidate());
-    use PlanStep::*;
     use IdDatastore::Candidate;
+    use PlanStep::*;
     assert_eq!(
         p.steps,
         vec![
@@ -749,8 +743,8 @@ fn plan_running_steps() {
     let c = ctx();
     let a = base_a(&c).end();
     let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
-    use PlanStep::*;
     use IdDatastore::Running;
+    use PlanStep::*;
 
     // Without lock: the sync check is first; neither `commit` nor `validate`.
     let without = plan(&a, &b, &reg_running(false));
@@ -788,8 +782,8 @@ fn plan_without_validate_if_absent() {
         &capabilities(true, false, false),
     );
     let p = plan(&a, &b, &r);
-    use PlanStep::*;
     use IdDatastore::Candidate;
+    use PlanStep::*;
     assert_eq!(
         p.steps,
         vec![
@@ -816,10 +810,7 @@ fn plan_without_lock_if_profile() {
             .iter()
             .any(|e| matches!(e, LockAction(_) | Unlock(_)))
     );
-    assert_eq!(
-        p.steps,
-        vec![CheckSync, Edit(IdDatastore::Running)]
-    );
+    assert_eq!(p.steps, vec![CheckSync, Edit(IdDatastore::Running)]);
 }
 
 // exigence: RFC6241-7.5-MUST-4
@@ -841,10 +832,7 @@ fn plan_candidate_without_lock_denied() {
         let e = error(calc(&a, &b, &r));
         match e {
             TxnError::Device(inner) => {
-                assert!(matches!(
-                    *inner,
-                    DeviceError::IncompatibleProfile { .. }
-                ));
+                assert!(matches!(*inner, DeviceError::IncompatibleProfile { .. }));
             }
             other => panic!("Equipement(ProfilIncompatible) attendu, obtenu {other:?}"),
         }
@@ -884,10 +872,7 @@ fn plan_target_impossible() {
     let e = error(calc(&a, &b, &r));
     match e {
         TxnError::Device(inner) => {
-            assert!(matches!(
-                *inner,
-                DeviceError::IncompatibleProfile { .. }
-            ));
+            assert!(matches!(*inner, DeviceError::IncompatibleProfile { .. }));
         }
         other => panic!("Equipement(ProfilIncompatible) attendu, obtenu {other:?}"),
     }
@@ -1117,8 +1102,8 @@ fn plan_fingerprint() {
 // exigence: BRIEF-SIG-1
 #[test]
 fn plan_fingerprint_vector_v2() {
-    use PlanStep::*;
     use IdDatastore::{Candidate, Running};
+    use PlanStep::*;
 
     // Fixed vector: the `v2` format of §2.5 of the contract, computed outside the code (SHA-256 of the
     // byte sequence). If the format changes, these constants stop being equal.
@@ -1182,7 +1167,10 @@ fn plan_fingerprint_vector_v2() {
     }
     // An empty plan also has a fingerprint, computed over empty steps and an empty payload.
     let p_empty = plan(&a, &a.clone(), &reg_candidate());
-    assert_eq!(p_empty.fingerprint.to_string(), fingerprint_of_plan(&p_empty));
+    assert_eq!(
+        p_empty.fingerprint.to_string(),
+        fingerprint_of_plan(&p_empty)
+    );
     // Malformed text: typed error.
     let refused_items = [
         "ab".repeat(31),

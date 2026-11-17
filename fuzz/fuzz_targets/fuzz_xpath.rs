@@ -156,7 +156,7 @@ fn tree_fixed(schema: Arc<YangContext>) -> Option<DataTree> {
         ("/fuzz_xpath:interfaces/interface[name='eth0']/enabled", Some("true")),
         (
             "/fuzz_xpath:interfaces/interface[name='eth0']/description",
-            Some("port de test"),
+            Some("test port"),
         ),
         (
             "/fuzz_xpath:interfaces/interface[name='eth0']/kind",

@@ -23,16 +23,16 @@
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::{Difference, diff};
 use nos_data::errors::{DataError, ValidationError, ValidationKind, ValidationReport};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::validation::{
     OptionsValidation, OptionsValidationComplete, Scope, apply_deletions, validate,
     validate_complete, validate_modifications,
 };
 use nos_data::xpath::XPathLimits;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const EXAMPLE_VC: &str = r#"
 module ex-vc {
@@ -102,10 +102,7 @@ fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
 fn build(modules: &[&str]) -> Arc<YangContext> {
     let mut b = ContextBuilder::new();
     for m in modules {
-        b = succeeded(
-            b.add_module_text(m, FormatSource::Yang),
-            "module de test",
-        );
+        b = succeeded(b.add_module_text(m, FormatSource::Yang), "module de test");
     }
     Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
 }
@@ -449,11 +446,7 @@ fn vc_when_circular_dependency_invalid_model() {
     let start = Instant::now();
     let s = report_of(apply_deletions(&mut a, &options()), "suppressions");
     assert!(start.elapsed() < Duration::from_secs(1), "pas de boucle");
-    assert!(
-        s.errors
-            .iter()
-            .all(|e| kind_name(&e.kind) == "expression")
-    );
+    assert!(s.errors.iter().all(|e| kind_name(&e.kind) == "expression"));
     assert!(a == prior, "arbre inchangé après une erreur");
 }
 
@@ -522,7 +515,10 @@ fn vc_deletions_cascade() {
             cur_path(&format!("{}/opt", i("eth0")))
         ]
     );
-    assert!(a.obtain(&cur_path(&format!("{}/opt/x", i("eth0")))).is_none());
+    assert!(
+        a.obtain(&cur_path(&format!("{}/opt/x", i("eth0"))))
+            .is_none()
+    );
     assert_eq!(complete(&a), Ok(()));
 }
 
@@ -709,7 +705,10 @@ fn vc_leafref_default_leaf_count() {
     let mut a = base();
     txt(&mut a, &format!("{}/serial", machine("m1")), "S1");
     txt(&mut a, "/ex-vc:conf/lien-zone", "z0");
-    assert!(a.obtain(&cur_path(&format!("{}/zone", machine("m1")))).is_none());
+    assert!(
+        a.obtain(&cur_path(&format!("{}/zone", machine("m1"))))
+            .is_none()
+    );
     assert_eq!(complete(&a), Ok(()));
 
     // A value that is not the default value has no target.
@@ -891,7 +890,10 @@ fn vc_all_violations_sorted() {
 
     let r = report_of(complete(&a), "cinq violations");
     assert_eq!(r.errors.len(), 5, "{r:?}");
-    assert!(sorted_and_without_duplicate(&r), "trié et sans doublon : {r:?}");
+    assert!(
+        sorted_and_without_duplicate(&r),
+        "trié et sans doublon : {r:?}"
+    );
     let mut sorted_entries = r.errors.clone();
     sorted_entries.sort();
     assert_eq!(r.errors, sorted_entries);

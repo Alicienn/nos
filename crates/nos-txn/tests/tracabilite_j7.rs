@@ -4,16 +4,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::defaults::DefaultMode;
 use nos_data::diff::diff;
-use nos_data::merge::{Edition, DefaultOperation};
-use nos_store::engine::{DeviceId, CommitNumber};
-use nos_txn::plan::{PlanFingerprint, Plan};
-use nos_txn::rules::{DeviceContext, RuleContext, Issue, RuleSet, DeploymentMode};
+use nos_data::merge::{DefaultOperation, Edition};
+use nos_data::tree::{DataTree, IdDatastore};
+use nos_store::engine::{CommitNumber, DeviceId};
+use nos_txn::plan::{Plan, PlanFingerprint};
+use nos_txn::rules::{DeploymentMode, DeviceContext, Issue, RuleContext, RuleSet};
 use nos_txn::tracked::IdTransaction;
-use nos_txn::transaction::{ModeProtection, DevicePlan, PlanTransaction, DeviceSequence};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_txn::transaction::{DevicePlan, DeviceSequence, ModeProtection, PlanTransaction};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const MODULE_TEST: &str = r#"
 module wp726-tracabilite {

@@ -9,16 +9,16 @@ mod tests {
     use std::sync::{Arc, OnceLock};
     use std::time::{Duration, Instant};
 
-    use nos_data::tree::{DataTree, Position};
-    use nos_data::path::{DataPath, Step, Predicate};
     use nos_data::codec_xml::{
-        Unknowns, DecodingOptions, EncodingOptions, decoder_edition_xml, decoder_xml,
+        DecodingOptions, EncodingOptions, Unknowns, decoder_edition_xml, decoder_xml,
         encoder_edition_xml, encoder_xml,
     };
-    use nos_data::merge::{Edition, OperationKind, Insertion, NodeEdition};
-    use nos_data::value::DataValue;
+    use nos_data::merge::{Edition, Insertion, NodeEdition, OperationKind};
+    use nos_data::path::{DataPath, Predicate, Step};
+    use nos_data::tree::{DataTree, Position};
     use nos_data::validation::Scope;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource, Identity};
+    use nos_data::value::DataValue;
+    use nos_yang::context::{ContextBuilder, FormatSource, Identity, YangContext};
     use proptest::prelude::*;
 
     const TD: &str = "t-donnees";
@@ -508,13 +508,7 @@ mod tests {
         } else {
             Some(chain(texte_nom))
         };
-        children.push(node(
-            son(&r, "nom-hote"),
-            value,
-            op_name,
-            None,
-            Vec::new(),
-        ));
+        children.push(node(son(&r, "nom-hote"), value, op_name, None, Vec::new()));
         for (name, i) in &s.ifaces {
             let c = ifc(name);
             let mut sub = vec![leaf(&c, "nom", chain(name))];
@@ -553,13 +547,7 @@ mod tests {
                 *reference
             };
             let ref_pred = Predicate::Keys(vec![("seq".to_owned(), reference.to_string())]);
-            children.push(node(
-                c,
-                None,
-                operation(*op),
-                position(*pos, ref_pred),
-                sub,
-            ));
+            children.push(node(c, None, operation(*op), position(*pos, ref_pred), sub));
         }
         Edition {
             schema: ctx(),

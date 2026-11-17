@@ -43,8 +43,8 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
+use crate::engine::{CommitNumber, DeviceId, NewCommit, Store, Timestamp};
 use crate::errors::AuditError;
-use crate::engine::{Timestamp, DeviceId, Store, NewCommit, CommitNumber};
 
 /// Annex key of the chain head (last index, head fingerprint, bytes used).
 pub const ANNEX_HEADER_KEY: &str = "audit/tete";
@@ -95,9 +95,7 @@ fn read_u32(entry: &[u8], position: &mut usize) -> Result<u32, AuditError> {
         .get(*position..end)
         .ok_or_else(|| format_error("champ tronqué"))?;
     *position = end;
-    Ok(u32::from_le_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3],
-    ]))
+    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
 fn read_u64(entry: &[u8], position: &mut usize) -> Result<u64, AuditError> {
@@ -168,8 +166,7 @@ fn encode_entry(e: &AuditEntry) -> Result<Vec<u8>, AuditError> {
         }
         None => b.push(0),
     }
-    let n =
-        u32::try_from(e.event.paths.len()).map_err(|_| format_error("trop de chemins"))?;
+    let n = u32::try_from(e.event.paths.len()).map_err(|_| format_error("trop de chemins"))?;
     b.extend_from_slice(&n.to_le_bytes());
     for c in &e.event.paths {
         match &c.device {
@@ -196,8 +193,7 @@ fn encode_entry(e: &AuditEntry) -> Result<Vec<u8>, AuditError> {
             write_chain(&mut b, cause)?;
         }
     }
-    let n =
-        u32::try_from(e.event.details.len()).map_err(|_| format_error("trop de détails"))?;
+    let n = u32::try_from(e.event.details.len()).map_err(|_| format_error("trop de détails"))?;
     b.extend_from_slice(&n.to_le_bytes());
     for d in &e.event.details {
         write_chain(&mut b, d)?;
@@ -402,11 +398,7 @@ fn user_index_key(user: &str, index: u64) -> String {
     user_index_block_key(user, index.saturating_sub(1) / 16)
 }
 fn user_index_block_key(user: &str, block: u64) -> String {
-    format!(
-        "audit/index/utilisateur/{}/{:020}",
-        user_label(user),
-        block
-    )
+    format!("audit/index/utilisateur/{}/{:020}", user_label(user), block)
 }
 fn read_user_index(m: &Store, key: &str) -> Result<Vec<(u64, Vec<u8>)>, AuditError> {
     decoder_index(m.read_annex(key).map_err(read_error)?)
@@ -479,9 +471,7 @@ fn write_failure(e: crate::errors::StorageError) -> AuditError {
         crate::errors::StorageError::InsufficientSpace { .. } => AuditError::FullDisk {
             message: "stockage sans espace".to_owned(),
         },
-        crate::errors::StorageError::Engine { ref message }
-            if message.contains("déjà ouverte") =>
-        {
+        crate::errors::StorageError::Engine { ref message } if message.contains("déjà ouverte") => {
             AuditError::Locked
         }
         _ => AuditError::Write {
@@ -582,9 +572,7 @@ fn corresponds(e: &AuditEntry, f: &AuditFilter) -> bool {
     let evnt = &e.event;
     f.since.is_none_or(|x| evnt.timestamp >= x)
         && f.until.is_none_or(|x| evnt.timestamp <= x)
-        && f.user
-            .as_ref()
-            .is_none_or(|x| evnt.actor.user == *x)
+        && f.user.as_ref().is_none_or(|x| evnt.actor.user == *x)
         && f.listener.is_none_or(|x| evnt.actor.listener == x)
         && f.kind.is_none_or(|x| evnt.kind == x)
         && f.transaction
@@ -728,10 +716,7 @@ impl ActorIdentity {
     /// assert!(ActorIdentity::new_value("", EntryListener::Cli).is_err());
     /// ```
     pub fn new_value(user: &str, listener: EntryListener) -> Result<ActorIdentity, AuditError> {
-        if user.is_empty()
-            || user.len() > 256
-            || user.chars().any(char::is_control)
-        {
+        if user.is_empty() || user.len() > 256 || user.chars().any(char::is_control) {
             return Err(format_error(
                 "utilisateur invalide : longueur ou caractère de contrôle",
             ));
@@ -915,11 +900,7 @@ impl AuditEvent {
     /// assert!(e.paths.is_empty());
     /// # }
     /// ```
-    pub fn new(
-        timestamp: Timestamp,
-        actor: ActorIdentity,
-        kind: EventKind,
-    ) -> AuditEvent {
+    pub fn new(timestamp: Timestamp, actor: ActorIdentity, kind: EventKind) -> AuditEvent {
         AuditEvent {
             timestamp,
             actor,
@@ -994,7 +975,10 @@ impl AuditEntry {
     /// assert_eq!(e.fingerprint_expected(&e.fingerprint_previous)?, e.fingerprint);
     /// # Ok(()) }
     /// ```
-    pub fn fingerprint_expected(&self, previous_entry: &Fingerprint) -> Result<Fingerprint, AuditError> {
+    pub fn fingerprint_expected(
+        &self,
+        previous_entry: &Fingerprint,
+    ) -> Result<Fingerprint, AuditError> {
         compute_hash(self.index, &self.event, *previous_entry)
     }
 }
@@ -1162,8 +1146,7 @@ impl MaskingRules {
 /// assert_eq!(t, "user admin password ***\nmtu 1500");
 /// ```
 pub fn mask_text(text: &str, rules: &MaskingRules) -> String {
-    text
-        .lines()
+    text.lines()
         .map(|line| {
             let lower = line.to_lowercase();
             let found = rules
@@ -1332,10 +1315,7 @@ impl AuditLog {
     /// assert_eq!(proofs.len(), e.len());
     /// # Ok(()) }
     /// ```
-    pub fn record_batch(
-        &self,
-        events: &[AuditEvent],
-    ) -> Result<Vec<IntegrityProof>, AuditError> {
+    pub fn record_batch(&self, events: &[AuditEvent]) -> Result<Vec<IntegrityProof>, AuditError> {
         if events.is_empty() {
             return Ok(Vec::new());
         }
@@ -1446,7 +1426,7 @@ impl AuditLog {
     /// ```no_run
     /// # fn exemple(j: &nos_store::audit::AuditLog, c: nos_store::engine::NewCommit, e: &[nos_store::audit::AuditEvent]) -> Result<(), nos_store::errors::AuditError> {
     /// let (number_value, _preuves) = j.validate_commit_audited(c, e)?;
-    /// println!("commit {numero}");
+    /// println!("commit {number_value}");
     /// # Ok(()) }
     /// ```
     pub fn validate_commit_audited(
@@ -1573,10 +1553,7 @@ impl AuditLog {
     pub fn list_entries(&self, filter: &AuditFilter) -> Result<Vec<AuditEntry>, AuditError> {
         if filter.limit == 0
             || filter.limit > self._config.page_max
-            || filter
-                .since
-                .zip(filter.until)
-                .is_some_and(|(a, b)| a > b)
+            || filter.since.zip(filter.until).is_some_and(|(a, b)| a > b)
         {
             return Err(AuditError::InvalidFilter {
                 reason: "limite ou intervalle temporel invalide".to_owned(),
@@ -1878,12 +1855,8 @@ impl AuditLog {
             bytes: Some(encode_header(index, previous, bytes)),
         })
         .map_err(write_failure)?;
-        tx.validate(
-            actor.user.clone(),
-            "audit purge".to_owned(),
-            instant,
-        )
-        .map_err(write_failure)?;
+        tx.validate(actor.user.clone(), "audit purge".to_owned(), instant)
+            .map_err(write_failure)?;
         Ok(count)
     }
 
@@ -1901,11 +1874,7 @@ impl AuditLog {
     /// let _u = j.users(None, 100)?;
     /// # Ok(()) }
     /// ```
-    pub fn users(
-        &self,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<String>, AuditError> {
+    pub fn users(&self, after: Option<&str>, limit: usize) -> Result<Vec<String>, AuditError> {
         if !(1..=ABSOLUTE_PAGE_MAX).contains(&limit) {
             return Err(AuditError::InvalidFilter {
                 reason: "limite d'utilisateurs hors bornes".to_owned(),
@@ -1935,28 +1904,27 @@ mod tests {
 
     #[test]
     fn encoding_entry_preserves_fields_and_hashes() {
-        let actor = ActorIdentity::new_value("robot", EntryListener::Internal).unwrap_or_else(|_| {
-            ActorIdentity {
-                user: "robot".to_owned(),
-                listener: EntryListener::Internal,
-                source_address: None,
-                session: None,
-            }
-        });
+        let actor =
+            ActorIdentity::new_value("robot", EntryListener::Internal).unwrap_or_else(|_| {
+                ActorIdentity {
+                    user: "robot".to_owned(),
+                    listener: EntryListener::Internal,
+                    source_address: None,
+                    session: None,
+                }
+            });
         let event = AuditEvent::new(Timestamp(u64::MAX), actor, EventKind::Action);
         let entry = AuditEntry {
             index: u64::MAX,
-            event: event,
+            event,
             fingerprint_previous: Fingerprint::ZERO,
             fingerprint: Fingerprint::from_bytes([7; 32]),
         };
         let bytes = encode_entry(&entry).unwrap_or_default();
         let decoded = decode_entry(&bytes);
-        assert!(
-            decoded.is_ok_and(
-                |e| e.index == u64::MAX && e.fingerprint == Fingerprint::from_bytes([7; 32])
-            )
-        );
+        assert!(decoded.is_ok_and(
+            |e| e.index == u64::MAX && e.fingerprint == Fingerprint::from_bytes([7; 32])
+        ));
     }
 
     #[test]
@@ -1985,14 +1953,12 @@ mod tests {
     }
 
     #[test]
-    fn users_page_by_cursor_and_refuses_invalid_limits()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn users_page_by_cursor_and_refuses_invalid_limits() -> Result<(), Box<dyn std::error::Error>> {
         let store = Arc::new(Store::in_memory()?);
         let log = AuditLog::open(store, ConfigAudit::default())?;
         for user in ["alice", "zoe", "alice"] {
             let actor = ActorIdentity::new_value(user, EntryListener::Cli)?;
-            let event =
-                AuditEvent::new(Timestamp(1), actor, EventKind::Connection);
+            let event = AuditEvent::new(Timestamp(1), actor, EventKind::Connection);
             log.record(&event)?;
         }
 

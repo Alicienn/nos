@@ -5,18 +5,18 @@ use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use nos_north::commands::{
-    ExitCode, CommandJ8, ElementDetail, ItemState, SummaryState, QueueFilter, CommitQueueEngine,
-    ClusterEngine, CliQueueOptions, UpdateSummary, parse_arguments_j8, execute_j8,
+    CliQueueOptions, ClusterEngine, CommandJ8, CommitQueueEngine, ElementDetail, ExitCode,
+    ItemState, QueueFilter, SummaryState, UpdateSummary, execute_j8, parse_arguments_j8,
 };
 use nos_north::errors::NorthError;
+use nos_store::engine::{DeviceId, Timestamp};
 use nos_store::errors::StorageError;
-use nos_store::engine::{Timestamp, DeviceId};
-use nos_store::replication::{LogState, PairConfigure, Role, ClusterStatus, NodeStatus};
-use nos_txn::errors::CommitQueueError;
+use nos_store::replication::{ClusterStatus, LogState, NodeStatus, PairConfigure, Role};
 use nos_txn::commit_queue::{
-    Deposition, TerminatedItem, TransientError, IdElement, Mode, ErrorOption, WaitResult,
-    ItemSummary,
+    Deposition, ErrorOption, IdElement, ItemSummary, Mode, TerminatedItem, TransientError,
+    WaitResult,
 };
+use nos_txn::errors::CommitQueueError;
 
 fn a(args: &[&str]) -> Vec<String> {
     args.iter().map(|x| (*x).to_owned()).collect()
@@ -271,20 +271,18 @@ impl ClusterEngine for TestEngine {
     }
     fn cluster_remove(&self, id: u64) -> Result<(), NorthError> {
         if id == 9 {
-            Err(NorthError::Storage(Box::new(
-                StorageError::NodeUnknown { id },
-            )))
+            Err(NorthError::Storage(Box::new(StorageError::NodeUnknown {
+                id,
+            })))
         } else {
             Ok(())
         }
     }
     fn cluster_transfer(&self, to: Option<u64>) -> Result<(), NorthError> {
         if to == Some(3) {
-            Err(NorthError::Storage(Box::new(
-                StorageError::JoinRefused {
-                    reason: "transfert refusé : le nœud 3 n'est pas à jour".to_owned(),
-                },
-            )))
+            Err(NorthError::Storage(Box::new(StorageError::JoinRefused {
+                reason: "transfert refusé : le nœud 3 n'est pas à jour".to_owned(),
+            })))
         } else {
             Ok(())
         }
@@ -666,8 +664,7 @@ fn cmd8_update_start_status_cancel() {
 #[test]
 fn cmd8_write_on_follower_code_20_with_address() {
     REFUS_SUIVEUR.with(|c| c.set(true));
-    let (code, out, err) =
-        execute(&["appliquer", "--set", "/ex:conf/x=y", "--file", "asynchrone"]);
+    let (code, out, err) = execute(&["appliquer", "--set", "/ex:conf/x=y", "--file", "asynchrone"]);
     assert_eq!(code, ExitCode::LeaderStep);
     assert!(out.is_empty() && String::from_utf8_lossy(&err).contains("meneur : a.example:4570"));
 }

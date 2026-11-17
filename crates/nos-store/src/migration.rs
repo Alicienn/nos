@@ -7,18 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nos_data::{
-    tree::DataTree, path::DataPath, defaults::full_form, diff::diff, value::DataValue,
-};
-use nos_yang::context::{YangContext, SchemaFingerprint};
-use nos_yang::schema::{NodeKind, TypeKind, NodeSchema};
+use nos_data::{defaults::full_form, diff::diff, path::DataPath, tree::DataTree, value::DataValue};
+use nos_yang::context::{SchemaFingerprint, YangContext};
+use nos_yang::schema::{NodeKind, NodeSchema, TypeKind};
 
 use crate::{
+    engine::{CommitNumber, DeviceChange, DeviceId, NewCommit, Operation, Store, Timestamp},
     errors::StorageError,
-    engine::{
-        DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-        Operation,
-    },
 };
 
 const SPACE: &str = "migration";
@@ -79,10 +74,7 @@ fn label_type(ctx: &YangContext, path: &DataPath) -> String {
         .to_owned()
 }
 
-fn rename_path(
-    text: &str,
-    renames: &[Rename],
-) -> Result<Option<DataPath>, StorageError> {
+fn rename_path(text: &str, renames: &[Rename]) -> Result<Option<DataPath>, StorageError> {
     if renames.is_empty() {
         return Ok(None);
     }
@@ -224,9 +216,10 @@ fn convert<'a>(
         };
         match DataValue::from_lexical(target_node, &value_text) {
             Ok(value) => {
-                if target_node.leaf_type().is_some_and(|leaf_type| {
-                    leaf_type.kind() == TypeKind::InstanceIdentifier
-                }) {
+                if target_node
+                    .leaf_type()
+                    .is_some_and(|leaf_type| leaf_type.kind() == TypeKind::InstanceIdentifier)
+                {
                     output.define_text(&target_route, &value_text)?;
                 } else {
                     output.define_leaf(&target_route, value)?;
@@ -236,9 +229,7 @@ fn convert<'a>(
                 problems.push(MigrationProblem {
                     device: device.clone(),
                     path: target_route,
-                    kind: ProblemKind::ValueOutOfType {
-                        value: value_text,
-                    },
+                    kind: ProblemKind::ValueOutOfType { value: value_text },
                 });
             }
         }
@@ -606,8 +597,7 @@ impl Migration {
             match store.read_config(id, &old) {
                 Ok(Some(c)) => {
                     presents += 1;
-                    let (_, count, ps) =
-                        convert(&c.tree, &new, &plan.renames, id, &mut cache)?;
+                    let (_, count, ps) = convert(&c.tree, &new, &plan.renames, id, &mut cache)?;
                     removals = removals.saturating_add(count);
                     problems.extend(ps);
                 }
@@ -634,9 +624,7 @@ impl Migration {
                         if let Some(r) = plan.renames.iter().find(|r| r.de == p) {
                             changes.push(ModelChange {
                                 path: p,
-                                kind: ChangeKind::Rename {
-                                    to: r.to.clone(),
-                                },
+                                kind: ChangeKind::Rename { to: r.to.clone() },
                             });
                         }
                     } else if new.node(&p.to_string()).is_ok() {
@@ -739,14 +727,7 @@ impl Migration {
         let tree = if config.fingerprint_schema == self.new.fingerprint() {
             config.tree
         } else {
-            convert(
-                &config.tree,
-                &self.new,
-                &self.plan.renames,
-                id,
-                cache,
-            )?
-            .0
+            convert(&config.tree, &self.new, &self.plan.renames, id, cache)?.0
         };
         let record = self.store.read_record(id)?;
         let empty = DataTree::new(Arc::clone(&self.new));
@@ -797,7 +778,9 @@ impl Migration {
             processed += 1;
         }
         p.cursor = processed;
-        p.migrated_devices = p.migrated_devices.saturating_add((processed - start) as u64);
+        p.migrated_devices = p
+            .migrated_devices
+            .saturating_add((processed - start) as u64);
         p.done_batches = p.done_batches.saturating_add(1);
         p.status = if processed == p.ids.len() {
             "terminee"
@@ -920,8 +903,7 @@ impl Migration {
                 let Some(c) = self.store.read_config(&id, &self.new)? else {
                     continue;
                 };
-                let (tree, _, problems) =
-                    convert(&c.tree, &self.old, &[], &id, &mut cache)?;
+                let (tree, _, problems) = convert(&c.tree, &self.old, &[], &id, &mut cache)?;
                 if !problems.is_empty() {
                     return Err(StorageError::MigrationIncompatible { problems });
                 }
@@ -956,10 +938,7 @@ impl Migration {
     }
 
     /// Reads a configuration converted in memory into the target schema.
-    pub fn read_config_during(
-        &self,
-        id: &DeviceId,
-    ) -> Result<Option<DataTree>, StorageError> {
+    pub fn read_config_during(&self, id: &DeviceId) -> Result<Option<DataTree>, StorageError> {
         if let Some(c) = self.store.read_config(id, &self.new).or_else(|e| {
             if matches!(e, StorageError::SchemaIncompatible { .. }) {
                 self.store.read_config(id, &self.old)
@@ -972,14 +951,7 @@ impl Migration {
             } else {
                 let mut cache = CacheSchema::default();
                 Ok(Some(
-                    convert(
-                        &c.tree,
-                        &self.new,
-                        &self.plan.renames,
-                        id,
-                        &mut cache,
-                    )?
-                    .0,
+                    convert(&c.tree, &self.new, &self.plan.renames, id, &mut cache)?.0,
                 ))
             }
         } else {

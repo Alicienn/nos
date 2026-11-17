@@ -20,15 +20,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nos_compat::errors::CompatError;
 use nos_compat::ncs_models::{
-    PathTarget, PROVENANCE_HEADER, InventoryLine, NcsModelSource, project_inventory,
-    translate_path,
+    InventoryLine, NcsModelSource, PROVENANCE_HEADER, PathTarget, project_inventory, translate_path,
 };
-use nos_data::tree::DataTree;
-use nos_data::path::{DataPath, Step, Predicate};
 use nos_data::errors::{ValidationKind, ValidationReport};
-use nos_data::value::DataValue;
+use nos_data::path::{DataPath, Predicate, Step};
+use nos_data::tree::DataTree;
 use nos_data::validation::{OptionsValidationComplete, validate_complete};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource, VersionYang};
+use nos_data::value::DataValue;
+use nos_yang::context::{ContextBuilder, FormatSource, VersionYang, YangContext};
 
 /// Test service model: written for these tests, it only imitates the shape of a service.
 const EXAMPLE_VPN: &str = r#"
@@ -231,11 +230,7 @@ fn ncs_models_autonomous_loading() {
         return;
     };
     let ctx = succeeded(
-        succeeded(
-            source.add_to_builder(ContextBuilder::new()),
-            "ajout",
-        )
-        .compile(),
+        succeeded(source.add_to_builder(ContextBuilder::new()), "ajout").compile(),
         "compilation autonome",
     );
     let modules = ctx.modules();
@@ -257,7 +252,10 @@ fn ncs_models_autonomous_loading() {
     assert_eq!(info.as_ref().map(|m| m.version), Some(VersionYang::V1_1));
     assert_eq!(info.as_ref().map(|m| m.implemented), Some(true));
     let common = ctx.module("tailf-common");
-    assert_eq!(common.as_ref().map(|m| m.path_prefix.as_str()), Some("tailf"));
+    assert_eq!(
+        common.as_ref().map(|m| m.path_prefix.as_str()),
+        Some("tailf")
+    );
     assert_eq!(common.as_ref().map(|m| m.implemented), Some(true));
 }
 
@@ -449,8 +447,7 @@ fn inventory_view_invalid_lines() {
     };
     let ctx = ncs_context(&source);
 
-    let (device, reason) =
-        inventory_error(project_inventory(&ctx, &[line("", "192.0.2.1", 830)]));
+    let (device, reason) = inventory_error(project_inventory(&ctx, &[line("", "192.0.2.1", 830)]));
     assert_eq!(device, "");
     assert!(!reason.is_empty());
 
@@ -459,13 +456,11 @@ fn inventory_view_invalid_lines() {
     assert_eq!(device, "r1");
     assert!(!reason.is_empty());
 
-    let (device, reason) =
-        inventory_error(project_inventory(&ctx, &[line("r1", "192.0.2.1", 0)]));
+    let (device, reason) = inventory_error(project_inventory(&ctx, &[line("r1", "192.0.2.1", 0)]));
     assert_eq!(device, "r1");
     assert!(!reason.is_empty());
 
-    let (device, reason) =
-        inventory_error(project_inventory(&ctx, &[line("r1", "", 830)]));
+    let (device, reason) = inventory_error(project_inventory(&ctx, &[line("r1", "", 830)]));
     assert_eq!(device, "r1");
     assert!(!reason.is_empty());
 }
@@ -547,7 +542,8 @@ fn translation_path_config_native() {
     let Some(_source) = source() else {
         return;
     };
-    let c = cur_path("/ncs:devices/ncs:device[name='r1']/ncs:config/interfaces/interface[name='eth0']");
+    let c =
+        cur_path("/ncs:devices/ncs:device[name='r1']/ncs:config/interfaces/interface[name='eth0']");
     assert_eq!(
         translate_path(&c),
         Ok(PathTarget::Device {
@@ -698,10 +694,7 @@ fn provenance_header_mandatory() {
         return;
     };
     // The folder of the operator-supplied models passes the same check.
-    assert_eq!(
-        NcsModelSource::from_folder(source.folder()),
-        Ok(source)
-    );
+    assert_eq!(NcsModelSource::from_folder(source.folder()), Ok(source));
 
     let d = TempFolder::new("sans-entete");
     d.write("tailf-common.yang", &without_header("tailf-common"));

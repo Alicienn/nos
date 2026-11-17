@@ -4,11 +4,11 @@
 mod tests {
     use std::sync::Arc;
 
-    use nos_data::tree::DataTree;
     use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
     use nos_north::nacm::{
-        DecisionNacm, NacmRequest, NacmRuleList, NacmEngine, NacmRule, RulesInForce,
-        SessionNacm, AccessType, NacmRuleType,
+        AccessType, DecisionNacm, NacmEngine, NacmRequest, NacmRule, NacmRuleList, NacmRuleType,
+        RulesInForce, SessionNacm,
     };
     use nos_yang::context::{ContextBuilder, FormatSource};
     use proptest::prelude::{ProptestConfig, any, prop_assert, prop_assert_eq, proptest};
@@ -93,18 +93,16 @@ module nacm-propriete {
             .compile()
             .expect("modèle compilé");
         let mut tree = DataTree::new(Arc::new(context));
-        tree
-            .define_text(
-                &DataPath::parse("/nacm-propriete:top/public").expect("chemin public"),
-                "visible",
-            )
-            .expect("feuille publique créée");
-        tree
-            .define_text(
-                &DataPath::parse("/nacm-propriete:top/secret").expect("chemin secret"),
-                secret,
-            )
-            .expect("feuille secrète créée");
+        tree.define_text(
+            &DataPath::parse("/nacm-propriete:top/public").expect("chemin public"),
+            "visible",
+        )
+        .expect("feuille publique créée");
+        tree.define_text(
+            &DataPath::parse("/nacm-propriete:top/secret").expect("chemin secret"),
+            secret,
+        )
+        .expect("feuille secrète créée");
         tree
     }
 

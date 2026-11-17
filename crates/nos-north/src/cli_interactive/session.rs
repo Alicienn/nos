@@ -44,15 +44,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::analysis::{
-    CliCommand, CliContext, OutputFilter, ModeCli, SourceShow, parse_line, complete_now,
+    CliCommand, CliContext, ModeCli, OutputFilter, SourceShow, complete_now, parse_line,
     targeted_device,
 };
-use super::devices::{self, Waiting, DeviceLine};
+use super::devices::{self, DeviceLine, Waiting};
 use crate::netconf_server::session::{
-    CliSessionFactory, TerminalParameters, SessionBytes, SessionOutput,
+    CliSessionFactory, SessionBytes, SessionOutput, TerminalParameters,
 };
 use crate::tls::{
-    ListenersContext, Datastore, InfoSession, NorthboundModification, NorthCommitOptions, ReadVersion,
+    Datastore, InfoSession, ListenersContext, NorthCommitOptions, NorthboundModification,
+    ReadVersion,
 };
 use nos_data::codec_json::{JsonEncodingOptions, encoder_json};
 use nos_data::codec_xml::{EncodingOptions, encoder_xml};
@@ -69,8 +70,7 @@ const PASTE_BYTES_MAX: usize = 1_048_576;
 fn rendered_error(e: &crate::errors::NorthError) -> String {
     match e {
         crate::errors::NorthError::Protocol {
-            path: Some(path),
-            ..
+            path: Some(path), ..
         } => {
             format!("{e} ({path})")
         }
@@ -123,11 +123,7 @@ fn rendered_cli(tree: &nos_data::tree::DataTree) -> String {
                 path.push(path_text[start + 2..start + 2 + end].to_owned());
             }
         }
-        let mut line = format!(
-            "{}{}",
-            " ".repeat(depth.saturating_mul(2)),
-            path.join(" ")
-        );
+        let mut line = format!("{}{}", " ".repeat(depth.saturating_mul(2)), path.join(" "));
         if view.schema().kind() != NodeKind::List
             && let Some(value) = view.value()
         {
@@ -240,12 +236,7 @@ impl SessionCli {
                 &target,
             )
             .is_ok();
-        super::devices::completer_equipements(
-            line,
-            self.context.mode,
-            &names,
-            permitted_writing,
-        )
+        super::devices::completer_equipements(line, self.context.mode, &names, permitted_writing)
     }
 
     /// New session in operational mode, for a session already
@@ -521,8 +512,8 @@ impl SessionCli {
                             line.trim().to_ascii_lowercase().as_str(),
                             "exit" | "top" | "up" | "end"
                         );
-                        let contains_secret = self.line_contains_secret(&line)
-                            || devices::line_sensitive(&line);
+                        let contains_secret =
+                            self.line_contains_secret(&line) || devices::line_sensitive(&line);
                         let history_log = if self.context.mode == ModeCli::Operational {
                             &mut self.history_operational
                         } else {
@@ -530,8 +521,7 @@ impl SessionCli {
                         };
                         if !ignore_history && !contains_secret {
                             let memory = if line.len() > HISTORY_LINE_MAX {
-                                let max_prefix =
-                                    HISTORY_LINE_MAX.saturating_sub('…'.len_utf8());
+                                let max_prefix = HISTORY_LINE_MAX.saturating_sub('…'.len_utf8());
                                 let end = (0..=max_prefix)
                                     .rev()
                                     .find(|i| line.is_char_boundary(*i))
@@ -594,8 +584,7 @@ impl SessionCli {
                 }
                 0x17 => {
                     let word_end = self.cursor;
-                    while self.cursor > 0
-                        && self.line[..self.cursor].ends_with(char::is_whitespace)
+                    while self.cursor > 0 && self.line[..self.cursor].ends_with(char::is_whitespace)
                     {
                         self.cursor = self.previous_character(self.cursor);
                     }
@@ -771,13 +760,13 @@ impl SessionCli {
         self.listeners_context.sessions.close(self.info.id);
         let mut message = String::new();
         if changes {
-            message.push_str("Des changements non commités restent dans candidate.\r\n");
+            message.push_str("Uncommitted changes remain in candidate.\r\n");
         }
         if !self.waiting().is_empty() {
-            message.push_str("Des changements d'inventaire non commités sont perdus.\r\n");
+            message.push_str("Uncommitted inventory changes are lost.\r\n");
         }
         if let Err(e) = end {
-            message.push_str(&format!("Erreur lors de la fin de session : {e}\r\n"));
+            message.push_str(&format!("Error ending the session: {e}\r\n"));
         }
         message
     }
@@ -991,9 +980,7 @@ impl SessionCli {
                 without_effect,
             }) = self.parse(line).await
         {
-            return self
-                .commit(confirmed, comment, label, without_effect)
-                .await;
+            return self.commit(confirmed, comment, label, without_effect).await;
         }
         if lower == "validate" {
             let r = self
@@ -1048,8 +1035,7 @@ impl SessionCli {
                 if self.context.mode == ModeCli::Configuration =>
             {
                 if value.is_none() && !self.is_leaf_list(&target).await {
-                    self.previous_positions
-                        .push(self.context.position.clone());
+                    self.previous_positions.push(self.context.position.clone());
                     self.context.position = Some(target);
                     (String::new(), false)
                 } else {
@@ -1077,10 +1063,7 @@ impl SessionCli {
                 comment,
                 label,
                 without_effect,
-            }) => {
-                self.commit(confirmed, comment, label, without_effect)
-                    .await
-            }
+            }) => self.commit(confirmed, comment, label, without_effect).await,
             Ok(CliCommand::Validate) => {
                 let r = self
                     .listeners_context
@@ -1176,10 +1159,12 @@ impl SessionCli {
             crate::tls::NorthboundTarget::Server(_) => {
                 crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root())
             }
-            crate::tls::NorthboundTarget::Device { id, .. } => crate::tls::NorthboundTarget::Device {
-                id: id.clone(),
-                path: nos_data::path::DataPath::root(),
-            },
+            crate::tls::NorthboundTarget::Device { id, .. } => {
+                crate::tls::NorthboundTarget::Device {
+                    id: id.clone(),
+                    path: nos_data::path::DataPath::root(),
+                }
+            }
         };
         let lu = self
             .listeners_context
@@ -1199,9 +1184,7 @@ impl SessionCli {
                     false,
                 );
             }
-            Ok(None) => {
-                nos_data::tree::DataTree::new(self.listeners_context.core.schema_server())
-            }
+            Ok(None) => nos_data::tree::DataTree::new(self.listeners_context.core.schema_server()),
             Err(e) => return (format!("Erreur : {}\r\n", rendered_error(&e)), false),
         };
         let mut schema_path = target.path().steps().to_vec();
@@ -1244,8 +1227,7 @@ impl SessionCli {
         let value = if deletion {
             None
         } else {
-            tree
-                .obtain(target.path())
+            tree.obtain(target.path())
                 .and_then(|view| view.value())
                 .cloned()
         };
@@ -1280,10 +1262,12 @@ impl SessionCli {
             crate::tls::NorthboundTarget::Server(_) => {
                 crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root())
             }
-            crate::tls::NorthboundTarget::Device { id, .. } => crate::tls::NorthboundTarget::Device {
-                id: id.clone(),
-                path: nos_data::path::DataPath::root(),
-            },
+            crate::tls::NorthboundTarget::Device { id, .. } => {
+                crate::tls::NorthboundTarget::Device {
+                    id: id.clone(),
+                    path: nos_data::path::DataPath::root(),
+                }
+            }
         };
         match self
             .listeners_context
@@ -1337,7 +1321,8 @@ impl SessionCli {
     async fn parsed_target(&self, path: &str) -> Result<crate::tls::NorthboundTarget, String> {
         match self.parse(&format!("show {}", path)).await {
             Ok(CliCommand::Show {
-                target: Some(target), ..
+                target: Some(target),
+                ..
             }) => Ok(target),
             Ok(_) => Err("cible de données attendue".to_owned()),
             Err(e) => Err(e.message),
@@ -1353,10 +1338,12 @@ impl SessionCli {
             crate::tls::NorthboundTarget::Server(_) => {
                 crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root())
             }
-            crate::tls::NorthboundTarget::Device { id, .. } => crate::tls::NorthboundTarget::Device {
-                id: id.clone(),
-                path: nos_data::path::DataPath::root(),
-            },
+            crate::tls::NorthboundTarget::Device { id, .. } => {
+                crate::tls::NorthboundTarget::Device {
+                    id: id.clone(),
+                    path: nos_data::path::DataPath::root(),
+                }
+            }
         };
         let candidate = self
             .listeners_context
@@ -1475,8 +1462,7 @@ impl SessionCli {
                 };
                 let end = start + 2 + fin_rel;
                 let destination = format!("{}{}{}", &source[..start + 2], arg, &source[end..]);
-                let Ok(destination) = nos_data::path::DataPath::parse(&destination)
-                else {
+                let Ok(destination) = nos_data::path::DataPath::parse(&destination) else {
                     return ("Erreur : clé invalide\r\n".to_owned(), false);
                 };
                 let keys = tree
@@ -1500,11 +1486,9 @@ impl SessionCli {
                         if keys.iter().any(|key| suffix == format!("/{}", key)) {
                             return None;
                         }
-                        let target = nos_data::path::DataPath::parse(&format!(
-                            "{}{}",
-                            destination, suffix
-                        ))
-                        .ok()?;
+                        let target =
+                            nos_data::path::DataPath::parse(&format!("{}{}", destination, suffix))
+                                .ok()?;
                         view.value().map(|v| (target, v.canonical_form()))
                     })
                     .collect::<Vec<_>>();
@@ -1560,10 +1544,7 @@ impl SessionCli {
     }
 
     /// Permission check, then core call. `Ok`: text to write; `Err`: already formatted error text.
-    async fn request_device(
-        &self,
-        request: crate::tls::DeviceRequest,
-    ) -> Result<String, String> {
+    async fn request_device(&self, request: crate::tls::DeviceRequest) -> Result<String, String> {
         let target = crate::tls::NorthboundTarget::Device {
             id: request.device().clone(),
             path: nos_data::path::DataPath::root(),
@@ -1745,7 +1726,12 @@ impl SessionCli {
         } else {
             self.listeners_context
                 .core
-                .read_config(&self.info.identity, source, read_target, ReadVersion::Current)
+                .read_config(
+                    &self.info.identity,
+                    source,
+                    read_target,
+                    ReadVersion::Current,
+                )
                 .await
         } {
             Ok(Some(a)) => a,
@@ -1972,16 +1958,16 @@ mod tests {
         use super::*;
         use crate::errors::NorthError;
         use crate::tls::{
-            AccessAction, Authenticator, NorthboundTarget, Core, NorthConfirmationState, FutureCore,
-            Identity, ListenerLimits, Method, NorthPlan, Listener, NorthboundCommitResult,
+            AccessAction, Authenticator, Core, FutureCore, Identity, Listener, ListenerLimits,
+            Method, NorthConfirmationState, NorthPlan, NorthboundCommitResult, NorthboundTarget,
         };
-        use nos_data::tree::DataTree;
         use nos_data::codec_json::OperationTree;
         use nos_data::merge::{DefaultOperation, apply_edition};
+        use nos_data::tree::DataTree;
+        use nos_store::engine::{DeviceId, Timestamp};
         use nos_store::history_log::CommitSummary;
-        use nos_store::engine::{Timestamp, DeviceId};
         use nos_txn::plan::ModificationTarget;
-        use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+        use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
         use std::net::IpAddr;
         use std::sync::{Mutex, OnceLock};
 
@@ -2022,12 +2008,10 @@ module ex-cli {
                 "R1",
             )
             .unwrap();
-            let item =
-                nos_data::path::DataPath::parse("/ex-cli:ex/top/item[id='a']").unwrap();
+            let item = nos_data::path::DataPath::parse("/ex-cli:ex/top/item[id='a']").unwrap();
             a.create(&item).unwrap();
             a.define_text(
-                &nos_data::path::DataPath::parse("/ex-cli:ex/top/item[id='a']/mtu")
-                    .unwrap(),
+                &nos_data::path::DataPath::parse("/ex-cli:ex/top/item[id='a']/mtu").unwrap(),
                 "1400",
             )
             .unwrap();
@@ -2222,9 +2206,8 @@ module ex-cli {
                 }
                 if e.concurrent {
                     if let Some(tree) = e.candidate.as_mut() {
-                        let path =
-                            nos_data::path::DataPath::parse("/ex-cli:ex/top/description")
-                                .expect("chemin de changement concurrent");
+                        let path = nos_data::path::DataPath::parse("/ex-cli:ex/top/description")
+                            .expect("chemin de changement concurrent");
                         let _ = tree.define_text(&path, "concurrent");
                     }
                     e.concurrent = false;
@@ -2241,12 +2224,11 @@ module ex-cli {
                 if let Some(tree) = e.candidate.as_mut() {
                     for m in &modifications {
                         if let ModificationTarget::Edition(ed) = &m.target
-                            && let Err(err) =
-                                apply_edition(tree, ed, DefaultOperation::Merge)
+                            && let Err(err) = apply_edition(tree, ed, DefaultOperation::Merge)
                         {
-                            return Box::pin(std::future::ready(Err(NorthError::Data(
-                                Box::new(err),
-                            ))));
+                            return Box::pin(std::future::ready(Err(NorthError::Data(Box::new(
+                                err,
+                            )))));
                         }
                     }
                 }
@@ -2403,13 +2385,13 @@ module ex-cli {
             let (mut s, c) = session();
             send(&mut s, b"configure\rex top name R2\r").await;
             let out = send(&mut s, b"logout\r").await;
-            assert!(out.contains("Des changements non commités restent dans candidate."));
+            assert!(out.contains("Uncommitted changes remain in candidate."));
             assert_eq!(c.value("/ex-cli:ex/top/name").as_deref(), Some("R2"));
             assert_eq!(c.g().cancellations, 0);
             assert_eq!(c.g().terminated_items, 1);
             let (mut sans_changement, _) = session();
             let out = send(&mut sans_changement, b"logout\r").await;
-            assert!(!out.contains("Des changements non commités"));
+            assert!(!out.contains("Uncommitted changes"));
         }
 
         #[tokio::test]
@@ -2534,8 +2516,7 @@ module ex-cli {
                 let tree = g.candidate.as_mut().expect("candidate préparée");
                 for n in 3..20 {
                     let path = format!("/ex-cli:ex/top/slot[num='{n}']");
-                    tree
-                        .create(&nos_data::path::DataPath::parse(&path).unwrap())
+                    tree.create(&nos_data::path::DataPath::parse(&path).unwrap())
                         .unwrap();
                 }
             }
@@ -2553,8 +2534,7 @@ module ex-cli {
                 let tree = g.candidate.as_mut().expect("candidate préparée");
                 for n in 3..20 {
                     let path = format!("/ex-cli:ex/top/slot[num='{n}']");
-                    tree
-                        .create(&nos_data::path::DataPath::parse(&path).unwrap())
+                    tree.create(&nos_data::path::DataPath::parse(&path).unwrap())
                         .unwrap();
                 }
             }
@@ -2756,7 +2736,10 @@ module ex-cli {
                 assert_eq!(g.modifications.len(), prior + 1, "{command}");
                 let modification = &g.modifications[prior];
                 assert_eq!(modification.device.as_ref(), Some(&id));
-                assert!(matches!(modification.target, ModificationTarget::Edition(_)));
+                assert!(matches!(
+                    modification.target,
+                    ModificationTarget::Edition(_)
+                ));
             }
             // `revert` of a node already equal to `running`: nothing is sent (orchestrator patch).
             let prior = c.g().modifications.len();
@@ -2784,7 +2767,10 @@ module ex-cli {
                 assert_eq!(g.modifications.len(), prior + 1, "{command}: {out}");
                 let modification = &g.modifications[prior];
                 assert_eq!(modification.device.as_ref(), Some(&id));
-                assert!(matches!(modification.target, ModificationTarget::Edition(_)));
+                assert!(matches!(
+                    modification.target,
+                    ModificationTarget::Edition(_)
+                ));
             }
             // `revert` of a node already equal to `running`: nothing is sent (orchestrator patch).
             let prior = c.g().modifications.len();

@@ -27,8 +27,8 @@
 
 use nos_connect::errors::ConnectionError;
 use nos_data::errors::DataError;
-use nos_store::errors::StorageError;
 use nos_store::engine::DeviceId;
+use nos_store::errors::StorageError;
 use nos_yang::errors::YangError;
 use thiserror::Error;
 
@@ -63,14 +63,14 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum DeviceError {
     /// The device is not in the inventory.
-    #[error("équipement {id} : inconnu de l'inventaire")]
+    #[error("device {id}: not in the inventory")]
     UnknownDevice {
         /// Requested device.
         id: DeviceId,
     },
 
     /// A device with this name already exists (the name is unique, `NSO-DEVICE-ARBRE-02`).
-    #[error("équipement {id} : existe déjà dans l'inventaire")]
+    #[error("device {id}: already exists in the inventory")]
     Duplicate {
         /// Duplicate name.
         id: DeviceId,
@@ -78,7 +78,7 @@ pub enum DeviceError {
 
     /// A field of the device record is refused. `reason` starts with the device name, then says
     /// which field and why (example: "device r1: port 0 forbidden").
-    #[error("inventaire invalide : {reason}")]
+    #[error("invalid inventory: {reason}")]
     InventoryInvalid {
         /// Precise explanation, naming the device and the field.
         reason: String,
@@ -86,7 +86,7 @@ pub enum DeviceError {
 
     /// A credentials environment variable is missing or empty at connection time.
     /// Names the variable, **never** a value.
-    #[error("équipement {device} : variable d'environnement absente ou vide : {variable}")]
+    #[error("device {device}: environment variable missing or empty: {variable}")]
     AbsentCredentials {
         /// Device concerned.
         device: DeviceId,
@@ -97,7 +97,7 @@ pub enum DeviceError {
     /// Error of `nos-connect` (connection, session, broken frame, read, failure of `get-schema`).
     /// A `ConnectionError::IncompatibleProfile` (if needed under the `Operation` wrapper) becomes
     /// [`DeviceError::IncompatibleProfile`], not this variant.
-    #[error("équipement {device} : {source}")]
+    #[error("device {device}: {source}")]
     Connection {
         /// Device concerned.
         device: DeviceId,
@@ -106,7 +106,7 @@ pub enum DeviceError {
     },
 
     /// Error of `nos-yang` while compiling the model context.
-    #[error("équipement {device} : modèles YANG : {source}")]
+    #[error("device {device}: YANG models: {source}")]
     Models {
         /// Device concerned.
         device: DeviceId,
@@ -117,7 +117,7 @@ pub enum DeviceError {
     /// Error of `nos-data`: decoding of the read config (malformed XML, element outside the schema…),
     /// or different schemas between two compared trees. `DataError::path()` gives the path
     /// of the faulty element when it exists.
-    #[error("équipement {device} : données : {source}")]
+    #[error("device {device}: data: {source}")]
     Data {
         /// Device concerned.
         device: DeviceId,
@@ -126,7 +126,7 @@ pub enum DeviceError {
     },
 
     /// Error of `nos-store` for this device (`BaseObsolete`, `SchemaIncompatible`, `Corrupted`…).
-    #[error("équipement {device} : stockage : {source}")]
+    #[error("device {device}: storage: {source}")]
     Storage {
         /// Device concerned.
         device: DeviceId,
@@ -136,7 +136,7 @@ pub enum DeviceError {
 
     /// Error of `nos-store` for an operation that does not target a specific device
     /// (reading the whole inventory list).
-    #[error("inventaire : stockage : {source}")]
+    #[error("inventory: storage: {source}")]
     InventoryStorage {
         /// Underlying error.
         source: StorageError,
@@ -144,7 +144,7 @@ pub enum DeviceError {
 
     /// The profile does not suit the device: insufficient capabilities (target `candidate` without
     /// `:candidate`…), or a passed profile that is not the one of the device record.
-    #[error("équipement {device} : profil incompatible : {reason}")]
+    #[error("device {device}: incompatible profile: {reason}")]
     IncompatibleProfile {
         /// Device concerned.
         device: DeviceId,
@@ -154,7 +154,7 @@ pub enum DeviceError {
 
     /// The requested profile is not in the list `known_profiles` given to `Inventory::add`
     /// (`NSO-DEVICE-ARBRE-05`).
-    #[error("profil « {profile} » inconnu (profils connus : {})", .known_items.join(", "))]
+    #[error("unknown profile '{profile}' (known profiles: {})", .known_items.join(", "))]
     UnknownProfile {
         /// Requested profile.
         profile: String,
@@ -164,7 +164,7 @@ pub enum DeviceError {
 
     /// The device name does not respect the rules of `DeviceId` (1 to 64 characters among
     /// `[A-Za-z0-9._-]`).
-    #[error("nom d'équipement « {name} » invalide : {reason}")]
+    #[error("invalid device name '{name}': {reason}")]
     InvalidName {
         /// Refused name, as received.
         name: String,
@@ -174,7 +174,7 @@ pub enum DeviceError {
 
     /// The device record read from the store does not have the format of `decode_record` (magic,
     /// version, length, UTF-8, extra bytes, name different from the key).
-    #[error("équipement {device} : fiche d'inventaire corrompue : {reason}")]
+    #[error("device {device}: inventory record corrupted: {reason}")]
     CorruptRecord {
         /// Device whose record is faulty (the store key).
         device: DeviceId,
@@ -185,9 +185,7 @@ pub enum DeviceError {
     /// A calculation without connection (`Device::offline_settings`) requires the capabilities of the last
     /// `<hello>`, and the device has none yet (no successful connection remembered by
     /// `Inventory::memorize_capabilities`).
-    #[error(
-        "équipement {device} : capacités du dernier <hello> inconnues (aucune connexion mémorisée)"
-    )]
+    #[error("device {device}: capabilities from the last <hello> unknown (no cached connection)")]
     UnknownCapabilities {
         /// Device concerned.
         device: DeviceId,
@@ -199,7 +197,7 @@ pub enum DeviceError {
     /// J2: the master key for the encrypted credentials is missing (neither of the two
     /// environment variables). Names the device when the use targets one, and the variable; never a value.
     #[error(
-        "clé maîtresse absente : définir {variable} (ou NOS_CLE_MAITRESSE_FICHIER){}",
+        "master key missing: set {variable} (or NOS_CLE_MAITRESSE_FICHIER){}",
         device_option_text(.device)
     )]
     AbsentMasterKey {
@@ -211,7 +209,7 @@ pub enum DeviceError {
 
     /// J2: the master key is refused (invalid base 64, length other than 32 bytes, two sources,
     /// file unreadable or readable by everyone). `reason` never copies the value.
-    #[error("clé maîtresse invalide : {reason}")]
+    #[error("invalid master key: {reason}")]
     InvalidMasterKey {
         /// Rule not respected.
         reason: String,
@@ -220,7 +218,7 @@ pub enum DeviceError {
     /// J2: the encrypted credentials of a device cannot be decrypted (wrong key, encrypted for
     /// another device, modified or truncated). Contains no secret, no key, and no byte of the ciphertext.
     #[error(
-        "équipement {device} : identifiants chiffrés illisibles (mauvaise clé, ou chiffré modifié ou copié d'un autre équipement)"
+        "device {device}: encrypted credentials unreadable (wrong key, or ciphertext modified or copied from another device)"
     )]
     DecryptionImpossible {
         /// Device concerned.
@@ -229,7 +227,7 @@ pub enum DeviceError {
 
     /// J2: an inventory change is refused (`Inventory::modify`, `encrypt`). Names the device and the
     /// field; never copies a secret. Nothing is written.
-    #[error("équipement {device} : modification refusée : champ {field} : {reason}")]
+    #[error("device {device}: change denied: field {field}: {reason}")]
     InvalidModification {
         /// Device concerned.
         device: DeviceId,
@@ -245,10 +243,10 @@ pub enum DeviceError {
 #[derive(Error)]
 pub enum FleetError {
     /// Existing inventory or device error, kept under its M5 type.
-    #[error("équipement : erreur M5 expurgée")]
+    #[error("device: M5 error redacted")]
     Device(#[source] Box<DeviceError>),
     /// A device requests more memory than the total budget.
-    #[error("équipement {device} : besoin mémoire {need} octets, budget {budget} octets")]
+    #[error("device {device}: memory need {need} bytes, budget {budget} bytes")]
     BudgetExceeded {
         /// Device that cannot be processed.
         device: DeviceId,
@@ -258,19 +256,19 @@ pub enum FleetError {
         budget: u64,
     },
     /// No resource budget allows admitting a task.
-    #[error("flotte occupée : aucun budget de ressource disponible")]
+    #[error("fleet busy: no resource budget available")]
     FleetOccupied,
     /// The requested tracking matches no known task.
-    #[error("flotte : tâche inconnue")]
+    #[error("fleet: unknown task")]
     UnknownTask,
     /// The selection is empty or contains a refused value.
-    #[error("sélection d'équipements invalide")]
+    #[error("invalid device selection")]
     InvalidSelection {
         /// Precise cause of the refusal.
         reason: String,
     },
     /// The inventory exceeds the bound before allocation.
-    #[error("inventaire trop grand : {count} équipements, maximum {maximum}")]
+    #[error("inventory too large: {count} devices, maximum {maximum}")]
     InventoryTooBig {
         /// Observed or estimated count.
         count: usize,
@@ -278,7 +276,7 @@ pub enum FleetError {
         maximum: usize,
     },
     /// A custom task operation did not finish within its configured timeout.
-    #[error("équipement {device} : délai de tâche dépassé")]
+    #[error("device {device}: task timeout exceeded")]
     TaskTimeout {
         /// Device concerned.
         device: DeviceId,
@@ -286,7 +284,7 @@ pub enum FleetError {
         timeout: std::time::Duration,
     },
     /// Budget, timeout or deadline computation invalid or not representable.
-    #[error("réglages de la flotte invalides")]
+    #[error("invalid fleet settings")]
     InvalidSettings,
 }
 
@@ -294,7 +292,7 @@ impl std::fmt::Debug for FleetError {
     /// Does not expose the connector causes nor the text provided by a custom task.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Device(_) => f.write_str("Equipement([détails expurgés])"),
+            Self::Device(_) => f.write_str("Device([redacted details])"),
             Self::BudgetExceeded {
                 device,
                 need,
@@ -307,7 +305,7 @@ impl std::fmt::Debug for FleetError {
                 .finish(),
             Self::FleetOccupied => f.write_str("FlotteOccupee"),
             Self::UnknownTask => f.write_str("TacheInconnue"),
-            Self::InvalidSelection { .. } => f.write_str("SelectionInvalide([détails expurgés])"),
+            Self::InvalidSelection { .. } => f.write_str("InvalidSelection([redacted details])"),
             Self::InventoryTooBig { count, maximum } => f
                 .debug_struct("InventaireTropGrand")
                 .field("nombre", count)
@@ -325,7 +323,7 @@ impl std::fmt::Debug for FleetError {
 
 fn device_option_text(e: &Option<DeviceId>) -> String {
     match e {
-        Some(id) => format!(" (équipement {id})"),
+        Some(id) => format!(" (device {id})"),
         None => String::new(),
     }
 }
@@ -382,21 +380,21 @@ impl DeviceError {
 #[derive(Debug, Error)]
 pub enum DriftError {
     /// Duration setting zero, excessive, or whose deadline computation overflows.
-    #[error("réglages du détecteur invalides : {reason}")]
+    #[error("invalid detector settings: {reason}")]
     InvalidSettings {
         /// Short reason, no sensitive data.
         reason: String,
     },
 
     /// The device is not tracked by the detector (never started, or stopped).
-    #[error("équipement {device} : non suivi par le détecteur d'écarts")]
+    #[error("device {device}: not tracked by the drift detector")]
     UnknownDevice {
         /// Device.
         device: DeviceId,
     },
 
     /// The device is already tracked (`start` twice).
-    #[error("équipement {device} : déjà suivi par le détecteur d'écarts")]
+    #[error("device {device}: already tracked by the drift detector")]
     AlreadyTracked {
         /// Device.
         device: DeviceId,
@@ -404,7 +402,7 @@ pub enum DriftError {
 
     /// The requested source is not offered by the device; the caller chooses another source or
     /// polling ([`crate::direct_drifts::choose_source`]).
-    #[error("équipement {device} : source de changements indisponible : {capability}")]
+    #[error("device {device}: change source unavailable: {capability}")]
     AbsentCapability {
         /// Device.
         device: DeviceId,
@@ -413,7 +411,7 @@ pub enum DriftError {
     },
 
     /// Error of `nos-connect` while setting up the source.
-    #[error("équipement {device} : {source}")]
+    #[error("device {device}: {source}")]
     Connection {
         /// Device.
         device: DeviceId,
@@ -423,7 +421,7 @@ pub enum DriftError {
 
     /// Unusable change notification (device different from the announced one, path outside
     /// the schema, complete tree of another schema). Nothing is modified in the detector.
-    #[error("équipement {device} : changement inutilisable : {reason}")]
+    #[error("device {device}: unusable change: {reason}")]
     InvalidData {
         /// Device.
         device: DeviceId,
@@ -432,7 +430,7 @@ pub enum DriftError {
     },
 
     /// The expected configuration (copy guarded by M3) could not be read.
-    #[error("équipement {device} : lecture de la configuration attendue impossible : {reason}")]
+    #[error("device {device}: unable to read expected config: {reason}")]
     ReadConfiguration {
         /// Device.
         device: DeviceId,
@@ -442,7 +440,7 @@ pub enum DriftError {
 
     /// The resynchronization request could not be
     /// scheduled (queue full, scheduler stopped).
-    #[error("équipement {device} : resynchronisation impossible à programmer : {reason}")]
+    #[error("device {device}: unable to schedule resync: {reason}")]
     Application {
         /// Device.
         device: DeviceId,
@@ -451,7 +449,7 @@ pub enum DriftError {
     },
 
     /// A detector bound is reached (tracked devices).
-    #[error("détecteur d'écarts : limite atteinte : {what} (au plus {limit})")]
+    #[error("drift detector: limit reached: {what} (at most {limit})")]
     LimitReached {
         /// What is counted.
         what: String,
@@ -472,40 +470,40 @@ pub enum DriftError {
 #[derive(Debug, Error)]
 pub enum AlarmError {
     /// Zero or inconsistent capacity limits, or above the J7 ceilings.
-    #[error("limites de la table d'alarmes invalides")]
+    #[error("invalid alarm table limits")]
     InvalidLimits,
 
     /// Key refused (managed object empty or too long, empty type, control character).
-    #[error("clé d'alarme invalide : {reason}")]
+    #[error("invalid alarm key: {reason}")]
     InvalidKey {
         /// Rule not respected.
         reason: String,
     },
 
     /// No alarm for this key.
-    #[error("alarme absente")]
+    #[error("alarm absent")]
     Absent,
 
     /// The actor is not allowed to handle alarms (decision taken upstream by NACM).
-    #[error("droit insuffisant pour traiter les alarmes")]
+    #[error("insufficient permission to process alarms")]
     InsufficientPermission,
 
     /// Filter refused (invalid XPath or without schema, inconsistent bounds).
-    #[error("filtre d'alarmes invalide : {reason}")]
+    #[error("invalid alarm filter: {reason}")]
     InvalidFilter {
         /// Short reason.
         reason: String,
     },
 
     /// Reading the table is impossible (poisoned lock, XPath evaluation failed).
-    #[error("lecture des alarmes impossible : {reason}")]
+    #[error("cannot read alarms: {reason}")]
     Read {
         /// Short reason.
         reason: String,
     },
 
     /// The table is full of **active** alarms: no cleared alarm to evict.
-    #[error("table d'alarmes pleine (au plus {limit} alarmes)")]
+    #[error("alarm table full (at most {limit} alarms)")]
     FullTable {
         /// Bound.
         limit: usize,
@@ -513,14 +511,14 @@ pub enum AlarmError {
 
     /// An alarm re-read from the store does not have the expected format; it is ignored at load
     /// and reported.
-    #[error("alarme persistée corrompue : {reason}")]
+    #[error("persisted alarm corrupted: {reason}")]
     Damaged {
         /// Reason.
         reason: String,
     },
 
     /// Error of `nos-store` (reading or writing the `alarms/` annexes).
-    #[error("alarmes : stockage : {source}")]
+    #[error("alarms: storage: {source}")]
     Storage {
         /// Underlying error.
         source: StorageError,

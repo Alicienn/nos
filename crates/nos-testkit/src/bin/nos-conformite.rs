@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use nos_testkit::conformance::{
-    DeviceAccess, ProfilePath, VerificationTarget, TargetNature, OptionsAudit, RestconfDriver,
-    ServerDriver, SeenProfile, DeviceProbe, GnmiProbe, NetconfProbe, TargetTransport,
-    TlsControlVerification, audit, update_registry,
+    DeviceAccess, DeviceProbe, GnmiProbe, NetconfProbe, OptionsAudit, ProfilePath, RestconfDriver,
+    SeenProfile, ServerDriver, TargetNature, TargetTransport, TlsControlVerification,
+    VerificationTarget, audit, update_registry,
 };
 use nos_testkit::sim_gnmi::TestkitError;
 
@@ -16,10 +16,7 @@ fn main() -> ExitCode {
         Err(e) => {
             let args: Vec<String> = std::env::args().skip(1).collect();
             let secrets = secrets_environment(&args);
-            eprintln!(
-                "nos-conformite : {}",
-                mask_short(&e.to_string(), &secrets)
-            );
+            eprintln!("nos-conformite : {}", mask_short(&e.to_string(), &secrets));
             ExitCode::from(2)
         }
     }

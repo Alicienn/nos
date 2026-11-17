@@ -20,19 +20,19 @@ mod tests {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    use nos_connect::errors::{WriteEffect, ConnectionError};
+    use nos_connect::errors::{ConnectionError, WriteEffect};
     use nos_connect::gnmi::{
-        GnmiPath, ClientGnmi, GnmiPathItem, GnmiEncoding, GnmiUpdate, GnmiOrigin,
-        GnmiParameters, PlanSet, GnmiDataType, GnmiValue, VerificationTls,
+        ClientGnmi, GnmiDataType, GnmiEncoding, GnmiOrigin, GnmiParameters, GnmiPath, GnmiPathItem,
+        GnmiUpdate, GnmiValue, PlanSet, VerificationTls,
     };
-    use nos_connect::netconf_transport::{TransportTimeouts, Secret};
+    use nos_connect::netconf_transport::{Secret, TransportTimeouts};
     use nos_testkit::sim_behaviors::Repetition;
     use nos_testkit::sim_gnmi::{
-        GnmiAuthentication, ConfigGnmiSimulator, GnmiTrigger, GnmiEffect, FixtureTls,
-        GnmiIdentifier, OptionsFixtureTls, GnmiFailure, GnmiSimulatorHandle, RpcGnmi, SecretGnmi,
-        GnmiSimulator, ControlValue,
+        ConfigGnmiSimulator, ControlValue, FixtureTls, GnmiAuthentication, GnmiEffect, GnmiFailure,
+        GnmiIdentifier, GnmiSimulator, GnmiSimulatorHandle, GnmiTrigger, OptionsFixtureTls,
+        RpcGnmi, SecretGnmi,
     };
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use prost::bytes::{Buf, BufMut};
     use tonic::body::Body as CorpsTonic;
     use tonic::codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
@@ -110,9 +110,7 @@ module t-reseau {
     }
 
     fn vlan_path(name: &str) -> GnmiPath {
-        oc(vec![
-            GnmiPathItem::new("vlan").with_key("nom", name),
-        ])
+        oc(vec![GnmiPathItem::new("vlan").with_key("nom", name)])
     }
 
     /// Simple plan: one update.
@@ -390,7 +388,9 @@ module t-reseau {
         let server = Server::builder()
             .tls_config(ServerTlsConfig::new().identity(identity))
             .expect("configuration TLS du faux serveur")
-            .add_service(FakeGnmi { state: state.clone() });
+            .add_service(FakeGnmi {
+                state: state.clone(),
+            });
         let (stopping, waiting) = tokio::sync::oneshot::channel::<()>();
         let address = SocketAddr::from(([127, 0, 0, 1], port));
         tokio::spawn(async move {
@@ -632,7 +632,10 @@ module t-reseau {
         b.sim.stop().await;
         let e = error(ClientGnmi::connect(params_port(&tls, port, timeouts(5, 5))).await);
         assert_eq!(operation(&e), "connexion", "{e:?}");
-        assert!(matches!(e.cause(), ConnectionError::Network { .. }), "{e:?}");
+        assert!(
+            matches!(e.cause(), ConnectionError::Network { .. }),
+            "{e:?}"
+        );
         assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
         // TCP connection closed before the TLS handshake: network error, never a rejected certificate
         // nor a plaintext connection.
@@ -722,10 +725,7 @@ module t-reseau {
         let f = fake_server().await;
         *f.state.set_response.lock().expect("verrou") = set_response(&[1, 3]);
         let mut client = client_false(&f).await;
-        let r = client
-            .apply(&plan_two())
-            .await
-            .expect("réponse cohérente");
+        let r = client.apply(&plan_two()).await.expect("réponse cohérente");
         assert_eq!(r.operations.len(), 2);
         // The fake server received exactly one `SetRequest`.
         assert_eq!(f.state.sets_received.lock().expect("verrou").len(), 1);

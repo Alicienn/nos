@@ -46,14 +46,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use nos_yang::context::{YangContext, SchemaFingerprint, SchemaNodeId};
-use nos_yang::schema::{NodeKind, TypeKind, NodeSchema};
+use nos_yang::context::{SchemaFingerprint, SchemaNodeId, YangContext};
+use nos_yang::schema::{NodeKind, NodeSchema, TypeKind};
 
-use crate::path::{
-    DataPath, Step, ResolvedStep, Predicate, with_path, resolve_from_context, resolve_step,
-    predicate_text,
-};
 use crate::errors::DataError;
+use crate::path::{
+    DataPath, Predicate, ResolvedStep, Step, predicate_text, resolve_from_context, resolve_step,
+    with_path,
+};
 use crate::value::{DataValue, equal_for_node};
 
 /// Datastore conventionnel (RFC 8342 §5.1).
@@ -246,9 +246,11 @@ impl<'a> NodeView<'a> {
                     .map(|(key, value)| (key.name().to_owned(), value.canonical_form()))
                     .collect(),
             ),
-            NodeKind::LeavesList => {
-                Predicate::DataValue(self.value().map(DataValue::canonical_form).unwrap_or_default())
-            }
+            NodeKind::LeavesList => Predicate::DataValue(
+                self.value()
+                    .map(DataValue::canonical_form)
+                    .unwrap_or_default(),
+            ),
             _ => Predicate::NoneValue,
         };
         Step {
@@ -592,7 +594,7 @@ impl DataTree {
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::tree::DataTree) {
-    /// for (path, view) in a.browse() { println!("{chemin} {}", view.name()); }
+    /// for (path, view) in a.browse() { println!("{path} {}", view.name()); }
     /// # }
     /// ```
     pub fn browse(&self) -> TreeTraversal<'_> {
@@ -630,11 +632,7 @@ impl DataTree {
     /// a.define_leaf(&c, DataValue::Uint16(1500))?;
     /// # Ok(()) }
     /// ```
-    pub fn define_leaf(
-        &mut self,
-        path: &DataPath,
-        value: DataValue,
-    ) -> Result<(), DataError> {
+    pub fn define_leaf(&mut self, path: &DataPath, value: DataValue) -> Result<(), DataError> {
         let step = resolve_node(&self.schema, path)?;
         self.arena.write_leaf(&self.schema, &step, value)
     }
@@ -651,11 +649,7 @@ impl DataTree {
     /// a.define_text(&DataPath::parse("/ex-reseau:reseau/description")?, "coeur")?;
     /// # Ok(()) }
     /// ```
-    pub fn define_text(
-        &mut self,
-        path: &DataPath,
-        text: &str,
-    ) -> Result<(), DataError> {
+    pub fn define_text(&mut self, path: &DataPath, text: &str) -> Result<(), DataError> {
         define_text_internal(&self.schema, &mut self.arena, path, text)
     }
 
@@ -719,11 +713,7 @@ impl DataTree {
     /// a.place(&c, Position::Before(Predicate::Keys(vec![("id".to_owned(), "1".to_owned())])))?;
     /// # Ok(()) }
     /// ```
-    pub fn place(
-        &mut self,
-        path: &DataPath,
-        position: Position,
-    ) -> Result<(), DataError> {
+    pub fn place(&mut self, path: &DataPath, position: Position) -> Result<(), DataError> {
         let step = resolve_node(&self.schema, path)?;
         self.arena.place_path(&step, position)
     }
@@ -783,11 +773,7 @@ impl DataTree {
     /// if let Some(s) = b.sub_tree(&c) { a.graft(&c, s)?; }
     /// # Ok(()) }
     /// ```
-    pub fn graft(
-        &mut self,
-        path: &DataPath,
-        sub_tree: Subtree,
-    ) -> Result<(), DataError> {
+    pub fn graft(&mut self, path: &DataPath, sub_tree: Subtree) -> Result<(), DataError> {
         if sub_tree.schema.fingerprint() != self.schema.fingerprint() {
             return Err(DataError::SchemaDifferent {
                 expected: self.schema.fingerprint(),
@@ -899,11 +885,7 @@ impl DataTree {
     /// assert!(a.obtain(&c).is_some_and(|v| v.is_default()));
     /// # Ok(()) }
     /// ```
-    pub fn define_default(
-        &mut self,
-        path: &DataPath,
-        value: DataValue,
-    ) -> Result<(), DataError> {
+    pub fn define_default(&mut self, path: &DataPath, value: DataValue) -> Result<(), DataError> {
         let step = resolve_node(&self.schema, path)?;
         self.arena.define_default_path(&self.schema, &step, value)
     }
@@ -1171,8 +1153,7 @@ fn rank_of_key(node: NodeSchema<'_>) -> Option<usize> {
     if !node.is_key() {
         return None;
     }
-    node
-        .parent_data()?
+    node.parent_data()?
         .keys()
         .iter()
         .position(|key| *key == node)
@@ -1234,10 +1215,7 @@ fn nodes_of_other_cases<'c>(node: NodeSchema<'c>) -> Vec<NodeSchema<'c>> {
 /// Checks that the last step designates a leaf or a leaf-list.
 fn verify_leaf(step: &[ResolvedStep<'_>]) -> Result<(), DataError> {
     let last = step.last().ok_or_else(root_not_node)?;
-    if matches!(
-        last.node.kind(),
-        NodeKind::Leaf | NodeKind::LeavesList
-    ) {
+    if matches!(last.node.kind(), NodeKind::Leaf | NodeKind::LeavesList) {
         Ok(())
     } else {
         Err(DataError::IncompatibleKind {
@@ -1255,8 +1233,7 @@ fn normalize_instance(
     value: &DataValue,
     leaf_path: &DataPath,
 ) -> Result<DataPath, DataError> {
-    path
-        .resolve(schema)
+    path.resolve(schema)
         .map(|(normalized, _)| normalized)
         .map_err(|e| DataError::InvalidValue {
             path: leaf_path.clone(),
@@ -1276,8 +1253,7 @@ fn define_text_internal(
     let step = resolve_node(schema, path)?;
     verify_leaf(&step)?;
     let node = step.last().map(|p| p.node).ok_or_else(root_not_node)?;
-    let value =
-        DataValue::from_lexical(node, text).map_err(|e| with_path(e, path_of(&step)))?;
+    let value = DataValue::from_lexical(node, text).map_err(|e| with_path(e, path_of(&step)))?;
     if let DataValue::InstanceIdentifier(c) = &value {
         let leaf_path = path_of(&step);
         let normalized_value =
@@ -1299,7 +1275,9 @@ fn verify_instance(
             return Err(DataError::InvalidValue {
                 path: leaf_path.clone(),
                 value: value.canonical_form(),
-                reason: format!("instance-identifier non normalisé (forme attendue : {normalized})"),
+                reason: format!(
+                    "instance-identifier non normalisé (forme attendue : {normalized})"
+                ),
                 label_app: None,
             });
         }
@@ -1319,11 +1297,9 @@ fn reference_keys(
         value: predicate_text(predicate),
     };
     match (node.kind(), predicate) {
-        (NodeKind::LeavesList, Predicate::DataValue(text)) => {
-            DataValue::from_lexical(node, text)
-                .map(|value| vec![value])
-                .map_err(|_| invalid("value"))
-        }
+        (NodeKind::LeavesList, Predicate::DataValue(text)) => DataValue::from_lexical(node, text)
+            .map(|value| vec![value])
+            .map_err(|_| invalid("value")),
         (NodeKind::LeavesList, _) => Err(invalid("value")),
         (NodeKind::List, Predicate::Keys(pairs)) => {
             let keys = node.keys();
@@ -1348,15 +1324,19 @@ fn reference_keys(
 fn reference_text(node: NodeSchema<'_>, values: &[DataValue]) -> String {
     let predicate = if node.kind() == NodeKind::List {
         Predicate::Keys(
-            node
-                .keys()
+            node.keys()
                 .iter()
                 .zip(values)
                 .map(|(key, value)| (key.name().to_owned(), value.canonical_form()))
                 .collect(),
         )
     } else {
-        Predicate::DataValue(values.first().map(DataValue::canonical_form).unwrap_or_default())
+        Predicate::DataValue(
+            values
+                .first()
+                .map(DataValue::canonical_form)
+                .unwrap_or_default(),
+        )
     };
     predicate_text(&predicate)
 }
@@ -1524,7 +1504,10 @@ impl Arena {
     }
 
     fn find_alias(&self, parent: Id, node: NodeSchema<'_>, keys: &[DataValue]) -> Option<Id> {
-        let key = keys.iter().map(DataValue::canonical_form).collect::<Vec<_>>();
+        let key = keys
+            .iter()
+            .map(DataValue::canonical_form)
+            .collect::<Vec<_>>();
         self.sibling_group(parent)
             .alias_union
             .as_ref()?
@@ -1533,7 +1516,10 @@ impl Arena {
     }
 
     fn index_alias(&mut self, parent: Id, order: u64, keys: &[DataValue], id: Id) {
-        let key = keys.iter().map(DataValue::canonical_form).collect::<Vec<_>>();
+        let key = keys
+            .iter()
+            .map(DataValue::canonical_form)
+            .collect::<Vec<_>>();
         let index = self
             .sibling_group_mut(parent)
             .alias_union
@@ -1689,9 +1675,7 @@ impl Arena {
         if next_one != NONE {
             self.node_mut(next_one).prev = id;
         }
-        if let Some((_, Group::User(list))) =
-            self.sibling_group_mut(parent).groups.get_mut(rank)
-        {
+        if let Some((_, Group::User(list))) = self.sibling_group_mut(parent).groups.get_mut(rank) {
             if prev == NONE {
                 list.head = id;
             }
@@ -1708,7 +1692,10 @@ impl Arena {
     /// Removes the node from its parent's siblings (without freeing it): it can be placed elsewhere.
     fn detach(&mut self, parent: Id, order: u64, _request_keys: &[DataValue], id: Id) {
         let keys = self.keys_of(id);
-        let alias_key = keys.iter().map(DataValue::canonical_form).collect::<Vec<_>>();
+        let alias_key = keys
+            .iter()
+            .map(DataValue::canonical_form)
+            .collect::<Vec<_>>();
         if let Some(index) = self.sibling_group_mut(parent).alias_union.as_mut() {
             index.remove(&(order, alias_key));
         }
@@ -1723,9 +1710,7 @@ impl Arena {
                 table.is_empty()
             }
             Some((_, Group::User(list))) => {
-                list
-                    .index
-                    .remove(EntryKey::from_slice(&keys).as_slice());
+                list.index.remove(EntryKey::from_slice(&keys).as_slice());
                 if prev == NONE {
                     list.head = next_one;
                 }
@@ -1895,9 +1880,7 @@ impl Arena {
         if matches!(value, DataValue::InstanceIdentifier(_)) {
             verify_instance(schema, &value, &path_of(step))?;
         }
-        if last.node.kind() == NodeKind::LeavesList
-            && last.keys.first() != Some(&value)
-        {
+        if last.node.kind() == NodeKind::LeavesList && last.keys.first() != Some(&value) {
             return Err(DataError::InvalidPredicate {
                 path: path_of(step),
                 reason: "la valeur du prédicat [.='…'] diffère de la valeur écrite".to_owned(),
@@ -1967,14 +1950,7 @@ impl Arena {
             return Ok(std::mem::replace(&mut existing.default_value, false));
         }
         self.discard_other_cases(parent, last.node);
-        self.create_node(
-            parent,
-            last.node,
-            &last.keys,
-            value,
-            false,
-            Place::Sort,
-        );
+        self.create_node(parent, last.node, &last.keys, value, false, Place::Sort);
         Ok(true)
     }
 
@@ -2067,10 +2043,7 @@ impl Arena {
                     Kind::User,
                     &stored_keys,
                     id,
-                    (
-                        place,
-                        union_keys_can_have_alias(node, &stored_keys),
-                    ),
+                    (place, union_keys_can_have_alias(node, &stored_keys)),
                 );
                 self.node_mut(id).default_value = false;
             }
@@ -2120,7 +2093,9 @@ impl Arena {
         }
         let existing_nodes = self.existing_path(step);
         if existing_nodes.len() == step.len() {
-            let brand = existing_nodes.last().is_some_and(|&id| self.node(id).default_value);
+            let brand = existing_nodes
+                .last()
+                .is_some_and(|&id| self.node(id).default_value);
             return if brand {
                 Ok(())
             } else {
@@ -2243,7 +2218,10 @@ impl Arena {
                     } else {
                         source.keys_of(child)
                     };
-                    let alias_key = keys.iter().map(DataValue::canonical_form).collect::<Vec<_>>();
+                    let alias_key = keys
+                        .iter()
+                        .map(DataValue::canonical_form)
+                        .collect::<Vec<_>>();
                     let index_alias = source
                         .sibling_group(source_parent)
                         .alias_union
@@ -2317,10 +2295,7 @@ struct InfoSchema<'a> {
 }
 
 fn union_keys_can_have_alias(node: NodeSchema<'_>, keys: &[DataValue]) -> bool {
-    fn text_can_change_branch(
-        leaf_type: &nos_yang::schema::LeafType<'_>,
-        text: &str,
-    ) -> bool {
+    fn text_can_change_branch(leaf_type: &nos_yang::schema::LeafType<'_>, text: &str) -> bool {
         match leaf_type.kind() {
             TypeKind::Union => leaf_type
                 .union_members()
@@ -2381,9 +2356,7 @@ fn determine_fast_type(node: NodeSchema<'_>) -> FastType {
         return FastType::Other;
     };
     match t.kind() {
-        TypeKind::Chain if t.lengths().is_empty() && t.patterns().is_empty() => {
-            FastType::FreeChain
-        }
+        TypeKind::Chain if t.lengths().is_empty() && t.patterns().is_empty() => FastType::FreeChain,
         TypeKind::Uint8 if t.ranges().is_empty() => FastType::Uint8Free,
         TypeKind::Uint16 if t.ranges().is_empty() => FastType::Uint16Free,
         TypeKind::Uint32 if t.ranges().is_empty() => FastType::Uint32Free,
@@ -2407,8 +2380,7 @@ fn xml_text_valid_fast(text: &str) -> bool {
         return false;
     }
     if text.is_ascii() {
-        text
-            .bytes()
+        text.bytes()
             .all(|b| b >= 0x20 || matches!(b, b'\t' | b'\n' | b'\r'))
     } else {
         text.chars().all(|c| {
@@ -2613,15 +2585,8 @@ impl<'a> TreeBuilder<'a> {
     /// c.insert("/ex-reseau:reseau/interface[name='eth0']/mtu", Some("1500"))?;
     /// # Ok(()) }
     /// ```
-    pub fn insert(
-        &mut self,
-        text_path: &str,
-        value_text: Option<&str>,
-    ) -> Result<(), DataError> {
-        if self
-            .try_insert_fast(text_path, value_text)
-            .is_some()
-        {
+    pub fn insert(&mut self, text_path: &str, value_text: Option<&str>) -> Result<(), DataError> {
+        if self.try_insert_fast(text_path, value_text).is_some() {
             return Ok(());
         }
         self.insert_fallback(text_path, value_text)
@@ -2723,10 +2688,7 @@ impl<'a> TreeBuilder<'a> {
                 {
                     found.node
                 } else {
-                    let node = self
-                        .schema
-                        .node(&format!("/{module_lookup}:{name}"))
-                        .ok()?;
+                    let node = self.schema.node(&format!("/{module_lookup}:{name}")).ok()?;
                     if !node.kind().is_data_node() {
                         return None;
                     }
@@ -2842,16 +2804,9 @@ impl<'a> TreeBuilder<'a> {
         Some((EntryKey::Single(val), step_end))
     }
 
-    fn try_insert_fast(
-        &mut self,
-        text_path: &str,
-        value_text: Option<&str>,
-    ) -> Option<()> {
+    fn try_insert_fast(&mut self, text_path: &str, value_text: Option<&str>) -> Option<()> {
         let bytes = text_path.as_bytes();
-        if bytes.len() <= 1
-            || bytes.len() > DATA_PATH_MAX_LENGTH
-            || bytes.first() != Some(&b'/')
-        {
+        if bytes.len() <= 1 || bytes.len() > DATA_PATH_MAX_LENGTH || bytes.first() != Some(&b'/') {
             return None;
         }
 
@@ -2945,10 +2900,7 @@ impl<'a> TreeBuilder<'a> {
             };
 
             if step_end < bytes.len()
-                && !matches!(
-                    child_kind,
-                    NodeKind::Container { .. } | NodeKind::List
-                )
+                && !matches!(child_kind, NodeKind::Container { .. } | NodeKind::List)
             {
                 return None;
             }
@@ -2972,10 +2924,8 @@ impl<'a> TreeBuilder<'a> {
         }
         let op_final = match value_text {
             Some(text) => {
-                if !matches!(
-                    info_last.kind,
-                    NodeKind::Leaf | NodeKind::LeavesList
-                ) || info_last.is_key
+                if !matches!(info_last.kind, NodeKind::Leaf | NodeKind::LeavesList)
+                    || info_last.is_key
                 {
                     return None;
                 }
@@ -2999,8 +2949,7 @@ impl<'a> TreeBuilder<'a> {
                     push_active: false,
                 },
                 NodeKind::Leaf
-                    if matches!(info_last.fast_type, FastType::Empty)
-                        && !info_last.is_key =>
+                    if matches!(info_last.fast_type, FastType::Empty) && !info_last.is_key =>
                 {
                     FinalOperation::CreateNode {
                         value: Some(DataValue::Empty),
@@ -3090,16 +3039,10 @@ impl<'a> TreeBuilder<'a> {
                 self.arena
                     .write_leaf_not_fast(parent_id, info_last, last_keys, value);
             }
-            FinalOperation::CreateNode {
-                value,
-                push_active,
-            } => {
-                let id = self.arena.create_node_not_fast(
-                    parent_id,
-                    info_last,
-                    last_keys,
-                    value,
-                );
+            FinalOperation::CreateNode { value, push_active } => {
+                let id = self
+                    .arena
+                    .create_node_not_fast(parent_id, info_last, last_keys, value);
                 if push_active {
                     self.stack.push(ActiveLevel {
                         id_arena: id,
@@ -3115,12 +3058,7 @@ impl<'a> TreeBuilder<'a> {
 }
 
 impl Arena {
-    fn find_by_order(
-        &self,
-        parent: Id,
-        node: NodeSchema<'_>,
-        keys: &[DataValue],
-    ) -> Option<Id> {
+    fn find_by_order(&self, parent: Id, node: NodeSchema<'_>, keys: &[DataValue]) -> Option<Id> {
         let order = ordering(node);
         let groups = &self.sibling_group(parent).groups;
         let group = match groups.last() {
@@ -3328,8 +3266,7 @@ mod tests {
             .node("/t-unite:autre/union_utilisateur")
             .expect("liste user");
         let mut user = Arena::default();
-        let id_target =
-            user.create_node(NONE, schema_user, &key_stored, None, false, Place::Sort);
+        let id_target = user.create_node(NONE, schema_user, &key_stored, None, false, Place::Sort);
         let id_other = user.create_node(
             NONE,
             schema_user,
@@ -3485,8 +3422,11 @@ mod tests {
         assert!(!a.remove_brand(&cur_path(&format!("{R}/absent"))));
         assert!(!a.remove_brand(&DataPath::root()));
         // A marked leaf is deleted like any other.
-        a.define_default(&cur_path(&format!("{}/mtu", i("b"))), DataValue::Uint16(1500))
-            .expect("b");
+        a.define_default(
+            &cur_path(&format!("{}/mtu", i("b"))),
+            DataValue::Uint16(1500),
+        )
+        .expect("b");
         assert_eq!(a.delete(&cur_path(&format!("{}/mtu", i("b")))), Ok(true));
         coherent(&a);
     }
@@ -3603,8 +3543,11 @@ mod tests {
         let mut b = tree();
         b.place(&cur_path("/t-unite:autre/ordonnee[id='7']"), Position::Last)
             .expect("autre");
-        b.place(&cur_path("/t-unite:autre/ordonnee[id='3']"), Position::First)
-            .expect("autre");
+        b.place(
+            &cur_path("/t-unite:autre/ordonnee[id='3']"),
+            Position::First,
+        )
+        .expect("autre");
         assert_eq!(entries(&b, "/t-unite:autre", "ordonnee"), ["3", "7"]);
         // Placing a marked entry makes it explicit.
         let mut c = tree();
@@ -3662,12 +3605,21 @@ mod tests {
         for v in ["x", "y", "z"] {
             created(&mut c, &format!("/t-unite:autre/chaines[.='{v}']"));
         }
-        assert_eq!(c.delete(&cur_path("/t-unite:autre/chaines[.='y']")), Ok(true));
+        assert_eq!(
+            c.delete(&cur_path("/t-unite:autre/chaines[.='y']")),
+            Ok(true)
+        );
         assert_eq!(entries(&c, "/t-unite:autre", "chaines"), ["x", "z"]);
         assert!(!exists(&c, "/t-unite:autre/chaines[.='y']"));
-        assert_eq!(c.delete(&cur_path("/t-unite:autre/chaines[.='x']")), Ok(true));
+        assert_eq!(
+            c.delete(&cur_path("/t-unite:autre/chaines[.='x']")),
+            Ok(true)
+        );
         assert!(exists(&c, "/t-unite:autre"));
-        assert_eq!(c.delete(&cur_path("/t-unite:autre/chaines[.='z']")), Ok(true));
+        assert_eq!(
+            c.delete(&cur_path("/t-unite:autre/chaines[.='z']")),
+            Ok(true)
+        );
         assert!(c.is_empty());
         // Invalid path and root.
         assert!(c.delete(&cur_path(&format!("{R}/absent"))).is_err());
@@ -3764,7 +3716,10 @@ mod tests {
         assert_eq!(s.view().path(), cur_path("/t-unite:autre/ordonnee[id='2']"));
         assert_eq!(s.path(), cur_path("/t-unite:autre/ordonnee[id='2']"));
         let children = s.view().children();
-        assert_eq!(children[1].path(), cur_path("/t-unite:autre/ordonnee[id='2']/v"));
+        assert_eq!(
+            children[1].path(),
+            cur_path("/t-unite:autre/ordonnee[id='2']/v")
+        );
         assert_eq!(s.size(), 3);
         assert_eq!(s.fingerprint_schema(), source.fingerprint_schema());
         // Replacement: the entry keeps its place in the user list.
@@ -3778,9 +3733,11 @@ mod tests {
         assert!(exists(&target, "/t-unite:autre/ordonnee[id='2']/v"));
         // New entry: last.
         let mut empty = tree();
-        empty.place(&cur_path("/t-unite:autre/ordonnee[id='5']"), Position::Last)
+        empty
+            .place(&cur_path("/t-unite:autre/ordonnee[id='5']"), Position::Last)
             .expect("5");
-        empty.graft(&cur_path("/t-unite:autre/ordonnee[id='2']"), s.clone())
+        empty
+            .graft(&cur_path("/t-unite:autre/ordonnee[id='2']"), s.clone())
             .expect("ajout");
         assert_eq!(entries(&empty, "/t-unite:autre", "ordonnee"), ["5", "2"]);
         assert!(exists(&empty, "/t-unite:autre/ordonnee[id='2']"));
@@ -3797,7 +3754,8 @@ mod tests {
             Err(DataError::IncompatibleKind { .. })
         ));
         assert!(
-            empty.graft(&cur_path("/t-unite:autre/absent"), s.clone())
+            empty
+                .graft(&cur_path("/t-unite:autre/absent"), s.clone())
                 .is_err()
         );
         // Key: grafting the key leaf with the same value has no effect, otherwise CleImmuable.
@@ -3805,7 +3763,8 @@ mod tests {
             .sub_tree(&cur_path("/t-unite:autre/ordonnee[id='2']/id"))
             .expect("clé");
         let prior = empty.clone();
-        empty.graft(&cur_path("/t-unite:autre/ordonnee[id='2']/id"), key)
+        empty
+            .graft(&cur_path("/t-unite:autre/ordonnee[id='2']/id"), key)
             .expect("même clé");
         assert_eq!(empty, prior);
         let other_key = source
@@ -3858,13 +3817,16 @@ mod tests {
         let keys = a.extract(&[cur_path(&format!("{}/nom", i("a")))]);
         assert_eq!(keys.size(), 3);
         // An ancestor and a descendant: the ancestor wins.
-        let everything = a.extract(&[cur_path(&format!("{}/description", i("a"))), cur_path(&i("a"))]);
-        assert_eq!(everything.sub_tree(&cur_path(&i("a"))), a.sub_tree(&cur_path(&i("a"))));
-        // Invalid paths and root: ignored.
-        assert!(
-            a.extract(&[DataPath::root(), cur_path("/x:y")])
-                .is_empty()
+        let everything = a.extract(&[
+            cur_path(&format!("{}/description", i("a"))),
+            cur_path(&i("a")),
+        ]);
+        assert_eq!(
+            everything.sub_tree(&cur_path(&i("a"))),
+            a.sub_tree(&cur_path(&i("a")))
         );
+        // Invalid paths and root: ignored.
+        assert!(a.extract(&[DataPath::root(), cur_path("/x:y")]).is_empty());
     }
 
     // exigence: RFC7950-7.8.5-MUST-1
@@ -3993,7 +3955,10 @@ mod tests {
                 seen_items.push(n);
             }
         }
-        assert_eq!(seen_items, ["nom-hote", "interface", "voisin", "regle", "libres"]);
+        assert_eq!(
+            seen_items,
+            ["nom-hote", "interface", "voisin", "regle", "libres"]
+        );
         coherent(&a);
     }
 
@@ -4073,7 +4038,8 @@ mod tests {
         assert_eq!(a, prior);
         // A normalized value is accepted.
         let correct = DataValue::InstanceIdentifier(cur_path("/t-unite:autre/paire[a='3'][b='4']"));
-        a.define_leaf(&cur_path(&target), correct).expect("normalisée");
+        a.define_leaf(&cur_path(&target), correct)
+            .expect("normalisée");
         assert_eq!(
             canonical_form(&a).as_deref(),
             Some("/t-unite:autre/paire[a='3'][b='4']")
@@ -4115,7 +4081,10 @@ mod tests {
         for n in (0..50_000u32).step_by(3) {
             assert_eq!(b.delete(&cur_path(&rule(n))), Ok(true));
             assert_eq!(
-                a.delete(&cur_path(&format!("{R}/libres[.='{}']", (n * 7919) % 50_021))),
+                a.delete(&cur_path(&format!(
+                    "{R}/libres[.='{}']",
+                    (n * 7919) % 50_021
+                ))),
                 Ok(true)
             );
         }
@@ -4424,11 +4393,7 @@ module t-equiv {
         for &(chemin_txt, val_opt) in &case {
             let mut iso_norm = seq_norm.clone();
             let mut iso_report = seq_report.clone();
-            let _ = apply_normal_path(
-                &mut iso_norm,
-                "/t-unite:racine/interface[nom='eth0']",
-                None,
-            );
+            let _ = apply_normal_path(&mut iso_norm, "/t-unite:racine/interface[nom='eth0']", None);
             let res_norm = apply_normal_path(&mut iso_norm, chemin_txt, val_opt);
             let report_result = {
                 let mut c = iso_report.builder();

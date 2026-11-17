@@ -14,4 +14,4 @@ steps:
     get-config:
       source: running
     expected:
-      egal_xml: attendu_inexistant.xml
+      equal_xml: attendu_inexistant.xml

@@ -47,13 +47,13 @@
 //! # Example
 //!
 //! ```no_run
-//! use nos_north::commandes::{executer, Moteur};
+//! use nos_north::commands::{execute, Engine};
 //!
-//! # async fn exemple<M: Moteur>(moteur: &M) {
+//! # async fn exemple<M: Engine>(engine: &M) {
 //! let args: Vec<String> = ["--donnees", "./nos-donnees", "equipements"].map(String::from).to_vec();
-//! let (mut sortie, mut erreurs) = (std::io::stdout(), std::io::stderr());
-//! let code = executer(&args, moteur, &mut sortie, &mut erreurs).await;
-//! std::process::exit(i32::from(code.valeur()));
+//! let (mut stdout, mut stderr) = (std::io::stdout(), std::io::stderr());
+//! let code = execute(&args, engine, &mut stdout, &mut stderr).await;
+//! std::process::exit(i32::from(code.value()));
 //! # }
 //! ```
 
@@ -63,22 +63,22 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{DecodingOptions, EncodingOptions, decoder_edition_xml, encoder_xml};
 use nos_data::errors::DataError;
 use nos_data::merge::{Edition, OperationKind};
-use nos_devices::drifts::{SyncState, DriftReport};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_devices::drifts::{DriftReport, SyncState};
 use nos_devices::inventory::Device;
 use nos_devices::sync::SyncReport;
+use nos_store::engine::{CommitNumber, DeviceId, Timestamp};
 use nos_store::errors::StorageError;
 use nos_store::format::RecordedChange;
-use nos_store::history_log::{DetailCommit, CommitSummary};
-use nos_store::engine::{Timestamp, DeviceId, CommitNumber};
+use nos_store::history_log::{CommitSummary, DetailCommit};
 use nos_txn::application::{ApplicationReport, ApplicationResult};
 use nos_txn::errors::{CommitQueueError, TxnError};
-use nos_txn::plan::{ModificationTarget, PlanFingerprint, Plan};
-use nos_txn::tracked::{TransactionState, BrandKind, UnfinishedTransaction};
+use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint};
+use nos_txn::tracked::{BrandKind, TransactionState, UnfinishedTransaction};
 use nos_yang::context::YangContext;
 
 use crate::errors::NorthError;
@@ -551,7 +551,8 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
                         return Err(usage());
                     }
                     Ok(CommandJ8::QueueAddLock(
-                        names.iter()
+                        names
+                            .iter()
                             .map(|n| parse_device(n))
                             .collect::<Result<Vec<_>, _>>()?,
                         blocked,
@@ -608,11 +609,9 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
             }
         }
         "mise-a-jour" => match args.get(1).map(String::as_str) {
-            Some("lancer") if args.len() == 4 && args[2] == "--version" => {
-                Ok(CommandJ8::LaunchUpdate(
-                    args[3].parse().ok().filter(|v| *v > 0).ok_or_else(usage)?,
-                ))
-            }
+            Some("lancer") if args.len() == 4 && args[2] == "--version" => Ok(
+                CommandJ8::LaunchUpdate(args[3].parse().ok().filter(|v| *v > 0).ok_or_else(usage)?),
+            ),
             Some("statut") if args.len() == 2 => Ok(CommandJ8::UpdateStatus),
             Some("annuler") if args.len() == 2 => Ok(CommandJ8::CancelUpdate),
             _ => Err(usage()),
@@ -752,11 +751,7 @@ pub fn execute_j8(
                     text_state(&r.state),
                     r.user,
                     r.age.as_secs(),
-                    if r.atomic {
-                        "atomique"
-                    } else {
-                        "non atomique"
-                    },
+                    if r.atomic { "atomique" } else { "non atomique" },
                     option_text(&d.option_error),
                     if r.wait.is_empty() {
                         "-".to_owned()
@@ -1055,8 +1050,8 @@ pub fn help_j8() -> String {
 
 use nos_store::replication::ClusterStatus;
 use nos_txn::commit_queue::{
-    Deposition, TerminatedItem, TransientError, IdElement, Mode, ErrorOption, WaitResult,
-    ItemSummary,
+    Deposition, ErrorOption, IdElement, ItemSummary, Mode, TerminatedItem, TransientError,
+    WaitResult,
 };
 
 impl From<ExitCode> for u8 {
@@ -1312,9 +1307,7 @@ impl std::fmt::Debug for Command {
                 .field("var_mot_de_passe", &"***")
                 .finish(),
             Command::Remove { id } => f.debug_struct("Retirer").field("id", id).finish(),
-            Command::LoadModels { id } => {
-                f.debug_struct("ChargerModeles").field("id", id).finish()
-            }
+            Command::LoadModels { id } => f.debug_struct("ChargerModeles").field("id", id).finish(),
             Command::SyncFrom { id } => f.debug_struct("SyncFrom").field("id", id).finish(),
             Command::CheckSync { id } => f.debug_struct("CheckSync").field("id", id).finish(),
             Command::Acknowledge {
@@ -1371,7 +1364,10 @@ impl std::fmt::Debug for Command {
                 .field("limite", limit)
                 .field("marqueurs", markers)
                 .finish(),
-            Command::CommitHistory { number_value, device } => f
+            Command::CommitHistory {
+                number_value,
+                device,
+            } => f
                 .debug_struct("HistoriqueCommit")
                 .field("numero", number_value)
                 .field("equipement", device)
@@ -1406,9 +1402,7 @@ pub trait Engine {
     fn author_by_default(&self) -> String;
 
     /// The inventory devices, sorted by identifier (`Inventory::list_entries`).
-    fn list_devices(
-        &self,
-    ) -> impl Future<Output = Result<Vec<Device>, NorthError>> + Send;
+    fn list_devices(&self) -> impl Future<Output = Result<Vec<Device>, NorthError>> + Send;
 
     /// Adds a device (`Inventory::add`, profiles known to the registry,
     /// engine clock); returns the commit number. Errors: `Device(Duplicate | UnknownProfile | InventoryInvalid)`.
@@ -1736,12 +1730,9 @@ fn parse_cmd_add(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthErro
             "--var-utilisateur" => {
                 read_value_option(sub_args, &mut i, "--var-utilisateur", &mut var_user)?
             }
-            "--var-mot-de-passe" => read_value_option(
-                sub_args,
-                &mut i,
-                "--var-mot-de-passe",
-                &mut var_password,
-            )?,
+            "--var-mot-de-passe" => {
+                read_value_option(sub_args, &mut i, "--var-mot-de-passe", &mut var_password)?
+            }
             opt if opt.starts_with("--") => {
                 return Err(NorthError::Usage {
                     message: format!(
@@ -2277,9 +2268,9 @@ fn build_edition(
                     .iter()
                     .find(|r| path.steps().starts_with(r.steps()))
                 {
-                    return Err(NorthError::Data(Box::new(
-                        DataError::DuplicatedItem { path: r.clone() },
-                    )));
+                    return Err(NorthError::Data(Box::new(DataError::DuplicatedItem {
+                        path: r.clone(),
+                    })));
                 }
 
                 let mut tree_tmp = DataTree::new(Arc::clone(schema));
@@ -2289,13 +2280,10 @@ fn build_edition(
                 let val = match tree_tmp.obtain(path).and_then(|v| v.value().cloned()) {
                     Some(v) => Some(v),
                     None => {
-                        return Err(NorthError::Data(Box::new(
-                            DataError::IncompatibleKind {
-                                path: path.clone(),
-                                reason: "le nœud n'est pas une feuille portant une valeur"
-                                    .to_owned(),
-                            },
-                        )));
+                        return Err(NorthError::Data(Box::new(DataError::IncompatibleKind {
+                            path: path.clone(),
+                            reason: "le nœud n'est pas une feuille portant une valeur".to_owned(),
+                        })));
                     }
                 };
 
@@ -2308,9 +2296,9 @@ fn build_edition(
                     .iter()
                     .find(|r| path.steps().starts_with(r.steps()))
                 {
-                    return Err(NorthError::Data(Box::new(
-                        DataError::DuplicatedItem { path: r.clone() },
-                    )));
+                    return Err(NorthError::Data(Box::new(DataError::DuplicatedItem {
+                        path: r.clone(),
+                    })));
                 }
                 edition
                     .add(path, Some(OperationKind::Erasure), None, None)
@@ -2326,11 +2314,9 @@ fn build_edition(
 
                 for root in ed_f.roots {
                     if edition.roots.iter().any(|r| r.path == root.path) {
-                        return Err(NorthError::Data(Box::new(
-                            DataError::DuplicatedItem {
-                                path: root.path,
-                            },
-                        )));
+                        return Err(NorthError::Data(Box::new(DataError::DuplicatedItem {
+                            path: root.path,
+                        })));
                     }
                     file_roots.push(root.path.clone());
                     edition.roots.push(root);
@@ -2500,8 +2486,7 @@ fn read_service_file(path: &std::path::Path) -> Result<String, NorthError> {
     };
     let file = std::fs::File::open(path).map_err(io_error)?;
     let mut bytes = Vec::new();
-    file
-        .take(BYTES_LIMIT + 1)
+    file.take(BYTES_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(io_error)?;
     if bytes.len() as u64 > BYTES_LIMIT {
@@ -2904,9 +2889,8 @@ async fn exec_show_config<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
             ExitCode::Success
         }
         Ok(None) => {
-            let err = NorthError::Transaction(Box::new(TxnError::DeviceNotSynchronized {
-                device: id,
-            }));
+            let err =
+                NorthError::Transaction(Box::new(TxnError::DeviceNotSynchronized { device: id }));
             failure(errors, err)
         }
         Err(e) => failure(errors, e),
@@ -3067,9 +3051,7 @@ async fn exec_history<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
                         }
                         _ => {
                             if let Some(eq) = c.devices.first() {
-                                tx_devices
-                                    .entry(brand.id)
-                                    .or_insert_with(|| eq.clone());
+                                tx_devices.entry(brand.id).or_insert_with(|| eq.clone());
                             }
                         }
                     }
@@ -3227,9 +3209,10 @@ pub async fn execute<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
             limit,
             markers,
         } => exec_history(engine, output, errors, device, limit, markers).await,
-        Command::CommitHistory { number_value, device } => {
-            exec_history_commit(engine, output, errors, number_value, device).await
-        }
+        Command::CommitHistory {
+            number_value,
+            device,
+        } => exec_history_commit(engine, output, errors, number_value, device).await,
     }
 }
 
@@ -4072,10 +4055,8 @@ fn parse_show_j2(id: DeviceId, args: &[String]) -> Result<CommandJ2, NorthError>
                 if path.is_some() {
                     return Err(usage("show-config accepte un seul chemin"));
                 }
-                path = Some(
-                    DataPath::parse(v)
-                        .map_err(|e| usage(format!("chemin invalide : {e}")))?,
-                );
+                path =
+                    Some(DataPath::parse(v).map_err(|e| usage(format!("chemin invalide : {e}")))?);
                 i += 1;
             }
         }
@@ -4133,10 +4114,8 @@ fn parse_history_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                 if path.is_some() {
                     return Err(usage("--chemin est donné deux fois"));
                 }
-                path = Some(
-                    DataPath::parse(v)
-                        .map_err(|e| usage(format!("chemin invalide : {e}")))?,
-                );
+                path =
+                    Some(DataPath::parse(v).map_err(|e| usage(format!("chemin invalide : {e}")))?);
             }
             "--limite" => {
                 if limit.is_some() {
@@ -4316,8 +4295,10 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                         }
                         i += 1;
                         if rest.get(i).is_some_and(|v| !v.starts_with("--")) {
-                            confirmed =
-                                Some(ConfirmedTimeout::Seconds(timeout_j2(&rest[i], "--confirme")?));
+                            confirmed = Some(ConfirmedTimeout::Seconds(timeout_j2(
+                                &rest[i],
+                                "--confirme",
+                            )?));
                             i += 1;
                         } else {
                             confirmed = Some(ConfirmedTimeout::DefaultValue);
@@ -4852,7 +4833,10 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                     .unwrap_or(std::time::Duration::from_secs(600)),
                 ConfirmedTimeout::Seconds(n) => std::time::Duration::from_secs(n),
             });
-            let plan = match engine.schedule_transaction(targets, duration, persist).await {
+            let plan = match engine
+                .schedule_transaction(targets, duration, persist)
+                .await
+            {
                 Ok(p) => p,
                 Err(e) => return failure(errors, e),
             };
@@ -4972,9 +4956,9 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                     );
                 }
                 if r.transactions.iter().any(|t| {
-                    t.devices
-                        .iter()
-                        .any(|(_, issue)| *issue == nos_txn::transaction::IssueResumption::ToResolve)
+                    t.devices.iter().any(|(_, issue)| {
+                        *issue == nos_txn::transaction::IssueResumption::ToResolve
+                    })
                 }) {
                     let _ = writeln!(
                         errors,
@@ -5078,7 +5062,10 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                     Ok(x) => x,
                     Err(NorthError::Storage(boxed)) if version.is_some() => {
                         if let StorageError::UnknownCommit { number_value } = boxed.as_ref() {
-                            return failure(errors, usage(format!("version {number_value} inconnue")));
+                            return failure(
+                                errors,
+                                usage(format!("version {number_value} inconnue")),
+                            );
                         }
                         return failure(errors, NorthError::Storage(boxed));
                     }
@@ -5096,7 +5083,10 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                 Some(tree) => {
                     let tree = if let Some(cur_path) = path {
                         if tree.obtain(&cur_path).is_none() {
-                            return failure(errors, usage(format!("chemin {cur_path} inconnu pour {id}")));
+                            return failure(
+                                errors,
+                                usage(format!("chemin {cur_path} inconnu pour {id}")),
+                            );
                         }
                         tree.extract(&[cur_path])
                     } else {
@@ -5114,9 +5104,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                 }
             }
         }
-        CommandJ2::HistoryJ2 { filter } => {
-            exec_history_j2(engine, output, errors, filter).await
-        }
+        CommandJ2::HistoryJ2 { filter } => exec_history_j2(engine, output, errors, filter).await,
         CommandJ2::Back {
             number_value,
             devices,
@@ -5205,10 +5193,7 @@ fn display_transaction_report<W: Write + ?Sized>(
                 let _ = writeln!(output, "{e} : appliqué");
             }
         }
-        TransactionResult::Waiting {
-            until,
-            persist_id,
-        } => {
+        TransactionResult::Waiting { until, persist_id } => {
             let _ = writeln!(
                 output,
                 "transaction {} : en attente de confirmation jusqu'à {} (jeton {} ; {} équipement(s))",
@@ -5624,7 +5609,7 @@ pub trait ServicesEngine: Engine {
 ///
 /// let args: Vec<String> = ["service", "lister"].map(String::from).to_vec();
 /// assert!(is_service_command(&args));
-/// let help: Vec<String> = ["help"].map(String::from).to_vec();
+/// let help: Vec<String> = ["aide"].map(String::from).to_vec();
 /// assert!(is_service_command(&help));
 /// ```
 pub fn is_service_command(args: &[String]) -> bool {
@@ -5728,10 +5713,7 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
     let mut inverse = false;
     let mut format_modifications = FormatModifications::Cli;
     let mut seen_items = std::collections::HashSet::new();
-    let command_has_plan = matches!(
-        sous_commande,
-        "creer" | "modifier" | "delete" | "re-deploy"
-    );
+    let command_has_plan = matches!(sous_commande, "creer" | "modifier" | "delete" | "re-deploy");
     let mut i = 1 + positional;
     while i < remains.len() {
         let option = remains[i].as_str();
@@ -5959,34 +5941,34 @@ pub async fn execute_services<M: ServicesEngine, S: Write + ?Sized, E: Write + ?
                 ExitCode::Success
             }
         },
-        ServiceCommand::VerifySync { point, key } => match engine
-            .verify_service_sync(&point, &key)
-            .await
-        {
-            Err(error) => service_failure(errors, error),
-            Ok(nos_services::redeployment::ServiceSyncState::Synced) => {
-                let _ = writeln!(output, "synchronise");
-                ExitCode::Success
-            }
-            Ok(nos_services::redeployment::ServiceSyncState::NotSynced { mut drifts }) => {
-                drifts.sort_by(|a, b| {
-                    a.device
-                        .cmp(&b.device)
-                        .then_with(|| a.path.to_string().cmp(&b.path.to_string()))
-                });
-                let _ = writeln!(output, "ecart");
-                for drift in drifts {
-                    let expected = escape_controls(drift.expected.as_deref().unwrap_or("absent"));
-                    let found = escape_controls(drift.found.as_deref().unwrap_or("absent"));
-                    let _ = writeln!(
-                        output,
-                        "{}  {}  attendu {}  trouvé {}",
-                        drift.device, drift.path, expected, found
-                    );
+        ServiceCommand::VerifySync { point, key } => {
+            match engine.verify_service_sync(&point, &key).await {
+                Err(error) => service_failure(errors, error),
+                Ok(nos_services::redeployment::ServiceSyncState::Synced) => {
+                    let _ = writeln!(output, "synchronise");
+                    ExitCode::Success
                 }
-                ExitCode::Drift
+                Ok(nos_services::redeployment::ServiceSyncState::NotSynced { mut drifts }) => {
+                    drifts.sort_by(|a, b| {
+                        a.device
+                            .cmp(&b.device)
+                            .then_with(|| a.path.to_string().cmp(&b.path.to_string()))
+                    });
+                    let _ = writeln!(output, "ecart");
+                    for drift in drifts {
+                        let expected =
+                            escape_controls(drift.expected.as_deref().unwrap_or("absent"));
+                        let found = escape_controls(drift.found.as_deref().unwrap_or("absent"));
+                        let _ = writeln!(
+                            output,
+                            "{}  {}  attendu {}  trouvé {}",
+                            drift.device, drift.path, expected, found
+                        );
+                    }
+                    ExitCode::Drift
+                }
             }
-        },
+        }
         ServiceCommand::Modifications {
             point,
             key,
@@ -6038,8 +6020,9 @@ pub async fn execute_services<M: ServicesEngine, S: Write + ?Sized, E: Write + ?
                     message: message.clone(),
                     author: author.clone(),
                     displayed_key: match &command {
-                        ServiceCommand::Modify { key, .. }
-                        | ServiceCommand::Delete { key, .. } => Some(key.clone()),
+                        ServiceCommand::Modify { key, .. } | ServiceCommand::Delete { key, .. } => {
+                            Some(key.clone())
+                        }
                         _ => None,
                     },
                 },
@@ -6071,10 +6054,7 @@ pub async fn execute_services<M: ServicesEngine, S: Write + ?Sized, E: Write + ?
                     ServiceRequest::Create { point, data_xml }
                 }
                 ServiceCommand::Modify {
-                    point,
-                    key,
-                    file,
-                    ..
+                    point, key, file, ..
                 } => {
                     let data_xml = match read_service_file(&file) {
                         Ok(content) => content,
@@ -6086,9 +6066,7 @@ pub async fn execute_services<M: ServicesEngine, S: Write + ?Sized, E: Write + ?
                         data_xml,
                     }
                 }
-                ServiceCommand::Delete { point, key, .. } => {
-                    ServiceRequest::Delete { point, key }
-                }
+                ServiceCommand::Delete { point, key, .. } => ServiceRequest::Delete { point, key },
                 ServiceCommand::Redeploy { point, key, .. } => {
                     ServiceRequest::Redeploy { point, key }
                 }
@@ -6240,7 +6218,7 @@ pub enum UserCommand {
 ///
 /// # async fn exemple<M: UsersEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
 /// for name in m.list_users().await? {
-///     println!("{nom}");
+///     println!("{name}");
 /// }
 /// # Ok(()) }
 /// ```
@@ -6256,10 +6234,7 @@ pub trait UsersEngine: ServicesEngine {
     ) -> impl Future<Output = Result<(), NorthError>> + Send;
 
     /// Deletes a user (`UserBase::delete`).
-    fn delete_user(
-        &self,
-        name: &str,
-    ) -> impl Future<Output = Result<(), NorthError>> + Send;
+    fn delete_user(&self, name: &str) -> impl Future<Output = Result<(), NorthError>> + Send;
 
     /// Changes the password (`UserBase::change_password`).
     fn change_user_password(
@@ -6370,28 +6345,20 @@ pub fn parse_arguments_users(args: &[String]) -> Result<UserCommand, NorthError>
                 match args[i].as_str() {
                     "--mot-de-passe-stdin" => {
                         if source.is_some() {
-                            return Err(usage_user(
-                                "une seule source de mot de passe est permise",
-                            ));
+                            return Err(usage_user("une seule source de mot de passe est permise"));
                         }
                         source = Some(PasswordSource::Stdin);
                         i += 1;
                     }
                     "--mot-de-passe-fichier" => {
                         if source.is_some() {
-                            return Err(usage_user(
-                                "une seule source de mot de passe est permise",
-                            ));
+                            return Err(usage_user("une seule source de mot de passe est permise"));
                         }
                         let Some(v) = args.get(i + 1) else {
-                            return Err(usage_user(
-                                "--mot-de-passe-fichier attend un fichier",
-                            ));
+                            return Err(usage_user("--mot-de-passe-fichier attend un fichier"));
                         };
                         if v.starts_with('-') {
-                            return Err(usage_user(
-                                "--mot-de-passe-fichier attend un fichier",
-                            ));
+                            return Err(usage_user("--mot-de-passe-fichier attend un fichier"));
                         }
                         source = Some(PasswordSource::File(PathBuf::from(v)));
                         i += 2;
@@ -6399,20 +6366,18 @@ pub fn parse_arguments_users(args: &[String]) -> Result<UserCommand, NorthError>
                     opt => return Err(usage_option_user(opt)),
                 }
             }
-            let source = source
-                .ok_or_else(|| usage_user("une source de mot de passe est requise"))?;
+            let source =
+                source.ok_or_else(|| usage_user("une source de mot de passe est requise"))?;
             if sub == "ajouter" {
                 Ok(UserCommand::Add { name, source })
             } else {
                 Ok(UserCommand::Password { name, source })
             }
         }
-        "ajouter-cle" if args.len() == 5 && args[3] == "--fichier" => {
-            Ok(UserCommand::AddKey {
-                name: name.unwrap_or_default(),
-                file: PathBuf::from(&args[4]),
-            })
-        }
+        "ajouter-cle" if args.len() == 5 && args[3] == "--fichier" => Ok(UserCommand::AddKey {
+            name: name.unwrap_or_default(),
+            file: PathBuf::from(&args[4]),
+        }),
         "ajouter-cle" if args.len() >= 4 => {
             if args.get(3).is_some_and(|v| v != "--fichier") {
                 Err(usage_option_user(&args[3]))
@@ -6420,12 +6385,10 @@ pub fn parse_arguments_users(args: &[String]) -> Result<UserCommand, NorthError>
                 Err(usage_user("--fichier attend un chemin"))
             }
         }
-        "delete-cle" if args.len() == 5 && args[3] == "--empreinte" => {
-            Ok(UserCommand::DeleteKey {
-                name: name.unwrap_or_default(),
-                fingerprint: args[4].clone(),
-            })
-        }
+        "delete-cle" if args.len() == 5 && args[3] == "--empreinte" => Ok(UserCommand::DeleteKey {
+            name: name.unwrap_or_default(),
+            fingerprint: args[4].clone(),
+        }),
         "delete-cle" if args.len() >= 4 => {
             if args.get(3).is_some_and(|v| v != "--empreinte") {
                 Err(usage_option_user(&args[3]))
@@ -6602,7 +6565,11 @@ fn read_password<I: Read + ?Sized>(
     crate::users::validate_password(&text)?;
     Ok(text)
 }
-fn read_bounded_file(path: &Path, max: usize, require_private: bool) -> Result<Vec<u8>, NorthError> {
+fn read_bounded_file(
+    path: &Path,
+    max: usize,
+    require_private: bool,
+) -> Result<Vec<u8>, NorthError> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -6871,7 +6838,8 @@ pub struct VmSummary {
 /// ```
 pub trait PackagesEngine: UsersEngine {
     /// Packages and their components (`Loader::state`). Works offline (reads the disk).
-    fn list_packages(&self) -> impl Future<Output = Result<Vec<PackageSummary>, NorthError>> + Send;
+    fn list_packages(&self)
+    -> impl Future<Output = Result<Vec<PackageSummary>, NorthError>> + Send;
 
     /// Reloads packages (`Loader::reload`); `force` overrides the refusal to remove a
     /// package that has instances. A refused reload (schema changed,
@@ -7163,10 +7131,7 @@ fn format_package_list(packages: &[PackageSummary]) -> String {
             lines.push(format!("  erreur : {}", sanitize_text_j6(error)));
         }
         for warning in &package.warnings {
-            lines.push(format!(
-                "  avertissement : {}",
-                sanitize_text_j6(warning)
-            ));
+            lines.push(format!("  avertissement : {}", sanitize_text_j6(warning)));
         }
     }
     if lines.is_empty() {
@@ -7176,10 +7141,7 @@ fn format_package_list(packages: &[PackageSummary]) -> String {
     }
 }
 
-fn format_reload_report<E: Write + ?Sized>(
-    mut report: PackagesReport,
-    errors: &mut E,
-) -> String {
+fn format_reload_report<E: Write + ?Sized>(mut report: PackagesReport, errors: &mut E) -> String {
     report.results.sort_by(|a, b| a.name.cmp(&b.name));
     let mut lines = Vec::new();
     for outcome in report.results {
@@ -7199,11 +7161,7 @@ fn format_reload_report<E: Write + ?Sized>(
         report.added_items, report.removed_entries, report.modifies
     ));
     for warning in report.warnings {
-        let _ = writeln!(
-            errors,
-            "avertissement : {}",
-            sanitize_text_j6(&warning)
-        );
+        let _ = writeln!(errors, "avertissement : {}", sanitize_text_j6(&warning));
     }
     format!("{}\n", lines.join("\n"))
 }
@@ -7248,13 +7206,13 @@ fn format_vms_state(vms: &[VmSummary], include_components: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nos_data::path::DataPath;
     use nos_data::diff::Difference;
+    use nos_data::path::DataPath;
+    use nos_store::engine::{CommitNumber, DeviceId, Timestamp};
     use nos_store::errors::StorageError;
-    use nos_store::engine::{Timestamp, DeviceId, CommitNumber};
     use nos_txn::errors::{EffectOnDevice, TxnError};
     use nos_txn::plan::PlanFingerprint;
-    use nos_txn::tracked::{TransactionState, IdTransaction, UnfinishedTransaction};
+    use nos_txn::tracked::{IdTransaction, TransactionState, UnfinishedTransaction};
 
     fn a(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| (*s).to_owned()).collect()
@@ -7473,8 +7431,7 @@ mod tests {
             ("/ex-conf:conf/interface[nom='eth0=test']/mtu", "1500")
         );
         assert_eq!(
-            split_set(r#"/ex-conf:conf/interface[nom="a=b"]/description=val=1"#)
-                .expect("valide"),
+            split_set(r#"/ex-conf:conf/interface[nom="a=b"]/description=val=1"#).expect("valide"),
             (r#"/ex-conf:conf/interface[nom="a=b"]/description"#, "val=1")
         );
         assert_eq!(
@@ -7519,10 +7476,7 @@ mod tests {
     fn test_parse_command_arguments() {
         let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
 
-        assert_eq!(
-            parse_arguments(&a(&["aide"])).expect("aide"),
-            Command::Help
-        );
+        assert_eq!(parse_arguments(&a(&["aide"])).expect("aide"), Command::Help);
         assert_eq!(
             parse_arguments(&a(&["--help"])).expect("help"),
             Command::Help
@@ -7540,12 +7494,11 @@ mod tests {
         let c_sync = parse_arguments(&a(&["equipement", "r1", "sync-from"])).expect("sync-from");
         assert!(matches!(c_sync, Command::SyncFrom { .. }));
 
-        let c_check =
-            parse_arguments(&a(&["equipement", "r1", "check-sync"])).expect("check-sync");
+        let c_check = parse_arguments(&a(&["equipement", "r1", "check-sync"])).expect("check-sync");
         assert!(matches!(c_check, Command::CheckSync { .. }));
 
-        let c_cmp = parse_arguments(&a(&["equipement", "r1", "compare-config"]))
-            .expect("compare-config");
+        let c_cmp =
+            parse_arguments(&a(&["equipement", "r1", "compare-config"])).expect("compare-config");
         assert!(matches!(c_cmp, Command::CompareConfig { .. }));
 
         let c_show =
@@ -7568,13 +7521,7 @@ mod tests {
         );
 
         let c_acq = parse_arguments(&a(&["equipement", "r1", "acquitter"])).expect("acquitter");
-        assert!(matches!(
-            c_acq,
-            Command::Acknowledge {
-                confirm: false,
-                ..
-            }
-        ));
+        assert!(matches!(c_acq, Command::Acknowledge { confirm: false, .. }));
 
         assert_usage(
             parse_arguments(&a(&["equipement", "r1", "acquitter", "--confirmer"])),
@@ -8247,14 +8194,8 @@ mod tests {
             parse_arguments(&a(&["historique", "--inconnu"])),
             "option inconnue « --inconnu »",
         );
-        assert_usage(
-            parse_arguments(&a(&["historique", "0"])),
-            "positif (≥ 1)",
-        );
-        assert_usage(
-            parse_arguments(&a(&["historique", "abc"])),
-            "positif (≥ 1)",
-        );
+        assert_usage(parse_arguments(&a(&["historique", "0"])), "positif (≥ 1)");
+        assert_usage(parse_arguments(&a(&["historique", "abc"])), "positif (≥ 1)");
         assert_usage(
             parse_arguments(&a(&["historique", "1", "2"])),
             "argument inattendu",
@@ -8292,9 +8233,7 @@ mod tests {
 
         // 1. ValidationRefusee -> 7
         verify(
-            TxnError::ValidationDenied(ValidationReport {
-                errors: Vec::new(),
-            }),
+            TxnError::ValidationDenied(ValidationReport { errors: Vec::new() }),
             ExitCode::ValidationDenied,
         );
         // 2. Data -> 7
@@ -8342,9 +8281,7 @@ mod tests {
         verify(
             TxnError::UnverifiedApplication {
                 device: id.clone(),
-                source: Box::new(DeviceError::UnknownCapabilities {
-                    device: id.clone(),
-                }),
+                source: Box::new(DeviceError::UnknownCapabilities { device: id.clone() }),
             },
             ExitCode::VerificationFailed,
         );
@@ -8421,16 +8358,12 @@ mod tests {
         );
         // 15. EquipementInconnu -> 9
         verify(
-            TxnError::UnknownDevice {
-                device: id.clone(),
-            },
+            TxnError::UnknownDevice { device: id.clone() },
             ExitCode::UnknownDevice,
         );
         // 16. EquipementNonSynchronise -> 9
         verify(
-            TxnError::DeviceNotSynchronized {
-                device: id.clone(),
-            },
+            TxnError::DeviceNotSynchronized { device: id.clone() },
             ExitCode::UnknownDevice,
         );
         // 17. EquipementDifferent -> 2
@@ -8641,11 +8574,7 @@ mod tests {
         async fn models(&self, _id: &DeviceId) -> Result<Arc<YangContext>, NorthError> {
             Ok(Arc::clone(&self.ctx))
         }
-        async fn sync_from(
-            &self,
-            _id: &DeviceId,
-            _author: &str,
-        ) -> Result<SyncReport, NorthError> {
+        async fn sync_from(&self, _id: &DeviceId, _author: &str) -> Result<SyncReport, NorthError> {
             let mut st = self.state.lock().expect("lock");
             if let Some(res) = st.sync_from_result.take() {
                 res
@@ -8667,11 +8596,8 @@ mod tests {
             reason: &str,
         ) -> Result<Vec<CommitNumber>, NorthError> {
             let mut st = self.state.lock().expect("lock");
-            st.close_transactions_calls.push((
-                id.clone(),
-                author.to_owned(),
-                reason.to_owned(),
-            ));
+            st.close_transactions_calls
+                .push((id.clone(), author.to_owned(), reason.to_owned()));
             if let Some(res) = st.close_transactions_res.take() {
                 res
             } else {
@@ -8735,10 +8661,7 @@ mod tests {
                 })
             }
         }
-        async fn log(
-            &self,
-            _dev: Option<&DeviceId>,
-        ) -> Result<Vec<CommitSummary>, NorthError> {
+        async fn log(&self, _dev: Option<&DeviceId>) -> Result<Vec<CommitSummary>, NorthError> {
             Ok(Vec::new())
         }
         async fn detail_commit(
@@ -8925,15 +8848,7 @@ mod tests {
         assert_eq!(code, ExitCode::ExpiredPlan);
         let err_str = String::from_utf8_lossy(&err);
         assert!(err_str.contains("empreinte"));
-        assert_eq!(
-            engine
-                .state
-                .lock()
-                .expect("lock")
-                .apply_plan_calls
-                .len(),
-            1
-        );
+        assert_eq!(engine.state.lock().expect("lock").apply_plan_calls.len(), 1);
     }
 
     // exigence: NSO-DEVICE-CHECKSYNC-03
@@ -9176,9 +9091,8 @@ mod tests {
 
     #[test]
     fn j3_refuses_values_in_unknown_names_optional_keys_and_fingerprint_with_plan() {
-        let error =
-            parse_arguments_services(&a(&["service", "lister", "--message=mot-de-passe"]))
-                .expect_err("option inconnue attendue");
+        let error = parse_arguments_services(&a(&["service", "lister", "--message=mot-de-passe"]))
+            .expect_err("option inconnue attendue");
         let text = error.to_string();
         assert!(text.contains("--message"));
         assert!(!text.contains("mot-de-passe"));
@@ -9204,26 +9118,23 @@ mod tests {
             &fingerprint,
         ]))
         .expect_err("combinaison plan/empreinte refusée");
-        assert!(
-            matches!(error, NorthError::Usage { message } if message.contains("incompatible"))
-        );
+        assert!(matches!(error, NorthError::Usage { message } if message.contains("incompatible")));
     }
 
     #[test]
     fn j3_error_transaction_service_keeps_j2_remedy() {
         let device = DeviceId::new("r1").expect("identifiant valide");
-        let error =
-            NorthError::Service(Box::new(nos_services::errors::ServiceError::Transaction(
-                Box::new(TxnError::UnrecordedCopy {
-                    device: device.clone(),
-                    base: CommitNumber(1),
-                    source: Box::new(StorageError::BaseObsolete {
-                        device,
-                        expected_value: Some(CommitNumber(1)),
-                        present: Some(CommitNumber(2)),
-                    }),
+        let error = NorthError::Service(Box::new(nos_services::errors::ServiceError::Transaction(
+            Box::new(TxnError::UnrecordedCopy {
+                device: device.clone(),
+                base: CommitNumber(1),
+                source: Box::new(StorageError::BaseObsolete {
+                    device,
+                    expected_value: Some(CommitNumber(1)),
+                    present: Some(CommitNumber(2)),
                 }),
-            )));
+            }),
+        )));
         let mut output = Vec::new();
         let code = service_failure(&mut output, error);
         let text = String::from_utf8(output).expect("texte UTF-8");
@@ -9233,10 +9144,7 @@ mod tests {
 
     #[test]
     fn j3_check_sync_escapes_controls_in_values() {
-        assert_eq!(
-            escape_controls("ligne\n\u{1b}[31m"),
-            "ligne\\n\\u{1b}[31m"
-        );
+        assert_eq!(escape_controls("ligne\n\u{1b}[31m"), "ligne\\n\\u{1b}[31m");
     }
 
     #[test]
@@ -9248,8 +9156,7 @@ mod tests {
         ));
         std::fs::create_dir_all("target").expect("dossier de build présent");
         let mut file = std::fs::File::create(&path).expect("fichier de mesure créé");
-        file
-            .write_all(&vec![b'x'; LIMIT])
+        file.write_all(&vec![b'x'; LIMIT])
             .expect("fixture de 16 Mio écrite");
         drop(file);
 
@@ -9265,8 +9172,7 @@ mod tests {
             .expect("fichier rouvert");
         file.write_all(b"x").expect("octet surnuméraire écrit");
         drop(file);
-        let error =
-            read_service_file(&path).expect_err("fichier au-delà de la limite refusé");
+        let error = read_service_file(&path).expect_err("fichier au-delà de la limite refusé");
         assert!(error.to_string().contains("16 Mio"));
         std::fs::remove_file(path).expect("fichier de test supprimé");
     }
@@ -9296,8 +9202,7 @@ mod tests {
     #[test]
     fn j6_repeated_options_are_refused() {
         // exigence: BRIEF-TEST-7
-        let force =
-            parse_arguments_packages(&a(&["paquets", "recharger", "--forcer", "--forcer"]));
+        let force = parse_arguments_packages(&a(&["paquets", "recharger", "--forcer", "--forcer"]));
         let components =
             parse_arguments_packages(&a(&["python", "etat", "--composants", "--composants"]));
         assert!(matches!(force, Err(NorthError::Usage { .. })));
@@ -9557,35 +9462,23 @@ impl std::fmt::Debug for AuditFilterJ7 {
 /// Distinct business delegation points for the J7 commands.
 pub trait CommandsDelegateJ7 {
     /// Alarm handler.
-    fn alarms(
-        &self,
-        command: &CommandJ7,
-    ) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
+    fn alarms(&self, command: &CommandJ7) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
     /// Audit log handler.
-    fn audit(
-        &self,
-        command: &CommandJ7,
-    ) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
+    fn audit(&self, command: &CommandJ7) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
     /// History handler.
     fn history_log(
         &self,
         command: &CommandJ7,
     ) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
     /// Deployment waves handler.
-    fn waves(
-        &self,
-        command: &CommandJ7,
-    ) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
+    fn waves(&self, command: &CommandJ7) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
     /// Proposal lifecycle handler.
     fn proposals(
         &self,
         command: &CommandJ7,
     ) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
     /// Security rules handler.
-    fn rules(
-        &self,
-        command: &CommandJ7,
-    ) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
+    fn rules(&self, command: &CommandJ7) -> Result<CommandOutput, crate::errors::CommandErrorJ7>;
 }
 
 impl std::fmt::Debug for CommandOutput {
@@ -9662,11 +9555,9 @@ impl CommandsJ7 {
             serde_json::to_string(&parameters)
                 .map_err(|_| crate::errors::CommandErrorJ7::Execution)?
         );
-        let json = matches!(command, CommandJ7::AlarmsList { json: true, .. })
-            .then_some(json_request);
-        let size = text
-            .len()
-            .checked_add(json.as_ref().map_or(0, String::len));
+        let json =
+            matches!(command, CommandJ7::AlarmsList { json: true, .. }).then_some(json_request);
+        let size = text.len().checked_add(json.as_ref().map_or(0, String::len));
         if size.is_none_or(|size| size > OUTPUT_J7_MAX) {
             return Err(crate::errors::CommandErrorJ7::InvalidArgument);
         }
@@ -9788,7 +9679,10 @@ fn parameters_command_j7(command: &CommandJ7) -> serde_json::Value {
             line,
             text,
         } => json!({ "identifiant": identifier, "ligne": line, "texte": text }),
-        CommandJ7::ProposalReject { identifier, pattern } => {
+        CommandJ7::ProposalReject {
+            identifier,
+            pattern,
+        } => {
             json!({ "identifiant": identifier, "motif": pattern })
         }
     }
@@ -9813,10 +9707,7 @@ fn authorize_command_j7(
         protected_operation: false,
         module_announcement: true,
     };
-    match context
-        .nacm
-        .authorize_operation(context.session, &request)
-    {
+    match context.nacm.authorize_operation(context.session, &request) {
         Ok(crate::nacm::DecisionNacm::Permitted) => Ok(()),
         Ok(crate::nacm::DecisionNacm::Refused) | Err(_) => {
             Err(crate::errors::CommandErrorJ7::AccessDenied)
@@ -9884,13 +9775,14 @@ fn arguments_j7_valid(command: &CommandJ7) -> bool {
             }
             &[path, a]
         }
-        CommandJ7::ProposalCreate { file } | CommandJ7::TestRules { file } => {
-            &[file]
-        }
+        CommandJ7::ProposalCreate { file } | CommandJ7::TestRules { file } => &[file],
         CommandJ7::ProposalComment {
             identifier, text, ..
         } => &[identifier, text],
-        CommandJ7::ProposalReject { identifier, pattern } => &[identifier, pattern],
+        CommandJ7::ProposalReject {
+            identifier,
+            pattern,
+        } => &[identifier, pattern],
     };
     texts
         .iter()
@@ -9928,8 +9820,8 @@ fn command_name_j7(command: &CommandJ7) -> &'static str {
 #[cfg(test)]
 mod tests_j7 {
     use super::{
-        CommandJ7, CommandsJ7, CommandContext, CommandsDelegateJ7, AuditFilterJ7, PaginationJ7,
-        CommandOutput, command_name_j7, normalize_alias_j7,
+        AuditFilterJ7, CommandContext, CommandJ7, CommandOutput, CommandsDelegateJ7, CommandsJ7,
+        PaginationJ7, command_name_j7, normalize_alias_j7,
     };
     use crate::errors::CommandErrorJ7;
     use crate::nacm::{DecisionNacm, NacmEngine, RulesInForce, SessionNacm};
@@ -9989,10 +9881,7 @@ mod tests_j7 {
 
     #[test]
     fn each_command_j7_has_stable_control_name() {
-        assert_eq!(
-            command_name_j7(&CommandJ7::AuditVerify),
-            "audit verify"
-        );
+        assert_eq!(command_name_j7(&CommandJ7::AuditVerify), "audit verify");
     }
 
     #[test]

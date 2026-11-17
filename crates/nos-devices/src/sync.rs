@@ -119,14 +119,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use nos_connect::netconf_client::{Connector, Filter, DeviceSession};
+use nos_connect::netconf_client::{Connector, DeviceSession, Filter};
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
 use nos_connect::schemas::CacheSchemas;
-use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
 use nos_data::defaults::{DefaultMode, explicit_form};
 use nos_data::diff::{DiffSummary, diff};
-use nos_store::engine::{DeviceChange, Timestamp, DeviceId, Store, CommitNumber};
+use nos_data::tree::{DataTree, IdDatastore};
+use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, Store, Timestamp};
 use nos_yang::context::{ContextBuilder, YangContext};
 
 use crate::errors::DeviceError;
@@ -178,18 +178,15 @@ pub async fn load_models<S: DeviceSession>(
         .await
         .map_err(|e| DeviceError::from_connection(device.clone(), e))?;
 
-    let builder =
-        ContextBuilder::from_set(&set, cache).map_err(|e| DeviceError::Models {
-            device: device.clone(),
-            source: e,
-        })?;
+    let builder = ContextBuilder::from_set(&set, cache).map_err(|e| DeviceError::Models {
+        device: device.clone(),
+        source: e,
+    })?;
 
-    let schema = builder
-        .compile()
-        .map_err(|e| DeviceError::Models {
-            device: device.clone(),
-            source: e,
-        })?;
+    let schema = builder.compile().map_err(|e| DeviceError::Models {
+        device: device.clone(),
+        source: e,
+    })?;
 
     Ok(Arc::new(schema))
 }
@@ -276,11 +273,10 @@ pub async fn read_device_config<S: DeviceSession>(
         options.attribute_default = true;
     }
 
-    let mut tree =
-        decoder_xml(schema, &bytes, &options).map_err(|e| DeviceError::Data {
-            device: device.clone(),
-            source: e,
-        })?;
+    let mut tree = decoder_xml(schema, &bytes, &options).map_err(|e| DeviceError::Data {
+        device: device.clone(),
+        source: e,
+    })?;
 
     if matches!(settings.defaults_mode, DefaultMode::ReportAllBrands) {
         tree = explicit_form(&tree);
@@ -400,13 +396,12 @@ pub async fn sync_on_session<S: DeviceSession>(
     };
 
     // 5. Reads the kept copy and its version BEFORE any read of the device
-    let kept_copy =
-        store
-            .read_config(&eq.id, schema)
-            .map_err(|e| DeviceError::Storage {
-                device: eq.id.clone(),
-                source: e,
-            })?;
+    let kept_copy = store
+        .read_config(&eq.id, schema)
+        .map_err(|e| DeviceError::Storage {
+            device: eq.id.clone(),
+            source: e,
+        })?;
 
     let tree_empty;
     let (base_version, ref_arbre_gardee) = match &kept_copy {
@@ -569,16 +564,8 @@ pub async fn sync_from<C: Connector>(
         .await
         .map_err(|e| DeviceError::from_connection(eq.id.clone(), e))?;
 
-    let outcome = sync_on_session(
-        &mut session,
-        eq,
-        settings,
-        schema,
-        store,
-        author,
-        timestamp,
-    )
-    .await;
+    let outcome =
+        sync_on_session(&mut session, eq, settings, schema, store, author, timestamp).await;
 
     if let Err(e) = session.close().await {
         tracing::warn!(
@@ -604,13 +591,13 @@ pub async fn sync_from<C: Connector>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inventory::{Device, Inventory, CredentialsSource};
+    use crate::inventory::{CredentialsSource, Device, Inventory};
     use nos_connect::errors::ConnectionError;
     use nos_connect::netconf_client::{Capabilities, Filter, OptionsEdition};
     use nos_connect::profile::EffectiveSettings;
-    use nos_data::tree::IdDatastore;
     use nos_data::defaults::DefaultMode;
     use nos_data::merge::{DefaultOperation, Deletion};
+    use nos_data::tree::IdDatastore;
     use nos_yang::context::{ContextBuilder, FormatSource};
 
     // exigence: NSO-DEVICE-SYNCFROM-01
@@ -1189,6 +1176,9 @@ mod tests {
 
         // Checks that the saved record has the new capabilities
         let record_updated = Inventory::on(&store).obtain(&eq.id).unwrap().unwrap();
-        assert_eq!(record_updated.capabilities, session_caps.capabilities.all_of_them);
+        assert_eq!(
+            record_updated.capabilities,
+            session_caps.capabilities.all_of_them
+        );
     }
 }

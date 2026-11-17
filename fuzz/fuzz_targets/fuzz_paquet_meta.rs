@@ -10,7 +10,7 @@ fn probe_text(text: &str) {
     let bound = (0..=middle)
         .rev()
         .find(|&index| text.is_char_boundary(index))
-        .expect("le début d'une chaîne UTF-8 est une frontière");
+        .expect("the start of a UTF-8 string is a boundary");
     let (premiere_moitie, seconde_moitie) = text.split_at(bound);
 
     for fragment in text.lines().chain([premiere_moitie, seconde_moitie]) {

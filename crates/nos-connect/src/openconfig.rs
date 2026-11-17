@@ -60,8 +60,8 @@ use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
-use nos_data::tree::DataTree;
 use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::validation::{OptionsValidation, validate};
 use nos_yang::context::YangContext;
 
@@ -521,12 +521,11 @@ impl Intention {
     /// ```
     pub fn validate(&self) -> Result<(), ConnectionError> {
         let function = self.function().name();
-        let invalid =
-            |field: &str, value: String, range: &str| ConnectionError::IntentInvalid {
-                function: function.to_owned(),
-                field: field.to_owned(),
-                reason: format!("valeur reçue {value}; plage permise {range}"),
-            };
+        let invalid = |field: &str, value: String, range: &str| ConnectionError::IntentInvalid {
+            function: function.to_owned(),
+            field: field.to_owned(),
+            reason: format!("valeur reçue {value}; plage permise {range}"),
+        };
         match self {
             Intention::Interface(i) => {
                 if i.name.is_empty() || i.name.chars().count() > 255 {
@@ -762,8 +761,14 @@ pub fn build_fragment(
                     c.insert(&format!("{base}/config/description"), Some(d))?;
                 }
                 for s in &i.sub_interfaces {
-                    let sub = format!("{base}/subinterfaces/subinterface[index='{}']", s.index_value);
-                    c.insert(&format!("{sub}/config/index"), Some(&s.index_value.to_string()))?;
+                    let sub = format!(
+                        "{base}/subinterfaces/subinterface[index='{}']",
+                        s.index_value
+                    );
+                    c.insert(
+                        &format!("{sub}/config/index"),
+                        Some(&s.index_value.to_string()),
+                    )?;
                     c.insert(&format!("{sub}/config/enabled"), Some("true"))?;
                     if let Some(a) = s.ipv4_address {
                         let ip = a.address.to_string();
@@ -955,8 +960,7 @@ fn schema_path(path: &DataPath) -> String {
 }
 
 fn find_paths(tree: &DataTree, wanted: &str) -> Vec<DataPath> {
-    tree
-        .browse()
+    tree.browse()
         .filter_map(|(p, _)| (schema_path(&p) == wanted).then_some(p))
         .collect()
 }
@@ -1200,8 +1204,7 @@ mod tests {
     }
 
     fn leaves_test(tree: &DataTree) -> BTreeSet<(DataPath, String)> {
-        tree
-            .browse()
+        tree.browse()
             .filter_map(|(path, node)| node.value().map(|value| (path, value.canonical_form())))
             .collect()
     }
@@ -1237,9 +1240,12 @@ mod tests {
             description: None,
             sub_interfaces: vec![],
         };
-        let standard =
-            build_fragment(&ctx, &profile_test(vec![]), &Intention::Interface(i.clone()))
-                .expect("standard");
+        let standard = build_fragment(
+            &ctx,
+            &profile_test(vec![]),
+            &Intention::Interface(i.clone()),
+        )
+        .expect("standard");
         let fix_then_move = profile_test(vec![
             deviation(
                 "/interfaces/interface/config/mtu",
@@ -1254,9 +1260,8 @@ mod tests {
                 },
             ),
         ]);
-        let reread =
-            build_fragment(&ctx, &fix_then_move, &Intention::Interface(i.clone()))
-                .expect("écriture");
+        let reread = build_fragment(&ctx, &fix_then_move, &Intention::Interface(i.clone()))
+            .expect("écriture");
         assert_eq!(
             invert_deviations(&fix_then_move, CurrentFunction::Interfaces, reread)
                 .expect("lecture"),
@@ -1287,10 +1292,10 @@ mod tests {
                 },
             ),
         ]);
-        let reread = build_fragment(&ctx, &two_moves, &Intention::Interface(i_moved))
-            .expect("écriture");
-        let inverse = invert_deviations(&two_moves, CurrentFunction::Interfaces, reread)
-            .expect("lecture");
+        let reread =
+            build_fragment(&ctx, &two_moves, &Intention::Interface(i_moved)).expect("écriture");
+        let inverse =
+            invert_deviations(&two_moves, CurrentFunction::Interfaces, reread).expect("lecture");
         assert_eq!(leaves_test(&inverse), leaves_test(&standard_moved));
     }
 
@@ -1430,8 +1435,7 @@ mod tests {
                 to: "/interfaces/interface/config/mtu".into(),
             },
         )]);
-        let fragment =
-            build_fragment(&ctx, &profile_test(vec![]), &intention).expect("standard");
+        let fragment = build_fragment(&ctx, &profile_test(vec![]), &intention).expect("standard");
         assert_eq!(
             apply_deviations(&same, CurrentFunction::Interfaces, fragment.clone())
                 .expect("same move"),
@@ -1458,7 +1462,10 @@ mod tests {
             name: None,
             access_ports: vec![long],
         });
-        let error = intention.validate().expect_err("port trop long").to_string();
+        let error = intention
+            .validate()
+            .expect_err("port trop long")
+            .to_string();
         assert!(
             error.len() < 512,
             "message trop long: {} octets",

@@ -4,19 +4,19 @@ use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use nos_data::tree::DataTree;
 use nos_data::codec_json::OperationTree;
+use nos_data::tree::DataTree;
 use nos_north::cli_interactive::session::SessionCli;
 use nos_north::errors::NorthError;
 use nos_north::netconf_server::session::TerminalParameters;
 use nos_north::tls::{
-    Authenticator, NorthboundTarget, Core, ListenersContext, Datastore, NorthConfirmationState,
-    FutureCore, Identity, InfoSession, ListenerLimits, Method, NorthboundModification, NorthCommitOptions,
-    NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
+    Authenticator, Core, Datastore, FutureCore, Identity, InfoSession, Listener, ListenerLimits,
+    ListenersContext, Method, NorthCommitOptions, NorthConfirmationState, NorthPlan,
+    NorthboundCommitResult, NorthboundLock, NorthboundModification, NorthboundTarget, ReadVersion,
 };
-use nos_store::history_log::CommitSummary;
 use nos_store::engine::DeviceId;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_store::history_log::CommitSummary;
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const MODEL: &str = r#"
 module echo-test {
@@ -71,7 +71,11 @@ impl Core for TestCore {
         Box::pin(std::future::ready(Ok(None)))
     }
 
-    fn prepare_plan(&self, _: &Identity, _: Vec<NorthboundModification>) -> FutureCore<'_, NorthPlan> {
+    fn prepare_plan(
+        &self,
+        _: &Identity,
+        _: Vec<NorthboundModification>,
+    ) -> FutureCore<'_, NorthPlan> {
         Box::pin(std::future::ready(Err(NorthError::Usage {
             message: "hors portée de ce test".to_owned(),
         })))

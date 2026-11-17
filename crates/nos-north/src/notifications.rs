@@ -304,11 +304,7 @@ impl NorthboundReplayBuffer {
         if size > EVENT_SIZE_MAX || size > self.max_bytes {
             return Err(NorthFlowError::FullBuffer);
         }
-        if self
-            .events
-            .back()
-            .is_some_and(|last| event.id <= last.id)
-        {
+        if self.events.back().is_some_and(|last| event.id <= last.id) {
             return Err(NorthFlowError::Encoding);
         }
         while self.events.len() >= self.capability
@@ -316,9 +312,7 @@ impl NorthboundReplayBuffer {
         {
             if let Some(old) = self.events.pop_front() {
                 self.age = Some(old.time);
-                self.bytes = self
-                    .bytes
-                    .saturating_sub(old.notification.content.len());
+                self.bytes = self.bytes.saturating_sub(old.notification.content.len());
             } else {
                 return Err(NorthFlowError::FullBuffer);
             }
@@ -553,8 +547,7 @@ impl NorthSubscriptionManager {
             }
         }
         self.next = identifier;
-        self.reserved_bytes
-            .store(reserved_total, Ordering::Release);
+        self.reserved_bytes.store(reserved_total, Ordering::Release);
         self.subscriptions.push(InternalSubscriber {
             subscription: subscription.clone(),
             session,
@@ -759,7 +752,9 @@ fn verify_notification(event: &NorthEvent) -> Result<(), NorthFlowError> {
         || n.flow.len() > 256
         || n.module.len() > 16 * 1024
         || n.name.len() > 16 * 1024
-        || n.namespace_names.as_ref().is_some_and(|v| v.len() > 16 * 1024)
+        || n.namespace_names
+            .as_ref()
+            .is_some_and(|v| v.len() > 16 * 1024)
     {
         return Err(NorthFlowError::FullBuffer);
     }
@@ -809,10 +804,11 @@ fn engine_nacm_default() -> Result<crate::nacm::NacmEngine, crate::nacm::NacmErr
 #[cfg(test)]
 mod tests {
     use super::{
-        NorthboundDateTime, REPLAY_EVENTS_MAX, NorthboundNotificationEncoding, NorthFlowError,
-        NorthEvent, NorthEventsFlow, NorthSubscriptionManager, NorthboundNotification,
-        NorthSubscriptionProtocol, SUBSCRIBER_QUEUE_SIZE_MAX, SUBSCRIBER_QUEUES_SIZE_MAX,
-        REPLAY_BUFFER_SIZE_MAX, NorthboundReplayBuffer, engine_nacm_default, verify_subscriber_queue_budget,
+        NorthEvent, NorthEventsFlow, NorthFlowError, NorthSubscriptionManager,
+        NorthSubscriptionProtocol, NorthboundDateTime, NorthboundNotification,
+        NorthboundNotificationEncoding, NorthboundReplayBuffer, REPLAY_BUFFER_SIZE_MAX,
+        REPLAY_EVENTS_MAX, SUBSCRIBER_QUEUE_SIZE_MAX, SUBSCRIBER_QUEUES_SIZE_MAX,
+        engine_nacm_default, verify_subscriber_queue_budget,
     };
     use std::sync::{Arc, RwLock};
 
@@ -863,7 +859,8 @@ mod tests {
 
     #[test]
     fn window_rfc8639_excludes_exactly_both_bounds() {
-        let mut buffer = NorthboundReplayBuffer::new(4, 16).expect("la capacité du test est valide");
+        let mut buffer =
+            NorthboundReplayBuffer::new(4, 16).expect("la capacité du test est valide");
         for id in 1..=3 {
             buffer
                 .add(event(id, id as i64))
@@ -883,7 +880,8 @@ mod tests {
 
     #[test]
     fn replay_rfc8639_revises_purged_start_and_responds_with_watermark() {
-        let mut buffer = NorthboundReplayBuffer::new(2, 16).expect("la capacité du test est valide");
+        let mut buffer =
+            NorthboundReplayBuffer::new(2, 16).expect("la capacité du test est valide");
         buffer.add(event(1, 1)).expect("l'événement tient");
         buffer.add(event(2, 2)).expect("l'événement tient");
         buffer.add(event(3, 3)).expect("l'événement tient");
@@ -894,7 +892,10 @@ mod tests {
                 None,
             )
             .expect("un départ purgé est révisé si l'historique reste disponible");
-        assert_eq!(outcome.replay_start_time_revision, Some(NorthboundDateTime(1)));
+        assert_eq!(
+            outcome.replay_start_time_revision,
+            Some(NorthboundDateTime(1))
+        );
         assert_eq!(outcome.events.len(), 2);
         assert_eq!(outcome.events[0].time, NorthboundDateTime(2));
         assert_eq!(outcome.events[1].time, NorthboundDateTime(3));
@@ -902,7 +903,8 @@ mod tests {
 
     #[test]
     fn replay_rfc8639_without_watermark_is_explicitly_refused() {
-        let mut buffer = NorthboundReplayBuffer::new(2, 16).expect("la capacité du test est valide");
+        let mut buffer =
+            NorthboundReplayBuffer::new(2, 16).expect("la capacité du test est valide");
         buffer.add(event(1, 1)).expect("l'événement tient");
         assert!(matches!(
             buffer.replay(
@@ -970,8 +972,7 @@ mod tests {
     #[test]
     fn publication_delivers_event_to_subscriber_queue() {
         let engine = engine_nacm_default().expect("la configuration par défaut est valide");
-        let mut manager =
-            NorthSubscriptionManager::with_nacm_engine(Arc::new(RwLock::new(engine)));
+        let mut manager = NorthSubscriptionManager::with_nacm_engine(Arc::new(RwLock::new(engine)));
         let session = super::NorthboundSession {
             identifier: "session-locale-test".to_owned(),
             nacm: crate::nacm::SessionNacm::authenticated("operateur-test".to_owned(), Vec::new()),
@@ -1019,10 +1020,7 @@ mod tests {
         too_big.notification.content = vec![b'x'; 17];
         assert_eq!(buffer.add(too_big), Err(NorthFlowError::FullBuffer));
         assert!(buffer.add(event(2, 2)).is_ok());
-        assert_eq!(
-            buffer.add(event(2, 3)),
-            Err(NorthFlowError::Encoding)
-        );
+        assert_eq!(buffer.add(event(2, 3)), Err(NorthFlowError::Encoding));
         assert_eq!(
             buffer.since(NorthboundDateTime(1)),
             Err(NorthFlowError::ReplayUnavailable)
@@ -1127,10 +1125,7 @@ mod tests {
         ));
         let mut bad_flow = event(3, 3);
         bad_flow.notification.flow = "audit".to_owned();
-        assert_eq!(
-            manager.publish(bad_flow),
-            Err(NorthFlowError::UnknownFlow)
-        );
+        assert_eq!(manager.publish(bad_flow), Err(NorthFlowError::UnknownFlow));
     }
 
     // exigence: RFC8341-3.4.5-MUST-3
@@ -1138,8 +1133,7 @@ mod tests {
     fn removal_nacm_permission_terminates_subscription_before_next_notification() {
         let engine_initial = engine_nacm_default().expect("le moteur de départ est valide");
         let engine_shared = Arc::new(RwLock::new(engine_initial));
-        let mut manager =
-            NorthSubscriptionManager::with_nacm_engine(Arc::clone(&engine_shared));
+        let mut manager = NorthSubscriptionManager::with_nacm_engine(Arc::clone(&engine_shared));
         let (_, receiver) = manager
             .subscribe(
                 session_test(),

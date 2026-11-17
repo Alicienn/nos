@@ -1,10 +1,10 @@
 //! Generative properties for the persistent commit queue (contract WP802).
 
 use nos_store::engine::Store;
-use nos_txn::errors::CommitQueueError;
 use nos_txn::commit_queue::{
-    AlarmQueue, CommitQueue, QueueFilter, IdElement, QueueSettings, AlarmQueueSignal,
+    AlarmQueue, AlarmQueueSignal, CommitQueue, IdElement, QueueFilter, QueueSettings,
 };
+use nos_txn::errors::CommitQueueError;
 use proptest::prelude::*;
 use std::sync::Arc;
 

@@ -351,9 +351,7 @@ impl FrameDecoder {
         self.verify_state()?;
         let waiting = self.buffer.len() - self.pos;
         if waiting.saturating_add(bytes.len()) > self.limit.saturating_add(BUFFER_MARGIN) {
-            return Err(self.fail(ConnectionError::MessageTooBig {
-                limit: self.limit,
-            }));
+            return Err(self.fail(ConnectionError::MessageTooBig { limit: self.limit }));
         }
         self.add(bytes);
         Ok(())
@@ -369,6 +367,7 @@ impl FrameDecoder {
     /// }
     /// # Ok(()) }
     /// ```
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Result<Option<Vec<u8>>, ConnectionError> {
         self.verify_state()?;
         let outcome = match self.mode {
@@ -507,8 +506,7 @@ impl FrameDecoder {
             match self.mode {
                 FrameMode::EndOfMessage => !self.message_start,
                 FrameMode::Chunks => {
-                    self.state != (ChunksState::Header { first: true })
-                        || !self.current.is_empty()
+                    self.state != (ChunksState::Header { first: true }) || !self.current.is_empty()
                 }
             }
         } else {
@@ -530,9 +528,7 @@ impl FrameDecoder {
         if let Some(end) = find_separator(&self.buffer, since) {
             let size = end - self.pos;
             if size > self.limit {
-                return Err(ConnectionError::MessageTooBig {
-                    limit: self.limit,
-                });
+                return Err(ConnectionError::MessageTooBig { limit: self.limit });
             }
             if size == 0 {
                 return Err(invalid_frame("message vide"));
@@ -547,9 +543,7 @@ impl FrameDecoder {
         let remains = END_OF_MESSAGE.len() - 1;
         self.scan = self.buffer.len().saturating_sub(remains).max(self.pos);
         if self.scan - self.pos > self.limit {
-            return Err(ConnectionError::MessageTooBig {
-                limit: self.limit,
-            });
+            return Err(ConnectionError::MessageTooBig { limit: self.limit });
         }
         Ok(None)
     }
@@ -572,9 +566,7 @@ impl FrameDecoder {
                         Some(Header::Chunk { size, length }) => {
                             let total = (self.current.len() as u64).saturating_add(size);
                             if total > self.limit as u64 {
-                                return Err(ConnectionError::MessageTooBig {
-                                    limit: self.limit,
-                                });
+                                return Err(ConnectionError::MessageTooBig { limit: self.limit });
                             }
                             self.pos += length;
                             self.state = ChunksState::Load { remaining: size };
@@ -1282,10 +1274,16 @@ impl Policy {
                     .iter()
                     .find(|e| !e.revoked_entry)
                     .map(|e| e.fingerprint.clone());
-                if entries.iter().any(|e| e.revoked_entry && e.fingerprint == received_entry) {
+                if entries
+                    .iter()
+                    .any(|e| e.revoked_entry && e.fingerprint == received_entry)
+                {
                     return Err(denial(first_expected));
                 }
-                if entries.iter().any(|e| !e.revoked_entry && e.fingerprint == received_entry) {
+                if entries
+                    .iter()
+                    .any(|e| !e.revoked_entry && e.fingerprint == received_entry)
+                {
                     Ok(())
                 } else {
                     Err(denial(first_expected))
@@ -1361,8 +1359,11 @@ fn read_known_hosts(
         if !hotes.split(',').any(|m| m.eq_ignore_ascii_case(pattern)) {
             continue;
         }
-        let key = PublicKey::from_openssh(&format!("{type_cle} {base64}"))
-            .map_err(|e| ssh(format!("known_hosts ligne {number_value} : clé illisible ({e})")))?;
+        let key = PublicKey::from_openssh(&format!("{type_cle} {base64}")).map_err(|e| {
+            ssh(format!(
+                "known_hosts ligne {number_value} : clé illisible ({e})"
+            ))
+        })?;
         entries.push(KnownEntry {
             fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
             revoked_entry,
@@ -1420,9 +1421,7 @@ impl russh::client::Handler for ClientManager {
         key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         let verdict = match key {
-            PublicKeyOrCertificate::PublicKey { key, .. } => {
-                self.policy.verify(&self.address, key)
-            }
+            PublicKeyOrCertificate::PublicKey { key, .. } => self.policy.verify(&self.address, key),
             PublicKeyOrCertificate::Certificate(_) => Err(ConnectionError::Ssh {
                 host: self.address.clone(),
                 message: "les certificats d'hôte ne sont pas pris en charge".to_owned(),
@@ -1711,10 +1710,7 @@ mod tests {
     #[test]
     fn default_limit_and_feed_after_consumption() {
         assert_eq!(DEFAULT_MESSAGE_LIMIT, 268_435_456);
-        assert_eq!(
-            FrameDecoder::new(FrameMode::Chunks).limit(),
-            268_435_456
-        );
+        assert_eq!(FrameDecoder::new(FrameMode::Chunks).limit(), 268_435_456);
         // Bytes already consumed do not count toward the limit bound + 64.
         let mut decoder = FrameDecoder::new(FrameMode::EndOfMessage).with_limit(10);
         assert!(decoder.feed(b"<a/>]]>]]>xxxx").is_ok());
@@ -1836,8 +1832,11 @@ mod tests {
             matches!(hashed, Err(ConnectionError::Ssh { ref message, .. })
             if message.contains("hachées"))
         );
-        let authority =
-            read_known_hosts(&format!("@cert-authority {pattern} {openssh}\n"), pattern, "h");
+        let authority = read_known_hosts(
+            &format!("@cert-authority {pattern} {openssh}\n"),
+            pattern,
+            "h",
+        );
         assert!(
             matches!(authority, Err(ConnectionError::Ssh { ref message, .. })
             if message.contains("cert-authority"))

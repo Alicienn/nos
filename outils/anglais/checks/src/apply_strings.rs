@@ -108,13 +108,24 @@ pub fn run(table: &Path, root: &Path, dry_run: bool, require_all: bool) -> Resul
     Ok(0)
 }
 
+/// Byte offset of a `(line, column)` position. The column counts characters (as `proc-macro2` spans do),
+/// not bytes: a line with accented letters before the literal would otherwise cut a character in two.
 fn line_col_offset(source: &str, line: usize, column: usize) -> usize {
-    source
-        .split_inclusive('\n')
+    let mut lines = source.split_inclusive('\n');
+    let before = lines
+        .by_ref()
         .take(line.saturating_sub(1))
         .map(str::len)
-        .sum::<usize>()
-        + column
+        .sum::<usize>();
+    let in_line = lines
+        .next()
+        .map(|text| {
+            text.char_indices()
+                .nth(column)
+                .map_or(text.len(), |(index, _)| index)
+        })
+        .unwrap_or(0);
+    before + in_line
 }
 
 fn translated_literal(original: &str, value: &str) -> String {

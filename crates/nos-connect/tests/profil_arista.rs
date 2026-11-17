@@ -23,28 +23,27 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nos_connect::errors::{WriteEffect, ConnectionError};
+use nos_connect::errors::{ConnectionError, WriteEffect};
 use nos_connect::gnmi::{
-    GnmiPath, ClientGnmi, GnmiEncoding, GnmiMessageKind, MaskedValues, MessageGnmi,
-    GnmiUpdate, NotificationGnmi, GnmiObserver, OperationGnmi, OptionsProjection,
-    GnmiOrigin, GnmiParameters, PlanSet, GnmiDataType, GnmiValue, VerificationTls,
-    decoder_message_gnmi,
+    ClientGnmi, GnmiDataType, GnmiEncoding, GnmiMessageKind, GnmiObserver, GnmiOrigin,
+    GnmiParameters, GnmiPath, GnmiUpdate, GnmiValue, MaskedValues, MessageGnmi, NotificationGnmi,
+    OperationGnmi, OptionsProjection, PlanSet, VerificationTls, decoder_message_gnmi,
 };
-use nos_connect::netconf_transport::{TransportTimeouts, Secret};
+use nos_connect::netconf_transport::{Secret, TransportTimeouts};
 use nos_connect::profile::{
-    SupportLevel, DeviceProfile, ProfileRegistry, WriteStrategy, ProfileTransport,
+    DeviceProfile, ProfileRegistry, ProfileTransport, SupportLevel, WriteStrategy,
 };
-use nos_data::path::DataPath;
 use nos_data::merge::Edition;
+use nos_data::path::DataPath;
 use nos_data::value::DataValue;
 use nos_testkit::sim_behaviors::Repetition;
 use nos_testkit::sim_gnmi::{
-    GnmiAuthentication, ControlPath, ConfigGnmiSimulator, GnmiTrigger, GnmiEffect,
-    ControlItem, ControlEncoding, SimulatedLeaf, FixtureTls, GnmiIdentifier, SimulatedList,
-    ModelControl, OptionsFixtureTls, GnmiFailure, GnmiSimulatorHandle, RpcGnmi, LightGnmiSchema,
-    SecretGnmi, GnmiSimulator, LeafType, ControlValue,
+    ConfigGnmiSimulator, ControlEncoding, ControlItem, ControlPath, ControlValue, FixtureTls,
+    GnmiAuthentication, GnmiEffect, GnmiFailure, GnmiIdentifier, GnmiSimulator,
+    GnmiSimulatorHandle, GnmiTrigger, LeafType, LightGnmiSchema, ModelControl, OptionsFixtureTls,
+    RpcGnmi, SecretGnmi, SimulatedLeaf, SimulatedList,
 };
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 // ---------------------------------------------------------------------------------------
 // Constants and helpers (no unwrap or expect: the workspace lint also targets tests)
@@ -318,7 +317,10 @@ fn schema_light() -> LightGnmiSchema {
         leaf(&format!("{nor}/name"), free_text()),
         leaf(&format!("{nor}/config/name"), free_text()),
         leaf(&format!("{nor}/vlans/vlan/vlan-id"), integer(1, 4094)),
-        leaf(&format!("{nor}/vlans/vlan/config/vlan-id"), integer(1, 4094)),
+        leaf(
+            &format!("{nor}/vlans/vlan/config/vlan-id"),
+            integer(1, 4094),
+        ),
         leaf(&format!("{nor}/vlans/vlan/config/name"), free_text()),
         leaf(
             &format!("{nor}/vlans/vlan/config/status"),
@@ -332,10 +334,7 @@ fn schema_light() -> LightGnmiSchema {
             &format!("{proto}/bgp/global/config/as"),
             integer(1, 4_294_967_295),
         ),
-        leaf(
-            &format!("{proto}/bgp/global/config/router-id"),
-            free_text(),
-        ),
+        leaf(&format!("{proto}/bgp/global/config/router-id"), free_text()),
         leaf(
             &format!("{proto}/bgp/neighbors/neighbor/neighbor-address"),
             free_text(),
@@ -367,7 +366,8 @@ fn schema_light() -> LightGnmiSchema {
 }
 
 fn control_models(names: &[&str]) -> Vec<ModelControl> {
-    names.iter()
+    names
+        .iter()
         .map(|name| ModelControl {
             name: (*name).to_owned(),
             organization: "OpenConfig working group".to_owned(),
@@ -529,10 +529,7 @@ fn p01_loading_arista_profile() {
     );
     assert!(profile.validate_structure().is_ok());
     assert_eq!(
-        ok(
-            profile.effective_write_strategy(),
-            "stratégie d'écriture"
-        ),
+        ok(profile.effective_write_strategy(), "stratégie d'écriture"),
         WriteStrategy::SetGnmi
     );
     let gnmi = some(profile.parameters_gnmi(), "paramètres gNMI");
@@ -551,7 +548,10 @@ fn p01_loading_arista_profile() {
         assert!(openconfig.modules.iter().any(|m| m == module), "{module}");
     }
     // Eligibility for the conformance kit: at least one fragment, and it exists under the profile folder.
-    let kit = some(profile.extensions.conformance_kit.as_ref(), "kit_conformite");
+    let kit = some(
+        profile.extensions.conformance_kit.as_ref(),
+        "kit_conformite",
+    );
     assert!(!kit.fragments.is_empty());
     for fragment in &kit.fragments {
         assert!(
@@ -635,17 +635,15 @@ async fn p02_validation_models_openconfig_required() {
 async fn p03_read_get_tree_openconfig() {
     let mut bench = Bench::new().await;
     let tree = ok(
-        bench.client
+        bench
+            .client
             .read(&[path("/interfaces")], GnmiDataType::Config)
             .await,
         "lecture de /interfaces",
     );
     let base = "/nos-test-interfaces:interfaces/interface[name='Ethernet1']/config";
     let read = |suffix: &str| {
-        let c = ok(
-            DataPath::parse(&format!("{base}/{suffix}")),
-            suffix,
-        );
+        let c = ok(DataPath::parse(&format!("{base}/{suffix}")), suffix);
         tree.obtain(&c).and_then(|v| v.value().cloned())
     };
     assert_eq!(read("mtu"), Some(DataValue::Uint16(1500)));
@@ -678,10 +676,7 @@ async fn p04_projection_plan_set_unique() {
         ("description", DataValue::Chain("nos-test-p04".to_owned())),
         ("mtu", DataValue::Uint16(9000)),
     ] {
-        let c = ok(
-            DataPath::parse(&format!("{base}/{suffix}")),
-            suffix,
-        );
+        let c = ok(DataPath::parse(&format!("{base}/{suffix}")), suffix);
         ok(edition.add(&c, None, Some(value), None), "édition");
     }
 
@@ -711,7 +706,10 @@ async fn p04_projection_plan_set_unique() {
     // The displayed plan: one line per operation, the update announced.
     let displayed = plan.describe(Some(&schema), &MaskedValues::by_default());
     assert_eq!(displayed.lines().count(), 1);
-    assert!(displayed.starts_with("update "), "plan affiché : {displayed}");
+    assert!(
+        displayed.starts_with("update "),
+        "plan affiché : {displayed}"
+    );
 
     // What is sent is the plan: a single Set, identical bytes on the client side and the device side.
     bench.apply(&plan).await;
@@ -896,7 +894,8 @@ async fn b01_connection_gnmi_tls_eos() {
     let mut bench = Bench::new().await;
     assert!(bench.client.is_usable());
     assert!(
-        bench.client
+        bench
+            .client
             .capabilities_negotiated()
             .takes_charge(GnmiEncoding::JsonIetf)
     );
@@ -1068,7 +1067,8 @@ async fn b08_external_change_detection() {
         ("description", None),
     ]);
     ok(
-        bench.bogus
+        bench
+            .bogus
             .sim
             .write_out_of_band(&target, json!("\"nos-test-externe\"")),
         "écriture hors bande",

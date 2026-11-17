@@ -280,8 +280,7 @@ impl NacmEngine {
         recovery: Option<RecoverySession>,
     ) -> Result<Self, NacmError> {
         // Internal reference to the local constructor; no network interface can call it.
-        let _local_builder: fn() -> RecoverySession =
-            RecoverySession::from_local_startup;
+        let _local_builder: fn() -> RecoverySession = RecoverySession::from_local_startup;
         if rules.generation == 0 {
             return Err(NacmError::InvalidConfiguration);
         }
@@ -392,17 +391,17 @@ impl NacmEngine {
                         || request
                             .path_or_operation
                             .strip_prefix(p)
-                            .is_some_and(|remains| remains.starts_with('/') || remains.starts_with('['))
+                            .is_some_and(|remains| {
+                                remains.starts_with('/') || remains.starts_with('[')
+                            })
                 });
                 let rpc = rule
                     .rpc
                     .as_deref()
                     .is_none_or(|name| name == "*" || name == request.path_or_operation);
-                let group =
-                    rule.groups.is_empty() || rule.groups.iter().any(|g| group_present(g));
+                let group = rule.groups.is_empty() || rule.groups.iter().any(|g| group_present(g));
                 let rule_type = request.rule_type.is_none_or(|type_demande| {
-                    rule
-                        .rule_type
+                    rule.rule_type
                         .is_none_or(|rule_type| rule_type == type_demande)
                 });
                 let command = rule.command.as_ref().is_none_or(|pattern| {
@@ -434,7 +433,8 @@ impl NacmEngine {
 
     fn default_operation(&self, access: AccessType, request: &NacmRequest) -> DecisionNacm {
         if request.protected_operation
-            || (request.default_deny_all && (access != AccessType::Exec || request.module_announcement))
+            || (request.default_deny_all
+                && (access != AccessType::Exec || request.module_announcement))
         {
             return DecisionNacm::Refused;
         }
@@ -520,13 +520,13 @@ impl NacmEngine {
 #[cfg(test)]
 mod tests {
     use super::{
-        DecisionNacm, NacmRequest, NacmError, NacmRuleList, NacmEngine, NacmRule,
-        RulesInForce, SessionNacm, AccessType, NacmRuleType,
+        AccessType, DecisionNacm, NacmEngine, NacmError, NacmRequest, NacmRule, NacmRuleList,
+        NacmRuleType, RulesInForce, SessionNacm,
     };
     use std::sync::Arc;
 
-    use nos_data::tree::DataTree;
     use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
     use nos_yang::context::{ContextBuilder, FormatSource};
 
     fn configuration() -> RulesInForce {
@@ -647,12 +647,8 @@ module nacm-interne {
         let mut tree = DataTree::new(Arc::new(schema));
         let visible = DataPath::parse("/nacm-interne:top/visible").expect("chemin valide");
         let secret = DataPath::parse("/nacm-interne:top/secret").expect("chemin valide");
-        tree
-            .define_text(&visible, "public")
-            .expect("feuille créée");
-        tree
-            .define_text(&secret, "privé")
-            .expect("feuille créée");
+        tree.define_text(&visible, "public").expect("feuille créée");
+        tree.define_text(&secret, "privé").expect("feuille créée");
 
         let mut rules = configuration();
         rules.lists.push(NacmRuleList {
@@ -732,9 +728,8 @@ module nacm-bench {
             }
         }
 
-        let secret_rejected =
-            DataPath::parse("/nacm-bench:records/item[id='device-00000']/secret")
-                .expect("chemin valide");
+        let secret_rejected = DataPath::parse("/nacm-bench:records/item[id='device-00000']/secret")
+            .expect("chemin valide");
         let mut rules = configuration();
         rules.reading_default = DecisionNacm::Permitted;
         rules.lists.push(NacmRuleList {

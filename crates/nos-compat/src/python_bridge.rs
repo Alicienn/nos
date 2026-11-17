@@ -175,13 +175,11 @@ fn sanitize(text: &str, max: usize, keep_lines: bool) -> String {
     for c in text.chars() {
         let category = c.is_control()
             || matches!(c as u32, 0x00ad | 0x061c | 0x200e..=0x200f | 0x202a..=0x202e | 0x2060..=0x206f | 0xfeff);
-        own.push(
-            if category && !(keep_lines && (c == '\n' || c == '\t')) {
-                ' '
-            } else {
-                c
-            },
-        );
+        own.push(if category && !(keep_lines && (c == '\n' || c == '\t')) {
+            ' '
+        } else {
+            c
+        });
     }
     if own.len() <= max {
         return own;
@@ -1653,14 +1651,12 @@ fn launch_supervisor(i: Arc<Internal>, vm: Arc<VmInternal>) {
                 for (_, tx) in pending {
                     let _ = tx.send(proto::ReponseRappel {
                         id_demande: 0,
-                        outcome: Some(proto::reponse_rappel::Outcome::Error(
-                            proto::ErreurPont {
-                                code: proto::CodeErreur::Internal as i32,
-                                class_name: "VmMorte".into(),
-                                message: "processus Python arrêté".into(),
-                                trace: String::new(),
-                            },
-                        )),
+                        outcome: Some(proto::reponse_rappel::Outcome::Error(proto::ErreurPont {
+                            code: proto::CodeErreur::Internal as i32,
+                            class_name: "VmMorte".into(),
+                            message: "processus Python arrêté".into(),
+                            trace: String::new(),
+                        })),
                     });
                 }
                 if failures >= policy.max_failures() {
@@ -1674,8 +1670,7 @@ fn launch_supervisor(i: Arc<Internal>, vm: Arc<VmInternal>) {
                 let _ = &name;
                 tokio::time::sleep(waiting).await;
                 let _cycle = vm.cycle_process.lock().await;
-                if i.stopped.load(Ordering::SeqCst)
-                    || vm.stopped_voluntarily.load(Ordering::SeqCst)
+                if i.stopped.load(Ordering::SeqCst) || vm.stopped_voluntarily.load(Ordering::SeqCst)
                 {
                     break;
                 }
@@ -1714,8 +1709,7 @@ fn launch_supervisor(i: Arc<Internal>, vm: Arc<VmInternal>) {
                 }
                 tokio::time::sleep(policy.waiting_relaunch(failures)).await;
                 let _cycle = vm.cycle_process.lock().await;
-                if i.stopped.load(Ordering::SeqCst)
-                    || vm.stopped_voluntarily.load(Ordering::SeqCst)
+                if i.stopped.load(Ordering::SeqCst) || vm.stopped_voluntarily.load(Ordering::SeqCst)
                 {
                     break;
                 }
@@ -1939,13 +1933,10 @@ impl proto::server_server::Server for GrpcBridge {
             delai_arret_ms: millis(self.inner.config.stop_timeout),
             max_simultaneous_callbacks: self.inner.config.max_simultaneous_callbacks,
             max_message_size: self.inner.config.max_message_size.min(u32::MAX as usize) as u32,
-            max_log_line_size: self
-                .inner
-                .config
-                .max_log_line_size
-                .min(u32::MAX as usize) as u32,
+            max_log_line_size: self.inner.config.max_log_line_size.min(u32::MAX as usize) as u32,
             components,
-            modele_rappel_demande: if self.vm.definition.callback_model == CallbackModel::Threading {
+            modele_rappel_demande: if self.vm.definition.callback_model == CallbackModel::Threading
+            {
                 0
             } else {
                 1
@@ -1965,12 +1956,11 @@ impl proto::server_server::Server for GrpcBridge {
             return Err(Status::already_exists("flux déjà ouvert"));
         }
         let mut input = r.into_inner();
-        let opening =
-            tokio::time::timeout(self.inner.config.flow_open_timeout, input.message())
-                .await
-                .map_err(|_| Status::deadline_exceeded("ouverture du flux expirée"))?
-                .map_err(|_| Status::unavailable("flux Rappels interrompu"))?
-                .ok_or_else(|| Status::invalid_argument("message d'ouverture absent"))?;
+        let opening = tokio::time::timeout(self.inner.config.flow_open_timeout, input.message())
+            .await
+            .map_err(|_| Status::deadline_exceeded("ouverture du flux expirée"))?
+            .map_err(|_| Status::unavailable("flux Rappels interrompu"))?
+            .ok_or_else(|| Status::invalid_argument("message d'ouverture absent"))?;
         let name = lock(&self.vm.state).id.name().to_owned();
         match opening.body {
             Some(proto::message_vm::Body::Opening(o)) if o.vm == name => {}
@@ -2493,10 +2483,7 @@ impl proto::server_server::Server for GrpcBridge {
         let d = r.into_inner();
         identity(&self.vm, d.context.as_ref())?;
         field(&d.component, 128)?;
-        if authorize_log(
-            &self.vm.log_limiter,
-            self.inner.config.max_log_throughput,
-        ) {
+        if authorize_log(&self.vm.log_limiter, self.inner.config.max_log_throughput) {
             let message = sanitize_line(&d.message, self.inner.config.max_log_line_size);
             let vm_name = lock(&self.vm.state).id.name().to_owned();
             tracing::info!(target:"nos_compat::python",vm=%vm_name,component=%format!("paquet:{}",d.component),message=%message);
@@ -2686,19 +2673,17 @@ async fn callback_create(
         .collect();
     let msg = proto::MessageServeur {
         id_demande: id,
-        body: Some(proto::message_serveur::Body::Create(
-            proto::DemandeCreate {
-                context: Some(proto::Context {
-                    vm: p.vm.name().into(),
-                    transaction: tx,
-                    traceparent,
-                }),
-                point: point.into(),
-                service_path: c.service_path,
-                properties: props,
-                timeout_ms: millis(timeout),
-            },
-        )),
+        body: Some(proto::message_serveur::Body::Create(proto::DemandeCreate {
+            context: Some(proto::Context {
+                vm: p.vm.name().into(),
+                transaction: tx,
+                traceparent,
+            }),
+            point: point.into(),
+            service_path: c.service_path,
+            properties: props,
+            timeout_ms: millis(timeout),
+        })),
     };
     let send = tokio::time::timeout_at(deadline, sender.send(Ok(msg))).await;
     match send {
@@ -2762,13 +2747,13 @@ async fn callback_create(
             }
             Some(proto::reponse_rappel::Outcome::Error(e)) => {
                 match proto::CodeErreur::try_from(e.code).ok() {
-                    Some(proto::CodeErreur::Exception) => {
-                        Err(nos_services::servicepoint::ExternalCallbackError::Exception {
+                    Some(proto::CodeErreur::Exception) => Err(
+                        nos_services::servicepoint::ExternalCallbackError::Exception {
                             class_name: sanitize_line(&e.class_name, 256),
                             message: sanitize_line(&e.message, 1024),
                             trace: sanitize_trace(&e.trace, 8192),
-                        })
-                    }
+                        },
+                    ),
                     Some(proto::CodeErreur::Internal) if e.class_name == "VmMorte" => {
                         Err(nos_services::servicepoint::ExternalCallbackError::VmDead {
                             vm: p.vm.name().into(),
@@ -2779,14 +2764,18 @@ async fn callback_create(
                             timeout_ms: millis(timeout) as u64,
                         },
                     ),
-                    _ => Err(nos_services::servicepoint::ExternalCallbackError::Protocol {
-                        reason: sanitize_line(&e.message, 1024),
-                    }),
+                    _ => Err(
+                        nos_services::servicepoint::ExternalCallbackError::Protocol {
+                            reason: sanitize_line(&e.message, 1024),
+                        },
+                    ),
                 }
             }
-            None => Err(nos_services::servicepoint::ExternalCallbackError::Protocol {
-                reason: "réponse sans résultat".into(),
-            }),
+            None => Err(
+                nos_services::servicepoint::ExternalCallbackError::Protocol {
+                    reason: "réponse sans résultat".into(),
+                },
+            ),
         },
     }
 }

@@ -31,23 +31,22 @@ mod tests {
 
     use nos_data::tree::DataTree;
     use nos_devices::drifts::DriftReport;
-    use nos_devices::inventory::{Device, CredentialsSource};
+    use nos_devices::inventory::{CredentialsSource, Device};
     use nos_devices::sync::SyncReport;
     use nos_north::commands::{
-        ExitCode, UserCommand, ServiceRequest, ServiceList, Engine, ServicesEngine,
-        UsersEngine, ServiceProject, ServiceReport, PasswordSource, help, help_j2,
-        help_services, help_users, parse_arguments_users,
-        is_user_command, execute_users,
+        Engine, ExitCode, PasswordSource, ServiceList, ServiceProject, ServiceReport,
+        ServiceRequest, ServicesEngine, UserCommand, UsersEngine, execute_users, help, help_j2,
+        help_services, help_users, is_user_command, parse_arguments_users,
     };
     use nos_north::errors::NorthError;
     use nos_north::users::UserBase;
     use nos_services::preview::{FormatModifications, PreviewFormat};
     use nos_services::redeployment::ServiceSyncState;
+    use nos_store::engine::{CommitNumber, DeviceId, Timestamp};
     use nos_store::errors::StorageError;
-    use nos_store::history_log::{DetailCommit, CommitSummary};
-    use nos_store::engine::{Timestamp, DeviceId, CommitNumber};
+    use nos_store::history_log::{CommitSummary, DetailCommit};
     use nos_txn::application::ApplicationReport;
-    use nos_txn::plan::{ModificationTarget, PlanFingerprint, Plan};
+    use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint};
     use nos_txn::tracked::UnfinishedTransaction;
     use nos_yang::context::YangContext;
     use sha2::{Digest, Sha256};
@@ -293,11 +292,7 @@ mod tests {
             Err(not_expected())
         }
 
-        async fn sync_from(
-            &self,
-            _id: &DeviceId,
-            _author: &str,
-        ) -> Result<SyncReport, NorthError> {
+        async fn sync_from(&self, _id: &DeviceId, _author: &str) -> Result<SyncReport, NorthError> {
             Err(not_expected())
         }
 
@@ -347,10 +342,7 @@ mod tests {
             Err(not_expected())
         }
 
-        async fn log(
-            &self,
-            device: Option<&DeviceId>,
-        ) -> Result<Vec<CommitSummary>, NorthError> {
+        async fn log(&self, device: Option<&DeviceId>) -> Result<Vec<CommitSummary>, NorthError> {
             Ok(self
                 .commits
                 .iter()
@@ -415,11 +407,7 @@ mod tests {
             self.with_base(|b| Ok(b.list_entries()))
         }
 
-        async fn add_user(
-            &self,
-            name: &str,
-            password: &str,
-        ) -> Result<(), NorthError> {
+        async fn add_user(&self, name: &str, password: &str) -> Result<(), NorthError> {
             self.with_base(|b| b.create(name, password))
         }
 
@@ -427,27 +415,15 @@ mod tests {
             self.with_base(|b| b.delete(name))
         }
 
-        async fn change_user_password(
-            &self,
-            name: &str,
-            password: &str,
-        ) -> Result<(), NorthError> {
+        async fn change_user_password(&self, name: &str, password: &str) -> Result<(), NorthError> {
             self.with_base(|b| b.change_password(name, password))
         }
 
-        async fn add_user_key(
-            &self,
-            name: &str,
-            openssh_key: &str,
-        ) -> Result<(), NorthError> {
+        async fn add_user_key(&self, name: &str, openssh_key: &str) -> Result<(), NorthError> {
             self.with_base(|b| b.add_public_key(name, openssh_key))
         }
 
-        async fn delete_user_key(
-            &self,
-            name: &str,
-            fingerprint: &str,
-        ) -> Result<(), NorthError> {
+        async fn delete_user_key(&self, name: &str, fingerprint: &str) -> Result<(), NorthError> {
             self.with_base(|b| b.delete_public_key(name, fingerprint))
         }
 
@@ -465,17 +441,12 @@ mod tests {
         let mut stdin = Cursor::new(entry.as_bytes().to_vec());
         let mut output: Vec<u8> = Vec::new();
         let mut errors: Vec<u8> = Vec::new();
-        let code =
-            execute_users(&a(args), engine, &mut stdin, &mut output, &mut errors).await;
+        let code = execute_users(&a(args), engine, &mut stdin, &mut output, &mut errors).await;
         (code, output, errors)
     }
 
     /// Like `launch_bytes`, as text; returns (code, standard output, error output).
-    async fn launch(
-        args: &[&str],
-        entry: &str,
-        engine: &TestEngine,
-    ) -> (ExitCode, String, String) {
+    async fn launch(args: &[&str], entry: &str, engine: &TestEngine) -> (ExitCode, String, String) {
         let (code, output, errors) = launch_bytes(args, entry, engine).await;
         (
             code,
@@ -702,15 +673,13 @@ mod tests {
         let engine = TestEngine::new();
         engine.create("alice", &password("mdp"));
         engine.create("bob", &password("mdp"));
-        let (code, output, errors) =
-            launch(&["utilisateur", "delete", "alice"], "", &engine).await;
+        let (code, output, errors) = launch(&["utilisateur", "delete", "alice"], "", &engine).await;
         assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
         assert_eq!(output, "alice : supprimé\n");
         assert_eq!(errors, "");
         assert_eq!(engine.names(), vec!["bob".to_owned()]);
         // Absent: code 9, nothing on standard output, error naming the user.
-        let (code, output, errors) =
-            launch(&["utilisateur", "delete", "alice"], "", &engine).await;
+        let (code, output, errors) = launch(&["utilisateur", "delete", "alice"], "", &engine).await;
         assert_eq!(code, ExitCode::UnknownDevice);
         assert_eq!(code.value(), 9);
         assert_eq!(output, "");
@@ -771,10 +740,7 @@ mod tests {
         .await;
         assert_eq!(code, ExitCode::UnknownDevice);
         assert_eq!(output, "");
-        assert!(
-            errors.contains("zoe") && !errors.contains(&new),
-            "{errors}"
-        );
+        assert!(errors.contains("zoe") && !errors.contains(&new), "{errors}");
     }
 
     // ------------------------------------------------------------------ K-05, K-06

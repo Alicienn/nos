@@ -24,29 +24,27 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{DecodingOptions, EncodingOptions, decoder_xml, encoder_xml};
 use nos_data::diff::{Difference, diff};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
-use nos_services::cycle::{CycleServices, CycleEntry, OperationService, PlanService};
+use nos_services::cycle::{CycleEntry, CycleServices, OperationService, PlanService};
 use nos_services::errors::ServiceError;
 use nos_services::memory::{DevicesState, IdInstance, ServiceMemory};
 use nos_services::recalculation::RecalculationEngine;
 use nos_services::servicepoint::{Implementation, ServiceCallback, ServicePointRegistry};
 use nos_services::template::OperationTemplate;
 use nos_services::template::Template;
-use nos_services::template::evaluation::{
-    TemplateContext, DeviceEffect, Effects, SchemasProvider,
-};
+use nos_services::template::evaluation::{DeviceEffect, Effects, SchemasProvider, TemplateContext};
 use nos_testkit::client_netconf::{
     ClientNetconf, ConnectionParameters, HostKeyPolicy, Secret, SessionNetconf,
 };
-use nos_testkit::sim_behaviors::{Behaviors, Trigger, Effect, Failure, Repetition};
+use nos_testkit::sim_behaviors::{Behaviors, Effect, Failure, Repetition, Trigger};
 use nos_testkit::sim_fleet::{ConfigFleet, Fleet, FleetHandle};
 use nos_testkit::sim_netconf::{Authentication, ConfigSimulator, Direction, VersionBase};
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_testkit::sim_store::{Datastore, LightSchema, NS_NETCONF_BASE, NodeXml};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const MODULE_SVC: &str = "nos-wp318t-svc";
 const MODULE_DEVICE: &str = "nos-wp318t-eq";
@@ -211,18 +209,12 @@ fn effect(
     })
 }
 
-fn read_u32(
-    point: &str,
-    data: &DataTree,
-    text: &str,
-) -> Result<Option<u32>, ServiceError> {
+fn read_u32(point: &str, data: &DataTree, text: &str) -> Result<Option<u32>, ServiceError> {
     let c = DataPath::parse(text).map_err(|e| failure(point, e))?;
-    Ok(
-        match data.obtain(&c).and_then(|v| v.value().cloned()) {
-            Some(DataValue::Uint32(n)) => Some(n),
-            _ => None,
-        },
-    )
+    Ok(match data.obtain(&c).and_then(|v| v.value().cloned()) {
+        Some(DataValue::Uint32(n)) => Some(n),
+        _ => None,
+    })
 }
 
 /// Text values of the leaves `name`, `device`, `class_name`, `link` of the instance.
@@ -485,7 +477,10 @@ impl Data {
         }
         for (link, throughput) in &self.links {
             let c = path(&format!("/{MODULE_SVC}:liens/lien[nom='{link}']/debit"));
-            ok(a.define_leaf(&c, DataValue::Uint32(*throughput)), "lien global");
+            ok(
+                a.define_leaf(&c, DataValue::Uint32(*throughput)),
+                "lien global",
+            );
         }
         if let Some(note) = &self.note {
             let c = path(&format!("/{MODULE_SVC}:reserve/note"));
@@ -500,7 +495,10 @@ impl Data {
                 let c = path(&format!(
                     "/{MODULE_SVC}:vpn[name='{name}']/lien[equipement='{device}']/debit"
                 ));
-                ok(a.define_leaf(&c, DataValue::Uint32(*throughput)), "lien du vpn");
+                ok(
+                    a.define_leaf(&c, DataValue::Uint32(*throughput)),
+                    "lien du vpn",
+                );
             }
         }
         for (name, (device, class_name)) in &self.tunnels {
@@ -556,7 +554,11 @@ impl Data {
                 .keys()
                 .map(|n| (id_of("tunnel", n), POINT_TUNNEL)),
         );
-        v.extend(self.bridges.keys().map(|n| (id_of("pont", n), BRIDGE_PROBE)));
+        v.extend(
+            self.bridges
+                .keys()
+                .map(|n| (id_of("pont", n), BRIDGE_PROBE)),
+        );
         v.extend(
             self.opaque_items
                 .keys()
@@ -670,15 +672,24 @@ impl World {
             "point vpn",
         );
         ok(
-            registry.record(POINT_TUNNEL, Implementation::Callback(Arc::new(TunnelCallback))),
+            registry.record(
+                POINT_TUNNEL,
+                Implementation::Callback(Arc::new(TunnelCallback)),
+            ),
             "point tunnel",
         );
         ok(
-            registry.record(BRIDGE_PROBE, Implementation::Callback(Arc::new(BridgeCallback))),
+            registry.record(
+                BRIDGE_PROBE,
+                Implementation::Callback(Arc::new(BridgeCallback)),
+            ),
             "point pont",
         );
         ok(
-            registry.record(POINT_OPAQUE, Implementation::Callback(Arc::new(OpaqueCallback))),
+            registry.record(
+                POINT_OPAQUE,
+                Implementation::Callback(Arc::new(OpaqueCallback)),
+            ),
             "point opaque",
         );
         let schemas: Arc<dyn SchemasProvider> = Arc::new(Provider {
@@ -826,10 +837,7 @@ fn recalculation_complete(world: &World, state: &State, after: &DataTree) -> Pla
 }
 
 fn value_u32(tree: &DataTree, text: &str) -> Option<u32> {
-    match tree
-        .obtain(&path(text))
-        .and_then(|v| v.value().cloned())
-    {
+    match tree.obtain(&path(text)).and_then(|v| v.value().cloned()) {
         Some(DataValue::Uint32(n)) => Some(n),
         _ => None,
     }
@@ -1129,11 +1137,7 @@ async fn recalculation_parameter_local_only_one_touched() {
     let c = change(&bench.world, &engine, &state, &after);
 
     let (v1, v2) = (id_of("vpn", "v1"), id_of("vpn", "v2"));
-    assert_eq!(
-        c.touched,
-        set(&[&v1]),
-        "seule l'instance v1 est touchée"
-    );
+    assert_eq!(c.touched, set(&[&v1]), "seule l'instance v1 est touchée");
     assert_eq!(c.plan.touched_devices(), devices(&["r00003"]));
     assert_eq!(
         c.plan.operations(),
@@ -1156,8 +1160,7 @@ async fn recalculation_parameter_local_only_one_touched() {
         assert!(bench.silent(name), "{name} ne doit recevoir aucun message");
     }
     let differing = ok(
-        bench.verify(&devices(&["r00003"]), c.plan.targets())
-            .await,
+        bench.verify(&devices(&["r00003"]), c.plan.targets()).await,
         "relecture",
     );
     assert!(
@@ -1231,9 +1234,15 @@ async fn recalculation_add_device_service() {
 
     assert_eq!(c.touched, set(&[&id_of("vpn", "v1")]));
     assert_eq!(c.plan.touched_devices(), devices(&["r00011"]));
-    assert_eq!(throughput_interface(c.plan.targets(), "r00011", "v1"), Some(100));
     assert_eq!(
-        value_u32(&c.plan.targets()["r00011"], &format!("/{MODULE_DEVICE}:conf/as")),
+        throughput_interface(c.plan.targets(), "r00011", "v1"),
+        Some(100)
+    );
+    assert_eq!(
+        value_u32(
+            &c.plan.targets()["r00011"],
+            &format!("/{MODULE_DEVICE}:conf/as")
+        ),
         Some(65000)
     );
 
@@ -1243,8 +1252,7 @@ async fn recalculation_add_device_service() {
         assert!(bench.silent(name), "{name} ne doit recevoir aucun message");
     }
     let differing = ok(
-        bench.verify(&devices(&["r00011"]), c.plan.targets())
-            .await,
+        bench.verify(&devices(&["r00011"]), c.plan.targets()).await,
         "relecture",
     );
     assert!(
@@ -1285,8 +1293,7 @@ async fn recalculation_removal_device_service() {
         assert!(bench.silent(name), "{name} ne doit recevoir aucun message");
     }
     let differing = ok(
-        bench.verify(&devices(&["r00004"]), c.plan.targets())
-            .await,
+        bench.verify(&devices(&["r00004"]), c.plan.targets()).await,
         "relecture",
     );
     assert!(
@@ -1477,7 +1484,8 @@ async fn recalculation_scale_five_hundred_devices_modification() {
     let c = change(&bench.world, &engine, &state, &after);
     ok(bench.deploy(&c.plan).await, "application du plan");
     let differing = ok(
-        bench.verify(&c.plan.touched_devices(), c.plan.targets())
+        bench
+            .verify(&c.plan.touched_devices(), c.plan.targets())
             .await,
         "relecture",
     );
@@ -1667,7 +1675,10 @@ fn recalculation_dependency_all_after_context_change() {
     let c = change(&world, &engine, &state, &class_name);
     assert_eq!(c.touched, set(&[&t1]));
     assert_eq!(c.plan.touched_devices(), devices(&["r00001"]));
-    assert_eq!(throughput_interface(c.plan.targets(), "r00001", "t-t1"), Some(40));
+    assert_eq!(
+        throughput_interface(c.plan.targets(), "r00001", "t-t1"),
+        Some(40)
+    );
 }
 
 // exigence: NSO-SERVICE-REDEPLOY-02
@@ -1695,10 +1706,7 @@ fn recalculation_template_root_change_depends_on_all() {
 
     let mut other = prior.clone();
     other.note = Some("b".to_owned());
-    assert_eq!(
-        touched_by(&world, &engine, &state, &other),
-        set(&[&t1])
-    );
+    assert_eq!(touched_by(&world, &engine, &state, &other), set(&[&t1]));
 }
 
 // exigence: NSO-SERVICE-REDEPLOY-02
@@ -1764,10 +1772,7 @@ fn recalculation_remove_instance() {
 
     // After `remove`, the instance is never returned again.
     engine.remove(&v1);
-    assert_eq!(
-        touched_by(&world, &engine, &state, &after),
-        set(&[&v2])
-    );
+    assert_eq!(touched_by(&world, &engine, &state, &after), set(&[&v2]));
     let mut note = prior.clone();
     note.note = Some("x".to_owned());
     assert!(touched_by(&world, &engine, &state, &note).is_empty());
@@ -1775,10 +1780,7 @@ fn recalculation_remove_instance() {
     // Removing an unknown or already removed instance: nothing.
     engine.remove(&v1);
     engine.remove(&id_of("vpn", "inconnu"));
-    assert_eq!(
-        touched_by(&world, &engine, &state, &after),
-        set(&[&v2])
-    );
+    assert_eq!(touched_by(&world, &engine, &state, &after), set(&[&v2]));
 
     // An instance removed from the index and then indexed again comes back.
     engine.index(&v1, &dependencies_text(&["/globaux/as"]));
@@ -1804,10 +1806,7 @@ fn recalculation_index_replaces_dependencies() {
     as_change.as_global = Some(65001);
     let mut class_changed = prior.clone();
     class_changed.classes.insert("c0".to_owned(), 11);
-    assert_eq!(
-        touched_by(&world, &engine, &state, &as_change),
-        set(&[&v1])
-    );
+    assert_eq!(touched_by(&world, &engine, &state, &as_change), set(&[&v1]));
     assert!(touched_by(&world, &engine, &state, &class_changed).is_empty());
 
     // New dependencies: the old ones no longer count.

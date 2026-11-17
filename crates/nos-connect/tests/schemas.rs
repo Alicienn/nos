@@ -23,21 +23,21 @@ mod tests {
 
     use nos_connect::errors::{ConnectionError, RpcLabel};
     use nos_connect::netconf_client::{
-        CAP_BASE_1_0, CAP_MONITORING, ClientNetconf, Connector, NetconfConnector, NETCONF_SPACE,
+        CAP_BASE_1_0, CAP_MONITORING, ClientNetconf, Connector, NETCONF_SPACE, NetconfConnector,
     };
     use nos_connect::netconf_transport::{
-        Authentication, SshTarget, TransportTimeouts, Secret, TransportNetconf, HostVerification,
+        Authentication, HostVerification, Secret, SshTarget, TransportNetconf, TransportTimeouts,
     };
     use nos_connect::schemas::{
-        CacheSchemas, RemoteSchema, read_library, list_schemas, download_schema,
+        CacheSchemas, RemoteSchema, download_schema, list_schemas, read_library,
     };
     use nos_testkit::sim_netconf::{
-        Authentication as AuthentificationSim, ConfigSimulator, ModuleYang, SimulatorHandle,
-        Direction, Simulator,
+        Authentication as AuthentificationSim, ConfigSimulator, Direction, ModuleYang, Simulator,
+        SimulatorHandle,
     };
     use nos_testkit::sim_store::NodeXml;
-    use nos_yang::library::{Conformance, LibraryFormat, ModuleSet, SourceModules};
     use nos_yang::context::FormatSource;
+    use nos_yang::library::{Conformance, LibraryFormat, ModuleSet, SourceModules};
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
     const NS_NC: &str = NETCONF_SPACE;
@@ -291,10 +291,7 @@ mod tests {
         assert_eq!(conf.revision.as_deref(), Some("2024-01-10"));
         assert_eq!(conf.namespace.as_deref(), Some("urn:example:conf"));
         assert_eq!(conf.conformance, Conformance::Implemented);
-        assert_eq!(
-            conf.features,
-            vec!["ipv6".to_owned(), "vlan".to_owned()]
-        );
+        assert_eq!(conf.features, vec!["ipv6".to_owned(), "vlan".to_owned()]);
         assert_eq!(conf.deviations, vec!["ex-conf-dev".to_owned()]);
         let types = entries
             .iter()
@@ -329,7 +326,10 @@ mod tests {
         // modules. Exactly three entries, known by their name.
         let mut names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         names.sort_unstable();
-        assert_eq!(names, vec!["ex-conf", "ex-types", "ietf-netconf-monitoring"]);
+        assert_eq!(
+            names,
+            vec!["ex-conf", "ex-types", "ietf-netconf-monitoring"]
+        );
         let conf = entries
             .iter()
             .find(|e| e.name == "ex-conf")
@@ -402,10 +402,7 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "ex-conf");
         assert_eq!(entries[0].revision.as_deref(), Some("2024-01-10"));
-        assert_eq!(
-            entries[0].namespace.as_deref(),
-            Some("urn:example:conf")
-        );
+        assert_eq!(entries[0].namespace.as_deref(), Some("urn:example:conf"));
         assert_eq!(entries[0].conformance, Conformance::Implemented);
         assert_eq!(
             entries[0].features,
@@ -496,10 +493,7 @@ mod tests {
         let folder = Folder::new();
         let mut cache = CacheSchemas::new(folder.0.clone()).expect("cache");
         let request = set(&["urn:example:a?module=ex-a&revision=2024-01-10"]);
-        let writes_done = cache
-            .fill(&mut session, &request)
-            .await
-            .expect("remplir");
+        let writes_done = cache.fill(&mut session, &request).await.expect("remplir");
         assert_eq!(writes_done, 3);
         let mut received_list = get_schema_received(&bench.sim);
         received_list.sort();

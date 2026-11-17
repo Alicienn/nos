@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use nos_data::path::DataPath;
-use nos_yang::context::{YangContext, InfoModule};
+use nos_yang::context::{InfoModule, YangContext};
 use serde_json::{Value, json};
 
-use super::data::{BodyFormat, RestconfResponse, RestconfRequest, error_response};
+use super::data::{BodyFormat, RestconfRequest, RestconfResponse, error_response};
 use super::request::HttpMethod;
-use crate::errors::{NorthError, ErrorLabel, SituationHttp, ErrorType};
-use crate::tls::{AccessAction, NorthboundTarget, ListenersContext};
+use crate::errors::{ErrorLabel, ErrorType, NorthError, SituationHttp};
+use crate::tls::{AccessAction, ListenersContext, NorthboundTarget};
 
 /// YANG library version exposed by RESTCONF.
 pub const VERSION_YANG_LIBRARY: &str = "2019-01-04";
@@ -236,11 +236,7 @@ async fn serve_schema(
             .as_deref()
             .is_none_or(|r| m.revision.as_deref() == Some(r))
     }) else {
-        let mut rep = error_for(
-            request,
-            ErrorLabel::InvalidValue,
-            "module de schéma absent",
-        );
+        let mut rep = error_for(request, ErrorLabel::InvalidValue, "module de schéma absent");
         rep.status = 404;
         return rep;
     };
@@ -323,8 +319,7 @@ fn yang_library(schema: &YangContext) -> Value {
         .entries()
         .iter()
         .map(|m| {
-            let mut value =
-                json!({"name":m.name,"namespace":m.namespace,"feature":m.features});
+            let mut value = json!({"name":m.name,"namespace":m.namespace,"feature":m.features});
             if let Some(revision) = &m.revision {
                 value["revision"] = json!(revision);
             }
@@ -482,19 +477,22 @@ fn forbidden_method(req: &RestconfRequest) -> RestconfResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::{capabilities_restconf, host_meta, modules_state, process, value_xml, yang_library};
-    use crate::errors::{NorthError, ErrorLabel, ErrorType};
-    use crate::restconf::data::{RestconfResponse, RestconfRequest};
+    use super::{
+        capabilities_restconf, host_meta, modules_state, process, value_xml, yang_library,
+    };
+    use crate::errors::{ErrorLabel, ErrorType, NorthError};
+    use crate::restconf::data::{RestconfRequest, RestconfResponse};
     use crate::restconf::request::HttpMethod;
     use crate::tls::{
-        AccessAction, Authenticator, NorthboundTarget, Core, ListenersContext, Datastore,
-        NorthConfirmationState, FutureCore, Identity, ListenerLimits, Method, NorthboundModification,
-        NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
+        AccessAction, Authenticator, Core, Datastore, FutureCore, Identity, Listener,
+        ListenerLimits, ListenersContext, Method, NorthCommitOptions, NorthConfirmationState,
+        NorthPlan, NorthboundCommitResult, NorthboundLock, NorthboundModification,
+        NorthboundTarget, ReadVersion,
     };
-    use nos_data::tree::DataTree;
     use nos_data::codec_json::OperationTree;
-    use nos_store::history_log::CommitSummary;
+    use nos_data::tree::DataTree;
     use nos_store::engine::DeviceId;
+    use nos_store::history_log::CommitSummary;
     use nos_yang::context::ContextBuilder;
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::{
@@ -535,7 +533,11 @@ mod tests {
         ) -> FutureCore<'_, Option<DataTree>> {
             failure()
         }
-        fn read_state(&self, _: &Identity, _: &NorthboundTarget) -> FutureCore<'_, Option<DataTree>> {
+        fn read_state(
+            &self,
+            _: &Identity,
+            _: &NorthboundTarget,
+        ) -> FutureCore<'_, Option<DataTree>> {
             failure()
         }
         fn prepare_plan(
@@ -556,7 +558,11 @@ mod tests {
         ) -> FutureCore<'_, NorthboundCommitResult> {
             failure()
         }
-        fn modify_candidate(&self, _: &Identity, _: Vec<NorthboundModification>) -> FutureCore<'_, ()> {
+        fn modify_candidate(
+            &self,
+            _: &Identity,
+            _: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, ()> {
             failure()
         }
         fn validate(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
@@ -672,11 +678,7 @@ mod tests {
 
     #[tokio::test]
     async fn dummy_core_refuses_calls_outside_read_discovery() {
-        let schema = Arc::new(
-            ContextBuilder::new()
-                .compile()
-                .expect("schéma valide"),
-        );
+        let schema = Arc::new(ContextBuilder::new().compile().expect("schéma valide"));
         let core = ReadRefusalCore {
             schema,
             calls_authorize: AtomicUsize::new(0),
@@ -692,31 +694,19 @@ mod tests {
         assert!(core.schema_device(&device).await.is_err());
         assert!(core.list_devices().await.is_err());
         assert!(
-            core
-                .read_config(&identity, Datastore::Running, &target, ReadVersion::Current)
+            core.read_config(&identity, Datastore::Running, &target, ReadVersion::Current)
                 .await
                 .is_err()
         );
         assert!(core.read_state(&identity, &target).await.is_err());
         assert!(core.prepare_plan(&identity, Vec::new()).await.is_err());
         assert!(core.prepare_candidate_plan(&identity).await.is_err());
-        assert!(
-            core
-                .modify_candidate(&identity, Vec::new())
-                .await
-                .is_err()
-        );
+        assert!(core.modify_candidate(&identity, Vec::new()).await.is_err());
         assert!(core.validate(&identity, Datastore::Running).await.is_err());
         assert!(core.cancel_candidate(&identity).await.is_err());
+        assert!(core.set_lock(&identity, Datastore::Running).await.is_err());
         assert!(
-            core
-                .set_lock(&identity, Datastore::Running)
-                .await
-                .is_err()
-        );
-        assert!(
-            core
-                .release_lock(&identity, Datastore::Running)
+            core.release_lock(&identity, Datastore::Running)
                 .await
                 .is_err()
         );
@@ -755,9 +745,7 @@ mod tests {
     // exigence: RFC8040-1.3-MUST-1
     #[tokio::test]
     async fn reading_root_data_is_authorized_before_serving_library() {
-        let schema = ContextBuilder::new()
-            .compile()
-            .expect("schéma valide");
+        let schema = ContextBuilder::new().compile().expect("schéma valide");
         let core = Arc::new(ReadRefusalCore {
             schema: Arc::new(schema),
             calls_authorize: AtomicUsize::new(0),
@@ -772,11 +760,7 @@ mod tests {
 
     #[tokio::test]
     async fn discovery_error_reads_accept_with_case_and_q() {
-        let schema = Arc::new(
-            ContextBuilder::new()
-                .compile()
-                .expect("schéma valide"),
-        );
+        let schema = Arc::new(ContextBuilder::new().compile().expect("schéma valide"));
         let core = Arc::new(ReadRefusalCore {
             schema,
             calls_authorize: AtomicUsize::new(0),
@@ -807,9 +791,7 @@ mod tests {
 
     #[test]
     fn content_id_is_stable_for_schema() {
-        let schema = ContextBuilder::new()
-            .compile()
-            .expect("schéma vide valide");
+        let schema = ContextBuilder::new().compile().expect("schéma vide valide");
         let a = yang_library(&schema);
         let b = yang_library(&schema);
         assert_eq!(a["content-id"], b["content-id"]);
@@ -818,9 +800,7 @@ mod tests {
     // exigence: RFC8525-4-MUST-2
     #[test]
     fn revisions_absent_omitted_and_xml_repeated_entries() {
-        let schema = ContextBuilder::new()
-            .compile()
-            .expect("schéma vide valide");
+        let schema = ContextBuilder::new().compile().expect("schéma vide valide");
         let state = modules_state(&schema);
         assert!(
             state["module"]

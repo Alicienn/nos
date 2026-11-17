@@ -7,13 +7,13 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::defaults::{full_form, reduced_form};
 use nos_data::errors::ValidationKind;
-use nos_data::value::DataValue;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::validation::{OptionsValidation, validate};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_data::value::DataValue;
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use nos_yang::schema::NodeKind;
 use proptest::prelude::*;
 
@@ -100,10 +100,7 @@ fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
 fn build(modules: &[&str]) -> Arc<YangContext> {
     let mut b = ContextBuilder::new();
     for m in modules {
-        b = succeeded(
-            b.add_module_text(m, FormatSource::Yang),
-            "module de test",
-        );
+        b = succeeded(b.add_module_text(m, FormatSource::Yang), "module de test");
     }
     Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
 }

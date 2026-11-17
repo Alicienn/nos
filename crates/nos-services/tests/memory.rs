@@ -16,18 +16,18 @@ use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::{DataPath, Step, Predicate};
 use nos_data::diff::diff;
+use nos_data::path::{DataPath, Predicate, Step};
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
 use nos_services::errors::ServiceError;
 use nos_services::memory::{
-    DevicesState, IdInstance, ServiceMemory, ModificationInstance, NetModifications,
+    DevicesState, IdInstance, ModificationInstance, NetModifications, ServiceMemory,
 };
 use nos_services::template::OperationTemplate;
-use nos_services::template::OperationTemplate::{Creation, Merge, WithoutCreation, Deletion};
+use nos_services::template::OperationTemplate::{Creation, Deletion, Merge, WithoutCreation};
 use nos_services::template::evaluation::{DeviceEffect, Effects, PositionInsertion};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const T_DEVICE: &str = r#"
 module t-equip {
@@ -160,7 +160,12 @@ fn set_of(ids: &[&IdInstance]) -> BTreeSet<IdInstance> {
     ids.iter().map(|i| (*i).clone()).collect()
 }
 
-fn effective(eq: &str, path: &str, op: OperationTemplate, value: Option<DataValue>) -> DeviceEffect {
+fn effective(
+    eq: &str,
+    path: &str,
+    op: OperationTemplate,
+    value: Option<DataValue>,
+) -> DeviceEffect {
     DeviceEffect {
         device: eq.to_owned(),
         path: p(path),
@@ -196,8 +201,7 @@ fn rec(
     c: &mut DevicesState,
     effects: Vec<DeviceEffect>,
 ) -> NetModifications {
-    m.record(instance, c, &Effects::new(effects))
-        .expected()
+    m.record(instance, c, &Effects::new(effects)).expected()
 }
 
 fn value(c: &DevicesState, eq: &str, path: &str) -> Option<DataValue> {
@@ -226,8 +230,7 @@ fn order_rules(c: &DevicesState, eq: &str) -> Vec<String> {
             if view.name() != "regle" || path.depth() != 1 {
                 continue;
             }
-            if let Some(Predicate::Keys(keys)) = path.last_step().map(|e| e.predicate.clone())
-            {
+            if let Some(Predicate::Keys(keys)) = path.last_step().map(|e| e.predicate.clone()) {
                 output.extend(keys.into_iter().map(|(_, v)| v));
             }
         }
@@ -569,10 +572,7 @@ fn memory_preexisting_node_never_deleted() {
 // exigence: NSO-SERVICE-FASTMAP-02, BRIEF-SIG-1
 #[test]
 fn memory_overwrite_origin_value() {
-    let mut c = configs(vec![(
-        "r1",
-        Cfg::new().leaf(&mtu("e0"), "1500").end(),
-    )]);
+    let mut c = configs(vec![("r1", Cfg::new().leaf(&mtu("e0"), "1500").end())]);
     let prior = c.clone();
     let mut m = ServiceMemory::new_value();
     let i1 = id("v1");
@@ -697,10 +697,7 @@ fn memory_deletion_existing_subtree() {
 #[test]
 fn memory_different_values_last_applied() {
     // A. The leaf pre-exists (1500): I1 sets 1400, then I2 sets 9000.
-    let mut c = configs(vec![(
-        "r1",
-        Cfg::new().leaf(&mtu("e0"), "1500").end(),
-    )]);
+    let mut c = configs(vec![("r1", Cfg::new().leaf(&mtu("e0"), "1500").end())]);
     let prior = c.clone();
     let mut m = ServiceMemory::new_value();
     let (i1, i2) = (id("v1"), id("v2"));
@@ -780,10 +777,7 @@ fn memory_different_values_last_applied() {
 // exigence: NSO-SERVICE-FASTMAP-02, NSO-SERVICE-REFCOUNT-08
 #[test]
 fn memory_same_node_two_effects_last_wins() {
-    let mut c = configs(vec![(
-        "r1",
-        Cfg::new().leaf(&mtu("e0"), "1500").end(),
-    )]);
+    let mut c = configs(vec![("r1", Cfg::new().leaf(&mtu("e0"), "1500").end())]);
     let prior = c.clone();
     let mut m = ServiceMemory::new_value();
     let i1 = id("v1");
@@ -816,10 +810,7 @@ fn memory_same_node_two_effects_last_wins() {
 // exigence: NSO-SERVICE-FASTMAP-02, NSO-SERVICE-REFCOUNT-01
 #[test]
 fn memory_without_creation() {
-    let mut c = configs(vec![(
-        "r1",
-        Cfg::new().leaf(&mtu("e0"), "1500").end(),
-    )]);
+    let mut c = configs(vec![("r1", Cfg::new().leaf(&mtu("e0"), "1500").end())]);
     let prior = c.clone();
     let mut m = ServiceMemory::new_value();
     let i1 = id("v1");
@@ -1045,12 +1036,16 @@ fn memory_ordered_list_position_returned() {
         &mut m,
         &i1,
         &mut c,
-        vec![effective_pos("r1", &rule(9), Merge, PositionInsertion::First)],
+        vec![effective_pos(
+            "r1",
+            &rule(9),
+            Merge,
+            PositionInsertion::First,
+        )],
     );
     assert_eq!(order_rules(&c, "r1"), ["9", "1", "2", "3"]);
     assert_eq!(
-        find(&m.modifications(&i1).expected(), "r1", &rule(9))
-            .map(|x| (x.operation, x.position)),
+        find(&m.modifications(&i1).expected(), "r1", &rule(9)).map(|x| (x.operation, x.position)),
         Some((Creation, Some(PositionInsertion::First)))
     );
     // A second service at the head goes ahead of the first (NSO behavior).
@@ -1059,7 +1054,12 @@ fn memory_ordered_list_position_returned() {
         &mut m,
         &i2,
         &mut c,
-        vec![effective_pos("r1", &rule(8), Merge, PositionInsertion::First)],
+        vec![effective_pos(
+            "r1",
+            &rule(8),
+            Merge,
+            PositionInsertion::First,
+        )],
     );
     assert_eq!(order_rules(&c, "r1"), ["8", "9", "1", "2", "3"]);
     m.inverse(&i1, &mut c).expected();
@@ -1076,7 +1076,12 @@ fn memory_ordered_list_position_returned() {
         &mut m,
         &i3,
         &mut c,
-        vec![effective_pos("r1", &rule(3), Merge, PositionInsertion::First)],
+        vec![effective_pos(
+            "r1",
+            &rule(3),
+            Merge,
+            PositionInsertion::First,
+        )],
     );
     assert_eq!(order_rules(&c, "r1"), ["3", "1", "2"]);
     let inverse = m.inverse_modifications(&i3).expected();
@@ -1098,12 +1103,7 @@ fn memory_ordered_list_position_returned() {
         &i4,
         &mut c,
         vec![
-            effective_pos(
-                "r1",
-                &rule(9),
-                Merge,
-                PositionInsertion::After(adjacent(1)),
-            ),
+            effective_pos("r1", &rule(9), Merge, PositionInsertion::After(adjacent(1))),
             effective_pos(
                 "r1",
                 &rule(8),
@@ -1197,9 +1197,7 @@ fn memory_record_strict_and_error_order() {
         &mut c,
         &Effects::new(vec![effective("r9", &vrf("A"), Creation, None)]),
     );
-    assert!(
-        matches!(r, Err(ServiceError::AbsentDeviceSchema { ref device }) if device == "r9")
-    );
+    assert!(matches!(r, Err(ServiceError::AbsentDeviceSchema { ref device }) if device == "r9"));
     assert_eq!(c, c0);
     assert_eq!(m, m0);
     assert!(!c.contains_key("r9"));
@@ -1213,10 +1211,7 @@ fn memory_record_strict_and_error_order() {
             effective("r9", &vrf("A"), Creation, None),
         ]),
     );
-    assert!(matches!(
-        r,
-        Err(ServiceError::AbsentDeviceSchema { .. })
-    ));
+    assert!(matches!(r, Err(ServiceError::AbsentDeviceSchema { .. })));
     assert_eq!(c, c0);
     assert_eq!(m, m0);
 
@@ -1253,10 +1248,7 @@ fn memory_record_strict_and_error_order() {
             effective("r1", "/t-equip:inexistant", Merge, txt("x")),
         ]),
     );
-    assert!(matches!(
-        r,
-        Err(ServiceError::AbsentDeviceSchema { .. })
-    ));
+    assert!(matches!(r, Err(ServiceError::AbsentDeviceSchema { .. })));
 
     // `InstanceAlreadyExisting` comes before the other two.
     rec(
@@ -1279,10 +1271,7 @@ fn memory_record_strict_and_error_order() {
 // exigence: BRIEF-TEST-1
 #[test]
 fn memory_debug_without_values() {
-    let mut c = configs(vec![(
-        "r1",
-        Cfg::new().leaf(&mtu("e0"), "1500").end(),
-    )]);
+    let mut c = configs(vec![("r1", Cfg::new().leaf(&mtu("e0"), "1500").end())]);
     let mut m = ServiceMemory::new_value();
     let i1 = id("v1");
     let effects = Effects::new(vec![
@@ -1466,7 +1455,9 @@ fn memory_corrupted_bytes() {
     bad[0] = b'X';
     assert!(corrupted_entry(&ServiceMemory::from_bytes(&bad)));
     assert!(corrupted_entry(&ServiceMemory::from_bytes(b"NOSM")));
-    assert!(corrupted_entry(&ServiceMemory::from_bytes(b"pas un format")));
+    assert!(corrupted_entry(&ServiceMemory::from_bytes(
+        b"pas un format"
+    )));
     // The bytes of an instance annex are not those of a whole memory.
     let annex = m.instance_bytes(&i1).expected();
     assert!(corrupted_entry(&ServiceMemory::from_bytes(&annex)));
@@ -1585,10 +1576,7 @@ fn memory_from_annexes_refused_inconsistencies() {
     assert!(corrupted_entry(&r), "{r:?}");
 
     // Contradictory annexes: the same node is said to be pre-existing by one, created by the other.
-    let mut c_pre = configs(vec![(
-        "r1",
-        Cfg::new().leaf(&mtu("e0"), "1500").end(),
-    )]);
+    let mut c_pre = configs(vec![("r1", Cfg::new().leaf(&mtu("e0"), "1500").end())]);
     let mut m_pre = ServiceMemory::new_value();
     rec(
         &mut m_pre,

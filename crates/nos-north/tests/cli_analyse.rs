@@ -30,12 +30,12 @@ mod tests {
 
     use nos_data::path::DataPath;
     use nos_north::cli_interactive::analysis::{
-        CliCommand, CliContext, AnalysisError, OutputFilter, ProposalKind, ModeCli,
-        Proposal, SourceShow, parse_line, complete_now, targeted_device,
+        AnalysisError, CliCommand, CliContext, ModeCli, OutputFilter, Proposal, ProposalKind,
+        SourceShow, complete_now, parse_line, targeted_device,
     };
     use nos_north::tls::NorthboundTarget;
-    use nos_store::engine::{DeviceId, CommitNumber};
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_store::engine::{CommitNumber, DeviceId};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use proptest::prelude::{ProptestConfig, Strategy, any, prop, prop_assert, proptest};
 
     const YANG_EXAMPLE: &str = r#"
@@ -386,10 +386,7 @@ module eq {
     #[test]
     fn parse_leaf_empty() {
         // exigence: NSO-CLI-CONFIG-01
-        assert_eq!(
-            ok("ex top actif", &cfg()),
-            define("/ex:ex/top/actif", None)
-        );
+        assert_eq!(ok("ex top actif", &cfg()), define("/ex:ex/top/actif", None));
         // A value after a leaf `empty`: rejected, at the extra word.
         let e = err("ex top actif oui", &cfg());
         assert_eq!(e.position, "ex top actif ".len());
@@ -448,7 +445,11 @@ module eq {
         let e = err(line, &cfg());
         assert_eq!(e.position, line.find("inconnu").expect("mot"));
         assert!(is_sorted(&e.expected_all), "{:?}", e.expected_all);
-        assert!(e.expected_all.iter().any(|a| a == "name"), "{:?}", e.expected_all);
+        assert!(
+            e.expected_all.iter().any(|a| a == "name"),
+            "{:?}",
+            e.expected_all
+        );
         // Unknown word at the first word.
         let e = err("zzz top", &cfg());
         assert_eq!(e.position, 0);
@@ -471,12 +472,28 @@ module eq {
         let e = err("ex top n R1", &cfg());
         assert_eq!(e.position, "ex top ".len());
         assert!(is_sorted(&e.expected_all), "{:?}", e.expected_all);
-        assert!(e.expected_all.iter().any(|a| a == "name"), "{:?}", e.expected_all);
-        assert!(e.expected_all.iter().any(|a| a == "note"), "{:?}", e.expected_all);
-        assert!(!e.expected_all.iter().any(|a| a == "item"), "{:?}", e.expected_all);
+        assert!(
+            e.expected_all.iter().any(|a| a == "name"),
+            "{:?}",
+            e.expected_all
+        );
+        assert!(
+            e.expected_all.iter().any(|a| a == "note"),
+            "{:?}",
+            e.expected_all
+        );
+        assert!(
+            !e.expected_all.iter().any(|a| a == "item"),
+            "{:?}",
+            e.expected_all
+        );
         // `p`: `port` and `priorite`.
         let e = err("ex top p 5", &cfg());
-        assert!(e.expected_all.iter().any(|a| a == "port"), "{:?}", e.expected_all);
+        assert!(
+            e.expected_all.iter().any(|a| a == "port"),
+            "{:?}",
+            e.expected_all
+        );
         assert!(
             e.expected_all.iter().any(|a| a == "priorite"),
             "{:?}",
@@ -705,10 +722,7 @@ module eq {
         assert_eq!(path, Some(target("/ex:ex/top/item[nom='a']")));
         // A node that does not exist: error at this word.
         let line = "show ex top bidule";
-        assert_eq!(
-            err(line, &op()).position,
-            line.find("bidule").expect("mot")
-        );
+        assert_eq!(err(line, &op()).position, line.find("bidule").expect("mot"));
     }
 
     #[test]
@@ -947,7 +961,11 @@ module eq {
         let e = err(line, &op());
         assert_eq!(e.position, line.find("bidule").expect("mot"));
         assert!(is_sorted(&e.expected_all), "{:?}", e.expected_all);
-        assert!(e.expected_all.iter().any(|a| a == "count"), "{:?}", e.expected_all);
+        assert!(
+            e.expected_all.iter().any(|a| a == "count"),
+            "{:?}",
+            e.expected_all
+        );
         assert!(
             e.expected_all.iter().any(|a| a == "include"),
             "{:?}",
@@ -1309,10 +1327,16 @@ module eq {
         let p = propose("ex top priorite ", &cfg());
         assert!(!p.is_empty(), "aucune aide pour une valeur attendue");
         let everything = complete_text(&p);
-        assert!(everything.contains("uint8"), "type attendu absent : {everything}");
+        assert!(
+            everything.contains("uint8"),
+            "type attendu absent : {everything}"
+        );
         let p = propose("ex top item a mtu ", &cfg());
         let everything = complete_text(&p);
-        assert!(everything.contains("uint16"), "type attendu absent : {everything}");
+        assert!(
+            everything.contains("uint16"),
+            "type attendu absent : {everything}"
+        );
     }
 
     #[test]
@@ -1325,10 +1349,7 @@ module eq {
         }
         // Configuration commands are not proposed in operational mode.
         for command in ["commit", "abort", "validate"] {
-            assert!(
-                !t.iter().any(|x| x == command),
-                "{command} présent : {t:?}"
-            );
+            assert!(!t.iter().any(|x| x == command), "{command} présent : {t:?}");
         }
         let command_kind = |text: &str| {
             p.iter()
@@ -1432,8 +1453,7 @@ module eq {
         assert!(parse_line("ex top name R1", &in_r1, server(), Some(device())).is_err());
         // An out-of-range value in the device schema: rejected at the value position.
         let line = "interfaces interface eth0 mtu 70000";
-        let e =
-            parse_line(line, &in_r1, server(), Some(device())).expect_err("hors plage");
+        let e = parse_line(line, &in_r1, server(), Some(device())).expect_err("hors plage");
         assert_eq!(e.position, line.find("70000").expect("mot"));
     }
 

@@ -49,10 +49,10 @@
 
 use nos_yang::context::Identity;
 use nos_yang::errors::YangError;
-use nos_yang::schema::{TypeKind, NodeSchema, CanonicalValue};
+use nos_yang::schema::{CanonicalValue, NodeSchema, TypeKind};
 
-use crate::path::{DataPath, Step, resolve_steps};
 use crate::errors::DataError;
+use crate::path::{DataPath, Step, resolve_steps};
 
 /// Value of a leaf or of a leaf-list entry, in canonical form.
 ///
@@ -214,9 +214,7 @@ impl DataValue {
             DataValue::Uint16(_) => TypeKind::Uint16,
             DataValue::Uint32(_) => TypeKind::Uint32,
             DataValue::Uint64(_) => TypeKind::Uint64,
-            DataValue::Decimal64 { digits, .. } => TypeKind::Decimal64 {
-                digits: *digits,
-            },
+            DataValue::Decimal64 { digits, .. } => TypeKind::Decimal64 { digits: *digits },
             DataValue::Chain(_) => TypeKind::Chain,
             DataValue::Boolean(_) => TypeKind::Boolean,
             DataValue::Enumeration(_) => TypeKind::Enumeration,
@@ -346,16 +344,13 @@ fn union_accepts_string(node: NodeSchema<'_>, text: &str) -> bool {
                     return false;
                 };
                 let accepted_length = leaf_type.lengths().is_empty()
-                    || leaf_type
-                        .lengths()
-                        .iter()
-                        .any(|p| match (p.min, p.max) {
-                            (
-                                nos_yang::schema::Bound::Integer(min),
-                                nos_yang::schema::Bound::Integer(max),
-                            ) => min <= length && length <= max,
-                            _ => false,
-                        });
+                    || leaf_type.lengths().iter().any(|p| match (p.min, p.max) {
+                        (
+                            nos_yang::schema::Bound::Integer(min),
+                            nos_yang::schema::Bound::Integer(max),
+                        ) => min <= length && length <= max,
+                        _ => false,
+                    });
                 if !accepted_length {
                     return false;
                 }
@@ -363,9 +358,7 @@ fn union_accepts_string(node: NodeSchema<'_>, text: &str) -> bool {
                 // member has already won this canonicalization, we cannot conclude
                 // that a pattern of this branch is satisfied from the metadata alone.
                 leaf_type.patterns().is_empty()
-                    || node
-                        .canonize(text)
-                        .is_ok_and(|v| v.kind == TypeKind::Chain)
+                    || node.canonize(text).is_ok_and(|v| v.kind == TypeKind::Chain)
             }
             TypeKind::Union => leaf_type
                 .union_members()
@@ -405,11 +398,7 @@ pub(crate) fn node_path(node: NodeSchema<'_>) -> DataPath {
 }
 
 /// `InvalidValue` error of a leaf of the schema (without `label_app`, see the contract).
-pub(crate) fn invalid(
-    node: NodeSchema<'_>,
-    text: &str,
-    reason: impl Into<String>,
-) -> DataError {
+pub(crate) fn invalid(node: NodeSchema<'_>, text: &str, reason: impl Into<String>) -> DataError {
     DataError::InvalidValue {
         path: node_path(node),
         value: text.to_owned(),
@@ -448,7 +437,12 @@ fn read_decimal(text: &str, digits: u8) -> Option<i64> {
     everything.push_str(fraction);
     everything.extend(std::iter::repeat_n('0', digits - fraction.len()));
     let absolute_value: i128 = everything.parse().ok()?;
-    i64::try_from(if negative { -absolute_value } else { absolute_value }).ok()
+    i64::try_from(if negative {
+        -absolute_value
+    } else {
+        absolute_value
+    })
+    .ok()
 }
 
 /// Canonical form of a `decimal64`: at least one digit on each side of the decimal point, no
@@ -555,10 +549,7 @@ fn read_instance(node: NodeSchema<'_>, text: &str) -> Result<DataValue, DataErro
 /// nodes are out of reach. A path that designates another one is kept as M1 verified it
 /// (existing nodes), with the module of each step filled in: neither the key order nor the
 /// canonical form of the values is checked (see the question in the WP112 report).
-fn normalize_instance(
-    node: NodeSchema<'_>,
-    path: DataPath,
-) -> Result<DataPath, DataError> {
+fn normalize_instance(node: NodeSchema<'_>, path: DataPath) -> Result<DataPath, DataError> {
     let high = vertex(node);
     let concerns = path
         .steps()
@@ -580,7 +571,7 @@ fn normalize_instance(
 pub(crate) mod attempts {
     use std::sync::{Arc, OnceLock};
 
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
     pub(crate) const MODULE: &str = r#"
 module t-unite {
@@ -819,10 +810,7 @@ mod tests {
         assert!(bad_text(TypeKind::Empty, "x"));
         assert!(bad_text(TypeKind::Leafref, "x"));
         assert!(bad_text(TypeKind::Union, "x"));
-        assert!(bad_text(
-            TypeKind::InstanceIdentifier,
-            "pas un chemin"
-        ));
+        assert!(bad_text(TypeKind::InstanceIdentifier, "pas un chemin"));
         let n = node("/t-unite:racine/interface/mtu");
         let ok = |kind, text: &str| {
             DataValue::from_canonical(
@@ -836,7 +824,10 @@ mod tests {
         };
         assert_eq!(ok(TypeKind::Int16, "-5"), Ok(DataValue::Int16(-5)));
         assert_eq!(ok(TypeKind::Empty, ""), Ok(DataValue::Empty));
-        assert_eq!(ok(TypeKind::Boolean, "false"), Ok(DataValue::Boolean(false)));
+        assert_eq!(
+            ok(TypeKind::Boolean, "false"),
+            Ok(DataValue::Boolean(false))
+        );
         assert_eq!(
             ok(TypeKind::Identityref, "m:i"),
             Ok(DataValue::Identityref(Identity::new_value("m", "i")))
@@ -865,10 +856,7 @@ mod tests {
             node_path(node("/t-unite:racine/interface/mtu")).to_string(),
             "/t-unite:racine/interface/mtu"
         );
-        assert_eq!(
-            node_path(node("/t-unite:h1")).to_string(),
-            "/t-unite:h1"
-        );
+        assert_eq!(node_path(node("/t-unite:h1")).to_string(), "/t-unite:h1");
     }
 
     // exigence: RFC7950-9.13-MUST-1
@@ -897,10 +885,7 @@ mod tests {
         }
         // A key value that mixes apostrophe and quote is not representable.
         let mixed = "/t-unite:racine/interface[nom=\"a'b\\\"c\"]";
-        assert!(matches!(
-            read(mixed),
-            Err(DataError::InvalidValue { .. })
-        ));
+        assert!(matches!(read(mixed), Err(DataError::InvalidValue { .. })));
         let mix = DataValue::InstanceIdentifier(DataPath::from_steps(vec![
             Step::simple(Some("t-unite"), "racine"),
             Step::new_value(
@@ -915,7 +900,10 @@ mod tests {
         ));
         // A value with only one kind of quote remains valid and round-trips.
         let simple = read("/t-unite:racine/interface[nom=\"a'b\"]").expect("valide");
-        assert_eq!(simple.canonical_form(), "/t-unite:racine/interface[nom=\"a'b\"]");
+        assert_eq!(
+            simple.canonical_form(),
+            "/t-unite:racine/interface[nom=\"a'b\"]"
+        );
         assert_eq!(
             DataValue::from_lexical(target, &simple.canonical_form()),
             Ok(simple)
@@ -990,7 +978,10 @@ mod tests {
         assert_eq!(chain.conforms_to(union), Ok(()));
         assert_eq!(chain, DataValue::Chain("42".to_owned()));
         assert_eq!(DataValue::Uint8(42).conforms_to(union), Ok(()));
-        assert_eq!(DataValue::from_lexical(union, "42"), Ok(DataValue::Uint8(42)));
+        assert_eq!(
+            DataValue::from_lexical(union, "42"),
+            Ok(DataValue::Uint8(42))
+        );
         let text = DataValue::Chain("abc".to_owned());
         assert_eq!(text.conforms_to(union), Ok(()));
         assert_eq!(text, DataValue::Chain("abc".to_owned()));

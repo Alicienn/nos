@@ -9,16 +9,16 @@ use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use nos_connect::errors::{WriteEffect, ConnectionError};
+use nos_connect::errors::{ConnectionError, WriteEffect};
 use nos_connect::netconf_client::{
-    ClientNetconf, Connector, NetconfConnector, OptionsEdition, DeviceSession,
+    ClientNetconf, Connector, DeviceSession, NetconfConnector, OptionsEdition,
 };
-use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
 use nos_connect::profile::{DeviceProfile, WriteStrategy};
 use nos_data::tree::IdDatastore;
-use nos_testkit::sim_behaviors::{Trigger, Effect, Failure, Repetition};
+use nos_testkit::sim_behaviors::{Effect, Failure, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthentificationSim, ConfigSimulator, SimulatorHandle, Direction, Simulator,
+    Authentication as AuthentificationSim, ConfigSimulator, Direction, Simulator, SimulatorHandle,
 };
 use nos_testkit::sim_store::NodeXml;
 
@@ -91,10 +91,7 @@ impl Bench {
             effect: Effect::Silent,
             repetition: Repetition::Always,
         });
-        let sim = ok(
-            Simulator::start(config).await,
-            "démarrage du simulateur",
-        );
+        let sim = ok(Simulator::start(config).await, "démarrage du simulateur");
         Bench {
             sim,
             user,
@@ -123,7 +120,9 @@ impl Bench {
         self.sim
             .log()
             .into_iter()
-            .filter(|m| m.direction == Direction::Received && m.xml.trim_start().starts_with("<rpc"))
+            .filter(|m| {
+                m.direction == Direction::Received && m.xml.trim_start().starts_with("<rpc")
+            })
             .map(|m| {
                 let start = m.xml.find('>').map_or(0, |p| p + 1);
                 m.xml[start..]
@@ -171,8 +170,14 @@ async fn p10_failure_simulator_silent() {
         ),
         "{e}"
     );
-    assert!(duration >= Duration::from_millis(900), "trop tôt : {duration:?}");
-    assert!(duration < Duration::from_secs(6), "trop tard : {duration:?}");
+    assert!(
+        duration >= Duration::from_millis(900),
+        "trop tôt : {duration:?}"
+    );
+    assert!(
+        duration < Duration::from_secs(6),
+        "trop tard : {duration:?}"
+    );
     // Write with uncertain effect; the session is abandoned, nothing else is sent.
     assert_eq!(e.effect_writing(), WriteEffect::Uncertain);
     assert!(!session.is_usable());

@@ -25,32 +25,30 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nos_connect::errors::{ConnectionError, RpcError, RpcLabel, RpcSeverity, RpcErrorType};
+use nos_connect::errors::{ConnectionError, RpcError, RpcErrorType, RpcLabel, RpcSeverity};
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, Filter, ExchangeObserver,
-    OptionsEdition, DeviceSession,
+    Capabilities, ClientNetconf, Connector, DeviceSession, ExchangeObserver, Filter,
+    NetconfConnector, OptionsEdition,
 };
-use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+use nos_data::tree::{DataTree, IdDatastore};
 use nos_devices::drifts::{compare, verify_drifts_on_session};
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 use nos_devices::sync::{read_device_config, sync_on_session};
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, NewCommit, Store, Timestamp};
 use nos_store::history_log::LogFilter;
-use nos_store::engine::{
-    ConfigStored, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
-use nos_testkit::sim_behaviors::{Trigger, Effect, Failure, Repetition};
+use nos_testkit::sim_behaviors::{Effect, Failure, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
+    Authentication as AuthSim, ConfigSimulator, Direction, ModuleYang, Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema, TagError};
-use nos_txn::application::{OptionsApplication, ApplicationReport, apply_plan};
+use nos_testkit::sim_store::{Datastore, LightSchema, NS_NETCONF_BASE, NodeXml, TagError};
+use nos_txn::application::{ApplicationReport, OptionsApplication, apply_plan};
 use nos_txn::errors::TxnError;
 use nos_txn::plan::{Plan, compute_plan};
 use nos_txn::tracked::{TransactionMark, parse_message};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const NS: &str = "urn:nos:wp124t";
 const PROFILE_NAME: &str = "profil-wp124t";
@@ -203,7 +201,11 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
 
 fn operation_name(xml: &str) -> String {
     match NodeXml::parse(xml) {
-        Ok(r) if r.name == "rpc" => r.children.first().map(|e| e.name.clone()).unwrap_or_default(),
+        Ok(r) if r.name == "rpc" => r
+            .children
+            .first()
+            .map(|e| e.name.clone())
+            .unwrap_or_default(),
         Ok(r) => r.name,
         Err(_) => "illisible".to_owned(),
     }
@@ -311,9 +313,7 @@ impl DeviceSession for Spy {
         version: Option<&str>,
         format: &str,
     ) -> Result<String, ConnectionError> {
-        self.inner
-            .obtain_schema(identifier, version, format)
-            .await
+        self.inner.obtain_schema(identifier, version, format).await
     }
 
     async fn edit(
@@ -444,11 +444,7 @@ impl Params {
     }
 }
 
-async fn start_sim(
-    ids: &Credentials,
-    params: &Params,
-    outages: Vec<Failure>,
-) -> SimulatorHandle {
+async fn start_sim(ids: &Credentials, params: &Params, outages: Vec<Failure>) -> SimulatorHandle {
     let mut cfg = ConfigSimulator::new_value(
         "sim-wp124t",
         AuthSim::Password {
@@ -496,10 +492,7 @@ impl Bench {
         let sim_sync = start_sim(&ids, &params, Vec::new()).await;
         let sim = leak(start_sim(&ids, &params, params.outages.clone()).await);
         let store = leak(ok(Store::in_memory(), "magasin"));
-        let profile = ok(
-            DeviceProfile::from_yaml(&params.profile_yaml()),
-            "profil",
-        );
+        let profile = ok(DeviceProfile::from_yaml(&params.profile_yaml()), "profil");
         let r1 = ok(
             Device::new(
                 "r1",
@@ -547,10 +540,7 @@ impl Bench {
 
     fn device(&self) -> Device {
         present(
-            ok(
-                Inventory::on(self.store).obtain(&self.id()),
-                "obtenir r1",
-            ),
+            ok(Inventory::on(self.store).obtain(&self.id()), "obtenir r1"),
             "r1",
         )
     }
@@ -573,9 +563,7 @@ impl Bench {
     /// Ordinary (non-spied) session on the test simulator.
     async fn session(&self) -> ClientNetconf {
         ok(
-            self.connector()
-                .open(&self.target_of(self.sim), None)
-                .await,
+            self.connector().open(&self.target_of(self.sim), None).await,
             "ouverture de la session",
         )
     }
@@ -668,8 +656,7 @@ impl Bench {
     }
 
     async fn apply(&self, plan: &Plan) -> Result<ApplicationReport, TxnError> {
-        self.apply_with(plan, &self.options("alice", "j1"))
-            .await
+        self.apply_with(plan, &self.options("alice", "j1")).await
     }
 
     async fn apply_with(
@@ -843,7 +830,11 @@ fn prop_bytes_sent_equal_to_plan() {
     let outcome = runner.run(&(interfaces(), interfaces()), |(departure, desired)| {
         let example = do_block(execute(ids.clone(), params_of(&departure), &desired));
         prop_assume!(!example.plan.is_empty());
-        prop_assert!(example.outcome.is_ok(), "application : {:?}", example.outcome);
+        prop_assert!(
+            example.outcome.is_ok(),
+            "application : {:?}",
+            example.outcome
+        );
         let mut expected = vec!["hello".to_owned()];
         expected.extend(plan_ops(&example.plan));
         expected.push("close-session".to_owned());
@@ -853,7 +844,10 @@ fn prop_bytes_sent_equal_to_plan() {
             .sim
             .log()
             .into_iter()
-            .filter(|m| matches!(m.direction, Direction::Received) && operation_name(&m.xml) == "edit-config")
+            .filter(|m| {
+                matches!(m.direction, Direction::Received)
+                    && operation_name(&m.xml) == "edit-config"
+            })
             .collect();
         prop_assert_eq!(editions.len(), 1);
         prop_assert!(contains_bytes(&editions[0].bytes, &example.plan.load));
@@ -872,7 +866,11 @@ fn prop_device_and_copy_equal_to_target() {
     let outcome = runner.run(&(interfaces(), interfaces()), |(departure, desired)| {
         let example = do_block(execute(ids.clone(), params_of(&departure), &desired));
         prop_assume!(!example.plan.is_empty());
-        prop_assert!(example.outcome.is_ok(), "application : {:?}", example.outcome);
+        prop_assert!(
+            example.outcome.is_ok(),
+            "application : {:?}",
+            example.outcome
+        );
         let mode = example.plan.defaults_mode;
         let device = compare(&example.bench.tree_sim(), &example.plan.desired, mode);
         prop_assert!(device.is_ok_and(|d| d.is_empty()), "running = cible");
@@ -952,7 +950,11 @@ fn prop_failure_changes_nothing() {
                 "le verrou pris est rendu, sauf si le lock lui-même est refusé"
             );
             let state = example.bench.state();
-            prop_assert_eq!(state.version, example.prior.version, "aucun commit de config");
+            prop_assert_eq!(
+                state.version,
+                example.prior.version,
+                "aucun commit de config"
+            );
             prop_assert_eq!(
                 state.commits,
                 example.prior.commits + 2,
@@ -1011,7 +1013,11 @@ fn prop_copy_equal_to_reread() {
             (example, Some(reread_entry), in_phase)
         });
         prop_assume!(!example.plan.is_empty());
-        prop_assert!(example.outcome.is_ok(), "application : {:?}", example.outcome);
+        prop_assert!(
+            example.outcome.is_ok(),
+            "application : {:?}",
+            example.outcome
+        );
         let bench = &example.bench;
         let Some(reread_entry) = reread_entry else {
             return Err(proptest::test_runner::TestCaseError::fail(
@@ -1050,7 +1056,8 @@ fn prop_effect_coherent_with_simulator() {
             let params = params_of(&departure).with_failures(vec![failure]);
             let example = do_block(execute(ids.clone(), params, &desired));
             prop_assume!(!example.plan.is_empty());
-            let changed = example.bench.sim.config(Datastore::Running).serialize() != example.running_before;
+            let changed =
+                example.bench.sim.config(Datastore::Running).serialize() != example.running_before;
             match &example.outcome {
                 Ok(_) => {
                     prop_assert!(

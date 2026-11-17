@@ -25,19 +25,18 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::{DataTree, Position, Subtree, NodeView};
+use nos_data::diff::{Change, ChangeKind, Difference};
 use nos_data::path::{DataPath, Predicate};
-use nos_data::diff::{Change, Difference, ChangeKind};
+use nos_data::tree::{DataTree, NodeView, Position, Subtree};
 use nos_data::value::DataValue;
-use nos_yang::context::{YangContext, SchemaFingerprint};
+use nos_yang::context::{SchemaFingerprint, YangContext};
 use nos_yang::schema::{NodeKind, TypeKind};
 
+use crate::engine::{
+    CommitNumber, ConfigStored, DeviceChange, DeviceId, NewCommit, Store, Timestamp,
+};
 use crate::errors::StorageError;
 use crate::history_log::CommitSummary;
-use crate::engine::{
-    DeviceChange, ConfigStored, Timestamp, DeviceId, Store, NewCommit,
-    CommitNumber,
-};
 
 /// Format version on disk written by this code (2 bytes
 /// in table `meta` and in the header of each record). An
@@ -146,8 +145,7 @@ impl RecordedChange {
     /// ```
     pub fn device(&self) -> &DeviceId {
         match self {
-            RecordedChange::Config { device, .. }
-            | RecordedChange::Record { device, .. } => device,
+            RecordedChange::Config { device, .. } | RecordedChange::Record { device, .. } => device,
         }
     }
 }
@@ -201,12 +199,10 @@ impl RecordedCommit {
                     fingerprint_schema: difference.fingerprint_schema(),
                     difference: difference.clone(),
                 }),
-                DeviceChange::Record { device, record } => {
-                    Some(RecordedChange::Record {
-                        device: device.clone(),
-                        record: record.clone(),
-                    })
-                }
+                DeviceChange::Record { device, record } => Some(RecordedChange::Record {
+                    device: device.clone(),
+                    record: record.clone(),
+                }),
                 // Annexes are not device changes: see `RecordedAnnex`.
                 DeviceChange::Annex { .. } => None,
             })
@@ -448,10 +444,7 @@ fn add_path_step(output: &mut String, view: NodeView<'_>, module_parent: Option<
         output.push(':');
     }
     output.push_str(view.name());
-    if matches!(
-        view.schema().kind(),
-        NodeKind::List | NodeKind::LeavesList
-    ) {
+    if matches!(view.schema().kind(), NodeKind::List | NodeKind::LeavesList) {
         match view.step().predicate {
             Predicate::NoneValue => {}
             Predicate::DataValue(v) => {
@@ -783,10 +776,10 @@ impl<'a> Reader<'a> {
                     let before_text = self.read_text()?;
                     let after_txt = self.read_text()?;
                     let (_, node) = path.resolve(&schema).map_err(StorageError::Data)?;
-                    let prior = DataValue::from_lexical(node, before_text)
-                        .map_err(StorageError::Data)?;
-                    let after = DataValue::from_lexical(node, after_txt)
-                        .map_err(StorageError::Data)?;
+                    let prior =
+                        DataValue::from_lexical(node, before_text).map_err(StorageError::Data)?;
+                    let after =
+                        DataValue::from_lexical(node, after_txt).map_err(StorageError::Data)?;
                     ChangeKind::ModifiedValue { prior, after }
                 }
                 0x04 => {
@@ -1103,10 +1096,7 @@ fn encode_internal_entry(
 /// # let _ = entry;
 /// # Ok(()) }
 /// ```
-pub fn decode_entry(
-    bytes: &[u8],
-    schemas: &dyn SchemasProvider,
-) -> Result<LogEntry, StorageError> {
+pub fn decode_entry(bytes: &[u8], schemas: &dyn SchemasProvider) -> Result<LogEntry, StorageError> {
     decode_internal_entry(bytes, schemas, false).map(|(entry, _)| entry)
 }
 
@@ -1311,8 +1301,9 @@ pub(crate) fn decode_device_changes(
                         1 => {
                             let len = reader.read_u32()? as usize;
                             if len > reader.remaining() {
-                                return Err(reader
-                                    .corrupted("longueur annoncée supérieure aux octets restants"));
+                                return Err(reader.corrupted(
+                                    "longueur annoncée supérieure aux octets restants",
+                                ));
                             }
                             reader.pos += len;
                         }
@@ -1386,8 +1377,7 @@ pub fn decode_summary(bytes: &[u8]) -> Result<CommitSummary, StorageError> {
     let mut devices = Vec::with_capacity(n_device);
     for _ in 0..n_device {
         let dev_text = reader.read_text()?;
-        devices
-            .push(DeviceId::new(dev_text).map_err(|e| reader.corrupted(e.to_string()))?);
+        devices.push(DeviceId::new(dev_text).map_err(|e| reader.corrupted(e.to_string()))?);
     }
 
     Ok(CommitSummary {
@@ -1455,10 +1445,7 @@ pub fn encode_tree(tree: &DataTree) -> Result<Vec<u8>, StorageError> {
 /// # let _ = tree;
 /// # Ok(()) }
 /// ```
-pub fn decode_tree(
-    bytes: &[u8],
-    schema: &Arc<YangContext>,
-) -> Result<DataTree, StorageError> {
+pub fn decode_tree(bytes: &[u8], schema: &Arc<YangContext>) -> Result<DataTree, StorageError> {
     let mut reader = Reader::new(bytes, "arbre", String::new());
     let count = reader.read_u32()? as usize;
     if count > reader.remaining() {
@@ -1771,12 +1758,10 @@ impl AppliedState {
         let mut next = self.clone();
         next.apply(entry, schemas)?;
         for annex in annexes {
-            crate::engine::validate_annex_key(&annex.key).map_err(|e| {
-                StorageError::Corrupted {
-                    table: LOG_TABLE.to_owned(),
-                    key: entry.index.to_string(),
-                    reason: e.to_string(),
-                }
+            crate::engine::validate_annex_key(&annex.key).map_err(|e| StorageError::Corrupted {
+                table: LOG_TABLE.to_owned(),
+                key: entry.index.to_string(),
+                reason: e.to_string(),
             })?;
             match &annex.bytes {
                 Some(bytes) => {
@@ -1903,11 +1888,13 @@ impl Store {
                 key: number_value.to_string(),
                 reason: e.to_string(),
             })?;
-        let Some(value) = table.get(number_value.0).map_err(|e| StorageError::Corrupted {
-            table: LOG_TABLE.to_owned(),
-            key: number_value.to_string(),
-            reason: e.to_string(),
-        })?
+        let Some(value) = table
+            .get(number_value.0)
+            .map_err(|e| StorageError::Corrupted {
+                table: LOG_TABLE.to_owned(),
+                key: number_value.to_string(),
+                reason: e.to_string(),
+            })?
         else {
             return Ok(None);
         };
@@ -1940,10 +1927,7 @@ impl Store {
     /// store.rebuild_from_log(schemas)?;
     /// # Ok(()) }
     /// ```
-    pub fn rebuild_from_log(
-        &self,
-        schemas: &dyn SchemasProvider,
-    ) -> Result<(), StorageError> {
+    pub fn rebuild_from_log(&self, schemas: &dyn SchemasProvider) -> Result<(), StorageError> {
         self.rebuild_from_internal_log(schemas)
     }
 }
@@ -2032,10 +2016,7 @@ mod tests {
         // The header must have its devices sorted: r1 then r2
         assert_eq!(
             summary.devices,
-            vec![
-                DeviceId::new("r1").unwrap(),
-                DeviceId::new("r2").unwrap()
-            ]
+            vec![DeviceId::new("r1").unwrap(), DeviceId::new("r2").unwrap()]
         );
     }
 
@@ -2377,9 +2358,7 @@ mod tests {
         assert_eq!(child_device1.len(), 1);
         match &child_device1[0] {
             RecordedChange::Config {
-                device,
-                difference,
-                ..
+                device, difference, ..
             } => {
                 assert_eq!(device, &eq1);
                 assert_eq!(difference, &diff1);
@@ -2394,9 +2373,7 @@ mod tests {
         assert_eq!(child_device2.len(), 1);
         match &child_device2[0] {
             RecordedChange::Config {
-                device,
-                difference,
-                ..
+                device, difference, ..
             } => {
                 assert_eq!(device, &eq2);
                 assert_eq!(difference, &diff2);
@@ -2474,8 +2451,7 @@ mod tests {
             let path = DataPath::parse(route_txt).map_err(StorageError::Data)?;
             let val_opt = reader.read_option(|l| l.read_text())?;
             if let Some(val_txt) = val_opt {
-                tree
-                    .define_text(&path, val_txt)
+                tree.define_text(&path, val_txt)
                     .map_err(StorageError::Data)?;
             } else {
                 tree.create(&path).map_err(StorageError::Data)?;
@@ -2684,39 +2660,26 @@ mod tests {
         );
 
         let mut tree = DataTree::new(Arc::clone(&ctx));
-        tree
-            .define_text(
-                &DataPath::parse("/mod-base:reseau/interface[nom='eth0']/mtu").unwrap(),
-                "1500",
-            )
-            .unwrap();
-        tree
-            .define_text(
-                &DataPath::parse(
-                    "/mod-base:reseau/interface[nom='eth0']/mod-aug:qos/profil",
-                )
-                .unwrap(),
-                "or",
-            )
-            .unwrap();
-        tree
-            .define_text(
-                &DataPath::parse(
-                    "/mod-base:reseau/interface[nom='eth0']/mod-aug:qos/debit",
-                )
-                .unwrap(),
-                "1000",
-            )
-            .unwrap();
-        tree
-            .define_text(
-                &DataPath::parse(
-                    "/mod-base:reseau/interface[nom='eth0']/mod-aug:etiquette",
-                )
-                .unwrap(),
-                "wan",
-            )
-            .unwrap();
+        tree.define_text(
+            &DataPath::parse("/mod-base:reseau/interface[nom='eth0']/mtu").unwrap(),
+            "1500",
+        )
+        .unwrap();
+        tree.define_text(
+            &DataPath::parse("/mod-base:reseau/interface[nom='eth0']/mod-aug:qos/profil").unwrap(),
+            "or",
+        )
+        .unwrap();
+        tree.define_text(
+            &DataPath::parse("/mod-base:reseau/interface[nom='eth0']/mod-aug:qos/debit").unwrap(),
+            "1000",
+        )
+        .unwrap();
+        tree.define_text(
+            &DataPath::parse("/mod-base:reseau/interface[nom='eth0']/mod-aug:etiquette").unwrap(),
+            "wan",
+        )
+        .unwrap();
 
         let encode_expected = |lines: &[(&str, Option<&str>)]| -> Vec<u8> {
             let mut expected = Vec::new();
@@ -2766,10 +2729,7 @@ mod tests {
             let err = decode_tree(truncated, &ctx)
                 .expect_err(&format!("la troncature à {len} octets devait échouer"));
             assert!(
-                matches!(
-                    err,
-                    StorageError::Corrupted { .. } | StorageError::Data(_)
-                ),
+                matches!(err, StorageError::Corrupted { .. } | StorageError::Data(_)),
                 "erreur inattendue à la longueur {len} : {err:?}"
             );
         }
@@ -2785,18 +2745,14 @@ mod tests {
         let sa_if_reread = reader_if.read_subtree(&child_if, &ctx).unwrap();
         assert_eq!(sa_if_reread, sa_if);
         for len in 0..bytes_if.len() {
-            let mut reader_truncated =
-                Reader::new(&bytes_if[..len], "test", "if".to_owned());
+            let mut reader_truncated = Reader::new(&bytes_if[..len], "test", "if".to_owned());
             let err = reader_truncated
                 .read_subtree(&child_if, &ctx)
                 .expect_err(&format!(
                     "la troncature de sous-arbre à {len} octets devait échouer"
                 ));
             assert!(
-                matches!(
-                    err,
-                    StorageError::Corrupted { .. } | StorageError::Data(_)
-                ),
+                matches!(err, StorageError::Corrupted { .. } | StorageError::Data(_)),
                 "erreur inattendue sur sous-arbre à la longueur {len} : {err:?}"
             );
         }

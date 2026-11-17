@@ -665,8 +665,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         );
     }
     let mut content = Vec::new();
-    file
-        .take(1_048_577)
+    file.take(1_048_577)
         .read_to_end(&mut content)
         .with_context(|| format!("lecture de la configuration {}", path.display()))?;
     if content.len() > 1_048_576 {
@@ -1179,7 +1178,8 @@ impl Default for Configuration {
 /// assert_eq!(remains, &["help".to_owned()]);
 /// ```
 pub fn do_load(args: &[String]) -> Result<(Configuration, &[String])> {
-    let (globals, remains) = separate_globals_j2(args).context("analyse des options globales J2")?;
+    let (globals, remains) =
+        separate_globals_j2(args).context("analyse des options globales J2")?;
     let configuration = from_globals(&globals, |name| env::var_os(name))?;
     Ok((configuration, remains))
 }
@@ -1293,11 +1293,7 @@ fn from_globals<F>(globals: &GlobalOptionsJ2, mut variable: F) -> Result<Configu
 where
     F: FnMut(&str) -> Option<std::ffi::OsString>,
 {
-    let data = choose(
-        &globals.base.data,
-        variable("NOS_DONNEES"),
-        "./nos-donnees",
-    );
+    let data = choose(&globals.base.data, variable("NOS_DONNEES"), "./nos-donnees");
     let profiles = choose(&globals.base.profiles, variable("NOS_PROFILS"), "./profils");
     let cache_schemas = if let Some(option) = &globals.base.cache_schemas {
         option.clone()
@@ -1565,11 +1561,11 @@ mod tests {
         assert_eq!(config.data, PathBuf::from("option-data"));
         assert_eq!(config.cache_schemas, PathBuf::from("/tmp/option-cache"));
         assert_eq!(config.profiles, PathBuf::from("option-profils"));
+        assert_eq!(config.transactions.prepare_timeout, Duration::from_secs(3));
         assert_eq!(
-            config.transactions.prepare_timeout,
-            Duration::from_secs(3)
+            config.transactions.decision_timeout,
+            Duration::from_secs(13)
         );
-        assert_eq!(config.transactions.decision_timeout, Duration::from_secs(13));
         assert_eq!(
             config.transactions.confirmation_timeout,
             Duration::from_secs(60)
@@ -1595,11 +1591,11 @@ mod tests {
         assert_eq!(config.data, PathBuf::from("env-data"));
         assert_eq!(config.cache_schemas, PathBuf::from("/tmp/cache"));
         assert_eq!(config.profiles, PathBuf::from("env-profils"));
+        assert_eq!(config.transactions.prepare_timeout, Duration::from_secs(7));
         assert_eq!(
-            config.transactions.prepare_timeout,
-            Duration::from_secs(7)
+            config.transactions.decision_timeout,
+            Duration::from_secs(70)
         );
-        assert_eq!(config.transactions.decision_timeout, Duration::from_secs(70));
         assert_eq!(
             config.transactions.confirmation_timeout,
             Duration::from_secs(90)
@@ -1613,11 +1609,11 @@ mod tests {
         .expect("défauts valides");
         assert_eq!(config.data, PathBuf::from("./nos-donnees"));
         assert_eq!(config.profiles, PathBuf::from("./profils"));
+        assert_eq!(config.transactions.prepare_timeout, Duration::from_secs(30));
         assert_eq!(
-            config.transactions.prepare_timeout,
-            Duration::from_secs(30)
+            config.transactions.decision_timeout,
+            Duration::from_secs(120)
         );
-        assert_eq!(config.transactions.decision_timeout, Duration::from_secs(120));
         assert_eq!(
             config.transactions.confirmation_timeout,
             Duration::from_secs(600)
@@ -1645,9 +1641,7 @@ mod tests {
         assert!(verify_local_address("127.0.0.1:0".parse().expect("adresse valide")).is_ok());
         assert!(verify_local_address("[::1]:9464".parse().expect("adresse valide")).is_ok());
         assert!(verify_local_address("0.0.0.0:9464".parse().expect("adresse valide")).is_err());
-        assert!(
-            verify_local_address("192.0.2.1:9464".parse().expect("adresse valide")).is_err()
-        );
+        assert!(verify_local_address("192.0.2.1:9464".parse().expect("adresse valide")).is_err());
     }
 
     // exigence: BRIEF-TECH-15
@@ -1747,13 +1741,13 @@ mod tests {
             ("NOS_PARALLELISME", "1025"),
         ] {
             assert!(
-                from_globals(&globals, env_map(&[(name, value), ("HOME", "/tmp/home")]))
-                    .is_err()
+                from_globals(&globals, env_map(&[(name, value), ("HOME", "/tmp/home")])).is_err()
             );
         }
         assert!(cache_default_setting(&mut env_map(&[])).is_err());
         assert_eq!(
-            cache_default_setting(&mut env_map(&[("XDG_CACHE_HOME", "/cache")])).expect("XDG accepté"),
+            cache_default_setting(&mut env_map(&[("XDG_CACHE_HOME", "/cache")]))
+                .expect("XDG accepté"),
             PathBuf::from("/cache/nos/schemas")
         );
         assert!(otlp_endpoint(Some("file:///secret".into())).is_err());
@@ -1774,8 +1768,7 @@ mod tests {
 
     #[test]
     fn load_returns_command_arguments_after_global_options() {
-        let root =
-            std::env::temp_dir().join(format!("nos-config-charger-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("nos-config-charger-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("dossier temporaire créé");
         let args = [
@@ -1901,8 +1894,7 @@ mod tests {
     #[test]
     fn config_j8_refuses_tls_deactivated() {
         let path = env::temp_dir().join(format!("nos-j8-tls-{}.yaml", std::process::id()));
-        std::fs::write(&path, "version: 1\ncluster: {tls: false}\n")
-            .expect("configuration écrite");
+        std::fs::write(&path, "version: 1\ncluster: {tls: false}\n").expect("configuration écrite");
         assert!(load_j4(&path).is_err());
         let _ = std::fs::remove_file(path);
     }

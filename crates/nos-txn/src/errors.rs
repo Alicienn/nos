@@ -46,12 +46,12 @@
 use std::time::Duration;
 
 use nos_connect::errors::ConnectionError;
-use nos_data::path::DataPath;
 use nos_data::diff::Difference;
 use nos_data::errors::{DataError, ValidationReport};
+use nos_data::path::DataPath;
 use nos_devices::errors::DeviceError;
+use nos_store::engine::{CommitNumber, DeviceId, Timestamp};
 use nos_store::errors::{AuditError, GitError, StorageError};
-use nos_store::engine::{Timestamp, DeviceId, CommitNumber};
 use thiserror::Error;
 
 use crate::plan::{PlanFingerprint, PlanStep};
@@ -613,13 +613,9 @@ impl std::fmt::Debug for CommitQueueError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownItem { id } => f.debug_tuple("ElementInconnu").field(id).finish(),
-            Self::LockedItem { id, .. } => {
-                f.debug_tuple("ElementVerrouille").field(id).finish()
-            }
+            Self::LockedItem { id, .. } => f.debug_tuple("ElementVerrouille").field(id).finish(),
             Self::InProgressItem { id } => f.debug_tuple("ElementEnCours").field(id).finish(),
-            Self::SendFailed { device, .. } => {
-                f.debug_tuple("EnvoiEchoue").field(device).finish()
-            }
+            Self::SendFailed { device, .. } => f.debug_tuple("EnvoiEchoue").field(device).finish(),
             Self::QueueRollbackFailed { id, devices } => f
                 .debug_struct("RetourFileEchoue")
                 .field("id", id)
@@ -651,14 +647,16 @@ impl std::fmt::Debug for TxnError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TxnError::ValidationDenied(r) => f.debug_tuple("ValidationRefusee").field(r).finish(),
-            TxnError::BlockedPlan { rules } => f
-                .debug_struct("PlanBloque")
-                .field("regles", rules)
-                .finish(),
+            TxnError::BlockedPlan { rules } => {
+                f.debug_struct("PlanBloque").field("regles", rules).finish()
+            }
             TxnError::Rules(e) => f.debug_tuple("Regles").field(e).finish(),
             TxnError::Audit(e) => f.debug_tuple("Audit").field(e).finish(),
             TxnError::Data(e) => f.debug_tuple("Donnees").field(e).finish(),
-            TxnError::DifferentFingerprint { expected_value, computed } => f
+            TxnError::DifferentFingerprint {
+                expected_value,
+                computed,
+            } => f
                 .debug_struct("EmpreinteDifferente")
                 .field("attendue", expected_value)
                 .field("calculee", computed)
@@ -685,10 +683,7 @@ impl std::fmt::Debug for TxnError {
                 .field("source", source)
                 .field("effet", effect)
                 .finish(),
-            TxnError::VerificationFailed {
-                device,
-                difference,
-            } => f
+            TxnError::VerificationFailed { device, difference } => f
                 .debug_struct("VerificationEchouee")
                 .field("equipement", device)
                 .field("changements", &difference.changes().len())
@@ -703,10 +698,7 @@ impl std::fmt::Debug for TxnError {
                 .debug_struct("EquipementNonSynchronise")
                 .field("equipement", device)
                 .finish(),
-            TxnError::OutOfSync {
-                device,
-                difference,
-            } => f
+            TxnError::OutOfSync { device, difference } => f
                 .debug_struct("HorsSynchro")
                 .field("equipement", device)
                 .field("changements", &difference.changes().len())
@@ -763,10 +755,7 @@ impl std::fmt::Debug for TxnError {
                 .field("devant", ahead)
                 .field("delai", timeout)
                 .finish(),
-            TxnError::LockAlreadyHeld {
-                device,
-                owner,
-            } => f
+            TxnError::LockAlreadyHeld { device, owner } => f
                 .debug_struct("VerrouDejaTenu")
                 .field("equipement", device)
                 .field("proprietaire", owner)
@@ -805,10 +794,7 @@ impl std::fmt::Debug for TxnError {
                 .debug_struct("ConfirmationAmbigue")
                 .field("en_attente", waiting)
                 .finish(),
-            TxnError::ConfirmationExpired {
-                transaction,
-                until,
-            } => f
+            TxnError::ConfirmationExpired { transaction, until } => f
                 .debug_struct("ConfirmationExpiree")
                 .field("transaction", transaction)
                 .field("jusqu_a", until)
@@ -832,18 +818,12 @@ impl std::fmt::Debug for TxnError {
                 .field("champ", field)
                 .field("raison", reason)
                 .finish(),
-            TxnError::DeviceValidationDenied {
-                device,
-                report,
-            } => f
+            TxnError::DeviceValidationDenied { device, report } => f
                 .debug_struct("ValidationRefuseeEquipement")
                 .field("equipement", device)
                 .field("rapport", report)
                 .finish(),
-            TxnError::ManualChangeDetected {
-                device,
-                difference,
-            } => f
+            TxnError::ManualChangeDetected { device, difference } => f
                 .debug_struct("ChangementManuelDetecte")
                 .field("equipement", device)
                 .field("changements", &difference.changes().len())
@@ -1315,7 +1295,7 @@ pub enum ProposalError {
 mod tests {
     use super::*;
     use crate::plan::PlanStep::*;
-    use nos_connect::errors::{RpcError, RpcLabel, RpcSeverity, RpcErrorType};
+    use nos_connect::errors::{RpcError, RpcErrorType, RpcLabel, RpcSeverity};
     use nos_data::tree::IdDatastore::{Candidate, Running};
     use std::time::Duration;
 
@@ -1431,9 +1411,7 @@ mod tests {
     #[test]
     fn effect_on_device_variants() {
         let r1 = DeviceId::new("r1").unwrap();
-        let e1 = TxnError::UnknownDevice {
-            device: r1.clone(),
-        };
+        let e1 = TxnError::UnknownDevice { device: r1.clone() };
         assert_eq!(e1.effect_on_device(), EffectOnDevice::Unchanged);
 
         let e2 = TxnError::DeviceFailure {

@@ -1,7 +1,7 @@
 //! Acceptance tests for NACM equipment command authorization.
 
-use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
-use nos_north::tls::{DeviceRequest, NorthDeviceRecord, Identity, Method, Listener};
+use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
+use nos_north::tls::{DeviceRequest, Identity, Listener, Method, NorthDeviceRecord};
 use nos_server::nacm_equipements::NacmEquipements;
 use nos_store::engine::DeviceId;
 

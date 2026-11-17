@@ -5,10 +5,10 @@
 use std::sync::Arc;
 
 use nos_store::engine::Store;
-use nos_txn::errors::CommitQueueError;
 use nos_txn::commit_queue::{
-    AlarmQueue, CommitQueue, QueueFilter, IdElement, QueueSettings, AlarmQueueSignal,
+    AlarmQueue, AlarmQueueSignal, CommitQueue, IdElement, QueueFilter, QueueSettings,
 };
+use nos_txn::errors::CommitQueueError;
 
 #[derive(Default)]
 struct TestAlarms;

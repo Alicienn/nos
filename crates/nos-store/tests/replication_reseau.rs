@@ -2,9 +2,9 @@
 use std::{error::Error, net::TcpListener, sync::Arc, time::Duration};
 
 use nos_store::{
-    engine::{DeviceChange, ReplicatedWrite, Timestamp, Store, NewCommit},
+    engine::{DeviceChange, NewCommit, ReplicatedWrite, Store, Timestamp},
     replication::network::NodeCertificates,
-    replication::{ConfigCluster, RaftTimeouts, LogState, Cluster, PairConfigure, Role},
+    replication::{Cluster, ConfigCluster, LogState, PairConfigure, RaftTimeouts, Role},
 };
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 
@@ -347,8 +347,10 @@ async fn rr_abdicate_triggers_new_election() -> TestResult {
     let b = bench(3).await?;
     tokio::time::timeout(TIMEOUT, b.clusters[0].transfer_leader(None)).await??;
     assert!(
-        wait(|| b.clusters.iter().any(|g| g.status().role == Role::Leader)
-            && b.clusters[0].status().role == Role::Follower)
+        wait(
+            || b.clusters.iter().any(|g| g.status().role == Role::Leader)
+                && b.clusters[0].status().role == Role::Follower
+        )
         .await
     );
     Ok(())

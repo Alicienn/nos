@@ -4,18 +4,15 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::diff;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, NewCommit, Store, Timestamp};
 use nos_store::errors::StorageError;
 use nos_store::format::{
-    RecordedAnnex, RecordedCommit, LogEntry, decode_entry_with_annexes,
-    encode_entry_with_annexes,
+    LogEntry, RecordedAnnex, RecordedCommit, decode_entry_with_annexes, encode_entry_with_annexes,
 };
-use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 const T_STORE: &str = r#"
@@ -59,10 +56,7 @@ fn id(text: &str) -> DeviceId {
 
 fn tree(host: &str) -> DataTree {
     let mut a = DataTree::new(ctx());
-    let c = succeeded(
-        DataPath::parse("/t-annexe:systeme/nom-hote"),
-        "chemin",
-    );
+    let c = succeeded(DataPath::parse("/t-annexe:systeme/nom-hote"), "chemin");
     succeeded(a.define_text(&c, host), "feuille");
     a
 }

@@ -31,15 +31,15 @@
 //! # Ok(()) }
 //! ```
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::{Difference, apply, diff};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 
-use crate::fingerprints::{BranchFingerprint, fingerprint_tree};
+use crate::engine::{CommitNumber, DeviceId, Snapshot, Store};
 use crate::errors::StorageError;
+use crate::fingerprints::{BranchFingerprint, fingerprint_tree};
 use crate::format::SchemasProvider;
 use crate::history_log::LogFilter;
-use crate::engine::{DeviceId, Snapshot, Store, CommitNumber};
 
 /// The devices concerned by a rollback.
 ///
@@ -330,11 +330,13 @@ impl Snapshot<'_> {
         scope: &ReturnScope,
         schemas: &dyn SchemasProvider,
     ) -> Result<PrepareReturn, StorageError> {
-        let last = self
-            .last_commit()?
-            .ok_or(StorageError::UnknownCommit { number_value: target })?;
+        let last = self.last_commit()?.ok_or(StorageError::UnknownCommit {
+            number_value: target,
+        })?;
         if target.0 == 0 || target > last {
-            return Err(StorageError::UnknownCommit { number_value: target });
+            return Err(StorageError::UnknownCommit {
+                number_value: target,
+            });
         }
 
         let named_entry = matches!(scope, ReturnScope::Devices(_));
@@ -397,12 +399,11 @@ impl Snapshot<'_> {
                     requested: fingerprint_target,
                 });
             }
-            let schema =
-                schemas
-                    .schema(fingerprint_current)
-                    .ok_or(StorageError::SchemaAbsent {
-                        fingerprint: fingerprint_current,
-                    })?;
+            let schema = schemas
+                .schema(fingerprint_current)
+                .ok_or(StorageError::SchemaAbsent {
+                    fingerprint: fingerprint_current,
+                })?;
             let Some(present) = self.read_config(&device, &schema)? else {
                 if matches!(scope, ReturnScope::Devices(_)) {
                     return Err(StorageError::RollbackImpossible {
@@ -423,8 +424,7 @@ impl Snapshot<'_> {
                     key: format!("({}, {})", device, target),
                     reason: "empreinte de schéma présente mais configuration absente".to_owned(),
                 })?;
-            let difference =
-                diff(&present.tree, &tree_target).map_err(StorageError::Data)?;
+            let difference = diff(&present.tree, &tree_target).map_err(StorageError::Data)?;
             let fingerprint_current = fingerprint_tree(&present.tree, &DataPath::root())
                 .ok_or_else(|| StorageError::Corrupted {
                     table: "configs".to_owned(),
@@ -488,13 +488,11 @@ mod tests {
     use super::{PrepareReturn, return_message};
     use std::sync::Arc;
 
-    use nos_data::tree::DataTree;
     use nos_data::diff::diff;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_data::tree::DataTree;
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
-    use crate::engine::{
-        DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-    };
+    use crate::engine::{CommitNumber, DeviceChange, DeviceId, NewCommit, Store, Timestamp};
 
     fn context(revision: &str) -> Arc<YangContext> {
         let text = format!(

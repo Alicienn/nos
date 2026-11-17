@@ -73,13 +73,13 @@ use std::sync::Arc;
 
 use nos_connect::netconf_client::{Connector, DeviceSession};
 use nos_connect::profile::EffectiveSettings;
-use nos_data::tree::{DataTree, Position, Subtree, NodeView};
-use nos_data::path::{DataPath, Predicate};
 use nos_data::defaults::{DefaultMode, explicit_form, reduced_form};
-use nos_data::diff::{Change, Difference, ChangeKind, diff};
+use nos_data::diff::{Change, ChangeKind, Difference, diff};
 use nos_data::errors::DataError;
+use nos_data::path::{DataPath, Predicate};
+use nos_data::tree::{DataTree, NodeView, Position, Subtree};
 use nos_data::value::DataValue;
-use nos_store::engine::{ConfigStored, DeviceId, Store, CommitNumber};
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, Store};
 use nos_yang::context::YangContext;
 use nos_yang::schema::NodeKind;
 
@@ -296,10 +296,7 @@ fn format_position(pos: &Position) -> String {
 }
 
 /// Recursively walks a subtree in tree order to extract all its leaves.
-fn collect_leaves_sub_tree<'a>(
-    view: NodeView<'a>,
-    leaves: &mut Vec<(DataPath, &'a DataValue)>,
-) {
+fn collect_leaves_sub_tree<'a>(view: NodeView<'a>, leaves: &mut Vec<(DataPath, &'a DataValue)>) {
     match view.schema().kind() {
         NodeKind::Leaf | NodeKind::LeavesList => {
             if let Some(val) = view.value() {
@@ -315,12 +312,7 @@ fn collect_leaves_sub_tree<'a>(
 }
 
 /// Emits the text lines corresponding to a created or deleted subtree.
-fn write_sub_tree(
-    output: &mut String,
-    signed: &str,
-    root_path: &DataPath,
-    sub_tree: &Subtree,
-) {
+fn write_sub_tree(output: &mut String, signed: &str, root_path: &DataPath, sub_tree: &Subtree) {
     let mut leaves = Vec::new();
     collect_leaves_sub_tree(sub_tree.view(), &mut leaves);
     if leaves.is_empty() {
@@ -621,22 +613,22 @@ mod tests {
 
     use nos_connect::errors::ConnectionError;
     use nos_connect::netconf_client::{
-        Capabilities, Connector, Filter, OptionsEdition, DeviceSession,
+        Capabilities, Connector, DeviceSession, Filter, OptionsEdition,
     };
     use nos_connect::netconf_transport::SshTarget;
     use nos_connect::profile::EffectiveSettings;
-    use nos_data::tree::{DataTree, IdDatastore, Position};
-    use nos_data::path::{DataPath, Predicate};
     use nos_data::defaults::DefaultMode;
     use nos_data::diff::diff;
     use nos_data::merge::{DefaultOperation, Deletion};
+    use nos_data::path::{DataPath, Predicate};
+    use nos_data::tree::{DataTree, IdDatastore, Position};
     use nos_data::value::DataValue;
-    use nos_store::engine::{Timestamp, Store, CommitNumber};
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_store::engine::{CommitNumber, Store, Timestamp};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
     use super::*;
     use crate::errors::DeviceError;
-    use crate::inventory::{Device, Inventory, CredentialsSource};
+    use crate::inventory::{CredentialsSource, Device, Inventory};
 
     const YANG_TEST: &str = r#"module test-ecarts {
   yang-version 1.1;
@@ -861,8 +853,7 @@ mod tests {
             .expect("définition");
 
         let mut b = DataTree::new(Arc::clone(&ctx));
-        let child_name =
-            DataPath::parse("/test-ecarts:interface[nom='eth0']/nom").expect("chemin");
+        let child_name = DataPath::parse("/test-ecarts:interface[nom='eth0']/nom").expect("chemin");
         b.define_leaf(&child_name, DataValue::Chain("eth0".to_owned()))
             .expect("définition");
 
@@ -1032,10 +1023,7 @@ mod tests {
         .expect("équipement");
 
         let res = verify_drifts_on_session(&mut session, &eq, None, &ctx, &store).await;
-        assert!(matches!(
-            res,
-            Err(DeviceError::UnknownDevice { .. })
-        ));
+        assert!(matches!(res, Err(DeviceError::UnknownDevice { .. })));
     }
 
     // exigence: NSO-DEVICE-CHECKSYNC-04
@@ -1114,10 +1102,7 @@ mod tests {
 
         // session.reglages() is None and the reglages argument is None -> ProfilIncompatible
         let res = verify_drifts_on_session(&mut session, &eq, None, &ctx, &store).await;
-        assert!(matches!(
-            res,
-            Err(DeviceError::IncompatibleProfile { .. })
-        ));
+        assert!(matches!(res, Err(DeviceError::IncompatibleProfile { .. })));
     }
 
     // Internal unit test: session settings take precedence when arguments disagree.
@@ -1166,10 +1151,9 @@ mod tests {
         tx.validate("alice".to_owned(), "synchro".to_owned(), Timestamp(101))
             .expect("commit");
 
-        let report =
-            verify_drifts_on_session(&mut session, &eq, Some(&reglages2), &ctx, &store)
-                .await
-                .expect("succès");
+        let report = verify_drifts_on_session(&mut session, &eq, Some(&reglages2), &ctx, &store)
+            .await
+            .expect("succès");
         assert_eq!(report.state, SyncState::InPhase);
     }
 
@@ -1379,11 +1363,17 @@ mod tests {
                 let child_name_concurrent =
                     DataPath::parse("/test-ecarts:params/nom").expect("chemin");
                 tree_v2
-                    .define_leaf(&child_name_concurrent, DataValue::Chain("concurrent".to_owned()))
+                    .define_leaf(
+                        &child_name_concurrent,
+                        DataValue::Chain("concurrent".to_owned()),
+                    )
                     .expect("feuille");
                 let mut tree_base = DataTree::new(Arc::clone(&ctx_clone));
                 tree_base
-                    .define_leaf(&child_name_concurrent, DataValue::Chain("initial".to_owned()))
+                    .define_leaf(
+                        &child_name_concurrent,
+                        DataValue::Chain("initial".to_owned()),
+                    )
                     .expect("feuille");
                 let diff_v2 = diff(&tree_base, &tree_v2).expect("diff");
 

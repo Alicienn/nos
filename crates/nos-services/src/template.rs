@@ -6,7 +6,7 @@
 //! The fields of [`Template`] are private to this module (visible from `analysis`
 //! and `evaluation`). The exact syntax of each instruction: proposal §3.2.
 
-use crate::errors::{TemplateError, PositionTemplate};
+use crate::errors::{PositionTemplate, TemplateError};
 
 pub mod analysis;
 pub mod evaluation;
@@ -164,7 +164,7 @@ pub enum NedIdKind {
 ///
 /// # fn exemple(i: &InstructionTemplate) {
 /// if let InstructionTemplate::SaveContext { name, .. } = i {
-///     println!("{nom}");
+///     println!("{name}");
 /// }
 /// # }
 /// ```
@@ -264,7 +264,7 @@ pub enum InstructionTemplate {
 ///
 /// # fn exemple(n: &NodeTemplate) {
 /// if let NodeTemplate::Element { name, children, .. } = n {
-///     println!("{nom} {}", children.len());
+///     println!("{name} {}", children.len());
 /// }
 /// # }
 /// ```

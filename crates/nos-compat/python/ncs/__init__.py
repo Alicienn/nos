@@ -1,11 +1,10 @@
-"""Paquet `ncs` de NOS : API Python compatible avec celle de NSO, pour les paquets de services.
+"""Package `ncs` of NOS: Python API compatible with NSO's, for service packages.
 
-Reproduit les NOMS publics de l'API Python de NSO pour la compatibilite (BRIEF-JUR-4) ; aucun
-code, aucun texte de documentation ni aucun exemple de NSO n'est repris. L'API parle au
-serveur par gRPC (BRIEF-PROD-1) ; elle demande Python 3.10 ou plus.
+Reproduces the public NAMES of NSO's Python API for compatibility (BRIEF-JUR-4); no
+code, no documentation text and no example from NSO is reused. The API talks to the
+server over gRPC (BRIEF-PROD-1); it requires Python 3.10 or later.
 
-Contrat de WP602 ; ce fichier est possede ensuite par WP615 (qui garde `__nos_compat__`).
-"""
+Contract of WP602; this file is then owned by WP615 (which keeps `__nos_compat__`)."""
 
 # API version of the project ("api") and emulated NSO version ("ncs").
 __nos_compat__ = {"api": "1", "ncs": "6.1.21"}

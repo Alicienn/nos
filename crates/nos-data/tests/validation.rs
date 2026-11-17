@@ -16,12 +16,12 @@
 
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::errors::{DataError, ValidationKind, ValidationReport};
-use nos_data::value::DataValue;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::validation::{OptionsValidation, Scope, revalidate_in, validate};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_data::value::DataValue;
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const T_DATA: &str = r#"
 module t-donnees {
@@ -138,10 +138,7 @@ fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
 fn build(modules: &[&str]) -> Arc<YangContext> {
     let mut b = ContextBuilder::new();
     for m in modules {
-        b = succeeded(
-            b.add_module_text(m, FormatSource::Yang),
-            "module de test",
-        );
+        b = succeeded(b.add_module_text(m, FormatSource::Yang), "module de test");
     }
     Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
 }
@@ -283,11 +280,7 @@ fn verify(r: &ValidationReport, expected: Vec<(String, G)>, what: &str) {
             let (code, app) = code_obtained(&e.kind);
             (
                 e.path.clone(),
-                (
-                    code,
-                    e.netconf_label(),
-                    e.application_label().or(app),
-                ),
+                (code, e.netconf_label(), e.application_label().or(app)),
             )
         })
         .collect();
@@ -328,13 +321,7 @@ fn l01_tree_valid() {
     must_be_valid(&a, "arbre complet");
     // The Any scope also accepts a valid tree.
     assert!(
-        validate(
-            &a,
-            &OptionsValidation {
-                scope: Scope::All
-            }
-        )
-        .is_ok(),
+        validate(&a, &OptionsValidation { scope: Scope::All }).is_ok(),
         "portée Tout"
     );
 }
@@ -372,7 +359,11 @@ fn l03_mandatory_in_entry() {
     created(&mut a, &rule(10));
     let r = report_of(validate_config(&a), "règle sans action");
     assert_eq!(r.errors.len(), 1);
-    verify(&r, vec![(rule(10), G::Mandatory("action"))], "règle sans action");
+    verify(
+        &r,
+        vec![(rule(10), G::Mandatory("action"))],
+        "règle sans action",
+    );
 
     txt(&mut a, &format!("{}/action", rule(10)), "refuser");
     must_be_valid(&a, "règle avec action");
@@ -506,13 +497,7 @@ fn l07_scope_config() {
 
     // Any scope: config false nodes are allowed.
     assert!(
-        validate(
-            &a,
-            &OptionsValidation {
-                scope: Scope::All
-            }
-        )
-        .is_ok(),
+        validate(&a, &OptionsValidation { scope: Scope::All }).is_ok(),
         "portée Tout"
     );
 }
@@ -607,7 +592,10 @@ fn l10b_revalidate_ignores_marks() {
     created(&mut a, &i("a"));
     let original = a.clone();
     succeeded(
-        a.define_default(&cur_path(&format!("{}/mtu", i("a"))), DataValue::Uint16(1500)),
+        a.define_default(
+            &cur_path(&format!("{}/mtu", i("a"))),
+            DataValue::Uint16(1500),
+        ),
         "défaut marqué",
     );
     assert!(a.size() > original.size());

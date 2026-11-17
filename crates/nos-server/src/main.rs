@@ -7,9 +7,8 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use nos_north::commands::{
-    help_j2, help_packages, help_services, is_packages_command, is_service_command,
-    is_user_command, execute_j2, execute_packages, execute_services,
-    execute_users,
+    execute_j2, execute_packages, execute_services, execute_users, help_j2, help_packages,
+    help_services, is_packages_command, is_service_command, is_user_command,
 };
 use nos_north::tls::ConfigTls;
 use nos_server::{assembly::Server, config, observability};
@@ -44,9 +43,8 @@ impl nos_server::cluster::LeaderTasks for LeaderTasksServer {
     fn start(
         &self,
         _term: u64,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<(), nos_server::cluster::TaskErrorCategory>> + Send + '_>,
-    > {
+    ) -> Pin<Box<dyn Future<Output = Result<(), nos_server::cluster::TaskErrorCategory>> + Send + '_>>
+    {
         Box::pin(async { Ok(()) })
     }
 
@@ -218,9 +216,9 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
 }
 
 async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
-    use nos_north::netconf_server::session::{HostKey, ConfigSsh};
+    use nos_north::netconf_server::session::{ConfigSsh, HostKey};
     use nos_north::restconf::ConfigListeners;
-    use nos_north::tls::{Authenticator, ListenersContext, ListenerLimits};
+    use nos_north::tls::{Authenticator, ListenerLimits, ListenersContext};
     use std::sync::{Arc, RwLock};
 
     #[cfg(unix)]
@@ -414,9 +412,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     let tracked_relaunches = python_bridge
         .as_ref()
         .map(|bridge| monitor_python_relaunches(std::sync::Arc::clone(bridge)));
-    let base_users = nos_north::users::UserBase::open(
-        &j4.base.data.join("utilisateurs.json"),
-    )?;
+    let base_users = nos_north::users::UserBase::open(&j4.base.data.join("utilisateurs.json"))?;
     let authenticator = nos_north::users::LocalAuthenticator::try_new(
         Arc::new(RwLock::new(base_users)),
         restconf.certificate_rules.clone(),
@@ -428,9 +424,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     let source_ncs = nos_compat::ncs_models::NcsModelSource::from_environment()?;
     let mut sources_yang = std::collections::HashMap::new();
     if let Some(source_ncs) = &source_ncs {
-        builder_schema = source_ncs
-            .clone()
-            .add_to_builder(builder_schema)?;
+        builder_schema = source_ncs.clone().add_to_builder(builder_schema)?;
         for (name, revision) in [("tailf-common", None), ("tailf-ncs", None)] {
             let path = source_ncs.folder().join(format!("{name}.yang"));
             let metadata = std::fs::metadata(&path)
@@ -469,11 +463,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     limits.max_requests_per_session = j4.limits.jsonrpc_requests_per_session;
     limits.inactivity_jsonrpc = std::time::Duration::from_secs(restconf.jsonrpc_session_timeout_s);
     let core_trait: Arc<dyn nos_north::tls::Core> = core.clone();
-    let context = Arc::new(ListenersContext::new(
-        core_trait,
-        authenticator,
-        limits,
-    ));
+    let context = Arc::new(ListenersContext::new(core_trait, authenticator, limits));
     let ssh_keys = |c: &config::SshJ4| {
         vec![HostKey {
             algorithm: "ssh-ed25519".to_owned(),
@@ -577,7 +567,7 @@ async fn start_compat_j6(
     compat: &config::CompatJ6,
     server: &Server,
 ) -> anyhow::Result<std::sync::Arc<nos_compat::python_bridge::PythonBridge>> {
-    use nos_compat::loader::{Loader, ConfigLoader};
+    use nos_compat::loader::{ConfigLoader, Loader};
     use nos_compat::python_bridge::{ConfigBridge, PythonBridge};
     let loader = std::sync::Arc::new(Loader::new(ConfigLoader {
         emulated_ncs_version: compat.emulated_ncs_version.clone(),
@@ -677,7 +667,8 @@ async fn start_compat_j6(
             .map_err(|e| anyhow::anyhow!("démarrage du pont Python J6 : {e}"))?,
     );
     for definition in loader.definitions_vm() {
-        bridge.launch_vm(definition)
+        bridge
+            .launch_vm(definition)
             .await
             .map_err(|e| anyhow::anyhow!("démarrage d'une VM Python : {e}"))?;
     }
@@ -843,9 +834,7 @@ async fn execute_command(
         .instrument(span)
         .await
     } else {
-        execute_j2(command, server, output, errors)
-            .await
-            .value()
+        execute_j2(command, server, output, errors).await.value()
     }
 }
 
@@ -916,9 +905,7 @@ mod tests {
         assert_eq!(configuration.data, PathBuf::from("/tmp/nos-main-data"));
         assert_eq!(command, args(&["service", "lister"]));
         assert!(prepare_command(&args(&["--paquets"])).is_err());
-        assert!(
-            prepare_command(&args(&["--otlp", "https://collector.example", "aide"])).is_err()
-        );
+        assert!(prepare_command(&args(&["--otlp", "https://collector.example", "aide"])).is_err());
         assert!(
             prepare_command(&args(&["--help"]))
                 .expect("aide avant configuration")

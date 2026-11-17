@@ -6,14 +6,14 @@
 
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::{DataTree, Position};
-use nos_data::path::{DataPath, Predicate};
 use nos_data::errors::DataError;
 use nos_data::merge::{
-    Edition, OperationKind, Insertion, NodeEdition, DefaultOperation, apply_edition,
+    DefaultOperation, Edition, Insertion, NodeEdition, OperationKind, apply_edition,
 };
+use nos_data::path::{DataPath, Predicate};
+use nos_data::tree::{DataTree, Position};
 use nos_data::value::DataValue;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const T_DATA: &str = r#"
 module t-donnees {
@@ -318,10 +318,7 @@ fn f03_merge_keeps_siblings() {
     let e = Ed::new().n(&mtu_of("a"), None, u16v(9000), None).e;
     ok(&mut a, &e, merge());
     equal(&a, &expected);
-    assert_eq!(
-        value_of(&a, &format!("{}/description", i("a"))),
-        chain("d")
-    );
+    assert_eq!(value_of(&a, &format!("{}/description", i("a"))), chain("d"));
     assert_eq!(value_of(&a, &mtu_of("b")), u16v(1500));
 }
 
@@ -577,9 +574,7 @@ fn f15_insert_list() {
         list(&["5", "10", "15", "20", "25", "30"])
     );
     // R(10) existing, last: moved, no duplicate, content kept.
-    let e = Ed::new()
-        .n(&r(10), None, None, ins(Position::Last))
-        .e;
+    let e = Ed::new().n(&r(10), None, None, ins(Position::Last)).e;
     ok(&mut a, &e, merge());
     assert_eq!(
         order(&a, ROOT, "regle"),
@@ -745,13 +740,7 @@ fn f20_insert_list_system() {
                 None,
                 Vec::new(),
             ),
-            nd(
-                &label,
-                chain("x"),
-                None,
-                ins(Position::Last),
-                Vec::new(),
-            ),
+            nd(&label, chain("x"), None, ins(Position::Last), Vec::new()),
         ],
     );
     let e = Edition {
@@ -926,8 +915,7 @@ fn f27_schema_different() {
     let mut a = empty();
     text(&mut a, &mtu_of("a"), "1400");
     let mut e = Edition::new_value(ctx_without_augmented());
-    e.add(&p(&mtu_of("b")), None, u16v(1500), None)
-        .expected();
+    e.add(&p(&mtu_of("b")), None, u16v(1500), None).expected();
     let err = rejection(&mut a, &e, merge());
     assert_eq!(err.netconf_label(), "operation-failed");
     match err {
@@ -951,35 +939,20 @@ fn f28_deletion_leaf_with_value() {
     text(&mut a, &mtu_of("a"), "1400");
     // `delete` with another value: the targeted data does not exist.
     let e = Ed::new()
-        .n(
-            &mtu_of("a"),
-            Some(OperationKind::Erasure),
-            u16v(9000),
-            None,
-        )
+        .n(&mtu_of("a"), Some(OperationKind::Erasure), u16v(9000), None)
         .e;
     let err = rejection(&mut a, &e, merge());
     assert_eq!(err.netconf_label(), "data-missing");
     // `remove` with another value: nothing, without error.
     let prior = a.clone();
     let e = Ed::new()
-        .n(
-            &mtu_of("a"),
-            Some(OperationKind::Removal),
-            u16v(9000),
-            None,
-        )
+        .n(&mtu_of("a"), Some(OperationKind::Removal), u16v(9000), None)
         .e;
     ok(&mut a, &e, merge());
     equal(&a, &prior);
     // Same value: normal deletion.
     let e = Ed::new()
-        .n(
-            &mtu_of("a"),
-            Some(OperationKind::Erasure),
-            u16v(1400),
-            None,
-        )
+        .n(&mtu_of("a"), Some(OperationKind::Erasure), u16v(1400), None)
         .e;
     ok(&mut a, &e, merge());
     let mut expected = empty();
@@ -1008,23 +981,13 @@ fn f29_replace_user_entry_keeps_place() {
 fn f30_deletion_leaf_list_entry() {
     let mut a = groups("a", &["x", "y"]);
     let e = Ed::new()
-        .n(
-            &g("a", "x"),
-            Some(OperationKind::Erasure),
-            chain("x"),
-            None,
-        )
+        .n(&g("a", "x"), Some(OperationKind::Erasure), chain("x"), None)
         .e;
     ok(&mut a, &e, merge());
     assert_eq!(order(&a, &i("a"), "groupes"), list(&["y"]));
     // An absent entry gives `data-missing`.
     let e = Ed::new()
-        .n(
-            &g("a", "x"),
-            Some(OperationKind::Erasure),
-            chain("x"),
-            None,
-        )
+        .n(&g("a", "x"), Some(OperationKind::Erasure), chain("x"), None)
         .e;
     let err = rejection(&mut a, &e, merge());
     assert_eq!(err.netconf_label(), "data-missing");

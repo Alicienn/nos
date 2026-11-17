@@ -22,20 +22,21 @@ mod tests {
     use std::net::IpAddr;
     use std::sync::{Arc, Mutex};
 
-    use nos_data::tree::DataTree;
     use nos_data::codec_json::OperationTree;
-    use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
+    use nos_data::tree::DataTree;
+    use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
+    use nos_north::restconf::data::{RestconfRequest, RestconfResponse};
     use nos_north::restconf::discovery::{self, VERSION_YANG_LIBRARY};
-    use nos_north::restconf::data::{RestconfResponse, RestconfRequest};
     use nos_north::restconf::request::HttpMethod;
     use nos_north::tls::{
-        Authenticator, NorthboundTarget, Core, ListenersContext, Datastore, NorthConfirmationState,
-        FutureCore, Identity, ListenerLimits, Method, NorthboundModification, NorthCommitOptions,
-        NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
+        Authenticator, Core, Datastore, FutureCore, Identity, Listener, ListenerLimits,
+        ListenersContext, Method, NorthCommitOptions, NorthConfirmationState, NorthPlan,
+        NorthboundCommitResult, NorthboundLock, NorthboundModification, NorthboundTarget,
+        ReadVersion,
     };
-    use nos_store::history_log::CommitSummary;
     use nos_store::engine::DeviceId;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_store::history_log::CommitSummary;
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use serde_json::Value;
 
     // ------------------------------------------------------------------ testbed YANG models
@@ -218,11 +219,7 @@ module ex-extra {
             not_expected()
         }
 
-        fn release_lock(
-            &self,
-            _identity: &Identity,
-            _datastore: Datastore,
-        ) -> FutureCore<'_, ()> {
+        fn release_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
             not_expected()
         }
 
@@ -564,7 +561,10 @@ module ex-extra {
             "module-set-id présent : {ms}"
         );
         let expected_all = b.core.schema().modules();
-        assert!(expected_all.len() >= 3, "le banc charge au moins trois modules");
+        assert!(
+            expected_all.len() >= 3,
+            "le banc charge au moins trois modules"
+        );
         for m in &expected_all {
             let revision = m.revision.clone().unwrap_or_default();
             let entries: Vec<&Value> = modules
@@ -823,19 +823,14 @@ module ex-extra {
             .get("schema")
             .and_then(Value::as_str)
             .expect("feuille schema de ex-ops");
-        let rep =
-            discovery::process(&b.context, &get(&url_path(url), "application/yang")).await;
+        let rep = discovery::process(&b.context, &get(&url_path(url), "application/yang")).await;
         assert_eq!(rep.status, 200, "{url} : {}", text(&rep));
         assert!(
             in_header(&rep, "Content-Type").is_some_and(|t| t.starts_with("application/yang")),
             "{:?}",
             in_header(&rep, "Content-Type")
         );
-        assert_eq!(
-            text(&rep),
-            "module ex-ops { }\n",
-            "texte rendu par le cœur"
-        );
+        assert_eq!(text(&rep), "module ex-ops { }\n", "texte rendu par le cœur");
 
         // Vendor module: no leaf `schema`, text never served.
         let vendor = named_entry(&modules, "acme-eq").expect("acme-eq listé");

@@ -22,13 +22,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use nos_devices::errors::DeviceError;
 use nos_devices::identifiers::{
-    MasterKey, EncryptedCredentials, KEY_SIZE, NONCE_SIZE, MASTER_KEY_VARIABLE,
-    MASTER_KEY_FILE_VARIABLE, encrypt, decrypt,
+    EncryptedCredentials, KEY_SIZE, MASTER_KEY_FILE_VARIABLE, MASTER_KEY_VARIABLE, MasterKey,
+    NONCE_SIZE, decrypt, encrypt,
 };
 use nos_devices::inventory::{
-    Device, Inventory, DeviceModification, CredentialsSource, device_name,
+    CredentialsSource, Device, DeviceModification, Inventory, device_name,
 };
-use nos_store::engine::{Timestamp, DeviceId, Store, StoreOptions};
+use nos_store::engine::{DeviceId, Store, StoreOptions, Timestamp};
 use proptest::prelude::*;
 
 const PROFILE: &str = "profil-wp215t";
@@ -236,10 +236,7 @@ fn set_mode(_path: &Path, _mode: u32) {}
 fn key_file(content: &str) -> (Folder, PathBuf) {
     let folder = Folder::new();
     let file = folder.path().join("cle");
-    ok(
-        std::fs::write(&file, content),
-        "écriture du fichier de clé",
-    );
+    ok(std::fs::write(&file, content), "écriture du fichier de clé");
     set_mode(&file, 0o600);
     (folder, file)
 }
@@ -284,10 +281,7 @@ fn id_secret_absent_in_plain_store() {
     let folder = Folder::new();
     let file = folder.path().join("magasin.redb");
     {
-        let store = ok(
-            Store::open(&file, StoreOptions::default()),
-            "ouvrir",
-        );
+        let store = ok(Store::open(&file, StoreOptions::default()), "ouvrir");
         let inventory = Inventory::on(&store);
         let digits = ok(encrypt(&user, &password, &key, &r1), "chiffrer");
         ok(
@@ -310,10 +304,7 @@ fn id_secret_absent_in_plain_store() {
         );
     }
     let mut forbidden: Vec<(String, Vec<u8>)> = Vec::new();
-    for (name, value) in [
-        ("utilisateur", &user),
-        ("mot de passe", &password),
-    ] {
+    for (name, value) in [("utilisateur", &user), ("mot de passe", &password)] {
         forbidden.push((format!("{name} UTF-8"), value.as_bytes().to_vec()));
         let u16le: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
         forbidden.push((format!("{name} UTF-16 LE"), u16le));
@@ -334,7 +325,9 @@ fn id_secret_absent_in_plain_store() {
         total += bytes.len();
         for (name, pattern) in &forbidden {
             assert!(
-                !bytes.windows(pattern.len()).any(|f| f == pattern.as_slice()),
+                !bytes
+                    .windows(pattern.len())
+                    .any(|f| f == pattern.as_slice()),
                 "{name} trouvé en clair dans {}",
                 path.display()
             );
@@ -343,10 +336,7 @@ fn id_secret_absent_in_plain_store() {
     assert!(total > 0, "le magasin contient des octets");
 
     // the secret is indeed kept (encrypted): reopen then decrypt
-    let store = ok(
-        Store::open(&file, StoreOptions::default()),
-        "rouvrir",
-    );
+    let store = ok(Store::open(&file, StoreOptions::default()), "rouvrir");
     let reread = ok(Inventory::on(&store).obtain(&r1), "obtenir");
     let Some(device) = reread else {
         panic!("r1 absent après réouverture");
@@ -365,7 +355,11 @@ fn id_two_different_encryptions() {
         digits.push(ok(encrypt("admin", "motdepasse", &key, &r1), "chiffrer"));
     }
     let distinct_items: HashSet<Vec<u8>> = digits.iter().map(|c| c.bytes().to_vec()).collect();
-    assert_eq!(distinct_items.len(), digits.len(), "chiffrés tous différents");
+    assert_eq!(
+        distinct_items.len(),
+        digits.len(),
+        "chiffrés tous différents"
+    );
     let nonces: HashSet<Vec<u8>> = digits
         .iter()
         .map(|c| c.bytes()[..NONCE_SIZE].to_vec())
@@ -470,10 +464,7 @@ fn id_key_absent() {
         Ok(_) => panic!("aucune clé ne devrait être trouvée"),
     };
     match &error {
-        DeviceError::AbsentMasterKey {
-            device,
-            variable,
-        } => {
+        DeviceError::AbsentMasterKey { device, variable } => {
             assert!(device.is_none(), "aucun équipement visé à ce stade");
             assert_eq!(variable, MASTER_KEY_VARIABLE);
         }
@@ -481,10 +472,7 @@ fn id_key_absent() {
     }
     assert!(error.to_string().contains(MASTER_KEY_VARIABLE));
     // and using an encrypted record fails immediately, naming the device
-    let eq = device_encrypted(
-        "r1",
-        EncryptedCredentials::from_bytes(random_bytes(48)),
-    );
+    let eq = device_encrypted("r1", EncryptedCredentials::from_bytes(random_bytes(48)));
     match Inventory::ssh_target(&eq) {
         Err(DeviceError::AbsentMasterKey { device, .. }) => {
             assert_eq!(device, Some(id("r1")));
@@ -503,10 +491,7 @@ fn id_key_invalid() {
         ("64 octets", base64(&random_bytes(64))),
         ("vide", String::new()),
         ("espaces seuls", "    ".to_owned()),
-        (
-            "caractères hors alphabet",
-            format!("{}!!!!", random("x")),
-        ),
+        ("caractères hors alphabet", format!("{}!!!!", random("x"))),
         ("espace au milieu", {
             let t = base64(&valid);
             format!("{} {}", &t[..20], &t[20..])
@@ -541,10 +526,7 @@ fn id_key_invalid() {
         "alphabet des adresses refusé"
     );
     let key_standard = ok(MasterKey::from_base64(&standard), "alphabet standard");
-    assert!(same_key(
-        &key_standard,
-        &MasterKey::from_bytes(more_slash)
-    ));
+    assert!(same_key(&key_standard, &MasterKey::from_bytes(more_slash)));
     // with or without a final "=": accepted, same key
     let expected_value = MasterKey::from_bytes(valid);
     let with = base64(&valid);
@@ -555,10 +537,7 @@ fn id_key_invalid() {
         assert!(same_key(&key, &expected_value), "{name} : même clé");
     }
     // another key is not the same
-    let other = ok(
-        MasterKey::from_base64(&base64(&random_key())),
-        "autre clé",
-    );
+    let other = ok(MasterKey::from_base64(&base64(&random_key())), "autre clé");
     assert!(!same_key(&other, &expected_value));
 }
 
@@ -577,10 +556,7 @@ fn id_key_from_variable() {
         assert!(succeeded(&output), "{}", text(&output));
         return;
     }
-    let read_data = ok(
-        MasterKey::from_environment(),
-        "clé de l'environnement",
-    );
+    let read_data = ok(MasterKey::from_environment(), "clé de l'environnement");
     assert!(same_key(&read_data, &expected_key()));
 }
 
@@ -589,10 +565,7 @@ fn id_key_from_variable() {
 fn id_key_variable_invalid_in_environment() {
     let test = "id_key_variable_invalid_in_environment";
     if !is_child(test) {
-        let output = launch_child(
-            test,
-            &[(MASTER_KEY_VARIABLE, base64(&random_bytes(31)))],
-        );
+        let output = launch_child(test, &[(MASTER_KEY_VARIABLE, base64(&random_bytes(31)))]);
         assert!(succeeded(&output), "{}", text(&output));
         return;
     }
@@ -615,10 +588,7 @@ fn id_key_from_file() {
         let output = launch_child(
             "id_key_from_file",
             &[
-                (
-                    MASTER_KEY_FILE_VARIABLE,
-                    file.display().to_string(),
-                ),
+                (MASTER_KEY_FILE_VARIABLE, file.display().to_string()),
                 (VAR_KEY_HEX, hex(&bytes)),
             ],
         );
@@ -626,7 +596,10 @@ fn id_key_from_file() {
         return;
     }
     let read_data = ok(MasterKey::from_environment(), "clé du fichier");
-    assert!(same_key(&read_data, &expected_key()), "même clé que les octets");
+    assert!(
+        same_key(&read_data, &expected_key()),
+        "même clé que les octets"
+    );
     // 0400 (read-only for the owner) is also accepted
     let path = PathBuf::from(ok(
         std::env::var(MASTER_KEY_FILE_VARIABLE),
@@ -648,10 +621,7 @@ fn id_key_file_readable_by_all_refused() {
         let output = launch_child(
             test,
             &[
-                (
-                    MASTER_KEY_FILE_VARIABLE,
-                    file.display().to_string(),
-                ),
+                (MASTER_KEY_FILE_VARIABLE, file.display().to_string()),
                 (VAR_KEY_HEX, hex(&bytes)),
             ],
         );
@@ -713,10 +683,7 @@ fn id_key_two_sources_refused() {
             test,
             &[
                 (MASTER_KEY_VARIABLE, base64(&bytes)),
-                (
-                    MASTER_KEY_FILE_VARIABLE,
-                    file.display().to_string(),
-                ),
+                (MASTER_KEY_FILE_VARIABLE, file.display().to_string()),
             ],
         );
         assert!(succeeded(&output), "{}", text(&output));
@@ -757,16 +724,14 @@ fn id_debug_and_display_without_secret() {
     );
     assert_eq!(
         format!("{plain:?}"),
-        "IdentifiantsEnClair { user: \"***\", mot_de_passe: \"***\" }"
+        "IdentifiantsEnClair { utilisateur: \"***\", mot_de_passe: \"***\" }"
     );
     assert_eq!(
         CredentialsSource::Digits(digits.clone()).to_string(),
         "identifiants chiffrés"
     );
 
-    let decryption_error = DeviceError::DecryptionImpossible {
-        device: r1.clone(),
-    };
+    let decryption_error = DeviceError::DecryptionImpossible { device: r1.clone() };
     let outputs: Vec<(&str, String)> = vec![
         ("Debug clé", format!("{key:?}")),
         ("Debug clé (joli)", format!("{key:#?}")),
@@ -989,15 +954,13 @@ fn id_secret_empty() {
     let r1 = id("r1");
     for (user, password) in [("admin", ""), ("", "motdepasse"), ("", "")] {
         match encrypt(user, password, &key, &r1) {
-            Err(DeviceError::InvalidModification {
-                device, field, ..
-            }) => {
+            Err(DeviceError::InvalidModification { device, field, .. }) => {
                 assert_eq!(device, r1);
                 assert_eq!(field, "identifiants");
             }
-            other => panic!(
-                "({user:?}, {password:?}) : ModificationInvalide attendue, reçu {other:?}"
-            ),
+            other => {
+                panic!("({user:?}, {password:?}) : ModificationInvalide attendue, reçu {other:?}")
+            }
         }
     }
     // upper bound: 1 024 bytes accepted, 1 025 refused (for each of the two fields)

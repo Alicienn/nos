@@ -33,39 +33,37 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, ExchangeObserver, DeviceSession,
+    Capabilities, ClientNetconf, Connector, DeviceSession, ExchangeObserver, NetconfConnector,
 };
-use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_data::tree::{DataTree, IdDatastore};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 use nos_devices::sync::sync_from;
-use nos_store::history_log::{LogFilter, CommitSummary};
-use nos_store::engine::{
-    ConfigStored, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
-use nos_testkit::sim_behaviors::{Trigger, Effect, OperationStep, Failure, Repetition};
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, NewCommit, Store, Timestamp};
+use nos_store::history_log::{CommitSummary, LogFilter};
+use nos_testkit::sim_behaviors::{Effect, Failure, OperationStep, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
-    ConfirmedCommitVersion,
+    Authentication as AuthSim, ConfigSimulator, ConfirmedCommitVersion, Direction, ModuleYang,
+    Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema, TagError};
+use nos_testkit::sim_store::{Datastore, LightSchema, NS_NETCONF_BASE, NodeXml, TagError};
 use nos_txn::confirmed::{
-    ConfirmationState, MarkWait, OptionsConfirmation, parse_wait_message,
-    parse_confirmation_message_in_progress, cancel, confirm, confirmations_state,
-    wait_message, confirmation_in_progress_message, extend,
+    ConfirmationState, MarkWait, OptionsConfirmation, cancel, confirm,
+    confirmation_in_progress_message, confirmations_state, extend,
+    parse_confirmation_message_in_progress, parse_wait_message, wait_message,
 };
 use nos_txn::errors::TxnError;
+use nos_txn::locks::LockManager;
 use nos_txn::plan::ModificationTarget;
 use nos_txn::tracked::{BrandKind, IdTransaction, UnfinishedTransaction, parse_message};
 use nos_txn::transaction::{
-    TransactionContext, DeviceProvider, DeviceBrandKind, Clock, IssueResumption,
-    OptionsTransaction, TransactionReport, TransactionResult, Transaction,
-    parse_device_message, resume_transactions, multiple_unfinished_transactions,
+    Clock, DeviceBrandKind, DeviceProvider, IssueResumption, OptionsTransaction, Transaction,
+    TransactionContext, TransactionReport, TransactionResult, multiple_unfinished_transactions,
+    parse_device_message, resume_transactions,
 };
-use nos_txn::locks::LockManager;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const NS: &str = "urn:nos:wp217t";
 const MODULE_NAME: &str = "nos-wp217t";
@@ -264,7 +262,8 @@ impl TestClock {
     }
 
     fn advance(&self, duration: Duration) {
-        self.0.fetch_add(duration.as_millis() as u64, Ordering::SeqCst);
+        self.0
+            .fetch_add(duration.as_millis() as u64, Ordering::SeqCst);
     }
 }
 
@@ -549,7 +548,11 @@ fn failure_step(operation: &str, step: OperationStep, effect: Effect) -> Failure
 /// Consumes the first `commit` received (the provisional confirmed commit) without changing anything: the next
 /// failure on `commit` therefore targets the confirmation.
 fn ignore_first_commit() -> Failure {
-    failure_step("commit", OperationStep::Received, Effect::Timeout(Duration::ZERO))
+    failure_step(
+        "commit",
+        OperationStep::Received,
+        Effect::Timeout(Duration::ZERO),
+    )
 }
 
 /// `<rpc-error>` at each occurrence of the operation (only once).
@@ -621,12 +624,7 @@ impl Bench {
             )
             .with_port(port);
             ok(
-                Inventory::on(&store).add(
-                    eq,
-                    &profile_names,
-                    "alice",
-                    Timestamp(DEPARTURE_MS),
-                ),
+                Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
                 "déclaration de l'équipement",
             );
             devices.push((spec.name.clone(), spec.syncing));
@@ -645,10 +643,7 @@ impl Bench {
             }
             let id = ok(DeviceId::new(name), "identifiant");
             let eq = present(
-                ok(
-                    Inventory::on(&store).obtain(&id),
-                    "obtenir l'équipement",
-                ),
+                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
                 "équipement déclaré",
             );
             ok(
@@ -741,7 +736,10 @@ impl Bench {
         let mut t = Transaction::new_value();
         for (name, desired) in requested {
             ok(
-                t.modify(self.id(name), ModificationTarget::Wanted(self.tree(desired))),
+                t.modify(
+                    self.id(name),
+                    ModificationTarget::Wanted(self.tree(desired)),
+                ),
                 "modifier",
             );
         }
@@ -1129,10 +1127,7 @@ fn mark_of(message: &str) -> Option<Mark> {
         });
     }
     parse_message(message).map(|m| match m.kind {
-        BrandKind::Begin { device, .. } => Mark::Begin {
-            id: m.id,
-            device,
-        },
+        BrandKind::Begin { device, .. } => Mark::Begin { id: m.id, device },
         BrandKind::Success => Mark::Success { id: m.id },
         BrandKind::Failure { effect } => Mark::GlobalFailure { id: m.id, effect },
         BrandKind::Closure { reason } => Mark::GlobalClosure { id: m.id, reason },
@@ -1187,9 +1182,7 @@ impl Bench {
         self.marks()
             .into_iter()
             .filter(|m| match m {
-                Mark::DeviceFailure { id: i, .. } | Mark::DeviceClosure { id: i, .. } => {
-                    *i == id
-                }
+                Mark::DeviceFailure { id: i, .. } | Mark::DeviceClosure { id: i, .. } => *i == id,
                 _ => false,
             })
             .collect()
@@ -1233,9 +1226,7 @@ fn assert_all_to_copy(bench: &Bench, names: &[&str]) {
 /// The pair (error, step) of a `DeviceFailure`.
 fn _device_failure(e: &TxnError) -> (&DeviceId, &str) {
     match e {
-        TxnError::DeviceFailure {
-            device, step, ..
-        } => (device, step.as_str()),
+        TxnError::DeviceFailure { device, step, .. } => (device, step.as_str()),
         other => panic!("EchecEquipement attendue, obtenu {other:?}"),
     }
 }
@@ -1308,10 +1299,7 @@ async fn launch(
     let plan = ok(txn.schedule(&ctx, &options), "plan");
     let report = succeeded(txn.apply(&ctx, &plan, &options).await);
     match report.outcome {
-        TransactionResult::Waiting {
-            until,
-            persist_id,
-        } => Launch {
+        TransactionResult::Waiting { until, persist_id } => Launch {
             id: txn.id(),
             token: persist_id,
             until,
@@ -1350,12 +1338,11 @@ fn restart_from_zero(bench: &Bench) {
 
 /// All the "closing" marks of a device for the transaction, with their reason.
 fn closures_of(bench: &Bench, id: IdTransaction) -> Vec<(String, String)> {
-    bench.ends_of(id)
+    bench
+        .ends_of(id)
         .into_iter()
         .filter_map(|m| match m {
-            Mark::DeviceClosure {
-                device, reason, ..
-            } => Some((device, reason)),
+            Mark::DeviceClosure { device, reason, .. } => Some((device, reason)),
             _ => None,
         })
         .collect()
@@ -1374,7 +1361,8 @@ async fn wait_locks_released(bench: &'static Bench, names: &[&str]) {
 
 /// Last commit message that reads like a waiting marker.
 fn wait_markers(bench: &Bench) -> Vec<(CommitSummary, MarkWait)> {
-    bench.commits()
+    bench
+        .commits()
         .into_iter()
         .filter_map(|c| parse_wait_message(&c.message).map(|m| (c, m)))
         .collect()
@@ -1604,10 +1592,7 @@ async fn confirmed_expires_without_confirmation() {
 
     // the next command finds by read-back and closes
     let ctx = bench.ctx_new();
-    let report = ok(
-        resume_transactions(&ctx, "alice", false).await,
-        "reprise",
-    );
+    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise");
     let t = present(
         report.transactions.iter().find(|t| t.id == l.id),
         "transaction reprise",
@@ -1646,10 +1631,7 @@ async fn confirmed_abrupt_stop_timeout_passed() {
     // abrupt stop: nothing of the process remains; the deadline passes while it is stopped
     bench.advance(seconds(700));
     let ctx = bench.ctx_new();
-    let report = ok(
-        resume_transactions(&ctx, "alice", false).await,
-        "reprise",
-    );
+    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise");
     let t = present(
         report.transactions.iter().find(|t| t.id == l.id),
         "transaction reprise",
@@ -1678,10 +1660,7 @@ async fn confirmed_device_unreachable_at_finding() {
     bench.advance(seconds(601));
     bench.limit_connections("r2", 0);
     let ctx = bench.ctx_new();
-    let report = ok(
-        resume_transactions(&ctx, "alice", false).await,
-        "reprise",
-    );
+    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise");
     let t = present(
         report.transactions.iter().find(|t| t.id == l.id),
         "transaction reprise",
@@ -1713,10 +1692,7 @@ async fn confirmed_device_unreachable_at_finding() {
 
     // the device comes back: a new resume closes it
     bench.render_reachable("r2");
-    let report = ok(
-        resume_transactions(&ctx, "alice", false).await,
-        "reprise 2",
-    );
+    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise 2");
     assert!(report.transactions.iter().any(|t| t.id == l.id));
     assert!(bench.unfinished().is_empty());
     assert_eq!(closures_of(bench, l.id).len(), 2);
@@ -1746,10 +1722,7 @@ async fn confirmed_device_does_not_return_alone() {
         "r2 ignore son minuteur"
     );
     let ctx = bench.ctx_new();
-    let report = ok(
-        resume_transactions(&ctx, "alice", false).await,
-        "reprise",
-    );
+    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise");
     let t = present(
         report.transactions.iter().find(|t| t.id == l.id),
         "transaction reprise",
@@ -1784,13 +1757,11 @@ async fn confirmed_resumption_manual_change_refused() {
 
     bench.advance(seconds(601));
     // someone changes r1 by hand after the automatic rollback
-    bench.sim("r1")
+    bench
+        .sim("r1")
         .replace_config(Datastore::Running, config_of("manuelle"));
     let ctx = bench.ctx_new();
-    let report = ok(
-        resume_transactions(&ctx, "alice", false).await,
-        "reprise",
-    );
+    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise");
     assert!(
         report
             .manual_changes
@@ -2028,7 +1999,8 @@ async fn confirmed_confirmation_verifies_reread_config() {
     let l = launch(bench, &["r1", "r2"], None, None, "").await;
 
     // someone changes r1 by hand during the wait: the re-read configuration is no longer that of the plan
-    bench.sim("r1")
+    bench
+        .sim("r1")
         .replace_config(Datastore::Running, config_of("modif-manuelle"));
     bench.advance(seconds(100));
     let ctx = bench.ctx_new();
@@ -2266,10 +2238,7 @@ async fn confirmed_rejects_device_in_1_0_only() {
     };
     let bench = Bench::create(
         ids,
-        vec![
-            Spec::new("r1", Kind::A),
-            Spec::new("r2", Kind::V10),
-        ],
+        vec![Spec::new("r1", Kind::A), Spec::new("r2", Kind::V10)],
     )
     .await;
     let txn = bench.transaction(&[
@@ -2378,8 +2347,7 @@ async fn confirmed_two_waits_on_disjoint_devices() {
 // exigence: NSO-TXN-HORSBANDE-01, RFC6241-8.4.1-SHOULD-1
 #[tokio::test]
 async fn confirmed_device_pending_refuses_another_transaction() {
-    let Some(ids) = parent_or_child("confirmed_device_pending_refuses_another_transaction")
-    else {
+    let Some(ids) = parent_or_child("confirmed_device_pending_refuses_another_transaction") else {
         return;
     };
     let bench = Bench::create(ids, specs_a(3)).await;
@@ -2495,7 +2463,8 @@ async fn confirmed_stop_during_confirmation_then_replay() {
     assert_eq!(waits.len(), 1);
     assert_eq!(waits[0].state, ConfirmationState::InConfirmation);
     assert!(
-        bench.commits()
+        bench
+            .commits()
             .iter()
             .any(|c| parse_confirmation_message_in_progress(&c.message)
                 == Some((l.id, l.token.clone()))),
@@ -2528,18 +2497,14 @@ async fn confirmed_stop_during_confirmation_then_replay() {
 // exigence: BRIEF-TEST-6, BRIEF-PRUD-1
 #[tokio::test]
 async fn confirmed_stop_during_confirmation_then_resume() {
-    let Some(ids) = parent_or_child("confirmed_stop_during_confirmation_then_resume")
-    else {
+    let Some(ids) = parent_or_child("confirmed_stop_during_confirmation_then_resume") else {
         return;
     };
     let (bench, l) = stop_during_confirmation(ids).await;
 
     // the resume treats the interrupted confirmation as an interrupted transaction: copy
     let ctx = bench.ctx_new();
-    let report = ok(
-        resume_transactions(&ctx, "alice", false).await,
-        "reprise",
-    );
+    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise");
     let t = present(
         report.transactions.iter().find(|t| t.id == l.id),
         "transaction reprise",
@@ -2606,10 +2571,7 @@ async fn confirmed_stop_during_launch_resumption() {
     // the process has restarted; the deadline passes; the resume brings everything back to the copy
     bench.advance(seconds(601));
     let ctx = bench.ctx_new();
-    ok(
-        resume_transactions(&ctx, "alice", false).await,
-        "reprise",
-    );
+    ok(resume_transactions(&ctx, "alice", false).await, "reprise");
     assert!(bench.unfinished().is_empty());
     assert!(state(bench).is_empty());
     assert_all_to_copy(bench, &["r1", "r2"]);
@@ -2618,8 +2580,7 @@ async fn confirmed_stop_during_launch_resumption() {
 // exigence: RFC6241-8.4.1-MUST-3, BRIEF-TRACE-1
 #[tokio::test]
 async fn confirmed_marker_wait_written_before_first_confirmed_commit() {
-    let Some(ids) =
-        parent_or_child("confirmed_marker_wait_written_before_first_confirmed_commit")
+    let Some(ids) = parent_or_child("confirmed_marker_wait_written_before_first_confirmed_commit")
     else {
         return;
     };
@@ -2682,11 +2643,7 @@ async fn confirmed_state_sorted_by_deadline() {
     };
     let waits = state(bench);
     assert_eq!(order(&waits), [t2.id, t3.id, t1.id]);
-    assert!(
-        waits
-            .iter()
-            .all(|c| c.state == ConfirmationState::Waiting)
-    );
+    assert!(waits.iter().all(|c| c.state == ConfirmationState::Waiting));
 
     // T2 is due: flagged, without changing anything
     bench.advance(seconds(150));

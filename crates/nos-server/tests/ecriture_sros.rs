@@ -9,12 +9,12 @@ use nos_north::cli_interactive::session::SessionCli;
 use nos_north::errors::NorthError;
 use nos_north::netconf_server::session::TerminalParameters;
 use nos_north::tls::{
-    Authenticator, Core, ListenersContext, Identity, InfoSession, ListenerLimits, Method, Listener,
+    Authenticator, Core, Identity, InfoSession, Listener, ListenerLimits, ListenersContext, Method,
 };
-use nos_server::assembly::{ServerCore, Server};
+use nos_server::assembly::{Server, ServerCore};
 use nos_server::config::Configuration;
 use nos_store::engine::Timestamp;
-use nos_testkit::sim_netconf::{ConfigSimulator, ModuleYang, SimulatorHandle, Simulator};
+use nos_testkit::sim_netconf::{ConfigSimulator, ModuleYang, Simulator, SimulatorHandle};
 use nos_testkit::sim_sros::{MODULE_NOKIA_CONF_TEST, config_sros};
 use nos_testkit::sim_store::{Datastore, NodeXml};
 use nos_yang::context::{ContextBuilder, FormatSource};
@@ -71,8 +71,10 @@ struct BancSros {
 impl BancSros {
     async fn new() -> BancSros {
         let number_value = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
-        let folder =
-            std::env::temp_dir().join(format!("nos-ecriture-sros-{}-{number_value}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!(
+            "nos-ecriture-sros-{}-{number_value}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&folder).unwrap_or_else(|error| panic!("test directory: {error}"));
 
         let user = "CARGO_PKG_NAME";
@@ -89,8 +91,7 @@ impl BancSros {
             text: MODULE_NOKIA_CONF_TEST.to_owned(),
         });
         sim_config.config_initial = Some(Arc::new(
-            NodeXml::parse(INITIAL_XML)
-                .unwrap_or_else(|error| panic!("initial config: {error}")),
+            NodeXml::parse(INITIAL_XML).unwrap_or_else(|error| panic!("initial config: {error}")),
         ));
         let simulator = Simulator::start(sim_config)
             .await
@@ -141,19 +142,24 @@ impl BancSros {
             folder,
         };
         bench.command("configure").await;
-        bench.command("devices device sros1 address 127.0.0.1")
+        bench
+            .command("devices device sros1 address 127.0.0.1")
             .await;
-        bench.command(&format!(
-            "devices device sros1 port {}",
-            bench.simulator.address().port()
-        ))
-        .await;
-        bench.command("devices device sros1 profil nokia-sros")
+        bench
+            .command(&format!(
+                "devices device sros1 port {}",
+                bench.simulator.address().port()
+            ))
             .await;
-        bench.command("devices device sros1 identifiants CARGO_PKG_NAME CARGO_MANIFEST_DIR")
+        bench
+            .command("devices device sros1 profil nokia-sros")
+            .await;
+        bench
+            .command("devices device sros1 identifiants CARGO_PKG_NAME CARGO_MANIFEST_DIR")
             .await;
         bench.command("commit").await;
-        bench.command("devices device sros1 ssh fetch-host-keys")
+        bench
+            .command("devices device sros1 ssh fetch-host-keys")
             .await;
         bench.command("devices device sros1 sync-from").await;
         bench
@@ -184,18 +190,15 @@ fn running(sim: &SimulatorHandle) -> String {
 async fn esros_apercu_montre_l_edit_config_candidate_sans_rien_envoyer() {
     let mut bench = BancSros::new().await;
     let journal_before = bench.simulator.log();
-    bench.command("devices device sros1 config configure system location revised")
+    bench
+        .command("devices device sros1 config configure system location revised")
         .await;
     let output = bench.command("commit dry-run").await;
     assert!(
         output.contains("edit-config") && output.contains("candidate"),
         "dry-run: {output:?}"
     );
-    assert_eq!(
-        bench.simulator.log(),
-        journal_before,
-        "dry-run made no RPC"
-    );
+    assert_eq!(bench.simulator.log(), journal_before, "dry-run made no RPC");
     assert!(running(&bench.simulator).contains("test-lab"));
 }
 
@@ -203,7 +206,8 @@ async fn esros_apercu_montre_l_edit_config_candidate_sans_rien_envoyer() {
 #[tokio::test]
 async fn esros_commit_ecrit_dans_candidate_puis_commit_et_la_config_courante_change() {
     let mut bench = BancSros::new().await;
-    bench.command("devices device sros1 config configure system location revised")
+    bench
+        .command("devices device sros1 config configure system location revised")
         .await;
     let output = bench.command("commit").await;
     let received: Vec<String> = bench
@@ -241,8 +245,7 @@ async fn esros_modification_hors_bande_detectee_puis_sync_from_remet_en_phase() 
     let mut bench = BancSros::new().await;
     let changed = NodeXml::parse(&INITIAL_XML.replace("test-lab", "out-of-band"))
         .unwrap_or_else(|error| panic!("changed config: {error}"));
-    bench.simulator
-        .replace_config(Datastore::Running, changed);
+    bench.simulator.replace_config(Datastore::Running, changed);
     let before = bench.command("devices device sros1 check-sync").await;
     let compare = bench.command("devices device sros1 compare-config").await;
     bench.command("devices device sros1 sync-from").await;
@@ -261,7 +264,8 @@ async fn esros_modification_hors_bande_detectee_puis_sync_from_remet_en_phase() 
 #[tokio::test]
 async fn esros_retour_arriere_restaure_la_config_et_check_sync_vert() {
     let mut bench = BancSros::new().await;
-    bench.command("devices device sros1 config configure system location revised")
+    bench
+        .command("devices device sros1 config configure system location revised")
         .await;
     bench.command("commit").await;
     let rollback = bench.command("rollback configuration 1").await;
@@ -279,14 +283,16 @@ async fn esros_retour_arriere_restaure_la_config_et_check_sync_vert() {
 async fn esros_refus_de_l_equipement_laisse_tout_inchange() {
     let mut bench = BancSros::new().await;
     let before = running(&bench.simulator);
-    bench.command("devices device sros1 config configure system location refused")
+    bench
+        .command("devices device sros1 config configure system location refused")
         .await;
     let output = bench.command("commit").await;
     let after = running(&bench.simulator);
     assert!(output.contains("Erreur :"), "device refusal: {output:?}");
     assert_eq!(after, before, "failed write changed running");
     assert!(
-        bench.simulator
+        bench
+            .simulator
             .log()
             .iter()
             .any(|message| message.xml.contains("discard-changes"))
@@ -297,11 +303,13 @@ async fn esros_refus_de_l_equipement_laisse_tout_inchange() {
 #[tokio::test]
 async fn esros_suppression_utilise_l_operation_du_profil() {
     let mut bench = BancSros::new().await;
-    bench.command("no devices device sros1 config configure router Base interface lo0")
+    bench
+        .command("no devices device sros1 config configure router Base interface lo0")
         .await;
     bench.command("commit").await;
     assert!(
-        bench.simulator
+        bench
+            .simulator
             .log()
             .iter()
             .any(|message| message.xml.contains("operation=\"delete\""))

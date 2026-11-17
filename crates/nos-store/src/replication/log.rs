@@ -13,12 +13,11 @@ const MEMORY_CAP_J8: usize = 570_425_344;
 const EXTENSION_CAP: usize = 4_194_304;
 
 use crate::{
+    engine::{
+        ApplicationResult, CommitNumber, DeviceChange, NewCommit, Operation, ReplicatedWrite, Store,
+    },
     errors::StorageError,
     format::SchemasProvider,
-    engine::{
-        DeviceChange, ReplicatedWrite, Store, NewCommit, CommitNumber,
-        Operation, ApplicationResult,
-    },
     replication::PairConfigure,
 };
 
@@ -57,9 +56,7 @@ pub enum ReplicatedEntry {
     },
 }
 
-fn convert_changes(
-    changes: Vec<crate::format::RecordedChange>,
-) -> Vec<DeviceChange> {
+fn convert_changes(changes: Vec<crate::format::RecordedChange>) -> Vec<DeviceChange> {
     changes
         .into_iter()
         .map(|c| match c {
@@ -152,10 +149,7 @@ pub fn encode_replicated_entry(entry: &ReplicatedEntry) -> Result<Vec<u8>, Stora
             body.push(4);
             body.push(u8::from(*b));
         }
-        ReplicatedEntry::Scope {
-            version_min,
-            data,
-        } => {
+        ReplicatedEntry::Scope { version_min, data } => {
             if data.len() > EXTENSION_CAP {
                 return Err(StorageError::InsufficientSpace {
                     message: "extension Raft supérieure à 4 Mio".to_owned(),
@@ -401,9 +395,7 @@ impl RaftLog {
                     .checked_add(bytes.len() as u64)
                     .ok_or_else(|| corrupted("taille totale du journal débordée"))?;
                 if load_bytes > MEMORY_CAP_J8 as u64
-                    || options
-                        .bytes_cap
-                        .is_some_and(|cap| load_bytes > cap)
+                    || options.bytes_cap.is_some_and(|cap| load_bytes > cap)
                 {
                     return Err(StorageError::InsufficientSpace {
                         message: "journal Raft existant supérieur au plafond configuré".to_owned(),
@@ -421,7 +413,7 @@ impl RaftLog {
                     k.value(),
                     RaftLogEntry {
                         index: k.value(),
-                        term: term,
+                        term,
                         load: bytes[8..].to_vec(),
                     },
                 );
@@ -448,11 +440,17 @@ impl RaftLog {
                         b[..8].try_into().map_err(|_| corrupted("vote invalide"))?,
                     );
                     let candidate_short = u64::from_le_bytes(
-                        b[9..17].try_into().map_err(|_| corrupted("vote invalide"))?,
+                        b[9..17]
+                            .try_into()
+                            .map_err(|_| corrupted("vote invalide"))?,
                     );
                     state.vote = Some(PersistentVote {
-                        term: term,
-                        candidate: if b[8] == 1 { Some(candidate_short) } else { None },
+                        term,
+                        candidate: if b[8] == 1 {
+                            Some(candidate_short)
+                        } else {
+                            None
+                        },
                     });
                 }
             }
@@ -883,11 +881,12 @@ impl StateMachine {
                         reason: "entrée tronquée".to_owned(),
                     });
                 }
-                flow_bytes = flow_bytes.checked_add(n).ok_or_else(|| {
-                    StorageError::SnapshotInvalid {
-                        reason: "taille totale du flux débordée".to_owned(),
-                    }
-                })?;
+                flow_bytes =
+                    flow_bytes
+                        .checked_add(n)
+                        .ok_or_else(|| StorageError::SnapshotInvalid {
+                            reason: "taille totale du flux débordée".to_owned(),
+                        })?;
                 if flow_bytes > MEMORY_CAP_J8 {
                     return Err(StorageError::SnapshotInvalid {
                         reason: "flux supérieur au plafond mémoire J8".to_owned(),
@@ -1056,9 +1055,7 @@ mod tests {
         };
         let bytes = encode_replicated_entry(&join).expect("encoder adhésion");
         let decoded = decode_replicated_entry(&bytes, &context()).expect("décoder adhésion");
-        assert!(
-            matches!(decoded, ReplicatedEntry::Join { members } if members == vec![member])
-        );
+        assert!(matches!(decoded, ReplicatedEntry::Join { members } if members == vec![member]));
 
         let schema = context();
         let writing = ReplicatedEntry::Write(ReplicatedWrite {
@@ -1114,29 +1111,26 @@ mod tests {
         assert!(log.truncate_after(2).is_ok());
         assert_eq!(log.last_index().expect("dernier index"), Some(2));
         assert!(
-            log
-                .add(&[RaftLogEntry {
-                    index: 4,
-                    term: 2,
-                    load
-                }])
-                .is_err()
+            log.add(&[RaftLogEntry {
+                index: 4,
+                term: 2,
+                load
+            }])
+            .is_err()
         );
         assert!(
-            log
-                .record_vote(PersistentVote {
-                    term: 3,
-                    candidate: Some(1)
-                })
-                .is_ok()
+            log.record_vote(PersistentVote {
+                term: 3,
+                candidate: Some(1)
+            })
+            .is_ok()
         );
         assert!(
-            log
-                .record_vote(PersistentVote {
-                    term: 3,
-                    candidate: Some(2)
-                })
-                .is_err()
+            log.record_vote(PersistentVote {
+                term: 3,
+                candidate: Some(2)
+            })
+            .is_err()
         );
         assert_eq!(log.last_index_purge().expect("index purgé"), None);
     }
@@ -1172,14 +1166,12 @@ mod tests {
         user: &str,
         commit: Option<CommitNumber>,
     ) -> crate::audit::AuditEntry {
-        let actor = crate::audit::ActorIdentity::new_value(
-            user,
-            crate::audit::EntryListener::Restconf,
-        )
-        .expect("acteur")
-        .with_address("192.0.2.10".parse().ok())
-        .with_session("sess-9")
-        .expect("session");
+        let actor =
+            crate::audit::ActorIdentity::new_value(user, crate::audit::EntryListener::Restconf)
+                .expect("acteur")
+                .with_address("192.0.2.10".parse().ok())
+                .with_session("sess-9")
+                .expect("session");
         let mut evnt = crate::audit::AuditEvent::new(
             crate::engine::Timestamp(42),
             actor,
@@ -1328,11 +1320,9 @@ mod tests {
             ApplicationResult::WasApplied
         );
         assert!(store.is_read_only());
-        let audit_log = crate::audit::AuditLog::open(
-            Arc::clone(&store),
-            crate::audit::ConfigAudit::default(),
-        )
-        .expect("ouvrir audit");
+        let audit_log =
+            crate::audit::AuditLog::open(Arc::clone(&store), crate::audit::ConfigAudit::default())
+                .expect("ouvrir audit");
         let proof = audit_log.verify_chain(None).expect("verify");
         assert_eq!(proof.last_index, 2);
         assert_eq!(proof.fingerprint_head, a2.fingerprint);
@@ -1365,10 +1355,7 @@ mod tests {
             machine.apply(1, &invalid),
             Err(StorageError::Corrupted { .. })
         ));
-        assert_eq!(
-            store.last_commit().expect("dernier"),
-            Some(CommitNumber(1))
-        );
+        assert_eq!(store.last_commit().expect("dernier"), Some(CommitNumber(1)));
         assert_eq!(
             store
                 .read_auxiliary("file", "k")
@@ -1443,10 +1430,7 @@ mod tests {
             Arc::new(schema) as Arc<dyn SchemasProvider>,
         )
         .install_snapshot(flow);
-        assert!(matches!(
-            outcome,
-            Err(StorageError::UnknownDevice { .. })
-        ));
+        assert!(matches!(outcome, Err(StorageError::UnknownDevice { .. })));
         assert_eq!(target.last_commit().expect("dernier"), None);
         assert!(target.records().expect("fiches").is_empty());
     }

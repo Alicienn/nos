@@ -17,17 +17,17 @@
 
 use std::sync::Arc;
 
-use nos_data::tree::DataTree;
 use nos_data::path::DataPath;
-use nos_yang::context::{YangContext, SchemaFingerprint};
+use nos_data::tree::DataTree;
+use nos_yang::context::{SchemaFingerprint, YangContext};
 
+use crate::engine::{
+    CommitNumber, DeviceId, LOG_TABLE, Snapshot, Store, TABLE_VERSIONS, Timestamp,
+};
 use crate::errors::StorageError;
 use crate::format::{
-    RecordedChange, SchemasProvider, decode_device_changes, decoder_config,
-    decode_entry_with_annexes, decode_summary,
-};
-use crate::engine::{
-    Timestamp, DeviceId, Snapshot, Store, CommitNumber, LOG_TABLE, TABLE_VERSIONS,
+    RecordedChange, SchemasProvider, decode_device_changes, decode_entry_with_annexes,
+    decode_summary, decoder_config,
 };
 
 /// Filter on [`Store::log`]. All fields at `None`: the whole log.
@@ -223,22 +223,22 @@ impl Snapshot<'_> {
             }
         };
 
-        let table_log = self
-            .transaction_read()
-            .open_table(LOG_TABLE)
-            .map_err(|e| StorageError::Engine {
-                message: format!("accès table journal : {e}"),
-            })?;
+        let table_log =
+            self.transaction_read()
+                .open_table(LOG_TABLE)
+                .map_err(|e| StorageError::Engine {
+                    message: format!("accès table journal : {e}"),
+                })?;
 
         let mut outcome = Vec::new();
 
         if let Some(ref eq) = filter.device {
-            let table_versions = self
-                .transaction_read()
-                .open_table(TABLE_VERSIONS)
-                .map_err(|e| StorageError::Engine {
-                    message: format!("accès table versions : {e}"),
-                })?;
+            let table_versions =
+                self.transaction_read()
+                    .open_table(TABLE_VERSIONS)
+                    .map_err(|e| StorageError::Engine {
+                        message: format!("accès table versions : {e}"),
+                    })?;
 
             let range = table_versions
                 .range((eq.as_str(), min_commit)..=(eq.as_str(), last))
@@ -258,13 +258,11 @@ impl Snapshot<'_> {
                     reason: e.to_string(),
                 })?;
                 let (_, number) = cle_guard.value();
-                let val_guard = table_log
-                    .get(number)
-                    .map_err(|e| StorageError::Corrupted {
-                        table: "journal".to_owned(),
-                        key: number.to_string(),
-                        reason: e.to_string(),
-                    })?;
+                let val_guard = table_log.get(number).map_err(|e| StorageError::Corrupted {
+                    table: "journal".to_owned(),
+                    key: number.to_string(),
+                    reason: e.to_string(),
+                })?;
                 let val = val_guard.ok_or_else(|| StorageError::Corrupted {
                     table: "journal".to_owned(),
                     key: number.to_string(),
@@ -284,13 +282,14 @@ impl Snapshot<'_> {
                 outcome.push(summary);
             }
         } else {
-            let range = table_log.range(min_commit..=last).map_err(|e| {
-                StorageError::Corrupted {
-                    table: "journal".to_owned(),
-                    key: "journal".to_owned(),
-                    reason: e.to_string(),
-                }
-            })?;
+            let range =
+                table_log
+                    .range(min_commit..=last)
+                    .map_err(|e| StorageError::Corrupted {
+                        table: "journal".to_owned(),
+                        key: "journal".to_owned(),
+                        reason: e.to_string(),
+                    })?;
 
             for item in range.rev() {
                 if filter.limit.is_some_and(|lim| outcome.len() >= lim) {
@@ -339,12 +338,12 @@ impl Snapshot<'_> {
             return Ok(None);
         }
 
-        let table_log = self
-            .transaction_read()
-            .open_table(LOG_TABLE)
-            .map_err(|e| StorageError::Engine {
-                message: format!("accès table journal : {e}"),
-            })?;
+        let table_log =
+            self.transaction_read()
+                .open_table(LOG_TABLE)
+                .map_err(|e| StorageError::Engine {
+                    message: format!("accès table journal : {e}"),
+                })?;
 
         let val_opt = table_log
             .get(number_value.0)
@@ -533,12 +532,11 @@ impl Snapshot<'_> {
 
         // 3. Replay the deltas forward (from oldest to most recent)
         if !deltas_to_replay.is_empty() {
-            let table_log = self
-                .transaction_read()
-                .open_table(LOG_TABLE)
-                .map_err(|e| StorageError::Engine {
+            let table_log = self.transaction_read().open_table(LOG_TABLE).map_err(|e| {
+                StorageError::Engine {
                     message: format!("accès table journal : {e}"),
-                })?;
+                }
+            })?;
 
             deltas_to_replay.reverse();
 
@@ -835,8 +833,7 @@ impl Store {
         filter: &TimeFilter,
         schemas: &dyn SchemasProvider,
     ) -> Result<Vec<PathChange>, StorageError> {
-        self.reading()?
-            .history_path(device, path, filter, schemas)
+        self.reading()?.history_path(device, path, filter, schemas)
     }
 
     /// Fingerprint of the schema with which the config of `device` was written **at version**
@@ -881,18 +878,20 @@ impl Snapshot<'_> {
         let Some(last) = self.last_commit()? else {
             return Ok(None);
         };
-        let table = self
-            .transaction_read()
-            .open_table(LOG_TABLE)
-            .map_err(|e| StorageError::Engine {
-                message: format!("accès table journal pour version temporelle : {e}"),
-            })?;
+        let table =
+            self.transaction_read()
+                .open_table(LOG_TABLE)
+                .map_err(|e| StorageError::Engine {
+                    message: format!("accès table journal pour version temporelle : {e}"),
+                })?;
         for number_value in (1..=last.0).rev() {
-            let entry = table.get(number_value).map_err(|e| StorageError::Corrupted {
-                table: "journal".to_owned(),
-                key: number_value.to_string(),
-                reason: e.to_string(),
-            })?;
+            let entry = table
+                .get(number_value)
+                .map_err(|e| StorageError::Corrupted {
+                    table: "journal".to_owned(),
+                    key: number_value.to_string(),
+                    reason: e.to_string(),
+                })?;
             let entry = entry.ok_or_else(|| StorageError::Corrupted {
                 table: "journal".to_owned(),
                 key: number_value.to_string(),
@@ -938,23 +937,25 @@ impl Snapshot<'_> {
         let Some(last) = self.last_commit()? else {
             return Ok(Vec::new());
         };
-        let table = self
-            .transaction_read()
-            .open_table(LOG_TABLE)
-            .map_err(|e| StorageError::Engine {
-                message: format!("accès table journal pour recherche temporelle : {e}"),
-            })?;
+        let table =
+            self.transaction_read()
+                .open_table(LOG_TABLE)
+                .map_err(|e| StorageError::Engine {
+                    message: format!("accès table journal pour recherche temporelle : {e}"),
+                })?;
         let bound = filter
             .prior
             .map(|n| n.0.min(last.0.saturating_add(1)))
             .unwrap_or(last.0.saturating_add(1));
         let mut outcome = Vec::new();
         for number_value in (1..bound).rev() {
-            let entry = table.get(number_value).map_err(|e| StorageError::Corrupted {
-                table: "journal".to_owned(),
-                key: number_value.to_string(),
-                reason: e.to_string(),
-            })?;
+            let entry = table
+                .get(number_value)
+                .map_err(|e| StorageError::Corrupted {
+                    table: "journal".to_owned(),
+                    key: number_value.to_string(),
+                    reason: e.to_string(),
+                })?;
             let entry = entry.ok_or_else(|| StorageError::Corrupted {
                 table: "journal".to_owned(),
                 key: number_value.to_string(),
@@ -1006,7 +1007,10 @@ impl Snapshot<'_> {
             limit: Some(1),
             ..TimeFilter::default()
         };
-        Ok(self.versions_between(&filter)?.first().map(|r| r.number_value))
+        Ok(self
+            .versions_between(&filter)?
+            .first()
+            .map(|r| r.number_value))
     }
 
     /// Same as [`Store::read_version_a`], on the frozen state.
@@ -1118,8 +1122,10 @@ impl Snapshot<'_> {
                 let schema = if let Some(schema) = schema_config {
                     schema
                 } else if removes && summary.number_value.0 > 1 {
-                    let Some(fingerprint) = self
-                        .fingerprint_schema_version(device, CommitNumber(summary.number_value.0 - 1))?
+                    let Some(fingerprint) = self.fingerprint_schema_version(
+                        device,
+                        CommitNumber(summary.number_value.0 - 1),
+                    )?
                     else {
                         continue;
                     };
@@ -1140,13 +1146,17 @@ impl Snapshot<'_> {
                 }
                 let before_tree = if summary.number_value.0 <= 1 {
                     Some(DataTree::new(Arc::clone(&schema)))
-                } else if let Some(fingerprint) =
-                    self.fingerprint_schema_version(device, CommitNumber(summary.number_value.0 - 1))?
+                } else if let Some(fingerprint) = self
+                    .fingerprint_schema_version(device, CommitNumber(summary.number_value.0 - 1))?
                 {
                     let schema_before = schemas
                         .schema(fingerprint)
                         .ok_or(StorageError::SchemaAbsent { fingerprint })?;
-                    self.read_version(device, CommitNumber(summary.number_value.0 - 1), &schema_before)?
+                    self.read_version(
+                        device,
+                        CommitNumber(summary.number_value.0 - 1),
+                        &schema_before,
+                    )?
                 } else {
                     None
                 };
@@ -1155,10 +1165,8 @@ impl Snapshot<'_> {
                 } else {
                     self.read_version(device, summary.number_value, &schema)?
                 };
-                let before_tree =
-                    before_tree.unwrap_or_else(|| DataTree::new(Arc::clone(&schema)));
-                let after_tree =
-                    after_tree.unwrap_or_else(|| DataTree::new(Arc::clone(&schema)));
+                let before_tree = before_tree.unwrap_or_else(|| DataTree::new(Arc::clone(&schema)));
+                let after_tree = after_tree.unwrap_or_else(|| DataTree::new(Arc::clone(&schema)));
                 let e_before = crate::fingerprints::fingerprint_tree(&before_tree, path);
                 let e_after = crate::fingerprints::fingerprint_tree(&after_tree, path);
                 if e_before != e_after {
@@ -1245,12 +1253,11 @@ fn fingerprint_schema_version(
         };
         match brand {
             0 => {
-                let log = view
-                    .transaction_read()
-                    .open_table(LOG_TABLE)
-                    .map_err(|e| StorageError::Engine {
+                let log = view.transaction_read().open_table(LOG_TABLE).map_err(|e| {
+                    StorageError::Engine {
                         message: format!("accès table journal : {e}"),
-                    })?;
+                    }
+                })?;
                 let entry = log
                     .get(commit)
                     .map_err(|e| StorageError::Corrupted {
@@ -1291,10 +1298,7 @@ fn fingerprint_schema_version(
     Ok(None)
 }
 
-fn fingerprint_config(
-    bytes: &[u8],
-    device: &DeviceId,
-) -> Result<SchemaFingerprint, StorageError> {
+fn fingerprint_config(bytes: &[u8], device: &DeviceId) -> Result<SchemaFingerprint, StorageError> {
     let reason = |reason: &str| StorageError::Corrupted {
         table: "versions".to_owned(),
         key: device.to_string(),
@@ -1329,13 +1333,14 @@ fn fingerprint_change_log(
     device: &DeviceId,
 ) -> Result<Option<SchemaFingerprint>, StorageError> {
     let summary = decode_summary(bytes)?;
-    let body = bytes
-        .get(6..bytes.len().saturating_sub(4))
-        .ok_or_else(|| StorageError::Corrupted {
-            table: "journal".to_owned(),
-            key: summary.number_value.to_string(),
-            reason: "encadrement invalide".to_owned(),
-        })?;
+    let body =
+        bytes
+            .get(6..bytes.len().saturating_sub(4))
+            .ok_or_else(|| StorageError::Corrupted {
+                table: "journal".to_owned(),
+                key: summary.number_value.to_string(),
+                reason: "encadrement invalide".to_owned(),
+            })?;
     let mut pos = 16usize;
     for _ in 0..2 {
         let length = read_u32_body(body, &mut pos).ok_or_else(|| StorageError::Corrupted {
@@ -1404,13 +1409,11 @@ fn fingerprint_change_log(
                         reason: "bloc de config tronqué".to_owned(),
                     })?;
                 if target == device.as_str() {
-                    let block = body
-                        .get(pos..end)
-                        .ok_or_else(|| StorageError::Corrupted {
-                            table: "journal".to_owned(),
-                            key: summary.number_value.to_string(),
-                            reason: "bloc de config invalide".to_owned(),
-                        })?;
+                    let block = body.get(pos..end).ok_or_else(|| StorageError::Corrupted {
+                        table: "journal".to_owned(),
+                        key: summary.number_value.to_string(),
+                        reason: "bloc de config invalide".to_owned(),
+                    })?;
                     let mut p = usize::from(block.first() == Some(&1));
                     if block.first() == Some(&1) {
                         p += 8;
@@ -1429,8 +1432,7 @@ fn fingerprint_change_log(
                             key: summary.number_value.to_string(),
                             reason: "étiquette de config tronquée".to_owned(),
                         })?;
-                    if block.get(p..label_end)
-                        != Some(crate::format::FINGERPRINT_LABEL.as_bytes())
+                    if block.get(p..label_end) != Some(crate::format::FINGERPRINT_LABEL.as_bytes())
                     {
                         return Err(StorageError::Corrupted {
                             table: "journal".to_owned(),
@@ -1452,12 +1454,11 @@ fn fingerprint_change_log(
                 pos = end;
             }
             2 => {
-                let _ =
-                    read_body_text(body, &mut pos).ok_or_else(|| StorageError::Corrupted {
-                        table: "journal".to_owned(),
-                        key: summary.number_value.to_string(),
-                        reason: "identifiant de fiche tronqué".to_owned(),
-                    })?;
+                let _ = read_body_text(body, &mut pos).ok_or_else(|| StorageError::Corrupted {
+                    table: "journal".to_owned(),
+                    key: summary.number_value.to_string(),
+                    reason: "identifiant de fiche tronqué".to_owned(),
+                })?;
                 let present = *body.get(pos).ok_or_else(|| StorageError::Corrupted {
                     table: "journal".to_owned(),
                     key: summary.number_value.to_string(),
@@ -1541,10 +1542,10 @@ const _: fn() = || {
 mod tests {
     use super::*;
     use crate::engine::{DeviceChange, NewCommit, StoreOptions};
-    use nos_data::tree::DataTree;
-    use nos_data::path::DataPath;
     use nos_data::diff::diff;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use redb::ReadableTable;
 
     const MODULE_YANG: &str = r#"
@@ -2585,12 +2586,6 @@ module t-unit-perf {
             .expect("détail")
             .expect("commit présent");
         assert!(detail.changes.is_empty());
-        assert_eq!(
-            store
-                .log(&LogFilter::default())
-                .expect("journal")
-                .len(),
-            1
-        );
+        assert_eq!(store.log(&LogFilter::default()).expect("journal").len(), 1);
     }
 }

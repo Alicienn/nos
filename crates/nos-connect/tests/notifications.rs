@@ -8,12 +8,12 @@ use std::time::Duration;
 use nos_connect::errors::{ConnectionError, NotificationError, RpcLabel};
 use nos_connect::netconf_client::{CAP_BASE_1_0, Capabilities, Filter};
 use nos_connect::netconf_transport::{
-    FrameDecoder, TransportTimeouts, END_OF_MESSAGE, FrameMode, TransportNetconf,
+    END_OF_MESSAGE, FrameDecoder, FrameMode, TransportNetconf, TransportTimeouts,
 };
 use nos_connect::notifications::{
-    CAP_INTERLEAVE, CAP_NOTIFICATION, DateTime, SubscriptionRequest5277, NotificationEvent,
-    NETCONF_FLOW, NotificationsFlow, NotificationLimits, NotificationNetconf, SessionOpener,
-    DurableReceiver, ReconnectionSettings, SessionId,
+    CAP_INTERLEAVE, CAP_NOTIFICATION, DateTime, DurableReceiver, NETCONF_FLOW, NotificationEvent,
+    NotificationLimits, NotificationNetconf, NotificationsFlow, ReconnectionSettings, SessionId,
+    SessionOpener, SubscriptionRequest5277,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -112,7 +112,8 @@ async fn test_notification_detection_capability() {
     let capabilities =
         Capabilities::from_uris(&[CAP_NOTIFICATION.to_owned(), CAP_INTERLEAVE.to_owned()])
             .expect("URI de capacités valides");
-    let detected_all = nos_connect::notifications::NotificationCapabilities::from_capabilities(&capabilities);
+    let detected_all =
+        nos_connect::notifications::NotificationCapabilities::from_capabilities(&capabilities);
     assert!(detected_all.notification && detected_all.interleave);
 
     let (client, mut pair) = tokio::io::duplex(4096);
@@ -173,10 +174,7 @@ async fn test_notification_flow_discovery() {
     .await
     .expect("session de notification établie");
     let mut session = session;
-    let flow = session
-        .flows_available()
-        .await
-        .expect("liste des flux lue");
+    let flow = session.flows_available().await.expect("liste des flux lue");
     assert!(flow.iter().any(|f| f.name == NETCONF_FLOW));
     assert!(flow.iter().any(|f| f.name == "alarme-simulee"));
     assert!(
@@ -210,15 +208,13 @@ async fn test_notification_subtree_xpath_filters() {
     let mut out_of_filter = notification("lien", 1);
     out_of_filter.content = b"<lien xmlns=\"urn:exemple:reseau\"><etat>up</etat></lien>".to_vec();
     assert_eq!(
-        flow.publish(out_of_filter).expect("publication hors filtre"),
+        flow.publish(out_of_filter)
+            .expect("publication hors filtre"),
         0
     );
     let mut in_filter = notification("lien", 2);
     in_filter.content = b"<lien xmlns=\"urn:exemple:reseau\"><etat>down</etat></lien>".to_vec();
-    assert_eq!(
-        flow.publish(in_filter).expect("publication dans filtre"),
-        1
-    );
+    assert_eq!(flow.publish(in_filter).expect("publication dans filtre"), 1);
     let xpath = SubscriptionRequest5277 {
         filter: Some(Filter::XPath("/lien[etat='down']".to_owned())),
         ..SubscriptionRequest5277::default_value()
@@ -275,7 +271,10 @@ async fn test_notification_replay_with_complete_replay() {
         .replay(id, DateTime::from_nanos(0))
         .expect("historique disponible");
     assert_eq!(
-        replayed_entries.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+        replayed_entries
+            .iter()
+            .map(|n| n.name.as_str())
+            .collect::<Vec<_>>(),
         ["evenement-a", "evenement-b"]
     );
     let mut order = Vec::new();
@@ -319,8 +318,8 @@ async fn test_notification_stop_time_bound() {
         ..SubscriptionRequest5277::default_value()
     };
     assert!(request.verify().is_ok());
-    let xml = String::from_utf8(request.to_xml().expect("demande bornée encodable"))
-        .expect("XML UTF-8");
+    let xml =
+        String::from_utf8(request.to_xml().expect("demande bornée encodable")).expect("XML UTF-8");
     assert!(xml.contains("<stopTime>"));
     assert!(end > departure);
 
@@ -612,10 +611,7 @@ async fn test_notification_reconnection_and_resumption() {
     );
     let _ = tokio::time::timeout(Duration::from_secs(15), session_initial).await;
     let _ = tokio::time::timeout(Duration::from_secs(15), session_resumption).await;
-    receiver
-        .stop()
-        .await
-        .expect("récepteur arrêté proprement");
+    receiver.stop().await.expect("récepteur arrêté proprement");
 }
 
 // exigence: BRIEF-PERF-8, NSO-OPS-NOTIF-01
@@ -670,8 +666,8 @@ fn test_notification_document_malformed_bound() {
         ..NotificationLimits::by_default()
     };
     let too_big = vec![b'x'; limits.max_notification_size + 1];
-    let mut decoder = FrameDecoder::new(FrameMode::EndOfMessage)
-        .with_limit(limits.max_notification_size);
+    let mut decoder =
+        FrameDecoder::new(FrameMode::EndOfMessage).with_limit(limits.max_notification_size);
     let mut frame_too_big = too_big.clone();
     frame_too_big.extend_from_slice(END_OF_MESSAGE);
     assert!(matches!(
@@ -688,10 +684,7 @@ fn test_notification_document_malformed_bound() {
     ));
 
     let sensitive_marker = "MARQUEUR_CONFIDENTIEL";
-    let truncated = notification_xml(
-        "2026-11-14T12:30:45Z",
-        &format!("<lien>{sensitive_marker}"),
-    );
+    let truncated = notification_xml("2026-11-14T12:30:45Z", &format!("<lien>{sensitive_marker}"));
     let truncated_limits = NotificationLimits::by_default();
     let error =
         NotificationNetconf::parse("sim-routeur", NETCONF_FLOW, &truncated, &truncated_limits)

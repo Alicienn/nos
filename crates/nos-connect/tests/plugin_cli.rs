@@ -17,17 +17,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use nos_connect::errors::{WriteEffect, ConnectionError};
+use nos_connect::errors::{ConnectionError, WriteEffect};
 use nos_connect::plugin_cli::{
-    CliCancellation, CliPluginCapabilities, RollbackCapabilities, COMMAND_TIMEOUT_CAP, ModuleYang,
-    CliObserver, PlanCli, PluginCli, CliPluginRegistry, CliSessionRules, SessionCli,
-    SupervisedCliSession, TransportCli, apply_with_return, build_cli_plan,
-    read_isolated_config, mask_line, clean_output,
+    COMMAND_TIMEOUT_CAP, CliCancellation, CliObserver, CliPluginCapabilities, CliPluginRegistry,
+    CliSessionRules, ModuleYang, PlanCli, PluginCli, RollbackCapabilities, SessionCli,
+    SupervisedCliSession, TransportCli, apply_with_return, build_cli_plan, clean_output, mask_line,
+    read_isolated_config,
 };
-use nos_data::tree::DataTree;
+use nos_data::diff::{ChangeKind, Difference, diff};
 use nos_data::path::DataPath;
-use nos_data::diff::{Difference, ChangeKind, diff};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_data::tree::DataTree;
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 // ---------------------------------------------------------------------------------------------
 // Tools
@@ -148,10 +148,7 @@ fn diff_standard() -> Difference {
 }
 
 fn diff_with(leaf: &str, value: &str) -> Difference {
-    difference(
-        &[("hostname", "r1")],
-        &[("hostname", "r1"), (leaf, value)],
-    )
+    difference(&[("hostname", "r1")], &[("hostname", "r1"), (leaf, value)])
 }
 
 fn cfg(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -850,10 +847,7 @@ fn l01_reading_config_conformant() {
     assert_eq!(lu.size(), expected.size());
     // The display command left as is, and only it.
     assert_eq!(bench.lines(), vec!["afficher configuration"]);
-    assert_eq!(
-        texts(bench.session.log()),
-        vec!["afficher configuration"]
-    );
+    assert_eq!(texts(bench.session.log()), vec!["afficher configuration"]);
 }
 
 // exigence: BRIEF-PROD-4
@@ -892,10 +886,7 @@ fn l03_management_pagination_cli() {
             "contact noc".to_owned(),
         ];
     });
-    let output = bench
-        .session
-        .send_line("afficher configuration")
-        .expected();
+    let output = bench.session.send_line("afficher configuration").expected();
     assert!(
         !output.contains(PAGE),
         "l'invite de pagination est visible : {output:?}"
@@ -906,10 +897,7 @@ fn l03_management_pagination_cli() {
     assert!(p1 < p2 && p2 < p3, "pages dans le désordre : {output:?}");
     assert_eq!(lock(&bench.state).page_responses, 2);
     // Passing a page is not a plan line: the log keeps only the real command.
-    assert_eq!(
-        texts(bench.session.log()),
-        vec!["afficher configuration"]
-    );
+    assert_eq!(texts(bench.session.log()), vec!["afficher configuration"]);
     assert_eq!(bench.lines(), vec!["afficher configuration"]);
 
     // Same thing through the plugin: the tree read contains the three leaves.
@@ -940,10 +928,7 @@ fn l04_output_cleaned_without_echo_nor_ansi() {
                 .to_vec(),
         );
     });
-    let output = bench
-        .session
-        .send_line("afficher configuration")
-        .expected();
+    let output = bench.session.send_line("afficher configuration").expected();
     assert!(!output.contains('\x1b'), "{output:?}");
     assert!(!output.contains('\r'), "{output:?}");
     assert!(
@@ -971,10 +956,7 @@ fn l05_prompt_anchored_end_of_line() {
     });
     // The device stays silent on the command: the prepared blocks are the only ones read.
     bench.set(|e| e.silent.push("afficher".to_owned()));
-    let output = bench
-        .session
-        .send_line("afficher configuration")
-        .expected();
+    let output = bench.session.send_line("afficher configuration").expected();
     assert!(output.contains("suite"), "{output:?}");
     assert!(
         output.contains("fin"),
@@ -1001,10 +983,7 @@ fn l06_output_too_large_refused() {
     rules.max_output_size = 1024;
     let mut bench = Bench::new(rules, &[("hostname", "r1")]);
     bench.set(|e| e.bulk = Some(200));
-    let output = bench
-        .session
-        .send_line("afficher configuration")
-        .expected();
+    let output = bench.session.send_line("afficher configuration").expected();
     assert!(output.len() >= 200 && output.len() <= 1024);
 }
 
@@ -1104,7 +1083,9 @@ fn w03_command_execution_error() {
     let mut bench = Bench::purpose(&plugin);
     bench.set(|e| e.refused.push("definir description".to_owned()));
 
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::CliApplicationCancelled { plugin, .. } if plugin == NAME),
         "{err:?}"
@@ -1112,7 +1093,10 @@ fn w03_command_execution_error() {
     let (line, response, number_value) = denial(&err).expected();
     assert_eq!(line, CMD_B);
     assert!(response.contains("erreur de syntaxe"), "{response:?}");
-    assert!(number_value == 2 || number_value == 3, "numéro {number_value}");
+    assert!(
+        number_value == 2 || number_value == 3,
+        "numéro {number_value}"
+    );
     assert!(err.to_string().contains(CMD_B), "{err}");
 
     // Immediate stop: command C is never sent. The inverses of the lines sent (B then
@@ -1447,7 +1431,9 @@ fn c06_plan_with_control_character_refused_before_send() {
             "{bad_value:?} : {r:?}"
         );
         // In the complete cycle: nothing is sent, not even the preamble or the first command.
-        let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+        let err = launch(&plugin, &mut bench, &diff_standard())
+            .err()
+            .expected();
         assert!(
             matches!(&err, ConnectionError::PluginCliError { .. }),
             "{err:?}"
@@ -1505,7 +1491,9 @@ fn a01_cancel_before_send_denied() {
     let plugin = PluginTest::inverse_items();
     let mut bench = Bench::purpose(&plugin);
     bench.session.cancellation().cancel();
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert_eq!(bench.bytes_count(), 0);
     assert!(bench.session.log().is_empty());
     assert_eq!(err.effect_writing(), WriteEffect::Unchanged);
@@ -1519,7 +1507,9 @@ fn a02_cancel_in_progress_rollback_complete() {
     // The plugin lifts the cancellation right after its first command.
     plugin.cancel_after = Some((bench.session.cancellation().clone(), 1));
 
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::CliApplicationCancelled { .. }),
         "{err:?}"
@@ -1568,7 +1558,9 @@ fn a04_write_deadline_exceeded_rollback_proceeds_anyway() {
     rules.write_deadline = Duration::from_millis(400);
     let mut bench = Bench::new(rules, &[("hostname", "r1")]);
 
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::CliApplicationCancelled { .. }),
         "{err:?}"
@@ -1594,9 +1586,7 @@ fn d01_wait_timeout_bounded_by_core() {
     assert_eq!(rules.command_timeout, COMMAND_TIMEOUT_CAP);
 
     let mut bench = Bench::new(rules, &[]);
-    let r = bench
-        .session
-        .wait_prompt("x#", Duration::from_secs(86_400));
+    let r = bench.session.wait_prompt("x#", Duration::from_secs(86_400));
     assert!(
         matches!(&r, Err(ConnectionError::TimeoutExceeded { .. })),
         "{r:?}"
@@ -1613,9 +1603,7 @@ fn d01_wait_timeout_bounded_by_core() {
 
     // A shorter request from the plugin is respected.
     let mut bench = Bench::new(CliSessionRules::by_default(PROMPT), &[]);
-    let r = bench
-        .session
-        .wait_prompt("x#", Duration::from_millis(50));
+    let r = bench.session.wait_prompt("x#", Duration::from_millis(50));
     assert!(
         matches!(&r, Err(ConnectionError::TimeoutExceeded { .. })),
         "{r:?}"
@@ -1651,7 +1639,9 @@ fn r01_rollback_native_commit() {
     let mut bench = Bench::purpose(&plugin);
     bench.set(|e| e.refused.push("definir description".to_owned()));
 
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::CliApplicationCancelled { .. }),
         "{err:?}"
@@ -1684,7 +1674,9 @@ fn r02_rollback_inverse_commands() {
     let mut bench = Bench::purpose(&plugin);
     bench.set(|e| e.refused.push("definir emplacement".to_owned()));
 
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::CliApplicationCancelled { .. }),
         "{err:?}"
@@ -1720,7 +1712,9 @@ fn r03_absence_rollback_unknown_state() {
     let mut bench = Bench::purpose(&plugin);
     bench.set(|e| e.refused.push("definir description".to_owned()));
 
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::DeviceDesynchronized { device, reason }
             if device == "sw1" && !reason.is_empty()),
@@ -1764,7 +1758,9 @@ fn r04_native_validation_failed_abandon_native() {
     plugin.mode_validate = ValidateMode::Failed;
     let mut bench = Bench::purpose(&plugin);
 
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::CliApplicationCancelled { .. }),
         "{err:?}"
@@ -1788,7 +1784,9 @@ fn r05_native_validation_expired_no_blind_abandon() {
     plugin.mode_validate = ValidateMode::Expire;
     let mut bench = Bench::purpose(&plugin);
 
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::DeviceDesynchronized { device, .. } if device == "sw1"),
         "{err:?}"
@@ -1804,7 +1802,9 @@ fn r05_native_validation_expired_no_blind_abandon() {
     plugin.abandon_on_error = true;
     let mut bench = Bench::purpose(&plugin);
     bench.set(|e| e.refused.push("definir description".to_owned()));
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::DeviceDesynchronized { .. }),
         "{err:?}"
@@ -1819,7 +1819,9 @@ fn r06_inverses_only_partial_lines() {
     let mut bench = Bench::purpose(&plugin);
     bench.set(|e| e.refused.push("definir contact".to_owned()));
 
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::CliApplicationCancelled { .. }),
         "{err:?}"
@@ -1841,7 +1843,9 @@ fn r07_rollback_fails_on_desynchronized_device() {
     plugin.inverse_errors = true;
     let mut bench = Bench::purpose(&plugin);
     bench.set(|e| e.refused.push("definir description".to_owned()));
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::DeviceDesynchronized { device, .. } if device == "sw1"),
         "{err:?}"
@@ -1856,7 +1860,9 @@ fn r07_rollback_fails_on_desynchronized_device() {
         e.refused.push("definir description".to_owned());
         e.refused.push("annuler".to_owned());
     });
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::DeviceDesynchronized { .. }),
         "{err:?}"
@@ -1872,7 +1878,9 @@ fn r08_outage_during_write() {
     let plugin = PluginTest::without_return();
     let mut bench = Bench::purpose(&plugin);
     bench.set(|e| e.cut.push("definir description".to_owned()));
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::DeviceDesynchronized { .. }),
         "{err:?}"
@@ -1884,7 +1892,9 @@ fn r08_outage_during_write() {
     let plugin = PluginTest::inverse_items();
     let mut bench = Bench::purpose(&plugin);
     bench.set(|e| e.cut.push("definir description".to_owned()));
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::DeviceDesynchronized { .. }),
         "{err:?}"
@@ -1901,7 +1911,9 @@ fn r09_line_in_progress_at_timeout_counts_as_part() {
     let mut bench = Bench::purpose(&plugin);
     // The device does not answer the second command.
     bench.set(|e| e.silent.push("definir description".to_owned()));
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(
             &err,
@@ -1922,7 +1934,9 @@ fn r10_session_unusable_after_error() {
     let plugin = PluginTest::without_return();
     let mut bench = Bench::purpose(&plugin);
     bench.set(|e| e.refused.push("definir description".to_owned()));
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::DeviceDesynchronized { .. }),
         "{err:?}"
@@ -1965,9 +1979,7 @@ fn r11_rollback_authorized_only_after_failure() {
     );
     assert!(!bench.lines().iter().any(|l| l == "annuler contact"));
     // A rollback line containing a control character is refused, failure or not.
-    let r = bench
-        .session
-        .authorize_rollback(vec_s(&["annuler a\nb"]));
+    let r = bench.session.authorize_rollback(vec_s(&["annuler a\nb"]));
     assert!(r.is_err());
 }
 
@@ -1983,11 +1995,7 @@ impl SessionCli for SessionWithoutSecret {
     fn send_line(&mut self, line: &str) -> Result<String, ConnectionError> {
         Ok(line.to_owned())
     }
-    fn wait_prompt(
-        &mut self,
-        prompt: &str,
-        _timeout: Duration,
-    ) -> Result<String, ConnectionError> {
+    fn wait_prompt(&mut self, prompt: &str, _timeout: Duration) -> Result<String, ConnectionError> {
         Ok(prompt.to_owned())
     }
 }
@@ -2051,17 +2059,11 @@ fn s05_mask_line_rules() {
         mask_line("ENABLE use-vrf x", &["enable".to_owned()]),
         "ENABLE ***"
     );
-    assert_eq!(
-        mask_line("enable secret 5 abc", &[]),
-        "enable secret ***"
-    );
+    assert_eq!(mask_line("enable secret 5 abc", &[]), "enable secret ***");
     assert_eq!(mask_line("crypto key abc123", &[]), "crypto key ***");
     assert_eq!(mask_line("api token abcdef", &[]), "api token ***");
     // The first keyword masks everything else, even a second keyword.
-    assert_eq!(
-        mask_line("x password a secret b", &[]),
-        "x password ***"
-    );
+    assert_eq!(mask_line("x password a secret b", &[]), "x password ***");
     // A line without a keyword stays intact.
     assert_eq!(
         mask_line("definir description lien-nord", &[]),
@@ -2092,7 +2094,8 @@ fn s06_command_refused_masked_and_bounded() {
     assert!(!everything.contains(secret), "{everything}");
     // The device, however, did receive the real line.
     assert!(
-        bench.lines()
+        bench
+            .lines()
             .contains(&format!("definir password {secret}"))
     );
 
@@ -2113,7 +2116,9 @@ fn s06_command_refused_masked_and_bounded() {
         e.refused.push("definir contact".to_owned());
         e.denial_text = Some("z".repeat(2000));
     });
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     let (_, response, _) = denial(&err).expected();
     assert!(!response.is_empty());
     assert!(
@@ -2225,7 +2230,9 @@ fn s09_panic_in_command_calculation() {
 
     plugin.arm(Panic::Calculation);
     let mut bench = Bench::purpose(&plugin);
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::PluginCliError { .. }),
         "{err:?}"
@@ -2241,7 +2248,9 @@ fn s10_panic_during_write_and_during_rollback() {
     let plugin = PluginTest::inverse_items();
     plugin.arm(Panic::Apply);
     let mut bench = Bench::purpose(&plugin);
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(
             &err,
@@ -2259,7 +2268,9 @@ fn s10_panic_during_write_and_during_rollback() {
     plugin.arm(Panic::Inverse);
     let mut bench = Bench::purpose(&plugin);
     bench.set(|e| e.refused.push("definir description".to_owned()));
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::DeviceDesynchronized { device, .. } if device == "sw1"),
         "{err:?}"
@@ -2296,7 +2307,9 @@ fn s03_session_timeout_management() {
     let plugin = PluginTest::without_return();
     let mut bench = Bench::purpose(&plugin);
     bench.set(|e| e.silent.push("definir description".to_owned()));
-    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let err = launch(&plugin, &mut bench, &diff_standard())
+        .err()
+        .expected();
     assert!(
         matches!(&err, ConnectionError::DeviceDesynchronized { .. }),
         "{err:?}"
@@ -2318,10 +2331,7 @@ fn s11_resynchronization_after_incoherent_output() {
     bench.session.resynchronize().expected();
     // The empty line was sent, and what preceded it is discarded: the next command does not
     // see the rest.
-    let output = bench
-        .session
-        .send_line("afficher configuration")
-        .expected();
+    let output = bench.session.send_line("afficher configuration").expected();
     assert!(!output.contains("reste d'une commande"), "{output:?}");
     assert!(output.contains("hostname r1"), "{output:?}");
     assert_eq!(bench.lines().first().map(String::as_str), Some(""));

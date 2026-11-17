@@ -47,8 +47,8 @@ use serde::Deserialize;
 use thiserror::Error;
 use yaml_serde::{Mapping, Value};
 
-use crate::sim_netconf::{LogMessage, Direction, log_from_yaml, log_to_yaml};
-use crate::sim_store::{XmlError, SelectorStep, NodeXml, Selector};
+use crate::sim_netconf::{Direction, LogMessage, log_from_yaml, log_to_yaml};
+use crate::sim_store::{NodeXml, Selector, SelectorStep, XmlError};
 
 /// Compared aspect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -150,10 +150,7 @@ impl ComparisonRules {
         let mut ignore = Vec::with_capacity(raw_values.ignore.len());
         for rule in raw_values.ignore {
             if let Err(e) = Selector::parse(&rule.path) {
-                return Err(error(format!(
-                    "chemin « {} » invalide : {e}",
-                    rule.path
-                )));
+                return Err(error(format!("chemin « {} » invalide : {e}", rule.path)));
             }
             if rule.reason.trim().is_empty() {
                 return Err(error(format!(
@@ -175,9 +172,7 @@ impl ComparisonRules {
         }
         for path in &raw_values.ordered_lists {
             if let Err(e) = Selector::parse(path) {
-                return Err(error(format!(
-                    "liste ordonnée « {path} » invalide : {e}"
-                )));
+                return Err(error(format!("liste ordonnée « {path} » invalide : {e}")));
             }
         }
         Ok(ComparisonRules {
@@ -209,11 +204,7 @@ impl Compiled {
             ignore: rules
                 .ignore
                 .iter()
-                .filter_map(|r| {
-                    Selector::parse(&r.path)
-                        .ok()
-                        .map(|s| (s, r.reason.clone()))
-                })
+                .filter_map(|r| Selector::parse(&r.path).ok().map(|s| (s, r.reason.clone())))
                 .collect(),
             ordered_values: rules
                 .ordered_lists
@@ -275,9 +266,9 @@ impl Compiled {
 fn corresponds(step: &SelectorStep, node: &NodeXml) -> bool {
     node.name == step.name
         && step.predicate.as_ref().is_none_or(|(key, value)| {
-            node.children.iter().any(|c| {
-                c.name == *key && c.text.as_deref().map(str::trim) == Some(value.as_str())
-            })
+            node.children
+                .iter()
+                .any(|c| c.name == *key && c.text.as_deref().map(str::trim) == Some(value.as_str()))
         })
 }
 
@@ -319,8 +310,7 @@ fn canonize(
 }
 
 fn own_text(node: &NodeXml) -> Option<String> {
-    node
-        .text
+    node.text
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
@@ -461,18 +451,14 @@ fn format_path(path_prefix: &str, segments: &[Segment]) -> String {
 /// Does a rule selector cover this path (itself or an ancestor)?
 fn covers(selector: &Selector, segments: &[Segment]) -> bool {
     selector.steps.len() <= segments.len()
-        && selector
-            .steps
-            .iter()
-            .zip(segments)
-            .all(|(step, segment)| {
-                step.name == segment.name
-                    && match (&step.predicate, &segment.predicate) {
-                        (None, _) => true,
-                        (Some((key, value)), Some(Predicate::Key(c, v))) => key == c && value == v,
-                        (Some(_), _) => false,
-                    }
-            })
+        && selector.steps.iter().zip(segments).all(|(step, segment)| {
+            step.name == segment.name
+                && match (&step.predicate, &segment.predicate) {
+                    (None, _) => true,
+                    (Some((key, value)), Some(Predicate::Key(c, v))) => key == c && value == v,
+                    (Some(_), _) => false,
+                }
+        })
 }
 
 fn qualified_name(node: &NodeXml) -> String {
@@ -530,8 +516,7 @@ struct Group<'x> {
 }
 
 fn key_of(node: &NodeXml) -> Option<Key<'_>> {
-    node
-        .children
+    node.children
         .iter()
         .find(|c| c.children.is_empty())
         .map(|c| (c.name.as_str(), c.text.as_deref().unwrap_or("")))
@@ -900,10 +885,7 @@ fn writing(path: &Path, e: &std::io::Error) -> ComparisonError {
 }
 
 /// `*.<extension>` files from an optional subfolder, sorted, with their device name.
-fn files_of(
-    folder: &Path,
-    extension: &str,
-) -> Result<Vec<(String, PathBuf)>, ComparisonError> {
+fn files_of(folder: &Path, extension: &str) -> Result<Vec<(String, PathBuf)>, ComparisonError> {
     if !folder.exists() {
         return Ok(Vec::new());
     }
@@ -1100,12 +1082,7 @@ fn messages_comparables(log: &[LogMessage], rules: &Compiled) -> Vec<NodeXml> {
     messages
 }
 
-fn compare_exchanges(
-    report: &mut ComparisonReport,
-    rules: &Compiled,
-    a: &Capture,
-    b: &Capture,
-) {
+fn compare_exchanges(report: &mut ComparisonReport, rules: &Compiled, a: &Capture, b: &Capture) {
     let aspect = Aspect::Exchanges;
     let names: BTreeSet<&String> = a.exchanges.keys().chain(b.exchanges.keys()).collect();
     for name in names {
@@ -1258,10 +1235,7 @@ fn key(name: &str) -> Value {
 fn difference_yaml(difference: &Difference, reason: Option<&str>) -> Value {
     let mut table = Mapping::new();
     table.insert(key("aspect"), key(aspect_name(difference.aspect)));
-    table.insert(
-        key("equipement"),
-        Value::String(difference.device.clone()),
-    );
+    table.insert(key("equipement"), Value::String(difference.device.clone()));
     table.insert(key("chemin"), Value::String(difference.path.clone()));
     match &difference.nature {
         Nature::AbsentInA => {
@@ -1859,11 +1833,7 @@ mod tests {
     fn big_config(n: usize, variant: bool) -> NodeXml {
         let mut body = String::new();
         for i in 0..n {
-            let mtu = if variant && i % 1000 == 7 {
-                9000
-            } else {
-                1500
-            };
+            let mtu = if variant && i % 1000 == 7 { 9000 } else { 1500 };
             body.push_str(&format!(
                 "<interface><name>e{i}</name><mtu>{mtu}</mtu><description>lien {i}</description><actif>true</actif></interface>"
             ));

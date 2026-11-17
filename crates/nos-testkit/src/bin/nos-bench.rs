@@ -18,7 +18,7 @@ async fn main() -> ExitCode {
     let root = match std::env::current_dir() {
         Ok(folder) => folder,
         Err(e) => {
-            eprintln!("nos-bench : dossier courant illisible : {e}");
+            eprintln!("nos-bench: current directory unreadable: {e}");
             return ExitCode::from(2);
         }
     };

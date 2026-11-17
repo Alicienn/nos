@@ -15,27 +15,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
-use nos_data::tree::DataTree;
 use nos_data::codec_xml::{EncodingOptions, encoder_xml};
 use nos_data::diff::Difference;
 use nos_data::diff::diff;
+use nos_data::tree::DataTree;
 use nos_store::engine::DeviceId;
 use nos_txn::errors::TxnError;
 use nos_txn::plan::ModificationTarget;
 use nos_txn::tracked::IdTransaction;
 use nos_txn::transaction::{
-    OptionsTransaction, PlanTransaction, TransactionReport, TransactionResult, Transaction,
+    OptionsTransaction, PlanTransaction, Transaction, TransactionReport, TransactionResult,
 };
 
 use crate::errors::ServiceError;
 use crate::memory::{
-    AnnexesService, DevicesState, ServiceFreshness, IdInstance, ServiceMemory, MemoryStorage,
+    AnnexesService, DevicesState, IdInstance, MemoryStorage, ServiceFreshness, ServiceMemory,
 };
 use crate::servicepoint::{Implementation, ServicePointRegistry};
 use crate::template::OperationTemplate;
-use crate::template::evaluation::{
-    TemplateContext, DeviceEffect, SchemasProvider, TemplateLimits,
-};
+use crate::template::evaluation::{DeviceEffect, SchemasProvider, TemplateContext, TemplateLimits};
 
 /// Maximum operation limit accepted by a service cycle computation.
 pub const OPERATIONS_LIMIT: usize = 1_000_000;
@@ -447,11 +445,7 @@ impl CycleServices {
         Ok(keys.into_iter().collect())
     }
 
-    fn point_schema(
-        &self,
-        data: &DataTree,
-        instance: &IdInstance,
-    ) -> Result<String, ServiceError> {
+    fn point_schema(&self, data: &DataTree, instance: &IdInstance) -> Result<String, ServiceError> {
         let path = instance.path()?;
         let Some(first_one) = path.steps().first() else {
             return Err(ServiceError::UnknownServicePoint {
@@ -558,8 +552,8 @@ impl CycleServices {
                     }
                 }
             }
-            if let OperationService::Create { point, .. }
-            | OperationService::Modify { point, .. } = operation
+            if let OperationService::Create { point, .. } | OperationService::Modify { point, .. } =
+                operation
             {
                 let point_schema = self.point_schema(entry.data, instance)?;
                 self._registry.obtain(&point_schema)?;
@@ -590,8 +584,7 @@ impl CycleServices {
                     )?;
                     memory.inverse(instance, &mut configs)?;
                 }
-                OperationService::Create { point, .. }
-                | OperationService::Modify { point, .. } => {
+                OperationService::Create { point, .. } | OperationService::Modify { point, .. } => {
                     if matches!(operation, OperationService::Modify { .. }) {
                         prepare_instance_configs(
                             &memory,
@@ -605,23 +598,19 @@ impl CycleServices {
                     }
                     let path = instance.path()?;
                     let implementation = self._registry.obtain(point)?;
-                    let context = TemplateContext::new(
-                        entry.data,
-                        path.clone(),
-                        Arc::clone(&self._schemas),
-                    )
-                    .with_configs(&configs)
-                    .with_limits(self.limits);
+                    let context =
+                        TemplateContext::new(entry.data, path.clone(), Arc::clone(&self._schemas))
+                            .with_configs(&configs)
+                            .with_limits(self.limits);
                     let effects = match implementation {
-                        Implementation::OnlyTemplate(template) => template
-                            .apply(&context)
-                            .map_err(|error| match error {
-                                crate::errors::TemplateError::UnknownDevice {
-                                    device,
-                                    ..
-                                } => ServiceError::AbsentDeviceSchema { device },
+                        Implementation::OnlyTemplate(template) => {
+                            template.apply(&context).map_err(|error| match error {
+                                crate::errors::TemplateError::UnknownDevice { device, .. } => {
+                                    ServiceError::AbsentDeviceSchema { device }
+                                }
                                 other => ServiceError::Template(Box::new(other)),
-                            })?,
+                            })?
+                        }
                         Implementation::Callback(callback) => callback.create(&context)?,
                     };
                     for effect in effects.effects_of_plan() {
@@ -720,11 +709,10 @@ impl CycleServices {
     pub fn build_transaction(&self, plan: &PlanService) -> Result<Transaction, ServiceError> {
         let mut transaction = Transaction::new_value();
         for (name, target) in plan.targets() {
-            let device =
-                DeviceId::new(name).map_err(|e| ServiceError::InvalidDevice {
-                    device: name.clone(),
-                    reason: e.to_string(),
-                })?;
+            let device = DeviceId::new(name).map_err(|e| ServiceError::InvalidDevice {
+                device: name.clone(),
+                reason: e.to_string(),
+            })?;
             transaction
                 .modify(device, ModificationTarget::Wanted(target.clone()))
                 .map_err(|e| ServiceError::Transaction(Box::new(e)))?;
@@ -906,12 +894,11 @@ fn initialize_config(
     let copy = if let Some(config) = configs_source.get(device) {
         config.clone()
     } else {
-        let schema =
-            schemas
-                .schema(device)
-                .ok_or_else(|| ServiceError::AbsentDeviceSchema {
-                    device: device.to_owned(),
-                })?;
+        let schema = schemas
+            .schema(device)
+            .ok_or_else(|| ServiceError::AbsentDeviceSchema {
+                device: device.to_owned(),
+            })?;
         DataTree::new(schema)
     };
     configs.insert(device.to_owned(), copy);
@@ -958,12 +945,10 @@ fn warnings_write(
         .filter_map(|((device, path), values)| {
             let distinct = values.values().collect::<BTreeSet<_>>();
             let contains_operation = values.keys().any(|instance| operated.contains(instance));
-            (distinct.len() > 1 && contains_operation).then(|| {
-                ServiceWarning::ConcurrentWrite {
-                    device,
-                    path,
-                    instances: values.keys().cloned().collect(),
-                }
+            (distinct.len() > 1 && contains_operation).then(|| ServiceWarning::ConcurrentWrite {
+                device,
+                path,
+                instances: values.keys().cloned().collect(),
             })
         })
         .collect())
@@ -984,8 +969,8 @@ mod tests {
     use crate::servicepoint::ServiceCallback;
     use crate::template::OperationTemplate;
     use crate::template::evaluation::{DeviceEffect, Effects};
-    use nos_data::path::DataPath;
     use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+    use nos_data::path::DataPath;
     use nos_data::value::DataValue;
 
     struct EmptySchemas;
@@ -1135,10 +1120,7 @@ mod tests {
         let plan = cycle
             .compute(&entry)
             .unwrap_or_else(|error| panic!("calcul imbriqué : {error}"));
-        assert_eq!(
-            plan.touched_devices(),
-            BTreeSet::from(["r1".to_owned()])
-        );
+        assert_eq!(plan.touched_devices(), BTreeSet::from(["r1".to_owned()]));
         assert_eq!(plan.data_instances().len(), 1);
     }
 
@@ -1242,16 +1224,8 @@ mod tests {
             value: Some(DataValue::Chain("b".to_owned())),
             insertion: None,
         }]);
-        assert!(
-            memory
-                .record(&instance_a, &mut configs, &effects_a)
-                .is_ok()
-        );
-        assert!(
-            memory
-                .record(&instance_b, &mut configs, &effects_b)
-                .is_ok()
-        );
+        assert!(memory.record(&instance_a, &mut configs, &effects_a).is_ok());
+        assert!(memory.record(&instance_b, &mut configs, &effects_b).is_ok());
         let leaves_written = BTreeSet::from([
             (
                 instance_a.clone(),
@@ -1403,11 +1377,7 @@ mod tests {
             value: Some(DataValue::Chain("persisté".to_owned())),
             insertion: None,
         }]);
-        assert!(
-            memory
-                .record(&instance, &mut configs, &effects)
-                .is_ok()
-        );
+        assert!(memory.record(&instance, &mut configs, &effects).is_ok());
         configs.clear();
         let schemas: Arc<dyn SchemasProvider> = Arc::new(EmptySchemas);
         assert!(matches!(
@@ -1500,10 +1470,7 @@ mod tests {
         let total_time = start.elapsed();
         let plan = latest.unwrap_or_else(|| panic!("aucun plan calculé"));
         assert_eq!(plan.operations().len(), 1);
-        assert_eq!(
-            plan.touched_devices(),
-            BTreeSet::from(["r1".to_owned()])
-        );
+        assert_eq!(plan.touched_devices(), BTreeSet::from(["r1".to_owned()]));
         eprintln!(
             "WP316_COST repetitions={repetitions} operations_par_calcul={} equipements_touches={} total_ns={} ns_par_calcul={}",
             plan.operations().len(),
@@ -1631,10 +1598,7 @@ mod tests {
                     let total_time = start.elapsed();
                     let plan = latest.unwrap_or_else(|| panic!("aucun plan calculé"));
                     assert_eq!(plan.operations().len(), 1);
-                    assert_eq!(
-                        plan.touched_devices(),
-                        BTreeSet::from(["r1".to_owned()])
-                    );
+                    assert_eq!(plan.touched_devices(), BTreeSet::from(["r1".to_owned()]));
                     let mean_ns = total_time.as_nanos() / u128::from(repetitions);
                     means.push(mean_ns);
                     eprintln!(

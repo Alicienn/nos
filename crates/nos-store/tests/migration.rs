@@ -5,20 +5,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::diff;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_store::engine::{
+    CommitNumber, DeviceChange, DeviceId, GatewayWrite, NewCommit, ReplicatedWrite, Store,
+    Timestamp,
+};
 use nos_store::errors::StorageError;
 use nos_store::history_log::LogFilter;
 use nos_store::migration::{
-    MigrationState, ChangeKind, ProblemKind, Migration, OptionsMigration, PlanMigration,
-    MigrationScope, Rename,
+    ChangeKind, Migration, MigrationScope, MigrationState, OptionsMigration, PlanMigration,
+    ProblemKind, Rename,
 };
-use nos_store::engine::{
-    DeviceChange, ReplicatedWrite, Timestamp, DeviceId, Store, NewCommit,
-    CommitNumber, GatewayWrite,
-};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
@@ -48,17 +48,12 @@ impl TestGateway {
 
 impl GatewayWrite for TestGateway {
     fn propose(&self, writing: ReplicatedWrite) -> Result<CommitNumber, StorageError> {
-        let mut proposals = self
-            .proposals
-            .lock()
-            .map_err(|_| StorageError::Engine {
-                message: "verrou de passerelle empoisonné".to_owned(),
-            })?;
+        let mut proposals = self.proposals.lock().map_err(|_| StorageError::Engine {
+            message: "verrou de passerelle empoisonné".to_owned(),
+        })?;
         proposals.push(writing.clone());
         if self.conflict.swap(false, Ordering::SeqCst)
-            && let Some(DeviceChange::Config {
-                device, base, ..
-            }) = writing
+            && let Some(DeviceChange::Config { device, base, .. }) = writing
                 .commit
                 .changes
                 .iter()
@@ -152,8 +147,7 @@ module ex-mig {{
 }
 
 fn context(text: &str) -> Outcome<Arc<YangContext>> {
-    let builder =
-        ContextBuilder::new().add_module_text(text, FormatSource::Yang)?;
+    let builder = ContextBuilder::new().add_module_text(text, FormatSource::Yang)?;
     Ok(Arc::new(builder.compile()?))
 }
 
@@ -208,8 +202,7 @@ fn tree_with_interfaces(
 }
 
 fn leaf_text(tree: &DataTree, path_target: &str) -> Option<String> {
-    tree
-        .browse()
+    tree.browse()
         .find(|(path, _)| path.to_string() == path_target)
         .and_then(|(_, view)| view.value().map(|value| value.canonical_form()))
 }
@@ -403,9 +396,7 @@ fn mig_type_restriction_faulty_values_listed() -> Outcome<()> {
         m.report()
             .problems
             .iter()
-            .filter(
-                |p| matches!(&p.kind, ProblemKind::ValueOutOfType { value } if value == "1500")
-            )
+            .filter(|p| matches!(&p.kind, ProblemKind::ValueOutOfType { value } if value == "1500"))
             .count(),
         12
     );
@@ -482,7 +473,11 @@ fn mig_default_old_becomes_new_default() -> Outcome<()> {
         .read_config(&ids[1], &b)?
         .ok_or("configuration absente")?;
     assert_eq!(
-        leaf_text(&converted_entry.tree, "/ex-mig:conf/interface[name='if0']/mtu").as_deref(),
+        leaf_text(
+            &converted_entry.tree,
+            "/ex-mig:conf/interface[name='if0']/mtu"
+        )
+        .as_deref(),
         Some("9000")
     );
     assert_eq!(
@@ -497,7 +492,11 @@ fn mig_default_old_becomes_new_default() -> Outcome<()> {
         .read_config(&ids[1], &b)?
         .ok_or("configuration absente")?;
     assert_eq!(
-        leaf_text(&converted_entry.tree, "/ex-mig:conf/interface[name='if0']/mtu").as_deref(),
+        leaf_text(
+            &converted_entry.tree,
+            "/ex-mig:conf/interface[name='if0']/mtu"
+        )
+        .as_deref(),
         Some("9000")
     );
     assert_eq!(
@@ -548,12 +547,18 @@ fn mig_batch_is_commit_with_state() -> Outcome<()> {
     let prior = commit_count(&store)?;
     assert!(matches!(
         m.execute_batch()?,
-        MigrationState::InProgress { done_batches: 1, .. }
+        MigrationState::InProgress {
+            done_batches: 1,
+            ..
+        }
     ));
     assert_eq!(commit_count(&store)?, prior + 1);
     assert!(matches!(
         m.execute_batch()?,
-        MigrationState::InProgress { done_batches: 2, .. }
+        MigrationState::InProgress {
+            done_batches: 2,
+            ..
+        }
     ));
     assert_eq!(commit_count(&store)?, prior + 2);
     assert_eq!(m.execute_batch()?, MigrationState::Terminated);
@@ -650,7 +655,10 @@ fn mig_abrupt_stop_mid_migration_resumption() -> Outcome<()> {
     let resumption = Migration::resume(Arc::clone(&store), a, b)?;
     assert!(matches!(
         resumption.state()?,
-        MigrationState::InProgress { done_batches: 2, .. }
+        MigrationState::InProgress {
+            done_batches: 2,
+            ..
+        }
     ));
     finish(&resumption)?;
     assert_eq!(resumption.state()?, MigrationState::Terminated);
@@ -708,10 +716,7 @@ fn mig_cancel_impossible_values_too_large() -> Outcome<()> {
         .read_config(&ids[0], &b)?
         .ok_or("configuration absente")?;
     let mut too_wide = present.tree.clone();
-    too_wide.define_text(
-        &path("/ex-mig:conf/interface[name='if0']/vitesse")?,
-        "300",
-    )?;
+    too_wide.define_text(&path("/ex-mig:conf/interface[name='if0']/vitesse")?, "300")?;
     store.validate_commit(commit(
         vec![DeviceChange::Config {
             device: ids[0].clone(),
@@ -772,13 +777,7 @@ fn mig_history_old_remains_readable_with_old_schema() -> Outcome<()> {
     let a = v1()?;
     let ids = devices(&store, &a, 1, 1500, 100)?;
     let old_commit: CommitNumber = store.last_commit()?.ok_or("commit absent")?;
-    let m = migration(
-        Arc::clone(&store),
-        a.clone(),
-        v2('C')?,
-        ids.clone(),
-        vec![],
-    )?;
+    let m = migration(Arc::clone(&store), a.clone(), v2('C')?, ids.clone(), vec![])?;
     finish(&m)?;
     assert!(store.read_version(&ids[0], old_commit, &a)?.is_some());
     Ok(())
@@ -798,7 +797,10 @@ fn mig_write_failure_during_batch_state_intact() -> Outcome<()> {
     m.launch(OptionsMigration::default())?;
     assert!(matches!(
         m.execute_batch()?,
-        MigrationState::InProgress { done_batches: 1, .. }
+        MigrationState::InProgress {
+            done_batches: 1,
+            ..
+        }
     ));
     let state = m.state()?;
     gateway.fail.store(true, Ordering::SeqCst);
@@ -810,7 +812,10 @@ fn mig_write_failure_during_batch_state_intact() -> Outcome<()> {
     gateway.fail.store(false, Ordering::SeqCst);
     assert!(matches!(
         m.execute_batch()?,
-        MigrationState::InProgress { done_batches: 2, .. }
+        MigrationState::InProgress {
+            done_batches: 2,
+            ..
+        }
     ));
     Ok(())
 }

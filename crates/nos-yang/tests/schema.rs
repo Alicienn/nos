@@ -7,9 +7,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use nos_yang::context::{ContextBuilder, YangContext, Identity};
+use nos_yang::context::{ContextBuilder, Identity, YangContext};
 use nos_yang::errors::YangError;
-use nos_yang::schema::{Bound, NodeKind, TypeKind, Pattern, NodeSchema, Range, CanonicalValue};
+use nos_yang::schema::{Bound, CanonicalValue, NodeKind, NodeSchema, Pattern, Range, TypeKind};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/contexte")
@@ -215,10 +215,7 @@ fn s03_prefix_required_after_module_change() {
 #[test]
 fn s04_kinds() {
     use NodeKind::*;
-    assert_eq!(
-        n("/ex-reseau:reseau").kind(),
-        Container { presence: false }
-    );
+    assert_eq!(n("/ex-reseau:reseau").kind(), Container { presence: false });
     assert_eq!(res("surveillance").kind(), Container { presence: true });
     assert_eq!(res("interface").kind(), List);
     assert_eq!(res("groupes").kind(), LeavesList);
@@ -231,7 +228,7 @@ fn s04_kinds() {
     assert_eq!(n("/ex-reseau:redemarrer/output").kind(), Output);
     assert_eq!(n("/ex-reseau:redemarrer/input").name(), "input");
     assert_eq!(n("/ex-reseau:alerte").kind(), Notification);
-    assert_eq!(iface("reset").kind(), Action);
+    assert_eq!(iface("reinitialiser").kind(), Action);
     assert_eq!(res("extra").kind(), Anydata);
     let media = named_child(n("/ex-reseau:reseau"), "media");
     assert_eq!(media.parent(), Some(n("/ex-reseau:reseau")));
@@ -262,7 +259,7 @@ fn s05_config_inherited() {
     ] {
         assert!(!n(rpc).is_config(), "{rpc}");
     }
-    assert!(!iface("reset").is_config());
+    assert!(!iface("reinitialiser").is_config());
 }
 
 // exigence: RFC7950-7.8.2-MUST-1, RFC7950-7.8.2-MUST-3
@@ -326,7 +323,7 @@ fn s08_children_schema_order() {
             "role",
             "vlan",
             "vlans",
-            "reset",
+            "reinitialiser",
         ]
     );
     // The child added by another module comes after those of the parent's module.
@@ -463,7 +460,10 @@ fn s11_credentials() {
         .iter()
         .filter(|x| small.node_by_id(x.id()).is_some())
         .count();
-    assert!(accepted_items <= 3, "{accepted_items} identifiants étrangers acceptés");
+    assert!(
+        accepted_items <= 3,
+        "{accepted_items} identifiants étrangers acceptés"
+    );
     assert!(accepted_items < all().len());
 }
 

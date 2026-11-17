@@ -88,7 +88,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nos_store::engine::{Timestamp, DeviceId, Store, CommitNumber};
+use nos_store::engine::{CommitNumber, DeviceId, Store, Timestamp};
 
 use crate::errors::{EffectOnDevice, TxnError};
 use crate::plan::PlanFingerprint;
@@ -231,6 +231,12 @@ impl IdTransaction {
             } => Some(id),
             _ => None,
         }
+    }
+}
+
+impl Default for IdTransaction {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -581,9 +587,7 @@ pub fn close_transactions_unfinished(
             timestamp,
             changes: Vec::new(),
         };
-        let number = store
-            .validate_commit(commit)
-            .map_err(TxnError::Storage)?;
+        let number = store.validate_commit(commit).map_err(TxnError::Storage)?;
         number_list.push(number);
     }
 
@@ -649,7 +653,7 @@ impl Chronology {
     ///     duration: Duration::from_millis(1),
     ///     outcome: Ok(()),
     /// }]);
-    /// assert_eq!(c.steps(), vec!["connection"]);
+    /// assert_eq!(c.steps(), vec!["connexion"]);
     /// ```
     pub fn steps(&self) -> Vec<&'static str> {
         self.0.iter().map(|e| e.step).collect()
@@ -778,25 +782,15 @@ mod tests {
         assert_eq!(unfinished[2].state, TransactionState::UncertainFailure);
 
         // Closing the transactions
-        let closed = close_transactions_unfinished(
-            &store,
-            &r1,
-            "admin",
-            Timestamp(10),
-            "cloture test",
-        )
-        .unwrap();
+        let closed =
+            close_transactions_unfinished(&store, &r1, "admin", Timestamp(10), "cloture test")
+                .unwrap();
         assert_eq!(closed.len(), 3);
 
         // Second idempotent call
-        let clos2 = close_transactions_unfinished(
-            &store,
-            &r1,
-            "admin",
-            Timestamp(11),
-            "cloture test",
-        )
-        .unwrap();
+        let clos2 =
+            close_transactions_unfinished(&store, &r1, "admin", Timestamp(11), "cloture test")
+                .unwrap();
         assert!(clos2.is_empty());
         assert!(
             unfinished_transactions(&store, Some(&r1))
@@ -848,7 +842,10 @@ mod tests {
                 .validate_commit(NewCommit {
                     author: "alice".into(),
                     message: crate::transaction::start_target_message(
-                        id, device, &fingerprint, &fingerprint,
+                        id,
+                        device,
+                        &fingerprint,
+                        &fingerprint,
                     ),
                     timestamp: Timestamp(timestamp),
                     changes: Vec::new(),
@@ -887,7 +884,12 @@ mod tests {
         store
             .validate_commit(NewCommit {
                 author: "alice".into(),
-                message: crate::transaction::start_target_message(id, &r1, &fingerprint, &fingerprint),
+                message: crate::transaction::start_target_message(
+                    id,
+                    &r1,
+                    &fingerprint,
+                    &fingerprint,
+                ),
                 timestamp: Timestamp(1),
                 changes: Vec::new(),
             })

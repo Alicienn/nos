@@ -15,18 +15,18 @@ use nos_connect::netconf_client::{
     CAP_WRITABLE_RUNNING, Capabilities, ClientNetconf, Connector, NetconfConnector,
 };
 use nos_connect::netconf_transport::{
-    Authentication, SshTarget, TransportTimeouts, Secret, HostVerification,
-};
-use nos_connect::profile::{
-    ConfirmedCommitProfile, SupportLevel, DeviceProfile, ModelSource, WriteStrategy,
+    Authentication, HostVerification, Secret, SshTarget, TransportTimeouts,
 };
 use nos_connect::profil_genere::{
     OptionsGeneration, ProfilPropose, generer_depuis_session, proposer_profil,
 };
+use nos_connect::profile::{
+    ConfirmedCommitProfile, DeviceProfile, ModelSource, SupportLevel, WriteStrategy,
+};
 use nos_connect::schemas::RemoteSchema;
 use nos_data::tree::IdDatastore;
 use nos_testkit::sim_netconf::{
-    Authentication as SimAuth, ConfigSimulator, ModuleYang, SimulatorHandle, Simulator,
+    Authentication as SimAuth, ConfigSimulator, ModuleYang, Simulator, SimulatorHandle,
 };
 
 // ---------------------------------------------------------------------------------- helpers

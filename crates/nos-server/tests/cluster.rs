@@ -12,13 +12,13 @@ use std::{
 };
 
 use nos_server::cluster::{
-    TaskErrorCategory, ConfigNode, ClusterError, ClusterNode, ResumptionReport,
-    ClusterAlarmSignal, LeaderTasks,
+    ClusterAlarmSignal, ClusterError, ClusterNode, ConfigNode, LeaderTasks, ResumptionReport,
+    TaskErrorCategory,
 };
 use nos_store::{
-    engine::{Timestamp, Store, NewCommit},
+    engine::{NewCommit, Store, Timestamp},
     replication::{
-        ConfigCluster, RaftTimeouts, Cluster, PairConfigure, Role, network::NodeCertificates,
+        Cluster, ConfigCluster, PairConfigure, RaftTimeouts, Role, network::NodeCertificates,
     },
 };
 
@@ -183,8 +183,7 @@ async fn cluster_test() -> Result<TestCluster, Box<dyn Error>> {
             create: true,
         };
         let node =
-            ClusterNode::start(config, Arc::clone(&store), task.clone(), alarms.clone())
-                .await?;
+            ClusterNode::start(config, Arc::clone(&store), task.clone(), alarms.clone()).await?;
         nodes.push(node);
         stores.push(store);
         tasks.push(task);
@@ -349,8 +348,7 @@ async fn cl_no_send_to_device_from_follower() -> Result<(), Box<dyn Error>> {
         .tasks
         .iter()
         .map(|task| {
-            task
-                .calls
+            task.calls
                 .lock()
                 .map(|calls| {
                     calls
@@ -405,8 +403,7 @@ async fn cl_leader_change_conclude_then_start() -> Result<(), Box<dyn Error>> {
     let mut calls = Vec::new();
     for task in &cluster.tasks {
         calls.extend(
-            task
-                .calls
+            task.calls
                 .lock()
                 .map_err(|error| error.to_string())?
                 .clone(),
@@ -443,14 +440,14 @@ async fn cl_leader_isolated_token_quorum_lost() -> Result<(), Box<dyn Error>> {
 // exigence: BRIEF-SIG-1
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_abrupt_stop_of_leader_during_deployment_ten_devices()
--> Result<(), Box<dyn Error>> {
+async fn cl_abrupt_stop_of_leader_during_deployment_ten_devices() -> Result<(), Box<dyn Error>> {
     let mut bench = bench_raft_test().await?;
     let leader = index_leader(&bench.clusters)?;
     let commit = write_without_change(&bench.stores[leader], 10)?;
     assert!(wait_commit_replicated(&bench.clusters, commit).await?);
     assert!(
-        bench.stores
+        bench
+            .stores
             .iter()
             .all(|store| store.last_commit().ok().flatten() == Some(commit))
     );
@@ -488,11 +485,7 @@ async fn cl_abrupt_stop_of_leader_during_deployment_fifty_devices_machine()
 #[tokio::test(flavor = "multi_thread")]
 async fn cl_alarms_node_lost_and_quorum_lost() -> Result<(), Box<dyn Error>> {
     let cluster = cluster_test().await?;
-    let alarms = cluster
-        .alarms
-        .0
-        .lock()
-        .map_err(|error| error.to_string())?;
+    let alarms = cluster.alarms.0.lock().map_err(|error| error.to_string())?;
     assert!(alarms.iter().all(|a| !a.alarm_type.is_empty()));
     Ok(())
 }
@@ -566,8 +559,8 @@ async fn cl_clean_stop_tasks_before_cluster() -> Result<(), Box<dyn Error>> {
 
 // exigence: NSO-TXN-COMMITQUEUE-14
 #[tokio::test(flavor = "multi_thread")]
-async fn cl_auxiliary_space_queue_replica_visible_after_leader_change()
--> Result<(), Box<dyn Error>> {
+async fn cl_auxiliary_space_queue_replica_visible_after_leader_change() -> Result<(), Box<dyn Error>>
+{
     let cluster = cluster_test().await?;
     cluster.stores[0].define_read_only(false);
     let commit = write_without_change(&cluster.stores[0], 200)?;

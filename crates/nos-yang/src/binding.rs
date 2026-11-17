@@ -33,17 +33,17 @@ use yang3::ffi;
 
 use crate::context::Identity;
 use crate::context::{
-    ContextBuilder, Request, Functions, FormatSource, InfoModule, NAME_MAX_LENGTH,
-    ModuleText, VersionYang, identifier_valid,
+    ContextBuilder, FormatSource, Functions, InfoModule, ModuleText, NAME_MAX_LENGTH, Request,
+    VersionYang, identifier_valid,
 };
 use crate::errors::YangError;
 use crate::extensions::{
-    RawTree, CompiledFrame, DefinitionExtension, CompiledExtension, RawKind, RawInstruction,
-    RawModule, RawNode, TextSource, UsageExtension, check,
+    CompiledExtension, CompiledFrame, DefinitionExtension, RawInstruction, RawKind, RawModule,
+    RawNode, RawTree, TextSource, UsageExtension, check,
 };
 use crate::schema::{
-    Bound, XPathConstraint, NodeData, TypeData, WhenData, NodeKind, TypeKind, Pattern,
-    Range, Schema,
+    Bound, NodeData, NodeKind, Pattern, Range, Schema, TypeData, TypeKind, WhenData,
+    XPathConstraint,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -300,23 +300,13 @@ fn call_pattern_release(code: *mut ffi::pcre2_code_8) {
 fn bound_signed(part: &ffi::lysc_range_lysc_range_part) -> (i64, i64) {
     // Safety: for signed types (signed integers, decimal64), libyang fills
     // both fields `min_64` and `max_64` of the union; any 64-bit value is a valid `i64`.
-    unsafe {
-        (
-            part.__bindgen_anon_1.min_64,
-            part.__bindgen_anon_2.max_64,
-        )
-    }
+    unsafe { (part.__bindgen_anon_1.min_64, part.__bindgen_anon_2.max_64) }
 }
 
 fn bound_unsigned(part: &ffi::lysc_range_lysc_range_part) -> (u64, u64) {
     // Safety: for unsigned types and lengths, libyang fills
     // `min_u64` and `max_u64`; any 64-bit value is a valid `u64`.
-    unsafe {
-        (
-            part.__bindgen_anon_1.min_u64,
-            part.__bindgen_anon_2.max_u64,
-        )
-    }
+    unsafe { (part.__bindgen_anon_1.min_u64, part.__bindgen_anon_2.max_u64) }
 }
 
 fn value_enum(item: &ffi::lysc_type_bitenum_item) -> i32 {
@@ -442,11 +432,7 @@ impl Link {
     /// Does `text` fully match the XSD regular expression `expression`?
     /// libyang anchors the pattern at both ends. An invalid
     /// expression, a NUL, or a PCRE2 limit gives a typed error.
-    pub(crate) fn pattern_matches(
-        &self,
-        expression: &str,
-        text: &str,
-    ) -> Result<bool, YangError> {
+    pub(crate) fn pattern_matches(&self, expression: &str, text: &str) -> Result<bool, YangError> {
         let invalid = |reason: String| YangError::Libyang {
             message: format!("motif « {expression} » inutilisable : {reason}"),
         };
@@ -619,10 +605,7 @@ extern "C" fn callback_import(
         let (name, revision) = if submodule_name.is_null() {
             (chain_opt(module_name), chain_opt(revision_module))
         } else {
-            (
-                chain_opt(submodule_name),
-                chain_opt(revision_sub_module),
-            )
+            (chain_opt(submodule_name), chain_opt(revision_sub_module))
         };
         let Some(name) = name else {
             return ffi::LY_ERR::LY_EINVAL;
@@ -876,12 +859,14 @@ fn load_module(
         None => None,
     };
     let mut list = match requested_features(functions) {
-        Some(names) => Some(FeatureList::new_value(&names).map_err(|n| {
-            YangError::UnknownFeature {
-                module: request.name.clone(),
-                name: n,
-            }
-        })?),
+        Some(names) => {
+            Some(
+                FeatureList::new_value(&names).map_err(|n| YangError::UnknownFeature {
+                    module: request.name.clone(),
+                    name: n,
+                })?,
+            )
+        }
         None => None,
     };
     let m = call_load_module(
@@ -935,11 +920,10 @@ fn apply_functions(
                 .to_owned(),
         });
     }
-    let mut list =
-        FeatureList::new_value(&names).map_err(|n| YangError::UnknownFeature {
-            module: module.to_owned(),
-            name: n,
-        })?;
+    let mut list = FeatureList::new_value(&names).map_err(|n| YangError::UnknownFeature {
+        module: module.to_owned(),
+        name: n,
+    })?;
     call_err_clean(ctx);
     let r = call_set_implemented(m, &mut list.pointers);
     // LY_EEXIST: the features were already exactly those requested.
@@ -958,12 +942,13 @@ fn apply_functions(
     Ok(())
 }
 
-fn load_all(
-    binding: &Link,
-    b: &ContextBuilder,
-    store: &Store,
-) -> Result<(), YangError> {
-    let functions_of = |name: &str| b.functions().iter().find(|(m, _)| m == name).map(|(_, f)| f);
+fn load_all(binding: &Link, b: &ContextBuilder, store: &Store) -> Result<(), YangError> {
+    let functions_of = |name: &str| {
+        b.functions()
+            .iter()
+            .find(|(m, _)| m == name)
+            .map(|(_, f)| f)
+    };
     let mut requests: Vec<&Request> = b.requests().iter().collect();
     // Modules whose features are enabled are loaded first: a module already
     // implemented by a `augment` can no longer receive its features at creation.
@@ -1838,9 +1823,7 @@ fn read_musts(n: *const ffi::lysc_node, fallback: &str) -> Vec<XPathConstraint> 
 
 /// Data node (`container`, `list`, `leaf`, `leaf-list`, `anydata`, `anyxml`).
 fn is_data_document(n: &ffi::lysc_node) -> bool {
-    node_kind(n).is_some_and(|g| {
-        g.is_data_node() && !matches!(g, NodeKind::Rpc | NodeKind::Action)
-    })
+    node_kind(n).is_some_and(|g| g.is_data_node() && !matches!(g, NodeKind::Rpc | NodeKind::Action))
 }
 
 /// First-level data nodes carried by `n`: itself, or, for a `choice` / `case`,
@@ -2096,8 +2079,7 @@ impl Extractor {
                 }
             }
         }
-        children
-            .sort_by(|a, b| (&a.group, a.list, a.origin).cmp(&(&b.group, b.list, b.origin)));
+        children.sort_by(|a, b| (&a.group, a.list, a.origin).cmp(&(&b.group, b.list, b.origin)));
         if nodetype == ffi::LYS_LIST {
             Self::restore_keys(p, &mut children);
         }
@@ -2282,12 +2264,9 @@ impl Extractor {
             ffi::LYS_LEAF => {
                 if let Some(f) = reference(p.cast::<ffi::lysc_node_leaf>()) {
                     if !f.dflt.is_null() {
-                        data
-                            .defaults
-                            .push(chain(canonical_call(self.ctx, f.dflt)));
+                        data.defaults.push(chain(canonical_call(self.ctx, f.dflt)));
                     }
-                    data.type_ =
-                        Some(self.type_idx(f.type_, self.type_parse(n), &data.module));
+                    data.type_ = Some(self.type_idx(f.type_, self.type_parse(n), &data.module));
                 }
             }
             ffi::LYS_LEAFLIST => {
@@ -2297,8 +2276,7 @@ impl Extractor {
                     for &d in slice(f.dflts) {
                         data.defaults.push(chain(canonical_call(self.ctx, d)));
                     }
-                    data.type_ =
-                        Some(self.type_idx(f.type_, self.type_parse(n), &data.module));
+                    data.type_ = Some(self.type_idx(f.type_, self.type_parse(n), &data.module));
                 }
             }
             _ => {}
@@ -2587,8 +2565,7 @@ impl Extractor {
             TypeKind::Leafref => {
                 if let Some(x) = reference(raw.cast::<ffi::lysc_type_leafref>()) {
                     dt.leafref_path = chain_opt(call_expression(x.path.cast_const()));
-                    dt.leafref_context =
-                        Some(table_prefixes(x.prefixes.cast_const(), module_node));
+                    dt.leafref_context = Some(table_prefixes(x.prefixes.cast_const(), module_node));
                     dt.requires_instance = x.require_instance != 0;
                     if !x.realtype.is_null() {
                         dt.real = Some(self.type_idx(x.realtype, ptr::null(), module_node));
@@ -2871,8 +2848,8 @@ mod tests {
     // End-to-end tests on inline modules (real libyang).
     // -----------------------------------------------------------------------------------------
 
-    use crate::context::{YangContext, Identity};
-    use crate::schema::{NodeKind, TypeKind, NodeSchema, Range};
+    use crate::context::{Identity, YangContext};
+    use crate::schema::{NodeKind, NodeSchema, Range, TypeKind};
     use std::sync::Arc;
 
     const RICH: &str = r#"
@@ -3076,7 +3053,10 @@ module m {
         let c = node(&ctx, "/m:c");
         let cur_path = c.children().into_iter().find(|e| e.name() == "ch").unwrap();
         assert_eq!(cur_path.kind(), NodeKind::Choice);
-        assert_eq!(cur_path.case_default_value().map(|x| x.name()), Some("short"));
+        assert_eq!(
+            cur_path.case_default_value().map(|x| x.name()),
+            Some("short")
+        );
         assert!(!cur_path.mandatory());
         assert_eq!(names(&cur_path.children()), ["short", "alt"]);
         let short = node(&ctx, "/m:c/short");
@@ -3212,20 +3192,14 @@ module m {
                 .unwrap()
         };
         // fa is implemented by the leafref's reference; its features get enabled.
-        let ctx = base()
-            .activate_features("fa", &["y"])
-            .compile()
-            .unwrap();
+        let ctx = base().activate_features("fa", &["y"]).compile().unwrap();
         let m = ctx.module("fa").unwrap();
         assert!(m.implemented);
         assert_eq!(m.active_features, ["y"]);
         assert!(ctx.node("/fa:ly").is_ok());
         // Unknown name.
         assert_eq!(
-            base()
-                .activate_features("fa", &["zz"])
-                .compile()
-                .err(),
+            base().activate_features("fa", &["zz"]).compile().err(),
             Some(YangError::UnknownFeature {
                 module: "fa".to_owned(),
                 name: "zz".to_owned()
@@ -3233,10 +3207,7 @@ module m {
         );
         // Module absent.
         assert_eq!(
-            base()
-                .activate_features("absent", &["x"])
-                .compile()
-                .err(),
+            base().activate_features("absent", &["x"]).compile().err(),
             Some(YangError::ModuleMissing {
                 name: "absent".to_owned(),
                 revision: None
@@ -3259,9 +3230,7 @@ module m {
         assert!(matches!(r, Err(YangError::UnknownFeature { .. })));
         let r = base().activate_features("fa", &[""]).compile();
         assert!(matches!(r, Err(YangError::UnknownFeature { .. })));
-        let r = base()
-            .activate_features("1 mauvais", &["x"])
-            .compile();
+        let r = base().activate_features("1 mauvais", &["x"]).compile();
         assert!(matches!(r, Err(YangError::ModuleMissing { .. })));
     }
 
@@ -3627,7 +3596,12 @@ mod tests_extensions {
         d
     }
 
-    fn provided(name: &str, revision: Option<&str>, text: &str, format: FormatSource) -> ModuleText {
+    fn provided(
+        name: &str,
+        revision: Option<&str>,
+        text: &str,
+        format: FormatSource,
+    ) -> ModuleText {
         ModuleText {
             name: name.to_owned(),
             revision: revision.map(str::to_owned),
@@ -3668,10 +3642,7 @@ mod tests_extensions {
         assert_eq!(s.text("g", None), None);
         // Files next: the requested revision, otherwise the most recent.
         assert_eq!(s.text("m", None).as_deref(), Some("rev-2021"));
-        assert_eq!(
-            s.text("m", Some("2020-01-01")).as_deref(),
-            Some("rev-2020")
-        );
+        assert_eq!(s.text("m", Some("2020-01-01")).as_deref(), Some("rev-2020"));
         // Requested revision absent: the file without a revision in its name replaces it.
         assert_eq!(
             s.text("m", Some("1999-01-01")).as_deref(),
@@ -3704,8 +3675,8 @@ mod tests_extensions {
         let e = compile(compilation).expect_err("compilation refusée");
         assert!(matches!(e, YangError::Compilation { .. }), "{e:?}");
         // With an extra argument (which libyang accepts), `InvalidExtension` comes first.
-        let e = compile(&format!("container c {{ p:sans \"x\"; }} {compilation}"))
-            .expect_err("erreur");
+        let e =
+            compile(&format!("container c {{ p:sans \"x\"; }} {compilation}")).expect_err("erreur");
         assert!(
             matches!(
                 &e,

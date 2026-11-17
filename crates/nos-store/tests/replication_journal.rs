@@ -10,16 +10,16 @@ use std::{
 };
 
 use nos_store::{
+    engine::{
+        ApplicationResult, AuxiliaryValue, CommitNumber, DeviceChange, DeviceId, GatewayWrite,
+        NewCommit, Operation, ReplicatedWrite, Store, Timestamp,
+    },
     errors::StorageError,
     format::{SchemasProvider, VERSION_FORMAT},
     history_log::LogFilter,
-    engine::{
-        DeviceChange, ReplicatedWrite, Timestamp, DeviceId, Store, NewCommit,
-        CommitNumber, Operation, GatewayWrite, ApplicationResult, AuxiliaryValue,
-    },
     replication::log::{
-        SnapshotBuilder, RaftLogEntry, ReplicatedEntry, RaftLog, StateMachine,
-        LogOptions, PersistentVote, decode_replicated_entry, encode_replicated_entry,
+        LogOptions, PersistentVote, RaftLog, RaftLogEntry, ReplicatedEntry, SnapshotBuilder,
+        StateMachine, decode_replicated_entry, encode_replicated_entry,
     },
 };
 use nos_yang::context::SchemaFingerprint;
@@ -27,7 +27,10 @@ use nos_yang::context::SchemaFingerprint;
 struct NoSchema;
 
 impl SchemasProvider for NoSchema {
-    fn schema(&self, _fingerprint: SchemaFingerprint) -> Option<Arc<nos_yang::context::YangContext>> {
+    fn schema(
+        &self,
+        _fingerprint: SchemaFingerprint,
+    ) -> Option<Arc<nos_yang::context::YangContext>> {
         None
     }
 }
@@ -103,7 +106,10 @@ fn rj_encoding_deterministic_and_round_trip() {
         let crc = u32::from_le_bytes(a[a.len() - 4..].try_into().unwrap());
         assert_eq!(crc, nos_store::format::checksum_control(&a[..a.len() - 4]));
         let reread_entry = decode_replicated_entry(&a, schemas().as_ref()).unwrap();
-        assert_eq!(std::mem::discriminant(&reread_entry), std::mem::discriminant(&e));
+        assert_eq!(
+            std::mem::discriminant(&reread_entry),
+            std::mem::discriminant(&e)
+        );
         assert_eq!(encode_replicated_entry(&reread_entry).unwrap(), a);
     }
 }
@@ -135,7 +141,10 @@ fn rj_decoding_unknown_version_unknown_format() {
     bytes[0..2].copy_from_slice(&99u16.to_le_bytes());
     assert!(matches!(
         decode_replicated_entry(&bytes, schemas().as_ref()),
-        Err(StorageError::UnknownFormat { found_entry: 99, .. })
+        Err(StorageError::UnknownFormat {
+            found_entry: 99,
+            ..
+        })
     ));
 }
 
@@ -171,12 +180,10 @@ fn rj_log_add_and_reread_by_interval() {
 fn rj_log_truncation_after_index() {
     let log = RaftLog::in_memory(LogOptions::default());
     let load = encode_replicated_entry(&ReplicatedEntry::Empty).unwrap();
-    log
-        .add(&(1..=10).map(|i| entry(i, 1, &load)).collect::<Vec<_>>())
+    log.add(&(1..=10).map(|i| entry(i, 1, &load)).collect::<Vec<_>>())
         .unwrap();
     log.truncate_after(6).unwrap();
-    log
-        .add(&(7..=9).map(|i| entry(i, 2, &load)).collect::<Vec<_>>())
+    log.add(&(7..=9).map(|i| entry(i, 2, &load)).collect::<Vec<_>>())
         .unwrap();
     let reread_entries = log.read(1, 10).unwrap();
     assert_eq!(
@@ -198,8 +205,7 @@ fn rj_log_purge_before_index() {
     {
         let log = RaftLog::open(&path, LogOptions::default()).unwrap();
         let load = encode_replicated_entry(&ReplicatedEntry::Empty).unwrap();
-        log
-            .add(&(1..=10).map(|i| entry(i, 1, &load)).collect::<Vec<_>>())
+        log.add(&(1..=10).map(|i| entry(i, 1, &load)).collect::<Vec<_>>())
             .unwrap();
         log.purge_until(4).unwrap();
     }
@@ -236,8 +242,7 @@ fn rj_add_durable_after_simulated_abrupt_stop() {
         move || {
             let log = RaftLog::open(&path, LogOptions::default()).unwrap();
             let load = encode_replicated_entry(&ReplicatedEntry::Empty).unwrap();
-            log
-                .add(&(1..=5).map(|i| entry(i, 1, &load)).collect::<Vec<_>>())
+            log.add(&(1..=5).map(|i| entry(i, 1, &load)).collect::<Vec<_>>())
                 .unwrap();
         }
     })
@@ -324,9 +329,7 @@ fn rj_apply_gap_refused_nothing_written() {
     let store = Arc::new(Store::in_memory().unwrap());
     let machine = StateMachine::new_value(Arc::clone(&store), schemas());
     let outcome = apply(&machine, 5, &ReplicatedEntry::Empty);
-    assert!(
-        matches!(outcome, Err(StorageError::Engine { message }) if message.contains("trou"))
-    );
+    assert!(matches!(outcome, Err(StorageError::Engine { message }) if message.contains("trou")));
     assert_eq!(store.last_commit().unwrap(), None);
 }
 
@@ -363,9 +366,7 @@ fn rj_auxiliary_written_with_commit() {
             expected_version: None,
         })
         .collect();
-    store
-        .validate_commit_with(commit(vec![]), ops)
-        .unwrap();
+    store.validate_commit_with(commit(vec![]), ops).unwrap();
     assert_eq!(
         store.read_auxiliary("file", "42").unwrap(),
         Some(AuxiliaryValue {
@@ -580,22 +581,13 @@ fn rj_read_only_refuses_writes() {
         store.validate_commit(commit(vec![])),
         Err(StorageError::ReadOnly)
     ));
-    let context = Arc::new(
-        nos_yang::context::ContextBuilder::new()
-            .compile()
-            .unwrap(),
-    );
+    let context = Arc::new(nos_yang::context::ContextBuilder::new().compile().unwrap());
     assert!(
         store
             .read_config(&DeviceId::new("read").unwrap(), &context)
             .is_ok()
     );
-    assert!(
-        store
-            .log(&LogFilter::default())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(store.log(&LogFilter::default()).unwrap().is_empty());
     assert!(store.read_auxiliary("file", "42").unwrap().is_none());
     store.define_read_only(false);
     assert_eq!(
@@ -641,11 +633,7 @@ fn rj_snapshot_installed_on_empty_store() {
         target.log(&LogFilter::default()).unwrap(),
         source.log(&LogFilter::default()).unwrap()
     );
-    assert!(
-        target
-            .rebuild_from_log(schemas().as_ref())
-            .is_ok()
-    );
+    assert!(target.rebuild_from_log(schemas().as_ref()).is_ok());
 }
 
 // exigence: NSO-HA-RAFT-17
@@ -767,9 +755,7 @@ fn rj_snapshot_chunks_of_thousand_entries() {
     for _ in 0..2500 {
         source.validate_commit(commit(vec![])).unwrap();
     }
-    let flow = SnapshotBuilder::new(source, 0)
-        .build()
-        .unwrap();
+    let flow = SnapshotBuilder::new(source, 0).build().unwrap();
     assert_eq!(flow.chunks.len(), 3);
     assert!(flow.chunks.iter().all(|m| m.len() <= 8 * 1024 * 1024));
 }
@@ -831,11 +817,7 @@ fn rj_cap_log_disk_full() {
     assert!(confirmed_entries > 0);
     assert_eq!(log.last_index().unwrap(), Some(confirmed_entries));
     log.purge_until(confirmed_entries).unwrap();
-    assert!(
-        log
-            .add(&[entry(confirmed_entries + 1, 1, &load)])
-            .is_ok()
-    );
+    assert!(log.add(&[entry(confirmed_entries + 1, 1, &load)]).is_ok());
     let _ = std::fs::remove_file(path);
 }
 
@@ -851,9 +833,7 @@ fn rj_no_regression_validate_commit_without_replication() {
         .unwrap();
     assert_eq!(number_value, CommitNumber(1));
     assert_eq!(
-        store
-            .read_record(&DeviceId::new("local").unwrap())
-            .unwrap(),
+        store.read_record(&DeviceId::new("local").unwrap()).unwrap(),
         Some(b"fiche".to_vec())
     );
     assert_eq!(

@@ -115,13 +115,13 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use nos_data::merge::{Edition, NodeEdition, OperationKind};
+use nos_data::path::{DataPath, Predicate, Step};
 use nos_data::tree::DataTree;
-use nos_data::path::{DataPath, Step, Predicate};
-use nos_data::merge::{Edition, OperationKind, NodeEdition};
 use nos_yang::context::YangContext;
 
 use crate::errors::ConnectionError;
-use crate::netconf_transport::{TransportTimeouts, Secret};
+use crate::netconf_transport::{Secret, TransportTimeouts};
 use crate::profile::matches_pattern;
 
 /// Default gNMI port (IANA, 9339). Arista EOS listens on 6030: the profile says so.
@@ -529,10 +529,7 @@ impl GnmiPath {
     /// println!("{m2}");
     /// # Ok(()) }
     /// ```
-    pub fn to_data_path(
-        &self,
-        context: &YangContext,
-    ) -> Result<DataPath, ConnectionError> {
+    pub fn to_data_path(&self, context: &YangContext) -> Result<DataPath, ConnectionError> {
         if self.has_wildcard() {
             return Err(ConnectionError::InvalidGnmiPath {
                 path: self.to_string(),
@@ -599,9 +596,9 @@ impl GnmiPath {
                 if c.steps()
                     .last()
                     .is_some_and(|e| e.predicate == Predicate::NoneValue)
-                    && context.node(&c.to_string()).is_ok_and(|n| {
-                        matches!(n.kind(), nos_yang::schema::NodeKind::List)
-                    }) =>
+                    && context
+                        .node(&c.to_string())
+                        .is_ok_and(|n| matches!(n.kind(), nos_yang::schema::NodeKind::List)) =>
             {
                 Ok(c)
             }
@@ -834,11 +831,7 @@ impl fmt::Debug for GnmiValue {
             GnmiValue::Array(_) => "Tableau",
             GnmiValue::Unsupported(_) => "NonSupportee",
         };
-        write!(
-            f,
-            "ValeurGnmi::{form}({} octets ou éléments)",
-            self.size()
-        )
+        write!(f, "ValeurGnmi::{form}({} octets ou éléments)", self.size())
     }
 }
 
@@ -980,7 +973,9 @@ impl GnmiCapabilities {
     /// assert!(!GnmiCapabilities::default().has_model("openconfig-*"));
     /// ```
     pub fn has_model(&self, pattern: &str) -> bool {
-        self.models.iter().any(|m| matches_pattern(pattern, &m.name))
+        self.models
+            .iter()
+            .any(|m| matches_pattern(pattern, &m.name))
     }
 
     /// Requires an encoding.
@@ -1021,7 +1016,11 @@ impl GnmiCapabilities {
     /// let e = GnmiCapabilities::default().require_models("arista-eos", &["openconfig-interfaces".to_owned()]);
     /// assert!(e.is_err());
     /// ```
-    pub fn require_models(&self, profile: &str, patterns: &[String]) -> Result<(), ConnectionError> {
+    pub fn require_models(
+        &self,
+        profile: &str,
+        patterns: &[String],
+    ) -> Result<(), ConnectionError> {
         match patterns.iter().find(|pattern| !self.has_model(pattern)) {
             None => Ok(()),
             Some(pattern) => Err(ConnectionError::ModelAbsent {
@@ -1299,10 +1298,8 @@ impl PlanSet {
                     Some(Predicate::Keys(_))
                 );
             if matches!(op, OperationKind::Erasure | OperationKind::Removal) {
-                plan.deletions.push(GnmiPath::from_data_path(
-                    &n.path,
-                    options.origin.clone(),
-                )?);
+                plan.deletions
+                    .push(GnmiPath::from_data_path(&n.path, options.origin.clone())?);
                 return Ok(());
             }
             let key_names = n
@@ -1389,10 +1386,7 @@ impl PlanSet {
         for c in &self.deletions {
             lines.push(format!("delete {}", c));
         }
-        for (kind, items) in [
-            ("replace", &self.replacements),
-            ("update", &self.updates),
-        ] {
+        for (kind, items) in [("replace", &self.replacements), ("update", &self.updates)] {
             for item in items {
                 let path = item.path.to_string();
                 let masked_path = path
@@ -1733,8 +1727,7 @@ pub fn decode_gnmi_value(
         .or_else(|| context.node(&path.to_string()).ok());
     let node_kind = resolved.as_ref().map(|n| n.kind());
     let kind_type = resolved.and_then(|n| n.leaf_type().map(|t| t.kind()));
-    if let (GnmiValue::JsonIetf(raw), Some(nos_yang::schema::NodeKind::List)) =
-        (value, node_kind)
+    if let (GnmiValue::JsonIetf(raw), Some(nos_yang::schema::NodeKind::List)) = (value, node_kind)
         && path.steps().len() == 1
         && path.steps()[0].predicate == Predicate::NoneValue
     {
@@ -1744,10 +1737,7 @@ pub fn decode_gnmi_value(
         check_json_limits(raw, GnmiLimits::by_default())?;
         let step = &path.steps()[0];
         let value_json = parse_json_complete(raw, GnmiLimits::by_default())?;
-        if !matches!(
-            value_json,
-            GnmiJsonValue::Array(_) | GnmiJsonValue::Object
-        ) {
+        if !matches!(value_json, GnmiJsonValue::Array(_) | GnmiJsonValue::Object) {
             return Err(invalid("une liste JSON doit être un tableau ou un objet"));
         }
         let module = step
@@ -1807,8 +1797,7 @@ pub fn decode_gnmi_value(
                 last.predicate = Predicate::DataValue(text.clone());
             }
             let item = DataPath::from_steps(steps);
-            tree
-                .define_text(&item, &text)
+            tree.define_text(&item, &text)
                 .map_err(|e| invalid(&e.to_string()))?;
         }
         return Ok(tree);
@@ -1821,9 +1810,7 @@ pub fn decode_gnmi_value(
             v.clone()
         }
         GnmiValue::Json(_) => return Err(invalid("JSON classique non accepté")),
-        GnmiValue::Scalar(GnmiScalar::Text(v)) => {
-            format!("\"{}\"", json_quote(v)).into_bytes()
-        }
+        GnmiValue::Scalar(GnmiScalar::Text(v)) => format!("\"{}\"", json_quote(v)).into_bytes(),
         GnmiValue::Scalar(GnmiScalar::Integer(v)) => {
             if matches!(kind_type, Some(nos_yang::schema::TypeKind::Int64)) {
                 format!("\"{v}\"").into_bytes()
@@ -1839,15 +1826,11 @@ pub fn decode_gnmi_value(
             }
         }
         GnmiValue::Scalar(GnmiScalar::Boolean(v)) => v.to_string().into_bytes(),
-        GnmiValue::Scalar(GnmiScalar::Floating(v)) if v.is_finite() => {
-            v.to_string().into_bytes()
-        }
+        GnmiValue::Scalar(GnmiScalar::Floating(v)) if v.is_finite() => v.to_string().into_bytes(),
         GnmiValue::Scalar(GnmiScalar::Floating(_)) => {
             return Err(invalid("nombre flottant non fini"));
         }
-        GnmiValue::Scalar(GnmiScalar::Bytes(v)) => {
-            format!("\"{}\"", encode_base64(v)).into_bytes()
-        }
+        GnmiValue::Scalar(GnmiScalar::Bytes(v)) => format!("\"{}\"", encode_base64(v)).into_bytes(),
         GnmiValue::Array(values) => {
             let mut items = Vec::with_capacity(values.len());
             for v in values {
@@ -2068,9 +2051,7 @@ impl<'a> GnmiJsonParser<'a> {
     fn value(&mut self, depth: usize) -> Result<GnmiJsonValue, ConnectionError> {
         self.spaces();
         self.nodes = self.nodes.saturating_add(1);
-        if depth > self.limits.json_max_depth
-            || self.nodes > self.limits.json_max_nodes
-        {
+        if depth > self.limits.json_max_depth || self.nodes > self.limits.json_max_nodes {
             return Err(invalid("limite de profondeur ou de nœuds JSON dépassée"));
         }
         match self.bytes.get(self.position).copied() {
@@ -2307,10 +2288,7 @@ impl<'a> GnmiJsonParser<'a> {
     }
 }
 
-fn parse_json_complete(
-    raw: &[u8],
-    limits: GnmiLimits,
-) -> Result<GnmiJsonValue, ConnectionError> {
+fn parse_json_complete(raw: &[u8], limits: GnmiLimits) -> Result<GnmiJsonValue, ConnectionError> {
     if raw.len() > limits.max_received_message {
         return Err(invalid("valeur JSON trop grande"));
     }
@@ -2487,7 +2465,8 @@ impl rustls::client::danger::ServerCertVerifier for FingerprintVerifier {
         use sha2::Digest;
         let digest = sha2::Sha256::digest(cert.as_ref());
         if digest.as_slice() != self.expected_value {
-            self.rejection.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.rejection
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             return Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::BadEncoding,
             ));
@@ -2496,7 +2475,8 @@ impl rustls::client::danger::ServerCertVerifier for FingerprintVerifier {
             rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
         })?;
         if !parsed.validity().is_valid() {
-            self.rejection.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.rejection
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             return Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::Expired,
             ));
@@ -2685,9 +2665,9 @@ fn from_path_with_limits(
         if e.name.is_empty()
             || e.name.len() > limits.max_name
             || e.key.len() > 16
-            || e.key.iter().any(|(k, v)| {
-                k.is_empty() || k.len() > limits.max_name || v.len() > limits.max_key
-            })
+            || e.key
+                .iter()
+                .any(|(k, v)| k.is_empty() || k.len() > limits.max_name || v.len() > limits.max_key)
         {
             return Err(invalid("nom ou clé de chemin hors limites"));
         }
@@ -2910,7 +2890,7 @@ pub fn decoder_message_gnmi(
             let prefix = from_path(m.prefix.unwrap_or_default())?;
             MessageGnmi::ReadRequest(ReadRequest {
                 path_prefix: GnmiPrefix {
-                    target: target,
+                    target,
                     path: prefix,
                 },
                 paths: m
@@ -2973,10 +2953,7 @@ pub fn decoder_message_gnmi(
                         c.origin = origin.clone()
                     }
                     let v = from_typed(u.val.ok_or_else(|| invalid("valeur absente"))?)?;
-                    let item = GnmiUpdate {
-                        path: c,
-                        value: v,
-                    };
+                    let item = GnmiUpdate { path: c, value: v };
                     if replace {
                         plan.replacements.push(item)
                     } else {
@@ -3685,8 +3662,7 @@ impl ClientGnmi {
             client.params.timeouts.response = client.params.timeouts.connection;
             let result = client.capabilities().await;
             client.params.timeouts.response = response_timeout;
-            let caps =
-                result.map_err(|e| wrap(&client.name, "connexion", e.cause().clone()))?;
+            let caps = result.map_err(|e| wrap(&client.name, "connexion", e.cause().clone()))?;
             caps.require_encoding(&client.name, client.params.encoding_required)
                 .map_err(|e| wrap(&client.name, "connexion", e))?;
             return Ok(client);
@@ -3735,8 +3711,7 @@ impl ClientGnmi {
                     )
                 })?;
                 let mut bytes = Vec::new();
-                file
-                    .take(PEM_MAX + 1)
+                file.take(PEM_MAX + 1)
                     .read_to_end(&mut bytes)
                     .await
                     .map_err(|e| {
@@ -4179,8 +4154,7 @@ impl ClientGnmi {
             let raw = decoded.encode_to_vec();
             o.received(OperationGnmi::Get, &raw);
         }
-        convert_get_response(decoded, self.params.limits)
-            .map_err(|e| wrap(&self.name, "get", e))
+        convert_get_response(decoded, self.params.limits).map_err(|e| wrap(&self.name, "get", e))
     }
 
     /// `Set`: sends the plan in **one single** `SetRequest` (`gNMI-spec-3.4.3-MUST-3`, `BRIEF-SIG-1`).
@@ -4266,11 +4240,7 @@ impl ClientGnmi {
         {
             MessageGnmi::WriteRequest(p) => p,
             _ => {
-                return Err(wrap(
-                    &self.name,
-                    "set",
-                    invalid("requête interne invalide"),
-                ));
+                return Err(wrap(&self.name, "set", invalid("requête interne invalide")));
             }
         };
         let mut c = tonic::client::Grpc::new(self.channel.clone())
@@ -4351,15 +4321,8 @@ impl ClientGnmi {
                         let path = result
                             .path
                             .as_ref()
-                            .and_then(|p| {
-                                from_path_with_limits(p.clone(), self.params.limits).ok()
-                            })
-                            .map(|p| {
-                                apply_prefix_path(
-                                    &GnmiPath::root(GnmiOrigin::Native),
-                                    p,
-                                )
-                            })
+                            .and_then(|p| from_path_with_limits(p.clone(), self.params.limits).ok())
+                            .map(|p| apply_prefix_path(&GnmiPath::root(GnmiOrigin::Native), p))
                             .or_else(|| expected.get(rank).map(|(_, p)| (*p).clone()))
                             .map(|p| p.to_string())
                             .unwrap_or_default();
@@ -4589,7 +4552,7 @@ impl ClientGnmi {
                                 ));
                             }
                         },
-                        path: path,
+                        path,
                     })
                 })
                 .collect::<Result<_, ConnectionError>>()
@@ -4882,10 +4845,7 @@ mod tests {
             updates: vec![GnmiUpdate {
                 path: GnmiPath {
                     origin: GnmiOrigin::Openconfig,
-                    elements: vec![
-                        GnmiPathItem::new("top"),
-                        GnmiPathItem::new("a"),
-                    ],
+                    elements: vec![GnmiPathItem::new("top"), GnmiPathItem::new("a")],
                 },
                 value: GnmiValue::Scalar(GnmiScalar::Text("x".into())),
             }],
@@ -4986,8 +4946,7 @@ mod tests {
             GnmiScalar::Boolean(false),
         ]);
         assert_eq!(
-            from_typed(to_typed(&array).expect("tableau encodable"))
-                .expect("tableau décodable"),
+            from_typed(to_typed(&array).expect("tableau encodable")).expect("tableau décodable"),
             array
         );
         let typed = protocole::TypedValue { value: None };
@@ -5226,11 +5185,11 @@ mod tests {
     #[test]
     fn escape_unicode_refused_sign() {
         // Orchestrator revision: `from_str_radix` accepted `\u+041` as "A".
-        let mut with_signed = GnmiJsonParser::new(br#""\u+041""#, GnmiLimits::by_default())
-            .expect("UTF-8 valide");
+        let mut with_signed =
+            GnmiJsonParser::new(br#""\u+041""#, GnmiLimits::by_default()).expect("UTF-8 valide");
         assert!(with_signed.value(0).is_err());
-        let mut normal = GnmiJsonParser::new(br#""\u0041""#, GnmiLimits::by_default())
-            .expect("UTF-8 valide");
+        let mut normal =
+            GnmiJsonParser::new(br#""\u0041""#, GnmiLimits::by_default()).expect("UTF-8 valide");
         assert!(normal.value(0).is_ok());
     }
 
@@ -5331,15 +5290,13 @@ mod tests {
         ];
         let tree = notifications_to_tree(&ctx, &notifications).expect("notifications valides");
         assert_eq!(
-            tree
-                .obtain(&test_path("/m:top/obj/child"))
+            tree.obtain(&test_path("/m:top/obj/child"))
                 .and_then(|v| v.value())
                 .map(|v| v.canonical_form()),
             Some("objet".into())
         );
         assert_eq!(
-            tree
-                .obtain(&test_path("/m:top/text"))
+            tree.obtain(&test_path("/m:top/text"))
                 .and_then(|v| v.value())
                 .map(|v| v.canonical_form()),
             Some("scalaire".into())

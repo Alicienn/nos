@@ -30,14 +30,14 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use crate::errors::ServiceError;
-use crate::errors::{TemplateError, PositionTemplate};
+use crate::errors::{PositionTemplate, TemplateError};
 use crate::template::OperationTemplate;
 use crate::template::evaluation::DeviceEffect;
-use crate::template::evaluation::{TemplateContext, Effects, SchemasProvider};
-use crate::template::{Template, CallbackType};
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
+use crate::template::evaluation::{Effects, SchemasProvider, TemplateContext};
+use crate::template::{CallbackType, Template};
 use nos_data::errors::DataError;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
 
 /// Rust callback of a service point (equivalent of NSO's `create`, `NSO-SERVICE-MAPPING-06`,
@@ -150,11 +150,7 @@ impl ServicePointRegistry {
     /// r.record("vpn-p1", i)?;
     /// # Ok(()) }
     /// ```
-    pub fn record(
-        &self,
-        point: &str,
-        implementation: Implementation,
-    ) -> Result<(), ServiceError> {
+    pub fn record(&self, point: &str, implementation: Implementation) -> Result<(), ServiceError> {
         if point.is_empty() {
             return Err(ServiceError::UnknownServicePoint {
                 point: String::new(),
@@ -392,7 +388,10 @@ impl ServicePointRegistry {
     /// let _rappel = r.obtain_external_callback("vpn-p1");
     /// # }
     /// ```
-    pub fn obtain_external_callback(&self, point: &str) -> Option<Arc<dyn ExternalServiceCallback>> {
+    pub fn obtain_external_callback(
+        &self,
+        point: &str,
+    ) -> Option<Arc<dyn ExternalServiceCallback>> {
         self.external_items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1027,10 +1026,8 @@ impl ServiceCallback for ExternalCallbackAdapter {
                         *existing_items = outcome.properties;
                     }
                 }
-                Ok(
-                    Effects::new(effects_create)
-                        .with_out_of_memory_effects(effects_pre, effects_post),
-                )
+                Ok(Effects::new(effects_create)
+                    .with_out_of_memory_effects(effects_pre, effects_post))
             }
             Err(error) => Err(ServiceError::CallbackFailed {
                 point: self.point.clone(),
@@ -1115,7 +1112,10 @@ fn device_path(text: &str) -> Result<(String, DataPath), ServiceError> {
     Ok((device, path))
 }
 
-fn effects_from_template(sandbox: &mut SandboxWrites, effects: Effects) -> Result<(), ServiceError> {
+fn effects_from_template(
+    sandbox: &mut SandboxWrites,
+    effects: Effects,
+) -> Result<(), ServiceError> {
     for effect in effects.effects() {
         if !sandbox.configs.contains_key(&effect.device) {
             let schema = sandbox.schemas.schema(&effect.device).ok_or_else(|| {
@@ -1123,7 +1123,8 @@ fn effects_from_template(sandbox: &mut SandboxWrites, effects: Effects) -> Resul
                     device: effect.device.clone(),
                 }
             })?;
-            sandbox.configs
+            sandbox
+                .configs
                 .insert(effect.device.clone(), DataTree::new(schema));
         }
         let config = sandbox.configs.get_mut(&effect.device).ok_or_else(|| {
@@ -1232,11 +1233,10 @@ impl ServiceTransactionAccess for SandboxAccess {
                         .obtain(&c)
                         .and_then(|v| v.value().map(DataValue::canonical_form)));
                 }
-                let schema = sandbox.schemas.schema(&id).ok_or_else(|| {
-                    ServiceError::AbsentDeviceSchema {
-                        device: id.clone(),
-                    }
-                })?;
+                let schema = sandbox
+                    .schemas
+                    .schema(&id)
+                    .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
                 let empty = DataTree::new(schema);
                 return Ok(empty
                     .obtain(&c)
@@ -1265,19 +1265,16 @@ impl ServiceTransactionAccess for SandboxAccess {
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 if !sandbox.configs.contains_key(&id) {
-                    let schema = sandbox.schemas.schema(&id).ok_or_else(|| {
-                        ServiceError::AbsentDeviceSchema {
-                            device: id.clone(),
-                        }
-                    })?;
-                    sandbox.configs
-                        .insert(id.clone(), DataTree::new(schema));
+                    let schema = sandbox
+                        .schemas
+                        .schema(&id)
+                        .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
+                    sandbox.configs.insert(id.clone(), DataTree::new(schema));
                 }
-                let config = sandbox.configs.get_mut(&id).ok_or_else(|| {
-                    ServiceError::AbsentDeviceSchema {
-                        device: id.clone(),
-                    }
-                })?;
+                let config = sandbox
+                    .configs
+                    .get_mut(&id)
+                    .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
                 config
                     .define_text(&c, value)
                     .map_err(|e| ServiceError::Data(Box::new(e)))?;
@@ -1290,7 +1287,8 @@ impl ServiceTransactionAccess for SandboxAccess {
                     insertion: None,
                 });
             } else {
-                sandbox.data
+                sandbox
+                    .data
                     .define_text(&parse_path(path)?, value)
                     .map_err(|e| ServiceError::Data(Box::new(e)))?;
             }
@@ -1306,20 +1304,17 @@ impl ServiceTransactionAccess for SandboxAccess {
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 if !b.configs.contains_key(&id) {
-                    let schema = b.schemas.schema(&id).ok_or_else(|| {
-                        ServiceError::AbsentDeviceSchema {
-                            device: id.clone(),
-                        }
-                    })?;
+                    let schema = b
+                        .schemas
+                        .schema(&id)
+                        .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
                     b.configs.insert(id.clone(), DataTree::new(schema));
                 }
-                let a = b.configs.get_mut(&id).ok_or_else(|| {
-                    ServiceError::AbsentDeviceSchema {
-                        device: id.clone(),
-                    }
-                })?;
-                a.create(&c)
-                    .map_err(|e| ServiceError::Data(Box::new(e)))?;
+                let a = b
+                    .configs
+                    .get_mut(&id)
+                    .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
+                a.create(&c).map_err(|e| ServiceError::Data(Box::new(e)))?;
                 b.effects.push(DeviceEffect {
                     device: id,
                     path: c,
@@ -1344,20 +1339,17 @@ impl ServiceTransactionAccess for SandboxAccess {
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 if !b.configs.contains_key(&id) {
-                    let schema = b.schemas.schema(&id).ok_or_else(|| {
-                        ServiceError::AbsentDeviceSchema {
-                            device: id.clone(),
-                        }
-                    })?;
+                    let schema = b
+                        .schemas
+                        .schema(&id)
+                        .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
                     b.configs.insert(id.clone(), DataTree::new(schema));
                 }
-                let a = b.configs.get_mut(&id).ok_or_else(|| {
-                    ServiceError::AbsentDeviceSchema {
-                        device: id.clone(),
-                    }
-                })?;
-                a.delete(&c)
-                    .map_err(|e| ServiceError::Data(Box::new(e)))?;
+                let a = b
+                    .configs
+                    .get_mut(&id)
+                    .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
+                a.delete(&c).map_err(|e| ServiceError::Data(Box::new(e)))?;
                 b.effects.push(DeviceEffect {
                     device: id,
                     path: c,
@@ -1384,12 +1376,10 @@ impl ServiceTransactionAccess for SandboxAccess {
                 if let Some(config) = b.configs.get(&id) {
                     return Ok(config.obtain(&c).is_some());
                 }
-                let schema =
-                    b.schemas
-                        .schema(&id)
-                        .ok_or_else(|| ServiceError::AbsentDeviceSchema {
-                            device: id.clone(),
-                        })?;
+                let schema = b
+                    .schemas
+                    .schema(&id)
+                    .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
                 Ok(DataTree::new(schema).obtain(&c).is_some())
             } else {
                 Ok(b.data.obtain(&parse_path(path)?).is_some())
@@ -1409,12 +1399,10 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .map_err(|_| path_error(path, "bac indisponible"))?;
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
-                let tree =
-                    sandbox.configs
-                        .get(&id)
-                        .ok_or_else(|| ServiceError::AbsentDeviceSchema {
-                            device: id.clone(),
-                        })?;
+                let tree = sandbox
+                    .configs
+                    .get(&id)
+                    .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
                 Ok(list_tree_keys(tree, &c, since, batch_size))
             } else {
                 let c = parse_path(path)?;
@@ -1507,16 +1495,16 @@ impl ServiceTransactionAccess for SandboxAccess {
 #[cfg(test)]
 mod tests {
     use super::{
-        ServiceTransactionAccess, SandboxAccess, SandboxWrites, CallbackContext, ExternalCallbackError,
-        FutureCallback, Implementation, ServiceCallback, ExternalServiceCallback, ServicePointRegistry,
-        CallbackResult,
+        CallbackContext, CallbackResult, ExternalCallbackError, ExternalServiceCallback,
+        FutureCallback, Implementation, SandboxAccess, SandboxWrites, ServiceCallback,
+        ServicePointRegistry, ServiceTransactionAccess,
     };
     use crate::memory::DevicesState;
-    use crate::template::evaluation::{TemplateContext, SchemasProvider};
-    use nos_data::tree::DataTree;
-    use nos_data::path::DataPath;
+    use crate::template::evaluation::{SchemasProvider, TemplateContext};
     use nos_data::codec_xml::{DecodingOptions, decoder_xml};
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex, RwLock};
 
@@ -1753,7 +1741,12 @@ mod tests {
                     .await
                     .is_ok()
             );
-            assert!(access.schema("/servicepoint-test:service/aux").await.is_ok());
+            assert!(
+                access
+                    .schema("/servicepoint-test:service/aux")
+                    .await
+                    .is_ok()
+            );
             assert!(
                 access
                     .list_keys("/servicepoint-test:conf/iface", None, 3)
@@ -1834,7 +1827,8 @@ mod tests {
                     )
                     .await;
                 assert!(
-                    next_page.is_ok_and(|batch| batch.keys.len() == 1 && batch.resumption.is_none())
+                    next_page
+                        .is_ok_and(|batch| batch.keys.len() == 1 && batch.resumption.is_none())
                 );
             }
             assert!(

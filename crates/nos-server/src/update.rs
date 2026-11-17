@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use nos_store::replication::{LogState, Role, ClusterStatus};
+use nos_store::replication::{ClusterStatus, LogState, Role};
 
 use crate::cluster::{ClusterError, ClusterNode};
 
@@ -181,17 +181,12 @@ impl UpdateOrchestration {
                 );
                 return Err(ClusterError::NodeNotReturned { id: step.node_id });
             }
-            match tokio::time::timeout(NODE_TIMEOUT, self.restart.refresh(step.node_id))
-                .await
-            {
+            match tokio::time::timeout(NODE_TIMEOUT, self.restart.refresh(step.node_id)).await {
                 Ok(Ok(())) => {}
                 _ => {
                     fix_failure(&self.state, step.node_id, "échec du redémarrage du nœud");
-                    let _ = tokio::time::timeout(
-                        NODE_TIMEOUT,
-                        self.restart.restore(step.node_id),
-                    )
-                    .await;
+                    let _ = tokio::time::timeout(NODE_TIMEOUT, self.restart.restore(step.node_id))
+                        .await;
                     restore_started(&self.restart, &self.state).await;
                     return Err(ClusterError::NodeNotReturned { id: step.node_id });
                 }
@@ -285,10 +280,7 @@ fn fix_failure(state: &Mutex<OrchestrationState>, node: u64, reason: &str) {
     }
 }
 
-async fn restore_started(
-    restart: &Arc<dyn NodeRestart>,
-    state: &Mutex<OrchestrationState>,
-) {
+async fn restore_started(restart: &Arc<dyn NodeRestart>, state: &Mutex<OrchestrationState>) {
     let ids = state.lock().map(|e| e.modified.clone()).unwrap_or_default();
     for id in ids.into_iter().rev() {
         let _ = tokio::time::timeout(Duration::from_secs(60), restart.restore(id)).await;
@@ -299,9 +291,9 @@ async fn restore_started(
 mod tests {
     use super::*;
     use nos_store::{
-        engine::{Store, CommitNumber},
+        engine::{CommitNumber, Store},
         replication::network::NodeCertificates,
-        replication::{ConfigCluster, RaftTimeouts, LogState, PairConfigure, NodeStatus},
+        replication::{ConfigCluster, LogState, NodeStatus, PairConfigure, RaftTimeouts},
     };
     use std::error::Error;
 
@@ -431,9 +423,8 @@ mod tests {
         fn start(
             &self,
             _term: u64,
-        ) -> Pin<
-            Box<dyn Future<Output = Result<(), crate::cluster::TaskErrorCategory>> + Send + '_>,
-        > {
+        ) -> Pin<Box<dyn Future<Output = Result<(), crate::cluster::TaskErrorCategory>> + Send + '_>>
+        {
             Box::pin(async { Ok(()) })
         }
 
@@ -517,8 +508,7 @@ mod tests {
 
     // exigence: NSO-HA-MAJ-01
     #[tokio::test(flavor = "multi_thread")]
-    async fn orchestration_update_all_members_before_activation()
-    -> Result<(), Box<dyn Error>> {
+    async fn orchestration_update_all_members_before_activation() -> Result<(), Box<dyn Error>> {
         let nodes = real_cluster().await?;
         let leader = Arc::clone(&nodes[0]);
         let plan = UpdatePlan::compute(&leader.status(), ProtocolVersion(1))?;
@@ -583,8 +573,7 @@ mod tests {
             update_failure: Some(plan.steps[1].node_id),
             restoration_failure: None,
         });
-        let orchestration =
-            UpdateOrchestration::new_value(leader, plan.clone(), restart.clone());
+        let orchestration = UpdateOrchestration::new_value(leader, plan.clone(), restart.clone());
 
         assert!(matches!(
             orchestration.launch().await,
@@ -593,10 +582,7 @@ mod tests {
         assert!(matches!(orchestration.state(), UpdateState::Failure { .. }));
         orchestration.cancel().await?;
         assert_eq!(orchestration.state(), UpdateState::WasCancelled);
-        let calls = restart
-            .calls
-            .lock()
-            .map_err(|error| error.to_string())?;
+        let calls = restart.calls.lock().map_err(|error| error.to_string())?;
         let restorations = calls
             .iter()
             .filter(|(_, update)| !*update)
@@ -615,8 +601,7 @@ mod tests {
 
     // exigence: NSO-HA-MAJ-01
     #[tokio::test(flavor = "multi_thread")]
-    async fn orchestration_cluster_maximum_active_after_five_nodes() -> Result<(), Box<dyn Error>>
-    {
+    async fn orchestration_cluster_maximum_active_after_five_nodes() -> Result<(), Box<dyn Error>> {
         let nodes = real_cluster_of(5).await?;
         let leader = Arc::clone(&nodes[0]);
         let plan = UpdatePlan::compute(&leader.status(), ProtocolVersion(1))?;

@@ -23,7 +23,7 @@
 //! # fn main() -> Result<(), nos_compat::errors::CompatError> {
 //! let packages = load_folder(Path::new("/var/ncs/packages"))?;
 //! for (name, template) in resolve_template_names(&packages) {
-//!     println!("{nom} -> {}", template.file().display());
+//!     println!("{name} -> {}", template.file().display());
 //! }
 //! # Ok(()) }
 //! ```
@@ -150,11 +150,7 @@ impl PackageComponent {
     /// let c = PackageComponent::new("c", ComponentKind::Other, None);
     /// assert_eq!(c.kind(), ComponentKind::Other);
     /// ```
-    pub fn new(
-        name: &str,
-        kind: ComponentKind,
-        python_class: Option<&str>,
-    ) -> PackageComponent {
+    pub fn new(name: &str, kind: ComponentKind, python_class: Option<&str>) -> PackageComponent {
         PackageComponent {
             name: name.to_owned(),
             kind,
@@ -413,12 +409,7 @@ impl Package {
         let metadata_descriptor = match fs::metadata(&descriptor) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(descriptor_error(
-                    &descriptor,
-                    None,
-                    None,
-                    "fichier absent",
-                ));
+                return Err(descriptor_error(&descriptor, None, None, "fichier absent"));
             }
             Err(error) => return Err(io_error(&descriptor, error)),
         };
@@ -432,12 +423,7 @@ impl Package {
         let file = match fs::File::open(&descriptor) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(descriptor_error(
-                    &descriptor,
-                    None,
-                    None,
-                    "fichier absent",
-                ));
+                return Err(descriptor_error(&descriptor, None, None, "fichier absent"));
             }
             Err(e) => return Err(io_error(&descriptor, e)),
         };
@@ -544,7 +530,7 @@ pub struct LoadingResult {
 /// # fn main() -> Result<(), nos_compat::errors::CompatError> {
 /// let r = load_folder_tolerant(Path::new("/var/ncs/packages"))?;
 /// for (name, error) in &r.discarded {
-///     eprintln!("paquet {nom} écarté : {erreur}");
+///     eprintln!("paquet {name} écarté : {error}");
 /// }
 /// # Ok(()) }
 /// ```
@@ -611,7 +597,7 @@ pub fn load_folder_tolerant(folder: &Path) -> Result<LoadingResult, CompatError>
 /// use nos_compat::loader::{sort, Package};
 /// # fn exemple(packages: Vec<Package>) -> Result<(), nos_compat::errors::CompatError> {
 /// let order: Vec<String> = sort(packages)?.iter().map(|p| p.name().to_owned()).collect();
-/// println!("{ordre:?}");
+/// println!("{order:?}");
 /// # Ok(()) }
 /// ```
 pub fn sort(packages: Vec<Package>) -> Result<Vec<Package>, CompatError> {
@@ -772,9 +758,7 @@ fn sub_folders_packages(folder: &Path) -> Result<Vec<PathBuf>, CompatError> {
     for entry in fs::read_dir(folder).map_err(|e| io_error(folder, e))? {
         let entry = entry.map_err(|e| io_error(folder, e))?;
         let path = entry.path();
-        if fs::metadata(&path).is_ok_and(|m| m.is_dir())
-            && path.join(DESCRIPTOR_FILE).exists()
-        {
+        if fs::metadata(&path).is_ok_and(|m| m.is_dir()) && path.join(DESCRIPTOR_FILE).exists() {
             if outcome.len() >= 10_000 {
                 return Err(CompatError::LimitExceeded {
                     file: path,
@@ -811,11 +795,7 @@ fn verify_link(root: &Path, path: &Path) -> Result<(), CompatError> {
     Ok(())
 }
 
-fn verify_tree(
-    root: &Path,
-    folder: &Path,
-    recursive: bool,
-) -> Result<(), CompatError> {
+fn verify_tree(root: &Path, folder: &Path, recursive: bool) -> Result<(), CompatError> {
     verify_link(root, folder)?;
     let metadata = match fs::metadata(folder) {
         Ok(m) if m.is_dir() => m,
@@ -895,7 +875,13 @@ fn list_files(folder: &Path, recursive: bool) -> Result<Vec<PathBuf>, CompatErro
 fn text_position(text: &[u8], offset: usize) -> (u32, u32) {
     let path_prefix = String::from_utf8_lossy(&text[..offset.min(text.len())]);
     let line = path_prefix.bytes().filter(|b| *b == b'\n').count() as u32 + 1;
-    let column = path_prefix.rsplit('\n').next().unwrap_or("").chars().count() as u32 + 1;
+    let column = path_prefix
+        .rsplit('\n')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .count() as u32
+        + 1;
     (line, column)
 }
 
@@ -1023,8 +1009,7 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
                     current_text.clear();
                 }
                 if stack.pop().as_deref() != Some(local.as_str()) {
-                    let (line, column) =
-                        text_position(text.as_bytes(), offset.min(text.len()));
+                    let (line, column) = text_position(text.as_bytes(), offset.min(text.len()));
                     return Err(descriptor_error(
                         file,
                         Some(line),
@@ -1058,12 +1043,7 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
         ));
     }
     if !in_name {
-        return Err(descriptor_error(
-            file,
-            None,
-            None,
-            "élément name absent",
-        ));
+        return Err(descriptor_error(file, None, None, "élément name absent"));
     }
     components.retain(|c| !c.name.is_empty());
     Ok(MetaDescriptor {
@@ -1111,7 +1091,10 @@ fn terminate_text(
     }
 }
 
-fn find_cycle(remaining_entries: &BTreeSet<String>, packages: &BTreeMap<String, Package>) -> Vec<String> {
+fn find_cycle(
+    remaining_entries: &BTreeSet<String>,
+    packages: &BTreeMap<String, Package>,
+) -> Vec<String> {
     fn visit(
         name: &str,
         packages: &BTreeMap<String, Package>,
@@ -1718,10 +1701,7 @@ impl Loader {
     /// }
     /// # Ok(()) }
     /// ```
-    pub async fn reload(
-        &self,
-        options: &ReloadOptions,
-    ) -> Result<ReloadReport, CompatError> {
+    pub async fn reload(&self, options: &ReloadOptions) -> Result<ReloadReport, CompatError> {
         let paths = self
             .paths
             .read()
@@ -1732,11 +1712,9 @@ impl Loader {
                 folder: PathBuf::new(),
             });
         }
-        let old = self
-            .set()
-            .ok_or_else(|| CompatError::MissingPackage {
-                folder: PathBuf::new(),
-            })?;
+        let old = self.set().ok_or_else(|| CompatError::MissingPackage {
+            folder: PathBuf::new(),
+        })?;
         let mut snapshots = SnapshotsCleaner {
             paths: Vec::new(),
             preserve: false,
@@ -2138,7 +2116,7 @@ fn classify_component(
     Option<String>,
     Option<CompatError>,
 ) {
-    use crate::meta_package::{ComponentKind as G, NedKind, ApplicationLanguage};
+    use crate::meta_package::{ApplicationLanguage, ComponentKind as G, NedKind};
     match &c.kind {
         G::Application(a) if a.language == ApplicationLanguage::Python => (
             c.kind.clone(),
@@ -2383,11 +2361,7 @@ fn build_vm_definitions(e: Option<&PackageSet>) -> Vec<crate::python_bridge::Def
     group.into_values().collect()
 }
 
-fn compute_vms(
-    old: &PackageSet,
-    new: &PackageSet,
-    report: &mut ReloadReport,
-) {
+fn compute_vms(old: &PackageSet, new: &PackageSet, report: &mut ReloadReport) {
     let vm_names = |e: &PackageSet| -> BTreeMap<String, BTreeSet<String>> {
         let mut outcome = BTreeMap::new();
         for p in &e.packages {
@@ -2433,10 +2407,7 @@ fn compute_vms(
         if report.removed_entries.contains(&p.state.name)
             && let Some(vm) = &p.state.vm
         {
-            let remains = new
-                .packages
-                .iter()
-                .any(|n| n.state.vm.as_ref() == Some(vm));
+            let remains = new.packages.iter().any(|n| n.state.vm.as_ref() == Some(vm));
             if !remains && !report.vm_to_stop.contains(vm) {
                 report.vm_to_stop.push(vm.clone());
             }
@@ -2463,8 +2434,16 @@ fn compare_sets(
     b: &PackageSet,
     prior: &PackageFingerprints,
 ) -> Result<ReloadReport, CompatError> {
-    let my: BTreeMap<_, _> = a.packages.iter().map(|p| (p.state.name.as_str(), p)).collect();
-    let mb: BTreeMap<_, _> = b.packages.iter().map(|p| (p.state.name.as_str(), p)).collect();
+    let my: BTreeMap<_, _> = a
+        .packages
+        .iter()
+        .map(|p| (p.state.name.as_str(), p))
+        .collect();
+    let mb: BTreeMap<_, _> = b
+        .packages
+        .iter()
+        .map(|p| (p.state.name.as_str(), p))
+        .collect();
     let mut r = ReloadReport::default();
     for n in mb.keys() {
         if !my.contains_key(n) {
@@ -2927,7 +2906,7 @@ impl Loader {
                     PackageStatus::Active
                 },
                 error: e.clone(),
-                warnings: warnings,
+                warnings,
                 components,
                 vm: if m.components.iter().any(|c| matches!(&c.kind,crate::meta_package::ComponentKind::Application(a) if a.language==crate::meta_package::ApplicationLanguage::Python)) && source.join("python").is_dir() { Some(m.python.as_ref().map_or_else(||m.name.clone(),|p|p.vm_name.clone())) } else { None },
             };
@@ -2935,7 +2914,7 @@ impl Loader {
                 active_items.push((n.clone(), m.clone(), p.clone()));
             }
             loads.push(LoadedPackage {
-                state: state,
+                state,
                 meta: Some(m.clone()),
                 package,
             });
@@ -2991,10 +2970,7 @@ impl Loader {
         let mut count = 0u32;
         for entry in entries {
             let entry = entry.map_err(|e| archive_err(file, e))?;
-            let path = entry
-                .path()
-                .map_err(|e| archive_err(file, e))?
-                .into_owned();
+            let path = entry.path().map_err(|e| archive_err(file, e))?.into_owned();
             let rel = validate_archive_path(&path, self.config.archive_limits.max_depth)
                 .ok_or_else(|| archive_err_msg(file, "chemin dangereux"))?;
             if root_archive.is_none() {

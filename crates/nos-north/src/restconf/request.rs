@@ -14,10 +14,10 @@
 //! # Ok(()) }
 //! ```
 
-use nos_data::path::DataPath;
 use nos_data::defaults::DefaultMode;
+use nos_data::path::DataPath;
 
-use crate::errors::{NorthError, ErrorLabel, ErrorType};
+use crate::errors::{ErrorLabel, ErrorType, NorthError};
 
 const REQUEST_SIZE_MAX: usize = 8 * 1024;
 const FIELDS_MAX_DEPTH: usize = 64;
@@ -226,15 +226,16 @@ pub fn parse(
                 };
             }
             "depth" if authorized_read(method, kind) => {
-                outcome.depth =
-                    match value.as_str() {
-                        "unbounded" => None,
-                        _ => {
-                            Some(value.parse::<u16>().ok().filter(|n| *n != 0).ok_or_else(
-                                || error("depth doit être compris entre 1 et 65535"),
-                            )?)
-                        }
-                    };
+                outcome.depth = match value.as_str() {
+                    "unbounded" => None,
+                    _ => Some(
+                        value
+                            .parse::<u16>()
+                            .ok()
+                            .filter(|n| *n != 0)
+                            .ok_or_else(|| error("depth doit être compris entre 1 et 65535"))?,
+                    ),
+                };
             }
             "fields" if authorized_read(method, kind) => {
                 outcome.fields = Some(ParseFields::new(&value, false)?.parse()?);
@@ -280,8 +281,9 @@ pub fn parse(
         (Some(PositionInsertion::Before(_) | PositionInsertion::After(_)), None) => {
             return Err(error("insert before ou after exige point"));
         }
-        (Some(PositionInsertion::First | PositionInsertion::Last), Some(_))
-        | (None, Some(_)) => return Err(error("point exige insert before ou after")),
+        (Some(PositionInsertion::First | PositionInsertion::Last), Some(_)) | (None, Some(_)) => {
+            return Err(error("point exige insert before ou after"));
+        }
         (position, None) => insertion = position,
     }
     outcome.insertion = insertion;
@@ -399,11 +401,7 @@ impl<'a> ParseFields<'a> {
         Ok(outcome)
     }
 
-    fn list(
-        &mut self,
-        depth: usize,
-        nested_entry: bool,
-    ) -> Result<Vec<FieldItem>, NorthError> {
+    fn list(&mut self, depth: usize, nested_entry: bool) -> Result<Vec<FieldItem>, NorthError> {
         if depth > FIELDS_MAX_DEPTH {
             return Err(error("imbrication fields/exclude trop profonde"));
         }

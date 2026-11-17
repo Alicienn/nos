@@ -12,16 +12,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
-use nos_services::cycle::{CycleServices, CycleEntry, OperationService, PlanService};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_services::cycle::{CycleEntry, CycleServices, OperationService, PlanService};
 use nos_services::errors::ServiceError;
 use nos_services::memory::{DevicesState, IdInstance, ServiceMemory};
 use nos_services::servicepoint::{Implementation, ServicePointRegistry};
 use nos_services::template::Template;
 use nos_services::template::evaluation::SchemasProvider;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 const NS: &str = "urn:nos:wp316t";

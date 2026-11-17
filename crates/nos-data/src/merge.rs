@@ -31,15 +31,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use nos_yang::context::{YangContext, SchemaFingerprint};
+use nos_yang::context::{SchemaFingerprint, YangContext};
 use nos_yang::schema::{NodeKind, NodeSchema};
 
-use crate::tree::{DataTree, Position, Subtree, NodeView};
-use crate::path::{
-    DataPath, Step, ResolvedStep, Predicate, with_path, resolve_from_context,
-    predicate_text,
-};
 use crate::errors::DataError;
+use crate::path::{
+    DataPath, Predicate, ResolvedStep, Step, predicate_text, resolve_from_context, with_path,
+};
+use crate::tree::{DataTree, NodeView, Position, Subtree};
 use crate::value::DataValue;
 
 /// Operation carried by a node (`nc:operation`, RFC 6241 §7.2).
@@ -323,8 +322,7 @@ impl Edition {
                 reason: "la racine n'est pas un nœud".to_owned(),
             });
         };
-        let normalized_path =
-            DataPath::from_steps(step.iter().map(|p| p.step.clone()).collect());
+        let normalized_path = DataPath::from_steps(step.iter().map(|p| p.step.clone()).collect());
         let node = last.node;
 
         match node.kind() {
@@ -406,10 +404,7 @@ impl Edition {
 }
 
 /// Recursively searches for a node with the same path in an edit subtree.
-fn find_node_edition<'a>(
-    nodes: &'a [NodeEdition],
-    path: &DataPath,
-) -> Option<&'a NodeEdition> {
+fn find_node_edition<'a>(nodes: &'a [NodeEdition], path: &DataPath) -> Option<&'a NodeEdition> {
     for n in nodes {
         if n.path == *path {
             return Some(n);
@@ -439,9 +434,7 @@ fn insert_into_roots(
         let current_path = DataPath::from_steps(accumulated_steps.clone());
         let is_last = i + 1 == step.len();
 
-        let pos = current_list
-            .iter()
-            .position(|n| n.path == current_path);
+        let pos = current_list.iter().position(|n| n.path == current_path);
         match pos {
             Some(idx) => {
                 current_list = &mut current_list[idx].children;
@@ -493,11 +486,9 @@ fn keys_of_predicate(
         value: predicate_text(predicate),
     };
     match (node.kind(), predicate) {
-        (NodeKind::LeavesList, Predicate::DataValue(text)) => {
-            DataValue::from_lexical(node, text)
-                .map(|value| vec![value])
-                .map_err(|_| invalid("value"))
-        }
+        (NodeKind::LeavesList, Predicate::DataValue(text)) => DataValue::from_lexical(node, text)
+            .map(|value| vec![value])
+            .map_err(|_| invalid("value")),
         (NodeKind::LeavesList, _) => Err(invalid("value")),
         (NodeKind::List, Predicate::Keys(pairs)) => {
             let keys = node.keys();
@@ -553,19 +544,19 @@ fn verify_instance(
     leaf_path: &DataPath,
 ) -> Result<(), DataError> {
     if let DataValue::InstanceIdentifier(c) = value {
-        let (normalized, _) = c
-            .resolve(schema)
-            .map_err(|e| DataError::InvalidValue {
-                path: leaf_path.clone(),
-                value: value.canonical_form(),
-                reason: format!("instance-identifier invalide : {e}"),
-                label_app: None,
-            })?;
+        let (normalized, _) = c.resolve(schema).map_err(|e| DataError::InvalidValue {
+            path: leaf_path.clone(),
+            value: value.canonical_form(),
+            reason: format!("instance-identifier invalide : {e}"),
+            label_app: None,
+        })?;
         if normalized != *c {
             return Err(DataError::InvalidValue {
                 path: leaf_path.clone(),
                 value: value.canonical_form(),
-                reason: format!("instance-identifier non normalisé (forme attendue : {normalized})"),
+                reason: format!(
+                    "instance-identifier non normalisé (forme attendue : {normalized})"
+                ),
                 label_app: None,
             });
         }
@@ -596,20 +587,11 @@ enum OperationInverse {
     /// Delete the (topmost) node that was created.
     Delete(DataPath),
     /// Rewrite the explicit value of a leaf.
-    RestoreLeaf {
-        path: DataPath,
-        value: DataValue,
-    },
+    RestoreLeaf { path: DataPath, value: DataValue },
     /// Restore the node's "default" mark (and its value): delete then `define_default`.
-    RestoreDefault {
-        path: DataPath,
-        value: DataValue,
-    },
+    RestoreDefault { path: DataPath, value: DataValue },
     /// Re-graft the subtree as it was (marks included).
-    RestoreSubtree {
-        path: DataPath,
-        sub_tree: Subtree,
-    },
+    RestoreSubtree { path: DataPath, sub_tree: Subtree },
 }
 
 /// Original order of list `ordered-by user`.
@@ -650,8 +632,7 @@ pub(crate) fn children_of<'a>(tree: &'a DataTree, parent: &DataPath) -> Vec<Node
     if parent.is_root() {
         tree.roots()
     } else {
-        tree
-            .obtain(parent)
+        tree.obtain(parent)
             .map(|v| v.children())
             .unwrap_or_default()
     }
@@ -725,10 +706,8 @@ impl<'a> LoggedTree<'a> {
             return;
         };
         let schema = view.schema();
-        if !matches!(
-            schema.kind(),
-            NodeKind::List | NodeKind::LeavesList
-        ) || !schema.ordered_by_user()
+        if !matches!(schema.kind(), NodeKind::List | NodeKind::LeavesList)
+            || !schema.ordered_by_user()
         {
             return;
         }
@@ -768,10 +747,7 @@ impl<'a> LoggedTree<'a> {
 
     /// Before a write that creates `path` (absent): returns the topmost node that will be created and
     /// saves the nodes of the other cases that will be erased (I3).
-    fn prepare_creation(
-        &mut self,
-        path: &DataPath,
-    ) -> (DataPath, Vec<OperationInverse>) {
+    fn prepare_creation(&mut self, path: &DataPath) -> (DataPath, Vec<OperationInverse>) {
         let nonexistent = first_nonexistent(self.tree, path);
         let mut saved_entries = Vec::new();
         let Ok((_, schema_node)) = nonexistent.resolve(self.tree.schema()) else {
@@ -874,11 +850,7 @@ impl<'a> LoggedTree<'a> {
         Ok(deleted)
     }
 
-    pub(crate) fn place(
-        &mut self,
-        path: &DataPath,
-        position: Position,
-    ) -> Result<(), DataError> {
+    pub(crate) fn place(&mut self, path: &DataPath, position: Position) -> Result<(), DataError> {
         if self.tree.obtain(path).is_some() {
             self.read_list(path);
             let prior = self.log.len();
@@ -895,11 +867,7 @@ impl<'a> LoggedTree<'a> {
         Ok(())
     }
 
-    pub(crate) fn graft(
-        &mut self,
-        path: &DataPath,
-        sub_tree: Subtree,
-    ) -> Result<(), DataError> {
+    pub(crate) fn graft(&mut self, path: &DataPath, sub_tree: Subtree) -> Result<(), DataError> {
         if let Some(old) = self.tree.sub_tree(path) {
             self.tree.graft(path, sub_tree)?;
             self.log.push(OperationInverse::RestoreSubtree {
@@ -999,9 +967,7 @@ fn apply_node_edition(
         }
         for (i, key) in keys.iter().enumerate() {
             let child = &node.children[i];
-            let expected = node
-                .path
-                .join(Step::simple(Some(key.module()), key.name()));
+            let expected = node.path.join(Step::simple(Some(key.module()), key.name()));
             if child.path != expected {
                 return Err(DataError::IncompatibleKind {
                     path: child.path.clone(),
@@ -1020,14 +986,13 @@ fn apply_node_edition(
                     reason: "valeur de clé obligatoire".to_owned(),
                 });
             };
-            let latest =
-                node
-                    .path
-                    .last_step()
-                    .ok_or_else(|| DataError::IncompatibleKind {
-                        path: node.path.clone(),
-                        reason: "entrée sans étape".to_owned(),
-                    })?;
+            let latest = node
+                .path
+                .last_step()
+                .ok_or_else(|| DataError::IncompatibleKind {
+                    path: node.path.clone(),
+                    reason: "entrée sans étape".to_owned(),
+                })?;
             match &latest.predicate {
                 Predicate::Keys(pairs) => {
                     let val_predicate = pairs.iter().find(|(k, _)| k == key.name()).map(|(_, v)| v);
@@ -1086,14 +1051,13 @@ fn apply_node_edition(
             v.conforms_to(schema_node)
                 .map_err(|e| with_path(e, node.path.clone()))?;
             verify_instance(schema, v, &node.path)?;
-            let latest =
-                node
-                    .path
-                    .last_step()
-                    .ok_or_else(|| DataError::IncompatibleKind {
-                        path: node.path.clone(),
-                        reason: "entrée sans étape".to_owned(),
-                    })?;
+            let latest = node
+                .path
+                .last_step()
+                .ok_or_else(|| DataError::IncompatibleKind {
+                    path: node.path.clone(),
+                    reason: "entrée sans étape".to_owned(),
+                })?;
             match &latest.predicate {
                 Predicate::DataValue(s) => {
                     if *s != v.canonical_form() {
@@ -1115,10 +1079,8 @@ fn apply_node_edition(
     }
 
     if let Some(ref ins) = node.insertion {
-        if !matches!(
-            schema_node.kind(),
-            NodeKind::List | NodeKind::LeavesList
-        ) || !schema_node.ordered_by_user()
+        if !matches!(schema_node.kind(), NodeKind::List | NodeKind::LeavesList)
+            || !schema_node.ordered_by_user()
         {
             return Err(DataError::UnknownAttribute {
                 path: node.path.clone(),
@@ -1147,10 +1109,7 @@ fn apply_node_edition(
         Some(view) => {
             if view.is_default() {
                 false
-            } else if matches!(
-                schema_node.kind(),
-                NodeKind::Container { presence: false }
-            ) {
+            } else if matches!(schema_node.kind(), NodeKind::Container { presence: false }) {
                 !view.children().is_empty()
             } else {
                 true
@@ -1218,14 +1177,13 @@ fn apply_node_edition(
 
             match schema_node.kind() {
                 NodeKind::Leaf => {
-                    let val =
-                        node
-                            .value
-                            .clone()
-                            .ok_or_else(|| DataError::IncompatibleKind {
-                                path: node.path.clone(),
-                                reason: "valeur manquante pour feuille".to_owned(),
-                            })?;
+                    let val = node
+                        .value
+                        .clone()
+                        .ok_or_else(|| DataError::IncompatibleKind {
+                            path: node.path.clone(),
+                            reason: "valeur manquante pour feuille".to_owned(),
+                        })?;
                     tree.define_leaf(&node.path, val)?;
                 }
                 NodeKind::Container { presence: true } => {
@@ -1277,12 +1235,13 @@ fn apply_node_edition(
             if !is_present {
                 match schema_node.kind() {
                     NodeKind::Leaf => {
-                        let val = node.value.clone().ok_or_else(|| {
-                            DataError::IncompatibleKind {
-                                path: node.path.clone(),
-                                reason: "valeur manquante pour feuille".to_owned(),
-                            }
-                        })?;
+                        let val =
+                            node.value
+                                .clone()
+                                .ok_or_else(|| DataError::IncompatibleKind {
+                                    path: node.path.clone(),
+                                    reason: "valeur manquante pour feuille".to_owned(),
+                                })?;
                         tree.define_leaf(&node.path, val)?;
                     }
                     NodeKind::Container { presence: true } => {
@@ -1332,12 +1291,13 @@ fn apply_node_edition(
             } else {
                 match schema_node.kind() {
                     NodeKind::Leaf => {
-                        let val = node.value.clone().ok_or_else(|| {
-                            DataError::IncompatibleKind {
-                                path: node.path.clone(),
-                                reason: "valeur manquante pour feuille".to_owned(),
-                            }
-                        })?;
+                        let val =
+                            node.value
+                                .clone()
+                                .ok_or_else(|| DataError::IncompatibleKind {
+                                    path: node.path.clone(),
+                                    reason: "valeur manquante pour feuille".to_owned(),
+                                })?;
                         tree.define_leaf(&node.path, val)?;
                     }
                     NodeKind::List => {
@@ -1640,8 +1600,7 @@ module t-heritage {
         let c = ctx_test();
         let mut tree = DataTree::new(Arc::clone(&c));
         let child_f = DataPath::parse("/t-heritage:c1/c2/c3/feuille").expect("chemin");
-        tree
-            .define_text(&child_f, "initial")
+        tree.define_text(&child_f, "initial")
             .expect("definir initiale");
         assert_eq!(tree.size(), 4);
 
@@ -1663,7 +1622,10 @@ module t-heritage {
 
         apply_edition(&mut tree, &ed, DefaultOperation::Merge).expect("appliquer");
         let view_f = tree.obtain(&child_f).expect("feuille presente");
-        assert_eq!(view_f.value(), Some(&DataValue::Chain("nouveau".to_owned())));
+        assert_eq!(
+            view_f.value(),
+            Some(&DataValue::Chain("nouveau".to_owned()))
+        );
         assert_eq!(tree.size(), 4);
     }
 
@@ -1676,10 +1638,7 @@ module t-heritage {
         assert_eq!(OperationKind::Erasure.xml_name(), "delete");
         assert_eq!(OperationKind::Removal.xml_name(), "remove");
 
-        assert_eq!(
-            OperationKind::from_xml("merge"),
-            Some(OperationKind::Merge)
-        );
+        assert_eq!(OperationKind::from_xml("merge"), Some(OperationKind::Merge));
         assert_eq!(
             OperationKind::from_xml("replace"),
             Some(OperationKind::Replacement)
@@ -1757,18 +1716,12 @@ module t-heritage {
                 position: Position::First,
             }),
         );
-        assert!(matches!(
-            err_pos,
-            Err(DataError::UnknownAttribute { .. })
-        ));
+        assert!(matches!(err_pos, Err(DataError::UnknownAttribute { .. })));
 
         // Leaf creation without value
         let mut ed2 = Edition::new_value(Arc::clone(&c));
         let err_val = ed2.add(&child_f2, Some(OperationKind::Creation), None, None);
-        assert!(matches!(
-            err_val,
-            Err(DataError::IncompatibleKind { .. })
-        ));
+        assert!(matches!(err_val, Err(DataError::IncompatibleKind { .. })));
     }
 
     #[test]
@@ -1854,10 +1807,7 @@ module t-heritage {
             Some(DataValue::Chain("valeur".to_owned())),
             None,
         );
-        assert!(matches!(
-            err_cont,
-            Err(DataError::IncompatibleKind { .. })
-        ));
+        assert!(matches!(err_cont, Err(DataError::IncompatibleKind { .. })));
 
         // 2. Root duplicated in edition.racines
         let child_f1 = DataPath::parse("/t-heritage:racine/f1").unwrap();
@@ -1874,10 +1824,7 @@ module t-heritage {
         ed_dup.roots.push(r0);
         let mut a = DataTree::new(Arc::clone(&c));
         let err_dup = apply_edition(&mut a, &ed_dup, DefaultOperation::Merge);
-        assert!(matches!(
-            err_dup,
-            Err(DataError::DuplicatedItem { .. })
-        ));
+        assert!(matches!(err_dup, Err(DataError::DuplicatedItem { .. })));
 
         // 3. Key with operation
         let child_r = DataPath::parse("/t-heritage:racine/regle[seq='1']").unwrap();
@@ -1901,10 +1848,7 @@ module t-heritage {
         let list_node2 = &mut edit_key_missing.roots[0].children[0];
         list_node2.children.clear();
         let err_key_m = apply_edition(&mut a, &edit_key_missing, DefaultOperation::Merge);
-        assert!(matches!(
-            err_key_m,
-            Err(DataError::MissingKeys { .. })
-        ));
+        assert!(matches!(err_key_m, Err(DataError::MissingKeys { .. })));
     }
 
     #[test]
@@ -1972,10 +1916,7 @@ module t-defauts {
 
     /// Path and "default" mark of each node, in order (equality `==` ignores the marks).
     fn marks(tree: &DataTree) -> Vec<(DataPath, bool)> {
-        tree
-            .browse()
-            .map(|(c, v)| (c, v.is_default()))
-            .collect()
+        tree.browse().map(|(c, v)| (c, v.is_default())).collect()
     }
 
     /// Failing edit node: `delete` of a missing rule (`MissingData`).
@@ -1995,8 +1936,7 @@ module t-defauts {
         let c = ctx_defaults();
         let mut tree = DataTree::new(Arc::clone(&c));
         let mtu = cur_path("/t-defauts:racine/mtu");
-        tree
-            .define_default(&mtu, DataValue::Uint16(1500))
+        tree.define_default(&mtu, DataValue::Uint16(1500))
             .expect("défaut");
         let copy = tree.clone();
 
@@ -2027,8 +1967,7 @@ module t-defauts {
         let c = ctx_defaults();
         let mut tree = DataTree::new(Arc::clone(&c));
         let vs7 = cur_path("/t-defauts:racine/vs[.='7']");
-        tree
-            .define_default(&vs7, DataValue::Uint16(7))
+        tree.define_default(&vs7, DataValue::Uint16(7))
             .expect("défaut");
         let copy = tree.clone();
 
@@ -2056,12 +1995,11 @@ module t-defauts {
         let c = ctx_defaults();
         let mut tree = DataTree::new(Arc::clone(&c));
         for v in [1u16, 2] {
-            tree
-                .define_default(
-                    &cur_path(&format!("/t-defauts:racine/vu[.='{v}']")),
-                    DataValue::Uint16(v),
-                )
-                .expect("défaut");
+            tree.define_default(
+                &cur_path(&format!("/t-defauts:racine/vu[.='{v}']")),
+                DataValue::Uint16(v),
+            )
+            .expect("défaut");
         }
         let copy = tree.clone();
 
@@ -2134,12 +2072,11 @@ module t-defauts {
         let c = ctx_defaults();
         let mut tree = DataTree::new(Arc::clone(&c));
         for i in 0..10_000u32 {
-            tree
-                .place(
-                    &cur_path(&format!("/t-defauts:racine/regle[seq='{i}']")),
-                    Position::Last,
-                )
-                .expect("placer");
+            tree.place(
+                &cur_path(&format!("/t-defauts:racine/regle[seq='{i}']")),
+                Position::Last,
+            )
+            .expect("placer");
         }
         let copy = tree.clone();
 
@@ -2150,7 +2087,10 @@ module t-defauts {
         apply_edition(&mut ok, &ed, DefaultOperation::Merge).expect("appliquer");
         let duration = t0.elapsed();
         assert_eq!(ok.size(), copy.size() - 2 * 3_000);
-        assert!(duration.as_secs() < 5, "appliquer_edition a pris {duration:?}");
+        assert!(
+            duration.as_secs() < 5,
+            "appliquer_edition a pris {duration:?}"
+        );
 
         // Failure at the end: the tree (order included) is returned as it was.
         let ed = revision_big_list(&c, true);

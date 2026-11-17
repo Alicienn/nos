@@ -8,8 +8,8 @@
 
 use std::sync::OnceLock;
 
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
-use nos_yang::schema::{ConditionWhen, XPathConstraint, NodeSchema};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
+use nos_yang::schema::{ConditionWhen, NodeSchema, XPathConstraint};
 
 const EXAMPLE_LIBRARY: &str = r##"
 module ex-lib {

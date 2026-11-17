@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nos_testkit::scenario::{
-    ScenarioError, OptionsExecution, Problem, ScenarioReport, Scenario, StepStatus,
+    OptionsExecution, Problem, Scenario, ScenarioError, ScenarioReport, StepStatus,
 };
 use proptest::prelude::*;
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
@@ -218,10 +218,7 @@ fn options(captures: &Path, password: &str) -> OptionsExecution {
 }
 
 async fn play(text: &str, folder: &Path, captures: &Path, password: &str) -> Outcome {
-    let scenario = ok(
-        Scenario::parse(text, folder),
-        "analyse du scénario de test",
-    );
+    let scenario = ok(Scenario::parse(text, folder), "analyse du scénario de test");
     scenario.execute(&options(captures, password)).await
 }
 
@@ -347,8 +344,9 @@ fn login_params() -> String {
 
 /// A step `cli_ssh` on the target `cli`.
 fn step_cli(name: &str, session: &str, action: &str, expected: &str, extra: &str) -> String {
-    let mut text =
-        format!("  - name: {name}\n    target: cli\n    session: {session}\n    cli_ssh: {action}\n");
+    let mut text = format!(
+        "  - name: {name}\n    target: cli\n    session: {session}\n    cli_ssh: {action}\n"
+    );
     if !expected.is_empty() {
         text.push_str(&format!("    expected: {expected}\n"));
     }
@@ -494,10 +492,7 @@ impl FakeHttps {
 
     /// Number of requests received for this path.
     fn count(&self, path: &str) -> usize {
-        self.log()
-            .iter()
-            .filter(|r| r.path() == path)
-            .count()
+        self.log().iter().filter(|r| r.path() == path).count()
     }
 }
 
@@ -645,7 +640,11 @@ fn reason(status: u16) -> &'static str {
 }
 
 async fn write_response<S: AsyncWrite + Unpin>(flow: &mut S, response: &Rep) {
-    let mut head = format!("HTTP/1.1 {} {}\r\n", response.status, reason(response.status));
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\n",
+        response.status,
+        reason(response.status)
+    );
     for (name, value) in &response.in_headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -737,7 +736,8 @@ impl Bench {
         let internal = build(&password);
         let expected = basic("admin", &password);
         let manager: Manager = Arc::new(move |request: &Req| {
-            if basic_requires && request.in_header("authorization").as_deref() != Some(expected.as_str())
+            if basic_requires
+                && request.in_header("authorization").as_deref() != Some(expected.as_str())
             {
                 return Rep::empty(401);
             }
@@ -1038,11 +1038,7 @@ impl Drop for CliManager {
 impl Handler for CliManager {
     type Error = russh::Error;
 
-    async fn auth_password(
-        &mut self,
-        user: &str,
-        password: &str,
-    ) -> Result<Auth, Self::Error> {
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         lock(&self.state.received_passwords).push(password.to_string());
         Ok(if user == "admin" && password == self.state.password {
             Auth::Accept
@@ -1242,7 +1238,8 @@ async fn step_restconf_get_status_and_body() {
         })
         .await;
         bench.tmp.write("reference.json", TOP_JSON);
-        bench.tmp
+        bench
+            .tmp
             .write("autre.json", r#"{"ex:top": {"name": "R2"}}"#);
 
         // status 200 and body equal to the reference file: succeeds, with the Basic header sent
@@ -1378,12 +1375,7 @@ async fn step_restconf_status_among() {
             .await;
         require_success(&conflict, "409 fait partie de [204, 409]");
         let nominal = bench
-            .play(&step_rc(
-                "delete",
-                &put("/restconf/data/ex:ok"),
-                among,
-                "",
-            ))
+            .play(&step_rc("delete", &put("/restconf/data/ex:ok"), among, ""))
             .await;
         require_success(&nominal, "204 fait partie de [204, 409]");
         let failure = bench
@@ -1676,10 +1668,7 @@ async fn step_restconf_basic_without_secret_in_report() {
             &format!("\"${{{VAR_PASSWD}}}\""),
             "\"motdepasse-litteral-de-test\"",
         );
-        assert_ne!(
-            literal, text,
-            "le remplacement doit viser le mot de passe"
-        );
+        assert_ne!(literal, text, "le remplacement doit viser le mot de passe");
         let problems = text_problems(&literal, bench.tmp.path());
         assert!(
             cite(&problems, "mot_de_passe"),
@@ -1757,7 +1746,7 @@ async fn step_max_duration_ms() {
             "durée mesurée plausible (serveur lent de 300 ms) : {duration} ms"
         );
         let yaml = ok(large.as_ref(), "rapport").to_yaml();
-        assert!(yaml.contains("duree_ms"), "durée écrite dans le rapport : {yaml}");
+        assert!(yaml.contains("duration_ms"), "durée écrite dans le rapport : {yaml}");
 
         // parallel group: the timeout applies to the whole group
         let branch = format!(
@@ -1801,11 +1790,7 @@ async fn step_restconf_silent_server() {
             elapsed < Duration::from_secs(15),
             "aucun blocage : {elapsed:?}"
         );
-        assert_eq!(
-            bench.server.log().len(),
-            1,
-            "la requête est bien partie"
-        );
+        assert_eq!(bench.server.log().len(), 1, "la requête est bien partie");
     })
     .await;
 }
@@ -1893,8 +1878,18 @@ async fn step_jsonrpc_error_type() {
         let expected = r#"{"erreur_type": "session.invalid_sessionid"}"#;
 
         // without connection: the session error is the one that is expected
-        let without_session = step_rpc("echec", "principale", "commit", r#"{"th": 1}"#, expected, "");
-        require_success(&bench.play(&without_session).await, "erreur du type attendu");
+        let without_session = step_rpc(
+            "echec",
+            "principale",
+            "commit",
+            r#"{"th": 1}"#,
+            expected,
+            "",
+        );
+        require_success(
+            &bench.play(&without_session).await,
+            "erreur du type attendu",
+        );
 
         // with connection: the response carries a result, the expectation of an error fails
         let with_session = [
@@ -2198,7 +2193,8 @@ async fn step_cli_ssh_prompt_not_received() {
             "échec après delai_s, sans blocage : {elapsed:?}"
         );
         wait_until("session SSH fermée après l'échec", || {
-            bench.server.closed_ones() >= bench.server.connections() && bench.server.connections() >= 1
+            bench.server.closed_ones() >= bench.server.connections()
+                && bench.server.connections() >= 1
         })
         .await;
     })
@@ -2235,7 +2231,10 @@ async fn step_cli_ssh_host_key_fingerprint() {
                 "préfixe de la bonne empreinte",
                 correct[..correct.len() - 8].to_string(),
             ),
-            ("bonne empreinte suivie d'un caractère", format!("{correct}A")),
+            (
+                "bonne empreinte suivie d'un caractère",
+                format!("{correct}A"),
+            ),
         ] {
             let outcome = bench.play_with(&spurious, &step).await;
             require_failure(&outcome, "afficher", case);
@@ -2258,8 +2257,9 @@ async fn step_cli_ssh_password_never_written() {
             echo_password: true,
         })
         .await;
-        let lines =
-            format!(r#"{{"lignes": ["enable", "${{{VAR_PASSWD}}}", "show version"], "timeout_s": 3}}"#);
+        let lines = format!(
+            r#"{{"lignes": ["enable", "${{{VAR_PASSWD}}}", "show version"], "timeout_s": 3}}"#
+        );
         let step = step_cli(
             "privilege",
             "principale",
@@ -2575,15 +2575,13 @@ fn parallel_step_limits_refused_by_verify() {
     assert!(
         limits.is_empty(),
         "1 000 répétitions et 16 branches sont permis : {:?}",
-        limits
-            .iter()
-            .map(|p| p.message.clone())
-            .collect::<Vec<_>>()
+        limits.iter().map(|p| p.message.clone()).collect::<Vec<_>>()
     );
 
     let too_much = do_load("invalides", "parallele_trop_de_repetitions.yaml");
     assert!(
-        too_much.iter()
+        too_much
+            .iter()
             .any(|p| p.step.as_deref() == Some("concurrence"))
             && cite(&too_much, "repetitions"),
         "1 001 répétitions : refus attendu avec l'étape et le champ : {too_much:?}"
@@ -2677,7 +2675,7 @@ fn verify_valid_scenario_accepted() {
 const INVALID_ONES: &[(&str, Option<&str>, &[&str])] = &[
     ("etape_type_inconnu.yaml", Some("appeler"), &["ftp"]),
     ("restconf_sans_methode.yaml", Some("lire"), &["methode"]),
-    ("restconf_sans_chemin.yaml", Some("lire"), &["chemin"]),
+    ("restconf_sans_chemin.yaml", Some("lire"), &["path"]),
     ("cli_ssh_sans_lignes.yaml", Some("configurer"), &["lignes"]),
     ("mot_de_passe_litteral_http.yaml", None, &["mot_de_passe"]),
     ("mot_de_passe_litteral_ssh.yaml", None, &["mot_de_passe"]),
@@ -2718,8 +2716,7 @@ fn verify_invalid_scenarios_denied() {
         assert_eq!(code, 2, "{file} : code 2 attendu : {text}");
         let marker = step.unwrap_or(fragments[0]).to_lowercase();
         assert!(
-            text
-                .lines()
+            text.lines()
                 .any(|l| l.contains(file) && l.to_lowercase().contains(&marker)),
             "{file} : une ligne doit citer le fichier et « {marker} » : {text}"
         );
@@ -2748,9 +2745,7 @@ fn verify_step_denied_on_bad_target() {
         let (code, text) = verify_binary(&invalid_items.join(file));
         assert_eq!(code, 2, "{file} : {text}");
         assert!(
-            text
-                .lines()
-                .any(|l| l.contains(file) && l.contains(step)),
+            text.lines().any(|l| l.contains(file) && l.contains(step)),
             "{file} : une ligne doit citer le fichier et l'étape : {text}"
         );
     }

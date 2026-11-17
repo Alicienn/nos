@@ -2,10 +2,10 @@
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use nos_north::notifications::{
-    NorthboundDateTime, NorthboundSubscribeRequest, NorthboundNotificationEncoding, NorthDeliveryEvent,
-    NorthEvent, NorthNotificationFilter, NorthEventsFlow, NorthSubscriptionManager,
-    NorthboundNotification, NorthSubscriptionProtocol, SUBSCRIBER_QUEUE_SIZE_MAX, NorthboundReplayBuffer,
-    verify_subscriber_queue_budget,
+    NorthDeliveryEvent, NorthEvent, NorthEventsFlow, NorthNotificationFilter,
+    NorthSubscriptionManager, NorthSubscriptionProtocol, NorthboundDateTime,
+    NorthboundNotification, NorthboundNotificationEncoding, NorthboundReplayBuffer,
+    NorthboundSubscribeRequest, SUBSCRIBER_QUEUE_SIZE_MAX, verify_subscriber_queue_budget,
 };
 use nos_north::restconf::events::{
     ServerState, discover_flow, encoder_sse, is_flow_path, stream_response_unavailable,
@@ -46,7 +46,10 @@ fn event(id: u64, time: i64) -> NorthEvent {
 fn session() -> nos_north::notifications::NorthboundSession {
     nos_north::notifications::NorthboundSession {
         identifier: "session-test".to_owned(),
-        nacm: nos_north::nacm::SessionNacm::authenticated("utilisateur-test".to_owned(), Vec::new()),
+        nacm: nos_north::nacm::SessionNacm::authenticated(
+            "utilisateur-test".to_owned(),
+            Vec::new(),
+        ),
         transport_secured: true,
     }
 }
@@ -280,9 +283,11 @@ fn replayed_events_preserve_their_publication_order() {
             .unwrap_or_else(|_| std::process::abort());
     }
     assert!(
-        buffer
-            .since(NorthboundDateTime(1))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![1, 2, 3])
+        buffer.since(NorthboundDateTime(1)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![1, 2, 3])
     );
 }
 
@@ -295,13 +300,9 @@ fn lifecycle_markers_are_represented() {
             .subscribe(session(), request(NorthSubscriptionProtocol::Netconf8639))
             .is_ok()
     );
-    let started = NorthDeliveryEvent::ChangeState(
-        nos_north::notifications::NorthSubscriptionState::Started,
-    );
-    assert!(matches!(
-        started,
-        NorthDeliveryEvent::ChangeState(_)
-    ));
+    let started =
+        NorthDeliveryEvent::ChangeState(nos_north::notifications::NorthSubscriptionState::Started);
+    assert!(matches!(started, NorthDeliveryEvent::ChangeState(_)));
 }
 
 // exigence: RFC8341-3.4.5-MUST-3
@@ -470,7 +471,11 @@ fn event_stream_replay() {
     buffer
         .add(event(1, 7))
         .unwrap_or_else(|_| std::process::abort());
-    assert!(buffer.since(NorthboundDateTime(7)).is_ok_and(|v| v.len() == 1));
+    assert!(
+        buffer
+            .since(NorthboundDateTime(7))
+            .is_ok_and(|v| v.len() == 1)
+    );
 }
 
 // exigence: RFC8040-4.8.8-MUST-3
@@ -557,9 +562,11 @@ fn rfc8641_3_7_must_1() {
             .unwrap_or_else(|_| std::process::abort());
     }
     assert!(
-        buffer
-            .since(NorthboundDateTime(10))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![1, 2])
+        buffer.since(NorthboundDateTime(10)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![1, 2])
     );
 }
 
@@ -583,9 +590,11 @@ fn rfc8641_3_7_must_2() {
         .add(event(3, 30))
         .unwrap_or_else(|_| std::process::abort());
     assert!(
-        buffer
-            .since(NorthboundDateTime(20))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![2, 3])
+        buffer.since(NorthboundDateTime(20)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![2, 3])
     );
 }
 
@@ -657,9 +666,11 @@ fn rfc8641_3_9_must_3() {
             .unwrap_or_else(|_| std::process::abort());
     }
     assert!(
-        buffer
-            .since(NorthboundDateTime(10))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![1, 2])
+        buffer.since(NorthboundDateTime(10)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![1, 2])
     );
 }
 
@@ -683,9 +694,11 @@ fn rfc8641_3_9_must_4() {
         .add(event(3, 30))
         .unwrap_or_else(|_| std::process::abort());
     assert!(
-        buffer
-            .since(NorthboundDateTime(20))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![2, 3])
+        buffer.since(NorthboundDateTime(20)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![2, 3])
     );
 }
 
@@ -757,9 +770,11 @@ fn rfc8641_3_9_must_8() {
             .unwrap_or_else(|_| std::process::abort());
     }
     assert!(
-        buffer
-            .since(NorthboundDateTime(10))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![1, 2])
+        buffer.since(NorthboundDateTime(10)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![1, 2])
     );
 }
 
@@ -783,9 +798,11 @@ fn rfc8641_3_9_must_9() {
         .add(event(3, 30))
         .unwrap_or_else(|_| std::process::abort());
     assert!(
-        buffer
-            .since(NorthboundDateTime(20))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![2, 3])
+        buffer.since(NorthboundDateTime(20)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![2, 3])
     );
 }
 
@@ -857,9 +874,11 @@ fn rfc8641_3_11_1_must_4() {
             .unwrap_or_else(|_| std::process::abort());
     }
     assert!(
-        buffer
-            .since(NorthboundDateTime(10))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![1, 2])
+        buffer.since(NorthboundDateTime(10)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![1, 2])
     );
 }
 
@@ -883,9 +902,11 @@ fn rfc8641_3_11_1_must_5() {
         .add(event(3, 30))
         .unwrap_or_else(|_| std::process::abort());
     assert!(
-        buffer
-            .since(NorthboundDateTime(20))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![2, 3])
+        buffer.since(NorthboundDateTime(20)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![2, 3])
     );
 }
 
@@ -957,9 +978,11 @@ fn rfc8641_4_4_2_must_2() {
             .unwrap_or_else(|_| std::process::abort());
     }
     assert!(
-        buffer
-            .since(NorthboundDateTime(10))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![1, 2])
+        buffer.since(NorthboundDateTime(10)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![1, 2])
     );
 }
 
@@ -983,9 +1006,11 @@ fn rfc8641_4_4_2_must_3() {
         .add(event(3, 30))
         .unwrap_or_else(|_| std::process::abort());
     assert!(
-        buffer
-            .since(NorthboundDateTime(20))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![2, 3])
+        buffer.since(NorthboundDateTime(20)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![2, 3])
     );
 }
 
@@ -1057,9 +1082,11 @@ fn rfc8641_5_must_4() {
             .unwrap_or_else(|_| std::process::abort());
     }
     assert!(
-        buffer
-            .since(NorthboundDateTime(10))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![1, 2])
+        buffer.since(NorthboundDateTime(10)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![1, 2])
     );
 }
 
@@ -1083,9 +1110,11 @@ fn rfc8641_5_must_5() {
         .add(event(3, 30))
         .unwrap_or_else(|_| std::process::abort());
     assert!(
-        buffer
-            .since(NorthboundDateTime(20))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![2, 3])
+        buffer.since(NorthboundDateTime(20)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![2, 3])
     );
 }
 
@@ -1157,9 +1186,11 @@ fn rfc8641_a_1_must_4() {
             .unwrap_or_else(|_| std::process::abort());
     }
     assert!(
-        buffer
-            .since(NorthboundDateTime(10))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![1, 2])
+        buffer.since(NorthboundDateTime(10)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![1, 2])
     );
 }
 
@@ -1183,9 +1214,11 @@ fn rfc8641_a_1_must_5() {
         .add(event(3, 30))
         .unwrap_or_else(|_| std::process::abort());
     assert!(
-        buffer
-            .since(NorthboundDateTime(20))
-            .is_ok_and(|v| v.iter().map(|e| e.id).collect::<Vec<_>>() == vec![2, 3])
+        buffer.since(NorthboundDateTime(20)).is_ok_and(|v| v
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+            == vec![2, 3])
     );
 }
 
@@ -1250,7 +1283,10 @@ fn netconf_does_not_convert_xml_payload_to_json() {
             .is_ok()
     );
     let event = event(1, 1);
-    assert_eq!(event.notification.encoding, NorthboundNotificationEncoding::Xml);
+    assert_eq!(
+        event.notification.encoding,
+        NorthboundNotificationEncoding::Xml
+    );
 }
 
 // exigence: RFC5277-3.2.3-MUST-1
@@ -1626,7 +1662,10 @@ fn restconf_sse_refuses_insecure_transport() {
     );
     let session = nos_north::notifications::NorthboundSession {
         identifier: "session-clair".to_owned(),
-        nacm: nos_north::nacm::SessionNacm::authenticated("utilisateur-test".to_owned(), Vec::new()),
+        nacm: nos_north::nacm::SessionNacm::authenticated(
+            "utilisateur-test".to_owned(),
+            Vec::new(),
+        ),
         transport_secured: false,
     };
     let mut manager = NorthSubscriptionManager::default();

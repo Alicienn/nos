@@ -12,17 +12,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nos_testkit::client_netconf::{
-    ClientNetconf, ClientError, OptionsEdition, ConnectionParameters, HostKeyPolicy, RpcResponse,
+    ClientError, ClientNetconf, ConnectionParameters, HostKeyPolicy, OptionsEdition, RpcResponse,
     Secret, SessionNetconf,
 };
 use nos_testkit::sim_behaviors::{
-    Behaviors, Trigger, Effect, BehaviorsError, OperationStep, FailuresState, Failure,
-    QuirksJ2, Repetition,
+    Behaviors, BehaviorsError, Effect, Failure, FailuresState, OperationStep, QuirksJ2, Repetition,
+    Trigger,
 };
 use nos_testkit::sim_netconf::{
-    Authentication, ConfigSimulator, SimulatorHandle, Simulator, VersionBase,
+    Authentication, ConfigSimulator, Simulator, SimulatorHandle, VersionBase,
 };
-use nos_testkit::sim_store::{Datastore, NodeXml, LightSchema, TagError};
+use nos_testkit::sim_store::{Datastore, LightSchema, NodeXml, TagError};
 
 const NS_IF: &str = "urn:nos:test:ifs";
 const CAP_CONFIRMED_11: &str = "urn:ietf:params:netconf:capability:confirmed-commit:1.1";
@@ -175,10 +175,7 @@ impl SimTest {
             "configuration de test",
         )));
         setting(&mut config);
-        let sim = ok(
-            Simulator::start(config).await,
-            "démarrage du simulateur",
-        );
+        let sim = ok(Simulator::start(config).await, "démarrage du simulateur");
         SimTest {
             sim,
             user,
@@ -322,11 +319,7 @@ async fn failure_step_before_response() {
     let r = a.commit().await;
     assert!(is_timeout(&r), "aucune réponse attendue, obtenu {r:?}");
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
-    assert_eq!(
-        t.sim.sessions_open(),
-        1,
-        "la connexion doit rester ouverte"
-    );
+    assert_eq!(t.sim.sessions_open(), 1, "la connexion doit rester ouverte");
     t.stop().await;
 }
 
@@ -666,8 +659,7 @@ async fn quirk_ignore_timer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quirk_confirmed_commit_disabled() {
     let text = "quirks:\n  avec_confirmed_commit: false\n  avec_validate: false\n";
-    let (behaviors, quirks) =
-        ok(Behaviors::from_yaml_j2(text), "depuis_yaml_j2");
+    let (behaviors, quirks) = ok(Behaviors::from_yaml_j2(text), "depuis_yaml_j2");
     assert_eq!(
         quirks,
         QuirksJ2 {
@@ -761,11 +753,7 @@ fn on_step_once_exhausted() {
 #[test]
 fn on_step_does_not_count_messages() {
     let mut e = FailuresState::new(&[
-        failure(
-            Trigger::AfterMessages(1),
-            Effect::Silent,
-            Repetition::Once,
-        ),
+        failure(Trigger::AfterMessages(1), Effect::Silent, Repetition::Once),
         failure(
             step("commit", OperationStep::Received),
             Effect::CutConnection,
@@ -855,7 +843,10 @@ async fn no_regression_triggers_j0() {
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     assert!(ok(a.get_config(Datastore::Running, None).await, "get-config").ok);
     let r = a.get_config(Datastore::Running, None).await;
-    assert!(is_timeout(&r), "le troisième RPC devait rester muet : {r:?}");
+    assert!(
+        is_timeout(&r),
+        "le troisième RPC devait rester muet : {r:?}"
+    );
     t.stop().await;
 
     // `AfterConnections(1)` + `RefuseConnection`: the second connection is refused.
@@ -876,9 +867,6 @@ async fn no_regression_triggers_j0() {
         versions: vec![VersionBase::V1_0, VersionBase::V1_1],
     };
     let denied = bound(ClientNetconf::connect(params)).await;
-    assert!(
-        denied.is_err(),
-        "la deuxième connexion devait être refusée"
-    );
+    assert!(denied.is_err(), "la deuxième connexion devait être refusée");
     t.stop().await;
 }

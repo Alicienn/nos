@@ -52,7 +52,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::errors::NorthError;
-use crate::tls::{Authenticator, Identity, Method, Listener, CertificateNameRule};
+use crate::tls::{Authenticator, CertificateNameRule, Identity, Listener, Method};
 
 /// Maximum number of characters in a user name.
 pub const NAME_MAX: usize = 64;
@@ -236,8 +236,7 @@ impl UserBase {
         }
         let file = File::open(path).map_err(|e| io_error(path, e))?;
         let mut bytes = Vec::new();
-        file
-            .take(4 * 1024 * 1024 + 1)
+        file.take(4 * 1024 * 1024 + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| io_error(path, e))?;
         let value: serde_json::Value = serde_json::from_slice(&bytes)
@@ -245,7 +244,11 @@ impl UserBase {
         let object_value = value
             .as_object()
             .ok_or_else(|| io_reason(path, "base utilisateurs corrompue"))?;
-        if object_value.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
+        if object_value
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            != Some(1)
+        {
             return Err(io_reason(path, "version de base utilisateurs inconnue"));
         }
         let lines = object_value
@@ -359,7 +362,9 @@ impl UserBase {
         let lines: Vec<serde_json::Value> = self
             .users
             .iter()
-            .map(|(name, u)| serde_json::json!({"nom":name,"empreinte":u.fingerprint,"cles":u.keys}))
+            .map(
+                |(name, u)| serde_json::json!({"nom":name,"empreinte":u.fingerprint,"cles":u.keys}),
+            )
             .collect();
         let bytes = serde_json::to_vec(&serde_json::json!({"version":1,"utilisateurs":lines}))
             .map_err(|_| io_reason(path, "encodage de la base utilisateurs impossible"))?;
@@ -380,8 +385,7 @@ impl UserBase {
             let mut f = options
                 .open(&temporary)
                 .map_err(|e| io_error(&temporary, e))?;
-            f.write_all(&bytes)
-                .map_err(|e| io_error(&temporary, e))?;
+            f.write_all(&bytes).map_err(|e| io_error(&temporary, e))?;
             f.sync_all().map_err(|e| io_error(&temporary, e))?;
             fs::rename(&temporary, path).map_err(|e| io_error(path, e))?;
             File::open(parent)
@@ -434,19 +438,13 @@ impl UserBase {
     }
 
     /// Changes a user's password.
-    pub fn change_password(
-        &mut self,
-        name: &str,
-        password: &str,
-    ) -> Result<(), NorthError> {
+    pub fn change_password(&mut self, name: &str, password: &str) -> Result<(), NorthError> {
         validate_password(password)?;
         let fingerprint = compute_hash(password)?;
         self.modify(|us| {
-            let u = us
-                .get_mut(name)
-                .ok_or_else(|| NorthError::UnknownUser {
-                    name: name.to_owned(),
-                })?;
+            let u = us.get_mut(name).ok_or_else(|| NorthError::UnknownUser {
+                name: name.to_owned(),
+            })?;
             u.fingerprint = fingerprint;
             Ok(())
         })
@@ -494,11 +492,9 @@ impl UserBase {
             message: "clé publique SSH invalide".to_owned(),
         })?;
         self.modify(|us| {
-            let u = us
-                .get_mut(name)
-                .ok_or_else(|| NorthError::UnknownUser {
-                    name: name.to_owned(),
-                })?;
+            let u = us.get_mut(name).ok_or_else(|| NorthError::UnknownUser {
+                name: name.to_owned(),
+            })?;
             if !u.keys.iter().any(|c| equal_key(c, &canonical_form)) {
                 u.keys.push(canonical_form);
             }
@@ -509,11 +505,9 @@ impl UserBase {
     /// Removes a key matching its OpenSSH SHA-256 fingerprint.
     pub fn delete_public_key(&mut self, name: &str, fingerprint: &str) -> Result<(), NorthError> {
         self.modify(|us| {
-            let u = us
-                .get_mut(name)
-                .ok_or_else(|| NorthError::UnknownUser {
-                    name: name.to_owned(),
-                })?;
+            let u = us.get_mut(name).ok_or_else(|| NorthError::UnknownUser {
+                name: name.to_owned(),
+            })?;
             let prior = u.keys.len();
             u.keys
                 .retain(|c| fingerprint_key(c).as_deref() != Some(fingerprint));
@@ -932,8 +926,9 @@ impl Authenticator for LocalAuthenticator {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if id_fingerprint.is_some_and(|h| {
-                c.0.get(&key)
-                    .is_some_and(|(t, expected)| t.elapsed() < self.cache_duration && *expected == h)
+                c.0.get(&key).is_some_and(|(t, expected)| {
+                    t.elapsed() < self.cache_duration && *expected == h
+                })
             }) {
                 return Ok(Self::identity(name, Method::Password, address, listener));
             }
@@ -998,7 +993,12 @@ impl Authenticator for LocalAuthenticator {
             b.users.contains_key(&name)
         };
         if exists {
-            Ok(Self::identity(&name, Method::Certificate, address, listener))
+            Ok(Self::identity(
+                &name,
+                Method::Certificate,
+                address,
+                listener,
+            ))
         } else {
             Err(auth_denial())
         }

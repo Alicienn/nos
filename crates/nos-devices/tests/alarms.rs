@@ -7,12 +7,12 @@ use nos_connect::errors::ConnectionError;
 use nos_connect::notifications::DateTime;
 use nos_data::path::DataPath;
 use nos_devices::alarms::{
-    Alarm, AlarmProcessingAuthorization, AlarmKey, PurgeCriteria, AlarmEvent, AlarmFilter,
-    AlarmEventKind, AlarmSeverity, ManagedObject, AlarmSettings, LiftResult, AlarmSignal,
-    AlarmTable, AlarmType, device_key, signal_subscription_lost, signal_connection_lost,
-    signal_out_of_sync,
+    Alarm, AlarmEvent, AlarmEventKind, AlarmFilter, AlarmKey, AlarmProcessingAuthorization,
+    AlarmSettings, AlarmSeverity, AlarmSignal, AlarmTable, AlarmType, LiftResult, ManagedObject,
+    PurgeCriteria, device_key, signal_connection_lost, signal_out_of_sync,
+    signal_subscription_lost,
 };
-use nos_devices::direct_drifts::{DirectDriftDetected, ChangeSource};
+use nos_devices::direct_drifts::{ChangeSource, DirectDriftDetected};
 use nos_devices::errors::AlarmError;
 use nos_store::engine::{DeviceId, Store};
 
@@ -84,10 +84,7 @@ fn test_alarm_raise_new() {
     assert!(!alarm.is_erased);
     assert_eq!(alarm.last_severity, AlarmSeverity::Minor);
     assert_eq!(alarm.history_log.len(), 1);
-    assert_eq!(
-        alarm.history_log[0].event_time,
-        DateTime::from_nanos(10)
-    );
+    assert_eq!(alarm.history_log[0].event_time, DateTime::from_nanos(10));
     assert!(alarm.history_log[0].receive_time.nanos() >= 0);
 }
 
@@ -174,17 +171,9 @@ fn test_alarm_reappearance_after_erasure() {
         t.raise(signal(k.clone(), AlarmSeverity::Minor, "perte", 1)),
         Ok(LiftResult::New)
     );
+    assert_result_equal!(t.erase(&k, DateTime::from_nanos(2), "rétabli"), Ok(true));
     assert_result_equal!(
-        t.erase(&k, DateTime::from_nanos(2), "rétabli"),
-        Ok(true)
-    );
-    assert_result_equal!(
-        t.raise(signal(
-            k.clone(),
-            AlarmSeverity::Major,
-            "nouvelle perte",
-            3
-        )),
+        t.raise(signal(k.clone(), AlarmSeverity::Major, "nouvelle perte", 3)),
         Ok(LiftResult::Reappeared)
     );
     let alarm = t.obtain(&k).expect("alarme réapparue conservée");
@@ -242,12 +231,9 @@ fn test_alarm_purge_criteria() {
         t.raise(signal(active.clone(), AlarmSeverity::Critical, "c", 5)),
         Ok(LiftResult::New)
     );
+    assert_result_equal!(t.erase(&former, DateTime::from_nanos(11), "end"), Ok(true));
     assert_result_equal!(
-        t.erase(&former, DateTime::from_nanos(11), "fin"),
-        Ok(true)
-    );
-    assert_result_equal!(
-        t.erase(&recent_alarm, DateTime::from_nanos(31), "fin"),
+        t.erase(&recent_alarm, DateTime::from_nanos(31), "end"),
         Ok(true)
     );
     let criteria = PurgeCriteria {
@@ -282,10 +268,7 @@ fn test_alarm_compress_history() {
     assert_result_equal!(t.compress(AlarmFilter::default()), Ok(3));
     let alarm = t.obtain(&k).expect("alarme conservée");
     assert_eq!(alarm.history_log.len(), 1);
-    assert_eq!(
-        alarm.history_log[0].event_time,
-        DateTime::from_nanos(3)
-    );
+    assert_eq!(alarm.history_log[0].event_time, DateTime::from_nanos(3));
 }
 
 // exigence: BRIEF-PROD-10
@@ -357,10 +340,7 @@ fn test_alarm_source_connection_failure() {
         &ConnectionError::ClosedSession,
         DateTime::from_nanos(7),
     );
-    assert_eq!(
-        source.key,
-        device_key(&device, AlarmType::LostConnection)
-    );
+    assert_eq!(source.key, device_key(&device, AlarmType::LostConnection));
     assert_eq!(source.severity, AlarmSeverity::Major);
     let t = table();
     assert_result_equal!(t.raise(source), Ok(LiftResult::New));
@@ -390,31 +370,21 @@ fn test_alarm_source_out_of_sync() {
         },
     };
     let source = signal_out_of_sync(&drift);
-    assert_eq!(
-        source.key,
-        device_key(&device, AlarmType::OutOfSync)
-    );
+    assert_eq!(source.key, device_key(&device, AlarmType::OutOfSync));
     assert_eq!(source.severity, AlarmSeverity::Major);
     let t = table();
     assert_result_equal!(t.raise(source), Ok(LiftResult::New));
     let k = device_key(&device, AlarmType::OutOfSync);
     assert!(t.obtain(&k).is_some_and(|a| !a.is_erased));
-    assert_result_equal!(
-        t.erase(&k, DateTime::from_nanos(11), "aligné"),
-        Ok(true)
-    );
+    assert_result_equal!(t.erase(&k, DateTime::from_nanos(11), "aligné"), Ok(true));
 }
 
 // exigence: BRIEF-PROD-10
 #[test]
 fn test_alarm_source_subscription_lost() {
     let device = id("routeur-n");
-    let source =
-        signal_subscription_lost(&device, "flux interrompu", DateTime::from_nanos(12));
-    assert_eq!(
-        source.key,
-        device_key(&device, AlarmType::LostSubscription)
-    );
+    let source = signal_subscription_lost(&device, "flux interrompu", DateTime::from_nanos(12));
+    assert_eq!(source.key, device_key(&device, AlarmType::LostSubscription));
     assert_eq!(source.severity, AlarmSeverity::Warning);
     assert_eq!(source.text, "flux interrompu");
     assert_result_equal!(table().raise(source), Ok(LiftResult::New));
@@ -441,27 +411,21 @@ fn test_alarm_history_bounded() {
     }
     let history_log = &t.obtain(&k).expect("alarme conservée").history_log;
     assert_eq!(history_log.len(), 5);
-    assert_eq!(
-        history_log.back().map(|h| h.event_time.nanos()),
-        Some(999)
-    );
+    assert_eq!(history_log.back().map(|h| h.event_time.nanos()), Some(999));
 }
 
 // exigence: BRIEF-TEST-6
 #[test]
 fn test_alarm_persistence_restart() {
     let store = Arc::new(Store::in_memory().expect("magasin mémoire créé"));
-    let t = AlarmTable::open(Arc::clone(&store), AlarmSettings::by_default())
-        .expect("table ouverte");
+    let t =
+        AlarmTable::open(Arc::clone(&store), AlarmSettings::by_default()).expect("table ouverte");
     let k = key("routeur-p", "redemarrage");
     assert_result_equal!(
         t.raise(signal(k.clone(), AlarmSeverity::Major, "alerte", 21)),
         Ok(LiftResult::New)
     );
-    assert_result_equal!(
-        t.erase(&k, DateTime::from_nanos(22), "résolu"),
-        Ok(true)
-    );
+    assert_result_equal!(t.erase(&k, DateTime::from_nanos(22), "résolu"), Ok(true));
     assert_result_equal!(t.persist(), Ok(1));
     let resumption = AlarmTable::open(store, AlarmSettings::by_default())
         .expect("table relue après redémarrage");
@@ -476,8 +440,7 @@ fn test_alarm_persistence_restart() {
 async fn test_alarm_persistence_resumption_timeout() {
     let store = Arc::new(Store::in_memory().expect("magasin mémoire créé"));
     let table = Arc::new(
-        AlarmTable::open(Arc::clone(&store), AlarmSettings::by_default())
-            .expect("table ouverte"),
+        AlarmTable::open(Arc::clone(&store), AlarmSettings::by_default()).expect("table ouverte"),
     );
     let k = key("routeur-r", "reprise-delai");
     assert_result_equal!(
@@ -500,11 +463,7 @@ async fn test_alarm_persistence_resumption_timeout() {
 
     let resumption = AlarmTable::open(store, AlarmSettings::by_default())
         .expect("table relue après persistance");
-    assert!(
-        resumption
-            .obtain(&k)
-            .is_some_and(|alarm| !alarm.is_erased)
-    );
+    assert!(resumption.obtain(&k).is_some_and(|alarm| !alarm.is_erased));
 }
 
 // exigence: BRIEF-PROD-10
@@ -522,10 +481,7 @@ async fn test_alarm_flow_events_order() {
         t.raise(signal(k.clone(), AlarmSeverity::Major, "aggravé", 31)),
         Ok(LiftResult::ModifiedSeverity)
     );
-    assert_result_equal!(
-        t.erase(&k, DateTime::from_nanos(32), "résolu"),
-        Ok(true)
-    );
+    assert_result_equal!(t.erase(&k, DateTime::from_nanos(32), "résolu"), Ok(true));
     let mut number_list = Vec::new();
     let mut kinds = Vec::new();
     for _ in 0..3 {
@@ -533,7 +489,9 @@ async fn test_alarm_flow_events_order() {
             .await
             .expect("événement avant délai")
         {
-            Some(AlarmEvent::Change { number_value, kind, .. }) => {
+            Some(AlarmEvent::Change {
+                number_value, kind, ..
+            }) => {
                 number_list.push(number_value);
                 kinds.push(kind);
             }

@@ -13,9 +13,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use nos_testkit::bench::{
-    MeasureDefinition, BenchError, ObjectiveState, Measure, Objective, Profile, MeasureResults,
-    MeasureScenario, MeasureDirection, load_objectives, detect_regressions, relative_drift, objectives_state,
-    execute_measures,
+    BenchError, Measure, MeasureDefinition, MeasureDirection, MeasureResults, MeasureScenario,
+    Objective, ObjectiveState, Profile, detect_regressions, execute_measures, load_objectives,
+    objectives_state, relative_drift,
 };
 use proptest::prelude::*;
 
@@ -62,7 +62,11 @@ fn results(profile: Profile, machine: &str, measures: Vec<Measure>) -> MeasureRe
 
 /// "Small" results of machine `m` with a single `m1` measurement (one sample).
 fn single(direction: MeasureDirection, value: f64) -> MeasureResults {
-    results(Profile::Small, "m", vec![measure("m1", direction, &[value])])
+    results(
+        Profile::Small,
+        "m",
+        vec![measure("m1", direction, &[value])],
+    )
 }
 
 fn objective(id: &str, measure: &str, threshold: f64, direction: MeasureDirection) -> Objective {
@@ -82,7 +86,13 @@ fn file_objectives_delivered() -> PathBuf {
 }
 
 /// The 13 rows of the FIXED table: (id, measurement, threshold, unit, direction).
-fn fixed_array() -> Vec<(&'static str, &'static str, f64, &'static str, MeasureDirection)> {
+fn fixed_array() -> Vec<(
+    &'static str,
+    &'static str,
+    f64,
+    &'static str,
+    MeasureDirection,
+)> {
     vec![
         ("BRIEF-PERF-1", "ecarts_10000_inchanges", 120.0, "s", PP),
         ("BRIEF-PERF-2", "synchro_1000x50000_lignes", 600.0, "s", PP),
@@ -417,14 +427,18 @@ fn regression_beyond_5() -> Res {
     assert_eq!(regressions[0].measure, "m1");
     assert_eq!(regressions[0].reference, 100.0);
     assert_eq!(regressions[0].new_value, Some(105.01));
-    let drift = regressions[0].relative_drift.ok_or("écart relatif absent")?;
+    let drift = regressions[0]
+        .relative_drift
+        .ok_or("écart relatif absent")?;
     assert!((drift - 0.0501).abs() < 1e-9, "écart {drift}");
 
     // "Higher is better" direction: 94.99 against 100 is a 5.01 % regression.
     let regressions = detect_regressions(&single(PG, 100.0), &single(PG, 94.99), 0.05)?;
     assert_eq!(regressions.len(), 1, "{regressions:?}");
     assert_eq!(regressions[0].new_value, Some(94.99));
-    let drift = regressions[0].relative_drift.ok_or("écart relatif absent")?;
+    let drift = regressions[0]
+        .relative_drift
+        .ok_or("écart relatif absent")?;
     assert!((drift - 0.0501).abs() < 1e-9, "écart {drift}");
 
     // Other reference: 10.02 / 200 = 5.01 %.
@@ -502,7 +516,9 @@ fn regression_median_not_average() -> Res {
     assert_eq!(regressions.len(), 1, "{regressions:?}");
     assert_eq!(regressions[0].reference, 200.0);
     assert_eq!(regressions[0].new_value, Some(230.0));
-    let drift = regressions[0].relative_drift.ok_or("écart relatif absent")?;
+    let drift = regressions[0]
+        .relative_drift
+        .ok_or("écart relatif absent")?;
     assert!((drift - 0.15).abs() < 1e-9, "écart {drift}");
     Ok(())
 }
@@ -629,7 +645,10 @@ fn reference_incompatible() {
     // The commit is informational: it does not make the reference incompatible.
     let mut other_commit = reference.clone();
     other_commit.commit = "autre-commit".to_string();
-    assert_eq!(detect_regressions(&reference, &other_commit, 0.05), Ok(vec![]));
+    assert_eq!(
+        detect_regressions(&reference, &other_commit, 0.05),
+        Ok(vec![])
+    );
 }
 
 // ------------------------------------------------------------------ results format
@@ -691,7 +710,10 @@ fn yaml_key_results() -> Res {
     results(
         Profile::Small,
         "banc-1",
-        vec![measure("alpha", PP, &[1.0, 2.0]), measure("beta", PG, &[3.0])],
+        vec![
+            measure("alpha", PP, &[1.0, 2.0]),
+            measure("beta", PG, &[3.0]),
+        ],
     )
     .write(&file)?;
     let text = std::fs::read_to_string(&file)?;
@@ -787,10 +809,7 @@ fn error_results() -> Res {
 
     // Writing into a folder instead of a file is impossible.
     let r = results(Profile::Small, "m", vec![]);
-    assert!(matches!(
-        r.write(&folder),
-        Err(BenchError::Write { .. })
-    ));
+    assert!(matches!(r.write(&folder), Err(BenchError::Write { .. })));
     Ok(())
 }
 
@@ -837,10 +856,7 @@ fn scenario_small_ledger() -> Res {
         "sim_traitement_get_config_10000_lignes",
         "sim_traitement_edit_config",
     ] {
-        assert!(
-            find(id)?.repetitions >= 5,
-            "{id} : au moins 5 répétitions"
-        );
+        assert!(find(id)?.repetitions >= 5, "{id} : au moins 5 répétitions");
     }
 
     // Measurement identifiers are unique (key of the regression detection).
@@ -940,11 +956,7 @@ async fn execute_small_reduced() -> Res {
             .iter()
             .find(|m| m.id == id)
             .ok_or(format!("mesure {id} absente"))?;
-        assert_eq!(
-            m.samples.len(),
-            3,
-            "{id} : un échantillon par répétition"
-        );
+        assert_eq!(m.samples.len(), 3, "{id} : un échantillon par répétition");
         assert!(
             m.samples.iter().all(|v| v.is_finite() && *v > 0.0),
             "{id} : {:?}",
@@ -1096,7 +1108,10 @@ fn objectives_state_thresholds_brief() -> Res {
         states["service_modif_equipements_non_concernes_touches"],
         ObjectiveState::NotReached { value: 1.0 }
     );
-    assert_eq!(states["synchro_1000x50000_lignes"], ObjectiveState::NotMeasured);
+    assert_eq!(
+        states["synchro_1000x50000_lignes"],
+        ObjectiveState::NotMeasured
+    );
     Ok(())
 }
 
@@ -1164,10 +1179,7 @@ fn binary_machine_default_and_option() -> Res {
         Some("machine-env"),
     )?;
     assert_eq!(output.code, 0, "{}", output.text);
-    assert_eq!(
-        MeasureResults::do_load(&from_env)?.machine,
-        "machine-env"
-    );
+    assert_eq!(MeasureResults::do_load(&from_env)?.machine, "machine-env");
 
     // `--machine` takes precedence over the variable.
     let from_option = folder.join("option.yaml");
@@ -1424,12 +1436,7 @@ fn binary_usage_unknown_option_or_without_value() -> Res {
     // exigence: BRIEF-PERF-11
     let (folder, scenario) = prepare("bin_usage_option")?;
     let output = launch(
-        &args(&[
-            "--petit",
-            "--scenarios",
-            &path_text(&scenario)?,
-            "--bogus",
-        ]),
+        &args(&["--petit", "--scenarios", &path_text(&scenario)?, "--bogus"]),
         &folder,
         None,
     )?;

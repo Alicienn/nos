@@ -44,7 +44,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nos_testkit::scenario::{
-    ScenarioError, OptionsExecution, Problem, ScenarioReport, Scenario, StepStatus,
+    OptionsExecution, Problem, Scenario, ScenarioError, ScenarioReport, StepStatus,
 };
 
 // ---------------------------------------------------------------------------------------
@@ -282,7 +282,9 @@ async fn g01_get_expected_value() {
         ]
     );
     assert!(
-        statuses(&report).iter().all(|s| *s == StepStatus::Successful),
+        statuses(&report)
+            .iter()
+            .all(|s| *s == StepStatus::Successful),
         "{:?}",
         report.steps
     );
@@ -296,7 +298,10 @@ async fn g01_get_expected_value() {
     let report =
         play_text_without_verify(&scenario_text("valeur_fausse", TARGET_DEVICE, &steps)).await;
     assert!(!report.succeeded);
-    assert!(matches!(report.steps[0].status, StepStatus::Unsuccessful(_)));
+    assert!(matches!(
+        report.steps[0].status,
+        StepStatus::Unsuccessful(_)
+    ));
     assert_eq!(report.steps[1].status, StepStatus::NotExecuted);
 
     // Two requested paths: the order of the expected values matters.
@@ -306,14 +311,20 @@ async fn g01_get_expected_value() {
     let report =
         play_text_without_verify(&scenario_text("ordre_inverse", TARGET_DEVICE, &step)).await;
     assert!(!report.succeeded);
-    assert!(matches!(report.steps[0].status, StepStatus::Unsuccessful(_)));
+    assert!(matches!(
+        report.steps[0].status,
+        StepStatus::Unsuccessful(_)
+    ));
 
     // A value of the wrong kind (text instead of a number) is not equal.
     let step = get_mtu("mauvais_genre", "      valeurs: [\"1500\"]\n");
     let report =
         play_text_without_verify(&scenario_text("mauvais_genre", TARGET_DEVICE, &step)).await;
     assert!(!report.succeeded);
-    assert!(matches!(report.steps[0].status, StepStatus::Unsuccessful(_)));
+    assert!(matches!(
+        report.steps[0].status,
+        StepStatus::Unsuccessful(_)
+    ));
 }
 
 /// Plays a text already checked elsewhere (the static check is run beforehand).
@@ -328,7 +339,9 @@ async fn g02_set_then_get() {
     assert!(report.succeeded, "{:?}", report.steps);
     assert_eq!(report.steps.len(), 9, "{:?}", step_names(&report));
     assert!(
-        statuses(&report).iter().all(|s| *s == StepStatus::Successful),
+        statuses(&report)
+            .iter()
+            .all(|s| *s == StepStatus::Successful),
         "{:?}",
         report.steps
     );
@@ -347,7 +360,10 @@ async fn g02_set_then_get() {
         play_text_without_verify(&scenario_text("effet_persistant", TARGET_DEVICE, &steps)).await;
     assert!(!report.succeeded);
     assert_eq!(report.steps[0].status, StepStatus::Successful);
-    assert!(matches!(report.steps[1].status, StepStatus::Unsuccessful(_)));
+    assert!(matches!(
+        report.steps[1].status,
+        StepStatus::Unsuccessful(_)
+    ));
 
     // A Set that is accepted but whose expected outcome is an error code: the step fails (unexpected
     // success), the message names the expected code.
@@ -381,7 +397,9 @@ async fn g03_grpc_error_expected() {
         ]
     );
     assert!(
-        statuses(&report).iter().all(|s| *s == StepStatus::Successful),
+        statuses(&report)
+            .iter()
+            .all(|s| *s == StepStatus::Successful),
         "{:?}",
         report.steps
     );
@@ -405,8 +423,7 @@ async fn g03_grpc_error_expected() {
         set_mtu("mauvais_code", 9000, "      code_grpc: NOT_FOUND\n"),
         get_mtu("jamais_jouee", "      valeurs: [1500]\n"),
     );
-    let report =
-        play_text_without_verify(&scenario_text("mauvais_code", read_only, &steps)).await;
+    let report = play_text_without_verify(&scenario_text("mauvais_code", read_only, &steps)).await;
     assert!(!report.succeeded);
     let message = failure_of(&report, "mauvais_code");
     assert!(message.contains("NOT_FOUND"), "{message}");
@@ -415,8 +432,7 @@ async fn g03_grpc_error_expected() {
 
     // Unexpected gRPC error: it is never ignored.
     let step = set_mtu("erreur_ignoree", 9000, "      ok: true\n");
-    let report =
-        play_text_without_verify(&scenario_text("erreur_ignoree", read_only, &step)).await;
+    let report = play_text_without_verify(&scenario_text("erreur_ignoree", read_only, &step)).await;
     assert!(!report.succeeded);
     assert!(
         failure_of(&report, "erreur_ignoree").contains("PERMISSION_DENIED"),
@@ -426,7 +442,8 @@ async fn g03_grpc_error_expected() {
 
     // Without any expectation, a gRPC error also fails the step.
     let step = "  - name: sans_attendu\n    target: eq\n    gnmi:\n      get:\n        chemins: [\"openconfig:/interfaces/interface[name=eth9]/config/mtu\"]\n";
-    let report = play_text_without_verify(&scenario_text("sans_attendu", TARGET_DEVICE, step)).await;
+    let report =
+        play_text_without_verify(&scenario_text("sans_attendu", TARGET_DEVICE, step)).await;
     assert!(!report.succeeded);
     assert!(
         failure_of(&report, "sans_attendu").contains("NOT_FOUND"),
@@ -440,10 +457,12 @@ async fn g03_grpc_error_expected() {
         9000,
         "      code_grpc: PERMISSION_DENIED\n      message_grpc_contient: [\"texte-qui-ne-peut-pas-etre-dans-le-message-9f3a\"]\n",
     );
-    let report =
-        play_text_without_verify(&scenario_text("message_absent", read_only, &step)).await;
+    let report = play_text_without_verify(&scenario_text("message_absent", read_only, &step)).await;
     assert!(!report.succeeded);
-    assert!(matches!(report.steps[0].status, StepStatus::Unsuccessful(_)));
+    assert!(matches!(
+        report.steps[0].status,
+        StepStatus::Unsuccessful(_)
+    ));
 }
 
 // exigence: gNMI-spec-3.2-MUST-1
@@ -459,13 +478,19 @@ async fn g04_expected_capabilities() {
     let report =
         play_text_without_verify(&scenario_text("version_fausse", TARGET_DEVICE, step)).await;
     assert!(!report.succeeded);
-    assert!(matches!(report.steps[0].status, StepStatus::Unsuccessful(_)));
+    assert!(matches!(
+        report.steps[0].status,
+        StepStatus::Unsuccessful(_)
+    ));
 
     let step = "  - name: encodage_absent\n    target: eq\n    gnmi:\n      capabilities: {}\n    expected:\n      encodages_contiennent: [PROTO]\n";
     let report =
         play_text_without_verify(&scenario_text("encodage_absent", TARGET_DEVICE, step)).await;
     assert!(!report.succeeded);
-    assert!(matches!(report.steps[0].status, StepStatus::Unsuccessful(_)));
+    assert!(matches!(
+        report.steps[0].status,
+        StepStatus::Unsuccessful(_)
+    ));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -482,7 +507,9 @@ async fn k01_kit_profile_valid() {
         ["audit_sans_attendu", "audit_avec_verdicts"]
     );
     assert!(
-        statuses(&report).iter().all(|s| *s == StepStatus::Successful),
+        statuses(&report)
+            .iter()
+            .all(|s| *s == StepStatus::Successful),
         "{:?}",
         report.steps
     );
@@ -494,7 +521,7 @@ async fn k01_kit_profile_valid() {
         "verdict_faux",
         "profils/sain",
         "KIT-01, KIT-02",
-        "    expected:\n      verdicts_kit: {KIT-01: reussi, KIT-02: echoue}\n",
+        "    expected:\n      verdicts_kit: {KIT-01: succeeded, KIT-02: echoue}\n",
     );
     let report = play_text(
         &scenario_text("verdict_faux", TARGET_DEVICE, &step),
@@ -573,7 +600,7 @@ async fn k02_kit_profile_invalid() {
         "echec_attendu",
         "profils/avec_yang",
         "KIT-01, KIT-02",
-        "    expected:\n      verdicts_kit: {KIT-01: reussi, KIT-02: echoue}\n      niveau_atteint: communautaire\n",
+        "    expected:\n      verdicts_kit: {KIT-01: succeeded, KIT-02: echoue}\n      niveau_atteint: communautaire\n",
     );
     let report = play_text(
         &scenario_text("echec_attendu", TARGET_DEVICE, &step),
@@ -588,7 +615,7 @@ async fn k02_kit_profile_invalid() {
         "attente_fausse",
         "profils/avec_yang",
         "KIT-01, KIT-02",
-        "    expected:\n      verdicts_kit: {KIT-01: reussi, KIT-02: reussi}\n",
+        "    expected:\n      verdicts_kit: {KIT-01: succeeded, KIT-02: succeeded}\n",
     );
     let report = play_text(
         &scenario_text("attente_fausse", TARGET_DEVICE, &step),
@@ -650,8 +677,8 @@ fn v01_verification_syntax_scenario() {
         "kit_profil_nominal",
     ] {
         assert!(
-            text.contains(&format!("VALIDE {name}")),
-            "{name} doit être déclaré VALIDE : {text}"
+            text.contains(&format!("VALID {name}")),
+            "{name} doit être déclaré VALID : {text}"
         );
     }
 
@@ -659,23 +686,18 @@ fn v01_verification_syntax_scenario() {
     // never the healthy step.
     let invalid_items = fixtures().join("invalides");
     for file in INVALID_ONES_WITH_STEP {
-        let (code, text) = launch(
-            nos_scenario()
-                .arg("--verify")
-                .arg(invalid_items.join(file)),
-        );
+        let (code, text) = launch(nos_scenario().arg("--verify").arg(invalid_items.join(file)));
         assert_eq!(code, 2, "{file} doit être refusé : {text}");
         assert!(
-            text
-                .lines()
-                .any(|l| l.contains(file) && l.contains("étape etape_fautive")),
+            text.lines()
+                .any(|l| l.contains(file) && l.contains("step etape_fautive")),
             "{file} : une ligne doit citer le fichier et l'étape fautive : {text}"
         );
         assert!(
-            !text.contains("étape etape_saine"),
+            !text.contains("step etape_saine"),
             "{file} : l'étape saine ne doit pas être accusée : {text}"
         );
-        assert!(!text.contains("VALIDE"), "{file} : {text}");
+        assert!(!text.contains("VALID"), "{file} : {text}");
     }
 
     // Unreadable YAML: refused, file cited.
@@ -691,10 +713,7 @@ fn v01_verification_syntax_scenario() {
     let (code, text) = launch(nos_scenario().arg("--verify").arg(&invalid_items));
     assert_eq!(code, 2, "--verify invalides/ : {text}");
     for file in INVALID_ONES_WITH_STEP {
-        assert!(
-            text.contains(file),
-            "{file} absent de la sortie : {text}"
-        );
+        assert!(text.contains(file), "{file} absent de la sortie : {text}");
     }
 }
 
@@ -737,11 +756,7 @@ fn v03_valid_without_problem_and_without_network() {
         let path = fixtures().join("valides").join(file);
         let scenario = ok(Scenario::do_load(&path), "chargement de la fixture");
         let problems = scenario.verify();
-        assert!(
-            problems.is_empty(),
-            "{file} : {:?}",
-            messages(&problems)
-        );
+        assert!(problems.is_empty(), "{file} : {:?}", messages(&problems));
         assert!(!scenario.steps.is_empty(), "{file} : aucune étape lue");
     }
 }

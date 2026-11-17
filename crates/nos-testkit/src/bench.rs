@@ -15,14 +15,14 @@ use thiserror::Error;
 use yaml_serde::{Mapping, Value};
 
 use crate::client_netconf::{
-    ClientNetconf, OptionsEdition, ConnectionParameters, HostKeyPolicy, Secret,
+    ClientNetconf, ConnectionParameters, HostKeyPolicy, OptionsEdition, Secret,
 };
 use crate::sim_behaviors::ConfigGenerator;
 use crate::sim_fleet::{ConfigFleet, Fleet, resident_memory_bytes};
 use crate::sim_gnmi::{
-    ControlPath, GnmiControlClient, ConfigGnmiSimulator, GetRequest, SetRequest,
-    ControlItem, FixtureTls, UpdateControl, OptionsFixtureTls, GnmiControlParameters,
-    GnmiSimulator, ControlDataType, ControlValue, TlsControlVerification,
+    ConfigGnmiSimulator, ControlDataType, ControlItem, ControlPath, ControlValue, FixtureTls,
+    GetRequest, GnmiControlClient, GnmiControlParameters, GnmiSimulator, OptionsFixtureTls,
+    SetRequest, TlsControlVerification, UpdateControl,
 };
 use crate::sim_netconf::{
     Authentication, ConfigSimulator, NetconfProcessor, Simulator, VersionBase,
@@ -85,8 +85,7 @@ pub struct Objective {
 pub fn load_objectives(path: &Path) -> Result<Vec<Objective>, BenchError> {
     let root = read_yaml(path)?;
     let list = sub_list(&root, "objectifs", path)?;
-    list
-        .iter()
+    list.iter()
         .enumerate()
         .map(|(rank, v)| {
             let or = format!("objectifs[{rank}]");
@@ -874,19 +873,12 @@ fn read_bounded_text(path: &Path, maximum: u64) -> Result<String, BenchError> {
 }
 
 fn table<'a>(value: &'a Value, or: &str, path: &Path) -> Result<&'a Mapping, BenchError> {
-    value.as_mapping().ok_or_else(|| {
-        yaml_error(
-            path,
-            format!("{or} : une table (clé: valeur) est attendue"),
-        )
-    })
+    value
+        .as_mapping()
+        .ok_or_else(|| yaml_error(path, format!("{or} : une table (clé: valeur) est attendue")))
 }
 
-fn sub_list<'a>(
-    root: &'a Value,
-    key: &str,
-    path: &Path,
-) -> Result<&'a Vec<Value>, BenchError> {
+fn sub_list<'a>(root: &'a Value, key: &str, path: &Path) -> Result<&'a Vec<Value>, BenchError> {
     let t = table(root, "(racine)", path)?;
     let Some(raw) = t.get(key) else {
         return Err(yaml_error(path, format!("la clé « {key} » est absente")));
@@ -1037,9 +1029,7 @@ impl Kind {
     fn unit(self) -> &'static str {
         match self {
             Kind::FleetMemory { .. } => "Kio",
-            Kind::FleetJ8 { .. } | Kind::ServiceJ8 { .. } | Kind::ServerStartupJ8 { .. } => {
-                "s"
-            }
+            Kind::FleetJ8 { .. } | Kind::ServiceJ8 { .. } | Kind::ServerStartupJ8 { .. } => "s",
             Kind::TransactionJ8 { .. } => "ms",
             Kind::ServerMemoryDay8 { .. } => "bytes",
             Kind::MigrationJ8 { .. } => "nombre",
@@ -1257,10 +1247,7 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
             if count > 10_000 || bytes_cap > 570_425_344 {
                 return Err(failure(d, "plafond mémoire J8 dépassé"));
             }
-            Ok(Kind::ServerMemoryDay8 {
-                count,
-                bytes_cap,
-            })
+            Ok(Kind::ServerMemoryDay8 { count, bytes_cap })
         }
         "migration_sous_charge" => {
             let devices = positive("devices")?;
@@ -1385,7 +1372,7 @@ fn rpc_edit_config(mtu: u64) -> String {
     format!(
         "<rpc xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\">\
 <edit-config><target><running/></target><config>\
-<interfaces xmlns=\"{NS_SYNTHETIC}\"><interface><nom>if-000001</nom><mtu>{mtu}</mtu></interface></interfaces>\
+<interfaces xmlns=\"{NS_SYNTHETIC}\"><interface><name>if-000001</name><mtu>{mtu}</mtu></interface></interfaces>\
 </config></edit-config></rpc>"
     )
 }
@@ -1456,7 +1443,10 @@ async fn measure_once(d: &MeasureDefinition, kind: Kind) -> Result<f64, BenchErr
         | Kind::ServerStartupJ8 { .. }
         | Kind::ServerMemoryDay8 { .. }
         | Kind::MigrationJ8 { .. } => Err(failure(d, describe_measure_j8_not_wired(kind))),
-        Kind::ReportJ8 { .. } => Err(failure(d, "un rapport se calcule après ses mesures sources")),
+        Kind::ReportJ8 { .. } => Err(failure(
+            d,
+            "un rapport se calcule après ses mesures sources",
+        )),
     }
 }
 
@@ -1493,10 +1483,9 @@ fn describe_measure_j8_not_wired(kind: Kind) -> String {
             if nso_target { "NSO" } else { "nos-server" }
         ),
         Kind::ServerStartupJ8 { count } => format!("démarrage avec {count} équipements"),
-        Kind::ServerMemoryDay8 {
-            count,
-            bytes_cap,
-        } => format!("mémoire avec {count} équipements, plafond {bytes_cap} octets"),
+        Kind::ServerMemoryDay8 { count, bytes_cap } => {
+            format!("mémoire avec {count} équipements, plafond {bytes_cap} octets")
+        }
         Kind::MigrationJ8 {
             devices,
             readers,
@@ -1584,10 +1573,11 @@ async fn measure_gnmi_transport(d: &MeasureDefinition, lines: usize) -> Result<f
                 if set_response.results.len() != lines {
                     return Err("Set gNMI : nombre de résultats inattendu".to_string());
                 }
-                let get_response = tokio::time::timeout(TRANSPORT_TIMEOUT, client.read(&request_get))
-                    .await
-                    .map_err(|_| "délai Get gNMI dépassé".to_string())?
-                    .map_err(|e| format!("Get gNMI : {e}"))?;
+                let get_response =
+                    tokio::time::timeout(TRANSPORT_TIMEOUT, client.read(&request_get))
+                        .await
+                        .map_err(|_| "délai Get gNMI dépassé".to_string())?
+                        .map_err(|e| format!("Get gNMI : {e}"))?;
                 let received_list: usize = get_response
                     .notifications
                     .iter()
@@ -1615,7 +1605,9 @@ async fn measure_gnmi_transport(d: &MeasureDefinition, lines: usize) -> Result<f
             .await;
             let duration = in_milliseconds(start.elapsed());
             client.close().await;
-            operation.map(|()| duration).map_err(|reason| failure(d, reason))
+            operation
+                .map(|()| duration)
+                .map_err(|reason| failure(d, reason))
         }
         Err(error) => Err(error),
     };
@@ -1638,10 +1630,7 @@ async fn measure_gnmi_transport(d: &MeasureDefinition, lines: usize) -> Result<f
     outcome
 }
 
-async fn measure_netconf_transport(
-    d: &MeasureDefinition,
-    lines: usize,
-) -> Result<f64, BenchError> {
+async fn measure_netconf_transport(d: &MeasureDefinition, lines: usize) -> Result<f64, BenchError> {
     let mut config = ConfigSimulator::new_value(
         "banc-netconf",
         Authentication::Password {
@@ -1710,7 +1699,9 @@ async fn measure_netconf_transport(
             .await;
             let duration = in_milliseconds(start.elapsed());
             drop(session);
-            operation.map(|()| duration).map_err(|reason| failure(d, reason))
+            operation
+                .map(|()| duration)
+                .map_err(|reason| failure(d, reason))
         }
         Err(error) => Err(error),
     };
@@ -2210,8 +2201,9 @@ fn scenario_contains_secret(text: &str) -> bool {
         };
         let name = name.trim().trim_matches(['\'', '"']);
         let value = value.trim().trim_matches(['\'', '"']);
-        let secret =
-            name.ends_with("password") || name.ends_with("mot_de_passe") || name.ends_with("secret");
+        let secret = name.ends_with("password")
+            || name.ends_with("mot_de_passe")
+            || name.ends_with("secret");
         secret
             && !value.is_empty()
             && !value.starts_with("${")
@@ -2534,10 +2526,7 @@ mod tests {
     // exigence: BRIEF-PERF-11
     #[test]
     fn units_and_durations() {
-        let fleet = Kind::FleetMemory {
-            count: 1,
-            lines: 1,
-        };
+        let fleet = Kind::FleetMemory { count: 1, lines: 1 };
         assert_eq!(fleet.unit(), "Kio");
         assert_eq!(Kind::GetConfig { lines: 1 }.unit(), "ms");
         assert_eq!(Kind::EditConfig { lines: 1 }.unit(), "ms");
@@ -3072,7 +3061,10 @@ mod tests {
         assert_eq!(judge_objectives(&r, std::slice::from_ref(&o), None).0, 4);
         let mut without = r.clone();
         without.measures.clear();
-        assert_eq!(judge_objectives(&without, std::slice::from_ref(&o), None).0, 5);
+        assert_eq!(
+            judge_objectives(&without, std::slice::from_ref(&o), None).0,
+            5
+        );
         let mut reached = r;
         reached.measures[0].samples[0] = 1.0;
         assert_eq!(judge_objectives(&reached, &[o], None).0, 0);

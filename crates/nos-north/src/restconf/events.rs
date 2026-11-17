@@ -41,9 +41,7 @@ pub struct ServerState {
 }
 
 /// Describes the streams available after session authorization.
-pub fn discover_flow(
-    state: &ServerState,
-) -> Result<Vec<NorthEventsFlow>, RestconfEventError> {
+pub fn discover_flow(state: &ServerState) -> Result<Vec<NorthEventsFlow>, RestconfEventError> {
     if !state.session_authorized {
         return Err(RestconfEventError::Nacm);
     }
@@ -95,12 +93,12 @@ pub fn encoder_sse(event: &NorthEvent) -> Result<String, RestconfEventError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        RestconfEventError, ServerState, SSE_SIZE_MAX, discover_flow, encoder_sse,
-        is_flow_path, stream_response_unavailable,
+        RestconfEventError, SSE_SIZE_MAX, ServerState, discover_flow, encoder_sse, is_flow_path,
+        stream_response_unavailable,
     };
     use crate::notifications::{
-        NorthboundDateTime, NorthboundNotificationEncoding, NorthEvent, NorthEventsFlow,
-        NorthboundNotification,
+        NorthEvent, NorthEventsFlow, NorthboundDateTime, NorthboundNotification,
+        NorthboundNotificationEncoding,
     };
 
     #[test]

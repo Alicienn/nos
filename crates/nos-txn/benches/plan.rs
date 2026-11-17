@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use nos_connect::profile::EffectiveSettings;
-use nos_data::tree::{DataTree, IdDatastore};
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{EncodingOptions, encoder_edition_xml};
 use nos_data::defaults::{DefaultMode, reduced_form};
 use nos_data::diff::diff;
 use nos_data::merge::{DefaultOperation, Deletion};
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::validation::{OptionsValidation, Scope, validate};
-use nos_store::engine::{ConfigStored, DeviceId, CommitNumber};
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId};
 use nos_txn::plan::compute_plan;
 use nos_yang::context::{ContextBuilder, FormatSource};
 
@@ -39,8 +39,7 @@ fn config(ctx: &Arc<nos_yang::context::YangContext>, count: usize) -> Option<Dat
         let path = DataPath::parse(&format!(
             "/bench-plan:interface[nom='if{n:05}']/description"
         ));
-        path
-            .ok()
+        path.ok()
             .and_then(|p| tree.define_text(&p, "description stable").ok())?;
     }
     Some(tree)
@@ -58,17 +57,15 @@ fn prepare(
             "/bench-plan:interface[nom='if{:05}']/description",
             count / 2
         ));
-        path
-            .ok()
-            .and_then(|p| desired.define_text(&p, "description modifiee").ok())?;
+        path.ok()
+            .and_then(|p| desired.define_text(&p, "description modified").ok())?;
     } else {
         for n in count..count + creations {
             let path = DataPath::parse(&format!(
                 "/bench-plan:interface[nom='if{n:05}']/description"
             ));
-            path
-                .ok()
-                .and_then(|p| desired.define_text(&p, "nouvelle interface").ok())?;
+            path.ok()
+                .and_then(|p| desired.define_text(&p, "new interface").ok())?;
         }
     }
     let stored = ConfigStored {
@@ -97,7 +94,7 @@ fn bench_plan(c: &mut Criterion) {
     ];
     for (name, data) in case {
         let Some((id, base, desired, settings)) = data else {
-            eprintln!("{name} ignoré : fixture YANG invalide");
+            eprintln!("{name} skipped: invalid YANG fixture");
             continue;
         };
         c.bench_function(name, |b| {

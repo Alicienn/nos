@@ -7,15 +7,13 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::{Difference, apply, diff};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, NewCommit, Store, Timestamp};
 use nos_store::errors::StorageError;
-use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
-use nos_store::returned::{ReturnScope, PrepareReturn, return_message};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_store::returned::{PrepareReturn, ReturnScope, return_message};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 const EXAMPLE_RT: &str = r#"
@@ -205,11 +203,7 @@ impl Scenario {
     }
 
     /// Writes diffs as is (final step of a rollback).
-    fn write_differences(
-        &mut self,
-        message: &str,
-        ops: Vec<(DeviceId, CommitNumber, Difference)>,
-    ) {
+    fn write_differences(&mut self, message: &str, ops: Vec<(DeviceId, CommitNumber, Difference)>) {
         let number_value = self.last + 1;
         let mut changes = Vec::new();
         for (device, base, difference) in ops {
@@ -268,13 +262,7 @@ impl Scenario {
             .devices
             .iter()
             .filter(|r| !r.difference.is_empty())
-            .map(|r| {
-                (
-                    r.device.clone(),
-                    r.current_version,
-                    r.difference.clone(),
-                )
-            })
+            .map(|r| (r.device.clone(), r.current_version, r.difference.clone()))
             .collect();
         if !ops.is_empty() {
             self.write_differences(&return_message(n(target)), ops);
@@ -283,10 +271,7 @@ impl Scenario {
 }
 
 fn device_names(p: &PrepareReturn) -> Vec<String> {
-    p.devices
-        .iter()
-        .map(|r| r.device.to_string())
-        .collect()
+    p.devices.iter().map(|r| r.device.to_string()).collect()
 }
 
 proptest! {

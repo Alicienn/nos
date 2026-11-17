@@ -16,20 +16,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::diff;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_store::engine::{
+    ANNEX_KEY_MAX_LENGTH, CommitNumber, DeviceChange, DeviceId, NewCommit, Store, StoreOptions,
+    Timestamp, validate_annex_key,
+};
 use nos_store::errors::StorageError;
 use nos_store::format::{
-    RecordedAnnex, RecordedCommit, LogEntry, AppliedState, decode_entry,
-    decode_entry_with_annexes, encode_entry, encode_entry_with_annexes, checksum_control,
+    AppliedState, LogEntry, RecordedAnnex, RecordedCommit, checksum_control, decode_entry,
+    decode_entry_with_annexes, encode_entry, encode_entry_with_annexes,
 };
 use nos_store::history_log::LogFilter;
-use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, ANNEX_KEY_MAX_LENGTH, Store,
-    NewCommit, CommitNumber, StoreOptions, validate_annex_key,
-};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const T_STORE: &str = r#"
 module t-annexe {
@@ -72,10 +72,7 @@ fn id(text: &str) -> DeviceId {
 
 fn tree(host: &str) -> DataTree {
     let mut a = DataTree::new(ctx());
-    let c = succeeded(
-        DataPath::parse("/t-annexe:systeme/nom-hote"),
-        "chemin",
-    );
+    let c = succeeded(DataPath::parse("/t-annexe:systeme/nom-hote"), "chemin");
     succeeded(a.define_text(&c, host), "feuille");
     a
 }
@@ -273,7 +270,10 @@ fn annex_removed() {
     write(&m, vec![annex("k", b"v"), annex("autre", b"w")]);
     write(&m, vec![removal("k")]);
     assert_eq!(read(&m, "k"), None);
-    assert_eq!(succeeded(m.annex_keys(""), "clés"), vec!["autre".to_owned()]);
+    assert_eq!(
+        succeeded(m.annex_keys(""), "clés"),
+        vec!["autre".to_owned()]
+    );
 }
 
 // exigence: BRIEF-TECH-8
@@ -347,7 +347,10 @@ fn annex_snapshot_does_not_see_later_commit() {
     write(&m, vec![annex("k", b"avant")]);
     let view = succeeded(m.reading(), "instantané");
     write(&m, vec![annex("k", b"apres")]);
-    assert_eq!(succeeded(view.read_annex("k"), "vue"), Some(b"avant".to_vec()));
+    assert_eq!(
+        succeeded(view.read_annex("k"), "vue"),
+        Some(b"avant".to_vec())
+    );
     assert_eq!(read(&m, "k"), Some(b"apres".to_vec()));
 }
 
@@ -521,17 +524,11 @@ fn annex_persists_after_reopening() {
     let path = folder.0.join("magasin.redb");
     // a file written before the first annex (like a J2 store) opens without migration
     let n1 = {
-        let m = succeeded(
-            Store::open(&path, StoreOptions::default()),
-            "ouverture",
-        );
+        let m = succeeded(Store::open(&path, StoreOptions::default()), "ouverture");
         write(&m, initial_values("pe1", "pe1"))
     };
     let n2 = {
-        let m = succeeded(
-            Store::open(&path, StoreOptions::default()),
-            "réouverture 1",
-        );
+        let m = succeeded(Store::open(&path, StoreOptions::default()), "réouverture 1");
         assert_eq!(read(&m, "k"), None);
         assert!(succeeded(m.annex_keys(""), "clés").is_empty());
         let mut changes = vec![annex("k", b"durable")];
@@ -541,10 +538,7 @@ fn annex_persists_after_reopening() {
         });
         write(&m, changes)
     };
-    let m = succeeded(
-        Store::open(&path, StoreOptions::default()),
-        "réouverture 2",
-    );
+    let m = succeeded(Store::open(&path, StoreOptions::default()), "réouverture 2");
     assert_eq!(read(&m, "k"), Some(b"durable".to_vec()));
     assert_eq!(succeeded(m.commit_number_annex("k"), "numéro"), Some(n2));
     let config = succeeded(m.read_config(&id("pe1"), &ctx()), "config");
@@ -570,12 +564,7 @@ fn annex_change_device_is_none_for_annex() {
     assert_eq!(annexes, vec![stored("k", Some(b"v"))]);
     let recorded = RecordedCommit::from_commit(&new);
     assert_eq!(recorded.changes.len(), 2);
-    assert!(
-        recorded
-            .changes
-            .iter()
-            .all(|c| c.device() == &id("pe1"))
-    );
+    assert!(recorded.changes.iter().all(|c| c.device() == &id("pe1")));
 }
 
 // exigence: BRIEF-TECH-8
@@ -620,7 +609,8 @@ fn annex_log_round_trip_and_bytes_j1() {
         succeeded(encode_entry_with_annexes(&e, &[]), "sans annexe"),
         j1
     );
-    let (reread_entry, annexes) = succeeded(decode_entry_with_annexes(&j1, &schemas), "décodage J1");
+    let (reread_entry, annexes) =
+        succeeded(decode_entry_with_annexes(&j1, &schemas), "décodage J1");
     assert_eq!(reread_entry, e);
     assert!(annexes.is_empty());
     // (b) with annexes: exact round trip, stable bytes
@@ -635,7 +625,8 @@ fn annex_log_round_trip_and_bytes_j1() {
         succeeded(encode_entry_with_annexes(&e, &list), "deuxième encodage"),
         bytes
     );
-    let (reread_entry, annexes) = succeeded(decode_entry_with_annexes(&bytes, &schemas), "décodage");
+    let (reread_entry, annexes) =
+        succeeded(decode_entry_with_annexes(&bytes, &schemas), "décodage");
     assert_eq!(reread_entry, e);
     assert_eq!(annexes, list);
     // a J1 reader rejects an entry with an annex
@@ -683,8 +674,5 @@ fn annex_reconstruction_from_log() {
             );
         }
     }
-    succeeded(
-        m.rebuild_from_log(&schemas),
-        "reconstruction complète",
-    );
+    succeeded(m.rebuild_from_log(&schemas), "reconstruction complète");
 }

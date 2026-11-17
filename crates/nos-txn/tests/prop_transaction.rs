@@ -20,35 +20,33 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, ExchangeObserver, DeviceSession,
+    Capabilities, ClientNetconf, Connector, DeviceSession, ExchangeObserver, NetconfConnector,
 };
-use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::{DataTree, IdDatastore};
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, IdDatastore};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 use nos_devices::sync::sync_from;
-use nos_store::history_log::{LogFilter, CommitSummary};
-use nos_store::engine::{
-    ConfigStored, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
-use nos_testkit::sim_behaviors::{Trigger, Effect, OperationStep, Failure, Repetition};
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, NewCommit, Store, Timestamp};
+use nos_store::history_log::{CommitSummary, LogFilter};
+use nos_testkit::sim_behaviors::{Effect, Failure, OperationStep, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
-    ConfirmedCommitVersion,
+    Authentication as AuthSim, ConfigSimulator, ConfirmedCommitVersion, Direction, ModuleYang,
+    Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema, TagError};
+use nos_testkit::sim_store::{Datastore, LightSchema, NS_NETCONF_BASE, NodeXml, TagError};
 use nos_txn::errors::TxnError;
+use nos_txn::locks::LockManager;
 use nos_txn::plan::ModificationTarget;
 use nos_txn::tracked::{BrandKind, IdTransaction, UnfinishedTransaction, parse_message};
 use nos_txn::transaction::{
-    TransactionContext, DeviceProvider, DeviceBrandKind, Clock, OptionsTransaction,
-    TransactionReport, TransactionSettings, TransactionResult, Transaction,
-    parse_device_message, multiple_unfinished_transactions,
+    Clock, DeviceBrandKind, DeviceProvider, OptionsTransaction, Transaction, TransactionContext,
+    TransactionReport, TransactionResult, TransactionSettings, multiple_unfinished_transactions,
+    parse_device_message,
 };
-use nos_txn::locks::LockManager;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::{Just, ProptestConfig, Strategy, prop_assert, prop_assert_eq};
 use proptest::test_runner::TestRunner;
 
@@ -520,7 +518,11 @@ fn failure_step(operation: &str, step: OperationStep, effect: Effect) -> Failure
 /// Consumes the first `commit` received (the provisional confirmed commit) without
 /// changing anything: the next fault on `commit` therefore targets the confirmation.
 fn ignore_first_commit() -> Failure {
-    failure_step("commit", OperationStep::Received, Effect::Timeout(Duration::ZERO))
+    failure_step(
+        "commit",
+        OperationStep::Received,
+        Effect::Timeout(Duration::ZERO),
+    )
 }
 
 /// `<rpc-error>` at each occurrence of the operation (only once).
@@ -592,12 +594,7 @@ impl Bench {
             )
             .with_port(port);
             ok(
-                Inventory::on(&store).add(
-                    eq,
-                    &profile_names,
-                    "alice",
-                    Timestamp(DEPARTURE_MS),
-                ),
+                Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
                 "déclaration de l'équipement",
             );
             devices.push((spec.name.clone(), spec.syncing));
@@ -616,10 +613,7 @@ impl Bench {
             }
             let id = ok(DeviceId::new(name), "identifiant");
             let eq = present(
-                ok(
-                    Inventory::on(&store).obtain(&id),
-                    "obtenir l'équipement",
-                ),
+                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
                 "équipement déclaré",
             );
             ok(
@@ -704,7 +698,10 @@ impl Bench {
         let mut t = Transaction::new_value();
         for (name, desired) in requested {
             ok(
-                t.modify(self.id(name), ModificationTarget::Wanted(self.tree(desired))),
+                t.modify(
+                    self.id(name),
+                    ModificationTarget::Wanted(self.tree(desired)),
+                ),
                 "modifier",
             );
         }
@@ -715,10 +712,7 @@ impl Bench {
     /// `threshold`.
     fn _invalid_config(&self, name: &str) -> DataTree {
         let mut tree = self.copy(name).tree.clone();
-        let path = ok(
-            DataPath::parse("/nos-wp216t:sonde"),
-            "chemin de la sonde",
-        );
+        let path = ok(DataPath::parse("/nos-wp216t:sonde"), "chemin de la sonde");
         ok(tree.create(&path), "création de la sonde");
         tree
     }
@@ -1102,10 +1096,7 @@ fn _brand_of(message: &str) -> Option<_Brand> {
         });
     }
     parse_message(message).map(|m| match m.kind {
-        BrandKind::Begin { device, .. } => _Brand::Begin {
-            id: m.id,
-            device,
-        },
+        BrandKind::Begin { device, .. } => _Brand::Begin { id: m.id, device },
         BrandKind::Success => _Brand::Success { id: m.id },
         BrandKind::Failure { effect } => _Brand::GlobalFailure { id: m.id, effect },
         BrandKind::Closure { reason } => _Brand::GlobalClosure { id: m.id, reason },
@@ -1160,8 +1151,9 @@ impl Bench {
         self._marks()
             .into_iter()
             .filter(|m| match m {
-                _Brand::DeviceFailure { id: i, .. }
-                | _Brand::DeviceClosure { id: i, .. } => *i == id,
+                _Brand::DeviceFailure { id: i, .. } | _Brand::DeviceClosure { id: i, .. } => {
+                    *i == id
+                }
                 _ => false,
             })
             .collect()
@@ -1205,9 +1197,7 @@ fn _assert_all_to_copy(bench: &Bench, names: &[&str]) {
 /// The (error, step) pair of a `DeviceFailure`.
 fn _device_failure(e: &TxnError) -> (&DeviceId, &str) {
     match e {
-        TxnError::DeviceFailure {
-            device, step, ..
-        } => (device, step.as_str()),
+        TxnError::DeviceFailure { device, step, .. } => (device, step.as_str()),
         other => panic!("EchecEquipement attendue, obtenu {other:?}"),
     }
 }
@@ -1268,10 +1258,7 @@ struct _StateCapture {
 
 impl _StateCapture {
     fn _events(&self) -> Vec<_EventSeen> {
-        self._events
-            .lock()
-            .map(|e| e.clone())
-            .unwrap_or_default()
+        self._events.lock().map(|e| e.clone()).unwrap_or_default()
     }
 
     fn _spans(&self) -> BTreeMap<u64, _SpanSeen> {
@@ -1283,8 +1270,7 @@ struct _Visitor<'a>(&'a mut BTreeMap<String, String>);
 
 impl tracing::field::Visit for _Visitor<'_> {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0
-            .insert(field.name().to_owned(), format!("{value:?}"));
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
     }
 
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
@@ -1335,11 +1321,7 @@ where
         }
     }
 
-    fn on_event(
-        &self,
-        event: &tracing::Event<'_>,
-        ctx: tracing_subscriber::layer::Context<'_, S>,
-    ) {
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: tracing_subscriber::layer::Context<'_, S>) {
         let mut fields = BTreeMap::new();
         event.record(&mut _Visitor(&mut fields));
         let scope: Vec<u64> = ctx
@@ -1413,12 +1395,7 @@ async fn launch_concurrent(
     sorted_entries.sort_by_key(|(k, _)| *k);
     sorted_entries
         .into_iter()
-        .map(|(k, r)| {
-            (
-                ids.get(k).copied().unwrap_or_else(IdTransaction::new),
-                r,
-            )
-        })
+        .map(|(k, r)| (ids.get(k).copied().unwrap_or_else(IdTransaction::new), r))
         .collect()
 }
 
@@ -1500,9 +1477,8 @@ fn verify_concurrent(
 /// The generated faults: number 0 to 11. Returns the faults of the targeted device, if the fault makes
 /// the device unreachable afterwards (`irrecuperable`), if the device goes silent (`silent`).
 fn failures(choice: usize) -> (Vec<Failure>, bool, bool) {
-    let outage = |operation: &str, step: OperationStep| {
-        failure_step(operation, step, Effect::CutConnection)
-    };
+    let outage =
+        |operation: &str, step: OperationStep| failure_step(operation, step, Effect::CutConnection);
     match choice % 12 {
         0 => (Vec::new(), false, false),
         1 => (
@@ -1531,11 +1507,7 @@ fn failures(choice: usize) -> (Vec<Failure>, bool, bool) {
             false,
             false,
         ),
-        7 => (
-            vec![outage("commit", OperationStep::Applied)],
-            false,
-            false,
-        ),
+        7 => (vec![outage("commit", OperationStep::Applied)], false, false),
         8 => (
             vec![
                 ignore_first_commit(),
@@ -1557,11 +1529,7 @@ fn failures(choice: usize) -> (Vec<Failure>, bool, bool) {
             false,
             true,
         ),
-        _ => (
-            vec![outage("commit", OperationStep::Applied)],
-            true,
-            false,
-        ),
+        _ => (vec![outage("commit", OperationStep::Applied)], true, false),
     }
 }
 
@@ -1658,7 +1626,9 @@ fn verify_all_or_nothing(issue: &Issue, choice: usize) -> Result<(), String> {
                 return Err("commit de config malgré l'abandon".to_owned());
             }
             for name in issue.names.iter().filter(|n| !list.contains(n)) {
-                if bench.running(name) != bench.departure() || bench.copy(name).tree != bench.departure() {
+                if bench.running(name) != bench.departure()
+                    || bench.copy(name).tree != bench.departure()
+                {
                     return Err(format!("{name} : non listé mais pas revenu à la copie"));
                 }
             }
@@ -1849,8 +1819,7 @@ fn prop_disjoint_devices_never_block() {
                 .collect();
             let bench = Bench::create(ids.clone(), specs).await;
             let requested = |set: &[usize], label: &str| -> Vec<(String, NodeXml)> {
-                set
-                    .iter()
+                set.iter()
                     .filter_map(|i| names.get(*i))
                     .map(|n| (n.clone(), config_of(&format!("{label}-{n}"))))
                     .collect()
@@ -1913,8 +1882,7 @@ fn prop_no_mixed_config() {
         let verdict = do_block(async {
             let bench = Bench::create(ids.clone(), specs_a(3)).await;
             let names: Vec<String> = (1..=3).map(|i| format!("r{i}")).collect();
-            let sets: Vec<Vec<usize>> =
-                masks.iter().map(|m| set_of_mask(*m, 3)).collect();
+            let sets: Vec<Vec<usize>> = masks.iter().map(|m| set_of_mask(*m, 3)).collect();
             let results = launch_concurrent(bench, &names, &sets).await;
             verify_concurrent(bench, &names, &sets, &results)
         });
@@ -2023,7 +1991,9 @@ fn prop_plan_order_deterministic() {
                     .filter(|n| expected_all.contains(n))
                     .collect();
                 if seen_items != expected_all {
-                    return Err(format!("ordre du rapport : {seen_items:?}, attendu {expected_all:?}"));
+                    return Err(format!(
+                        "ordre du rapport : {seen_items:?}, attendu {expected_all:?}"
+                    ));
                 }
                 Ok(())
             });
@@ -2049,10 +2019,17 @@ fn prop_markers_resolved_after_any_outcome_without_abrupt_stop() {
             Err(TxnError::IncompleteAbandon { devices, .. }) => {
                 let mut expected_all = names_of(devices);
                 expected_all.sort();
-                prop_assert_eq!(remaining_entries, expected_all, "exactement les équipements de l'erreur");
+                prop_assert_eq!(
+                    remaining_entries,
+                    expected_all,
+                    "exactement les équipements de l'erreur"
+                );
             }
             _ => {
-                prop_assert!(remaining_entries.is_empty(), "rien à résoudre : {remaining_entries:?}");
+                prop_assert!(
+                    remaining_entries.is_empty(),
+                    "rien à résoudre : {remaining_entries:?}"
+                );
             }
         }
         Ok(())

@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nos_data::path::{DataPath, Step};
 use nos_data::diff::Difference;
+use nos_data::path::{DataPath, Step};
 
-use crate::cycle::{CycleServices, CycleEntry, OperationService, PlanService};
+use crate::cycle::{CycleEntry, CycleServices, OperationService, PlanService};
 use crate::errors::ServiceError;
 use crate::memory::{IdInstance, ServiceMemory};
 
@@ -235,8 +235,7 @@ fn add_matches(
 
 fn local_path(path: &DataPath) -> DataPath {
     DataPath::from_steps(
-        path
-            .steps()
+        path.steps()
             .iter()
             .map(|step| Step::simple(None, &step.name))
             .collect(),
@@ -502,8 +501,8 @@ fn relative_climbs(expression: &str) -> bool {
             let segment_start = previous.is_none_or(|character| {
                 matches!(character, b'/' | b'(') || character.is_ascii_whitespace()
             });
-            let segment_end = next
-                .is_none_or(|character| matches!(character, b'/' | b')' | b']' | b',' | b' '));
+            let segment_end =
+                next.is_none_or(|character| matches!(character, b'/' | b')' | b']' | b',' | b' '));
             if segment_start && segment_end {
                 return true;
             }

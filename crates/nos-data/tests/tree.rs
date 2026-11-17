@@ -5,11 +5,11 @@
 
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::{DataTree, IdDatastore, Position, NodeView};
-use nos_data::path::{DataPath, Step, Predicate};
 use nos_data::errors::DataError;
+use nos_data::path::{DataPath, Predicate, Step};
+use nos_data::tree::{DataTree, IdDatastore, NodeView, Position};
 use nos_data::value::DataValue;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const T_DATA: &str = r#"
 module t-donnees {
@@ -78,10 +78,7 @@ fn context(with_aug: bool) -> Arc<YangContext> {
         "module t-donnees",
     );
     let b = if with_aug {
-        succeeded(
-            b.add_module_text(T_AUG, FormatSource::Yang),
-            "module t-aug",
-        )
+        succeeded(b.add_module_text(T_AUG, FormatSource::Yang), "module t-aug")
     } else {
         b
     };
@@ -194,7 +191,10 @@ fn a01_tree_empty() {
 fn a02_define_created_ancestors() {
     let mut a = tree();
     succeeded(
-        a.define_leaf(&cur_path(&format!("{}/mtu", i("a"))), DataValue::Uint16(1400)),
+        a.define_leaf(
+            &cur_path(&format!("{}/mtu", i("a"))),
+            DataValue::Uint16(1400),
+        ),
         "mtu",
     );
     assert_eq!(a.size(), 4);
@@ -430,7 +430,10 @@ fn a11_empty_existence_retained() {
     // It remains when we delete its last child.
     txt(&mut a, &format!("{monitoring}/seuil"), "5");
     assert_eq!(a.size(), 5);
-    assert_eq!(a.delete(&cur_path(&format!("{monitoring}/seuil"))), Ok(true));
+    assert_eq!(
+        a.delete(&cur_path(&format!("{monitoring}/seuil"))),
+        Ok(true)
+    );
     assert!(exists(&a, &monitoring));
     assert_eq!(a.size(), 4);
 }
@@ -609,12 +612,18 @@ fn a16_place_list_leaves() {
         vec_text(&["g0", "g3", "g1", "g2"])
     );
     assert_eq!(a.size(), size + 1);
-    succeeded(a.place(&cur_path(&g("g15")), Position::After(pv("g1"))), "apres");
+    succeeded(
+        a.place(&cur_path(&g("g15")), Position::After(pv("g1"))),
+        "apres",
+    );
     assert_eq!(
         entries(&a, &i("a"), "groupes"),
         vec_text(&["g0", "g3", "g1", "g15", "g2"])
     );
-    succeeded(a.place(&cur_path(&g("g25")), Position::Before(pv("g0"))), "avant");
+    succeeded(
+        a.place(&cur_path(&g("g25")), Position::Before(pv("g0"))),
+        "avant",
+    );
     assert_eq!(
         entries(&a, &i("a"), "groupes"),
         vec_text(&["g25", "g0", "g3", "g1", "g15", "g2"])
@@ -947,7 +956,10 @@ fn a24_schema_different() {
 fn a25_state_allowed_in_tree() {
     let mut a = tree();
     let entries = format!("{}/compteurs/entrees", i("a"));
-    assert_eq!(a.define_leaf(&cur_path(&entries), DataValue::Uint64(3)), Ok(()));
+    assert_eq!(
+        a.define_leaf(&cur_path(&entries), DataValue::Uint64(3)),
+        Ok(())
+    );
     assert_eq!(value_of(&a, &entries), Some(DataValue::Uint64(3)));
     assert_eq!(a.size(), 5);
 }

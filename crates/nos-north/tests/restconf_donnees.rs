@@ -42,33 +42,34 @@ mod tests {
     use std::time::Duration;
 
     use nos_connect::profile::EffectiveSettings;
-    use nos_data::tree::{DataTree, IdDatastore};
-    use nos_data::path::{DataPath, Predicate};
     use nos_data::defaults::DefaultMode;
     use nos_data::merge::{DefaultOperation, Deletion, apply_edition};
-    use nos_north::errors::{NorthError, ErrorLabel, SituationHttp, ErrorType};
-    use nos_north::restconf::data::{BodyFormat, RestconfResponse, RestconfRequest};
+    use nos_data::path::{DataPath, Predicate};
+    use nos_data::tree::{DataTree, IdDatastore};
+    use nos_north::errors::{ErrorLabel, ErrorType, NorthError, SituationHttp};
+    use nos_north::restconf::data::{BodyFormat, RestconfRequest, RestconfResponse};
     use nos_north::restconf::data::{error_response, process};
     use nos_north::restconf::request::HttpMethod;
     use nos_north::tls::{
-        AccessAction, Authenticator, NorthboundTarget, Core, ConfirmedNorthbound, ListenersContext, Datastore,
-        NorthConfirmationState, FutureCore, Identity, ListenerLimits, Method, NorthboundModification,
-        NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
+        AccessAction, Authenticator, ConfirmedNorthbound, Core, Datastore, FutureCore, Identity,
+        Listener, ListenerLimits, ListenersContext, Method, NorthCommitOptions,
+        NorthConfirmationState, NorthPlan, NorthboundCommitResult, NorthboundLock,
+        NorthboundModification, NorthboundTarget, ReadVersion,
     };
+    use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, Timestamp};
     use nos_store::history_log::CommitSummary;
-    use nos_store::engine::{ConfigStored, Timestamp, DeviceId, CommitNumber};
     use nos_testkit::client_netconf::{
-        ClientNetconf, OptionsEdition, ConnectionParameters, HostKeyPolicy, Secret,
+        ClientNetconf, ConnectionParameters, HostKeyPolicy, OptionsEdition, Secret,
     };
     use nos_testkit::sim_netconf::{
-        Authentication as AuthentificationSim, ConfigSimulator, LogMessage,
-        SimulatorHandle, Direction, Simulator, VersionBase,
+        Authentication as AuthentificationSim, ConfigSimulator, Direction, LogMessage, Simulator,
+        SimulatorHandle, VersionBase,
     };
     use nos_testkit::sim_store::{Datastore as DatastoreSim, LightSchema};
     use nos_txn::errors::TxnError;
-    use nos_txn::plan::{PlanFingerprint, Plan, compute_plan};
+    use nos_txn::plan::{Plan, PlanFingerprint, compute_plan};
     use nos_txn::tracked::IdTransaction;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use proptest::prelude::{Just, ProptestConfig, Strategy, prop_assert, prop_oneof, proptest};
     use serde_json::Value;
 
@@ -199,20 +200,17 @@ mod tests {
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
-        tree
-            .define_text(&cur_path(path), value)
+        tree.define_text(&cur_path(path), value)
             .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
-        tree
-            .create(&cur_path(path))
+        tree.create(&cur_path(path))
             .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
     fn text_of(tree: &DataTree, path: &str) -> Option<String> {
-        tree
-            .obtain(&cur_path(path))
+        tree.obtain(&cur_path(path))
             .and_then(|v| v.value().map(|x| x.canonical_form()))
     }
 
@@ -433,10 +431,7 @@ mod tests {
         match response {
             Ok(r) if r.ok => {}
             Ok(r) => {
-                return usage(&format!(
-                    "edit-config refusé par le simulateur : {}",
-                    r.raw
-                ));
+                return usage(&format!("edit-config refusé par le simulateur : {}", r.raw));
             }
             Err(e) => return usage(&format!("edit-config : {e:?}")),
         }
@@ -508,7 +503,8 @@ mod tests {
 
         fn copy_device(&self, name: &str) -> DataTree {
             let state = self.acquire_lock();
-            state.devices
+            state
+                .devices
                 .get(&device_id(name))
                 .and_then(|e| e.copy.clone())
                 .unwrap_or_else(|| panic!("équipement {name} sans copie"))
@@ -601,8 +597,7 @@ mod tests {
                             &i.tree
                         }
                         ReadVersion::Instant(t) => {
-                            let Some(i) =
-                                state.snapshots.iter().rev().find(|i| i.timestamp <= t.0)
+                            let Some(i) = state.snapshots.iter().rev().find(|i| i.timestamp <= t.0)
                             else {
                                 return Ok(None);
                             };
@@ -613,17 +608,13 @@ mod tests {
                 }
                 NorthboundTarget::Device { id, path } => {
                     let Some(device) = state.devices.get(id) else {
-                        return Err(NorthError::Transaction(Box::new(
-                            TxnError::UnknownDevice {
-                                device: id.clone(),
-                            },
-                        )));
+                        return Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                            device: id.clone(),
+                        })));
                     };
                     let Some(copy) = device.copy.as_ref() else {
                         return Err(NorthError::Transaction(Box::new(
-                            TxnError::DeviceNotSynchronized {
-                                device: id.clone(),
-                            },
+                            TxnError::DeviceNotSynchronized { device: id.clone() },
                         )));
                     };
                     Ok(extract_path(copy, path))
@@ -655,17 +646,13 @@ mod tests {
                 }
                 Some(id) => {
                     let Some(device) = state.devices.get(id) else {
-                        return Err(NorthError::Transaction(Box::new(
-                            TxnError::UnknownDevice {
-                                device: id.clone(),
-                            },
-                        )));
+                        return Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                            device: id.clone(),
+                        })));
                     };
                     let Some(copy) = device.copy.clone() else {
                         return Err(NorthError::Transaction(Box::new(
-                            TxnError::DeviceNotSynchronized {
-                                device: id.clone(),
-                            },
+                            TxnError::DeviceNotSynchronized { device: id.clone() },
                         )));
                     };
                     (copy, device.version)
@@ -715,11 +702,9 @@ mod tests {
         fn schema_device(&self, id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
             let outcome = match self.acquire_lock().devices.get(id) {
                 Some(e) => Ok(Arc::clone(&e.schema)),
-                None => Err(NorthError::Transaction(Box::new(
-                    TxnError::UnknownDevice {
-                        device: id.clone(),
-                    },
-                ))),
+                None => Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                    device: id.clone(),
+                }))),
             };
             Box::pin(ready(outcome))
         }
@@ -745,7 +730,9 @@ mod tests {
             target: &NorthboundTarget,
         ) -> FutureCore<'_, Option<DataTree>> {
             let outcome = match target {
-                NorthboundTarget::Server(path) => Ok(extract_path(&self.acquire_lock().state, path)),
+                NorthboundTarget::Server(path) => {
+                    Ok(extract_path(&self.acquire_lock().state, path))
+                }
                 NorthboundTarget::Device { .. } => Ok(None),
             };
             Box::pin(ready(outcome))
@@ -1094,7 +1081,8 @@ mod tests {
         }
 
         fn without_header(mut self, name: &str) -> Self {
-            self.in_headers.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            self.in_headers
+                .retain(|(n, _)| !n.eq_ignore_ascii_case(name));
             self
         }
 
@@ -1241,9 +1229,7 @@ mod tests {
     async fn data_uri_comma_encoded() {
         let bench = Bench::new();
         // `a%2Cb` is ONE key "a,b".
-        let r = bench
-            .send(get("/restconf/data/ex:top/simple=a%2Cb"))
-            .await;
+        let r = bench.send(get("/restconf/data/ex:top/simple=a%2Cb")).await;
         require_status(&r, 200);
         assert!(
             contains_chain(&r, "virgule"),
@@ -1260,19 +1246,11 @@ mod tests {
     #[tokio::test]
     async fn data_uri_slash_encoded() {
         let bench = Bench::new();
-        let r = bench
-            .send(get("/restconf/data/ex:top/simple=a%2Fb"))
-            .await;
+        let r = bench.send(get("/restconf/data/ex:top/simple=a%2Fb")).await;
         require_status(&r, 200);
-        assert!(
-            contains_chain(&r, "barre"),
-            "entrée « a/b » : {}",
-            text(&r)
-        );
+        assert!(contains_chain(&r, "barre"), "entrée « a/b » : {}", text(&r));
         // Single decoding: `x%2541` is the literal key "x%41" ...
-        let r = bench
-            .send(get("/restconf/data/ex:top/simple=x%2541"))
-            .await;
+        let r = bench.send(get("/restconf/data/ex:top/simple=x%2541")).await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "pct"), "clé « x%41 » : {}", text(&r));
         // ... and `x%41` is the key "xA", which does not exist.
@@ -1298,9 +1276,7 @@ mod tests {
         // `bonus` comes from the module `example-aug`: the prefix is mandatory at a module change.
         let r = bench.send(get("/restconf/data/ex:top/bonus")).await;
         require_error(&r, 400, "unknown-element");
-        let r = bench
-            .send(get("/restconf/data/ex:top/ex-aug:bonus"))
-            .await;
+        let r = bench.send(get("/restconf/data/ex:top/ex-aug:bonus")).await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "valeur-bonus"), "{}", text(&r));
     }
@@ -1359,9 +1335,7 @@ mod tests {
         let bench = Bench::new();
         let r = bench.send(get("/restconf/data/inconnu:top")).await;
         require_error(&r, 400, "unknown-element");
-        let r = bench
-            .send(get("/restconf/data/inconnu:top/simple=a"))
-            .await;
+        let r = bench.send(get("/restconf/data/inconnu:top/simple=a")).await;
         require_error(&r, 400, "unknown-element");
         assert_eq!(r.status, 400);
     }
@@ -1608,11 +1582,26 @@ mod tests {
             .await;
         require_status(&r, 200);
         let permitted_items = permitted_methods(&r);
-        assert!(permitted_items.contains(&"POST".to_owned()), "{permitted_items:?}");
-        assert!(permitted_items.contains(&"OPTIONS".to_owned()), "{permitted_items:?}");
-        assert!(!permitted_items.contains(&"PUT".to_owned()), "{permitted_items:?}");
-        assert!(!permitted_items.contains(&"PATCH".to_owned()), "{permitted_items:?}");
-        assert!(!permitted_items.contains(&"DELETE".to_owned()), "{permitted_items:?}");
+        assert!(
+            permitted_items.contains(&"POST".to_owned()),
+            "{permitted_items:?}"
+        );
+        assert!(
+            permitted_items.contains(&"OPTIONS".to_owned()),
+            "{permitted_items:?}"
+        );
+        assert!(
+            !permitted_items.contains(&"PUT".to_owned()),
+            "{permitted_items:?}"
+        );
+        assert!(
+            !permitted_items.contains(&"PATCH".to_owned()),
+            "{permitted_items:?}"
+        );
+        assert!(
+            !permitted_items.contains(&"DELETE".to_owned()),
+            "{permitted_items:?}"
+        );
     }
 
     // ================================================================== POST (§4.4.1)
@@ -2123,7 +2112,11 @@ mod tests {
         require_status(&r, 200);
         assert_eq!(header(&r, "Content-Type"), Some(JSON));
         let r = bench
-            .send(get(uri).without_header("Accept").header("Accept", "text/html"))
+            .send(
+                get(uri)
+                    .without_header("Accept")
+                    .header("Accept", "text/html"),
+            )
             .await;
         require_arbitrary_error_type(&r, 406, "invalid-value");
     }
@@ -2184,45 +2177,54 @@ mod tests {
             bench.send(get("/restconf/data/ex:top/simple=zzz")).await,
             bench.send(get("/restconf/data/top")).await,
             bench.send(get("/restconf/operations/ex:reset")).await,
-            bench.send(request(HttpMethod::Head, "/restconf/data/ex:top"))
+            bench
+                .send(request(HttpMethod::Head, "/restconf/data/ex:top"))
                 .await,
-            bench.send(request(HttpMethod::Options, "/restconf/data/ex:top"))
+            bench
+                .send(request(HttpMethod::Options, "/restconf/data/ex:top"))
                 .await,
-            bench.send(
-                request(HttpMethod::Post, "/restconf/data/ex:top")
-                    .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
-            )
-            .await,
-            bench.send(
-                request(HttpMethod::Post, "/restconf/data/ex:top")
-                    .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
-            )
-            .await,
-            bench.send(
-                request(HttpMethod::Put, "/restconf/data/ex:top/nom")
-                    .with_json(r#"{"ex:nom":"z"}"#),
-            )
-            .await,
-            bench.send(
-                request(HttpMethod::Patch, "/restconf/data/ex:top/simple=a")
-                    .with_json(r#"{"ex:simple":[{"id":"a","note":"z"}]}"#),
-            )
-            .await,
-            bench.send(request(
-                HttpMethod::Delete,
-                "/restconf/data/ex:top/simple=b",
-            ))
-            .await,
-            bench.send(request(HttpMethod::Put, "/restconf/data/ex:top/nom"))
+            bench
+                .send(
+                    request(HttpMethod::Post, "/restconf/data/ex:top")
+                        .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Post, "/restconf/data/ex:top")
+                        .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Put, "/restconf/data/ex:top/nom")
+                        .with_json(r#"{"ex:nom":"z"}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Patch, "/restconf/data/ex:top/simple=a")
+                        .with_json(r#"{"ex:simple":[{"id":"a","note":"z"}]}"#),
+                )
+                .await,
+            bench
+                .send(request(
+                    HttpMethod::Delete,
+                    "/restconf/data/ex:top/simple=b",
+                ))
+                .await,
+            bench
+                .send(request(HttpMethod::Put, "/restconf/data/ex:top/nom"))
                 .await,
         ];
         responses.push(
-            bench.send(
-                get("/restconf/data/ex:top")
-                    .without_header("Accept")
-                    .header("Accept", "text/html"),
-            )
-            .await,
+            bench
+                .send(
+                    get("/restconf/data/ex:top")
+                        .without_header("Accept")
+                        .header("Accept", "text/html"),
+                )
+                .await,
         );
         let mut statuses: Vec<u16> = responses.iter().map(|r| r.status).collect();
         statuses.sort_unstable();
@@ -2253,28 +2255,33 @@ mod tests {
             bench.send(get("/restconf/data/ex:top")).await,
             bench.send(get(BASE)).await,
             bench.send(request(HttpMethod::Options, BASE)).await,
-            bench.send(request(HttpMethod::Head, "/restconf/data/ex:top"))
+            bench
+                .send(request(HttpMethod::Head, "/restconf/data/ex:top"))
                 .await,
-            bench.send(
-                request(HttpMethod::Post, "/restconf/data/ex:top")
-                    .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
-            )
-            .await,
-            bench.send(
-                request(HttpMethod::Put, "/restconf/data/ex:top/nom")
-                    .with_json(r#"{"ex:nom":"z"}"#),
-            )
-            .await,
-            bench.send(
-                request(HttpMethod::Patch, "/restconf/data/ex:top/simple=a")
-                    .with_json(r#"{"ex:simple":[{"id":"a","note":"z"}]}"#),
-            )
-            .await,
-            bench.send(request(
-                HttpMethod::Delete,
-                "/restconf/data/ex:top/simple=b",
-            ))
-            .await,
+            bench
+                .send(
+                    request(HttpMethod::Post, "/restconf/data/ex:top")
+                        .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Put, "/restconf/data/ex:top/nom")
+                        .with_json(r#"{"ex:nom":"z"}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Patch, "/restconf/data/ex:top/simple=a")
+                        .with_json(r#"{"ex:simple":[{"id":"a","note":"z"}]}"#),
+                )
+                .await,
+            bench
+                .send(request(
+                    HttpMethod::Delete,
+                    "/restconf/data/ex:top/simple=b",
+                ))
+                .await,
         ];
         for r in &responses {
             assert!(
@@ -2424,8 +2431,7 @@ mod tests {
             (ErrorLabel::MalformedMessage, 400),
         ];
         assert_eq!(ErrorLabel::ALL_ITEMS.len(), 19);
-        let error =
-            |tag: ErrorLabel| protocole(ErrorType::Application, tag, "message", Vec::new());
+        let error = |tag: ErrorLabel| protocole(ErrorType::Application, tag, "message", Vec::new());
         for (tag, status) in expected {
             assert!(ErrorLabel::ALL_ITEMS.contains(&tag));
             let r = error_response(&error(tag), SituationHttp::General, BodyFormat::Json);
@@ -2453,11 +2459,7 @@ mod tests {
                 SituationHttp::UnsupportedMediaType,
                 415,
             ),
-            (
-                ErrorLabel::TooBig,
-                SituationHttp::ResponseTooBig,
-                400,
-            ),
+            (ErrorLabel::TooBig, SituationHttp::ResponseTooBig, 400),
             (
                 ErrorLabel::AccessDenied,
                 SituationHttp::NotAuthenticated,
@@ -2558,7 +2560,8 @@ mod tests {
         assert_eq!(header(&r2, "ETag"), Some(etag.as_str()));
         assert_eq!(header(&r2, "Last-Modified"), Some(modified.as_str()));
         // A configuration write: the ETag is kept up to date and returned in the read response.
-        bench.core
+        bench
+            .core
             .write_direct(|a| set(a, "/ex:top/nom", "autre-nom"));
         let r3 = bench.send(get(BASE)).await;
         let etag3 = header(&r3, "ETag").unwrap_or_default().to_owned();
@@ -2605,7 +2608,8 @@ mod tests {
         let etag_top1 = header(&top1, "ETag").unwrap_or_default().to_owned();
         assert_ne!(etag_top1, etag_top0);
         // Only state data changes: neither ETag nor timestamp moves, but the data is read.
-        bench.core
+        bench
+            .core
             .modify_state(|a| set(a, "/ex:top/etat/compteur", "42"));
         let state = bench.send(get(BASE)).await;
         assert_eq!(
@@ -2620,11 +2624,7 @@ mod tests {
             Some(etag_top1.as_str()),
             "ETag de la ressource"
         );
-        let v = value_json(
-            &bench
-                .send(get("/restconf/data/ex:top/etat/compteur"))
-                .await,
-        );
+        let v = value_json(&bench.send(get("/restconf/data/ex:top/etat/compteur")).await);
         assert_eq!(member(&v, "compteur").and_then(Value::as_u64), Some(42));
     }
 
@@ -2637,7 +2637,8 @@ mod tests {
         let old = header(&lu, "ETag").unwrap_or_default().to_owned();
         assert!(!old.is_empty());
         // Another client modifies the resource: the ETag read is stale.
-        bench.core
+        bench
+            .core
             .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "changee-ailleurs"));
         let prior = bench.core.commit_count();
         let r = bench
@@ -2680,8 +2681,8 @@ mod tests {
         let uri = "/restconf/data/ex:top/simple=a";
         // Modified after January 1, 2000.
         for method in [HttpMethod::Put, HttpMethod::Patch, HttpMethod::Delete] {
-            let mut r = request(method, uri)
-                .header("If-Unmodified-Since", "Sat, 01 Jan 2000 00:00:00 GMT");
+            let mut r =
+                request(method, uri).header("If-Unmodified-Since", "Sat, 01 Jan 2000 00:00:00 GMT");
             if method != HttpMethod::Delete {
                 r = r.with_json(r#"{"ex:simple":[{"id":"a","valeur":"x"}]}"#);
             }
@@ -2716,7 +2717,8 @@ mod tests {
             .to_owned();
         assert!(!e0.is_empty() && !d0.is_empty());
         // A configuration descendant changes: the ETag of the ancestor changes (and that of the datastore).
-        bench.core
+        bench
+            .core
             .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "autre"));
         let e1 = header(&bench.send(get("/restconf/data/ex:top")).await, "ETag")
             .unwrap_or_default()
@@ -2734,7 +2736,8 @@ mod tests {
         assert_ne!(d1, d0, "ETag du datastore");
         assert!(!f1.is_empty(), "ETag de la ressource modifiée");
         // A descendant deeper still.
-        bench.core
+        bench
+            .core
             .write_direct(|a| set(a, "/ex:top/item[k1='a'][k2='b']/val", "profond"));
         let e2 = header(&bench.send(get("/restconf/data/ex:top")).await, "ETag")
             .unwrap_or_default()
@@ -2750,7 +2753,8 @@ mod tests {
         let ds0 = date(&bench.send(get(BASE)).await);
         assert!(ds0.ends_with(" GMT"), "date du datastore : {ds0}");
         // A configuration descendant changes (next commit, one hour later).
-        bench.core
+        bench
+            .core
             .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "autre"));
         let ds1 = date(&bench.send(get(BASE)).await);
         assert_ne!(ds1, ds0, "le datastore a été modifié");
@@ -2762,13 +2766,11 @@ mod tests {
         let name = date(&bench.send(get("/restconf/data/ex:top/nom")).await);
         assert!(name == ds0 || name == ds1, "ex:top/nom : {name}");
         // Only a state data changes: no timestamp moves.
-        bench.core
+        bench
+            .core
             .modify_state(|a| set(a, "/ex:top/etat/compteur", "9"));
         assert_eq!(date(&bench.send(get(BASE)).await), ds1);
-        assert_eq!(
-            date(&bench.send(get("/restconf/data/ex:top")).await),
-            top1
-        );
+        assert_eq!(date(&bench.send(get("/restconf/data/ex:top")).await), top1);
         assert_eq!(
             date(&bench.send(get("/restconf/data/ex:top/simple=a")).await),
             entree1
@@ -2802,11 +2804,7 @@ mod tests {
             .into_iter()
             .filter(|a| a.contains("plan") || a.contains("candidate"))
             .collect();
-        assert_eq!(
-            calls,
-            ["prepare_plan", "apply_plan"],
-            "appels du cœur"
-        );
+        assert_eq!(calls, ["prepare_plan", "apply_plan"], "appels du cœur");
         assert_eq!(
             bench.core.commit_count(),
             2,
@@ -2976,7 +2974,11 @@ mod tests {
             .into_iter()
             .filter(|m| m.direction == Direction::Received && m.xml.contains("edit-config"))
             .collect();
-        assert_eq!(received_list.len(), 1, "un seul edit-config reçu : {received_list:?}");
+        assert_eq!(
+            received_list.len(),
+            1,
+            "un seul edit-config reçu : {received_list:?}"
+        );
         assert!(
             received_list[0].xml.contains(&load),
             "charge {load} absente de {}",

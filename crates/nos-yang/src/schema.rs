@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
-use crate::context::{YangContext, SchemaNodeId, Identity};
+use crate::context::{Identity, SchemaNodeId, YangContext};
 use crate::errors::YangError;
 use crate::extensions::{DefinitionExtension, UsageExtension};
 
@@ -381,7 +381,11 @@ impl<'c> NodeSchema<'c> {
     /// # let _ = names; }
     /// ```
     pub fn children(&self) -> Vec<NodeSchema<'c>> {
-        self.d().children.iter().map(|&e| self.neighbor(e)).collect()
+        self.d()
+            .children
+            .iter()
+            .map(|&e| self.neighbor(e))
+            .collect()
     }
 
     /// Data children: like [`NodeSchema::children`] but traversing `Choice` and `Case`
@@ -768,12 +772,7 @@ impl<'c> LeafType<'c> {
     /// ```
     pub fn leafref_target(&self) -> Option<NodeSchema<'c>> {
         let node = self.node?;
-        let target = self
-            .ctx
-            .schema()
-            .nodes
-            .get(node as usize)?
-            .leafref_target?;
+        let target = self.ctx.schema().nodes.get(node as usize)?.leafref_target?;
         Some(NodeSchema::new(self.ctx, target))
     }
 
@@ -1539,9 +1538,7 @@ fn validate_type(ctx: &YangContext, t: u32, node: u32, text: &str) -> Result<Out
             }
         }
         TypeKind::Bits => validate_bits(text, &dt.bits).map(|s| Outcome::simple(s, dt.kind)),
-        TypeKind::Binary => {
-            validate_binary(text, &dt.lengths).map(|s| Outcome::simple(s, dt.kind))
-        }
+        TypeKind::Binary => validate_binary(text, &dt.lengths).map(|s| Outcome::simple(s, dt.kind)),
         TypeKind::Empty => {
             if text.is_empty() {
                 Ok(Outcome::simple(String::new(), dt.kind))

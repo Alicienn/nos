@@ -8,7 +8,7 @@
 //! not have the form of a variable name is refused **without being
 //! repeated** (BRIEF-SEC-1) and the line does not enter the history ([`line_sensitive`]).
 
-use super::analysis::{ProposalKind, ModeCli, Proposal};
+use super::analysis::{ModeCli, Proposal, ProposalKind};
 use crate::tls::{DeviceRequest, NorthDeviceRecord};
 use nos_store::engine::DeviceId;
 
@@ -82,7 +82,8 @@ pub fn completer_equipements(
         .is_some_and(char::is_whitespace);
     let remains = &tokens[start + 2..];
     let complete = |words: &[&str], path_prefix: &str, kind| {
-        words.iter()
+        words
+            .iter()
             .filter(|word| word.starts_with(path_prefix))
             .map(|word| Proposal {
                 text: (*word).to_owned(),
@@ -98,7 +99,8 @@ pub fn completer_equipements(
             remains.first().copied().unwrap_or("")
         };
         return Some(
-            names.iter()
+            names
+                .iter()
                 .map(ToString::to_string)
                 .filter(|name| name.starts_with(path_prefix))
                 .map(|text| Proposal {

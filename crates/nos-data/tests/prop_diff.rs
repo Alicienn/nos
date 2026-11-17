@@ -9,15 +9,14 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::{DataTree, Position};
-use nos_data::path::{DataPath, Predicate};
 use nos_data::diff::{ChangeKind, apply, diff};
 use nos_data::merge::{
-    Edition, OperationKind, Insertion, NodeEdition, DefaultOperation, Deletion,
-    apply_edition,
+    DefaultOperation, Deletion, Edition, Insertion, NodeEdition, OperationKind, apply_edition,
 };
+use nos_data::path::{DataPath, Predicate};
+use nos_data::tree::{DataTree, Position};
 use nos_data::value::DataValue;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 const T_DATA: &str = r#"
@@ -309,7 +308,11 @@ fn build(s: &TreeSpec, inverse: bool) -> DataTree {
         );
     }
     let mut seen_items = BTreeSet::new();
-    let mut ifs: Vec<&SpecIf> = s.interfaces.iter().filter(|f| seen_items.insert(f.name)).collect();
+    let mut ifs: Vec<&SpecIf> = s
+        .interfaces
+        .iter()
+        .filter(|f| seen_items.insert(f.name))
+        .collect();
     if inverse {
         ifs.reverse();
     }
@@ -860,7 +863,11 @@ fn q08(a: &DataTree, b: &DataTree) -> Result<(), TestCaseError> {
         traverse(&ctx08, None, root, &mut seen_items)?;
     }
     for t in &ctx08.touches {
-        prop_assert!(seen_items.contains(t), "chemin touché absent de l'édition : {}", t);
+        prop_assert!(
+            seen_items.contains(t),
+            "chemin touché absent de l'édition : {}",
+            t
+        );
     }
     Ok(())
 }

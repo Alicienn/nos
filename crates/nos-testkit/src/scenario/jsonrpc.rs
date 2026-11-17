@@ -1,14 +1,10 @@
 use serde_json::{Value, json};
 
 use super::restconf::{self, HttpResponse};
-use super::{Action, Failure, Step, Engine, waiting, execution};
+use super::{Action, Engine, Failure, Step, execution, waiting};
 
 pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), Failure> {
-    let Action::Jsonrpc {
-        method,
-        parameters,
-    } = &step.action
-    else {
+    let Action::Jsonrpc { method, parameters } = &step.action else {
         return Err(execution(step, "action JSON-RPC incohérente"));
     };
     let id = engine
@@ -50,17 +46,8 @@ pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), 
     Ok(())
 }
 
-fn capture_body(
-    engine: &Engine<'_>,
-    step: &Step,
-    path: &str,
-    body: &[u8],
-) -> Result<(), Failure> {
-    engine.write_capture(
-        step,
-        path,
-        &engine.mask(&String::from_utf8_lossy(body)),
-    )
+fn capture_body(engine: &Engine<'_>, step: &Step, path: &str, body: &[u8]) -> Result<(), Failure> {
+    engine.write_capture(step, path, &engine.mask(&String::from_utf8_lossy(body)))
 }
 
 fn retain_secret(engine: &mut Engine<'_>, name: &str, value: String) {
@@ -101,8 +88,7 @@ async fn verify_jsonrpc(
             rep.status
         )));
     }
-    let body =
-        std::str::from_utf8(&rep.body).map_err(|_| waiting("réponse JSON-RPC non UTF-8"))?;
+    let body = std::str::from_utf8(&rep.body).map_err(|_| waiting("réponse JSON-RPC non UTF-8"))?;
     let value: Value = serde_json::from_str(body)
         .map_err(|e| waiting(format!("réponse JSON-RPC invalide : {e}")))?;
     if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
@@ -154,8 +140,7 @@ async fn verify_jsonrpc(
     }
     if not_expected_error(
         &value,
-        step
-            .expected
+        step.expected
             .as_ref()
             .and_then(|a| a.error_type.as_ref())
             .is_some(),

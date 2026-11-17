@@ -5,10 +5,10 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
+use nos_data::path::{DataPath, Predicate, Step};
 use nos_data::tree::DataTree;
-use nos_data::path::{DataPath, Step, Predicate};
 use nos_data::value::DataValue;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use nos_yang::schema::NodeKind;
 use proptest::prelude::*;
 
@@ -78,10 +78,7 @@ fn ctx() -> Arc<YangContext> {
             ContextBuilder::new().add_module_text(T_DATA, FormatSource::Yang),
             "module t-donnees",
         );
-        let b = succeeded(
-            b.add_module_text(T_AUG, FormatSource::Yang),
-            "module t-aug",
-        );
+        let b = succeeded(b.add_module_text(T_AUG, FormatSource::Yang), "module t-aug");
         Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
     }))
 }
@@ -283,7 +280,9 @@ struct Model {
 
 fn dedup_by<T, K: Ord>(v: Vec<T>, key: impl Fn(&T) -> K) -> Vec<T> {
     let mut seen_items = BTreeSet::new();
-    v.into_iter().filter(|x| seen_items.insert(key(x))).collect()
+    v.into_iter()
+        .filter(|x| seen_items.insert(key(x)))
+        .collect()
 }
 
 fn mode() -> BoxedStrategy<Mode> {
@@ -523,7 +522,10 @@ fn build(m: &Model) -> DataTree {
         }
     }
     for s in &m.servers {
-        created(&mut a, &entry(&r, "serveurs", Predicate::DataValue(s.clone())));
+        created(
+            &mut a,
+            &entry(&r, "serveurs", Predicate::DataValue(s.clone())),
+        );
     }
     for v in &m.free_list {
         created(

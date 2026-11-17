@@ -8,11 +8,11 @@
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::{DataPath, Step, Predicate};
 use nos_data::errors::XPathError;
-use nos_data::xpath::{XPathContext, Expression, XPathLimits, Prefixes, XPathValue};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_data::path::{DataPath, Predicate, Step};
+use nos_data::tree::DataTree;
+use nos_data::xpath::{Expression, Prefixes, XPathContext, XPathLimits, XPathValue};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 const EXAMPLE_XP: &str = r#"
@@ -56,10 +56,7 @@ fn schema() -> Arc<YangContext> {
     Arc::clone(C.get_or_init(|| {
         let mut b = ContextBuilder::new();
         for m in [EXAMPLE_XP, EXAMPLE_YP] {
-            b = succeeded(
-                b.add_module_text(m, FormatSource::Yang),
-                "module de test",
-            );
+            b = succeeded(b.add_module_text(m, FormatSource::Yang), "module de test");
         }
         Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
     }))

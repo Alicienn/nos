@@ -16,18 +16,18 @@ mod tests {
     use std::sync::{Arc, OnceLock};
     use std::time::{Duration, Instant};
 
-    use nos_data::tree::{DataTree, Position};
-    use nos_data::path::{DataPath, Step, Predicate};
     use nos_data::codec_xml::{
-        ElementIgnore, Envelope, Unknowns, DecodingOptions, EncodingOptions, decoder_edition_xml,
-        decode_xml_edition_detailed, decoder_xml, decode_xml_detailed, encoder_edition_xml,
+        DecodingOptions, ElementIgnore, EncodingOptions, Envelope, Unknowns, decode_xml_detailed,
+        decode_xml_edition_detailed, decoder_edition_xml, decoder_xml, encoder_edition_xml,
         encoder_xml,
     };
     use nos_data::errors::DataError;
-    use nos_data::merge::{Edition, OperationKind, Insertion, NodeEdition};
-    use nos_data::value::DataValue;
+    use nos_data::merge::{Edition, Insertion, NodeEdition, OperationKind};
+    use nos_data::path::{DataPath, Predicate, Step};
+    use nos_data::tree::{DataTree, Position};
     use nos_data::validation::Scope;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource, Identity};
+    use nos_data::value::DataValue;
+    use nos_yang::context::{ContextBuilder, FormatSource, Identity, YangContext};
 
     const TD: &str = "t-donnees";
     const TA: &str = "t-aug";
@@ -174,7 +174,11 @@ mod tests {
             &g1.join(evnt(TD, "vlans", "100")),
             DataValue::Uint16(100),
         );
-        set(&mut a, &g1.join(evnt(TD, "vlans", "9")), DataValue::Uint16(9));
+        set(
+            &mut a,
+            &g1.join(evnt(TD, "vlans", "9")),
+            DataValue::Uint16(9),
+        );
         let v1 = r.join(ek(
             TD,
             "voisin",
@@ -209,16 +213,8 @@ mod tests {
             &son(&p10, "cible"),
             "/t-donnees:racine/interface[nom='ge0']/t-aug:cout",
         );
-        set(
-            &mut a,
-            &r.join(evnt(TD, "serveurs", "ntp2")),
-            chain("ntp2"),
-        );
-        set(
-            &mut a,
-            &r.join(evnt(TD, "serveurs", "ntp1")),
-            chain("ntp1"),
-        );
+        set(&mut a, &r.join(evnt(TD, "serveurs", "ntp2")), chain("ntp2"));
+        set(&mut a, &r.join(evnt(TD, "serveurs", "ntp1")), chain("ntp1"));
         for p in [8080u16, 80, 443] {
             let c = r.join(evnt(TD, "ports-libres", &p.to_string()));
             set(&mut a, &c, DataValue::Uint16(p));
@@ -336,7 +332,7 @@ mod tests {
 
     /// The edit of `edition.xml`, written with literals.
     fn expected_revision() -> Edition {
-        use OperationKind::{Creation, Erasure, Merge, Replacement, Removal};
+        use OperationKind::{Creation, Erasure, Merge, Removal, Replacement};
         let r = root_child();
         let ge0 = ifc("ge0");
         let neighbor = r.join(ek(
@@ -509,15 +505,12 @@ mod tests {
         let s1 = output.find("<serveurs>ntp1</serveurs>").unwrap();
         assert!(s2 < s1);
         // a list `ordered-by system` is sorted, whatever the document order
-        let inverse = root_xml(
-            "<interface><nom>ge1</nom></interface><interface><nom>ge0</nom></interface>",
-        );
+        let inverse =
+            root_xml("<interface><nom>ge1</nom></interface><interface><nom>ge0</nom></interface>");
         let sortie2 = encoder_xml(&dec_str(&inverse).unwrap(), &compact());
         assert_eq!(
             sortie2,
-            root_xml(
-                "<interface><nom>ge0</nom></interface><interface><nom>ge1</nom></interface>"
-            )
+            root_xml("<interface><nom>ge0</nom></interface><interface><nom>ge1</nom></interface>")
         );
     }
 
@@ -621,10 +614,10 @@ mod tests {
     fn x10_envelopes() {
         // exigence: BRIEF-TEST-3
         let reference = dec("complet-compact.xml").unwrap();
-        assert_eq!(dec("envelope-config.xml").unwrap(), reference);
-        assert_eq!(dec("envelope-data.xml").unwrap(), reference);
+        assert_eq!(dec("enveloppe-config.xml").unwrap(), reference);
+        assert_eq!(dec("enveloppe-data.xml").unwrap(), reference);
         assert_eq!(reference, tree_complete());
-        let err = error(dec("envelope-autre.xml"), "unknown-element");
+        let err = error(dec("enveloppe-autre.xml"), "unknown-element");
         assert_eq!(
             err,
             DataError::UnknownPath {
@@ -637,7 +630,7 @@ mod tests {
         };
         assert_eq!(
             encoder_xml(&tree_complete(), &config),
-            text("envelope-config.xml")
+            text("enveloppe-config.xml")
         );
         let data = EncodingOptions {
             envelope: Some(Envelope::Data),
@@ -645,7 +638,7 @@ mod tests {
         };
         assert_eq!(
             encoder_xml(&tree_complete(), &data),
-            text("envelope-data.xml")
+            text("enveloppe-data.xml")
         );
         assert_eq!(encoder_xml(&empty(), &compact()), "");
         assert_eq!(
@@ -1073,7 +1066,11 @@ mod tests {
                 attribute: "default".to_owned()
             }
         );
-        let r = decoder_xml(&ctx(), xml_default("peut-etre").as_bytes(), &with_defaults());
+        let r = decoder_xml(
+            &ctx(),
+            xml_default("peut-etre").as_bytes(),
+            &with_defaults(),
+        );
         assert_eq!(
             error(r, "bad-attribute"),
             DataError::InvalidAttribute {
@@ -1290,7 +1287,11 @@ mod tests {
                 &son(&c, "cle-publique"),
                 DataValue::Binary(vec![1, 2, 3]),
             );
-            set(&mut a, &son(&c, "vlan"), DataValue::Uint16((i % 4000) as u16));
+            set(
+                &mut a,
+                &son(&c, "vlan"),
+                DataValue::Uint16((i % 4000) as u16),
+            );
             set(&mut a, &c.join(e(TA, "cout")), DataValue::Uint32(i));
         }
         // root + 5,000 entries + 5,000 x 10 leaves (key included)
@@ -1353,9 +1354,7 @@ mod tests {
                 "schema/t-res-prefixe-n.yang",
                 "schema/t-res-prefixe-y.yang",
             ] {
-                c = c
-                    .add_module_text(&text(f), FormatSource::Yang)
-                    .unwrap();
+                c = c.add_module_text(&text(f), FormatSource::Yang).unwrap();
             }
             Arc::new(c.compile().unwrap())
         }))
@@ -1393,7 +1392,11 @@ mod tests {
         // exigence: RFC7950-9.1-MUST-2
         let mut a = tree_complete();
         let entries = son(&son(&ifc("ge1"), "compteurs"), "entrees");
-        set(&mut a, &entries, DataValue::Uint64(18_446_744_073_709_551_615));
+        set(
+            &mut a,
+            &entries,
+            DataValue::Uint64(18_446_744_073_709_551_615),
+        );
         let xml = encoder_xml(&a, &compact());
         assert!(xml.contains("<compteurs><entrees>18446744073709551615</entrees></compteurs>"));
         let err = error(dec_str(&xml), "bad-element");

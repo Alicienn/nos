@@ -31,9 +31,9 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 
 use crate::context::{
-    ContextBuilder, YangContext, ModuleDependency, SchemaFingerprint, FormatSource,
-    DependencyKind, ModuleFingerprint, MODULE_SIZE_MAX, parse_module, compute_fingerprint,
-    identifier_valid, revision_valid,
+    ContextBuilder, DependencyKind, FormatSource, MODULE_SIZE_MAX, ModuleDependency,
+    ModuleFingerprint, SchemaFingerprint, YangContext, compute_fingerprint, identifier_valid,
+    parse_module, revision_valid,
 };
 use crate::errors::YangError;
 
@@ -287,10 +287,7 @@ impl ModuleSet {
     /// assert!(set.identifier_content().is_some());
     /// # Ok(()) }
     /// ```
-    pub fn from_library_xml(
-        xml: &[u8],
-        datastore: &str,
-    ) -> Result<ModuleSet, YangError> {
+    pub fn from_library_xml(xml: &[u8], datastore: &str) -> Result<ModuleSet, YangError> {
         if xml.len() > XML_MAX_SIZE {
             return Err(invalid(format!(
                 "le document XML dépasse la taille maximale de {XML_MAX_SIZE} octets"
@@ -810,8 +807,8 @@ impl YangContext {
     /// it gives back a set equal to [`YangContext::library`].
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::contexte::ContexteYang) {
-    /// let xml = ctx.bibliotheque_xml();
+    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// let xml = ctx.xml_library();
     /// assert!(xml.starts_with("<yang-library"));
     /// # }
     /// ```
@@ -820,7 +817,11 @@ impl YangContext {
         let mut xml =
             format!("<yang-library xmlns=\"{LIBRARY_SPACE}\"><module-set><name>nos</name>");
         for conformance in [Conformance::Implemented, Conformance::ImportOnly] {
-            for e in set.entries().iter().filter(|e| e.conformance == conformance) {
+            for e in set
+                .entries()
+                .iter()
+                .filter(|e| e.conformance == conformance)
+            {
                 write_module(&mut xml, e);
             }
         }
@@ -858,10 +859,7 @@ fn validate_identifier(kind: &str, value: &str) -> Result<(), YangError> {
 }
 
 /// `Some("")` and `None` give `None`; otherwise the revision must be `AAAA-MM-JJ`.
-fn normalize_revision(
-    module: &str,
-    revision: Option<String>,
-) -> Result<Option<String>, YangError> {
+fn normalize_revision(module: &str, revision: Option<String>) -> Result<Option<String>, YangError> {
     match revision {
         None => Ok(None),
         Some(r) if r.is_empty() => Ok(None),
@@ -922,8 +920,7 @@ fn merge_two(a: &mut ModuleEntry, b: ModuleEntry) -> Result<(), YangError> {
     if b.conformance == Conformance::Implemented {
         a.conformance = Conformance::Implemented;
     }
-    a.features =
-        sorted_without_duplicate([&a.features[..], &b.features[..]].concat());
+    a.features = sorted_without_duplicate([&a.features[..], &b.features[..]].concat());
     a.deviations = sorted_without_duplicate([&a.deviations[..], &b.deviations[..]].concat());
     a.sub_modules = sorted_without_duplicate([&a.sub_modules[..], &b.sub_modules[..]].concat());
     a.locations = sorted_without_duplicate([&a.locations[..], &b.locations[..]].concat());
@@ -987,10 +984,7 @@ fn verify_set(entries: &[ModuleEntry]) -> Result<(), YangError> {
 
 /// Normalizes, sorts and checks the entries. `merge` merges the entries
 /// with the same (name, revision); otherwise a duplicate is an error.
-fn build_entries(
-    entries: Vec<ModuleEntry>,
-    merge: bool,
-) -> Result<Vec<ModuleEntry>, YangError> {
+fn build_entries(entries: Vec<ModuleEntry>, merge: bool) -> Result<Vec<ModuleEntry>, YangError> {
     if entries.len() > ENTRIES_MAX {
         return Err(invalid(format!(
             "plus de {ENTRIES_MAX} modules dans la YANG library"
@@ -1261,9 +1255,7 @@ impl Document {
             }
         }
         if !stack.is_empty() {
-            return Err(invalid(
-                "document XML tronqué : un élément n'est pas fermé",
-            ));
+            return Err(invalid("document XML tronqué : un élément n'est pas fermé"));
         }
         if document.nodes.is_empty() {
             return Err(invalid("document XML vide : aucun élément"));
@@ -2248,9 +2240,8 @@ mod tests {
     // exigence: BRIEF-TEST-3
     #[test]
     fn xml_entities_and_prefixes() {
-        let d =
-            Document::parse("<r xmlns:p=\"urn:p\"><p:a>x&amp;y&#65;<![CDATA[<z>]]></p:a></r>")
-                .unwrap();
+        let d = Document::parse("<r xmlns:p=\"urn:p\"><p:a>x&amp;y&#65;<![CDATA[<z>]]></p:a></r>")
+            .unwrap();
         assert_eq!(d.nodes[1].text, "x&yA<z>");
         assert_eq!(d.nodes[1].space.as_deref(), Some("urn:p"));
         for bad in [
@@ -2262,10 +2253,7 @@ mod tests {
             "",
         ] {
             assert!(
-                matches!(
-                    Document::parse(bad),
-                    Err(YangError::InvalidLibrary { .. })
-                ),
+                matches!(Document::parse(bad), Err(YangError::InvalidLibrary { .. })),
                 "{bad}"
             );
         }
@@ -2400,11 +2388,7 @@ mod tests {
                 ("c".to_owned(), Some("2023-01-01".to_owned())),
             ]
         );
-        let mut names: Vec<&str> = builder
-            .texts()
-            .iter()
-            .map(|t| t.name.as_str())
-            .collect();
+        let mut names: Vec<&str> = builder.texts().iter().map(|t| t.name.as_str()).collect();
         names.sort_unstable();
         assert_eq!(names, vec!["a", "b", "bsub", "c"]);
     }
@@ -2478,9 +2462,6 @@ mod tests {
         );
         let source = Memory::new_value(vec![("a", MOD_A), ("b", MOD_C), ("c", MOD_C)]);
         let e = ContextBuilder::from_set(&set_a(), &source).unwrap_err();
-        assert!(
-            matches!(e, YangError::InvalidLibrary { .. }),
-            "{e:?}"
-        );
+        assert!(matches!(e, YangError::InvalidLibrary { .. }), "{e:?}");
     }
 }

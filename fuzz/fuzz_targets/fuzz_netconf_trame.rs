@@ -31,7 +31,7 @@ fn verify_mode(data: &[u8], mode: FrameMode, width: usize) {
         let frame = encode_frame(&message, mode);
         let mut decoder_return = FrameDecoder::new(mode);
         let returned = decoder_return.push(&frame);
-        assert!(returned.is_ok(), "une trame réencodée doit être décodable");
+        assert!(returned.is_ok(), "a re-encoded frame must be decodable");
         let Ok(mut returned) = returned else {
             return;
         };

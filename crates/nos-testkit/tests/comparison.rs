@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use nos_testkit::comparison::{
-    Aspect, Capture, Side, Difference, ComparisonError, Nature, ComparisonReport, IgnoreRule,
-    ComparisonRules, canonicalize, compare_captures, compare_xml,
+    Aspect, Capture, ComparisonError, ComparisonReport, ComparisonRules, Difference, IgnoreRule,
+    Nature, Side, canonicalize, compare_captures, compare_xml,
 };
-use nos_testkit::scenario::{OptionsExecution, ScenarioReport, Scenario, StepStatus};
-use nos_testkit::sim_netconf::{LogMessage, Direction};
-use nos_testkit::sim_store::{XmlAttribute, NodeXml};
+use nos_testkit::scenario::{OptionsExecution, Scenario, ScenarioReport, StepStatus};
+use nos_testkit::sim_netconf::{Direction, LogMessage};
+use nos_testkit::sim_store::{NodeXml, XmlAttribute};
 use proptest::prelude::*;
 use yaml_serde::Value;
 
@@ -288,10 +288,7 @@ fn canonical_spaces() {
     // A space in the middle of a text counts.
     let simple = xml("<r><t>a b</t></r>");
     let double = xml("<r><t>a  b</t></r>");
-    assert_ne!(
-        canonicalize(&simple, &rules),
-        canonicalize(&double, &rules)
-    );
+    assert_ne!(canonicalize(&simple, &rules), canonicalize(&double, &rules));
     assert_eq!(
         compare_xml(Aspect::Config, DEVICE, &simple, &double, &rules),
         vec![diff(Aspect::Config, "/t", value("a b", "a  b"))]
@@ -316,17 +313,26 @@ const ACL_B: &str = r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><ac
 #[test]
 fn canonical_lists_ordered() {
     let ordered_values = rules_from("ordonnees.yaml");
-    assert_eq!(ordered_values.ordered_lists, vec!["/acl/regles".to_string()]);
+    assert_eq!(
+        ordered_values.ordered_lists,
+        vec!["/acl/regles".to_string()]
+    );
     let a = xml(ACL_A);
     let b = xml(ACL_B);
 
     // With the default rules, order does not matter.
     let default_value = default_rules();
-    assert_eq!(canonicalize(&a, &default_value), canonicalize(&b, &default_value));
+    assert_eq!(
+        canonicalize(&a, &default_value),
+        canonicalize(&b, &default_value)
+    );
     assert!(compare_xml(Aspect::Config, DEVICE, &a, &b, &default_value).is_empty());
 
     // Under "/acl/regles", order matters: a single difference, in order.
-    assert_ne!(canonicalize(&a, &ordered_values), canonicalize(&b, &ordered_values));
+    assert_ne!(
+        canonicalize(&a, &ordered_values),
+        canonicalize(&b, &ordered_values)
+    );
     let differences = compare_xml(Aspect::Config, DEVICE, &a, &b, &ordered_values);
     assert_eq!(differences.len(), 1, "{differences:?}");
     assert_eq!(differences[0].aspect, Aspect::Config);
@@ -590,7 +596,12 @@ fn rule_ignore() {
     let b = capture_config(system("r1", "10:05"));
     let report = compare_captures(&a, &b, &rules, &[Aspect::Config]);
     assert_eq!(report.differences, Vec::<Difference>::new());
-    assert_eq!(report.ignored_entries.len(), 1, "{:?}", report.ignored_entries);
+    assert_eq!(
+        report.ignored_entries.len(),
+        1,
+        "{:?}",
+        report.ignored_entries
+    );
     assert_eq!(
         report.ignored_entries[0].0,
         diff(Aspect::Config, "/system/horloge", value("10:00", "10:05"))
@@ -739,14 +750,8 @@ fn neutral_default_rules() {
 fn capture_load() {
     let capture = do_load("identiques/a");
     let devices = vec![s("sim-00001"), s("sim-00002")];
-    assert_eq!(
-        capture.config.keys().cloned().collect::<Vec<_>>(),
-        devices
-    );
-    assert_eq!(
-        capture.plan.keys().cloned().collect::<Vec<_>>(),
-        devices
-    );
+    assert_eq!(capture.config.keys().cloned().collect::<Vec<_>>(), devices);
+    assert_eq!(capture.plan.keys().cloned().collect::<Vec<_>>(), devices);
     assert_eq!(
         capture.exchanges.keys().cloned().collect::<Vec<_>>(),
         devices
@@ -946,8 +951,14 @@ fn captures_one_side() {
 // exigence: BRIEF-BANC-3
 #[test]
 fn exchanges_order() {
-    let a = capture_exchanges(vec![received(&rpc("1", GET_CONFIG)), received(&rpc("2", LOCK))]);
-    let b = capture_exchanges(vec![received(&rpc("1", LOCK)), received(&rpc("2", GET_CONFIG))]);
+    let a = capture_exchanges(vec![
+        received(&rpc("1", GET_CONFIG)),
+        received(&rpc("2", LOCK)),
+    ]);
+    let b = capture_exchanges(vec![
+        received(&rpc("1", LOCK)),
+        received(&rpc("2", GET_CONFIG)),
+    ]);
     let report = compare_captures(&a, &b, &default_rules(), &[Aspect::Exchanges]);
     assert_eq!(
         sort_items(report.differences),
@@ -968,7 +979,10 @@ fn exchanges_order() {
 #[test]
 fn exchanges_message_too_many() {
     let a = capture_exchanges(vec![received(&rpc("1", GET_CONFIG))]);
-    let b = capture_exchanges(vec![received(&rpc("1", GET_CONFIG)), received(&rpc("2", LOCK))]);
+    let b = capture_exchanges(vec![
+        received(&rpc("1", GET_CONFIG)),
+        received(&rpc("2", LOCK)),
+    ]);
     let rules = default_rules();
 
     let report = compare_captures(&a, &b, &rules, &[Aspect::Exchanges]);
@@ -1099,7 +1113,10 @@ fn exchanges_operations_ignored() {
         received(&rpc("2", GET_SCHEMA)),
         received(&rpc("3", LOCK)),
     ]);
-    let b = capture_exchanges(vec![received(&rpc("1", GET_CONFIG)), received(&rpc("2", LOCK))]);
+    let b = capture_exchanges(vec![
+        received(&rpc("1", GET_CONFIG)),
+        received(&rpc("2", LOCK)),
+    ]);
 
     let rules = ComparisonRules {
         ignored_operations: vec![s("get-schema")],
@@ -1167,10 +1184,7 @@ fn report_text_yaml() {
         text_of(key(&differences[0], "chemin")),
         "/interfaces/interface[name='e2']/mtu"
     );
-    assert_eq!(
-        text_of(key(&differences[0], "nature")),
-        "valeur_differente"
-    );
+    assert_eq!(text_of(key(&differences[0], "nature")), "valeur_differente");
     assert_eq!(text_of(key(&differences[0], "a")), "1500");
     assert_eq!(text_of(key(&differences[0], "b")), "9000");
     assert_eq!(text_of(key(&differences[1], "aspect")), "plan");
@@ -1180,8 +1194,14 @@ fn report_text_yaml() {
 
     let ignored_entries = list(&root, "ignorees");
     assert_eq!(ignored_entries.len(), 1);
-    assert_eq!(text_of(key(&ignored_entries[0], "chemin")), "/system/horloge");
-    assert_eq!(text_of(key(&ignored_entries[0], "nature")), "valeur_differente");
+    assert_eq!(
+        text_of(key(&ignored_entries[0], "chemin")),
+        "/system/horloge"
+    );
+    assert_eq!(
+        text_of(key(&ignored_entries[0], "nature")),
+        "valeur_differente"
+    );
     assert_eq!(text_of(key(&ignored_entries[0], "raison")), CLOCK_REASON);
 }
 
@@ -1255,23 +1275,14 @@ fn report_identical_with_ignored() {
 // exigence: BRIEF-TEST-5
 #[test]
 fn binary_codes() {
-    let (code, _) = nos_compare(&[
-        fixture_path("identiques/a"),
-        fixture_path("identiques/b"),
-    ]);
+    let (code, _) = nos_compare(&[fixture_path("identiques/a"), fixture_path("identiques/b")]);
     assert_eq!(code, 0);
 
-    let (code, output) = nos_compare(&[
-        fixture_path("differents/a"),
-        fixture_path("differents/b"),
-    ]);
+    let (code, output) = nos_compare(&[fixture_path("differents/a"), fixture_path("differents/b")]);
     assert_eq!(code, 1);
     assert!(output.contains("/system/horloge"), "sortie : {output}");
 
-    let (code, _) = nos_compare(&[
-        fixture_path("inexistant/a"),
-        fixture_path("inexistant/b"),
-    ]);
+    let (code, _) = nos_compare(&[fixture_path("inexistant/a"), fixture_path("inexistant/b")]);
     assert_eq!(code, 2);
 }
 
@@ -1279,10 +1290,7 @@ fn binary_codes() {
 #[test]
 fn binary_errors() {
     // Control: a correct comparison succeeds.
-    let (code, _) = nos_compare(&[
-        fixture_path("identiques/a"),
-        fixture_path("identiques/b"),
-    ]);
+    let (code, _) = nos_compare(&[fixture_path("identiques/a"), fixture_path("identiques/b")]);
     assert_eq!(code, 0);
 
     let invalid = fixture_path("invalide");

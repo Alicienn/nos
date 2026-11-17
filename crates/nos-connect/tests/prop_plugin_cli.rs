@@ -9,8 +9,7 @@ use std::time::Duration;
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::plugin_cli::{
-    CliSessionRules, SessionCli, SupervisedCliSession, TransportCli, mask_line,
-    clean_output,
+    CliSessionRules, SessionCli, SupervisedCliSession, TransportCli, clean_output, mask_line,
 };
 use proptest::prelude::*;
 
@@ -90,7 +89,7 @@ proptest! {
         let mut avec_invite = flow.clone();
         avec_invite.extend_from_slice(b"\r\nrouteur#");
         let (mut sess, _) = session(vec![avec_invite]);
-        match sess.send_line("afficher configuration") {
+        match sess.send_line("show configuration") {
             Ok(output) => prop_assert!(own(&output), "sortie de session non nettoyée : {:?}", output),
             Err(e) => prop_assert!(!e.to_string().is_empty()),
         }

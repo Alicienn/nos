@@ -26,49 +26,46 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, ExchangeObserver,
+    Capabilities, ClientNetconf, Connector, ExchangeObserver, NetconfConnector,
 };
 use nos_connect::netconf_transport::SshTarget;
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
 use nos_devices::drifts::{SyncState, verify_drifts};
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 use nos_devices::sync::sync_from;
 use nos_services::cycle::{
-    ServiceWarning, CycleServices, CycleEntry, TransactionExecutor, OperationService,
-    PlanService, ServiceResult,
+    CycleEntry, CycleServices, OperationService, PlanService, ServiceResult, ServiceWarning,
+    TransactionExecutor,
 };
 use nos_services::errors::ServiceError;
 use nos_services::memory::{
-    AnnexesService, ServiceLoading, DevicesState, ServiceFreshness, IdInstance,
-    ServiceMemory, DATA_ANNEX_PREFIX, MEMORY_ANNEX_PREFIX, MemoryStorage,
-    plan_annexes,
+    AnnexesService, DATA_ANNEX_PREFIX, DevicesState, IdInstance, MEMORY_ANNEX_PREFIX,
+    MemoryStorage, ServiceFreshness, ServiceLoading, ServiceMemory, plan_annexes,
 };
 use nos_services::servicepoint::{Implementation, ServiceCallback, ServicePointRegistry};
-use nos_services::template::evaluation::{
-    TemplateContext, DeviceEffect, Effects, SchemasProvider,
-};
+use nos_services::template::evaluation::{DeviceEffect, Effects, SchemasProvider, TemplateContext};
 use nos_services::template::{OperationTemplate, Template};
-use nos_store::history_log::{LogFilter, CommitSummary};
-use nos_store::engine::{ConfigStored, Timestamp, DeviceId, Store, CommitNumber};
-use nos_testkit::sim_behaviors::{Trigger, Effect, OperationStep, Failure, Repetition};
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, Store, Timestamp};
+use nos_store::history_log::{CommitSummary, LogFilter};
+use nos_testkit::sim_behaviors::{Effect, Failure, OperationStep, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
+    Authentication as AuthSim, ConfigSimulator, Direction, ModuleYang, Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema, TagError};
+use nos_testkit::sim_store::{Datastore, LightSchema, NS_NETCONF_BASE, NodeXml, TagError};
 use nos_txn::errors::TxnError;
+use nos_txn::locks::LockManager;
 use nos_txn::plan::ModificationTarget;
 use nos_txn::tracked::IdTransaction;
 use nos_txn::transaction::{
-    TransactionContext, DeviceProvider, Clock, OptionsTransaction, PlanTransaction,
-    TransactionReport, TransactionSettings, TransactionResult, Transaction,
-    resume_transactions, multiple_unfinished_transactions,
+    Clock, DeviceProvider, OptionsTransaction, PlanTransaction, Transaction, TransactionContext,
+    TransactionReport, TransactionResult, TransactionSettings, multiple_unfinished_transactions,
+    resume_transactions,
 };
-use nos_txn::locks::LockManager;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const NS: &str = "urn:nos:wp316t";
 const NS_SVC: &str = "urn:nos:wp316t:svc";
@@ -542,11 +539,13 @@ impl DeviceProvider for BenchProvider {
 
     fn settings(&self, device: &Device) -> Result<EffectiveSettings, TxnError> {
         match Capabilities::from_uris(&device.capabilities) {
-            Ok(c) => self.profile.effective_settings(&c).map_err(|_| {
-                TxnError::DeviceNotSynchronized {
-                    device: device.id.clone(),
-                }
-            }),
+            Ok(c) => {
+                self.profile
+                    .effective_settings(&c)
+                    .map_err(|_| TxnError::DeviceNotSynchronized {
+                        device: device.id.clone(),
+                    })
+            }
             Err(_) => Err(TxnError::DeviceNotSynchronized {
                 device: device.id.clone(),
             }),
@@ -745,12 +744,7 @@ impl Bench {
             )
             .with_port(port);
             ok(
-                Inventory::on(&store).add(
-                    eq,
-                    &profile_names,
-                    "alice",
-                    Timestamp(DEPARTURE_MS),
-                ),
+                Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
                 "déclaration de l'équipement",
             );
             sims.insert(spec.name.clone(), sim);
@@ -763,10 +757,7 @@ impl Bench {
         for (i, spec) in specs.iter().enumerate() {
             let id = ok(DeviceId::new(&spec.name), "identifiant");
             let eq = present(
-                ok(
-                    Inventory::on(&store).obtain(&id),
-                    "obtenir l'équipement",
-                ),
+                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
                 "équipement déclaré",
             );
             ok(
@@ -888,11 +879,10 @@ impl Bench {
 
     /// Commits written since the start of the testbed, from oldest to newest.
     fn commits(&self) -> Vec<CommitSummary> {
-        let mut commits: Vec<CommitSummary> =
-            ok(self.store.log(&LogFilter::default()), "journal")
-                .into_iter()
-                .filter(|c| c.number_value > self.base)
-                .collect();
+        let mut commits: Vec<CommitSummary> = ok(self.store.log(&LogFilter::default()), "journal")
+            .into_iter()
+            .filter(|c| c.number_value > self.base)
+            .collect();
         commits.reverse();
         commits
     }
@@ -954,7 +944,10 @@ impl Bench {
     async fn writing_out_of_service(&self, name: &str, desired: &[(&str, &str, u32)]) {
         let mut t = Transaction::new_value();
         ok(
-            t.modify(self.id(name), ModificationTarget::Wanted(self.conf(desired))),
+            t.modify(
+                self.id(name),
+                ModificationTarget::Wanted(self.conf(desired)),
+            ),
             "modifier hors service",
         );
         let ctx = self.ctx();
@@ -1015,7 +1008,9 @@ fn ops_of(sim: &SimulatorHandle) -> Vec<String> {
 fn revisions_of(sim: &SimulatorHandle) -> Vec<Vec<u8>> {
     sim.log()
         .into_iter()
-        .filter(|m| m.direction == Direction::Received && operation_name(&m.xml).starts_with("edit-config"))
+        .filter(|m| {
+            m.direction == Direction::Received && operation_name(&m.xml).starts_with("edit-config")
+        })
         .map(|m| m.bytes)
         .collect()
 }
@@ -1049,36 +1044,26 @@ impl MemoryStorage for BenchStorage {
         let store = &self.bench.store;
         let mut annexes = Vec::new();
         let mut freshness = ServiceFreshness::default();
-        for key in store
-            .annex_keys(MEMORY_ANNEX_PREFIX)
-            .map_err(store_error)?
-        {
+        for key in store.annex_keys(MEMORY_ANNEX_PREFIX).map_err(store_error)? {
             let bytes = store
                 .read_annex(&key)
                 .map_err(store_error)?
                 .ok_or_else(|| store_error("annexe disparue"))?;
-            let number_value = store
-                .commit_number_annex(&key)
-                .map_err(store_error)?;
+            let number_value = store.commit_number_annex(&key).map_err(store_error)?;
             let text = key.trim_start_matches(MEMORY_ANNEX_PREFIX);
-            let path =
-                DataPath::parse(text).map_err(|e| ServiceError::Data(Box::new(e)))?;
+            let path = DataPath::parse(text).map_err(|e| ServiceError::Data(Box::new(e)))?;
             annexes.push((IdInstance::from_path(&path), bytes));
             freshness.annexes.insert(key, number_value);
         }
         let memory = ServiceMemory::since_annexes(&annexes)?;
         let mut data = BTreeMap::new();
-        for key in store
-            .annex_keys(DATA_ANNEX_PREFIX)
-            .map_err(store_error)?
-        {
+        for key in store.annex_keys(DATA_ANNEX_PREFIX).map_err(store_error)? {
             let bytes = store
                 .read_annex(&key)
                 .map_err(store_error)?
                 .ok_or_else(|| store_error("annexe disparue"))?;
             let text = key.trim_start_matches(DATA_ANNEX_PREFIX);
-            let path =
-                DataPath::parse(text).map_err(|e| ServiceError::Data(Box::new(e)))?;
+            let path = DataPath::parse(text).map_err(|e| ServiceError::Data(Box::new(e)))?;
             data.insert(
                 IdInstance::from_path(&path),
                 String::from_utf8_lossy(&bytes).into_owned(),
@@ -1132,10 +1117,7 @@ impl ExecBench {
     }
 
     fn events(&self) -> Vec<String> {
-        self.events
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.events.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     fn ids(&self) -> Vec<IdTransaction> {
@@ -1153,11 +1135,9 @@ impl ExecBench {
     /// Freshness under the locks: copies of devices and annexes read by `compute`.
     fn check(&self, freshness: &ServiceFreshness) -> Result<(), ServiceError> {
         for (device, seen) in &freshness.copies {
-            let id = DeviceId::new(device).map_err(|e| {
-                ServiceError::InvalidDevice {
-                    device: device.clone(),
-                    reason: e.to_string(),
-                }
+            let id = DeviceId::new(device).map_err(|e| ServiceError::InvalidDevice {
+                device: device.clone(),
+                reason: e.to_string(),
             })?;
             let current = self
                 .bench
@@ -1322,13 +1302,7 @@ impl Workshop {
         let freshness = self.bench.freshness(&memory, operations, &plan);
         let outcome = self
             .cycle
-            .apply(
-                &plan,
-                &self.exec,
-                self.options(),
-                &self.storage,
-                &freshness,
-            )
+            .apply(&plan, &self.exec, self.options(), &self.storage, &freshness)
             .await?;
         Ok((plan, outcome))
     }
@@ -1633,10 +1607,7 @@ fn cycle_conflict_modify_and_delete() {
     );
     let configs_after = with_targets(&configs, &creation);
     let memory = creation.memory_after().clone();
-    for operations in [
-        [modify("v1"), delete("v1")],
-        [delete("v1"), modify("v1")],
-    ] {
+    for operations in [[modify("v1"), delete("v1")], [delete("v1"), modify("v1")]] {
         let e = failure(p.compute(&data, &configs_after, &memory, &operations));
         assert!(
             matches!(&e, ServiceError::OperationsConflict { instance } if *instance == id("v1")),
@@ -1664,11 +1635,7 @@ async fn cycle_local_commit_refused_nothing_sent() {
     match e {
         ServiceError::Transaction(t) => match *t {
             TxnError::DeviceValidationDenied { device, .. } => {
-                assert_eq!(
-                    device.as_str(),
-                    "r2",
-                    "l'erreur nomme l'équipement fautif"
-                );
+                assert_eq!(device.as_str(), "r2", "l'erreur nomme l'équipement fautif");
             }
             other => panic!("ValidationRefuseeEquipement attendue, obtenu {other:?}"),
         },
@@ -1912,7 +1879,10 @@ fn cycle_callback_rust_used() {
     });
     let registry = ServicePointRegistry::new();
     ok(
-        registry.record("cb-p1", Implementation::Callback(Arc::clone(&callback) as _)),
+        registry.record(
+            "cb-p1",
+            Implementation::Callback(Arc::clone(&callback) as _),
+        ),
         "enregistrement du rappel",
     );
     let p = pure(&["r1"], Arc::new(registry));
@@ -1925,12 +1895,7 @@ fn cycle_callback_rust_used() {
     let memory = ServiceMemory::new_value();
     // called once, with the instance's context; its effects are applied
     let plan = ok(
-        p.compute(
-            &data,
-            &configs,
-            &memory,
-            std::slice::from_ref(&operation),
-        ),
+        p.compute(&data, &configs, &memory, std::slice::from_ref(&operation)),
         "calcul",
     );
     assert_eq!(callback.calls.load(Ordering::SeqCst), 1);
@@ -1981,10 +1946,7 @@ fn cycle_service_point_and_lock_keys() {
         instance: id("va"),
         point: "cb-p1".to_owned(),
     };
-    let e = failure(
-        p.cycle
-            .lock_keys(&data, std::slice::from_ref(&other_point)),
-    );
+    let e = failure(p.cycle.lock_keys(&data, std::slice::from_ref(&other_point)));
     assert!(
         matches!(&e, ServiceError::UnknownServicePoint { point } if point == "cb-p1"),
         "{e:?}"
@@ -2022,10 +1984,7 @@ async fn cycle_one_device_refused_all_restored() {
     };
     let bench = Bench::create(
         ids,
-        vec![
-            Spec::new("r1"),
-            Spec::new("r2").with_failures(vec![denial]),
-        ],
+        vec![Spec::new("r1"), Spec::new("r2").with_failures(vec![denial])],
     )
     .await;
     let at = Workshop::new(bench);
@@ -2075,20 +2034,18 @@ async fn cycle_expired_copy_conflict_nothing_written() {
     );
     assert_eq!(plan.touched_devices(), names(&["r1", "r2"]));
     // then r1's copy changes outside the service cycle (sync, rollback...)
-    bench.writing_out_of_service(
-        "r1",
-        &[
-            DEPARTURE[0],
-            ("eth1", "hors-bande", 1500),
-            ("svc1", "vpn-a", 1400),
-        ],
-    )
-    .await;
+    bench
+        .writing_out_of_service(
+            "r1",
+            &[
+                DEPARTURE[0],
+                ("eth1", "hors-bande", 1500),
+                ("svc1", "vpn-a", 1400),
+            ],
+        )
+        .await;
     let memory_before = at.memory().await;
-    let annex_before = ok(
-        bench.store.commit_number_annex(&memory_key("v1")),
-        "numéro",
-    );
+    let annex_before = ok(bench.store.commit_number_annex(&memory_key("v1")), "numéro");
     let commits_before = bench.commits().len();
     bench.clear_logs();
     let e = failure(
@@ -2106,10 +2063,7 @@ async fn cycle_expired_copy_conflict_nothing_written() {
     assert_eq!(bench.openings(), 0);
     assert!(at.memory().await == memory_before);
     assert_eq!(
-        ok(
-            bench.store.commit_number_annex(&memory_key("v1")),
-            "numéro"
-        ),
+        ok(bench.store.commit_number_annex(&memory_key("v1")), "numéro"),
         annex_before
     );
     assert!(bench.running("r2") == bench.conf(&departure_with_svc1(1400)));
@@ -2174,8 +2128,7 @@ async fn cycle_two_calculations_without_lock_second_is_refused() {
 // exigence: NSO-TXN-ATOMIQUE-01
 #[tokio::test]
 async fn cycle_two_concurrent_operations_same_instance_serialized() {
-    let Some(ids) =
-        parent_or_child("cycle_two_concurrent_operations_same_instance_serialized")
+    let Some(ids) = parent_or_child("cycle_two_concurrent_operations_same_instance_serialized")
     else {
         return;
     };
@@ -2267,10 +2220,7 @@ async fn resumption(bench: &'static Bench) {
         &bench.provider,
         &bench.clock,
     );
-    ok(
-        resume_transactions(&ctx, "alice", false).await,
-        "reprise",
-    );
+    ok(resume_transactions(&ctx, "alice", false).await, "reprise");
 }
 
 /// Are the devices "in phase" with their copy?
@@ -2335,10 +2285,7 @@ async fn failure_abrupt_stop_during_creation_then_resumption() {
     }
     assert!(unfinished_names(bench).is_empty(), "marqueurs clos");
     assert!(bench.commits_config().is_empty());
-    assert!(
-        bench.no_annex(),
-        "aucune mémoire d'instance enregistrée"
-    );
+    assert!(bench.no_annex(), "aucune mémoire d'instance enregistrée");
     assert!(Workshop::new(bench).memory().await == ServiceMemory::new_value());
 }
 
@@ -2346,7 +2293,8 @@ async fn failure_abrupt_stop_during_creation_then_resumption() {
 // exigence: NSO-TXN-ATOMIQUE-09
 #[tokio::test]
 async fn failure_abrupt_stop_during_confirmation_then_resumption() {
-    let Some(ids) = parent_or_child("failure_abrupt_stop_during_confirmation_then_resumption") else {
+    let Some(ids) = parent_or_child("failure_abrupt_stop_during_confirmation_then_resumption")
+    else {
         return;
     };
     // the confirmations are applied, but their replies never arrive: the server dies before having
@@ -2409,7 +2357,8 @@ async fn failure_abrupt_stop_during_confirmation_then_resumption() {
 // exigence: NSO-TXN-ATOMIQUE-09
 #[tokio::test]
 async fn failure_abrupt_stop_during_preparation_then_resumption() {
-    let Some(ids) = parent_or_child("failure_abrupt_stop_during_preparation_then_resumption") else {
+    let Some(ids) = parent_or_child("failure_abrupt_stop_during_preparation_then_resumption")
+    else {
         return;
     };
     let bench = Bench::create(ids, specs(2)).await;
@@ -2499,14 +2448,8 @@ async fn failure_device_silent_timeout_abandon() {
     );
     match e {
         ServiceError::Transaction(t) => match *t {
-            TxnError::DeviceFailure {
-                device, source, ..
-            } => {
-                assert_eq!(
-                    device.as_str(),
-                    "r2",
-                    "l'erreur nomme l'équipement muet"
-                );
+            TxnError::DeviceFailure { device, source, .. } => {
+                assert_eq!(device.as_str(), "r2", "l'erreur nomme l'équipement muet");
                 assert!(
                     matches!(source.cause(), ConnectionError::TimeoutExceeded { duration, .. }
                         if *duration == Duration::from_millis(500)),

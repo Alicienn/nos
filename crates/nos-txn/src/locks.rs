@@ -180,8 +180,7 @@ fn remove_request(internal: &Arc<Mutex<InternalState>>, id: u64) {
     let wakeups = {
         let mut state = acquire_lock(internal);
         state.waits.retain(|request| request.id != id);
-        state.holders
-            .retain(|_, holder| holder.request != id);
+        state.holders.retain(|_, holder| holder.request != id);
         schedule(&mut state)
     };
     wake(wakeups);
@@ -240,7 +239,7 @@ impl LockManager {
     ///
     /// - [`TxnError::LockNotObtained`]: `timeout` elapsed (clock `tokio`); names the first key (name order)
     ///   that blocks, its holder and the request ahead in the queue;
-    /// - [`TxnError::LockAlreadyHeld`]: re-entrance.
+    /// - [`TxnError::LockAlreadyHeld`][]: re-entrance.
     ///
     /// ```no_run
     /// use std::collections::BTreeSet;
@@ -288,7 +287,8 @@ impl LockManager {
             let held = keys
                 .iter()
                 .find(|key| {
-                    state.holders
+                    state
+                        .holders
                         .get(*key)
                         .is_some_and(|d| d.transaction == owner)
                         || state
@@ -310,10 +310,7 @@ impl LockManager {
         if let Some(device) = already_held {
             tracing::debug!(transaction_id = %owner, devices = %names, %device, "ré-entrance refusée");
             registration.active = false;
-            return Err(TxnError::LockAlreadyHeld {
-                device,
-                owner,
-            });
+            return Err(TxnError::LockAlreadyHeld { device, owner });
         }
         tracing::debug!(transaction_id = %owner, devices = %names, "demande de verrous");
         let wakeups = {
@@ -419,7 +416,7 @@ impl LockManager {
     /// ```no_run
     /// # fn exemple(v: &nos_txn::locks::LockManager) {
     /// for (device, transaction) in &v.state().holders {
-    ///     println!("{equipement} tenu par {transaction}");
+    ///     println!("{device} tenu par {transaction}");
     /// }
     /// # }
     /// ```
@@ -554,11 +551,7 @@ mod tests {
         let keys_b = keys.clone();
         let request_b = tokio::spawn(async move {
             manager_b
-                .acquire(
-                    &keys_b,
-                    IdTransaction::from_value(2),
-                    Some(Duration::MAX),
-                )
+                .acquire(&keys_b, IdTransaction::from_value(2), Some(Duration::MAX))
                 .await
         });
 

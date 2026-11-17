@@ -9,11 +9,11 @@
 use std::fmt;
 use std::str::FromStr;
 
-use nos_data::tree::{Position, NodeView};
-use nos_data::path::Predicate;
 use nos_data::codec_xml::{EncodingOptions, encoder_edition_xml};
 use nos_data::diff::ChangeKind;
-use nos_data::merge::{Edition, OperationKind, Insertion, Deletion};
+use nos_data::merge::{Deletion, Edition, Insertion, OperationKind};
+use nos_data::path::Predicate;
+use nos_data::tree::{NodeView, Position};
 use nos_txn::transaction::{DevicePlan, PlanTransaction};
 
 use crate::cycle::PlanService;
@@ -139,7 +139,7 @@ pub struct PreviewOptions {
 ///
 /// # fn exemple(plan: &nos_services::cycle::PlanService) -> Result<(), nos_services::errors::ServiceError> {
 /// let text = make_preview(plan, None, PreviewFormat::Diff, &PreviewOptions::default())?;
-/// print!("{texte}");
+/// print!("{text}");
 /// # Ok(()) }
 /// ```
 pub fn make_preview(
@@ -270,17 +270,14 @@ pub fn make_preview(
 }
 
 fn incoherence_plans(reason: &str) -> ServiceError {
-    ServiceError::Data(Box::new(
-        nos_data::errors::DataError::IncompatibleKind {
-            path: nos_data::path::DataPath::root(),
-            reason: format!("incohérence de plan : {reason}"),
-        },
-    ))
+    ServiceError::Data(Box::new(nos_data::errors::DataError::IncompatibleKind {
+        path: nos_data::path::DataPath::root(),
+        reason: format!("incohérence de plan : {reason}"),
+    }))
 }
 
 fn escape_attribute(text: &str) -> String {
-    text
-        .replace('&', "&amp;")
+    text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('"', "&quot;")
         .replace('>', "&gt;")
@@ -311,9 +308,7 @@ fn render_difference(
                 ));
             }
             ChangeKind::Created { content, .. } => render_subtree(content.view(), '+', output),
-            ChangeKind::Deleted { old, .. } => {
-                render_subtree(old.view(), '-', output)
-            }
+            ChangeKind::Deleted { old, .. } => render_subtree(old.view(), '-', output),
             ChangeKind::Moved { prior, after } => output.push_str(&format!(
                 "> {} : {} -> {}\n",
                 change.path,
@@ -355,12 +350,10 @@ fn text_position(
         Position::Last => Ok("dernier".to_owned()),
         Position::Before(predicate) | Position::After(predicate) => {
             let error = || {
-                ServiceError::Data(Box::new(
-                    nos_data::errors::DataError::IncompatibleKind {
-                        path: path.clone(),
-                        reason: "chemin incomplet pour rendre une position d'insertion".to_owned(),
-                    },
-                ))
+                ServiceError::Data(Box::new(nos_data::errors::DataError::IncompatibleKind {
+                    path: path.clone(),
+                    reason: "chemin incomplet pour rendre une position d'insertion".to_owned(),
+                }))
             };
             let parent = path.parent().ok_or_else(error)?;
             let latest = path.last_step().ok_or_else(error)?;
@@ -414,9 +407,7 @@ fn build_metadata(
         }
         let mut index = std::collections::BTreeMap::new();
         for path in paths {
-            let writers = plan
-                .memory_after()
-                .writer_instances(device, &path);
+            let writers = plan.memory_after().writer_instances(device, &path);
             if writers.iter().any(|i| instances.contains(i)) {
                 index.insert(path, writers);
             }
@@ -454,7 +445,7 @@ fn build_metadata(
 ///
 /// # fn exemple(m: &[nos_services::memory::ModificationInstance], s: &dyn nos_services::template::evaluation::SchemasProvider) -> Result<(), nos_services::errors::ServiceError> {
 /// let text = render_changes(m, FormatModifications::Cli, s)?;
-/// print!("{texte}");
+/// print!("{text}");
 /// # Ok(()) }
 /// ```
 pub fn render_changes(
@@ -476,11 +467,12 @@ pub fn render_changes(
         FormatModifications::Xml => {
             let mut output = String::new();
             for (device, modifications) in groups {
-                let schema = schemas.schema(&device).ok_or_else(|| {
-                    ServiceError::AbsentDeviceSchema {
-                        device: device.clone(),
-                    }
-                })?;
+                let schema =
+                    schemas
+                        .schema(&device)
+                        .ok_or_else(|| ServiceError::AbsentDeviceSchema {
+                            device: device.clone(),
+                        })?;
                 let mut edition = Edition::new_value(schema);
                 for modification in modifications {
                     let operation = match modification.operation {
@@ -492,18 +484,14 @@ pub fn render_changes(
                             OperationKind::Replacement
                         }
                         crate::template::OperationTemplate::Creation => OperationKind::Creation,
-                        crate::template::OperationTemplate::Deletion => {
-                            OperationKind::Erasure
-                        }
+                        crate::template::OperationTemplate::Deletion => OperationKind::Erasure,
                     };
                     let insertion = modification.position.as_ref().map(|p| Insertion {
                         position: match p {
                             crate::template::evaluation::PositionInsertion::First => {
                                 Position::First
                             }
-                            crate::template::evaluation::PositionInsertion::Last => {
-                                Position::Last
-                            }
+                            crate::template::evaluation::PositionInsertion::Last => Position::Last,
                             crate::template::evaluation::PositionInsertion::Before(e) => {
                                 Position::Before(e.predicate.clone())
                             }
@@ -686,30 +674,28 @@ fn text_insertion_position(position: &crate::template::evaluation::PositionInser
     match position {
         crate::template::evaluation::PositionInsertion::First => "premier".to_owned(),
         crate::template::evaluation::PositionInsertion::Last => "dernier".to_owned(),
-        crate::template::evaluation::PositionInsertion::Before(e) => format!(
-            "avant {}",
-            nos_data::path::DataPath::root().join(e.clone())
-        ),
-        crate::template::evaluation::PositionInsertion::After(e) => format!(
-            "apres {}",
-            nos_data::path::DataPath::root().join(e.clone())
-        ),
+        crate::template::evaluation::PositionInsertion::Before(e) => {
+            format!("avant {}", nos_data::path::DataPath::root().join(e.clone()))
+        }
+        crate::template::evaluation::PositionInsertion::After(e) => {
+            format!("apres {}", nos_data::path::DataPath::root().join(e.clone()))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cycle::{ServiceWarning, PlanService};
-    use crate::memory::{DevicesState, IdInstance, ServiceMemory, ModificationInstance};
+    use crate::cycle::{PlanService, ServiceWarning};
+    use crate::memory::{DevicesState, IdInstance, ModificationInstance, ServiceMemory};
     use crate::template::OperationTemplate;
     use crate::template::evaluation::SchemasProvider;
-    use nos_data::tree::DataTree;
-    use nos_data::path::DataPath;
     use nos_data::codec_xml::{DecodingOptions, decoder_xml};
     use nos_data::diff::diff;
+    use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
     use nos_data::value::DataValue;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -779,10 +765,7 @@ mod tests {
 
     #[test]
     fn formats_are_case_and_choice_sensitive() {
-        assert_eq!(
-            "diff".parse::<PreviewFormat>(),
-            Ok(PreviewFormat::Diff)
-        );
+        assert_eq!("diff".parse::<PreviewFormat>(), Ok(PreviewFormat::Diff));
         assert!("DIFF".parse::<PreviewFormat>().is_err());
         assert_eq!(
             "cli".parse::<FormatModifications>(),
@@ -806,14 +789,9 @@ mod tests {
         assert!(make_preview(&plan, None, PreviewFormat::Native, &options).is_ok());
         assert!(make_preview(&plan, None, PreviewFormat::Xml, &options).is_ok());
         assert_eq!(
-            make_preview(
-                &plan_empty(false),
-                None,
-                PreviewFormat::Xml,
-                &options
-            )
-            .ok()
-            .as_deref(),
+            make_preview(&plan_empty(false), None, PreviewFormat::Xml, &options)
+                .ok()
+                .as_deref(),
             Some("<plan-service/>\n")
         );
     }
@@ -885,10 +863,8 @@ mod tests {
     #[test]
     fn cli_merges_prefixes_and_escapes_values() {
         let provider = OneSchema(schema());
-        let path_a =
-            DataPath::parse("/ex:conf/mtu").unwrap_or_else(|e| panic!("path: {e}"));
-        let path_b =
-            DataPath::parse("/ex:conf/mtu").unwrap_or_else(|e| panic!("path: {e}"));
+        let path_a = DataPath::parse("/ex:conf/mtu").unwrap_or_else(|e| panic!("path: {e}"));
+        let path_b = DataPath::parse("/ex:conf/mtu").unwrap_or_else(|e| panic!("path: {e}"));
         let mods = ["a\\\";{\n", "b\\\";{\n"]
             .into_iter()
             .enumerate()
@@ -948,8 +924,7 @@ mod tests {
         .into_iter()
         .map(|(path, value)| ModificationInstance {
             device: "r1".to_owned(),
-            path: DataPath::parse(path)
-                .unwrap_or_else(|e| panic!("chemin invalide : {e}")),
+            path: DataPath::parse(path).unwrap_or_else(|e| panic!("chemin invalide : {e}")),
             operation: OperationTemplate::Deletion,
             value: value.map(|v| DataValue::Chain(v.to_owned())),
             value_origin: None,
@@ -988,12 +963,12 @@ mod tests {
     fn xml_modifications_encode_four_insertion_positions() {
         use crate::template::evaluation::PositionInsertion;
         let schema = OneSchema(schema_list());
-        let path = DataPath::parse("/ex:conf/item[name='n2']")
-            .unwrap_or_else(|e| panic!("path: {e}"));
-        let prior = DataPath::parse("/ex:conf/item[name='n1']")
-            .unwrap_or_else(|e| panic!("path: {e}"));
-        let after = DataPath::parse("/ex:conf/item[name='n3']")
-            .unwrap_or_else(|e| panic!("path: {e}"));
+        let path =
+            DataPath::parse("/ex:conf/item[name='n2']").unwrap_or_else(|e| panic!("path: {e}"));
+        let prior =
+            DataPath::parse("/ex:conf/item[name='n1']").unwrap_or_else(|e| panic!("path: {e}"));
+        let after =
+            DataPath::parse("/ex:conf/item[name='n3']").unwrap_or_else(|e| panic!("path: {e}"));
         let positions = [
             PositionInsertion::First,
             PositionInsertion::Last,

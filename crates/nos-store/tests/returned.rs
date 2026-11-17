@@ -8,19 +8,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::{Difference, apply, diff};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, NewCommit, Store, Timestamp};
 use nos_store::errors::StorageError;
 use nos_store::format::SchemasProvider;
-use nos_store::history_log::{LogFilter, CommitSummary};
-use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
+use nos_store::history_log::{CommitSummary, LogFilter};
 use nos_store::returned::{
-    IgnoredDevice, ReturnScope, PrepareReturn, IgnoreReason, return_message,
+    IgnoreReason, IgnoredDevice, PrepareReturn, ReturnScope, return_message,
 };
-use nos_yang::context::{ContextBuilder, YangContext, SchemaFingerprint, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, SchemaFingerprint, YangContext};
 
 const EXAMPLE_RT: &str = r#"
 module ex-rt {
@@ -137,27 +135,21 @@ fn applied(tree: &DataTree, d: &Difference) -> DataTree {
 }
 
 fn device_names(p: &PrepareReturn) -> Vec<String> {
-    p.devices
-        .iter()
-        .map(|r| r.device.to_string())
-        .collect()
+    p.devices.iter().map(|r| r.device.to_string()).collect()
 }
 
 fn ignored_names(p: &PrepareReturn) -> Vec<String> {
-    p.ignored_fields.iter().map(|i| i.device.to_string()).collect()
+    p.ignored_fields
+        .iter()
+        .map(|i| i.device.to_string())
+        .collect()
 }
 
 /// What M4 writes at the end of a rollback: (device, base, diff) of each device.
 fn return_operations(p: &PrepareReturn) -> Vec<(DeviceId, CommitNumber, Difference)> {
     p.devices
         .iter()
-        .map(|r| {
-            (
-                r.device.clone(),
-                r.current_version,
-                r.difference.clone(),
-            )
-        })
+        .map(|r| (r.device.clone(), r.current_version, r.difference.clone()))
         .collect()
 }
 
@@ -447,7 +439,10 @@ fn return_partial_one_device() {
     let v3_r2 = b.present("r2");
     let p = b.prepare(1, &devices(&["r1"]));
     assert_eq!(device_names(&p), vec!["r1"]);
-    assert!(p.ignored_fields.is_empty(), "r2 est hors portée : pas listé");
+    assert!(
+        p.ignored_fields.is_empty(),
+        "r2 est hors portée : pas listé"
+    );
     let number_value = b.write_differences(&return_message(n(1)), return_operations(&p));
     assert_eq!(b.has_version("r1", number_value.0), b.has_version("r1", 1));
     assert_eq!(b.has_version("r2", number_value.0), v3_r2);
@@ -516,9 +511,7 @@ fn return_device_added_after_target_ignored() {
 fn return_device_explicit_without_config_error() {
     // exigence: BRIEF-SIG-3
     let b = r3_added_in_v3();
-    let r = b
-        .store
-        .prepare_return(n(1), &devices(&["r3"]), &ctx());
+    let r = b.store.prepare_return(n(1), &devices(&["r3"]), &ctx());
     assert!(
         matches!(&r, Err(StorageError::RollbackImpossible { device, .. }) if *device == id("r3")),
         "{r:?}"
@@ -552,9 +545,7 @@ fn return_device_removed_since_ignored() {
             reason: IgnoreReason::RemovedFrom,
         }]
     );
-    let r = b
-        .store
-        .prepare_return(n(1), &devices(&["r2"]), &ctx());
+    let r = b.store.prepare_return(n(1), &devices(&["r2"]), &ctx());
     assert!(
         matches!(&r, Err(StorageError::RollbackImpossible { device, .. }) if *device == id("r2")),
         "{r:?}"
@@ -593,9 +584,7 @@ fn return_device_added_then_removed_absent() {
     let p = b.prepare(1, &everything());
     assert_eq!(device_names(&p), vec!["r1"]);
     assert!(p.ignored_fields.is_empty(), "r4 est absent du résultat");
-    let r = b
-        .store
-        .prepare_return(n(1), &devices(&["r4"]), &ctx());
+    let r = b.store.prepare_return(n(1), &devices(&["r4"]), &ctx());
     assert!(
         matches!(&r, Err(StorageError::RollbackImpossible { device, .. }) if *device == id("r4")),
         "{r:?}"
@@ -681,10 +670,7 @@ fn return_write_elsewhere_accepted() {
     // We write it as M4 does: diff(base re-read, target), with the base.
     let base_reread = b.has_version("r1", c.base.0);
     let d = succeeded(diff(&base_reread, &c.target), "différence");
-    let v5 = b.write_differences(
-        &return_message(n(1)),
-        vec![(c.device.clone(), c.base, d)],
-    );
+    let v5 = b.write_differences(&return_message(n(1)), vec![(c.device.clone(), c.base, d)]);
     assert_eq!(b.has_version("r1", v5.0), tree_of(&expected));
 }
 
@@ -705,10 +691,7 @@ fn return_write_elsewhere_then_return_guard() {
     assert_ne!(c.target, p.devices[0].target);
     let base_reread = b.has_version("r1", c.base.0);
     let d = succeeded(diff(&base_reread, &c.target), "différence");
-    let v = b.write_differences(
-        &return_message(n(1)),
-        vec![(c.device.clone(), c.base, d)],
-    );
+    let v = b.write_differences(&return_message(n(1)), vec![(c.device.clone(), c.base, d)]);
     let expected = model(&[
         ("eth0", &[("description", "a1")]),
         ("eth1", &[("mtu", "1500")]),
@@ -738,10 +721,7 @@ fn return_target_rendered_guards_return_difference() {
     let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "fraîcheur");
     let found_entry = b.present("r1");
     let d = succeeded(diff(&found_entry, &targets[0].target), "différence");
-    assert_eq!(
-        d.touched_paths(),
-        p.devices[0].difference.touched_paths()
-    );
+    assert_eq!(d.touched_paths(), p.devices[0].difference.touched_paths());
     assert_eq!(
         applied(&found_entry, &p.devices[0].difference),
         targets[0].target
@@ -867,10 +847,7 @@ fn return_incompatible_schema() {
             DeviceChange::Config {
                 device: id("r1"),
                 base: None,
-                difference: succeeded(
-                    diff(&DataTree::new(ctx()), &tree_of(&m2)),
-                    "différence",
-                ),
+                difference: succeeded(diff(&DataTree::new(ctx()), &tree_of(&m2)), "différence"),
             },
         ],
     );
@@ -903,10 +880,7 @@ fn return_absent_schema() {
         ]),
     )]);
     let r = p.verify_freshness(&b.store, &WithoutSchema);
-    assert!(
-        matches!(r, Err(StorageError::SchemaAbsent { .. })),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(StorageError::SchemaAbsent { .. })), "{r:?}");
 }
 
 #[test]
@@ -917,11 +891,7 @@ fn return_current_version_is_device_version() {
     assert_eq!(b.last_commit(), Some(n(4)));
     let p = b.prepare(1, &everything());
     assert_eq!(p.devices[0].device, id("r1"));
-    assert_eq!(
-        p.devices[0].current_version,
-        n(3),
-        "r1 n'a pas bougé en v4"
-    );
+    assert_eq!(p.devices[0].current_version, n(3), "r1 n'a pas bougé en v4");
     assert_eq!(p.devices[1].device, id("r2"));
     assert_eq!(p.devices[1].current_version, n(4));
 }
@@ -986,10 +956,7 @@ fn return_many_devices() {
     assert!(p.ignored_fields.is_empty());
     for r in &p.devices {
         let e = r.device.to_string();
-        assert_eq!(
-            applied(&b.present(&e), &r.difference),
-            b.has_version(&e, 1)
-        );
+        assert_eq!(applied(&b.present(&e), &r.difference), b.has_version(&e, 1));
     }
 }
 

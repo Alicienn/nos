@@ -61,23 +61,23 @@
 //! (short blocking calls): the caller provides a multi-threaded tokio runtime.
 //!
 //! ```no_run
-//! use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants};
-//! use nos_store::moteur::{Horodatage, Magasin};
+//! use nos_devices::inventory::{CredentialsSource, Device, Inventory};
+//! use nos_store::engine::{Store, Timestamp};
 //!
 //! # fn exemple() -> Result<(), Box<dyn std::error::Error>> {
-//! let magasin = Magasin::en_memoire()?;
-//! let inventaire = Inventaire::sur(&magasin);
-//! let r1 = Equipement::nouveau(
+//! let store = Store::in_memory()?;
+//! let inventory = Inventory::on(&store);
+//! let r1 = Device::new(
 //!     "r1",
 //!     "192.0.2.10",
 //!     "nokia-sros",
-//!     SourceIdentifiants::Environnement {
-//!         utilisateur: "NOS_R1_UTILISATEUR".to_owned(),
-//!         mot_de_passe: "NOS_R1_MOT_DE_PASSE".to_owned(),
+//!     CredentialsSource::Environment {
+//!         user: "NOS_R1_UTILISATEUR".to_owned(),
+//!         password: "NOS_R1_MOT_DE_PASSE".to_owned(),
 //!     },
 //!     "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
 //! )?;
-//! inventaire.ajouter(r1, &["nokia-sros".to_owned()], "alice", Horodatage(1_700_000_000_000))?;
+//! inventory.add(r1, &["nokia-sros".to_owned()], "alice", Timestamp(1_700_000_000_000))?;
 //! assert_eq!(inventaire.lister()?.len(), 1);
 //! # Ok(()) }
 //! ```
@@ -86,13 +86,13 @@ use std::fmt;
 
 use nos_connect::netconf_client::Capabilities;
 use nos_connect::netconf_transport::{
-    Authentication, SshTarget, NETCONF_DEFAULT_PORT, Secret, HostVerification,
+    Authentication, HostVerification, NETCONF_DEFAULT_PORT, Secret, SshTarget,
 };
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_store::engine::{DeviceChange, Timestamp, DeviceId, Store, CommitNumber};
+use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, Store, Timestamp};
 
 use crate::errors::DeviceError;
-use crate::identifiers::{MasterKey, EncryptedCredentials};
+use crate::identifiers::{EncryptedCredentials, MasterKey};
 
 /// Default NETCONF port (830, `NSO-DEVICE-ARBRE-04`).
 pub const DEFAULT_PORT: u16 = NETCONF_DEFAULT_PORT;
@@ -147,10 +147,7 @@ impl fmt::Display for CredentialsSource {
     /// values.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CredentialsSource::Environment {
-                user,
-                password,
-            } => write!(
+            CredentialsSource::Environment { user, password } => write!(
                 f,
                 "variables d'environnement {user} (utilisateur) et {password} (mot de passe)"
             ),
@@ -340,10 +337,7 @@ impl Device {
         }
 
         match &self.identifiers {
-            CredentialsSource::Environment {
-                user,
-                password,
-            } => {
+            CredentialsSource::Environment { user, password } => {
                 if !is_valid_variable_name(user) {
                     return Err(DeviceError::InventoryInvalid {
                         reason: format!(
@@ -365,7 +359,8 @@ impl Device {
             CredentialsSource::Digits(_) => {}
         }
 
-        if self.fingerprint_host.is_empty() || self.fingerprint_host.chars().any(|c| c.is_control()) {
+        if self.fingerprint_host.is_empty() || self.fingerprint_host.chars().any(|c| c.is_control())
+        {
             return Err(DeviceError::InventoryInvalid {
                 reason: format!("équipement {} : empreinte d'hôte invalide", self.id),
             });
@@ -491,10 +486,7 @@ pub fn encode_record(device: &Device) -> Vec<u8> {
     buf.extend_from_slice(&device.port.to_le_bytes());
     write_text(&mut buf, &device.profile);
     match &device.identifiers {
-        CredentialsSource::Environment {
-            user,
-            password,
-        } => {
+        CredentialsSource::Environment { user, password } => {
             buf.push(TAG_SOURCE_ENVIRONMENT);
             write_text(&mut buf, user);
             write_text(&mut buf, password);
@@ -621,10 +613,7 @@ pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError>
         TAG_SOURCE_ENVIRONMENT => {
             let user = reader.read_text()?;
             let password = reader.read_text()?;
-            CredentialsSource::Environment {
-                user,
-                password,
-            }
+            CredentialsSource::Environment { user, password }
         }
         TAG_SOURCE_DIGITS => {
             let n = reader.read_u32()? as usize;
@@ -722,7 +711,7 @@ impl<'m> Inventory<'m> {
     /// # use nos_store::engine::Timestamp;
     /// # fn exemple(inv: Inventory<'_>, r1: Device) -> Result<(), nos_devices::errors::DeviceError> {
     /// let number_value = inv.add(r1, &["nokia-sros".to_owned()], "alice", Timestamp(1))?;
-    /// println!("commit {numero}");
+    /// println!("commit {number_value}");
     /// # Ok(()) }
     /// ```
     pub fn add(
@@ -741,13 +730,10 @@ impl<'m> Inventory<'m> {
             });
         }
 
-        let mut tx = self
-            .store
-            .writing()
-            .map_err(|e| DeviceError::Storage {
-                device: device.id.clone(),
-                source: e,
-            })?;
+        let mut tx = self.store.writing().map_err(|e| DeviceError::Storage {
+            device: device.id.clone(),
+            source: e,
+        })?;
 
         let already_present = self
             .store
@@ -807,21 +793,18 @@ impl<'m> Inventory<'m> {
         author: &str,
         timestamp: Timestamp,
     ) -> Result<CommitNumber, DeviceError> {
-        let mut tx = self
+        let mut tx = self.store.writing().map_err(|e| DeviceError::Storage {
+            device: id.clone(),
+            source: e,
+        })?;
+
+        let existing_record = self
             .store
-            .writing()
+            .read_record(id)
             .map_err(|e| DeviceError::Storage {
                 device: id.clone(),
                 source: e,
             })?;
-
-        let existing_record =
-            self.store
-                .read_record(id)
-                .map_err(|e| DeviceError::Storage {
-                    device: id.clone(),
-                    source: e,
-                })?;
 
         if existing_record.is_none() {
             return Err(DeviceError::UnknownDevice { id: id.clone() });
@@ -933,25 +916,21 @@ impl<'m> Inventory<'m> {
         author: &str,
         timestamp: Timestamp,
     ) -> Result<Option<CommitNumber>, DeviceError> {
-        let mut tx = self
+        let mut tx = self.store.writing().map_err(|e| DeviceError::Storage {
+            device: id.clone(),
+            source: e,
+        })?;
+
+        let record_bytes = match self
             .store
-            .writing()
+            .read_record(id)
             .map_err(|e| DeviceError::Storage {
                 device: id.clone(),
                 source: e,
-            })?;
-
-        let record_bytes =
-            match self
-                .store
-                .read_record(id)
-                .map_err(|e| DeviceError::Storage {
-                    device: id.clone(),
-                    source: e,
-                })? {
-                Some(f) => f,
-                None => return Err(DeviceError::UnknownDevice { id: id.clone() }),
-            };
+            })? {
+            Some(f) => f,
+            None => return Err(DeviceError::UnknownDevice { id: id.clone() }),
+        };
 
         let mut eq = decode_record(id, &record_bytes)?;
         if eq.capabilities.as_slice() == capabilities {
@@ -1003,10 +982,7 @@ impl<'m> Inventory<'m> {
     /// ```
     pub fn ssh_target(device: &Device) -> Result<SshTarget, DeviceError> {
         match &device.identifiers {
-            CredentialsSource::Environment {
-                user,
-                password,
-            } => {
+            CredentialsSource::Environment { user, password } => {
                 let user_val = match std::env::var(user) {
                     Ok(val) if !val.is_empty() => val,
                     _ => {
@@ -1128,10 +1104,7 @@ impl<'m> Inventory<'m> {
             {
                 return Err(invalid("identifiants", "chiffré vide ou tronqué"));
             }
-            if let CredentialsSource::Environment {
-                user,
-                password,
-            } = &ids
+            if let CredentialsSource::Environment { user, password } = &ids
                 && (!is_valid_variable_name(user) || !is_valid_variable_name(password))
             {
                 return Err(invalid("identifiants", "nom de variable vide ou invalide"));
@@ -1185,15 +1158,9 @@ impl<'m> Inventory<'m> {
     /// println!("{}", target.address());
     /// # Ok(()) }
     /// ```
-    pub fn ssh_target_with(
-        device: &Device,
-        key: &MasterKey,
-    ) -> Result<SshTarget, DeviceError> {
+    pub fn ssh_target_with(device: &Device, key: &MasterKey) -> Result<SshTarget, DeviceError> {
         let (user, password) = match &device.identifiers {
-            CredentialsSource::Environment {
-                user,
-                password,
-            } => {
+            CredentialsSource::Environment { user, password } => {
                 let user = std::env::var(user)
                     .ok()
                     .filter(|v| !v.is_empty())
@@ -1212,10 +1179,7 @@ impl<'m> Inventory<'m> {
             }
             CredentialsSource::Digits(digits) => {
                 let plain = crate::identifiers::decrypt(digits, key, &device.id)?;
-                (
-                    plain.user().to_owned(),
-                    plain.password().to_owned(),
-                )
+                (plain.user().to_owned(), plain.password().to_owned())
             }
         };
         let mut target = SshTarget::new_value(

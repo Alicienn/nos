@@ -53,6 +53,10 @@ mod tests {
     fn capabilities_include_required_extensions() {
         let capabilities = super::operations::capabilities_announced("abc");
         assert!(capabilities.iter().any(|c| c.ends_with("base:1.1")));
-        assert!(capabilities.iter().any(|c| c.contains("confirmed-commit:1.1")));
+        assert!(
+            capabilities
+                .iter()
+                .any(|c| c.contains("confirmed-commit:1.1"))
+        );
     }
 }

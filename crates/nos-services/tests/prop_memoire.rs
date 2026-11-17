@@ -13,14 +13,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::diff;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
-use nos_services::memory::{DevicesState, IdInstance, ServiceMemory, NetModifications};
+use nos_services::memory::{DevicesState, IdInstance, NetModifications, ServiceMemory};
 use nos_services::template::OperationTemplate;
 use nos_services::template::evaluation::{DeviceEffect, Effects, PositionInsertion};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 const T_DEVICE: &str = r#"
@@ -509,9 +509,7 @@ fn violation_counters(
         let pointers = m.back_pointers(&eq, &c);
         let preexisted = base.get(&eq).and_then(|a| a.obtain(&c)).is_some();
         if !pointers.is_subset(alive) {
-            return Some(format!(
-                "{eq} {path} : pointeur vers une instance retirée"
-            ));
+            return Some(format!("{eq} {path} : pointeur vers une instance retirée"));
         }
         let expected = pointers.len() + usize::from(preexisted);
         match m.counter(&eq, &c) {
@@ -551,7 +549,10 @@ fn net_conformant(
         }
     }
     let obtained = net.differences();
-    Ok(obtained.len() == expected.len() && expected.iter().all(|(k, d)| obtained.get(k) == Some(d)))
+    Ok(
+        obtained.len() == expected.len()
+            && expected.iter().all(|(k, d)| obtained.get(k) == Some(d)),
+    )
 }
 
 proptest! {

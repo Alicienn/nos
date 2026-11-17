@@ -10,17 +10,15 @@ use std::{
 
 use nos_server::{
     cluster::{
-        TaskErrorCategory, ConfigNode, ClusterError, ClusterNode, ResumptionReport,
-        ClusterAlarmSignal, LeaderTasks,
+        ClusterAlarmSignal, ClusterError, ClusterNode, ConfigNode, LeaderTasks, ResumptionReport,
+        TaskErrorCategory,
     },
-    update::{
-        UpdateState, UpdateOrchestration, UpdatePlan, NodeRestart, ProtocolVersion,
-    },
+    update::{NodeRestart, ProtocolVersion, UpdateOrchestration, UpdatePlan, UpdateState},
 };
 use nos_store::{
-    engine::{Timestamp, Store, NewCommit},
+    engine::{NewCommit, Store, Timestamp},
     replication::{
-        ConfigCluster, RaftTimeouts, LogState, PairConfigure, Role, ClusterStatus, NodeStatus,
+        ClusterStatus, ConfigCluster, LogState, NodeStatus, PairConfigure, RaftTimeouts, Role,
         network::NodeCertificates,
     },
 };
@@ -169,7 +167,11 @@ fn status_complete() -> ClusterStatus {
         .map(|id| NodeStatus {
             id,
             address: format!("127.0.0.1:{}", 28100 + id),
-            role: if id == 1 { Role::Leader } else { Role::Follower },
+            role: if id == 1 {
+                Role::Leader
+            } else {
+                Role::Follower
+            },
             log_state: LogState::ToSynced,
             delay: 0,
             reachable: true,
@@ -259,8 +261,7 @@ fn update_activation_after_last_node() -> Result<(), Box<dyn Error>> {
 
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread")]
-async fn update_node_failure_on_restart_cancel_cluster_in_service()
--> Result<(), Box<dyn Error>> {
+async fn update_node_failure_on_restart_cancel_cluster_in_service() -> Result<(), Box<dyn Error>> {
     let (_noeuds, _magasins) = test_node().await?;
     let restart = Arc::new(TestRestart {
         calls: Mutex::new(Vec::new()),
@@ -304,8 +305,7 @@ async fn update_writes_accepted_during_package_update() -> Result<(), Box<dyn Er
 
 // exigence: BRIEF-PERF-7
 #[tokio::test(flavor = "multi_thread")]
-async fn update_model_migration_during_update_without_outage() -> Result<(), Box<dyn Error>>
-{
+async fn update_model_migration_during_update_without_outage() -> Result<(), Box<dyn Error>> {
     let (_noeuds, stores) = test_node().await?;
     let store = &stores[0];
     let commit = store.validate_commit(NewCommit {

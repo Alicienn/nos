@@ -24,10 +24,10 @@ use std::sync::Arc;
 use nos_testkit::sim_behaviors::Behaviors;
 use nos_testkit::sim_fleet::{ConfigFleet, Fleet};
 use nos_testkit::sim_netconf::{
-    Authentication, ConfigSimulator, SimulatorError, ModuleYang, Simulator, VersionBase,
+    Authentication, ConfigSimulator, ModuleYang, Simulator, SimulatorError, VersionBase,
     log_to_yaml,
 };
-use nos_testkit::sim_store::{NodeXml, LightSchema};
+use nos_testkit::sim_store::{LightSchema, NodeXml};
 
 const USAGE: &str = "usage : nos-sim --ecoute <ip:port> [--nom <nom>] [--config-initiale <fichier.xml>] \
 [--schema <fichier.yaml>] [--cle-hote <fichier>] [--cle-autorisee <fichier.pub>] \
@@ -111,8 +111,7 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
             "--flotte" => {
                 let text = value("--flotte")?;
                 a.fleet = Some(
-                    text
-                        .parse()
+                    text.parse()
                         .map_err(|_| format!("nombre d'équipements invalide : {text}"))?,
                 );
             }
@@ -249,10 +248,7 @@ fn identifiers(a: &Arguments) -> Result<Authentication, Failure> {
         });
     }
     match std::env::var("NOS_SIM_MOT_DE_PASSE") {
-        Ok(password) if !password.is_empty() => Ok(Authentication::Password {
-            user,
-            password,
-        }),
+        Ok(password) if !password.is_empty() => Ok(Authentication::Password { user, password }),
         _ => Err(Failure::Usage(
             "aucun identifiant : définir la variable d'environnement NOS_SIM_MOT_DE_PASSE \
 (et NOS_SIM_UTILISATEUR, « admin » par défaut) ou passer --cle-autorisee <fichier.pub>"
@@ -261,10 +257,7 @@ fn identifiers(a: &Arguments) -> Result<Authentication, Failure> {
     }
 }
 
-fn build_config(
-    a: &Arguments,
-    authentication: Authentication,
-) -> Result<ConfigSimulator, Failure> {
+fn build_config(a: &Arguments, authentication: Authentication) -> Result<ConfigSimulator, Failure> {
     let mut config = ConfigSimulator::new_value(&a.name, authentication);
     config.listen = a.listen;
     config.versions_base = a.base.clone();
@@ -341,7 +334,10 @@ async fn execute(args: Vec<String>) -> Result<(), Failure> {
         let mut log = Vec::new();
         for (name, address) in fleet.devices() {
             if let Some(sim) = fleet.simulator(&name) {
-                println!("nos-sim pret {name} {address} {}", sim.fingerprint_host_key());
+                println!(
+                    "nos-sim pret {name} {address} {}",
+                    sim.fingerprint_host_key()
+                );
             }
         }
         wait_stop().await;
@@ -436,7 +432,10 @@ mod tests {
         assert_eq!(a.name, "x");
         assert_eq!(a.base, vec![VersionBase::V1_0]);
         assert!(a.without_candidate);
-        assert_eq!(a.capabilities, vec!["urn:a".to_string(), "urn:b".to_string()]);
+        assert_eq!(
+            a.capabilities,
+            vec!["urn:a".to_string(), "urn:b".to_string()]
+        );
         assert_eq!(a.fleet, Some(3));
         assert_eq!(a.port_base, 2000);
     }
@@ -466,8 +465,7 @@ mod tests {
 
     #[test]
     fn module_charge_nom_espace_revision_et_texte() {
-        let path =
-            std::env::temp_dir().join(format!("nos-sim-module-{}.yang", std::process::id()));
+        let path = std::env::temp_dir().join(format!("nos-sim-module-{}.yang", std::process::id()));
         std::fs::write(
             &path,
             "module demo { namespace \"urn:example:demo\"; prefix d; revision 2026-11-16; }",
@@ -483,8 +481,7 @@ mod tests {
 
     #[test]
     fn module_absent_est_refuse_avec_son_chemin() {
-        let path =
-            std::env::temp_dir().join(format!("nos-sim-absent-{}.yang", std::process::id()));
+        let path = std::env::temp_dir().join(format!("nos-sim-absent-{}.yang", std::process::id()));
         let error = lire_module(&path).expect_err("fichier absent refusé");
         let Failure::Usage(message) = error else {
             panic!("erreur d'usage attendue")
