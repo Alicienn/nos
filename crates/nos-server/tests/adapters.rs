@@ -890,7 +890,7 @@ async fn srv_check_sync_an_adapter_device_uses_the_fingerprint() -> R {
     assert_eq!(drift.code, ExitCode::Drift, "out of sync: {}", drift.all());
     let text = drift.all();
     assert!(
-        text.contains("reçue") && text.contains("attendue"),
+        text.contains("received") && text.contains("expected"),
         "received / expected wording missing: {text}"
     );
     assert!(
