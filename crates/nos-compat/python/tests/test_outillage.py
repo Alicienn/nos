@@ -1,4 +1,4 @@
-"""Contrôles de l'outillage Python requis par l'API de compatibilité."""
+"""Checks of the Python tooling required by the compatibility API."""
 
 import configparser
 from importlib import metadata

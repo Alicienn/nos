@@ -1,15 +1,14 @@
-"""Fixtures communes des tests Python de `ncs` (WP613T ; reprises sans modification par WP614T et WP615T).
+"""Common fixtures of the Python tests of `ncs` (WP613T; reused unchanged by WP614T and WP615T).
 
-`faux_serveur` : un VRAI serveur gRPC (grpcio) qui implemente le service `Serveur` du `.proto` du
-pont, sur une socket Unix dans un dossier temporaire (aucun port reseau). Il garde des donnees en
-memoire, enregistre chaque appel recu et sait injecter des erreurs. Il sert de pont de test : le
-code Python de `ncs` le joint comme il joindrait le serveur Rust.
+`faux_serveur`: a REAL gRPC server (grpcio) that implements the service `Serveur` of the `.proto` of the
+bridge, on a Unix socket in a temporary folder (no network port). It keeps data
+in memory, records every call received and can inject errors. It serves as the test bridge: the
+Python code of `ncs` connects to it as it would connect to the Rust server.
 
-`environnement_pont` : pose `NOS_PONT_ADRESSE`, `NOS_PONT_JETON`, `NOS_VM_NOM` et remet a zero le
-client unique de `ncs._pont` avant et apres chaque test.
+`environnement_pont`: sets `NOS_PONT_ADRESSE`, `NOS_PONT_JETON`, `NOS_VM_NOM` and resets the
+single client of `ncs._pont` before and after each test.
 
-Ecrit par le projet : aucun code ni texte venant de NSO.
-"""
+Written by the project: no code or text coming from NSO."""
 
 import functools
 import itertools
@@ -71,11 +70,10 @@ def _simple_value(champ, value):
 
 
 def as_dict(message):
-    """Rend les champs d'un message du pont sous forme de dictionnaire (noms du `.proto`).
+    """Returns the fields of a bridge message as a dictionary (names of the `.proto`).
 
-    Les enumerations sont rendues par leur nom ; un sous-message absent n'est pas rendu ; un
-    membre de `oneof` non pose n'est pas rendu ; les champs scalaires gardent leur valeur par defaut.
-    """
+    Enumerations are returned by their name; an absent sub-message is not returned; a
+    member of `oneof` that is not set is not returned; scalar fields keep their default value."""
     res = {}
     for champ in message.DESCRIPTOR.fields:
         name = champ.name
@@ -121,16 +119,15 @@ def _resolve_error_code(code):
 
 
 class FauxServeur(object):
-    """Serveur gRPC de test du pont. Voir l'en-tete du module.
+    """Test gRPC server of the bridge. See the module header.
 
-    Attributs et methodes de l'interface fixee par WP613T :
+    Attributes and methods of the interface fixed by WP613T:
       adresse, jeton, appels, donnees, charger_modele(schema), injecter_erreur(rpc, code, message,
       fois=1), retarder(rpc, secondes), envoyer_rappel(genre, **champs), reponses_rappels,
       attendre_appel(nom, delai=5).
-    Ajouts : vm, noms(), champs(nom), compter(nom), ids_sessions, ids_transactions,
+    Additions: vm, noms(), champs(nom), compter(nom), ids_sessions, ids_transactions,
     sessions_ouvertes, transactions_ouvertes, commits, refus, resultat_dry_run, injecter_octets(),
-    arreter().
-    """
+    arreter()."""
 
     def __init__(self, folder):
         self.folder = folder
@@ -174,7 +171,7 @@ class FauxServeur(object):
         self._server.start()
 
     def stop(self):
-        """Arrete le serveur ; les appels suivants du client echouent (UNAVAILABLE)."""
+        """Stops the server; the following client calls fail (UNAVAILABLE)."""
         self._stopped = True
         self._callback_queue.put(None)
         self._server.stop(0).wait(5)
@@ -192,12 +189,12 @@ class FauxServeur(object):
             return dict(self._transactions)
 
     def names(self, since=0):
-        """Noms des RPC recus, dans l'ordre (a partir de l'indice `depuis`)."""
+        """Names of the RPCs received, in order (starting from index `depuis`)."""
         with self._lock:
             return [n for n, _ in self.appels[since:]]
 
     def fields(self, name, since=0):
-        """Champs des requetes recues pour le RPC `nom`, dans l'ordre."""
+        """Fields of the requests received for RPC `nom`, in order."""
         with self._lock:
             return [c for n, c in self.appels[since:] if n == name]
 
@@ -205,38 +202,36 @@ class FauxServeur(object):
         return len(self.fields(name))
 
     def load_model(self, schema):
-        """Charge un schema : dictionnaire `chemin sans cles -> description`.
+        """Loads a schema: dictionary `chemin sans cles -> description`.
 
-        Une description a les cles : `nom`, `espace_de_noms`, `genre` (`autre`, `conteneur`,
-        `liste`, `feuille`, `liste_de_feuilles`), `type_yang`, `cles`, `enfants`, `presence`, `config`.
-        """
+        A description has the keys: `nom`, `espace_de_noms`, `genre` (`autre`, `conteneur`,
+        `liste`, `feuille`, `liste_de_feuilles`), `type_yang`, `cles`, `enfants`, `presence`, `config`."""
         with self._lock:
             self._model = dict(schema)
 
     def inject_error(self, rpc, code, message, times=1):
-        """Fait echouer les `fois` prochains appels du RPC `rpc`.
+        """Makes the next `fois` calls of RPC `rpc` fail.
 
-        `code` : un `grpc.StatusCode` (faute de protocole, statut gRPC) ; ou un nom de
-        `CodeErreur` sans prefixe (`"DONNEES"`, `"CONFLIT"`, `"DELAI"`, `"NON_SUPPORTE"`,
-        `"INTERNE"`...) ou son entier (erreur metier rendue dans le champ `erreur`).
-        """
+        `code`: either a `grpc.StatusCode` (protocol fault, gRPC status); or a name of
+        `CodeErreur` without prefix (`"DONNEES"`, `"CONFLIT"`, `"DELAI"`, `"NON_SUPPORTE"`,
+        `"INTERNE"`...) or its integer (business error returned in the field `erreur`)."""
         with self._lock:
             self._injections.setdefault(rpc, []).append(
                 {"code": code, "message": message, "octets": None, "restant": times})
 
     def inject_bytes(self, rpc, octets, times=1):
-        """Fait repondre `octets` (un message mal forme) aux `fois` prochains appels de `rpc`."""
+        """Makes `octets` (a malformed message) the reply to the next `fois` calls of `rpc`."""
         with self._lock:
             self._injections.setdefault(rpc, []).append(
                 {"code": None, "message": "", "octets": bytes(octets), "restant": times})
 
     def retarder(self, rpc, seconds):
-        """Fait attendre `secondes` avant de repondre a chaque appel de `rpc`."""
+        """Makes `secondes` wait before replying to each call of `rpc`."""
         with self._lock:
             self._delays[rpc] = seconds
 
     def wait_call(self, name, timeout=5):
-        """Attend un appel `nom` pas encore rendu ; rend ses champs ; `AssertionError` au delai."""
+        """Waits for a call `nom` not yet returned; returns its fields; `AssertionError` on timeout."""
         fin = time.monotonic() + timeout
         with self._cond:
             while True:
@@ -251,10 +246,9 @@ class FauxServeur(object):
                 self._cond.wait(reste)
 
     def send_callback(self, kind, **fields):
-        """Envoie a la VM, sur le flux `Rappels`, une demande `create`, `modification` ou `arret`.
+        """Sends to the VM, on stream `Rappels`, a request `create`, `modification` or `arret`.
 
-        `champs` : champs du message (noms du `.proto`, enumerations par leur nom). Rend `id_demande`.
-        """
+        `champs`: message fields (names of the `.proto`, enumerations by their name). Returns `id_demande`."""
         message = problem.MessageServeur()
         message.id_demande = next(self._request_counter)
         sous = getattr(message, kind)
@@ -491,7 +485,7 @@ class FauxServeur(object):
 
 @pytest.fixture
 def fake_server(tmp_path_factory):
-    """Un faux serveur du pont, demarre, sur une socket Unix temporaire ; arrete a la fin du test."""
+    """A fake bridge server, started, on a temporary Unix socket; stopped at the end of the test."""
     folder = str(tmp_path_factory.mktemp("s"))
     if len(os.path.join(folder, "p.sock")) > 100:  # limite des noms de socket Unix (108 octets)
         folder = tempfile.mkdtemp(prefix="nos")
@@ -516,7 +510,7 @@ def _reset_bridge():
 
 @pytest.fixture
 def bridge_environment(fake_server, monkeypatch):
-    """Pose l'environnement que le serveur donne a la VM et remet a zero le client unique."""
+    """Sets the environment that the server gives the VM and resets the single client."""
     monkeypatch.setenv("NOS_PONT_ADRESSE", fake_server.address)
     monkeypatch.setenv("NOS_PONT_JETON", fake_server.jeton)
     monkeypatch.setenv("NOS_VM_NOM", fake_server.vm)

@@ -1,27 +1,25 @@
-"""Tests verrouilles de `ncs.maagic` (WP614T).
+"""Locked tests of `ncs.maagic` (WP614T).
 
-Ils parlent au faux serveur de `conftest.py` (WP613T, non modifie) a travers une transaction
-`ncs.maapi` : on verifie les appels recus (chemins, valeurs, lots de lecture) et l'etat des donnees
-du faux serveur. Ils sont rouges tant que WP614 n'a pas ecrit les corps (`NotImplementedError`).
+They talk to the fake server of `conftest.py` (WP613T, unmodified) through a transaction
+`ncs.maapi`: the calls received are checked (paths, values, read batches) and the state of the data
+of the fake server. They are red as long as WP614 has not written the bodies (`NotImplementedError`).
 
-Modele d'essai : ecrit par le projet (deux modules inventes, `ex` et `ox`), donne au faux serveur
-par `charger_modele`. Conventions du modele (a suivre par `maagic.py`) :
-  - `Schema("/")` decrit la racine ; ses `enfants` sont qualifies (`ex:top`). Un enfant d'un autre
-    noeud est qualifie (`ox:value`) seulement quand il vient d'un autre module (ajout par augment) ;
-    l'ordre de `enfants` est l'ordre de chargement (le premier module l'emporte sur une collision).
-  - un choix est un noeud de genre `autre` et de `type_yang` `choice` dont les `enfants` sont ses
-    cas ; un cas est de genre `autre`, de `type_yang` `case`, avec ses feuilles en `enfants`. Les
-    feuilles d'un cas sont aussi listees dans les `enfants` du conteneur, et le modele repond au
-    chemin de donnees (`/ex:top/ip`) comme au chemin de schema (`/ex:top/mode/by-ip/ip`).
-  - `type_yang` : noms de types YANG de base (`uint16`, `string`, `boolean`, `decimal64`,
+Test model: written by the project (two invented modules, `ex` and `ox`), given to the fake server
+by `charger_modele`. Model conventions (to be followed by `maagic.py`):
+  - `Schema("/")` describes the root; its `enfants` are qualified (`ex:top`). A child of another
+    node is qualified (`ox:value`) only when it comes from another module (added by augment);
+    the order of `enfants` is the loading order (the first module wins over a collision).
+  - a choice is a node of kind `autre` and of `type_yang` `choice` whose `enfants` are its
+    cases; a case is of kind `autre`, of `type_yang` `case`, with its leaves in `enfants`. The
+    leaves of a case are also listed in the `enfants` of the container, and the model answers to the data path (`/ex:top/ip`)
+    as well as to the schema path (`/ex:top/mode/by-ip/ip`).
+  - `type_yang`: names of base YANG types (`uint16`, `string`, `boolean`, `decimal64`,
     `enumeration`, `bits`, `empty`, `identityref`, `leafref`).
-  - une valeur de leaf-list s'adresse comme une entree de liste (`/ex:top/tags{a}`) et la
-    leaf-list se lit par `ListerCles` ; le parent d'un `..` est toujours un conteneur dans ces tests.
-  - `ListerCles`, la suppression d'une liste entiere et l'exclusivite des cas sont ajoutes au faux
-    serveur par `_preparer` (methodes posees sur l'instance) : aucun second faux serveur.
-Les chemins que le client envoie peuvent porter le prefixe de module a chaque pas ou seulement quand
-il change : le faux serveur de ces tests les ramene a une forme canonique (`_canon`) avant usage.
-"""
+  - a leaf-list value is addressed like a list entry (`/ex:top/tags{a}`) and the
+    leaf-list is read by `ListerCles`; the parent of a `..` is always a container in these tests.
+  - `ListerCles`, the deletion of a whole list and the exclusivity of cases are added to the fake
+    server by `_preparer` (methods set on the instance): no second fake server.
+The paths the client sends may carry the module prefix at each step or only when it changes: the fake server of these tests brings them back to a canonical form (`_canon`) before use."""
 
 import collections
 import decimal
@@ -45,7 +43,7 @@ _KEYS = re.compile(r'\{(?:"[^"]*"|[^}])*\}')
 
 
 def _canonical(path):
-    """Forme canonique : prefixe de module a CHAQUE pas (`/ex:top/ex:lst{k}/ex:port`)."""
+    """Canonical form: module prefix at EACH step (`/ex:top/ex:lst{k}/ex:port`)."""
     if path in ("", "/"):
         return "/"
     sortie = []
@@ -64,7 +62,7 @@ def _without_keys(path):
 
 
 class _Data(dict):
-    """Donnees du faux serveur : toute cle est ramenee a la forme canonique."""
+    """Data of the fake server: every key is brought back to the canonical form."""
 
     def __contains__(self, path):
         return dict.__contains__(self, _canonical(path))
@@ -86,7 +84,7 @@ class _Data(dict):
 
 
 class _Model(dict):
-    """Schema du faux serveur : la recherche ramene le chemin demande a la forme canonique."""
+    """Schema of the fake server: the lookup returns the requested path in canonical form."""
 
     def get(self, path, default_value=None):
         return dict.get(self, _canonical(path), default_value)
@@ -154,7 +152,7 @@ def _model():
 
 
 def _keys_of(faux, path):
-    """Cles des entrees de la liste `chemin`, dans l'ordre des donnees (listes de valeurs)."""
+    """Keys of the entries of list `chemin`, in the order of the data (value lists)."""
     base = _canonical(path) + "{"
     fin = re.compile(r'((?:"[^"]*"|[^}])*)\}')
     views = []
@@ -168,8 +166,8 @@ def _keys_of(faux, path):
 
 
 def _prepare(faux, data=None):
-    """Charge le modele d'essai, complete le faux serveur (ListerCles, suppression de liste,
-    exclusivite des cas) et pose les donnees. Rien ici ne definit un second faux serveur."""
+    """Loads the test model, completes the fake server (ListerCles, list deletion,
+    exclusivity of cases) and sets the data. Nothing here defines a second fake server."""
     faux.load_model(_model())
     faux._model = _Model(faux._model)
     faux.data = _Data()

@@ -1,26 +1,25 @@
-"""Tests verrouilles de `ncs.application`, `ncs.template`, `ncs.log` et du demarrage de la VM (WP615T).
+"""Locked tests of `ncs.application`, `ncs.template`, `ncs.log` and of the VM startup (WP615T).
 
-La VM Python est lancee comme le fera le serveur : un PROCESSUS SEPARE
-`python3 -s -B -c "import ncs.application as a; a._demarrer_vm()"`, avec `NOS_PONT_ADRESSE`,
-`NOS_PONT_JETON`, `NOS_VM_NOM` (fixture `environnement_pont`) et un `PYTHONPATH` qui donne le
-dossier de `ncs`, les dependances du pont puis le dossier `python/` d'un mini paquet ECRIT PAR LE
-TEST dans un dossier temporaire. Le faux serveur de `conftest.py` (WP613T, non modifie) joue le
-pont : ce fichier complete seulement son INSTANCE (reponse de `Bonjour`, rattachement a la
-transaction d'un service, modele d'essai), sans definir de second serveur.
+The Python VM is launched as the server will launch it: a SEPARATE PROCESS
+`python3 -s -B -c "import ncs.application as a; a._demarrer_vm()"`, with `NOS_PONT_ADRESSE`,
+`NOS_PONT_JETON`, `NOS_VM_NOM` (fixture `environnement_pont`) and a `PYTHONPATH` that gives the
+folder of `ncs`, the bridge dependencies, then the folder `python/` of a mini package WRITTEN BY THE
+TEST in a temporary folder. The fake server of `conftest.py` (WP613T, unmodified) plays the
+bridge: this file only completes its INSTANCE (reply of `Bonjour`, attachment to the
+transaction of a service, test model), without defining a second server.
 
-Ce que fait le code du paquet d'essai est note, ligne par ligne, en JSON dans le fichier donne par
-`NOS_TEST_SORTIE` (fonction `noter`) : c'est le temoin de ce qui se passe dans la VM.
+What the test package code does is recorded, line by line, in JSON in the file given by
+`NOS_TEST_SORTIE` (function `noter`): it is the witness of what happens in the VM.
 
-Conventions retenues (voir le rapport `agentwork/reports/wp615t.md`) :
-  - transaction d'un rappel : la VM cite l'identifiant de la transaction du service recu dans la
-    demande, directement ou par `OuvrirTransaction(rattachee_a=...)` ; ce faux serveur rend alors
-    le MEME identifiant. Jamais `OuvrirSession`, jamais `OuvrirTransaction(base=...)`.
-  - journal : niveau par defaut `info` (selon le contrat de compatibilité) ; les lignes `debug` ne partent pas.
-  - `op` des rappels de modification : valeurs documentees de NSO (creation 0, mise a jour 1,
-    suppression 2).
-Ils sont rouges tant que WP615 (et WP613, WP614) n'ont pas ecrit les corps (`NotImplementedError`).
-Ecrit par le projet : aucun code, texte ou exemple de NSO ; donnees et noms inventes.
-"""
+Conventions kept (see the report `agentwork/reports/wp615t.md`):
+  - callback transaction: the VM cites the identifier of the service transaction received in the
+    request, directly or through `OuvrirTransaction(rattachee_a=...)`; this fake server then returns the SAME
+    identifier. Never `OuvrirSession`, never `OuvrirTransaction(base=...)`.
+  - log: default level `info` (as in NSO); the `debug` lines are not sent.
+  - `op` of the modification callbacks: documented NSO values (creation 0, update 1,
+    deletion 2).
+They are red as long as WP615 (and WP613, WP614) have not written the bodies (`NotImplementedError`).
+Written by the project: no code, text or example from NSO; data and names invented."""
 
 import json
 import os
@@ -61,7 +60,7 @@ _STEP = re.compile(r'/([^/{]*)(\{(?:"[^"]*"|[^}])*\})?')
 
 
 def _canonical(path):
-    """Forme canonique d'un chemin de cles : prefixe de module a CHAQUE pas."""
+    """Canonical form of a key path: module prefix at EACH step."""
     path = str(path)
     if path in ("", "/"):
         return "/"
@@ -76,7 +75,7 @@ def _canonical(path):
 
 
 class _Data(dict):
-    """Donnees du faux serveur : chaque cle est ramenee a la forme canonique."""
+    """Data of the fake server: each key is brought back to the canonical form."""
 
     def __contains__(self, path):
         return dict.__contains__(self, _canonical(path))
@@ -98,7 +97,7 @@ class _Data(dict):
 
 
 class _Model(dict):
-    """Schema du faux serveur : la recherche ramene le chemin demande a la forme canonique."""
+    """Schema of the fake server: the lookup returns the requested path in canonical form."""
 
     def get(self, path, default_value=None):
         return dict.get(self, _canonical(path), default_value)
@@ -108,7 +107,7 @@ _NS = {"ncs": "urn:nos-test:ncs", "sv": "urn:nos-test:sv", "ex": "urn:nos-test:e
 
 
 def _model():
-    """Modele d'essai invente : equipements (`ncs`), un service (`sv`), une config d'equipement (`ex`)."""
+    """Invented test model: devices (`ncs`), a service (`sv`), a device config (`ex`)."""
     m = {}
 
     def n(path, kind, type_yang="", children=(), keys=()):
@@ -161,8 +160,8 @@ _DATA = {
 
 
 def _prepare(faux):
-    """Complete l'INSTANCE du faux serveur : modele d'essai, donnees, rattachement aux transactions
-    des services (le serveur rend l'identifiant de la transaction du service)."""
+    """Completes the INSTANCE of the fake server: test model, data, attachment to the
+    service transactions (the server returns the identifier of the service transaction)."""
     faux.load_model(_model())
     faux._model = _Model(faux._model)
     faux.data = _Data()
@@ -196,7 +195,7 @@ def _prepare(faux):
 
 
 def _transaction_service(faux, identifiant):
-    """Declare `identifiant` comme transaction d'un create en cours (ecriture permise)."""
+    """Declares `identifiant` as the transaction of an ongoing create (write allowed)."""
     with faux._lock:
         faux._transactions[identifiant] = {"session": 0, "mode": problem.MODE_ECRITURE, "base": None}
         faux.transactions_service.add(identifiant)
@@ -204,7 +203,7 @@ def _transaction_service(faux, identifiant):
 
 
 def _hello(faux, components, demande="THREADING", effective="THREADING", delai_arret_ms=1000):
-    """Reponse de `Bonjour` : composants a demarrer (paquet, composant, classe) et delais."""
+    """Reply of `Bonjour`: components to start (package, component, class) and delays."""
 
     def hello(request, context):
         response = problem.BonjourReponse(
@@ -223,7 +222,7 @@ def _hello(faux, components, demande="THREADING", effective="THREADING", delai_a
 
 
 def _create(faux, point, path, transaction, properties=(), traceparent=""):
-    """Envoie une demande `create` sur le flux ; rend son `id_demande`."""
+    """Sends a `create` request on the stream; returns its `id_demande`."""
     return faux.send_callback(
         "create", context={"vm": faux.vm, "transaction": transaction, "traceparent": traceparent},
         point=point, service_path=path,
@@ -239,7 +238,7 @@ def _modification(faux, phase, operation, point, path, transaction, properties=(
 
 
 def _response(faux, id_demande, timeout=TIMEOUT):
-    """Attend la reponse de la VM a la demande `id_demande` (dictionnaire de `ReponseRappel`)."""
+    """Waits for the VM reply to request `id_demande` (dictionary of `ReponseRappel`)."""
     fin = time.monotonic() + timeout
     with faux._cond:
         while True:
@@ -269,13 +268,13 @@ def _wait(condition, timeout=TIMEOUT, message="condition"):
 
 
 def _calls_with_context(faux, since=0):
-    """Couples (nom, champs) des appels recus depuis l'indice `depuis` qui portent un `Contexte`."""
+    """Pairs (name, fields) of the calls received from index `depuis` that carry a `Contexte`."""
     with faux._lock:
         return [(n, c) for n, c in faux.appels[since:] if "context" in c]
 
 
 def _bridge_paths():
-    """Dossiers ou se trouvent `grpc` et `google.protobuf` (comme `ConfigPont::chemins_python_pont`)."""
+    """Folders where `grpc` and `google.protobuf` are located (as `ConfigPont::chemins_python_pont`)."""
     chemins = []
     for module, high in ((grpc, "grpc"), (google.protobuf, "google")):
         p = Path(module.__file__).resolve()
@@ -326,7 +325,7 @@ def couples_bien_formes(proplist):
 
 
 class _Vm(object):
-    """Une VM lancee dans un processus separe, avec son fichier temoin."""
+    """A VM launched in a separate process, with its witness file."""
 
     def __init__(self, faux, folder, packages):
         self.faux = faux
@@ -364,7 +363,7 @@ class _Vm(object):
         return [e for e in lines if kind is None or e["genre"] == kind]
 
     def wait(self, kind, count=1, timeout=TIMEOUT):
-        """Attend `nombre` evenements `genre` ; rend la liste ; sinon echec avec la sortie de la VM."""
+        """Waits for `nombre` events `genre`; returns the list; otherwise fails with the output of the VM."""
         fin = time.monotonic() + timeout
         while True:
             found_all = self.events(kind)
@@ -376,7 +375,7 @@ class _Vm(object):
             time.sleep(0.02)
 
     def ready(self, component_count=1, timeout=TIMEOUT):
-        """Attend le flux `Rappels` ouvert et l'etat de chaque composant signale."""
+        """Waits for the stream `Rappels` to open and for the state of each component to be signaled."""
         def alive_and(condition):
             def verify():
                 if self.processus.poll() is not None:
@@ -403,7 +402,7 @@ class _Vm(object):
 
 @pytest.fixture
 def launch_vm(bridge_environment, tmp_path):
-    """Fabrique : `lancer_vm({nom: code de main.py}, composants, **options de Bonjour)` -> `_Vm`."""
+    """Factory: `lancer_vm({nom: code de main.py}, composants, **options de Bonjour)` -> `_Vm`."""
     faux = bridge_environment
     _prepare(faux)
     vms = []
@@ -420,7 +419,7 @@ def launch_vm(bridge_environment, tmp_path):
 
 
 def _evaluate_xpath_literal(texte):
-    """Evalue un litteral de chaine XPath ('..', "..") ou un `concat()` de litteraux ; rend la chaine."""
+    """Evaluates an XPath string literal ('..', "..") or a `concat()` of literals; returns the string."""
     texte = texte.strip()
     concat = texte.startswith("concat(") and texte.endswith(")")
     body = texte[len("concat("):-1] if concat else texte
